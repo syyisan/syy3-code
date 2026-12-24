@@ -211,6 +211,7 @@ interface FakePi {
   ) => void;
   readonly closeStdout: Effect.Effect<void>;
   readonly lastSpawn: () => {
+    readonly command: string;
     readonly args: ReadonlyArray<string>;
     readonly env: NonNullable<ChildProcess.CommandOptions["env"]>;
   };
@@ -429,6 +430,7 @@ const makeFakePiWithResponses = Effect.fnUntraced(function* (
     });
 
   let lastSpawn: ReturnType<FakePi["lastSpawn"]> = {
+    command: "",
     args: [],
     env: {},
   };
@@ -436,6 +438,7 @@ const makeFakePiWithResponses = Effect.fnUntraced(function* (
     Effect.sync(() => {
       if (ChildProcess.isStandardCommand(command)) {
         lastSpawn = {
+          command: command.command,
           args: command.args.map(String),
           env: command.options.env ?? {},
         };
@@ -552,6 +555,7 @@ const makeAdapter = Effect.fnUntraced(function* (
   driverKind?: ProviderDriverKind,
   subagentToolName?: string,
   displayName?: string,
+  defaultBinary?: string,
 ) {
   const spawner =
     forkFake === undefined
@@ -585,9 +589,10 @@ const makeAdapter = Effect.fnUntraced(function* (
   }
   return yield* makePiAdapterV2({
     instanceId: PI_INSTANCE_ID,
+    ...(defaultBinary === undefined ? {} : { defaultBinary }),
     settings: {
       enabled: true,
-      binaryPath: "pi",
+      binaryPath: defaultBinary === undefined ? "pi" : "",
       launchArgs,
       toolProfile: "auto",
       customModels: [],
@@ -609,7 +614,11 @@ const openRuntime = Effect.fnUntraced(function* (
   continuationRequests?: PiAdapterV2Options["continuationRequests"],
   initialNativeThreadId?: string,
   backgroundCompaction: Effect.Effect<boolean> = Effect.succeed(false),
-  flavorOverride?: { readonly driverKind: ProviderDriverKind; readonly subagentToolName?: string },
+  flavorOverride?: {
+    readonly driverKind: ProviderDriverKind;
+    readonly subagentToolName?: string;
+    readonly defaultBinary?: string;
+  },
 ) {
   const adapter = yield* makeAdapter(
     fake,
@@ -618,6 +627,8 @@ const openRuntime = Effect.fnUntraced(function* (
     continuationRequests,
     flavorOverride?.driverKind,
     flavorOverride?.subagentToolName,
+    undefined,
+    flavorOverride?.defaultBinary,
   );
   const runtime = yield* adapter.openSession({
     threadId,
@@ -4839,106 +4850,37 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("interrupts OMP runs still tracked when a stopped turn settles", () =>
+  it.effect.each([
+    { name: "omp cancels", cancelled: true },
+    { name: "omp cannot cancel", cancelled: false },
+  ])("on Stop, follows an OMP background member $name", ({ cancelled }) =>
     Effect.gen(function* () {
-      const fake = yield* makeFakePi;
-      const { runtime, takeEvent } = yield* openRuntime(
-        fake,
-        "default",
-        THREAD_ID,
-        SESSION_ID,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        OMP_FLAVOR_OVERRIDE,
+      const fake = yield* makeFakePiWithResponses((request, response) =>
+        Effect.succeed(
+          request["type"] === "cancel_subagent" ? { ...response, data: { cancelled } } : response,
+        ),
       );
-      const providerThread = yield* runtime.ensureThread({
-        threadId: THREAD_ID,
-        modelSelection: modelSelection("default"),
-        runtimePolicy,
-      });
-      yield* startTurn(runtime, providerThread);
-      yield* fake.takeRequest("prompt");
-      const started = yield* takeEvent((event) => event.type === "provider_turn.updated");
-      if (started.type !== "provider_turn.updated") return yield* Effect.die("Missing turn");
-      yield* fake.emit({ type: "agent_start" });
-      yield* fake.emit({
-        type: "tool_execution_update",
-        toolCallId: "call_omp_never",
-        toolName: "task",
-        partialResult: {
-          content: [{ type: "text", text: "Running agent GammaWriter..." }],
-          details: {
-            projectAgentsDir: null,
-            results: [],
-            totalDurationMs: 89,
-            progress: [
-              {
-                index: 0,
-                id: "GammaWriter",
-                agent: "sonic",
-                agentSource: "bundled",
-                status: "running",
-                task: "Complete assignment thoroughly",
-                assignment: "# Target\nWrite GAMMA",
-              },
-            ],
-          },
-        },
-      });
-      const runningCard = yield* takeEvent(
-        (event) => event.type === "subagent.updated" && event.subagent.status === "running",
-      );
-      assert.isTrue(runningCard.type === "subagent.updated");
-      yield* fake.emit({
-        type: "tool_execution_end",
-        toolCallId: "call_omp_never",
-        toolName: "task",
-        isError: false,
-        result: {
-          content: [{ type: "text", text: "Spawned agent `GammaWriter` (job `GammaWriter`)." }],
-          details: {
-            projectAgentsDir: null,
-            results: [],
-            totalDurationMs: 2,
-            progress: [
-              {
-                index: 0,
-                id: "GammaWriter",
-                agent: "sonic",
-                agentSource: "bundled",
-                status: "running",
-                task: "Complete assignment thoroughly",
-                assignment: "# Target\nWrite GAMMA",
-              },
-            ],
-            async: { state: "running", jobId: "GammaWriter", type: "task" },
-          },
-        },
-      });
-      const pendingSignal = yield* takeEvent(
-        (event) => event.type === "background_work.updated" && event.pending,
-      );
-      assert.isTrue(pendingSignal.type === "background_work.updated");
-      // Stop abandons the runs the stopped turn left behind: their cards cannot keep
-      // running, and omp settles the stopped stretch with `agent_end` + `session_settled`.
-      yield* runtime.interruptTurn({ providerThread, providerTurnId: started.providerTurn.id });
+      const { runtime, takeEvent, interrupt, task, takeCard, deliver } = yield* openOmpTurn(fake);
+      yield* task("end", ompSpawn("Alpha"));
+      assert.equal((yield* takeCard).status, "running");
+      yield* takeEvent((event) => event.type === "background_work.updated" && event.pending);
+      yield* interrupt;
+      assert.equal((yield* fake.takeRequest("cancel_subagent"))["subagentId"], "Alpha");
+      if (cancelled) {
+        assert.equal((yield* takeCard).status, "interrupted");
+        const released = yield* takeEvent((event) => event.type === "background_work.updated");
+        assert.isTrue(released.type === "background_work.updated" && !released.pending);
+        return;
+      }
       yield* fake.emit({ type: "agent_end", messages: [], willRetry: false });
       yield* fake.emit({ type: "session_settled" });
-      const interruptedCard = yield* takeEvent(
-        (event) => event.type === "subagent.updated" && event.subagent.status === "interrupted",
-      );
-      const runningId = runningCard.type === "subagent.updated" ? runningCard.subagent.id : null;
-      assert.isTrue(
-        interruptedCard.type === "subagent.updated" &&
-          runningId !== null &&
-          interruptedCard.subagent.id === runningId,
-      );
-      const settledSignal = yield* takeEvent(
-        (event) => event.type === "background_work.updated" && !event.pending,
-      );
-      assert.isTrue(settledSignal.type === "background_work.updated");
+      yield* takeEvent((event) => event.type === "turn.terminal");
+      assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+      // The job outlives the stopped turn, so its result is the first thing to end the card.
+      yield* deliver(ompResult("Alpha", "completed", "<output>Late result</output>"));
+      const card = yield* takeCard;
+      assert.deepInclude(card, { status: "completed", result: "Late result" });
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -5171,8 +5113,8 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  const openOmpTurn = Effect.fnUntraced(function* () {
-    const fake = yield* makeFakePi;
+  const openOmpTurn = Effect.fnUntraced(function* (custom?: FakePi) {
+    const fake = custom ?? (yield* makeFakePi);
     const { runtime, takeEvent } = yield* openRuntime(
       fake,
       "default",
@@ -5191,6 +5133,12 @@ describe("PiAdapterV2", () => {
     });
     yield* startTurn(runtime, providerThread);
     yield* fake.takeRequest("prompt");
+    const started = yield* takeEvent((event) => event.type === "provider_turn.updated");
+    if (started.type !== "provider_turn.updated") return yield* Effect.die("Missing turn");
+    const interrupt = runtime.interruptTurn({
+      providerThread,
+      providerTurnId: started.providerTurn.id,
+    });
     yield* fake.emit({ type: "agent_start" });
     const task = (phase: "update" | "end", details: Record<string, unknown>, isError = false) =>
       fake.emit({
@@ -5209,12 +5157,18 @@ describe("PiAdapterV2", () => {
         ? event.subagent
         : yield* Effect.die("Missing subagent card");
     });
-    const deliver = (content: string) =>
+    const deliver = (content: string, jobs?: ReadonlyArray<Record<string, unknown>>) =>
       fake.emit({
         type: "message_end",
-        message: { role: "custom", customType: "async-result", display: true, content },
+        message: {
+          role: "custom",
+          customType: "async-result",
+          display: true,
+          content,
+          ...(jobs === undefined ? {} : { details: { jobs } }),
+        },
       });
-    return { fake, takeEvent, task, takeCard, deliver };
+    return { fake, runtime, interrupt, takeEvent, task, takeCard, deliver };
   });
   const ompMember = (id: string, status: string) => ({
     id,
@@ -5224,6 +5178,8 @@ describe("PiAdapterV2", () => {
     assignment: `Write ${id}`,
     resolvedModel: "openai/mini",
   });
+  const ompResult = (id: string, status: string, body: string) =>
+    `<task-result id="${id}" agent="sonic" status="${status}" duration="1s">${body}</task-result>`;
   const ompSpawn = (...ids: ReadonlyArray<string>) => ({
     results: [],
     progress: ids.map((id) => ompMember(id, "pending")),
@@ -5434,6 +5390,167 @@ describe("PiAdapterV2", () => {
       const card = yield* takeCard;
       assert.equal(card.status, expected.status);
       assert.equal(card.result, expected.result);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("stops tracking a mixed OMP call's inline member once the call ends", () =>
+    Effect.gen(function* () {
+      const { runtime, task, takeCard, takeEvent, deliver } = yield* openOmpTurn();
+      yield* task("update", {
+        results: [],
+        progress: [ompMember("Alpha", "running"), ompMember("Beta", "running")],
+        async: { state: "running", jobId: "Beta", type: "task" },
+      });
+      yield* takeCard;
+      yield* takeCard;
+      yield* task("end", {
+        results: [
+          { id: "Alpha", agent: "sonic", task: "Write Alpha", exitCode: 0, output: "Done" },
+        ],
+        progress: [ompMember("Alpha", "completed"), ompMember("Beta", "running")],
+        async: { state: "running", jobId: "Beta", type: "task" },
+      });
+      assert.equal((yield* takeCard).status, "completed");
+      yield* takeCard;
+      yield* deliver(ompResult("Beta", "completed", "<output>Beta done</output>"));
+      assert.deepInclude(yield* takeCard, { status: "completed", result: "Beta done" });
+      yield* takeEvent((event) => event.type === "background_work.updated" && !event.pending);
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("releases an OMP call whose members all finished before it ended", () =>
+    Effect.gen(function* () {
+      const { runtime, task, takeCard, takeEvent } = yield* openOmpTurn();
+      yield* task("update", ompSpawn("Alpha"));
+      yield* takeCard;
+      yield* task("end", {
+        results: [],
+        progress: [ompMember("Alpha", "completed")],
+        async: { state: "completed", jobId: "Alpha", type: "task" },
+      });
+      assert.equal((yield* takeCard).status, "completed");
+      yield* takeEvent((event) => event.type === "background_work.updated" && !event.pending);
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    { reported: "aborted", card: "interrupted" as const },
+    { reported: "failed", card: "failed" as const },
+  ])("settles OMP jobs that end as $reported without a result", ({ reported, card }) =>
+    Effect.gen(function* () {
+      const { runtime, task, takeCard, takeEvent, deliver } = yield* openOmpTurn();
+      yield* task("end", ompSpawn("Alpha"));
+      yield* takeCard;
+      yield* task("update", {
+        results: [],
+        progress: [ompMember("Alpha", reported)],
+        async: { state: "failed", jobId: "Alpha", type: "task" },
+      });
+      assert.deepInclude(yield* takeCard, { status: card, prompt: "Write Alpha" });
+      yield* takeEvent((event) => event.type === "background_work.updated" && !event.pending);
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+      // A result that does arrive later still fills the card in.
+      yield* deliver(ompResult("Alpha", "failed (exit 1)", "<error>Out of disk</error>"));
+      assert.deepInclude(yield* takeCard, {
+        status: "failed",
+        prompt: "Write Alpha",
+        result: "Out of disk",
+      });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("settles an OMP job from its delivery when the text has no result block", () =>
+    Effect.gen(function* () {
+      const { task, takeCard, takeEvent, deliver } = yield* openOmpTurn();
+      yield* task("end", ompSpawn("Alpha", "Beta"));
+      yield* takeCard;
+      yield* takeCard;
+      yield* deliver(
+        `${ompResult("Alpha", "completed", "<output>Alpha done</output>")}\nNo model is available`,
+        [
+          { jobId: "Alpha", type: "task", status: "completed", agentId: "Alpha" },
+          { jobId: "Beta-2", type: "task", status: "failed", agentId: "Beta" },
+        ],
+      );
+      assert.deepInclude(yield* takeCard, { status: "completed", result: "Alpha done" });
+      assert.deepInclude(yield* takeCard, { status: "failed", prompt: "Write Beta" });
+      yield* takeEvent((event) => event.type === "background_work.updated" && !event.pending);
+      // The error has no card, so the delivery itself shows it.
+      const notice = yield* takeEvent(
+        (event) => event.type === "turn_item.updated" && event.turnItem.type === "system_notice",
+      );
+      assert.isTrue(
+        notice.type === "turn_item.updated" &&
+          notice.turnItem.type === "system_notice" &&
+          notice.turnItem.message.includes("No model is available"),
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  // A backtracking pattern needs minutes for each of these, so it fails by timing out.
+  it.effect.each([
+    { name: "an unclosed tag", text: `<task-result${" ".repeat(400_000)}` },
+    {
+      name: "unclosed sections",
+      text: ompResult("Alpha", "completed", "<output ".repeat(100_000)),
+    },
+  ])("reads OMP results with $name without stalling", ({ text }) =>
+    Effect.gen(function* () {
+      const { task, takeCard, deliver } = yield* openOmpTurn();
+      yield* task("end", ompSpawn("Alpha", "Beta"));
+      yield* takeCard;
+      yield* takeCard;
+      yield* deliver(text);
+      yield* deliver(ompResult("Beta", "completed", "<output>Beta done</output>"));
+      let card = yield* takeCard;
+      if (card.prompt === "Write Alpha") card = yield* takeCard;
+      assert.deepInclude(card, { prompt: "Write Beta", result: "Beta done" });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("compacts a copy of the session with the provider's own binary", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const sessionFile = `${yield* fileSystem.makeTempDirectoryScoped()}/session.jsonl`;
+      yield* fileSystem.writeFileString(
+        sessionFile,
+        `${JSON.stringify({ type: "message", id: "a1", parentId: null, message: { role: "user", content: "Hi" } })}\n`,
+      );
+      const fake = yield* makeFakePi;
+      const forkFake = yield* makeFakePiWithResponses((request, response) =>
+        Effect.succeed(
+          request["type"] === "set_model"
+            ? { ...response, success: false, error: "no model" }
+            : response,
+        ),
+      );
+      const { runtime } = yield* openRuntime(
+        fake,
+        "default",
+        THREAD_ID,
+        SESSION_ID,
+        forkFake,
+        undefined,
+        undefined,
+        Effect.succeed(true),
+        { ...OMP_FLAVOR_OVERRIDE, defaultBinary: "omp" },
+      );
+      const model = { provider: "openai", id: "model-a", contextWindow: 200_000 };
+      fake.queueState({ sessionFile, model });
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      fake.queueState({ sessionFile, model });
+      yield* runtime.prepareCompaction!({
+        providerThread,
+        modelSelection: modelSelection("default"),
+      }).pipe(Effect.flip);
+      assert.equal(fake.lastSpawn().command, "omp");
+      assert.equal(forkFake.lastSpawn().command, "omp");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

@@ -731,6 +731,15 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         }
       >();
       const endedOmpTaskCalls = new Set<string>();
+      // Members settled before their `<task-result>` arrived; a late one still fills the card in.
+      const settledOmpMembers = new Map<
+        string,
+        {
+          readonly turn: ActivePiTurn;
+          readonly toolCallId: string;
+          readonly member: OpenPiSubagentTask;
+        }
+      >();
       // Keep the coordinator alive between its last async run settling and Pi waking it.
       const asyncCompletionWakeHolds = new Map<
         OrchestrationV2ProviderTurn["id"],
@@ -1598,9 +1607,6 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         // Pi tags every phase of a call made through ctx.executeTool, such as from a codemode script.
         const parentToolCallId = recordString(event, "parentToolCallId");
         if (toolCallId === undefined) return;
-        // omp keeps reporting a background `task` after its call ended; those updates must not
-        // reopen the finished call. Its members settle from their `<task-result>` blocks.
-        if (phase === "update" && endedOmpTaskCalls.has(toolCallId)) return;
         if (phase === "end") {
           openTools.delete(toolCallId);
           if (ompTaskDetails && toolName === subagentToolName) endedOmpTaskCalls.add(toolCallId);
@@ -1739,7 +1745,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         }
         // omp settles background `task` runs through `wait` results; pi members
         // arrive in the subagent-async widget instead.
-        if (toolName === "wait" && ompTaskDetails && piAsyncRuns.size > 0) {
+        if (toolName === "wait" && ompTaskDetails) {
           yield* settleOmpTaskResults(contentText(recordField(resultRecord, "content")));
         }
       });
@@ -1814,13 +1820,14 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         // omp streams running members through `progress[]`; its `results[]` holds only the
         // members that ran inline. pi-subagents has no progress[].
         const continuing = new Map<string, OpenPiSubagentTask>();
-        if (ompTaskDetails) {
-          const inlineIds = new Set(
-            (Array.isArray(results) ? results : []).map((result) => recordString(result, "id")),
-          );
-          const progress = recordField(details, "progress");
+        const inlineIds = new Set(
+          (Array.isArray(results) ? results : []).map((result) => recordString(result, "id")),
+        );
+        const progress = recordField(details, "progress");
+        const hasOmpProgress = ompTaskDetails && Array.isArray(progress) && progress.length > 0;
+        if (hasOmpProgress) {
           const asyncJobId = recordString(recordField(details, "async"), "jobId");
-          for (const [index, entry] of (Array.isArray(progress) ? progress : []).entries()) {
+          for (const [index, entry] of progress.entries()) {
             const id = recordString(entry, "id");
             const agent = recordString(entry, "agent");
             if (agent === undefined || (id !== undefined && inlineIds.has(id))) continue;
@@ -1835,7 +1842,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               ompProgressTerminalStatus(recordString(entry, "status")) ??
               (completed && !runContinues ? (isError ? "failed" : "interrupted") : "running");
             setOpenTask(taskKey, status === "running" && !completed ? task : null);
-            continuing.set(taskKey, task);
+            if (status === "running") continuing.set(taskKey, task);
+            else if (asyncState !== undefined)
+              settledOmpMembers.set(taskKey, { turn, toolCallId, member: task });
             yield* emitSubagent(turn, toolCallId, taskKey, { ...task, status, result: null });
           }
         }
@@ -1846,16 +1855,37 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         // A spawn that already settled (a blocking spawn reports the finished job)
         // has nothing to track: its members arrived in `results`.
         const asyncSettled = asyncState !== undefined && !runContinues;
+        const trackedOmpRun = ompTaskDetails
+          ? [...piAsyncRuns].find(([, run]) => run.omp && run.toolCallId === toolCallId)
+          : undefined;
+        if (trackedOmpRun !== undefined) {
+          // An update cannot tell a mixed call's inline members from its background ones, so
+          // each report replaces the membership. An ended call without details has none left.
+          const [runId, run] = trackedOmpRun;
+          if (hasOmpProgress || (completed && asyncState === undefined)) {
+            for (const [id, member] of run.members) {
+              if (continuing.has(id)) continue;
+              run.members.delete(id);
+              if (!inlineIds.has(id) && !settledOmpMembers.has(id))
+                settledOmpMembers.set(id, { turn, toolCallId, member });
+            }
+            for (const [id, member] of continuing) run.members.set(id, member);
+          }
+          if (run.members.size === 0) {
+            piAsyncRuns.delete(runId);
+            yield* releaseAsyncRun(run);
+          }
+          return;
+        }
         if (
           asyncId !== undefined &&
           !asyncSettled &&
           !piAsyncRuns.has(asyncId) &&
-          (ompTaskDetails || !emitted)
+          (ompTaskDetails ? !hasOmpProgress || continuing.size > 0 : !emitted)
         ) {
-          // A mixed call's inline members get no `<task-result>`, so `continuing` leaves them
-          // out. A spawn without progress can only settle by its job id.
+          // A spawn without progress can only settle by its job id.
           const members =
-            ompTaskDetails && continuing.size === 0
+            ompTaskDetails && !hasOmpProgress
               ? new Map([[asyncId, { agent: asyncId, task: "", model: null }]])
               : continuing;
           const tracked = {
@@ -1881,58 +1911,92 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       // omp delivers background `task` results through `<task-result>` blocks: in
       // `wait` tool results, and in the `async-result` follow-up message it records
       // when a job finishes without a waiting agent. Both settle the tracked run.
+      // Returns the ids the text reported.
       const settleOmpTaskResults = Effect.fnUntraced(function* (outputText: string) {
-        if (piAsyncRuns.size === 0) return;
-        if (outputText.length === 0) return;
-        const blockPattern = /<task-result\s+([^>]*)>([\s\S]*?)<\/task-result>/g;
-        for (const match of outputText.matchAll(blockPattern)) {
-          const attrs = match[1];
-          const body = match[2];
-          if (attrs === undefined || body === undefined) continue;
-          const attribute = (name: string) => {
-            const found = new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(attrs);
-            return found?.[1];
-          };
-          const id = attribute("id");
-          const agent = attribute("agent");
-          const status = attribute("status") ?? "";
-          if (id === undefined || agent === undefined) continue;
-          const trackedEntry = [...piAsyncRuns.entries()].find(([, tracked]) =>
-            tracked.members.has(id),
-          );
-          if (trackedEntry === undefined) continue;
-          const [runId, tracked] = trackedEntry;
-          const section = (names: string) =>
-            new RegExp(`<(${names})(?:\\s[^>]*)?>([\\s\\S]*?)</\\1>`).exec(body)?.[2]?.trim() ?? "";
+        const reported = new Set<string>();
+        for (const block of ompTaskResultBlocks(outputText)) {
+          const { id, agent, body } = block;
+          reported.add(id);
+          const trackedEntry = [...piAsyncRuns].find(([, run]) => run.omp && run.members.has(id));
+          const tracked = trackedEntry?.[1] ?? settledOmpMembers.get(id);
+          if (tracked === undefined) continue;
+          const member =
+            trackedEntry?.[1].members.get(id) ?? settledOmpMembers.get(id)?.member ?? null;
           // A long output arrives as a preview.
-          const output = section("output|preview");
+          const output = ompResultSection(body, ["output", "preview"]);
           // Every parsed block settles its member. omp writes failures as
           // `failed (exit N)` or `merge failed`; anything else (cancelled, …) is interrupted.
           const settled =
-            status === "completed"
+            block.status === "completed"
               ? "completed"
-              : status.startsWith("failed") || status === "merge failed" || status === "error"
+              : block.status.startsWith("failed") ||
+                  block.status === "merge failed" ||
+                  block.status === "error"
                 ? "failed"
                 : "interrupted";
-          const result = settled === "completed" ? output : section("error|abort-reason") || output;
-          const member = tracked.members.get(id);
+          const result =
+            settled === "completed"
+              ? output
+              : ompResultSection(body, ["error", "abort-reason"]) || output;
           yield* emitSubagent(tracked.turn, tracked.toolCallId, id, {
             agent,
             task: member?.task ?? "",
-            model: attribute("model") ?? member?.model ?? null,
+            model: block.model ?? member?.model ?? null,
             status: settled,
             result: result.length > 0 ? result.slice(0, 10_000) : null,
           });
-          tracked.members.delete(id);
-          if (tracked.members.size === 0) {
+          settledOmpMembers.delete(id);
+          if (trackedEntry === undefined) continue;
+          const [runId, run] = trackedEntry;
+          run.members.delete(id);
+          if (run.members.size === 0) {
             piAsyncRuns.delete(runId);
-            yield* clearPendingWhenTurnIdle(tracked);
+            yield* clearPendingWhenTurnIdle(run);
           }
+        }
+        return reported;
+      });
+
+      // Ends the card of a tracked omp member that has no `<task-result>` yet, and may never get one.
+      const settleOmpMember = Effect.fnUntraced(function* (
+        id: string,
+        status: "completed" | "failed" | "interrupted",
+        reportedModel?: string,
+      ) {
+        for (const [runId, run] of piAsyncRuns) {
+          const tracked = run.omp ? run.members.get(id) : undefined;
+          if (tracked === undefined) continue;
+          const member = { ...tracked, model: reportedModel ?? tracked.model };
+          run.members.delete(id);
+          settledOmpMembers.set(id, { turn: run.turn, toolCallId: run.toolCallId, member });
+          yield* emitSubagent(run.turn, run.toolCallId, id, { ...member, status, result: null });
+          if (run.members.size === 0) {
+            piAsyncRuns.delete(runId);
+            yield* releaseAsyncRun(run);
+          }
+          return;
         }
       });
 
-      // omp runs never settled by a `wait` result (the agent settled or was
-      // stopped first): mark their members interrupted and release the turn.
+      // `abort` leaves omp's background jobs running, so Stop cancels each one. A member omp
+      // could not cancel, such as one still queued, keeps running and stays tracked.
+      const cancelOmpMembers = (ids: ReadonlyArray<string>) =>
+        Effect.forEach(
+          ids,
+          (id) =>
+            request({ type: "cancel_subagent", subagentId: id }).pipe(
+              Effect.flatMap((data) =>
+                recordField(data, "cancelled") === true
+                  ? sessionEventPermit.withPermits(1)(settleOmpMember(id, "interrupted"))
+                  : Effect.void,
+              ),
+              Effect.ignore,
+            ),
+          { concurrency: "unbounded", discard: true },
+        );
+
+      // The omp process ended with runs still tracked: mark their members interrupted
+      // and release the turn.
       const dropUnsettledOmpRuns = Effect.fnUntraced(function* () {
         for (const [runId, tracked] of piAsyncRuns) {
           if (!tracked.omp) continue;
@@ -2075,6 +2139,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         // pi-subagents can settle the run one snapshot before its last step.
         if (!childrenSettled) return;
         piAsyncRuns.delete(runId);
+        yield* releaseAsyncRun(tracked);
+      });
+
+      const releaseAsyncRun = Effect.fnUntraced(function* (tracked: {
+        readonly turn: ActivePiTurn;
+      }) {
         const providerTurnId = tracked.turn.providerTurn.id;
         for (const other of piAsyncRuns.values()) {
           if (other.turn.providerTurn.id === providerTurnId) return;
@@ -2738,6 +2808,21 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           yield* updateExtensionStatus(event);
           return;
         }
+        // omp keeps reporting a background `task` after its call ended, even between turns. Those
+        // updates settle its members but must not reopen the finished call.
+        if (
+          event["type"] === "tool_execution_update" &&
+          endedOmpTaskCalls.has(recordString(event, "toolCallId") ?? "")
+        ) {
+          const progress = recordField(recordField(event["partialResult"], "details"), "progress");
+          for (const entry of Array.isArray(progress) ? progress : []) {
+            const id = recordString(entry, "id");
+            const status = ompProgressTerminalStatus(recordString(entry, "status"));
+            if (id !== undefined && status !== undefined)
+              yield* settleOmpMember(id, status, recordString(entry, "resolvedModel"));
+          }
+          return;
+        }
         // Model hooks can show dialogs before turn ownership; keep requests session-scoped and buffer output.
         const interactiveUiRequest =
           event["type"] === "extension_ui_request" &&
@@ -2882,9 +2967,19 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               recordString(message, "customType") === "async-result"
             ) {
               const text = contentText(recordField(message, "content"));
-              yield* settleOmpTaskResults(text);
-              // Other background jobs, such as a command, have no card to show their result.
-              if (text.includes("<task-result ")) return;
+              const reported = yield* settleOmpTaskResults(text);
+              const listed = recordField(recordField(message, "details"), "jobs");
+              const jobs = Array.isArray(listed) ? listed : [];
+              let cardsShowAll = reported.size > 0;
+              for (const job of jobs) {
+                const id = recordString(job, "agentId") ?? recordString(job, "jobId");
+                if (id !== undefined && reported.has(id)) continue;
+                // Other jobs, such as a command, have no card, and neither has a task's bare error.
+                cardsShowAll = false;
+                const status = ompJobTerminalStatus(recordString(job, "status"));
+                if (id !== undefined && status !== undefined) yield* settleOmpMember(id, status);
+              }
+              if (cardsShowAll) return;
             }
             // pi.sendMessage({ display: true }) records, shown in Pi's own UI whenever they arrive.
             if (
@@ -3091,11 +3186,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           }
           case "agent_settled": {
             // OMP's `session_settled` proves no run is live, not that a background job
-            // finished (omp excludes suppressed deliveries), so only a stopped turn
-            // abandons its runs. Live runs settle from their `wait`/async-result
-            // results; a closing session drops them in the transport handler.
+            // finished, so tracked runs outlive it, even in a stopped turn. A closing
+            // session drops them in the transport handler.
             if (turn?.interrupted === true) {
-              yield* dropUnsettledOmpRuns();
               if (state === null) return;
               const liveState = yield* request({ type: "get_state" }, 2_000).pipe(
                 Effect.orElseSucceed(() => undefined),
@@ -3663,7 +3756,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             });
             const copy = yield* makePiRpcConnection({
               displayName,
-              command: options.settings.binaryPath || "pi",
+              command: options.settings.binaryPath || defaultBinary,
               args: [...launch.args, "--extension", hook, "--session-dir", dir, "--fork", snapshot],
               cwd,
               env: launch.env,
@@ -4628,10 +4721,15 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               );
               return;
             }
+            // Read before the abort: the aborted call can end without naming its jobs.
+            const ompMembers = [...piAsyncRuns.values()].flatMap((run) =>
+              run.omp ? [...run.members.keys()] : [],
+            );
             yield* clearNativeQueue(turn);
             yield* request({ type: "abort" }).pipe(
               Effect.tapError(() => Effect.sync(() => (turn.interrupted = false))),
             );
+            yield* cancelOmpMembers(ompMembers).pipe(Effect.forkIn(scope));
           },
           (effect, interruptInput) =>
             effect.pipe(
@@ -5280,6 +5378,66 @@ function ompProgressTerminalStatus(status: string | undefined) {
     default:
       return undefined;
   }
+}
+
+function ompJobTerminalStatus(status: string | undefined) {
+  return status === "cancelled" ? "interrupted" : ompProgressTerminalStatus(status);
+}
+
+/** Scans with `indexOf`: a subagent controls this text, and backtracking over it can stall the server. */
+function ompTaskResultBlocks(text: string) {
+  const blocks: Array<{
+    readonly id: string;
+    readonly agent: string;
+    readonly status: string;
+    readonly model: string | undefined;
+    readonly body: string;
+  }> = [];
+  const open = "<task-result";
+  const close = "</task-result>";
+  let start = text.indexOf(open);
+  while (start !== -1) {
+    const attrsStart = start + open.length;
+    if (!/\s/.test(text.charAt(attrsStart))) {
+      start = text.indexOf(open, attrsStart);
+      continue;
+    }
+    const attrsEnd = text.indexOf(">", attrsStart);
+    const end = attrsEnd === -1 ? -1 : text.indexOf(close, attrsEnd);
+    if (end === -1) break;
+    const attrs = text.slice(attrsStart, attrsEnd);
+    const attribute = (name: string) => new RegExp(`\\s${name}="([^"]*)"`).exec(attrs)?.[1];
+    const id = attribute("id");
+    const agent = attribute("agent");
+    if (id !== undefined && agent !== undefined) {
+      blocks.push({
+        id,
+        agent,
+        status: attribute("status") ?? "",
+        model: attribute("model"),
+        body: text.slice(attrsEnd + 1, end),
+      });
+    }
+    start = text.indexOf(open, end + close.length);
+  }
+  return blocks;
+}
+
+/** The trimmed text of whichever named section comes first. */
+function ompResultSection(body: string, names: ReadonlyArray<string>): string {
+  let first: { readonly at: number; readonly text: string } | undefined;
+  for (const name of names) {
+    const open = `<${name}`;
+    let at = body.indexOf(open);
+    while (at !== -1 && !/[\s>]/.test(body.charAt(at + open.length)))
+      at = body.indexOf(open, at + open.length);
+    if (at === -1) continue;
+    const contentStart = body.indexOf(">", at) + 1;
+    const end = contentStart === 0 ? -1 : body.indexOf(`</${name}>`, contentStart);
+    if (end !== -1 && (first === undefined || at < first.at))
+      first = { at, text: body.slice(contentStart, end).trim() };
+  }
+  return first?.text ?? "";
 }
 
 function piSubagentOutput(result: unknown, preferOutput = false): string {
