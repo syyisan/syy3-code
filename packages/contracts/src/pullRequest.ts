@@ -435,6 +435,8 @@ export const PullRequestListProjectError = Schema.Struct({
   projectId: ProjectId,
   projectTitle: TrimmedNonEmptyString,
   message: TrimmedNonEmptyString,
+  /** The project was read, but a later slice of the same answer was not. */
+  partial: Schema.optional(Schema.Boolean),
 });
 export type PullRequestListProjectError = typeof PullRequestListProjectError.Type;
 

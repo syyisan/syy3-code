@@ -111,7 +111,7 @@ const writeCommandItem = (
   threadId: ThreadId,
   fields: Pick<
     Extract<OrchestrationV2TurnItem, { type: "command_execution" }>,
-    "status" | "output" | "exitCode"
+    "status" | "output" | "exitCode" | "savedOutputPath"
   > & {
     readonly driver?: ProviderDriverKind;
     readonly startedAt?: DateTime.Utc;
@@ -217,16 +217,39 @@ layer("CommandOutputHub", (it) => {
           status: "completed",
           exitCode: 0,
           output: "building\n100%\ndone\n",
+          savedOutputPath: "/logs/output.txt",
         });
         const final = yield* takeFrame(frames);
         assert.deepEqual(final, {
           kind: "replace",
           text: "building\n100%\ndone\n",
+          savedOutputPath: "/logs/output.txt",
           truncated: false,
           running: false,
         });
         assert.equal(yield* Queue.take(frames), "ended");
       }),
+  );
+
+  it.effect("a finished command shown from its live tail keeps the path of its full log", () =>
+    Effect.gen(function* () {
+      const hub = yield* CommandOutputHub.CommandOutputHub;
+      const threadId = yield* seedThread;
+      yield* writeCommandItem(threadId, { status: "running" });
+      yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "building\n" });
+      const frames = yield* subscribeFrames(threadId);
+      yield* takeFrame(frames);
+
+      yield* TestClock.adjust("1 second");
+      yield* writeCommandItem(threadId, {
+        status: "completed",
+        exitCode: 0,
+        savedOutputPath: "/logs/output.txt",
+      });
+      const final = yield* takeFrame(frames);
+      assert.isFalse(final.running);
+      assert.include(final, { text: "building\n", savedOutputPath: "/logs/output.txt" });
+    }),
   );
 
   it.effect("a row that is not a known command fails instead of waiting forever", () =>

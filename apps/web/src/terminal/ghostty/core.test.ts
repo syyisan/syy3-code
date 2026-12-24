@@ -14,16 +14,20 @@ import {
   terminalSelectionLineRange,
   writeTerminalOutputUpdate,
 } from "../../components/ThreadTerminalDrawer";
-import { GHOSTTY_CELL_WIDE, GhosttyTerminalCore, ghosttyCellText } from "./core";
-import { GhosttyRuntime } from "./runtime";
+import {
+  GHOSTTY_CELL_WIDE,
+  GhosttyTerminalCore,
+  ghosttyCellText,
+} from "@t3tools/terminal-ghostty/core";
+import { GhosttyRuntime } from "@t3tools/terminal-ghostty/runtime";
 import { terminalNavigationShortcutData } from "../../keybindings";
-import { trackKeyboardLayout } from "../../keyboardLayout";
+import { trackKeyboardLayout } from "@t3tools/shared/keyboardLayout";
 
-vi.mock("./vendor/ghostty-vt.wasm?url", async () => ({
-  default: (await import("./vendor/ghostty-vt.wasm?inline")).default,
+vi.mock("@t3tools/terminal-ghostty/vendor/ghostty-vt.wasm?url", async () => ({
+  default: (await import("@t3tools/terminal-ghostty/vendor/ghostty-vt.wasm?inline")).default,
 }));
-vi.mock("./vendor/ghostty-write-pty.wasm?url&no-inline", async () => ({
-  default: (await import("./vendor/ghostty-write-pty.wasm?inline")).default,
+vi.mock("@t3tools/terminal-ghostty/vendor/ghostty-write-pty.wasm?url&no-inline", async () => ({
+  default: (await import("@t3tools/terminal-ghostty/vendor/ghostty-write-pty.wasm?inline")).default,
 }));
 
 function codepointView(codepoints: ReadonlyArray<number>): DataView {

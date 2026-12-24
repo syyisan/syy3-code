@@ -409,6 +409,32 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
+  // regression: #854 a hidden thread saved from a switched-off environment opened by URL
+  it("keeps a switched-off environment's hidden threads hidden", () => {
+    const { registry, threads, snapshotAtom, catalogValueAtom } = makeHarness(
+      [environmentId],
+      ["private"],
+    );
+    const hidden = { ...v2ThreadShell, id: ThreadId.make("hidden-saved"), tags: ["private"] };
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [v2ThreadShell, hidden],
+    });
+    const catalog = registry.get(catalogValueAtom);
+    registry.set(catalogValueAtom, {
+      ...catalog,
+      entries: new Map(
+        Array.from(catalog.entries, ([id, entry]) => [id, { ...entry, enabled: false }]),
+      ),
+    });
+
+    expect([...registry.get(threads.hiddenThreadKeysAtom)]).toEqual([
+      threadKey({ environmentId, threadId: hidden.id }),
+    ]);
+    expect(registry.get(threads.anyEnvironmentHidingAtom)).toBe(true);
+    registry.dispose();
+  });
+
   it("keeps a running thread's quiet row when a family loads ahead of it", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     const runId = RunId.make("run-after-family");

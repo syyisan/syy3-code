@@ -830,7 +830,9 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly idleTimeoutMs?: number;
   readonly events: Stream.Stream<ProviderAdapterV2Event, ProviderAdapterV2Error>;
   /** Manager runtimes broadcast independent subscriptions; adapters may expose only a single-consumer stream. */
-  readonly subscribeEvents?: Effect.Effect<ProviderAdapterV2EventSubscription>;
+  readonly subscribeEvents?: (
+    accept?: (event: ProviderAdapterV2Event) => boolean,
+  ) => Effect.Effect<ProviderAdapterV2EventSubscription>;
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
   /** Root-subscription probe; replacement checks opt in to subagents owned by the live process. */
   readonly hasPendingBackgroundWorkForThread?: (
@@ -853,6 +855,8 @@ export interface ProviderAdapterV2SessionRuntime {
    * resume the conversation, and T3 sees the background work and dev servers it started.
    */
   readonly releaseOnNetworkChange?: Effect.Effect<boolean>;
+  /** A steering interrupt can leave session-owned work that an explicit Stop must end. */
+  readonly closeSessionOnStop?: true;
   readonly getModelContextWindow?: (
     modelSelection: ModelSelection,
     cwd?: string | null,

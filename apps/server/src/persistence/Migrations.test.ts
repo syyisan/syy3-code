@@ -310,6 +310,7 @@ describe("runMigrations", () => {
             return ChildProcessSpawner.makeHandle({
               pid: ChildProcessSpawner.ProcessId(1),
               exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+              exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
               isRunning: Effect.succeed(false),
               kill: () => Effect.void,
               unref: Effect.succeed(Effect.void),
@@ -324,12 +325,12 @@ describe("runMigrations", () => {
         );
         yield* Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
-          yield* runMigrations({ toMigrationInclusive: 188 });
+          yield* runMigrations({ toMigrationInclusive: 191 });
           yield* sql`CREATE TABLE padding(value BLOB)`;
           yield* sql`INSERT INTO padding VALUES (zeroblob(${130 * MiB}))`;
-          yield* runMigrations({ toMigrationInclusive: 189 });
+          yield* runMigrations({ toMigrationInclusive: 192 });
           // Nothing left reads every row, so the next start does not read the file again.
-          yield* runMigrations({ toMigrationInclusive: 189 });
+          yield* runMigrations({ toMigrationInclusive: 192 });
         }).pipe(
           Effect.provide(NodeSqliteClient.layer({ filename })),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

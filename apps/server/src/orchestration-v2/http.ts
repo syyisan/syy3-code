@@ -148,7 +148,12 @@ export const layer = HttpApiBuilder.group(
           options,
         });
         const projects = yield* enrichProjectShells(snapshot.projects);
-        return { ...snapshot, projects, projectIdentities: projectIdentitiesDigest(projects) };
+        return {
+          ...snapshot,
+          eventLogId: applicationEvents.eventLogId,
+          projects,
+          projectIdentities: projectIdentitiesDigest(projects),
+        };
       },
     );
 
@@ -157,11 +162,13 @@ export const layer = HttpApiBuilder.group(
       readonly omitIdleSubagents?: string;
       readonly omitOlderSettled?: string;
       readonly resumeFrom?: string;
+      readonly eventLogId?: string;
     }) => {
       const resumeFrom = query.resumeFrom === undefined ? Number.NaN : Number(query.resumeFrom);
       return loadShellUnlessResumable({
         events: applicationEvents,
         resumeFrom: Number.isSafeInteger(resumeFrom) && resumeFrom >= 0 ? resumeFrom : undefined,
+        eventLogId: query.eventLogId,
         loadSnapshot: loadShellSnapshot({
           omitIdleSubagents: query.omitIdleSubagents === "1",
           omitOlderSettled: query.omitOlderSettled === "1",
@@ -321,6 +328,7 @@ export const layer = HttpApiBuilder.group(
           });
           return {
             snapshotSequence: snapshot.snapshotSequence,
+            eventLogId: applicationEvents.eventLogId,
             ...boundedSnapshotResponseFields({
               bounded,
               compactTurnItems: args.query.compactTurnItems === "1",

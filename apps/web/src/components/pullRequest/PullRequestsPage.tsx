@@ -37,6 +37,8 @@ import {
   pullRequestDiffStatKey,
   pullRequestEntryKey,
   pullRequestListAnsweredEmpty,
+  pullRequestProjectKey,
+  unavailablePullRequestProjects,
   rankPullRequestMatches,
   pullRequestStatsRefreshBatches,
   pullRequestStatsRequestBatches,
@@ -68,7 +70,6 @@ import {
   PullRequestFiltersMenu,
   PullRequestSearchInput,
   pullRequestHostLabel,
-  pullRequestProjectKey,
   type PullRequestFilterOption,
 } from "./PullRequestListFilters";
 import { PullRequestCompactFilterMenu } from "./PullRequestCompactFilterMenu";
@@ -1196,15 +1197,7 @@ export function PullRequestsPage() {
     selectSurfaceInUrl(selectedPullRequestSurface);
   };
 
-  const unavailableProjects = new Map(
-    listErrors.map(
-      (error) =>
-        [
-          pullRequestProjectKey({ id: error.projectId, environmentId: error.environmentId }),
-          error.message,
-        ] as const,
-    ),
-  );
+  const unavailableProjects = unavailablePullRequestProjects(listErrors);
 
   const prefetchEntry = usePullRequestIntentPrefetch((entry) =>
     listedPullRequestsBySurface.has(pullRequestListEntryId(entry)),

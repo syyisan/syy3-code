@@ -154,6 +154,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   const subscriptionCount = yield* SubscriptionRef.make(0);
   const loaderCalls = yield* Ref.make(0);
   const lastSubscribeAfterSequence = yield* Ref.make<number | undefined>(undefined);
+  const lastSubscribeEventLogId = yield* Ref.make<string | undefined>(undefined);
   const lastRequestCompletionMarker = yield* Ref.make(false);
   const lastAcceptBoundedSnapshot = yield* Ref.make<true | undefined>(undefined);
   const lastAcceptCompactTurnItems = yield* Ref.make<true | undefined>(undefined);
@@ -176,6 +177,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   const client = {
     [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input: {
       readonly afterSequence?: number;
+      readonly eventLogId?: string;
       readonly requestCompletionMarker?: true;
       readonly acceptBoundedSnapshot?: true;
       readonly acceptCompactTurnItems?: true;
@@ -183,6 +185,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
       Stream.unwrap(
         Effect.all([
           Ref.set(lastSubscribeAfterSequence, input.afterSequence),
+          Ref.set(lastSubscribeEventLogId, input.eventLogId),
           Ref.set(lastRequestCompletionMarker, input.requestCompletionMarker === true),
           Ref.set(lastAcceptBoundedSnapshot, input.acceptBoundedSnapshot),
           Ref.set(lastAcceptCompactTurnItems, input.acceptCompactTurnItems),
@@ -325,6 +328,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     subscriptionCount,
     loaderCalls,
     lastSubscribeAfterSequence,
+    lastSubscribeEventLogId,
     lastRequestCompletionMarker,
     lastAcceptBoundedSnapshot,
     lastAcceptCompactTurnItems,
@@ -883,6 +887,73 @@ describe("EnvironmentThreads", () => {
       yield* TestClock.adjust("1 minute");
       expect(yield* Ref.get(resumed.loaderCalls)).toBe(1);
       expect(yield* SubscriptionRef.get(resumed.subscriptionCount)).toBe(0);
+    }),
+  );
+
+  it.effect("subscribes with the event log id of the HTTP snapshot it just loaded", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({
+        httpSnapshot: {
+          _tag: "present",
+          snapshot: { snapshotSequence: 12, eventLogId: "log-http", projection: BASE_PROJECTION },
+        },
+      });
+      yield* awaitSubscriptionCount(h, 1);
+      expect(yield* Ref.get(h.lastSubscribeAfterSequence)).toBe(12);
+      expect(yield* Ref.get(h.lastSubscribeEventLogId)).toBe("log-http");
+    }),
+  );
+
+  it.effect("resumes and saves with the event log id that came with its cursor", () =>
+    Effect.gen(function* () {
+      const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {
+        snapshot: undefined,
+        owner: undefined,
+      };
+      const saved = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const h = yield* makeHarness({
+            loadCached: Effect.succeedSome({
+              snapshotSequence: CACHED_SNAPSHOT_SEQUENCE,
+              eventLogId: "log-a",
+              projection: BASE_PROJECTION,
+            }),
+            resumeCache,
+            completionMarker: true,
+          });
+          yield* awaitSubscriptionCount(h, 1);
+          expect(yield* Ref.get(h.lastSubscribeAfterSequence)).toBe(CACHED_SNAPSHOT_SEQUENCE);
+          expect(yield* Ref.get(h.lastSubscribeEventLogId)).toBe("log-a");
+          // The server refused the cursor: its snapshot is older, from another log.
+          const restored = {
+            ...BASE_PROJECTION,
+            thread: { ...BASE_PROJECTION.thread, title: "Restored thread" },
+          };
+          yield* Queue.offer(h.inputs, snapshot(restored, CACHED_SNAPSHOT_SEQUENCE - 1));
+          yield* Queue.offer(h.inputs, { kind: "synchronized", eventLogId: "log-b" });
+          const state = yield* awaitThreadState(
+            h.observed,
+            (value) =>
+              value.status === "live" &&
+              Option.getOrThrow(value.data).thread.title === "Restored thread",
+          );
+          expect(state.sequence).toBe(CACHED_SNAPSHOT_SEQUENCE - 1);
+
+          yield* h.replaceSession;
+          yield* awaitSubscriptionCount(h, 2);
+          expect(yield* Ref.get(h.lastSubscribeAfterSequence)).toBe(CACHED_SNAPSHOT_SEQUENCE - 1);
+          expect(yield* Ref.get(h.lastSubscribeEventLogId)).toBe("log-b");
+          return h.savedThreads;
+        }),
+      );
+      expect((yield* Ref.get(saved)).at(-1)).toMatchObject({
+        snapshotSequence: CACHED_SNAPSHOT_SEQUENCE - 1,
+        eventLogId: "log-b",
+      });
+
+      const reopened = yield* makeHarness({ resumeCache });
+      yield* awaitSubscriptionCount(reopened, 1);
+      expect(yield* Ref.get(reopened.lastSubscribeEventLogId)).toBe("log-b");
     }),
   );
 
