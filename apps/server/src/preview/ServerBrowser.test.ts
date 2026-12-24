@@ -1690,6 +1690,55 @@ it.effect("keeps a tab's zoom when its viewer resizes", () =>
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("a recording of a zoomed page scales its cursor by the page's CSS width", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const { tabId } = yield* manager.open({
+        threadId: scope.thread.threadId,
+        runtime: "server",
+        zoomFactor: 1.5,
+      });
+      const encoder = makeEncoderPage();
+      encoderPageOverride = encoder as unknown as Page;
+      yield* broker.invoke({ scope, tabId, operation: "recordingStart", input: {} });
+      const width = contexts[0]!.page.viewportSize()!.width;
+      const frames = encoder.evaluate.mock.calls.flatMap(([, input]) =>
+        Array.isArray(input) && typeof input[0] === "string" ? [input[1]] : [],
+      );
+      expect(frames[0]).toBe(Math.round(width / 1.5));
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("saves the recorded frames when the screencast never answers its stop", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const fs = yield* FileSystem.FileSystem;
+      yield* broker.invoke({ scope, tabId, operation: "recordingStart", input: {} });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      const stops = yield* Queue.unbounded<void>();
+      const session = contexts[0]!.sessions.at(-1)!;
+      const send = session.send.getMockImplementation()!;
+      session.send.mockImplementation((method, input) => {
+        if (method !== "Page.stopScreencast") return send(method, input);
+        Queue.offerUnsafe(stops, undefined);
+        return Promise.withResolvers<Record<string, unknown>>().promise;
+      });
+      const stopping = yield* broker
+        .invoke<{ path: string }>({ scope, tabId, operation: "recordingStop", input: {} })
+        .pipe(Effect.forkScoped);
+      yield* Queue.take(stops);
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(2_000));
+      const artifact = yield* Fiber.join(stopping);
+      expect(yield* fs.readFileString(artifact.path)).toBe("frame");
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("a new frame cap restarts the screencast for the same viewer, which keeps control", () =>
   Effect.scoped(
     Effect.gen(function* () {
