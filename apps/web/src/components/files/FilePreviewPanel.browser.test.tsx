@@ -143,8 +143,9 @@ vi.mock(import("./OfficeFilePreview"), () => ({
 }));
 vi.mock(import("./FileBreadcrumbs"), () => ({ FileBreadcrumbs: () => <></> }));
 vi.mock(import("./FileBrowserPanel"), () => ({
-  default: () => (
+  default: ({ onRefreshSelectedFile }) => (
     <div role="tree">
+      <button type="button" aria-label="Refresh workspace files" onClick={onRefreshSelectedFile} />
       <button type="button" role="treeitem" data-item-path="src/">
         src
       </button>
@@ -1199,6 +1200,29 @@ describe("workspace document previews", () => {
     await screen.rerender(documentPreview("mutation-2", "revision-2"));
 
     await expect.element(preview).toHaveTextContent("/assets/report.docx?mint=2");
+  });
+});
+
+describe("workspace image previews", () => {
+  it("keeps an unchanged image loaded across commands and reloads it on refresh", async () => {
+    using _settings = setup();
+    localStorage.setItem("t3code.fileExplorerOpen", "true");
+    state.assetUrl = {
+      _tag: "Success",
+      url: "/favicon-16x16.png",
+      expiresAt: Number.MAX_SAFE_INTEGER,
+      fileRevision: "revision-1",
+    };
+    const image = () => screen.container.querySelector("img[src^='/favicon-16x16.png']");
+    await using screen = await render(filePreview("diagram.png", "mutation-1"));
+    await vi.waitFor(() => expect(image()).not.toBeNull(), { timeout: 5_000 });
+    const loaded = image();
+
+    await screen.rerender(filePreview("diagram.png", "mutation-2"));
+    expect(image(), "an unchanged image was remounted").toBe(loaded);
+
+    await userEvent.click(screen.getByRole("button", { name: "Refresh workspace files" }));
+    await vi.waitFor(() => expect(image()).not.toBe(loaded));
   });
 });
 
