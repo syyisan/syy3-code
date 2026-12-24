@@ -2052,6 +2052,58 @@ it.layer(layerTest)("ThreadSearch.searchThreads", (it) => {
       assert.deepEqual(yield* found("渓谷"), []);
     }),
   );
+
+  it.effect("finds words of a message that stores kana voicing marks apart", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const sql = yield* SqlClient.SqlClient;
+      const project = ProjectId.make("project:taken-apart");
+      yield* createProject(project);
+      const text = "このパッケージのバグを直す 部署";
+      const composed = ThreadId.make("thread:composed");
+      const apart = ThreadId.make("thread:apart");
+      yield* Effect.forEach(
+        [
+          thread(composed, project),
+          message(composed, "composed", "user", text),
+          thread(apart, project),
+          message(apart, "apart", "user", text.normalize("NFD")),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+      const assertFound = Effect.forEach(
+        [
+          "バグ",
+          "パッケージ",
+          "バグを直す",
+          "このパッケージ バグを直す",
+          '"このパッケージのバグを直す 部署"',
+          // Beside a two-character word, the longer one is checked as a substring.
+          "部署 パッケージ",
+          "部署 パ",
+          "パッケージ".normalize("NFD"),
+        ],
+        (query) =>
+          search.search({ query }).pipe(
+            Effect.map(({ matches }) =>
+              assert.sameMembers(
+                matches.map((match) => match.threadId),
+                [composed, apart],
+                query,
+              ),
+            ),
+          ),
+        { discard: true },
+      );
+      yield* assertFound;
+      // A voicing mark still tells two words apart.
+      assert.deepEqual((yield* search.search({ query: "ハッケーシ" })).matches, []);
+      yield* sql`DROP TABLE orchestration_v2_message_search`;
+      yield* assertFound;
+    }),
+  );
 });
 
 it.effect("starts snippets a few words before the match so one line shows it", () =>

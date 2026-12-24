@@ -95,6 +95,8 @@ const SearchRequest = Schema.Struct({
         token: Schema.String,
         asciiToken: Schema.optional(Schema.String),
         accentInsensitive: Schema.String,
+        /** The token as text stored with separate kana voicing marks spells it. */
+        decomposed: Schema.optional(Schema.String),
         needsGlob: Schema.Boolean,
       }),
     ),
@@ -166,6 +168,19 @@ function shortTokenSpellings(token: string): ReadonlyArray<string> {
   return [...new Set(spellings.flatMap((spelling) => [spelling, spelling.normalize("NFC")]))];
 }
 
+/**
+ * `token` as a message that stores kana voicing marks apart spells it, as macOS file names do:
+ * "ハ" and a mark for "バ". The index keeps those marks, unlike Latin accents. Undefined when
+ * the token has none.
+ */
+function decomposedToken(token: string): string | undefined {
+  const decomposed = Array.from(token, (character) => {
+    const parts = character.normalize("NFD");
+    return /[\u3099\u309a]/.test(parts) ? parts : character;
+  }).join("");
+  return decomposed === token ? undefined : decomposed;
+}
+
 // Latin-1 Supplement and Extended-A/B/Additional letters that fold to ASCII,
 // including Romanian and Vietnamese letters SQLite's lower() leaves alone.
 const accentedForms = Map.groupBy(
@@ -214,8 +229,10 @@ function buildMessageSearch(
 ): Omit<typeof SearchRequest.Type, "projectIds" | "excludedThreadIds"> | null {
   const { long, short, words, exact } = messageSearchTokens(query);
   if (long.length === 0) return null;
-  const quoted = (tokens: ReadonlyArray<string>) =>
-    tokens.map((token) => `"${token.replaceAll('"', '""')}"`).join(" ");
+  const phrase = (token: string) => `"${token.replaceAll('"', '""')}"`;
+  const quoted = (tokens: ReadonlyArray<string>) => tokens.map(phrase).join(" ");
+  const inForm = (tokens: ReadonlyArray<string>, decomposed: boolean) =>
+    decomposed ? tokens.map((token) => decomposedToken(token) ?? token) : tokens;
   const indexed = hasIndex && long.every((token) => Array.from(token).length >= 3);
   // A two-character CJK word is too short for trigrams, so such a query reads the pair index
   // for its CJK words: a message holding one holds each pair of its letters. A pair is the
@@ -225,15 +242,32 @@ function buildMessageSearch(
     Array.from({ length: word.length - 1 }, (_, index) => word.slice(index, index + 2)),
   );
   const narrowing = short.filter(isLatinSubstringToken);
-  const phrases = quoted(long);
   // An exact query's words sit together, so the index reads only hits that hold them that
   // close. The distance covers the widest phrase the matcher accepts, so it never drops a match.
-  const near =
+  const near = (decomposed: boolean) =>
+    `NEAR(${quoted(inForm(long, decomposed))}, ${
+      inForm(words, decomposed).join(" ").length +
+      (words.length - 1) * (EXACT_PHRASE_GAP + PHRASE_WORD_ACCENTS)
+    })`;
+  const hasDecomposed = long.some((token) => decomposedToken(token) !== undefined);
+  // NEAR takes no alternatives inside it, so an exact query is asked in each form as a whole.
+  const match =
     exact && long.length > 1
-      ? words.join(" ").length + (words.length - 1) * (EXACT_PHRASE_GAP + PHRASE_WORD_ACCENTS)
-      : null;
+      ? hasDecomposed
+        ? `${near(false)} OR ${near(true)}`
+        : near(false)
+      : hasDecomposed
+        ? long
+            .map((token) => {
+              const decomposed = decomposedToken(token);
+              return decomposed === undefined
+                ? phrase(token)
+                : `(${phrase(token)} OR ${phrase(decomposed)})`;
+            })
+            .join(" AND ")
+        : quoted(long);
   return {
-    match: !indexed ? null : near === null ? phrases : `NEAR(${phrases}, ${near})`,
+    match: indexed ? match : null,
     cjkMatch: cjkPairs.length === 0 ? null : quoted(cjkPairs),
     // The matcher drops most hits that hold a phrase's words but not together, so a
     // phrase reads every candidate: the newest ones would otherwise hide an older match.
@@ -251,6 +285,7 @@ function buildMessageSearch(
             ).join("")
           : undefined,
       accentInsensitive: accentInsensitiveGlob(token),
+      decomposed: decomposedToken(token),
       needsGlob: Array.from(token).some(
         (char) => ACCENTED_LATIN.has(char) || (NON_ASCII.test(char) && char.toUpperCase() !== char),
       ),
@@ -480,6 +515,13 @@ export const messageHitsQuery = (
   const indexMatch = cjkMatch ?? match;
   const substringMissWithGlob = sql`
     instr(lower(message.text), json_extract(substring.value, '$.token')) = 0
+      ${
+        substrings.includes('"decomposed":')
+          ? sql`AND coalesce(
+              instr(lower(message.text), json_extract(substring.value, '$.decomposed')), 0
+            ) = 0`
+          : sql``
+      }
       AND NOT (
         (json_extract(substring.value, '$.needsGlob') OR ${sql.literal(MESSAGE_HOLDS_ACCENTED_LATIN)})
         AND message.text GLOB json_extract(substring.value, '$.accentInsensitive')
