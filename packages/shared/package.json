@@ -367,6 +367,10 @@
       "types": "./src/composerContextReferences.ts",
       "import": "./src/composerContextReferences.ts"
     },
+    "./questionAnswers": {
+      "types": "./src/questionAnswers.ts",
+      "import": "./src/questionAnswers.ts"
+    },
     "./diffExcerpt": {
       "types": "./src/diffExcerpt.ts",
       "import": "./src/diffExcerpt.ts"
@@ -674,10 +678,6 @@
     "./markdownClipboard": {
       "types": "./src/markdownClipboard.ts",
       "import": "./src/markdownClipboard.ts"
-    },
-    "./scriptNumber": {
-      "types": "./src/scriptNumber.ts",
-      "import": "./src/scriptNumber.ts"
     },
     "./url": {
       "types": "./src/url.ts",

@@ -1,7 +1,12 @@
 import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useAtomValue } from "@effect/atom-react";
 import { decodeMsg, useGT, useMessages } from "gt-react";
 import { SettingsIcon } from "lucide-react";
 
+import { composerRequiresModifier } from "../composer-logic";
+import { useClientSettings } from "../hooks/useSettings";
+import { shortcutContextForCommand } from "../keybindings";
+import { primaryServerKeybindingsAtom } from "../state/server";
 import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "./CommandPalette.logic";
 import { settingsForThisPlatform, SETTINGS_SECTION_LABELS } from "./settings/settingsSearch";
 import { useAvailableSettingsSearchItems } from "./settings/useAvailableSettingsSearchItems";
@@ -21,6 +26,10 @@ export function useCommandPaletteSettingsItems(
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   const availableSettingsSearchItems = useAvailableSettingsSearchItems();
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const requiresModifier = useClientSettings((settings) =>
+    composerRequiresModifier(settings.sendShortcut, ""),
+  );
   if (!searching) return NO_SETTINGS_ITEMS;
   return settingsForThisPlatform(availableSettingsSearchItems).map((item) => ({
     kind: "action",
@@ -36,6 +45,14 @@ export function useCommandPaletteSettingsItems(
       section: messages(SETTINGS_SECTION_LABELS[item.to]),
     }),
     ...(item.secondary ? { secondary: true } : {}),
+    ...(item.keybindingCommand
+      ? {
+          shortcutCommand: item.keybindingCommand,
+          shortcutContext: shortcutContextForCommand(keybindings, item.keybindingCommand, {
+            context: { composerRequiresModifier: requiresModifier },
+          }),
+        }
+      : {}),
     icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
     run: async () => {
       await navigate({
