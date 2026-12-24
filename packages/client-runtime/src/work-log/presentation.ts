@@ -498,7 +498,7 @@ export function latestRunningWork<T>(
     const entry = runningEntryOf(item);
     if (entry === null) continue;
     const action = toolGroupAction(entry);
-    const lookup = action === "read" || action === "file-search" || action === "code-search";
+    const lookup = action === "read" || action === "code-search";
     if (latest === undefined) {
       if (!lookup) return item;
       latest = item;
