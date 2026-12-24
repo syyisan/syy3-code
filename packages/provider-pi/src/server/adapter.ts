@@ -585,7 +585,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       // A relative --session-dir yields a cwd-relative sessionFile; a moved thread must still find it.
       const stateSessionFile = (stateData: unknown) => {
         const file = recordString(stateData, "sessionFile");
-        return file === undefined ? undefined : path.resolve(cwd, file);
+        return file === undefined || path.isAbsolute(file) ? file : path.resolve(cwd, file);
       };
       // A workspace handoff restarts Pi in a new cwd, but the session header still names the old one.
       const sessionHeaderNamesCwd = Effect.fnUntraced(function* (sessionFile: string) {
@@ -4049,7 +4049,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           const alreadyOnResumeFile =
             resumeId != null &&
             liveSessionFile !== undefined &&
-            liveSessionFile === path.resolve(cwd, resumeId);
+            path.resolve(cwd, liveSessionFile) === path.resolve(cwd, resumeId);
           if (!alreadyOnResumeFile && (resumeId != null || needsNewSession)) {
             if (pendingWake !== null) {
               return yield* protocolError(
