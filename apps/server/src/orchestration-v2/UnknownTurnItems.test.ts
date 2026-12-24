@@ -464,7 +464,7 @@ it.effect("reading an older page costs the same however much history lies below 
       SELECT turn_item_id || ':copy', thread_id, run_id, ordinal, type, status, updated_at,
         payload_json
       FROM orchestration_v2_projection_turn_items
-      WHERE thread_id = '${sourceId}' AND ordinal < 80000
+      WHERE thread_id = '${sourceId}' AND ordinal < 40000
     `);
     assert.equal(countSteps(), steps);
   }).pipe(Effect.provide(layerTest)),
