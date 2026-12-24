@@ -25,24 +25,40 @@ unreadable settings with defaults.
 
 ## Agents
 
-syy3code lists the agents it found on the computer first, ready ones on top.
-**Add more agents** lists every other agent syy3code supports, A to Z. When no agent
-is found, it reads **Set up an agent** and opens by itself:
+Claude Code, Codex, and Antigravity are always listed first, whatever their state. Other agents
+found on the computer follow, ready ones on top. **Add more agents** lists every other agent
+syy3code supports, A to Z.
 
-- **Turn on** enables an agent that is off on this computer, including one only
+**Set up** opens one agent and walks you through numbered steps. Only one agent is open at a time.
+
+1. **Install** runs the vendor's own installer on the computer you are setting up. The agent's row
+   names the vendor and the command first; the installer starts as soon as you select **Set up**,
+   and it may also change your shell profile. The step is skipped when the CLI is already installed.
+2. **Sign in**: press **Open** to open the vendor's sign-in page in a new tab. Nothing opens until
+   you press it.
+3. **Paste the code**: when the page shows a code, paste it and press **Finish**. On the same
+   computer the page finishes the sign-in by itself, so there is no third step.
+
+Codex on another device shows a code instead: copy it, then enter it on the page that **Open**
+shows. **Other ways to sign in** lists other methods, such as an API key, and a terminal.
+A Codex that uses a ChatGPT account connection signs in under **Settings → Providers** instead.
+**Cancel** stops the agent's install or sign-in. Setting up an agent needs permission to manage
+providers on that computer.
+
+- **Set up all** installs every agent that is not ready at the same time, then opens them one by
+  one. When one is ready, the next one opens. It leaves out agents syy3code is still checking.
+- On a computer that cannot install or sign in for you, such as one with an older server, the step
+  opens a terminal with the command typed in.
+- **Turn on** enables another agent that is off on this computer, including one only
   some projects use. syy3code then checks whether it is installed and signed in.
-- For Claude Code, **Install** or **Sign in** opens a terminal with the correct
-  command ready to run. Install uses the vendor's own installer, which keeps
-  **Update now** working in Settings.
-- For Codex, **Set up** offers sign-in with your ChatGPT account or your own
-  Codex CLI. **Use existing CLI** opens the terminal to install or sign in, and
-  **Continue with ChatGPT** stays available until Codex is signed in.
 - When syy3code knows an installed version does not work with it, **Update** opens
   the agent in **Settings → Providers**, which shows the version to use and updates it
   when it can.
 - Other agents, and agents that could not load, open their page in
   **Settings → Providers**.
 - **Browse** opens the ACP Registry for more agents.
+- When an agent is not installed or not signed in, its banner in a chat offers **Set up**, which
+  opens this page at that agent. Nothing runs until you select **Set up** there.
 
 On the desktop app, when the folder of the `syy3code` command is not on your `PATH`,
 **Add to PATH** adds one line to your shell's startup file.
@@ -51,8 +67,9 @@ The setup terminal uses the home directory and environment configured for the
 provider instance. Sensitive values remain redacted in Settings and
 terminal metadata while the terminal process can use them.
 
-**Start** waits for one ready agent. Select **Start without an agent** to finish
-without one. Checked projects are still imported.
+Projects and the phone open once one agent is ready. **Start** waits for that too. Select
+**Start without an agent** to finish without one; projects you checked earlier are kept for the
+next time you open the page.
 
 ## Phone
 

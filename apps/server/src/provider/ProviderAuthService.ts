@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FiberMap from "effect/FiberMap";
 import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -83,6 +84,9 @@ export const makeProviderAuthService = Effect.gen(function* () {
     ProviderInstanceId,
     { readonly flowId: string | null; readonly signedOutBefore: boolean }
   >();
+
+  // Refreshes that follow a credential change, one per instance that changed it.
+  const peerRefreshes = yield* FiberMap.make<ProviderInstanceId>();
 
   const getAuthInstance = Effect.fn("ProviderAuthService.getAuthInstance")(function* (
     instanceId: ProviderInstanceId,
@@ -211,6 +215,33 @@ export const makeProviderAuthService = Effect.gen(function* () {
     }
   });
 
+  // The controller re-checks only its own instance. The others on the same sign-in keep their
+  // cached status for minutes, so they are re-checked too.
+  const refreshPeers = Effect.fn("ProviderAuthService.refreshPeers")(function* (
+    instanceId: ProviderInstanceId,
+    binding: ProviderAuthController["credentialBinding"],
+  ) {
+    if (!binding) return;
+    yield* Effect.forEach(
+      (yield* registry.listInstances).filter(
+        (instance) =>
+          instance.instanceId !== instanceId &&
+          instance.auth?.credentialBinding?.key === binding.key &&
+          instance.auth.credentialBinding.owner === binding.owner,
+      ),
+      (instance) =>
+        (instance.invalidateCaches ?? Effect.void).pipe(
+          Effect.andThen(instance.snapshot.refresh),
+          Effect.ignoreCause({ log: true }),
+        ),
+      { discard: true },
+    );
+  });
+  const refreshPeersInBackground = (instanceId: ProviderInstanceId, auth: ProviderAuthController) =>
+    FiberMap.run(peerRefreshes, instanceId, refreshPeers(instanceId, auth.credentialBinding)).pipe(
+      Effect.asVoid,
+    );
+
   const checkSharedBinding = Effect.fnUntraced(function* (
     instanceId: ProviderInstanceId,
     operation: "start" | "logout" | "removeMethod",
@@ -281,12 +312,28 @@ export const makeProviderAuthService = Effect.gen(function* () {
             input.callbackMode,
           );
           // Starting again while a sign-in runs rejoins the same flow.
-          if (lastAttempts.get(input.instanceId)?.flowId !== state.flowId)
+          if (lastAttempts.get(input.instanceId)?.flowId !== state.flowId) {
             lastAttempts.set(input.instanceId, {
               flowId: state.flowId,
               // Unknown is no proof: until the first check, the account may well be signed in.
               signedOutBefore: before.auth.status === "unauthenticated",
             });
+            // A sign-in that failed can still have changed the account, so any end counts.
+            yield* FiberMap.run(
+              peerRefreshes,
+              input.instanceId,
+              auth.subscribe(ownerSessionId).pipe(
+                Stream.filter(
+                  (current) =>
+                    current.flowId !== state.flowId ||
+                    current.phase === "succeeded" ||
+                    current.phase === "failed",
+                ),
+                Stream.runHead,
+                Effect.andThen(refreshPeers(input.instanceId, auth.credentialBinding)),
+              ),
+            );
+          }
           return state;
         }),
       );
@@ -308,7 +355,10 @@ export const makeProviderAuthService = Effect.gen(function* () {
     }),
     cancel: Effect.fn("ProviderAuthService.cancel")(function* (input, ownerSessionId) {
       const auth = yield* getController(input.instanceId, "cancel");
-      return yield* auth.cancel(ownerSessionId, input.flowId);
+      const state = yield* auth.cancel(ownerSessionId, input.flowId);
+      // The CLI has stopped only now, and it can have saved an account before that.
+      yield* refreshPeersInBackground(input.instanceId, auth);
+      return state;
     }),
     removeMethod: Effect.fn("ProviderAuthService.removeMethod")(function (input) {
       return credentialChanges.withPermit(
@@ -331,7 +381,9 @@ export const makeProviderAuthService = Effect.gen(function* () {
           const auth = yield* getController(input.instanceId, "logout");
           yield* checkSharedBinding(input.instanceId, "logout", auth);
           lastAttempts.delete(input.instanceId);
-          return yield* auth.logout(stopSessions(input.instanceId, auth.credentialBinding));
+          return yield* auth
+            .logout(stopSessions(input.instanceId, auth.credentialBinding))
+            .pipe(Effect.ensuring(refreshPeersInBackground(input.instanceId, auth)));
         }),
       );
     }),
@@ -374,7 +426,9 @@ export const makeProviderAuthService = Effect.gen(function* () {
             if (!auth.isLogoutPrompt?.(input.text, input.hasAttachments)) return false;
             yield* checkSharedBinding(input.instanceId, "logout", auth);
             lastAttempts.delete(input.instanceId);
-            yield* auth.logout(stopSessions(input.instanceId, auth.credentialBinding));
+            yield* auth
+              .logout(stopSessions(input.instanceId, auth.credentialBinding))
+              .pipe(Effect.ensuring(refreshPeersInBackground(input.instanceId, auth)));
             return true;
           }),
         );

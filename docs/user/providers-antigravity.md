@@ -6,9 +6,13 @@ which models and account access are available through this agent.
 
 ## Set up Antigravity
 
-On web or desktop, open **Settings > Providers**, choose the environment that runs
-your project, and enable Antigravity. If that environment has no compatible `agy`
-on `PATH`, install the managed runtime there. Then choose
+Select **Set up** next to Antigravity on the [Welcome page](./welcome-page.md#agents). It turns
+Antigravity on, installs Google's Antigravity CLI, then starts Google sign-in. If Google's
+installer fails or your platform has none, syy3code downloads its managed runtime instead.
+
+To set it up from Settings on web or desktop, open **Settings > Providers**, choose the
+environment that runs your project, and enable Antigravity. If that environment has no compatible
+`agy` on `PATH`, install the managed runtime there. Then choose
 **Sign in** and complete the browser sign-in. Wait for syy3code to confirm
 account access and load models before starting a thread. Once the runtime is installed,
 you can also sign in from **Settings > Providers** in the mobile app.

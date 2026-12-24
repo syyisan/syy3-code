@@ -40,6 +40,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
@@ -541,6 +542,50 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         version: "2.1.219",
         auth: { status: "authenticated" },
       });
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live("keeps a Claude sign-out that worked when the check after it dies", () =>
+    Effect.gen(function* () {
+      if (yield* HostProcess.isWindows) return;
+
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-signout-" });
+      const binaryPath = `${home}/claude`;
+      yield* fs.writeFileString(
+        binaryPath,
+        `#!/bin/sh\ncase "$1 $2" in "auth logout") touch '${home}/signed-out' ;; *) exit 1 ;; esac\n`,
+        { mode: 0o755 },
+      );
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      let checksAfterSignOut = 0;
+      const claudeId = ProviderInstanceId.make("claude_sign_out");
+      const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
+        drivers: [ClaudeDriver],
+        configMap: {
+          [claudeId]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: true,
+            config: makeClaudeConfig({ enabled: true, binaryPath, homePath: home }),
+          },
+        },
+      }).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make((command) =>
+            Effect.flatMap(fs.exists(`${home}/signed-out`).pipe(Effect.orDie), (signedOut) => {
+              if (!signedOut) return spawner.spawn(command);
+              checksAfterSignOut++;
+              return Effect.die("The check died.");
+            }),
+          ),
+        ),
+      );
+      const claude = yield* registry.getInstance(claudeId);
+
+      const state = yield* claude!.auth!.logout(Effect.void);
+      expect(checksAfterSignOut).toBeGreaterThan(0);
+      expect(state).toMatchObject({ phase: "idle", message: "Signed out of Claude Code." });
     }).pipe(Effect.provide(layerTest)),
   );
 
