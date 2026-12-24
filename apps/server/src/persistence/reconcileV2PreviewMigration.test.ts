@@ -146,6 +146,7 @@ describe("V2 preview upgrade", () => {
         [189, "RunUpdatedEventIndex"],
         [190, "ScheduledTaskSendMode"],
         [191, "WorkflowStepMessage"],
+        [192, "TurnItemFoldPlanningIndexes"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -335,6 +336,7 @@ describe("V2 preview upgrade", () => {
         [189, "RunUpdatedEventIndex"],
         [190, "ScheduledTaskSendMode"],
         [191, "WorkflowStepMessage"],
+        [192, "TurnItemFoldPlanningIndexes"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
