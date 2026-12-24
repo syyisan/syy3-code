@@ -248,6 +248,8 @@ export class PullRequestService extends Context.Service<
     readonly checks: (
       input: PullRequestRef,
     ) => Effect.Effect<PullRequestChecks | null, PullRequestError>;
+    /** A dedicated checks read can stand in for host events while CI runs. */
+    readonly pollsChecks: (kind: SourceControlProviderKind) => Effect.Effect<boolean>;
     readonly watchFingerprint: (
       input: PullRequestRef,
     ) => Effect.Effect<ProviderChangeRequestWatchFingerprint | null, PullRequestError>;
@@ -255,7 +257,8 @@ export class PullRequestService extends Context.Service<
       input: PullRequestRef,
     ) => Effect.Effect<PullRequestActivity, PullRequestError>;
     /** Emits when the host reports a change; empty where the host has no event feed. */
-    readonly changes: (input: PullRequestRef) => Stream.Stream<void>;
+    /** Resolves the project when run, so a caller's shared project reads cover it. */
+    readonly changes: (input: PullRequestRef) => Effect.Effect<Stream.Stream<void>>;
     /** Whether the project's checkout is on a forge T3 reads change requests from. */
     readonly servesProject: (projectId: ProjectId) => Effect.Effect<boolean>;
     /** The project as `servesProject` sees it: identity resolved, its forge refined. */
@@ -924,7 +927,12 @@ export const make = Effect.gen(function* () {
       const key = JSON.stringify([filter.projectId, filter.projectIds, filter.host]);
       const existing = shared.reads.get(key);
       if (existing !== undefined) return existing;
-      return Effect.cached(readWorkspaceProjects(filter)).pipe(
+      return Effect.cached(
+        readWorkspaceProjects(filter).pipe(
+          // Drop a failed read before any waiter sees it, so the next lookup reads again.
+          Effect.tapCause(() => Effect.sync(() => shared.reads.delete(key))),
+        ),
+      ).pipe(
         Effect.tap((read) => Effect.sync(() => shared.reads.set(key, read))),
         Effect.flatten,
       );
@@ -1189,20 +1197,18 @@ export const make = Effect.gen(function* () {
     );
 
   const changes: PullRequestService["Service"]["changes"] = (input) =>
-    Stream.unwrap(
-      requireProject(input).pipe(
-        Effect.map((project) =>
-          project.api.changeRequestEvents === undefined
-            ? Stream.empty
-            : project.api.changeRequestEvents({
-                cwd: project.project.workspaceRoot,
-                repository: project.repository,
-                host: project.host,
-                number: input.number,
-              }),
-        ),
-        Effect.orElseSucceed(() => Stream.empty),
+    requireProject(input).pipe(
+      Effect.map((project) =>
+        project.api.changeRequestEvents === undefined
+          ? Stream.empty
+          : project.api.changeRequestEvents({
+              cwd: project.project.workspaceRoot,
+              repository: project.repository,
+              host: project.host,
+              number: input.number,
+            }),
       ),
+      Effect.orElseSucceed(() => Stream.empty),
     );
 
   // Access can change after page load; recheck every write.
@@ -4235,6 +4241,12 @@ export const make = Effect.gen(function* () {
     refreshAfterTurn,
     detail: credentialCached(detail),
     checks: credentialCached((input) => Cache.get(checksCache, refCacheKey(input))),
+    pollsChecks: Effect.fn("PullRequestService.pollsChecks")((kind) =>
+      Effect.sync(() => {
+        const api = registry.get(kind);
+        return api?.changeRequestEvents === undefined && api?.getChangeRequestChecks !== undefined;
+      }),
+    ),
     watchFingerprint: credentialCached((input) =>
       Cache.get(watchFingerprintCache, refCacheKey(input)),
     ),

@@ -9,6 +9,7 @@ import {
   type ThreadPullRequestSnapshot,
   type ThreadPullRequestStack,
 } from "@t3tools/contracts";
+import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import {
@@ -219,6 +220,15 @@ function siblingChangeRequestUrl(url: string, number: number): string | null {
   });
 }
 
+/** The host's address for the pull request, when it differs from the one the link was given. */
+function hostUrlFor(link: ThreadPullRequestLink, summary: PullRequestSummary): string | null {
+  const url = canonicalizeGitCafePullRequestUrl(summary.url);
+  if (url === link.url) return null;
+  return sourceControlDefinitions.parseChangeRequestUrl(url)?.link.number === link.number
+    ? url
+    : null;
+}
+
 function snapshotFieldsOf(summary: PullRequestSummary): SnapshotFields {
   return {
     state: summary.state,
@@ -344,6 +354,19 @@ function isUnsettled(thread: ProjectionStore.ProjectionThreadPullRequests): bool
   return thread.settledOverride !== "settled" && thread.settledAt === null;
 }
 
+// A side chat's unwatched copy of its parent's link (same linkedAt) syncs only while the parent does.
+function isActiveEntry(entry: LinkEntry, group: ReadonlyArray<LinkEntry>): boolean {
+  if (!isUnsettled(entry.thread)) return false;
+  const { lineage } = entry.thread;
+  if (lineage.sideChat !== true || entry.link.watch !== undefined) return true;
+  const parent = group.find(
+    (candidate) =>
+      candidate.thread.id === lineage.parentThreadId &&
+      candidate.link.linkedAt === entry.link.linkedAt,
+  );
+  return parent === undefined || isActiveEntry(parent, group);
+}
+
 export class PullRequestSyncReactor extends Context.Service<
   PullRequestSyncReactor,
   {
@@ -380,7 +403,7 @@ export const make = Effect.gen(function* () {
   const isDue = (key: string, entries: ReadonlyArray<LinkEntry>, nowMs: number): boolean => {
     if ((failedReads.get(key)?.retryAtMs ?? 0) > nowMs) return false;
     if (requested.has(key)) return true;
-    const active = entries.filter((entry) => isUnsettled(entry.thread));
+    const active = entries.filter((entry) => isActiveEntry(entry, entries));
     if (active.length === 0) return false;
     const last = lastSyncedAt.get(key);
     const sinceLastMs = last === undefined ? Number.POSITIVE_INFINITY : nowMs - last;
@@ -454,12 +477,14 @@ export const make = Effect.gen(function* () {
       entry: LinkEntry,
       hostFields: SnapshotFields,
       fetchedStack: { readonly stack: ThreadPullRequestStack | null } | null,
-      provider: PullRequestSummary["provider"],
+      summary: PullRequestSummary,
     ) {
       const { thread, link } = entry;
-      const fields = withKnownMergeability(link.snapshot, hostFields, provider);
+      const fields = withKnownMergeability(link.snapshot, hostFields, summary.provider);
       const nextStack = fetchedStack === null ? link.stack : fetchedStack.stack;
+      const url = hostUrlFor(link, summary);
       const changed =
+        url !== null ||
         link.snapshot === null ||
         !snapshotFieldsEqual(link.snapshot, fields) ||
         !stacksEqual(link.stack, nextStack);
@@ -480,15 +505,15 @@ export const make = Effect.gen(function* () {
         ) {
           continue;
         }
-        const url = siblingChangeRequestUrl(link.url, layer.number);
-        if (url === null) continue;
+        const layerUrl = siblingChangeRequestUrl(url ?? link.url, layer.number);
+        if (layerUrl === null) continue;
         const uuid = yield* random.uuidV4();
         yield* engine.dispatch({
           type: "thread.pull-request.link",
           commandId: CommandId.make(`server:pr-stack-link:${thread.id}:${uuid}`),
           threadId: thread.id,
           ...layerKey,
-          url,
+          url: layerUrl,
           source: "stack",
         });
         linkedThisSweep.add(dedupeKey);
@@ -502,6 +527,7 @@ export const make = Effect.gen(function* () {
           host: normalizeThreadPullRequestKey(link).host,
           repository: link.repository,
           number: link.number,
+          ...(url !== null && { url }),
           snapshot: { ...fields, syncedAt: nowIso },
           stack: nextStack,
         });
@@ -612,7 +638,7 @@ export const make = Effect.gen(function* () {
       yield* Effect.forEach(
         entries,
         (entry) =>
-          syncEntry(entry, fields, fetchedStack, summary.provider).pipe(
+          syncEntry(entry, fields, fetchedStack, summary).pipe(
             persistence.withPermits(1),
             Effect.catchCause((cause) => {
               if (!Cause.hasInterruptsOnly(cause)) retryStacks.add(key);
@@ -795,15 +821,16 @@ export const make = Effect.gen(function* () {
     function* (threadId: ThreadId, item: CommandExecution) {
       if (isOrchestrationV2WorkActive(item.status) || !isPushCommand(item.input)) return;
       const threads = yield* projections.getThreadsWithPullRequests(threadId);
-      const answered = threads.some((thread) =>
-        (thread.pullRequests ?? []).some((link) => link.watch?.checksPending !== undefined),
+      const watching = threads.some((thread) =>
+        thread.pullRequests?.some((link) => link.watch !== undefined),
       );
-      if (!answered) return;
+      if (!watching) return;
       yield* engine.dispatch({
         type: "thread.pull-request-watch.checks-reopen",
         // Stable per command, so a repeated settlement clears an answer read since only once.
         commandId: CommandId.make(`server:pr-push-checks:${threadId}:${item.id}`),
         threadId,
+        afterPush: true,
       });
     },
     (effect, threadId) =>
