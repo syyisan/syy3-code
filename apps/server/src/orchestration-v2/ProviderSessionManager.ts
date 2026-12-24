@@ -379,6 +379,8 @@ interface LiveSessionEntry {
   /** Increases with every open, so a late release can tell a replacement took its session id. */
   readonly openGeneration: number;
   readonly idleGeneration: number;
+  /** Threads still attaching. An idle release leaves the session to the last one, which restarts it. */
+  readonly attachesInProgress: number;
   readonly busyTurns: ReadonlySet<string>;
   readonly idleFiber: Fiber.Fiber<void, never> | null;
   readonly pinnedSinceMs: number | null;
@@ -1908,6 +1910,7 @@ export const layerWithOptions = (
           if (
             entry === undefined ||
             entry.busyTurns.size > 0 ||
+            entry.attachesInProgress > 0 ||
             entry.idleGeneration !== input.generation
           ) {
             return;
@@ -2102,16 +2105,35 @@ export const layerWithOptions = (
             }
             const updated = new Map(current);
             // Clearing the idle fiber keeps a pending idle release from removing the session
-            // while the attach yields; ensureThreadAttached schedules a fresh one when done.
+            // while the attach yields; finishAttach schedules a fresh one when the last is done.
             updated.set(sessionKey(input.providerSessionId), {
               ...entry,
               attachedThreadIds: new Set([...entry.attachedThreadIds, input.threadId]),
               // A release already waiting to remove the session cannot be interrupted; this stops it.
               idleGeneration: entry.idleGeneration + 1,
+              attachesInProgress: entry.attachesInProgress + 1,
               idleFiber: null,
             });
             return [{ runtime: entry.runtime, idleFiber: entry.idleFiber }, updated] as const;
           }),
+        );
+
+      const finishAttach = (
+        providerSessionId: ProviderSessionId,
+        runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+      ) =>
+        Ref.modify(sessions, (current) => {
+          const key = sessionKey(providerSessionId);
+          const entry = current.get(key);
+          if (entry === undefined || entry.runtime !== runtime) return [false, current] as const;
+          const attachesInProgress = entry.attachesInProgress - 1;
+          const updated = new Map(current);
+          updated.set(key, { ...entry, attachesInProgress });
+          return [attachesInProgress === 0, updated] as const;
+        }).pipe(
+          Effect.flatMap((last) =>
+            last ? scheduleIdleRelease(providerSessionId).pipe(Effect.ignore) : Effect.void,
+          ),
         );
 
       const removeThreadAttachment = (input: {
@@ -2238,7 +2260,6 @@ export const layerWithOptions = (
           let attachedTo: ProviderAdapter.ProviderAdapterV2SessionRuntime | undefined;
           let preparedForCleanup: PreparedMcpCredential | undefined;
           let reservationDropped = false;
-          let idleFiberCleared = false;
           const dropReservation = () => {
             if (!reservationDropped && preparedForCleanup?.mcpCredentialId !== undefined) {
               reservationDropped = true;
@@ -2252,7 +2273,6 @@ export const layerWithOptions = (
               Effect.tap((result) =>
                 Effect.sync(() => {
                   attachedTo = result?.runtime;
-                  idleFiberCleared = result?.idleFiber != null;
                 }),
               ),
               Effect.uninterruptible,
@@ -2321,9 +2341,9 @@ export const layerWithOptions = (
             ),
             Effect.ensuring(
               Effect.suspend(() =>
-                idleFiberCleared
-                  ? scheduleIdleRelease(input.providerSessionId).pipe(Effect.ignore)
-                  : Effect.void,
+                attachedTo === undefined
+                  ? Effect.void
+                  : finishAttach(input.providerSessionId, attachedTo),
               ),
             ),
           );
@@ -3819,6 +3839,7 @@ export const layerWithOptions = (
                 scope: sessionScope,
                 openGeneration: yield* Ref.updateAndGet(openGenerations, (last) => last + 1),
                 idleGeneration: 0,
+                attachesInProgress: 0,
                 busyTurns: new Set(),
                 idleFiber: null,
                 pinnedSinceMs: null,

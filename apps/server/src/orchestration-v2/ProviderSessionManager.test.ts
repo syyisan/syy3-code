@@ -171,6 +171,26 @@ const layerPausingAttachEventSink = (pause: {
     }),
   ).pipe(Layer.provide(layerTestEventSink));
 
+const layerBeforeAttachWriteEventSink = (
+  before: (threadId: ThreadId) => Effect.Effect<void, EventSink.EventSinkWriteError>,
+) =>
+  Layer.effect(
+    EventSink.EventSinkV2,
+    Effect.gen(function* () {
+      const delegate = yield* EventSink.EventSinkV2;
+      return EventSink.EventSinkV2.of({
+        ...delegate,
+        write: (input) =>
+          Effect.gen(function* () {
+            for (const event of input.events) {
+              if (event.type === "provider-session.attached") yield* before(event.threadId);
+            }
+            return yield* delegate.write(input);
+          }),
+      });
+    }),
+  ).pipe(Layer.provide(layerTestEventSink));
+
 const layerReleaseRecordedEventSink = (recorded: Deferred.Deferred<void>) =>
   Layer.effect(
     EventSink.EventSinkV2,
@@ -816,6 +836,7 @@ function layerTest(input: {
   readonly failReleaseEventWrites?: boolean;
   readonly flakyReleaseWrites?: FlakyReleaseWrites;
   readonly pauseAttachWrite?: Parameters<typeof layerPausingAttachEventSink>[0];
+  readonly beforeAttachWrite?: Parameters<typeof layerBeforeAttachWriteEventSink>[0];
   readonly beforeUnchangedWrite?: Ref.Ref<Effect.Effect<void>>;
   readonly beforeTurnItemsWrite?: Ref.Ref<ReadonlyArray<Effect.Effect<void>>>;
   readonly pauseResolve?: {
@@ -853,18 +874,20 @@ function layerTest(input: {
       ? layerFlakyReleaseEventSink(input.flakyReleaseWrites)
       : input.pauseAttachWrite !== undefined
         ? layerPausingAttachEventSink(input.pauseAttachWrite)
-        : input.beforeUnchangedWrite !== undefined
-          ? layerBeforeUnchangedWriteEventSink(
-              input.beforeUnchangedWrite,
-              input.beforeTurnItemsWrite,
-            )
-          : input.failReleaseEventWrites
-            ? layerFailingReleaseEventSink
-            : input.releaseRecorded !== undefined
-              ? layerReleaseRecordedEventSink(input.releaseRecorded)
-              : input.pauseReleaseStatusWrite !== undefined
-                ? layerPausingReleaseStatusEventSink(input.pauseReleaseStatusWrite)
-                : layerTestEventSink;
+        : input.beforeAttachWrite !== undefined
+          ? layerBeforeAttachWriteEventSink(input.beforeAttachWrite)
+          : input.beforeUnchangedWrite !== undefined
+            ? layerBeforeUnchangedWriteEventSink(
+                input.beforeUnchangedWrite,
+                input.beforeTurnItemsWrite,
+              )
+            : input.failReleaseEventWrites
+              ? layerFailingReleaseEventSink
+              : input.releaseRecorded !== undefined
+                ? layerReleaseRecordedEventSink(input.releaseRecorded)
+                : input.pauseReleaseStatusWrite !== undefined
+                  ? layerPausingReleaseStatusEventSink(input.pauseReleaseStatusWrite)
+                  : layerTestEventSink;
   const layerRegistry = Layer.unwrap(
     makeProviderAdapter(input.state, {
       failEventStream: input.failEventStream ?? false,
@@ -2824,6 +2847,126 @@ it.effect.each([
       }).pipe(
         Effect.provide(
           layerTest({ state, idleTimeoutMs: 1_000, pauseAttachWrite: { armed, paused, resume } }),
+        ),
+      );
+    }),
+);
+
+it.effect.each([
+  "another thread attaches",
+  "another thread's attach fails",
+  "another thread's attach is interrupted",
+  "the provider reports an event",
+] as const)(
+  "ProviderSessionManagerV2 keeps a shared session live for an attach that outlasts the idle time after %s",
+  (meanwhile) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const makeGate = Effect.all({
+        reached: Deferred.make<void>(),
+        resume: Deferred.make<void, EventSink.EventSinkWriteError>(),
+      });
+      const [first, other, slow] = (["first", "other", "slow"] as const).map((name) =>
+        ThreadId.make(`thread-provider-session-manager-attach-together-${name}`),
+      ) as [ThreadId, ThreadId, ThreadId];
+      const gates = new Map([
+        [other, yield* makeGate],
+        [slow, yield* makeGate],
+      ]);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        yield* eventSink.write({
+          events: yield* Effect.forEach([first, other, slow], (threadId) =>
+            makeThreadCreatedEvent({ idAllocator, threadId, now }),
+          ),
+        });
+        const open = (threadId: ThreadId) =>
+          manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        const runtime = yield* open(first);
+        const isEvent = meanwhile === "the provider reports an event";
+        // Opens of one session wait for each other; an attach through its runtime does not.
+        const attaching = isEvent
+          ? null
+          : yield* runtime
+              .resumeThread({
+                threadId: other,
+                providerThread: makeProviderThread({
+                  idAllocator,
+                  threadId: other,
+                  providerSessionId,
+                  now,
+                }),
+                modelSelection,
+                runtimePolicy,
+              })
+              .pipe(Effect.forkChild({ startImmediately: true }));
+        const { reached, resume } = gates.get(other)!;
+        if (attaching !== null) yield* Deferred.await(reached);
+        const slowOpening = yield* open(slow).pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(gates.get(slow)!.reached);
+        if (attaching === null) {
+          const subscriber = yield* runtime.subscribeEvents!;
+          const {
+            providerEvents: [, nodeEvent],
+          } = yield* makePendingRuntimeRequestEvents({
+            idAllocator,
+            threadId: first,
+            providerSessionId,
+            providerThread: makeProviderThread({
+              idAllocator,
+              threadId: first,
+              providerSessionId,
+              now,
+            }),
+            now,
+          });
+          const adapterEvents = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+          yield* Queue.offer(adapterEvents, {
+            ...nodeEvent,
+            node: { ...nodeEvent.node, runtimeRequestId: null },
+          });
+          yield* Stream.runHead(subscriber.events);
+        } else if (meanwhile === "another thread attaches") {
+          yield* Deferred.succeed(resume, undefined);
+          yield* Fiber.join(attaching);
+        } else if (meanwhile === "another thread's attach fails") {
+          yield* Deferred.fail(resume, new EventSink.EventSinkWriteError({ eventCount: 1 }));
+          yield* Fiber.await(attaching);
+        } else {
+          yield* Fiber.interrupt(attaching);
+        }
+
+        yield* TestClock.adjust("3 seconds");
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        yield* Deferred.succeed(gates.get(slow)!.resume, undefined);
+        assert.strictEqual(yield* Fiber.join(slowOpening), runtime);
+
+        // The idle time counts from the last attach.
+        yield* TestClock.adjust("999 millis");
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        yield* TestClock.adjust("1 millis");
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        assert.include(yield* Ref.get(state), { openCount: 1, closeCount: 1 });
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 1_000,
+            beforeAttachWrite: (threadId) => {
+              const gate = gates.get(threadId);
+              return gate === undefined
+                ? Effect.void
+                : Deferred.succeed(gate.reached, undefined).pipe(
+                    Effect.andThen(Deferred.await(gate.resume)),
+                  );
+            },
+          }),
         ),
       );
     }),
