@@ -8,13 +8,15 @@ import {
 
 import { decodeOptions } from "gt-react";
 
-import type { MessageResolver } from "../../i18n/messages";
+import { m, type MessageResolver } from "../../i18n/messages";
+import { trackKeyboardLayout } from "../../keyboardLayout";
 import { resolveShortcutCommand } from "../../keybindings";
 
 import {
   buildKeybindingRows,
   buildWhenVariableOptions,
   commandLabel,
+  commandMatchesQuery,
   filterKeybindingRows,
   keybindingConflictLabels,
   keybindingFromKeyboardEvent,
@@ -26,6 +28,48 @@ import {
 } from "./KeybindingsSettings.logic";
 
 describe("KeybindingsSettings.logic", () => {
+  it("finds disabled and never-bound shortcuts by their Unassigned label", () => {
+    const rows = buildKeybindingRows(
+      compileResolvedKeybindingsConfig([
+        { command: "commandPalette.toggle", key: "mod+k", when: "false" },
+        { command: "chat.new", key: "mod+shift+o" },
+      ]),
+      "Linux x86_64",
+    );
+    const unassigned = filterKeybindingRows(rows, "unassigned", undefined, "Linux x86_64");
+    expect(unassigned.map((row) => row.command)).toContain("commandPalette.toggle");
+    expect(unassigned.some((row) => row.binding === null)).toBe(true);
+    expect(unassigned.map((row) => row.command)).not.toContain("chat.new");
+  });
+
+  it("finds shortcuts with no condition by their Always label", () => {
+    const rows = buildKeybindingRows(
+      compileResolvedKeybindingsConfig([
+        { command: "commandPalette.toggle", key: "mod+k" },
+        { command: "chat.new", key: "mod+shift+o", when: "terminalFocus" },
+      ]),
+      "Linux x86_64",
+    );
+    const always = filterKeybindingRows(rows, "always", undefined, "Linux x86_64");
+    expect(always.map((row) => row.command)).toContain("commandPalette.toggle");
+    expect(always.map((row) => row.command)).not.toContain("chat.new");
+    expect(always.some((row) => row.isUnassigned)).toBe(false);
+  });
+
+  it("finds an accented label from an unaccented or decomposed query", () => {
+    const rows = buildKeybindingRows(
+      compileResolvedKeybindingsConfig([{ command: "chat.new", key: "mod+shift+o" }]),
+      "Linux x86_64",
+    );
+    const french = ((message) =>
+      m(message) === "Chat: New" ? "Créer une discussion" : m(message)) as MessageResolver;
+    for (const query of ["creer", "Cre\u0301er"]) {
+      expect(
+        filterKeybindingRows(rows, query, french, "Linux x86_64").map((row) => row.command),
+      ).toEqual(["chat.new"]);
+    }
+  });
+
   it("finds a shortcut by the label its row shows", () => {
     const rows = buildKeybindingRows(
       compileResolvedKeybindingsConfig([
@@ -62,6 +106,29 @@ describe("KeybindingsSettings.logic", () => {
     expect(search("Benutzerdefiniert")).toEqual(["chat.new"]);
     expect(search("projekt")).toEqual(["script.build.run"]);
     expect(search("Custom")).toEqual(["chat.new"]);
+  });
+
+  it("matches command labels and source badges typed with decomposed accents", () => {
+    const rows = buildKeybindingRows(
+      compileResolvedKeybindingsConfig([
+        { command: "sidebar.toggle", key: "mod+b" },
+        { command: "chat.new", key: "mod+alt+n" },
+      ]),
+      "Linux x86_64",
+    );
+    const french = {
+      "Sidebar: Toggle": "Barre latérale : afficher/masquer",
+      Custom: "Personnalisé",
+    };
+    const resolve = ((message: string) => {
+      const source = decodeOptions(message)?.$_source ?? message;
+      return french[source as keyof typeof french] ?? source;
+    }) as MessageResolver;
+    const search = (query: string) =>
+      filterKeybindingRows(rows, query, resolve, "Linux x86_64").map((row) => row.command);
+    expect(search("late\u0301rale")).toEqual(["sidebar.toggle"]);
+    expect(search("personnalise\u0301")).toEqual(["chat.new"]);
+    expect(commandMatchesQuery("sidebar.toggle", "late\u0301rale", resolve)).toBe(true);
   });
 
   it("keeps sibling row identities when a saved binding moves to the end", () => {
@@ -130,7 +197,7 @@ describe("KeybindingsSettings.logic", () => {
       { command: "terminal.toggle", key: "mod+j", when: "terminalFocus" },
       { command: "chat.new", key: "mod+esc", when: "terminalFocus" },
     ]);
-    const rows = buildKeybindingRows(bindings);
+    const rows = buildKeybindingRows(bindings).filter((row) => row.binding);
     expect(rows.map(({ command, key, when }) => ({ command, key, when }))).toEqual([
       { command: "chat.new", key: "mod+esc", when: "terminalFocus" },
       { command: "terminal.toggle", key: "mod+esc", when: "terminalFocus" },
@@ -139,9 +206,11 @@ describe("KeybindingsSettings.logic", () => {
     ]);
     expect(new Set(rows.map((row) => row.id)).size).toBe(4);
     expect(rows.find((row) => row.command === "chat.new")?.conflicts).toEqual(["Terminal: Toggle"]);
-    expect(buildKeybindingRows(bindings.slice(1)).map((row) => row.id)).toEqual(
-      rows.map((row) => row.id),
-    );
+    expect(
+      buildKeybindingRows(bindings.slice(1))
+        .filter((row) => row.binding)
+        .map((row) => row.id),
+    ).toEqual(rows.map((row) => row.id));
   });
 
   it("marks only bindings shadowed by later unconditional or matching conditions", () => {
@@ -157,7 +226,7 @@ describe("KeybindingsSettings.logic", () => {
       { command: "chat.new", key: "mod+l", when: "terminalFocus" },
       { command: "terminal.toggle", key: "mod+l" },
     ]);
-    const rows = buildKeybindingRows(bindings, "MacIntel");
+    const rows = buildKeybindingRows(bindings, "MacIntel").filter((row) => row.binding);
     expect(rows.filter((row) => row.previewLabels.length === 0).map((row) => row.binding)).toEqual([
       bindings[8],
       bindings[2],
@@ -178,7 +247,8 @@ describe("KeybindingsSettings.logic", () => {
     for (const command of ["composer.sendAlternate", "composer.sendBackground"] as const) {
       const binding = compileResolvedKeybindingsConfig([{ command, key: "mod+enter" }]);
       const labels = (mode: "enter" | "mod-enter" | "mod-enter-multiline") =>
-        buildKeybindingRows(binding, "Win32", mode)[0]?.previewLabels;
+        buildKeybindingRows(binding, "Win32", mode).find((row) => row.command === command)
+          ?.previewLabels;
       expect(labels("enter")).toEqual(["Ctrl+Enter"]);
       expect(labels("mod-enter")).toEqual(["Ctrl+Shift+Enter"]);
       expect(labels("mod-enter-multiline")).toEqual(["Ctrl+Enter", "Ctrl+Shift+Enter"]);
@@ -215,20 +285,36 @@ describe("KeybindingsSettings.logic", () => {
     ).toBe("mod+shift+k");
   });
 
-  it("waits for a key when only a modifier is pressed", () => {
+  it("captures Insert like the other named keys", () => {
     expect(
       keybindingFromKeyboardEvent(
         {
-          key: "Meta",
-          code: "MetaLeft",
-          metaKey: true,
-          ctrlKey: false,
+          key: "Insert",
+          code: "Insert",
+          metaKey: false,
+          ctrlKey: true,
           altKey: false,
           shiftKey: false,
         },
-        "MacIntel",
+        "Linux x86_64",
+        { layoutCharacter: true },
       ),
-    ).toBeNull();
+    ).toBe("mod+insert");
+  });
+
+  it("keeps recording after a modifier, a bare dead key or AltGr text input", () => {
+    const released = { metaKey: false, ctrlKey: false, altKey: false, shiftKey: false };
+    const altGraph = { ...released, getModifierState: (key: string) => key === "AltGraph" };
+    for (const { platform, ...pressed } of [
+      { ...released, key: "Meta", code: "MetaLeft", metaKey: true, platform: "MacIntel" },
+      { ...released, key: "Dead", code: "KeyE", platform: "MacIntel" },
+      { ...altGraph, key: "Dead", code: "KeyE", ctrlKey: true, altKey: true, platform: "Win32" },
+      { ...altGraph, key: "@", code: "KeyQ", ctrlKey: true, altKey: true, platform: "Win32" },
+      { ...altGraph, key: "l", code: "KeyL", platform: "Linux" },
+    ]) {
+      expect(keybindingFromKeyboardEvent(pressed, platform)).toBeNull();
+      expect(keybindingFromKeyboardEvent(pressed, platform, { layoutCharacter: true })).toBeNull();
+    }
   });
 
   it.each([
@@ -252,7 +338,7 @@ describe("KeybindingsSettings.logic", () => {
   });
 
   it("records layout punctuation while preserving physical Alt shortcuts; saved bindings still trigger", () => {
-    for (const { key, code, altKey = false, shiftKey, expected, defaultInput } of [
+    for (const { key, code, metaKey = false, altKey = false, shiftKey, expected, defaultInput } of [
       { key: "#", code: "Backslash", shiftKey: false, expected: "#", defaultInput: "\\" },
       {
         key: "'",
@@ -294,14 +380,36 @@ describe("KeybindingsSettings.logic", () => {
         expected: "alt+æ",
         defaultInput: "alt+æ",
       },
+      // US Mac Option+E is a dead key; without a layout map only event.code names the letter.
+      {
+        key: "Dead",
+        code: "KeyE",
+        metaKey: true,
+        altKey: true,
+        shiftKey: false,
+        expected: "mod+alt+e",
+        defaultInput: "mod+alt+e",
+      },
+      // With Cmd held, Safari reports the dead key's spacing accent instead of "Dead".
+      {
+        key: "´",
+        code: "KeyE",
+        metaKey: true,
+        altKey: true,
+        shiftKey: false,
+        expected: "mod+alt+e",
+        defaultInput: "mod+alt+e",
+      },
     ]) {
       const pressed = {
         key,
         code,
-        metaKey: false,
+        metaKey,
         ctrlKey: false,
         altKey,
         shiftKey,
+        // A macOS browser may report Option as AltGraph.
+        getModifierState: (modifier: string) => altKey && modifier === "AltGraph",
       };
       expect(keybindingFromKeyboardEvent(pressed, "MacIntel")).toBe(defaultInput);
       const input = keybindingFromKeyboardEvent(pressed, "MacIntel", { layoutCharacter: true });
@@ -331,6 +439,32 @@ describe("KeybindingsSettings.logic", () => {
         "MacIntel",
       ),
     ).toBe("mod+m");
+  });
+
+  it("records a letter key that types a symbol apart from the symbol's own key", async () => {
+    const layoutMap = Promise.resolve(
+      new Map([
+        ["KeyH", "."],
+        ["Period", "."],
+        ["KeyW", ","],
+        ["Comma", "w"],
+      ]),
+    );
+    const stop = trackKeyboardLayout({ getLayoutMap: () => layoutMap });
+    await layoutMap;
+    const record = (key: string, code: string) =>
+      keybindingFromKeyboardEvent(
+        { key, code, metaKey: false, ctrlKey: true, altKey: false, shiftKey: false },
+        "Linux x86_64",
+        { layoutCharacter: true },
+      );
+    try {
+      expect(record(".", "KeyH")).toBe("mod+h");
+      expect(record(".", "Period")).toBe("mod+.");
+      expect(record(",", "KeyW")).toBe("mod+,");
+    } finally {
+      stop();
+    }
   });
 
   it("keeps a literal plus key as its own part", () => {
@@ -403,7 +537,7 @@ describe("KeybindingsSettings.logic", () => {
   });
 
   it("reports conflicting shortcuts that share an active when context", () => {
-    const rows = buildKeybindingRows([
+    const config = [
       {
         command: "chat.new",
         shortcut: {
@@ -434,19 +568,21 @@ describe("KeybindingsSettings.logic", () => {
           node: { type: "identifier", name: "terminalFocus" },
         },
       },
-    ] satisfies ResolvedKeybindingsConfig);
+    ] as const satisfies ResolvedKeybindingsConfig;
+    const rows = buildKeybindingRows(config);
+    const chatNew = rows.find((row) => row.command === "chat.new");
 
-    expect(rows[0]?.conflicts).toEqual(["Chat: New Local"]);
+    expect(chatNew?.conflicts).toEqual(["Chat: New Local"]);
     const disabledRows = buildKeybindingRows([
-      rows[0]!.binding,
-      { ...rows[1]!.binding, whenAst: { type: "identifier", name: "false" } },
+      config[0],
+      { ...config[1], whenAst: { type: "identifier", name: "false" } },
     ]);
     expect(disabledRows.find((row) => row.when === "false")?.previewLabels).toEqual([]);
-    expect(disabledRows.map((row) => row.conflicts)).toEqual([[], []]);
+    expect(disabledRows.flatMap((row) => row.conflicts)).toEqual([]);
 
     expect(
       keybindingConflictLabels(rows, {
-        rowId: rows[0]?.id ?? "",
+        rowId: chatNew?.id ?? "",
         key: "mod+n",
         when: "",
       }),
@@ -484,6 +620,6 @@ describe("KeybindingsSettings.logic", () => {
       "Linux x86_64",
     );
 
-    expect(rows.map((row) => row.conflicts)).toEqual([[], []]);
+    expect(rows.flatMap((row) => row.conflicts)).toEqual([]);
   });
 });

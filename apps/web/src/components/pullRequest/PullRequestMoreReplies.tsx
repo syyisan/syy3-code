@@ -1,12 +1,14 @@
 import { T, useGT } from "gt-react";
 
 import type { PullRequestReplyAvailability } from "./pullRequestDetail.logic";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 
 export function PullRequestMoreReplies({
   moreReplies,
   hasMoreReplies,
   url,
 }: PullRequestReplyAvailability) {
+  const formatCount = new Intl.NumberFormat(useFormattingLocale()).format;
   const gt = useGT();
   if (!hasMoreReplies) return null;
   return (
@@ -15,7 +17,7 @@ export function PullRequestMoreReplies({
         {moreReplies > 0
           ? gt("{count, plural, one {{formatted} more reply} other {{formatted} more replies}}", {
               count: moreReplies,
-              formatted: moreReplies.toLocaleString(),
+              formatted: formatCount(moreReplies),
             })
           : gt("More replies")}
       </span>
