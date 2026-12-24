@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- The claim is a real SQLite lock on a real directory.
+// @effect-diagnostics nodeBuiltinImport:off - The claim is a real SQLite lock on a real directory.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
