@@ -1569,7 +1569,6 @@ export const make = Effect.gen(function* () {
       return { oldContents, newContents };
     });
 
-  /** Older Enterprise servers may lack `isRequired`. */
   const asksRequired = (host: string) => host.toLowerCase() === "github.com";
 
   /** GitHub Enterprise Cloud (`*.ghe.com`) has merge queues and environment holds like github.com. */
@@ -1599,6 +1598,7 @@ export const make = Effect.gen(function* () {
           name,
           number: input.number,
           required: asksRequired(input.host),
+          deployments: isCloud(input.host),
           after,
         })
         .pipe(graphql(target));
@@ -1653,6 +1653,7 @@ export const make = Effect.gen(function* () {
           number: input.number,
           headRef: `refs/pull/${input.number}/head`,
           required: asksRequired(input.host),
+          deployments: isCloud(input.host),
           requestedReviewers,
           mergeQueue: isCloud(input.host),
         })
