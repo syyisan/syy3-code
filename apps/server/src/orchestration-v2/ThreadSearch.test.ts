@@ -1048,6 +1048,7 @@ it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
         [
           thread(labeled, project),
           message(labeled, "heron-label", "assistant", "See [the heron plan](https://x.dev/a) now"),
+          message(labeled, "heron-cjk", "user", "次は[通知画面](https://x.dev/y)の確認をします"),
           thread(addressOnly, project),
           message(addressOnly, "heron-address", "user", "Read [this](https://heron.dev/b)"),
           thread(mention, project),
@@ -1109,6 +1110,10 @@ it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
       assert.deepEqual(
         matches.map((match) => [match.threadId, match.snippet]),
         [[labeled, "See the heron plan now"]],
+      );
+      assert.deepEqual(
+        (yield* search.search({ query: "通知画面の確認" })).matches.map((match) => match.threadId),
+        [labeled],
       );
       for (const query of [
         "__init__.py",
@@ -2561,4 +2566,5 @@ it("keeps bracketed source text intact and still resolves a trailing inline link
   assert.equal(plainSearchText(code), code);
   assert.isNull(readableSearchText(code));
   assert.equal(plainSearchText(code + " [docs](./guide.md)"), code + " docs");
+  assert.equal(readableSearchText("See [the plan](./plan.md) now"), "See the plan now");
 });

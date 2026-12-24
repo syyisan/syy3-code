@@ -247,9 +247,9 @@ prefix reaches it. On macOS, `Cmd+B` still toggles the sidebar there.
 ## Desktop quit shortcut
 
 Use `Cmd+Q` on macOS or `Ctrl+Q` on Windows and Linux. In the default **Hold** mode,
-hold for 1.2 seconds or press twice within 500 milliseconds. Holding requires
-keyboard repeat; if repeat is disabled, use two presses or the application menu.
+hold for 1.2 seconds. On Windows and Linux, holding requires keyboard repeat; if repeat is
+disabled, choose another mode or use the application menu.
 
 Change **Settings → General → Confirmations → Quit shortcut** to **Direct** for a
-single press or **Double press** for two presses only. Choosing **Quit** from the
+single press or **Double press** for two presses within 500 milliseconds. Choosing **Quit** from the
 application menu always quits immediately.

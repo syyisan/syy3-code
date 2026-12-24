@@ -159,7 +159,6 @@ const decodeSearchText = (base: string) => {
   let scanDestination: ReturnType<typeof markdownLinkDestinationScanner> | undefined;
   let nextLf = -2;
   let nextCr = -2;
-  let changed = false;
   let driveEnd = 0;
   let sliceStart = 0;
 
@@ -185,7 +184,6 @@ const decodeSearchText = (base: string) => {
       if (literal.replacement !== undefined) {
         flushRaw(i);
         tokens.push(literal.replacement);
-        changed = true;
         sliceStart = literal.end;
       }
       i = literal.end;
@@ -202,7 +200,6 @@ const decodeSearchText = (base: string) => {
       if (escape) {
         flushRaw(i);
         tokens.push(escape[1] ?? (escape[2] === "1" ? "[" : "]"));
-        changed = true;
         i = ESCAPE.lastIndex;
         sliceStart = i;
         continue;
@@ -293,7 +290,7 @@ const decodeSearchText = (base: string) => {
 
   flushRaw(base.length);
   const plain = tokens.join("");
-  return { plain, stored: changed ? plain : null };
+  return { plain, stored: plain === base ? null : plain };
 };
 
 /**
