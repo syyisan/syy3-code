@@ -7316,6 +7316,7 @@
   "e0aad7464221ee8b": "Lägg till en reaktion",
   "592fc2a3701afa9d": "Markera som olöst",
   "ccab0165663bc6dc": "Markera som löst",
+  "3f03008ac1e0f0b5": "Kommentarer måste förankras på en rad i diffen.",
   "bca1cd3b358dcf2c": "Kasta den här kommentaren",
   "c0257180840458bc": "{count, plural, =1 {Löst konversation} other {{count} lösta konversationer}}",
   "9e65f6bc12538296": "Löst",

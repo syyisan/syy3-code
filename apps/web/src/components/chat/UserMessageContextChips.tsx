@@ -21,6 +21,7 @@ import {
   isVideoAttachment,
 } from "../../types";
 import {
+  DIFF_SURFACE_THEME_UNSAFE_CSS,
   getRenderablePatch,
   resolveDiffThemeName,
   resolveFileDiffPath,
@@ -643,7 +644,9 @@ function UserMessageReviewCommentCard({ comment }: { comment: ReviewCommentConte
                 collapsed: false,
                 diffStyle: "unified",
                 theme: resolveDiffThemeName(renderedAppearance),
+                themeType: renderedAppearance,
                 preferredHighlighter: PREFERRED_HIGHLIGHTER,
+                unsafeCSS: DIFF_SURFACE_THEME_UNSAFE_CSS,
               }}
             />
           ))}

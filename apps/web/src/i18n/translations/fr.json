@@ -7311,6 +7311,7 @@
   "e0aad7464221ee8b": "Ajouter une réaction",
   "592fc2a3701afa9d": "Rouvrir",
   "ccab0165663bc6dc": "Résoudre",
+  "3f03008ac1e0f0b5": "Les commentaires doivent être rattachés à une ligne du diff.",
   "bca1cd3b358dcf2c": "Abandonner ce commentaire",
   "c0257180840458bc": "{count, plural, =1 {Conversation résolue} other {{count} conversations résolues}}",
   "9e65f6bc12538296": "Résolue",

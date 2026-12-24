@@ -7310,6 +7310,7 @@
   "e0aad7464221ee8b": "Añadir una reacción",
   "592fc2a3701afa9d": "Marcar como no resuelta",
   "ccab0165663bc6dc": "Resolver",
+  "3f03008ac1e0f0b5": "Los comentarios deben estar vinculados a una línea dentro del diff.",
   "bca1cd3b358dcf2c": "Descartar este comentario",
   "c0257180840458bc": "{count, plural, =1 {Conversación resuelta} other {{count} conversaciones resueltas}}",
   "9e65f6bc12538296": "Resuelta",
