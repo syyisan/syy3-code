@@ -158,6 +158,39 @@ it.effect("keeps the probe subprocess alive while gateway model discovery can fi
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("reads the account and settings without usage for a check on a timer", () =>
+  Effect.gen(function* () {
+    let usageReads = 0;
+    const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
+      () =>
+        ({
+          initializationResult: async () => ({
+            account: { email: "dev@example.com", subscriptionType: "pro", tokenSource: "oauth" },
+            commands: [],
+          }),
+          getSettings: async () => ({
+            effective: { env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:2" } },
+          }),
+          usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => {
+            usageReads += 1;
+            throw new Error("synthetic");
+          },
+        }) as unknown as ReturnType<typeof ClaudeSdk.query>,
+    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+    const workspace = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+    const capabilities = yield* probeClaudeCapabilities(
+      yield* decodeClaudeSettings({ binaryPath: "claude" }),
+      { PATH: hostPath, HOME: workspace },
+      workspace,
+      "withoutUsage",
+    );
+    assert.equal(capabilities.email, "dev@example.com");
+    assert.equal(capabilities.settingsBaseUrl, "http://127.0.0.1:2");
+    assert.equal(usageReads, 0);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("keeps slash commands whose argument hint Claude Code sends as an array", () =>
   Effect.gen(function* () {
     // Claude Code 2.1.80 sends a plugin's unquoted `argument-hint: [setup|restore|status]` this way.

@@ -14115,5 +14115,14 @@
   "7f62a49b219003ce": "Entrega",
   "86483cadbf3ff97f": "Funciona apenas com acesso total. Em qualquer outro modo, a execução falha.",
   "c16fdf82127754c1": "Acesso do agente 24 h",
-  "7fa3bb0cb95be789": "Oculto para o agente"
+  "7fa3bb0cb95be789": "Oculto para o agente",
+  "5bb17c812e043f8d": "Quando um agente consulta os limites de uso, eles são lidos novamente se a última leitura foi há pelo menos esta quantidade de minutos.",
+  "98bfdf695e537f58": "Redefinir o intervalo de atualização de uso por agentes para o padrão",
+  "772d683740ec73c6": "Intervalo de atualização de uso por agentes em minutos",
+  "53717b5bff7d8838": "Lê novamente os limites de uso em segundo plano enquanto você usa o aplicativo ou um agente trabalha. Quando desativado, eles são lidos quando você atualiza ou abre Uso, quando um agente os consulta e depois que um limite interrompe um turno.",
+  "1c1239259ff9d75f": "Redefinir a atualização periódica do uso para o padrão",
+  "8eecc506fc74d085": "Atualizar o uso periodicamente",
+  "1e29e5c97d73c8eb": "Intervalo de atualização de uso por agentes",
+  "bc3f191764da4bf1": "limites de uso cota agente reler espera minutos",
+  "169640874766a9b7": "limites de uso cota automático segundo plano consulta temporizador"
 }

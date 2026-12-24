@@ -353,6 +353,27 @@ it("shows a desktop notice instead of controls on web", async () => {
   await expect
     .element(screen.getByText("These settings are only available in the desktop app."))
     .toBeVisible();
+  await expect
+    .element(screen.getByRole("switch", { name: "Refresh usage periodically" }))
+    .toBeVisible();
+});
+
+it("saves how often agents may read usage again, and periodic reads", async () => {
+  await using screen = await renderPanel({ machine: labId });
+  const minutes = screen.getByRole("textbox", { name: "Agent usage refresh interval in minutes" });
+  const periodic = screen.getByRole("switch", { name: "Refresh usage periodically" });
+
+  await expect.element(minutes).toHaveValue("10");
+  await expect.element(periodic).not.toBeChecked();
+  await userEvent.fill(minutes, "2000");
+  await userEvent.keyboard("{Enter}");
+  await userEvent.click(periodic);
+
+  await expect.poll(() => saved.requests.length).toBe(2);
+  expect(saved.requests).toEqual([
+    { environmentId: labId, patch: { agentUsageRefreshMinutes: 1440 } },
+    { environmentId: labId, patch: { refreshUsagePeriodically: true } },
+  ]);
 });
 
 it("applies a notification preset to the selected environment", async () => {

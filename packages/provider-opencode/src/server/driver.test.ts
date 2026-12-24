@@ -1175,12 +1175,14 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
     [
       { name: "recovers" },
       { name: "skips without demand", demand: false },
+      { name: "skips while periodic reads are off", periodic: false },
       { name: "respects a disabled interval", intervalOff: true },
       { name: "skips disabled instances", enabled: false },
       { name: "skips unsupported usage", unsupported: true },
     ].map((scenario) => ({
       enabled: true,
       demand: true,
+      periodic: true,
       intervalOff: false,
       unsupported: false,
       ...scenario,
@@ -1284,13 +1286,14 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
             settings: scenario.intervalOff
               ? {
                   ...DEFAULT_SERVER_SETTINGS,
+                  refreshUsagePeriodically: true,
                   backgroundActivity: {
                     ...DEFAULT_SERVER_SETTINGS.backgroundActivity,
                     profile: "custom",
                     overrides: { providerHealthRefreshInterval: Duration.zero },
                   },
                 }
-              : DEFAULT_SERVER_SETTINGS,
+              : { ...DEFAULT_SERVER_SETTINGS, refreshUsagePeriodically: scenario.periodic },
           }),
         ),
         Effect.provideService(HttpClient.HttpClient, server),
@@ -1320,7 +1323,11 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
       const starts = serverStarts;
 
       const shouldRecover =
-        scenario.enabled && scenario.demand && !scenario.intervalOff && !scenario.unsupported;
+        scenario.enabled &&
+        scenario.demand &&
+        scenario.periodic &&
+        !scenario.intervalOff &&
+        !scenario.unsupported;
       const recovery = shouldRecover
         ? yield* instance.snapshot.streamChanges.pipe(
             Stream.filter((snapshot) => snapshot.usageLimits?.windows.length === 3),
@@ -1710,12 +1717,18 @@ it.layer(Layer.mergeAll(layer, Layer.succeed(OpenCodeRuntime.OpenCodeRuntime, op
         const readsBefore = usageReads;
         yield* TestClock.adjust("11 minutes");
         cliMayRun = false;
-        yield* instance.snapshot.refreshStaleUsage!("read");
+        yield* instance.snapshot.refreshStaleUsage!("activity");
         assert.strictEqual(usageReads, readsBefore + 1);
       }).pipe(
         Effect.scoped,
         Effect.provide(
-          Layer.mergeAll(TestProviderHost.layer({ runBackgroundWork: false }), TestClock.layer()),
+          Layer.mergeAll(
+            TestProviderHost.layer({
+              runBackgroundWork: false,
+              settings: { ...DEFAULT_SERVER_SETTINGS, refreshUsagePeriodically: true },
+            }),
+            TestClock.layer(),
+          ),
         ),
       ),
     );

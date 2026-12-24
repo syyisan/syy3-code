@@ -9,6 +9,7 @@ import {
   ProviderSetupError,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
+import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -54,7 +55,10 @@ const makeInstance = (
   enabled: true,
   snapshot: {
     getSnapshot: Effect.succeed({ version }),
-    refresh: Effect.succeed({ version: refreshedVersion }),
+    refresh: Effect.map(AutomaticCheck, (automatic) => {
+      assert.isTrue(automatic, "nobody asked for this check");
+      return { version: refreshedVersion };
+    }),
   } as unknown as ProviderInstance["snapshot"],
   orchestrationAdapter,
   textGeneration: {} as ProviderInstance["textGeneration"],

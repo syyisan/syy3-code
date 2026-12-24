@@ -68,6 +68,12 @@ const summarize = (provider: ServerProvider): ProviderUsageReadResult["providers
   };
 };
 
+/**
+ * Reads that start a provider's CLI give up after 25 seconds. This covers a usual one and stays
+ * far below the 60 seconds after which common MCP clients drop a call.
+ */
+export const USAGE_READ_WAIT = "20 seconds";
+
 export class ProviderUsageService extends Context.Service<
   ProviderUsageService,
   { readonly read: () => Effect.Effect<ProviderUsageReadResult> }
@@ -80,7 +86,7 @@ const make = Effect.gen(function* () {
     // Every thread may work in the background with no client open, where the cache goes stale.
     // A slow read still finishes, for the next caller.
     const refreshing = yield* registry.refreshStaleUsage.pipe(Effect.forkIn(scope));
-    yield* Fiber.await(refreshing).pipe(Effect.timeoutOption("5 seconds"));
+    yield* Fiber.await(refreshing).pipe(Effect.timeoutOption(USAGE_READ_WAIT));
     const providers = yield* registry.getProviders;
     return { providers: providers.map(summarize) };
   });

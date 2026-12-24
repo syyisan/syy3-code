@@ -9,6 +9,8 @@ import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import {
   DEFAULT_CLIENT_SETTINGS,
   DEFAULT_UNIFIED_SETTINGS,
+  MAX_AGENT_USAGE_REFRESH_MINUTES,
+  MIN_AGENT_USAGE_REFRESH_MINUTES,
   type WindowCloseBehavior,
 } from "@t3tools/contracts/settings";
 import { msg, T, useGT, useMessages } from "gt-react";
@@ -16,6 +18,7 @@ import { msg, T, useGT, useMessages } from "gt-react";
 import { isElectron } from "~/env";
 import { updateClientSettings, useClientSettings } from "~/hooks/useSettings";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { NumberField, NumberFieldGroup, NumberFieldInput } from "../ui/number-field";
 import { ScopedSwitch } from "./ScopedSwitch";
 import {
   SettingResetButton,
@@ -25,7 +28,11 @@ import {
 } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useSearchableSetting } from "./settingsSearch";
-import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
+import {
+  useScopedSettings,
+  useScopedSettingsMixed,
+  useUpdateScopedSettings,
+} from "./useScopedSettings";
 import { WebhookNotificationSettings } from "./WebhookNotificationSettings";
 
 const WINDOW_CLOSE_BEHAVIOR_LABELS: Record<WindowCloseBehavior, string> = {
@@ -36,6 +43,96 @@ const WINDOW_CLOSE_BEHAVIOR_LABELS: Record<WindowCloseBehavior, string> = {
 
 function isWindowCloseBehavior(value: unknown): value is WindowCloseBehavior {
   return value === "ask" || value === "close" || value === "minimize";
+}
+
+const NO_GROUPING = { useGrouping: false } as const;
+
+function UsageRefreshSettings() {
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["agentUsageRefreshMinutes"]);
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const minutes = settings.agentUsageRefreshMinutes;
+
+  return (
+    <SettingsSection id="usage-refresh" title={gt("Usage")}>
+      <SettingsRow
+        serverScoped
+        settingKeys={["agentUsageRefreshMinutes"]}
+        {...setting("agent-usage-refresh-minutes")}
+        description={gt(
+          "When an agent checks usage limits, read them again if the last read was at least this many minutes ago.",
+        )}
+        resetAction={
+          mixed || minutes !== DEFAULT_UNIFIED_SETTINGS.agentUsageRefreshMinutes ? (
+            <SettingResetButton
+              ariaLabel={gt("Reset agent usage refresh interval to default")}
+              onClick={() =>
+                updateSettings({
+                  agentUsageRefreshMinutes: DEFAULT_UNIFIED_SETTINGS.agentUsageRefreshMinutes,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <div className="w-24">
+            <NumberField
+              value={mixed ? null : minutes}
+              min={MIN_AGENT_USAGE_REFRESH_MINUTES}
+              max={MAX_AGENT_USAGE_REFRESH_MINUTES}
+              format={NO_GROUPING}
+              size="sm"
+              onValueCommitted={(value) => {
+                if (value === null || !Number.isInteger(value) || (!mixed && value === minutes))
+                  return;
+                updateSettings({ agentUsageRefreshMinutes: value });
+              }}
+            >
+              <NumberFieldGroup>
+                <NumberFieldInput
+                  aria-label={gt("Agent usage refresh interval in minutes")}
+                  placeholder={mixed ? gt("Mixed") : undefined}
+                />
+              </NumberFieldGroup>
+            </NumberField>
+          </div>
+        }
+      />
+      <SettingsRow
+        serverScoped
+        settingKeys={["refreshUsagePeriodically"]}
+        {...setting("refresh-usage-periodically")}
+        description={gt(
+          "Read usage limits again in the background while you use the app or an agent works. When off, they are read when you refresh or open Usage, when an agent checks them, and after a limit stops a turn.",
+        )}
+        resetAction={
+          settings.refreshUsagePeriodically !==
+          DEFAULT_UNIFIED_SETTINGS.refreshUsagePeriodically ? (
+            <SettingResetButton
+              ariaLabel={gt("Reset refresh usage periodically to default")}
+              onClick={() =>
+                updateSettings({
+                  refreshUsagePeriodically: DEFAULT_UNIFIED_SETTINGS.refreshUsagePeriodically,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <ScopedSwitch
+            settingKeys={["refreshUsagePeriodically"]}
+            checked={settings.refreshUsagePeriodically}
+            onCheckedChange={(checked) =>
+              updateSettings({ refreshUsagePeriodically: Boolean(checked) })
+            }
+            aria-label={gt("Refresh usage periodically")}
+          />
+        }
+      />
+    </SettingsSection>
+  );
 }
 
 export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly desktop?: boolean }) {
@@ -200,6 +297,7 @@ export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly deskt
           </div>
         </SettingsSection>
       )}
+      <UsageRefreshSettings />
       <WebhookNotificationSettings />
     </SettingsPageContainer>
   );

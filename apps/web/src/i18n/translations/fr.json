@@ -14115,5 +14115,14 @@
   "7f62a49b219003ce": "Envoi",
   "86483cadbf3ff97f": "Il ne fonctionne qu’en accès complet. Dans tout autre mode, l’exécution échoue.",
   "c16fdf82127754c1": "Accès agent 24 h",
-  "7fa3bb0cb95be789": "Masqué pour l’agent"
+  "7fa3bb0cb95be789": "Masqué pour l’agent",
+  "5bb17c812e043f8d": "Lorsqu’un agent consulte les limites d’utilisation, elles sont relues si la dernière lecture remonte à au moins ce nombre de minutes.",
+  "98bfdf695e537f58": "Rétablir l’intervalle d’actualisation de l’utilisation pour les agents par défaut",
+  "772d683740ec73c6": "Intervalle d’actualisation de l’utilisation pour les agents en minutes",
+  "53717b5bff7d8838": "Relit les limites d’utilisation en arrière-plan pendant que vous utilisez l’application ou qu’un agent travaille. Si cette option est désactivée, elles sont lues lorsque vous actualisez ou ouvrez Utilisation, lorsqu’un agent les consulte et après l’arrêt d’un tour par une limite.",
+  "1c1239259ff9d75f": "Rétablir l’actualisation périodique de l’utilisation par défaut",
+  "8eecc506fc74d085": "Actualiser l’utilisation périodiquement",
+  "1e29e5c97d73c8eb": "Intervalle d’actualisation de l’utilisation pour les agents",
+  "bc3f191764da4bf1": "limites d’utilisation quota agent relire délai minutes",
+  "169640874766a9b7": "limites d’utilisation quota automatique arrière-plan interrogation minuterie"
 }

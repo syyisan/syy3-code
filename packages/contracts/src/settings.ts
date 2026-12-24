@@ -114,6 +114,16 @@ export const SidebarAutoSettleAfterDays = Schema.Number.check(
 export type SidebarAutoSettleAfterDays = typeof SidebarAutoSettleAfterDays.Type;
 const DEFAULT_SIDEBAR_AUTO_SETTLE_AFTER_DAYS: SidebarAutoSettleAfterDays = 7;
 
+export const MIN_AGENT_USAGE_REFRESH_MINUTES = 1;
+export const MAX_AGENT_USAGE_REFRESH_MINUTES = 24 * 60;
+export const DEFAULT_AGENT_USAGE_REFRESH_MINUTES = 10;
+const AgentUsageRefreshMinutes = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_AGENT_USAGE_REFRESH_MINUTES,
+    maximum: MAX_AGENT_USAGE_REFRESH_MINUTES,
+  }),
+);
+
 export const MAX_SNOOZE_PRESET_MINUTES = 30 * 24 * 60;
 export const MAX_SNOOZE_PRESETS = 8;
 export const SnoozePresetDay = Schema.Literals([
@@ -1579,6 +1589,12 @@ export const ServerSettings = Schema.Struct({
   deleteOneTimeTasksAfterSuccess: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
   ),
+  /** syy3code: how old a provider's limits must be before an agent asking for them re-reads them. */
+  agentUsageRefreshMinutes: AgentUsageRefreshMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_AGENT_USAGE_REFRESH_MINUTES)),
+  ),
+  /** syy3code: re-read limits on a timer. Off, only a person, an agent or a reached limit reads them. */
+  refreshUsagePeriodically: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** New Remote Connect device keys wait for approval from someone already trusted here. */
   requireConnectDeviceApproval: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
@@ -2101,6 +2117,8 @@ export const ServerSettingsPatch = Schema.Struct({
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
   deleteOneTimeTasksAfterSuccess: Schema.optionalKey(Schema.Boolean),
+  agentUsageRefreshMinutes: Schema.optionalKey(AgentUsageRefreshMinutes),
+  refreshUsagePeriodically: Schema.optionalKey(Schema.Boolean),
   requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),
   remoteTransportPolicy: Schema.optionalKey(RemoteTransportPolicy),
   e2eeMode: Schema.optionalKey(E2eeMode),

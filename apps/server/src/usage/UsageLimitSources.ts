@@ -337,7 +337,15 @@ export const make = Effect.gen(function* () {
       ),
       Effect.flatMap((current) =>
         Duration.isPositive(current)
-          ? backgroundPolicy.shouldRunScopeWork({ type: "provider-status" })
+          ? settingsService.getSettings.pipe(
+              Effect.map((settings) => settings.refreshUsagePeriodically),
+              Effect.orElseSucceed(() => false),
+              Effect.flatMap((periodic) =>
+                periodic
+                  ? backgroundPolicy.shouldRunScopeWork({ type: "provider-status" })
+                  : Effect.succeed(false),
+              ),
+            )
           : Effect.succeed(false),
       ),
       Effect.flatMap((shouldRun) => (shouldRun ? automaticRefresh : Effect.void)),

@@ -24,6 +24,7 @@ import {
 } from "@t3tools/contracts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import { OpenCodeSettings } from "@t3tools/provider-opencode/settings";
+import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
@@ -673,6 +674,64 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       expect(effortLabels.some((label) => label.includes("capped"))).toBe(false);
       expect(snapshot.auth).toMatchObject({ status: "authenticated", email: "test@example.com" });
       expect(snapshot.usageLimits?.windows[0]?.usedPercent).toBe(100);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("Claude's automatic check leaves usage out and keeps the last reading", () =>
+    Effect.gen(function* () {
+      if (yield* HostProcess.isWindows) return;
+
+      const fixtures = yield* makeTildeProviderFixtures();
+      const claudeId = ProviderInstanceId.make("claude_automatic_check");
+      let probes = 0;
+      let usageReads = 0;
+      const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
+        () =>
+          ({
+            initializationResult: async () => {
+              probes += 1;
+              return {
+                commands: [],
+                account: { email: "a@example.com", subscriptionType: "pro", tokenSource: "oauth" },
+              };
+            },
+            usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => {
+              usageReads += 1;
+              return {
+                rate_limits_available: true,
+                rate_limits: { five_hour: { utilization: 12, resets_at: "2026-07-18T14:39:00Z" } },
+              };
+            },
+          }) as unknown as ReturnType<typeof ClaudeSdk.query>,
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+      const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
+        drivers: [ClaudeDriver],
+        configMap: {
+          [claudeId]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: true,
+            config: makeClaudeConfig({
+              enabled: true,
+              binaryPath: fixtures.claudeBinaryPath,
+              homePath: fixtures.claudeHomePath,
+            }),
+          },
+        },
+      });
+      const claude = yield* registry.getInstance(claudeId);
+      const first = yield* claude!.snapshot.refresh;
+      expect(first.usageLimits?.windows[0]?.usedPercent).toBe(12);
+      const before = { probes, usageReads };
+
+      yield* claude!.invalidateCaches ?? Effect.void;
+      const checked = yield* claude!.snapshot.refresh.pipe(
+        Effect.provideService(AutomaticCheck, true),
+      );
+      expect(probes).toBeGreaterThan(before.probes);
+      expect(usageReads).toBe(before.usageReads);
+      expect(checked.auth.email).toBe("a@example.com");
+      expect(checked.usageLimits).toEqual(first.usageLimits);
     }).pipe(Effect.provide(layerTest)),
   );
 

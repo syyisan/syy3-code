@@ -1111,6 +1111,20 @@ export const SETTINGS_SEARCH_ITEMS = [
     desktopOnly: true,
   },
   {
+    id: "agent-usage-refresh-minutes",
+    title: msg("Agent usage refresh interval"),
+    to: "/settings/syy3code",
+    scope: "environment-defaults",
+    searchTerms: [msg("usage limits quota agent reread cooldown minutes")],
+  },
+  {
+    id: "refresh-usage-periodically",
+    title: msg("Refresh usage periodically"),
+    to: "/settings/syy3code",
+    scope: "environment-defaults",
+    searchTerms: [msg("usage limits quota automatic background polling timer")],
+  },
+  {
     id: "notification-webhook",
     title: msg("Notification webhook"),
     to: "/settings/syy3code",

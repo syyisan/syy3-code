@@ -68,6 +68,7 @@ import {
   resolveProjectProviderInstanceEnabled,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
+import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import { foldSearchText } from "@t3tools/shared/path";
@@ -1734,6 +1735,7 @@ const make = Effect.gen(function* () {
         probe = yield* providerRegistry
           .refreshInstance(instanceId)
           .pipe(
+            Effect.provideService(AutomaticCheck, true),
             Effect.ensuring(Effect.sync(() => runningProviderProbes.delete(instanceId))),
             Effect.forkIn(serviceScope),
           );
@@ -1809,6 +1811,7 @@ const make = Effect.gen(function* () {
                 .refreshInstance(instanceId)
                 .pipe(Effect.andThen(scanWorkspace(instanceId, input.cwd)))
           ).pipe(
+            Effect.provideService(AutomaticCheck, true),
             Effect.flatMap((providers) =>
               resolveTarget({ ...input, providers: withWorkspaceModels(providers, input.cwd) }),
             ),

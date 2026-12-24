@@ -14127,5 +14127,14 @@
   "7f62a49b219003ce": "Delivery",
   "86483cadbf3ff97f": "It works only in Full access. In any other mode, the run fails.",
   "c16fdf82127754c1": "Agent access for 24h",
-  "7fa3bb0cb95be789": "Hidden from agent"
+  "7fa3bb0cb95be789": "Hidden from agent",
+  "5bb17c812e043f8d": "When an agent checks usage limits, read them again if the last read was at least this many minutes ago.",
+  "98bfdf695e537f58": "Reset agent usage refresh interval to default",
+  "772d683740ec73c6": "Agent usage refresh interval in minutes",
+  "53717b5bff7d8838": "Read usage limits again in the background while you use the app or an agent works. When off, they are read when you refresh or open Usage, when an agent checks them, and after a limit stops a turn.",
+  "1c1239259ff9d75f": "Reset refresh usage periodically to default",
+  "8eecc506fc74d085": "Refresh usage periodically",
+  "1e29e5c97d73c8eb": "Agent usage refresh interval",
+  "bc3f191764da4bf1": "usage limits quota agent reread cooldown minutes",
+  "169640874766a9b7": "usage limits quota automatic background polling timer"
 }

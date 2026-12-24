@@ -14116,5 +14116,14 @@
   "7f62a49b219003ce": "Zustellung",
   "86483cadbf3ff97f": "Es funktioniert nur mit Vollzugriff. In jedem anderen Modus schlägt der Lauf fehl.",
   "c16fdf82127754c1": "24 Std. Agentenzugriff",
-  "7fa3bb0cb95be789": "Vor Agent verborgen"
+  "7fa3bb0cb95be789": "Vor Agent verborgen",
+  "5bb17c812e043f8d": "Wenn ein Agent die Nutzungslimits prüft, werden sie neu gelesen, sofern die letzte Abfrage mindestens so viele Minuten zurückliegt.",
+  "98bfdf695e537f58": "Aktualisierungsintervall für die Agentennutzung auf Standard zurücksetzen",
+  "772d683740ec73c6": "Aktualisierungsintervall für die Agentennutzung in Minuten",
+  "53717b5bff7d8838": "Liest die Nutzungslimits im Hintergrund erneut, während du die App verwendest oder ein Agent arbeitet. Wenn deaktiviert, werden sie gelesen, wenn du die Nutzung aktualisierst oder öffnest, wenn ein Agent sie prüft und nachdem ein Limit einen Turn gestoppt hat.",
+  "1c1239259ff9d75f": "Regelmäßige Nutzungsaktualisierung auf Standard zurücksetzen",
+  "8eecc506fc74d085": "Nutzung regelmäßig aktualisieren",
+  "1e29e5c97d73c8eb": "Aktualisierungsintervall für die Agentennutzung",
+  "bc3f191764da4bf1": "nutzungslimits kontingent agent erneut lesen wartezeit minuten",
+  "169640874766a9b7": "nutzungslimits kontingent automatisch hintergrund abfrage timer"
 }

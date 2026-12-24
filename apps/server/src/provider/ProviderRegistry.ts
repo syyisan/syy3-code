@@ -33,6 +33,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ModelManifest from "./ModelManifest.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
@@ -162,8 +163,8 @@ export class ProviderRegistry extends Context.Service<
     ) => Effect.Effect<void>;
 
     /**
-     * Re-reads limits too old to answer with, where that starts no CLI. Each instance keeps its
-     * own pace, so callers may ask as often as they read.
+     * An agent is asking for limits: re-reads those older than the configured interval, as a
+     * user's refresh would. Each instance keeps its own pace, so callers may ask as often as they read.
      */
     readonly refreshStaleUsage: Effect.Effect<void>;
 
@@ -879,7 +880,10 @@ export const layer = Layer.effect(
       );
     });
 
-    type RefreshAllCompletion = Deferred.Deferred<ReadonlyArray<ServerProvider>>;
+    interface RefreshAllPass {
+      readonly completion: Deferred.Deferred<ReadonlyArray<ServerProvider>>;
+      readonly automatic: boolean;
+    }
     // A refresh is how a user asks T3 to see a CLI installed since launch; a burst shares one probe.
     // Drivers copy the environment when built, so instances still missing their CLI are rebuilt
     // on the new PATH. They cannot have live sessions, and installed ones keep theirs.
@@ -912,28 +916,28 @@ export const layer = Layer.effect(
       ),
       Effect.cachedWithTTL(Duration.seconds(10)),
     );
-    const refreshAllInFlightRef = yield* Ref.make<Option.Option<RefreshAllCompletion>>(
-      Option.none(),
-    );
+    const refreshAllInFlightRef = yield* Ref.make<Option.Option<RefreshAllPass>>(Option.none());
 
     // What the last full pass could see; a later manifest fetch does not reach providers by itself.
     const probedManifestUpdatedAt = yield* Ref.make(initialManifest.updatedAt);
 
-    const refreshAll = Effect.fn("refreshAll")(function* () {
-      yield* refreshHostPath;
+    const joinRefreshAll = Effect.fnUntraced(function* (automatic: boolean) {
       const claimed = yield* Ref.modify(
         refreshAllInFlightRef,
         (
           inFlight,
         ): readonly [
-          { readonly owner: boolean; readonly completion: RefreshAllCompletion },
-          Option.Option<RefreshAllCompletion>,
+          { readonly owner: boolean; readonly pass: RefreshAllPass },
+          Option.Option<RefreshAllPass>,
         ] => {
           if (Option.isSome(inFlight)) {
-            return [{ owner: false, completion: inFlight.value }, inFlight];
+            return [{ owner: false, pass: inFlight.value }, inFlight];
           }
-          const completion = Deferred.makeUnsafe<ReadonlyArray<ServerProvider>>();
-          return [{ owner: true, completion }, Option.some(completion)];
+          const pass = {
+            completion: Deferred.makeUnsafe<ReadonlyArray<ServerProvider>>(),
+            automatic,
+          };
+          return [{ owner: true, pass }, Option.some(pass)];
         },
       );
       if (claimed.owner) {
@@ -944,7 +948,7 @@ export const layer = Layer.effect(
             syncLiveSourcesAndContinue.pipe(
               Effect.andThen(Ref.get(liveSubsRef)),
               Effect.flatMap((instances) =>
-                Effect.forEach(instances.values(), (instance) => refreshOneSource(instance), {
+                Effect.forEach(instances.values(), refreshOneSource, {
                   concurrency: "unbounded",
                   discard: true,
                 }),
@@ -955,13 +959,24 @@ export const layer = Layer.effect(
           ),
           Effect.onExit((exit) =>
             Ref.set(refreshAllInFlightRef, Option.none()).pipe(
-              Effect.andThen(Deferred.done(claimed.completion, exit)),
+              Effect.andThen(Deferred.done(claimed.pass.completion, exit)),
             ),
           ),
           Effect.forkDetach,
         );
       }
-      return yield* Deferred.await(claimed.completion);
+      return claimed;
+    });
+
+    const refreshAll = Effect.fn("refreshAll")(function* () {
+      yield* refreshHostPath;
+      const automatic = yield* AutomaticCheck;
+      while (true) {
+        const { owner, pass } = yield* joinRefreshAll(automatic);
+        const exit = yield* Deferred.await(pass.completion).pipe(Effect.exit);
+        // An automatic pass may have read no usage limits, so a user's refresh runs after it.
+        if (owner || automatic || !pass.automatic) return yield* exit;
+      }
     });
 
     const refresh = Effect.fn("refresh")(function* (provider?: ProviderDriverKind) {
@@ -1112,6 +1127,7 @@ export const layer = Layer.effect(
         instances.filter((instance) => !failedInstances.has(instance.instanceId)),
         (instance) =>
           refreshOneSource(instance).pipe(
+            Effect.provideService(AutomaticCheck, true),
             Effect.catchCause((cause) => recoverInstanceFailure(instance.instanceId, cause)),
           ),
         { concurrency: "unbounded", discard: true },
@@ -1621,7 +1637,7 @@ export const layer = Layer.effect(
         if ((yield* Ref.get(probedManifestUpdatedAt)) === updatedAt) return;
         // A new model usually ships with the CLI release that supports it.
         yield* latestVersions.invalidateAll;
-        yield* refreshAll();
+        yield* refreshAll().pipe(Effect.provideService(AutomaticCheck, true));
       }
     });
 
@@ -1745,6 +1761,7 @@ export const layer = Layer.effect(
       reloadSecretsAndRefresh: (instanceId?: ProviderInstanceId) =>
         reloadSecretsAndRefresh(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
       rebuildMissingAndRefresh: rebuildMissingAndRefresh().pipe(
+        Effect.provideService(AutomaticCheck, true),
         Effect.catchCause(recoverRefreshFailure),
       ),
       applySecretAndRefresh: (reference: SecretReference, value: string) =>
