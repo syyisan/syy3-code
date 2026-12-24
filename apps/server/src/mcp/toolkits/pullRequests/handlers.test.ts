@@ -368,6 +368,117 @@ describe("pull request toolkit handlers", () => {
     }),
   );
 
+  it.effect.each([
+    {
+      url: "https://VCS.example.com/review/123456?view=files#comments",
+      host: "vcs.example.com",
+    },
+    { url: "http://VCS.example.com:8080/review/123456", host: "vcs.example.com:8080" },
+  ])("preserves an unrecognised URL $url with an explicit repository and number", ({ url, host }) =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ project: makeProject(null) });
+      const result = yield* harness.call("link_pull_request", {
+        url,
+        repository: "Team/Project",
+        number: 123456,
+        host: "ignored.example.com",
+      });
+      expect(result).toEqual({
+        host,
+        repository: "team/project",
+        number: 123456,
+        url,
+        alreadyLinked: false,
+      });
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        { type: "thread.pull-request.link", host, repository: "team/project", url },
+      ]);
+    }),
+  );
+
+  it.effect("keeps recognised URL fields authoritative over explicit target fields", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const result = yield* harness.call("link_pull_request", {
+        url: "https://github.com/T3Tools/T3Code/pull/123",
+        host: "vcs.example.com",
+        repository: "team/project",
+        number: 456,
+      });
+      expect(result).toMatchObject({
+        host: "github.com",
+        repository: "t3tools/t3code",
+        number: 123,
+      });
+    }),
+  );
+
+  it.effect("deduplicates and unlinks an unrecognised URL by its explicit key", () =>
+    Effect.gen(function* () {
+      const url = "https://vcs.example.com/review/123456";
+      const harness = yield* makeHarness({
+        thread: makeThread([
+          makeLink(123456, { host: "vcs.example.com", repository: "team/project", url }),
+        ]),
+      });
+      const input = { url, repository: "Team/Project", number: 123456 };
+      expect(yield* harness.call("link_pull_request", input)).toMatchObject({
+        alreadyLinked: true,
+      });
+      expect(yield* Ref.get(harness.commands)).toEqual([]);
+      expect(yield* harness.call("unlink_pull_request", input)).toMatchObject({
+        host: "vcs.example.com",
+        repository: "team/project",
+        number: 123456,
+        wasLinked: true,
+      });
+    }),
+  );
+
+  it.effect.each([
+    { url: "https://vcs.example.com/review/123456", repository: "team/project" },
+    { url: "https://vcs.example.com/review/123456", number: 123456 },
+    { url: "file:///review/123456", repository: "team/project", number: 123456 },
+    { url: "https://github.com/team/project/issues/5", repository: "team/project", number: 5 },
+    {
+      url: "https://gitlab.acme.com/team/project/-/issues/5",
+      repository: "team/project",
+      number: 5,
+    },
+  ])("rejects an invalid or incomplete URL target %j", (input) =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const error = yield* harness.call("link_pull_request", input).pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "PullRequestUrlInvalidError" });
+      expect(yield* Ref.get(harness.commands)).toEqual([]);
+    }),
+  );
+
+  it.effect("rejects a non-PR URL on the project's own self-hosted forge", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        project: makeProject({
+          canonicalKey: "code.acme.com/team/project",
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: "git@code.acme.com:team/project.git",
+          },
+          provider: SourceControlProviderKind.make("gitlab"),
+          displayName: "team/project",
+        }),
+      });
+      const error = yield* harness
+        .call("link_pull_request", {
+          url: "https://code.acme.com/team/project/-/issues/5",
+          repository: "team/project",
+          number: 5,
+        })
+        .pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "PullRequestUrlInvalidError" });
+    }),
+  );
+
   it.effect("builds the URL in the project host's own shape", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({
@@ -979,6 +1090,50 @@ describe("source control tools", () => {
       expect(commentsOnly.conversation?.truncated).toBe(false);
       const threadsOnly = yield* harness.call("pull_request_read", { include: ["threads"] });
       expect(threadsOnly.conversation?.truncated).toBe(true);
+    }),
+  );
+
+  // Models read this shape; changing it needs an eval first.
+  it.effect("keeps the check counts and comment fields models were evaluated with", () =>
+    Effect.gen(function* () {
+      const edited = {
+        id: "edited",
+        author: null,
+        body: "Review completed",
+        createdAt: "2026-11-01T00:00:00Z",
+        editedAt: "2026-11-01T00:03:00Z",
+        url: null,
+      };
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          detail: () =>
+            Effect.succeed({
+              ...detail,
+              checks: [
+                { name: "CI", status: "success", description: null, url: null },
+                { name: "Docs", status: "skipped", description: null, url: null },
+                { name: "Preview", status: "neutral", description: null, url: null },
+              ],
+            }),
+          activity: () =>
+            Effect.succeed({
+              ...activity,
+              comments: [
+                { ...edited, kind: "issue-comment" as const, path: null, reviewState: null },
+              ],
+              commentCount: 1,
+              reviewThreads: [{ ...reviewThread("open-thread", false), comments: [edited] }],
+            }),
+        },
+      });
+      const result = yield* harness.call("pull_request_read", { include: ["comments", "threads"] });
+      expect(result.checks).toEqual({ passed: 3, pending: 0, failed: [] });
+      const shown = { author: null, body: edited.body, createdAt: edited.createdAt };
+      expect(result.conversation?.comments).toEqual([
+        { id: "edited", kind: "issue-comment", ...shown, path: null, reviewState: null },
+      ]);
+      expect(result.conversation?.reviewThreads?.[0]?.comments).toEqual([shown]);
     }),
   );
 
