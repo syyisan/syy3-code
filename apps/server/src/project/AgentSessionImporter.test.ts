@@ -683,6 +683,27 @@ it.effect("re-import does not count a continued thread as skipped when nothing i
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
+it.effect("re-import counts a transcript with the same messages in another order as skipped", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const first = candidate(CODEX_MODEL_SELECTION, "reordered");
+    yield* (yield* makeImporter([first])).run;
+
+    const reordered = candidate(CODEX_MODEL_SELECTION, first.source.providerSessionId);
+    reordered.source.mtimeMs = 4;
+    reordered.thread.messages.reverse();
+    expect(yield* (yield* makeImporter([reordered])).run).toEqual({
+      importedCount: 0,
+      skippedCount: 1,
+    });
+    expect(
+      (yield* projections.getThreadRecords(importId(first), ["messages"])).messages.map(
+        (message) => message.text,
+      ),
+    ).toEqual(["Fix it", "Fixed"]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
 it.effect("does not record a changed transcript as imported without its new messages", () =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;

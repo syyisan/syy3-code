@@ -260,7 +260,8 @@ const make = Effect.gen(function* () {
             }
             // A transcript can change after the import, so record it only when the thread
             // already holds exactly its messages. Turns run here shift positions against a
-            // capped transcript window, so only a message the thread lacks counts as skipped.
+            // capped transcript window, so only messages the thread lacks in that order
+            // count as skipped.
             const stored = existing.value.messages;
             if (
               stored.length !== thread.messages.length ||
@@ -270,18 +271,14 @@ const make = Effect.gen(function* () {
                   message.text !== thread.messages[index]?.text,
               )
             ) {
-              const unmatched = new Map<string, number>();
+              let matched = 0;
               for (const { role, text } of stored) {
-                const key = `${role}:${text}`;
-                unmatched.set(key, (unmatched.get(key) ?? 0) + 1);
+                const next = thread.messages[matched];
+                if (next?.role === role && next.text === text) matched += 1;
               }
-              const holdsAll = thread.messages.every(({ role, text }) => {
-                const key = `${role}:${text}`;
-                const left = unmatched.get(key) ?? 0;
-                unmatched.set(key, left - 1);
-                return left > 0;
-              });
-              return holdsAll ? ("existing" as const) : ("thread-diverged" as const);
+              return matched === thread.messages.length
+                ? ("existing" as const)
+                : ("thread-diverged" as const);
             }
             yield* persistRuntime;
             yield* runtimes.recordImportedTranscript({ threadId, source });
