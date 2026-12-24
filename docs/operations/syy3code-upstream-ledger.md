@@ -116,6 +116,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#351 サイドバーと、スレッドの整理・題名・スヌーズを直す（区切り 3）](upstream-ledger/syy3-351-3.md)
 - [#351 サイドバーと、スレッドの整理・題名・スヌーズを直す（区切り 4）](upstream-ledger/syy3-351-4.md)
 - [#351 サイドバーと、スレッドの整理・題名・スヌーズを直す（区切り 5）](upstream-ledger/syy3-351-5.md)
+- [#351 サイドバーと、スレッドの整理・題名・スヌーズを直す（区切り 6）](upstream-ledger/syy3-351-6.md)
 - [#352 の区切り 1: プロジェクトと作業フォルダーの表示・選択を正しく行う](upstream-ledger/syy3-352-1.md)
 - [#352 の区切り 2: 初回に正しいプロジェクトと実行環境を選ぶ](upstream-ledger/syy3-352-2.md)
 - [#352 の区切り 3: プロジェクトのアイコンと略称を正しく表示する](upstream-ledger/syy3-352-3.md)
