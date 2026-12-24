@@ -519,6 +519,23 @@ describe("databases upstream releases created", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("deleting a workflow run takes the preview upstream 131 kept for it", () =>
+    Effect.gen(function* () {
+      const { file } = yield* upstreamDatabase("v0.1.15");
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          INSERT INTO workflow_runs
+            (run_id, workflow, version, engine_tag, idempotency_key, title, status, started_at, updated_at)
+          VALUES ('run', 'demo', 1, 'demo:1', 'key', 'Demo', 'completed', ${at}, ${at})
+        `;
+        yield* sql`INSERT INTO workflow_run_result_previews VALUES ('run', '{}')`;
+        yield* sql`DELETE FROM workflow_runs`;
+        assert.deepEqual(yield* sql`SELECT run_id FROM workflow_run_result_previews`, []);
+      }).pipe(Effect.provide(SqlitePersistence.layerFromPath(file)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("a workflow step's message survives adopting upstream 182 and the next start", () =>
     Effect.gen(function* () {
       const { file } = yield* upstreamDatabase(newest, (db) => {
@@ -552,23 +569,6 @@ describe("databases upstream releases created", () => {
         assert.deepEqual(yield* sql`SELECT thread_id, turn_id FROM workflow_steps`, [
           { thread_id: turn.threadId, turn_id: turn.turnId },
         ]);
-      }).pipe(Effect.provide(SqlitePersistence.layerFromPath(file)));
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-
-  it.effect("deleting a workflow run takes the preview upstream 131 kept for it", () =>
-    Effect.gen(function* () {
-      const { file } = yield* upstreamDatabase("v0.1.15");
-      yield* Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* sql`
-          INSERT INTO workflow_runs
-            (run_id, workflow, version, engine_tag, idempotency_key, title, status, started_at, updated_at)
-          VALUES ('run', 'demo', 1, 'demo:1', 'key', 'Demo', 'completed', ${at}, ${at})
-        `;
-        yield* sql`INSERT INTO workflow_run_result_previews VALUES ('run', '{}')`;
-        yield* sql`DELETE FROM workflow_runs`;
-        assert.deepEqual(yield* sql`SELECT run_id FROM workflow_run_result_previews`, []);
       }).pipe(Effect.provide(SqlitePersistence.layerFromPath(file)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
