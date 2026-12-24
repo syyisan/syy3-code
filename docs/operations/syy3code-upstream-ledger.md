@@ -103,6 +103,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#347 の区切り 3: 表計算プレビューの値・選択・移動を正しく表示する](upstream-ledger/syy3-347-3.md)
 - [#349 の区切り 1: コピーした Markdown の画像と代替テキストを保つ](upstream-ledger/syy3-349-1.md)
 - [#348 差分とソースの表示、ファイルを開く操作を直す](upstream-ledger/syy3-348.md)
+- [#353 の区切り 4: 起動直後の画面とフォルダーの選び方を直す](upstream-ledger/syy3-353-4.md)
 - [#349 の区切り 1: コピーした Markdown の画像と代替テキストを保つ](upstream-ledger/syy3-349-1.md)
 - [#349 の区切り 2: クリップボードへコピーした Markdown の構造を保つ](upstream-ledger/syy3-349-2.md)
 - [#350 作業ログとコマンド出力の表示を直す（区切り A）](upstream-ledger/syy3-350.md)
