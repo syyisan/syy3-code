@@ -6,6 +6,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -227,6 +228,109 @@ describe("ProcessLauncher", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
     TIMEOUT,
   );
+
+  onLinux(
+    "keeps the unread output of a command that ended just before the helper was killed",
+    () =>
+      Effect.gen(function* () {
+        const reaped = yield* Deferred.make<void>();
+        yield* patchHelpers((helper) => {
+          const emit = helper.emit.bind(helper) as (...args: Array<unknown>) => boolean;
+          helper.emit = ((event: string, message: { _tag?: string }, ...rest: Array<unknown>) => {
+            if (event !== "message" || message._tag !== "Exit")
+              return emit(event, message, ...rest);
+            Deferred.doneUnsafe(reaped, Exit.void);
+            return true;
+          }) as typeof helper.emit;
+        });
+        const { helper, spawner } = yield* launch;
+        const command = yield* spawner.spawn(
+          ChildProcess.make("head", ["-c", "180000", "/dev/zero"]),
+        );
+        yield* Deferred.await(reaped).pipe(Effect.timeout("10 seconds"));
+
+        process.kill(helper, "SIGKILL");
+        expect(Exit.isFailure(yield* Effect.exit(command.exitCode))).toBe(true);
+
+        const length = yield* command.stdout.pipe(
+          Stream.runFold(
+            () => 0,
+            (total, chunk) => total + chunk.length,
+          ),
+          Effect.timeout("10 seconds"),
+        );
+        expect(length).toBe(180_000);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    TIMEOUT,
+  );
+
+  for (const { name, readStat } of [
+    {
+      name: "whose main thread has ended while others run",
+      readStat: (stat: string) => {
+        const end = stat.lastIndexOf(")") + 2;
+        const fields = stat.slice(end).split(" ");
+        fields[0] = "Z";
+        fields[17] = "2";
+        return stat.slice(0, end) + fields.join(" ");
+      },
+    },
+    {
+      name: "of another user that /proc hides",
+      readStat: () => {
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      },
+    },
+  ]) {
+    onLinux(
+      `leaves a running command ${name}`,
+      () =>
+        Effect.gen(function* () {
+          const { spawner } = yield* launch;
+          const fifo = yield* makeHeldFifo("held");
+          const command = yield* spawnReady(
+            spawner,
+            "echo ready; cat >/dev/null; echo survived >&3",
+            { fifo: fifo.path, detached: true },
+          );
+          yield* fifo.killOnExit(-command.pid);
+          const checked = yield* Deferred.make<void>();
+          let reads = 0;
+          const fs: typeof NodeFS = NodeModule.createRequire(import.meta.url)("node:fs");
+          const readFileSync = fs.readFileSync;
+          const kill = process.kill.bind(process);
+          yield* Effect.acquireRelease(
+            Effect.sync(() => {
+              fs.readFileSync = ((...args: Parameters<typeof readFileSync>) => {
+                if (args[0] !== `/proc/${command.pid}/stat`) return readFileSync(...args);
+                // The second check, or what it does to the command, reads this again.
+                if (++reads === 3) Deferred.doneUnsafe(checked, Exit.void);
+                return readStat(String(readFileSync(...args)));
+              }) as typeof readFileSync;
+              NodeModule.syncBuiltinESMExports();
+              vi.spyOn(process, "kill").mockImplementation((pid, name) => {
+                if (pid === command.pid && name === 0) {
+                  throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+                }
+                return kill(pid, name);
+              });
+            }),
+            () =>
+              Effect.sync(() => {
+                fs.readFileSync = readFileSync;
+                NodeModule.syncBuiltinESMExports();
+                vi.restoreAllMocks();
+              }),
+          );
+          yield* Deferred.await(checked).pipe(Effect.timeout("15 seconds"));
+
+          yield* Stream.run(Stream.empty, command.stdin);
+          expect(yield* fifo.released).toBe("survived\n");
+          expect(yield* command.exitCode, "its exit was still observed").toBe(0);
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      TIMEOUT,
+    );
+  }
 
   onLinux(
     "stops the commands of a hung helper, and then the helper",
