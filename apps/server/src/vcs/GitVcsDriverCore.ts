@@ -109,6 +109,11 @@ const branchBaseConfigKey = (branch: string) => `branch.${branch}.t3-merge-base`
  * CLI's key, which branches cut before then still carry instead.
  */
 const legacyBranchBaseConfigKey = (branch: string) => `branch.${branch}.gh-merge-base`;
+/** The full ref that record stands for, which a branch and a remote's branch of one name need. */
+const branchBaseRefConfigKey = (branch: string) => `branch.${branch}.t3-merge-base-ref`;
+/** All three, for every branch: a name in a pattern would need escaping for the host's regex. */
+const BRANCH_BASE_CONFIG_PATTERN =
+  "^branch\\..*\\.(t3-merge-base-ref|t3-merge-base|gh-merge-base)$";
 // Differently named upstreams are bases, not publish targets; pushing HEAD there would write features to shared branches.
 export const isAliasOfUpstreamHead = (
   branch: string,
@@ -590,6 +595,37 @@ function commitPathspecs(filePaths: readonly string[], fromStdin: boolean) {
         stdin: `${pathspecs.join("\0")}\0`,
       }
     : { args: ["--", ...pathspecs], stdin: undefined };
+}
+
+/** Whether Git takes this pathspec byte for byte, so comparing it with a listed path is the same. */
+const isPlainRepositoryPath = (file: string) =>
+  !file.includes("\ufffd") &&
+  !file.includes("\\") &&
+  !/^[a-z]:/i.test(file) &&
+  // Git for macOS composes the names it is given.
+  file === file.normalize("NFC") &&
+  file.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+
+/**
+ * The fewest directories that hold everything in `chunks`, "" being the root. Each is what Git
+ * already narrows one chunk to, so listing them reads no more of the index than the chunks do.
+ */
+export function commonChunkDirectories(chunks: ReadonlyArray<ReadonlyArray<string>>) {
+  const directories = new Set(
+    chunks.map((files) => {
+      let common = files[0]!.split("/").slice(0, -1);
+      for (const file of files) {
+        const parts = file.split("/").slice(0, -1);
+        const differs = common.findIndex((part, index) => part !== parts[index]);
+        if (differs !== -1) common = common.slice(0, differs);
+      }
+      return common.join("/");
+    }),
+  );
+  if (directories.has("")) return [""];
+  return [...directories].filter(
+    (directory) => ![...gitPathParents(directory)].some((parent) => directories.has(parent)),
+  );
 }
 
 function* gitPathParents(file: string) {
@@ -3849,10 +3885,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     options?: { readonly allowRemoteOfCurrent?: boolean },
     trace?: { dependsOnRemoteOfCurrent: boolean; degraded: boolean },
   ) {
-    const [configuredBaseRef, configuredBaseBranchValue] = yield* Effect.all(
-      [readConfigValue(cwd, `branch.${refName}.t3-merge-base-ref`), readBranchBase(cwd, refName)],
-      { concurrency: 2 },
-    );
+    const { baseRef: configuredBaseRef, base: configuredBaseBranchValue } =
+      yield* readConfiguredBranchBase(cwd, refName);
     if (
       configuredBaseRef?.startsWith("refs/heads/") ||
       configuredBaseRef?.startsWith("refs/remotes/")
@@ -5631,19 +5665,28 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         const chunks: Array<Array<string>> = [];
         let chunkLength = 0;
         for (const repoPath of filePaths) {
-          const pathspec = `:(top,literal)${repoPath}`;
+          const length = `:(top,literal)${repoPath}`.length;
           const chunk = chunks.at(-1);
-          if (chunk === undefined || chunkLength + pathspec.length > 8_000) {
-            chunks.push([pathspec]);
-            chunkLength = pathspec.length;
+          if (chunk === undefined || chunkLength + length > 8_000) {
+            chunks.push([repoPath]);
+            chunkLength = length;
           } else {
-            chunk.push(pathspec);
-            chunkLength += pathspec.length + 1;
+            chunk.push(repoPath);
+            chunkLength += length + 1;
           }
         }
+        // Too many paths for one command: list the directories they are in and pick them out here.
+        const selected =
+          chunks.length > 1 && filePaths.every(isPlainRepositoryPath)
+            ? new Set(filePaths)
+            : undefined;
+        const listings =
+          selected === undefined
+            ? chunks
+            : commonChunkDirectories(chunks).map((directory) => [directory]);
         const outputs = yield* Effect.forEach(
-          chunks,
-          (chunk) =>
+          listings,
+          (paths) =>
             runGitStdoutWithOptions(
               "GitVcsDriver.commit.stagedIgnored",
               cwd,
@@ -5656,7 +5699,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 "--full-name",
                 "-z",
                 "--",
-                ...chunk,
+                ...paths.map((repoPath) => (repoPath === "" ? ":/" : `:(top,literal)${repoPath}`)),
               ],
               { ...(env ? { env } : {}), maxOutputBytes: Number.POSITIVE_INFINITY },
             ),
@@ -5665,6 +5708,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         const entries = new Map<string, string>();
         for (const stdout of outputs) {
           for (const [filePath, record] of indexEntriesByPath(stdout)) {
+            if (
+              selected !== undefined &&
+              !selected.has(filePath) &&
+              // A selected directory selects what is below it.
+              ![...gitPathParents(filePath)].some((parent) => selected.has(parent))
+            ) {
+              continue;
+            }
             // Skip unmerged paths: they carry stages 1-3, not one force-added stage-0 entry.
             const single = record.indexOf("\0") === record.length - 1;
             if (single && record.slice(0, record.indexOf("\t")).endsWith(" 0")) {
@@ -6862,16 +6913,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (destination?.publishes) {
       const { remoteName, branchName: publishBranch, upstream } = destination;
       // Publishing retargets the upstream, so preserve its comparison base first.
-      if (upstream && (yield* readBranchBase(cwd, branch)) === null) {
+      const configured = upstream ? yield* readConfiguredBranchBase(cwd, branch) : null;
+      if (upstream && configured?.base === null) {
         yield* writeConfigValue({
           cwd,
           key: branchBaseConfigKey(branch),
           value: upstream.branchName,
         });
-        if (!(yield* readConfigValue(cwd, `branch.${branch}.t3-merge-base-ref`))) {
+        if (configured.baseRef === null) {
           yield* writeConfigValue({
             cwd,
-            key: `branch.${branch}.t3-merge-base-ref`,
+            key: branchBaseRefConfigKey(branch),
             value:
               upstream.remoteName === "."
                 ? `refs/heads/${upstream.branchName}`
@@ -8872,17 +8924,46 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     yield* createBranchAt("GitVcsDriver.createBranch", input, "git branch create failed");
   });
 
+  /** What `readConfigValue` returns for each key a branch's base is kept under, in one read. */
+  const readConfiguredBranchBase = Effect.fnUntraced(function* (cwd: string, branch: string) {
+    // Decoded output cannot tell a real U+FFFD in a name from a byte that is not UTF-8.
+    if (branch.includes("\ufffd")) {
+      const [baseRef, base, legacyBase] = yield* Effect.all(
+        [
+          readConfigValue(cwd, branchBaseRefConfigKey(branch)),
+          readConfigValue(cwd, branchBaseConfigKey(branch)),
+          readConfigValue(cwd, legacyBranchBaseConfigKey(branch)),
+        ],
+        { concurrency: 3 },
+      );
+      return { baseRef, base: base ?? legacyBase };
+    }
+    const listed = yield* executeGit(
+      "GitVcsDriver.readConfiguredBranchBase",
+      cwd,
+      ["config", "--null", "--get-regexp", BRANCH_BASE_CONFIG_PATTERN],
+      { allowNonZeroExit: true, maxOutputBytes: Number.POSITIVE_INFINITY },
+    );
+    const values = new Map<string, string>();
+    if (listed.exitCode === 0) {
+      // One `key\nvalue` per record, or the key alone for a valueless one. The last value wins.
+      for (const record of listed.stdout.split("\0")) {
+        const end = record.indexOf("\n");
+        if (end === -1) values.set(record, "");
+        else values.set(record.slice(0, end), record.slice(end + 1));
+      }
+    }
+    const value = (key: string) => trimAsciiWhitespace(values.get(key) ?? "") || null;
+    return {
+      baseRef: value(branchBaseRefConfigKey(branch)),
+      base: value(branchBaseConfigKey(branch)) ?? value(legacyBranchBaseConfigKey(branch)),
+    };
+  });
+
   const readBranchBase: GitVcsDriver.GitVcsDriver["Service"]["readBranchBase"] = Effect.fn(
     "GitVcsDriver.readBranchBase",
   )(function* (cwd, branch) {
-    const [base, legacyBase] = yield* Effect.all(
-      [
-        readConfigValue(cwd, branchBaseConfigKey(branch)),
-        readConfigValue(cwd, legacyBranchBaseConfigKey(branch)),
-      ],
-      { concurrency: 2 },
-    );
-    return base ?? legacyBase;
+    return (yield* readConfiguredBranchBase(cwd, branch)).base;
   });
 
   const resolveBranchBase = Effect.fn("GitVcsDriver.resolveBranchBase")(function* (
@@ -11409,18 +11490,25 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return valid.map(({ worktree }) => worktree);
   });
 
+  const invalidateRepositoryCaches = Effect.fnUntraced(function* (cwd: string) {
+    const cacheKey = normalizeRepositoryPathsCacheKey(cwd);
+    const cached = yield* Cache.getOption(repositoryPathsCache, cacheKey).pipe(Effect.option);
+    // With no layout cached, the read that ref lists need is as fresh as the status caches' own.
+    // A cached one may be from before `cwd` changed repository, so those then read for themselves.
+    const fresh =
+      Option.isSome(cached) && Option.isNone(cached.value)
+        ? yield* Cache.get(repositoryPathsCache, cacheKey).pipe(Effect.option)
+        : Option.none();
+    const gitCommonDir = Option.isSome(fresh) ? (fresh.value?.gitCommonDir ?? null) : undefined;
+    yield* Effect.all([
+      invalidateListRefsSnapshot(cwd, gitCommonDir).pipe(Effect.ignore),
+      invalidateStatusStaticCaches(cwd, gitCommonDir).pipe(Effect.ignore),
+    ]);
+  });
   const withListRefsInvalidation = <A, E>(
     cwd: string,
     effect: Effect.Effect<A, E>,
-  ): Effect.Effect<A, E> =>
-    effect.pipe(
-      Effect.ensuring(
-        Effect.all([
-          invalidateListRefsSnapshot(cwd).pipe(Effect.ignore),
-          invalidateStatusStaticCaches(cwd).pipe(Effect.ignore),
-        ]),
-      ),
-    );
+  ): Effect.Effect<A, E> => effect.pipe(Effect.ensuring(invalidateRepositoryCaches(cwd)));
   const invalidateWorktreeCreationCaches = Effect.fn(
     "GitVcsDriverCore.invalidateWorktreeCreationCaches",
   )(function* (cwd: string, resolveCommonDir: ReturnType<typeof readGitCommonDir>) {
