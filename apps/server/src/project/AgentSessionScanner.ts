@@ -440,18 +440,14 @@ function parseCodexThreadNames(contents: string): ReadonlyMap<string, string> {
 }
 
 // A rewound paginated Codex thread continues in a new rollout that inherits a
-// byte prefix of the rollout it replaced.
+// byte prefix of the rollout it replaced. Null when it declares one that is malformed.
 function codexHistoryBase(records: ReadonlyArray<DecodedTranscriptRecord>) {
-  const base = Option.getOrUndefined(
-    decodeCodexHistoryBase(
-      records.find((record) => record.type === "session_meta")?.payload?.history_base,
-    ),
-  );
-  return base !== undefined &&
-    Number.isSafeInteger(base.end_byte_offset) &&
-    base.end_byte_offset >= 0
+  const declared = records.find((record) => record.type === "session_meta")?.payload?.history_base;
+  if (declared === undefined || declared === null) return undefined;
+  const base = Option.getOrNull(decodeCodexHistoryBase(declared));
+  return base !== null && Number.isSafeInteger(base.end_byte_offset) && base.end_byte_offset >= 0
     ? base
-    : undefined;
+    : null;
 }
 
 // Where the run of sticky `block` matches at the start of `text` ends.
@@ -2394,6 +2390,9 @@ export const make = Effect.gen(function* () {
       (source) => `${source.providerInstanceId}\0${source.filePath}`,
     );
     const importedSessions = new Set<string>();
+    // Threads whose newest rollout is missing inherited history. Importing an older rollout
+    // instead would restore rewound messages and block the retry.
+    const incompleteCodexThreads = new Set<string>();
     const codexThreadNamesByHome = new Map<string, ReadonlyMap<string, string>>();
     let bytesRemaining = MAX_IMPORT_BYTES;
     const decompressionBudget = { bytesRemaining: MAX_IMPORT_BYTES };
@@ -2439,8 +2438,8 @@ export const make = Effect.gen(function* () {
       }
       return archived.get(rolloutId);
     });
-    // Reads the prefixes a rewound rollout inherits, oldest first. Without all of
-    // them the rollout is imported on its own, as before.
+    // Reads the prefixes a rewound rollout inherits, oldest first. Empty when it declares
+    // none; null or "limit" when a declared one could not be read in full.
     const readCodexHistoryBase = Effect.fn("AgentSessionScanner.readCodexHistoryBase")(function* (
       providerInstanceId: ProviderInstanceId,
       homePath: string,
@@ -2450,6 +2449,7 @@ export const make = Effect.gen(function* () {
       const prefixes: Array<ReadonlyArray<DecodedTranscriptRecord>> = [];
       const visited = new Set<string>();
       for (let base = codexHistoryBase(records); base !== undefined;) {
+        if (base === null) return null;
         const filePath = visited.has(base.thread_id)
           ? undefined
           : yield* codexRolloutPath(providerInstanceId, homePath, base.thread_id);
@@ -2514,6 +2514,10 @@ export const make = Effect.gen(function* () {
               source: completedSource,
             });
           }
+          const codexThreadKey = `${candidate.providerInstanceId}\0${codexThreadId(transcript.filePath) ?? transcript.filePath}`;
+          if (candidate.source === "codex" && incompleteCodexThreads.has(codexThreadKey)) {
+            return Option.none<AgentSessionRecentThread>();
+          }
           if (
             transcriptsRemaining === 0 ||
             identity.size > MAX_IMPORTED_TRANSCRIPT_BYTES ||
@@ -2552,7 +2556,7 @@ export const make = Effect.gen(function* () {
           }
           const worktree = yield* rootWorktree(path.resolve(expandedCwd));
 
-          const historyBase =
+          const inheritedRecords =
             candidate.source === "codex"
               ? yield* readCodexHistoryBase(
                   candidate.providerInstanceId,
@@ -2560,8 +2564,14 @@ export const make = Effect.gen(function* () {
                   snapshot.records,
                   snapshot.historyBytes,
                 )
-              : null;
-          const inheritedRecords = historyBase === "limit" ? null : historyBase;
+              : [];
+          if (inheritedRecords === null || inheritedRecords === "limit") {
+            incompleteCodexThreads.add(codexThreadKey);
+            return Option.some<AgentSessionRecentThread>({
+              _tag: "Skipped",
+              reason: inheritedRecords === "limit" ? "limit" : "unreadable",
+            });
+          }
           const parsedThread = parseAgentSessionRecords(
             {
               source: candidate.source,
@@ -2574,22 +2584,11 @@ export const make = Effect.gen(function* () {
               ),
               lastActiveAtMs: transcript.mtimeMs,
             },
-            inheritedRecords === null
-              ? snapshot.records
-              : [...inheritedRecords, ...snapshot.records],
+            [...inheritedRecords, ...snapshot.records],
             snapshot.claudeFields,
             snapshot.droppedMessageCount,
           );
-          if (parsedThread === "empty") {
-            // A history base the read could not deliver may hold the conversation.
-            if (candidate.source === "codex" && inheritedRecords === null) {
-              return Option.some<AgentSessionRecentThread>({
-                _tag: "Skipped",
-                reason: historyBase === "limit" ? "limit" : "unreadable",
-              });
-            }
-            return Option.none<AgentSessionRecentThread>();
-          }
+          if (parsedThread === "empty") return Option.none<AgentSessionRecentThread>();
           if (parsedThread === null) {
             return Option.some<AgentSessionRecentThread>({
               _tag: "Skipped",

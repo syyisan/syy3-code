@@ -80,6 +80,7 @@ import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
@@ -97,6 +98,7 @@ import * as PullRequestWatchReactor from "./PullRequestWatchReactor.ts";
 import { PULL_REQUEST_WATCH_WAKE_LIMIT } from "./pullRequestWatch.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
+import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { layerNoTaskFolders } from "./ProviderTurnStartService.testkit.ts";
@@ -4911,12 +4913,34 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       assert.instanceOf(overriddenAutoSettle, Orchestrator.OrchestratorDispatchError);
 
       yield* orchestrator.dispatch({
-        type: "thread.settle",
+        type: "thread.snooze",
+        commandId: CommandId.make("snooze-reopened-group-member"),
+        threadId,
+        snoozedUntil: "2099-07-25T09:00:00.000Z",
+      });
+      const [thread] = yield* (yield* ProjectionStore.ProjectionStoreV2).getSettlementCandidates(
+        threadId,
+      );
+      assert.isDefined(thread);
+      const mergedAt = yield* DateTime.now;
+      const settledAt = resolveAutoSettlementAt({
+        thread,
+        pullRequest: { state: "merged", mergedAt: DateTime.formatIso(mergedAt) },
+        nowMs: DateTime.toEpochMillis(mergedAt),
+        autoSettleOnMerge: true,
+        autoSettleAfterDays: null,
+      });
+      assert.isNotNull(settledAt);
+      yield* orchestrator.dispatch({
+        type: "thread.auto-settle",
         commandId: CommandId.make("runtime-layer-lifecycle-settle"),
         threadId,
+        snapshotAt: thread.updatedAt,
+        settledAt,
       });
       const settledProjection = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(settledProjection.thread.settledOverride, "settled");
+      assert.isNull(settledProjection.thread.snoozedUntil);
       assert.isNotNull(settledProjection.thread.settledAt);
 
       yield* orchestrator.dispatch({
@@ -5361,7 +5385,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           number,
           source,
         })),
-        [{ number: 2, source: "stack-dismissed" }],
+        [
+          { number: 1, source: "stack-dismissed" },
+          { number: 2, source: "stack-dismissed" },
+        ],
       );
       yield* orchestrator.dispatch({
         type: "thread.pull-request.link",
@@ -5373,12 +5400,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         source: "stack",
       });
       assert.equal(
-        (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.source,
+        (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.find(
+          (link) => link.number === 2,
+        )?.source,
         "stack-dismissed",
       );
       assert.isTrue((yield* maintenance.rebuild).valid);
       assert.equal(
-        (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.source,
+        (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.find(
+          (link) => link.number === 2,
+        )?.source,
         "stack-dismissed",
       );
       yield* orchestrator.dispatch({
@@ -5391,8 +5422,73 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         source: "manual",
       });
       assert.equal(
-        (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.source,
+        (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.find(
+          (link) => link.number === 2,
+        )?.source,
         "manual",
+      );
+    }),
+  );
+
+  it.effect("takes the host's URL on sync and links that URL only once", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-pull-request-host-url");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("host-url-create"),
+        threadId,
+        projectId: ProjectId.make("host-url-project"),
+        title: "Subpath forge",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const key = { host: "forge.example", repository: "org/repo", number: 9 };
+      const htmlUrl = "https://forge.example/gitea/ORG/REPO/pulls/9";
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.link",
+        commandId: CommandId.make("host-url-link"),
+        threadId,
+        ...key,
+        url: "https://forge.example/ORG/REPO/pulls/9",
+        source: "agent",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request-link.sync",
+        commandId: CommandId.make("host-url-sync"),
+        threadId,
+        ...key,
+        url: htmlUrl,
+        snapshot: {
+          state: "open",
+          title: "Subpath",
+          headBranch: "feature",
+          baseBranch: "main",
+          isDraft: false,
+          updatedAt: null,
+          syncedAt: "2026-10-02T12:30:00.000Z",
+        },
+        stack: null,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.link",
+        commandId: CommandId.make("host-url-relink"),
+        threadId,
+        ...key,
+        repository: "gitea/org/repo",
+        url: htmlUrl,
+        source: "agent",
+      });
+      assert.deepEqual(
+        (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.map(
+          ({ repository, url }) => ({ repository, url }),
+        ),
+        [{ repository: "org/repo", url: htmlUrl }],
       );
     }),
   );
@@ -6238,6 +6334,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               NodeServices.layer,
               NodeCrypto.layer,
               Layer.mock(PullRequestService.PullRequestService)({
+                withSharedProjectReads: (effect) => effect,
+                pollsChecks: () => Effect.succeed(false),
                 watchFingerprint: () => Effect.succeed(null),
                 detail: () =>
                   genericFailure
@@ -6379,6 +6477,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             NodeServices.layer,
             NodeCrypto.layer,
             Layer.mock(PullRequestService.PullRequestService)({
+              withSharedProjectReads: (effect) => effect,
+              pollsChecks: () => Effect.succeed(false),
               detail: () =>
                 Effect.succeed({
                   ...watchedPullRequestDetail({
@@ -6481,6 +6581,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             NodeServices.layer,
             NodeCrypto.layer,
             Layer.mock(PullRequestService.PullRequestService)({
+              withSharedProjectReads: (effect) => effect,
+              pollsChecks: () => Effect.succeed(false),
               detail: (reference) =>
                 Effect.succeed({
                   ...watchedPullRequestDetail({
@@ -6525,6 +6627,21 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
   it.effect.each([
     // The agent's merge of #19 needs no wake, but its command did not close #20.
     { name: "completed", status: "completed", wakes: ["#20: closed, stopped watching"] },
+    // The same holds for a merge through T3 Code's own merge tool.
+    {
+      name: "tool",
+      status: "completed",
+      tool: true,
+      wakes: ["#20: closed, stopped watching"],
+    },
+    // A tool call that failed merged nothing, though some providers report it as completed.
+    {
+      name: "failed-tool",
+      status: "completed",
+      tool: true,
+      output: { isError: true, content: [{ type: "text", text: "PR #19 is already merged." }] },
+      wakes: ["#19: merged, stopped watching", "#20: closed, stopped watching"],
+    },
     // A merge command that failed ended nothing itself.
     {
       name: "failed",
@@ -6545,7 +6662,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     },
   ] as const)(
     "ends a watch without a wake when the thread's own agent merged it ($name)",
-    ({ name: key, status: ended, wakes: expected, ...result }) =>
+    ({ name: key, status: ended, wakes: expected, ...row }) =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const threadId = ThreadId.make(`runtime-pull-request-watch-own-merge-${key}`);
@@ -6597,11 +6714,14 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           NodeCrypto.layer,
           Layer.mock(PullRequestService.PullRequestService)({
             detail: (input) =>
-              Effect.sync(() => states.get(input.number)!).pipe(
-                Effect.tap(() => Queue.offer(detailReads, input.number)),
+              Effect.sync(() => states.get(input.number)).pipe(
+                // Watches left by earlier tests are read too, and do not count here.
+                Effect.tap((state) =>
+                  state === undefined ? Effect.void : Queue.offer(detailReads, input.number),
+                ),
                 // Reads of an open pull request are slow, so the first sweep outlasts the merge.
                 Effect.tap((state) => (state === "open" ? Effect.sleep("1 second") : Effect.void)),
-                Effect.map((state) => ({
+                Effect.map((state = "open") => ({
                   ...watchedPullRequestDetail({
                     projectId,
                     number: input.number,
@@ -6621,7 +6741,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             // A fingerprint that never changes, so only a forced read sees an end.
             watchFingerprint: () => Effect.succeed({ status: "steady", remarks: "" }),
             invalidate: () => Effect.void,
-            changes: () => Stream.never,
+            changes: () => Effect.succeed(Stream.never),
+            withSharedProjectReads: (effect) => effect,
+            pollsChecks: () => Effect.succeed(false),
           }),
           Layer.succeed(Orchestrator.OrchestratorV2, {
             ...orchestrator,
@@ -6666,9 +6788,18 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               startedAt: at,
               completedAt: status === "completed" ? at : null,
               updatedAt: at,
-              type: "command_execution",
-              input: "gh pr merge 19 --squash",
-              ...(status === "running" ? {} : result),
+              ...("tool" in row
+                ? {
+                    type: "dynamic_tool" as const,
+                    toolName: "mcp__t3-code__pull_request_merge",
+                    input: { number: 19, expectedHeadSha: "abc1234" },
+                    ...("output" in row && status !== "running" ? { output: row.output } : {}),
+                  }
+                : {
+                    type: "command_execution" as const,
+                    input: "gh pr merge 19 --squash",
+                    ...(status === "running" ? {} : row),
+                  }),
             },
           }));
         const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
@@ -6743,6 +6874,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(PullRequestService.PullRequestService)({
+          withSharedProjectReads: (effect) => effect,
+          pollsChecks: () => Effect.succeed(false),
           detail: () =>
             Effect.sync(() => ({
               ...watchedPullRequestDetail({
@@ -6894,6 +7027,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               NodeServices.layer,
               NodeCrypto.layer,
               Layer.mock(PullRequestService.PullRequestService)({
+                withSharedProjectReads: (effect) => effect,
+                pollsChecks: () => Effect.succeed(false),
                 watchFingerprint: () =>
                   reason === "rate-limited"
                     ? Effect.fail(failure("watchFingerprint"))
@@ -6969,6 +7104,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             NodeServices.layer,
             NodeCrypto.layer,
             Layer.mock(PullRequestService.PullRequestService)({
+              withSharedProjectReads: (effect) => effect,
+              pollsChecks: () => Effect.succeed(false),
               watchFingerprint: () => Effect.succeed(null),
               detail: () =>
                 Effect.succeed({
@@ -7095,6 +7232,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(PullRequestService.PullRequestService)({
+            withSharedProjectReads: (effect) => effect,
+            pollsChecks: () => Effect.succeed(false),
             detail: () =>
               Effect.sync(() => ({
                 ...watchedPullRequestDetail({
@@ -7191,6 +7330,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(PullRequestService.PullRequestService)({
+          withSharedProjectReads: (effect) => effect,
+          pollsChecks: () => Effect.succeed(false),
           detail: () =>
             Effect.sync(() => ({
               ...watchedPullRequestDetail({
@@ -7324,6 +7465,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(PullRequestService.PullRequestService)({
+            withSharedProjectReads: (effect) => effect,
+            pollsChecks: () => Effect.succeed(false),
             detail: (input) =>
               Effect.sync(() => ({
                 ...watchedPullRequestDetail({
@@ -7443,6 +7586,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(PullRequestService.PullRequestService)({
+            withSharedProjectReads: (effect) => effect,
+            pollsChecks: () => Effect.succeed(false),
             detail: (input) =>
               Effect.gen(function* () {
                 if (gate !== null) {
@@ -7585,6 +7730,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(PullRequestService.PullRequestService)({
+          withSharedProjectReads: (effect) => effect,
+          pollsChecks: () => Effect.succeed(false),
+          // GitHub's check rollup can stay unchanged while gated workflows have no jobs.
+          invalidate: () => Effect.void,
+          watchFingerprint: () => Effect.succeed({ status: "unchanged", remarks: "" }),
           detail: () =>
             Effect.sync(() => ({
               ...watchedPullRequestDetail({
@@ -7616,25 +7766,26 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         ({ messages }) => messages.flatMap((message) => message.notification?.summary ?? []),
       );
 
+      const initial = approval ? ["#12: checks await approval"] : [];
       const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
       yield* reactor.sweep;
       yield* worker.drain();
       yield* TestClock.adjust("10 minutes");
       yield* reactor.sweep;
       yield* worker.drain();
-      assert.deepEqual(yield* summaries, []);
+      assert.deepEqual(yield* summaries, initial);
 
       assert.deepEqual(
         (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch?.[
           approval ? "awaitingApproval" : "owedChecks"
         ],
-        approval ? [runUrl] : ["test"],
+        approval ? [`${runUrl} test`] : ["test"],
       );
       // The fresh reactor reloads the nonempty obligation from the persisted watch.
       const restarted = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
       yield* restarted.sweep;
       yield* worker.drain();
-      assert.deepEqual(yield* summaries, []);
+      assert.deepEqual(yield* summaries, initial);
 
       // A new watch on the same pull request knows what the last one told, and that its checks
       // were still running. A finished answer may be an older head's, so it reads again.
@@ -7646,23 +7797,23 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       );
       yield* restarted.sweep;
       yield* worker.drain();
-      assert.deepEqual(yield* summaries, []);
+      assert.deepEqual(yield* summaries, initial);
 
       assert.deepEqual(
         (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch?.[
           approval ? "awaitingApproval" : "owedChecks"
         ],
-        approval ? [runUrl] : ["test"],
+        approval ? [`${runUrl} test`] : ["test"],
       );
       remainingStatus = "success";
       yield* TestClock.adjust("10 minutes");
       yield* restarted.sweep;
       yield* worker.drain();
-      assert.deepEqual(yield* summaries, ["#12: checks passed"]);
+      assert.deepEqual(yield* summaries, [...initial, "#12: checks passed"]);
       yield* TestClock.adjust("10 minutes");
       yield* restarted.sweep;
       yield* worker.drain();
-      assert.deepEqual(yield* summaries, ["#12: checks passed"]);
+      assert.deepEqual(yield* summaries, [...initial, "#12: checks passed"]);
       assert.deepEqual(
         (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch?.owedChecks,
         [],
@@ -7739,6 +7890,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(PullRequestService.PullRequestService)({
+          withSharedProjectReads: (effect) => effect,
+          pollsChecks: () => Effect.succeed(false),
           detail: () =>
             Effect.sync(() => ({
               ...watchedPullRequestDetail({ projectId, number: 13, at: commentAt }),
@@ -7780,10 +7933,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       yield* TestClock.adjust("10 minutes");
       yield* watch("again");
       yield* reactor.sweep;
-      assert.deepEqual(yield* summaries, [
-        "#13: new comments, stopped watching",
-        "#13: checks passed",
-      ]);
+      // The pass was told on this head before the rerun, so passing again is not news.
+      assert.deepEqual(yield* summaries, ["#13: new comments, stopped watching"]);
       yield* orchestrator.dispatch({
         type: "thread.pull-request.watch",
         commandId: CommandId.make("pr-watch-limit-end"),
@@ -7792,6 +7943,118 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         watching: false,
       });
     }),
+  );
+
+  it.effect.each(["forgejo", "github"] as const)(
+    "polls running checks only without a live feed: %s",
+    (kind) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = ThreadId.make(`watch-${kind}-checks`);
+        const projectId = ProjectId.make(`watch-${kind}-project`);
+        const live = kind === "github";
+        const at = "2026-10-01T00:00:00.000Z";
+        yield* seedProject({
+          projectId,
+          title: "Watched checks",
+          workspaceRoot: `/workspace/watch-${kind}`,
+          defaultModelSelection: null,
+          createdAt: at,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}-create`),
+          threadId,
+          projectId,
+          title: "Watched checks",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        const key = {
+          host: live ? "github.com" : "forge.example",
+          repository: "team/repo",
+          number: 470,
+        };
+        const setWatching = (watching: boolean) =>
+          orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make(`${threadId}-${watching}`),
+            threadId,
+            ...key,
+            watching,
+            link: {
+              url: `https://${key.host}/${key.repository}/${live ? "pull" : "pulls"}/${key.number}`,
+              source: "agent",
+            },
+          });
+        const watch = Effect.map(
+          orchestrator.getThreadShell(threadId),
+          (thread) => thread?.pullRequests?.[0]?.watch,
+        );
+        let status: "pending" | "success" = "pending";
+        const checks = () => [{ name: "ci", status, description: null, url: null }];
+        let probes = 0;
+        let details = 0;
+        const host = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(PullRequestService.PullRequestService)({
+            withSharedProjectReads: (effect) => effect,
+            detail: (input) =>
+              Effect.sync(() => {
+                if (input.projectId === projectId) details++;
+                return {
+                  ...watchedPullRequestDetail({ projectId, number: input.number, at }),
+                  provider: SourceControlProviderKind.make(kind),
+                  checks: checks(),
+                };
+              }),
+            checks: (input) =>
+              Effect.sync(() => {
+                if (input.projectId === projectId) probes++;
+                return { state: "open" as const, checks: checks() };
+              }),
+            pollsChecks: () => Effect.succeed(!live),
+            activity: () =>
+              Effect.succeed({
+                comments: [],
+                commentCount: 0,
+                commentsTruncated: false,
+                reviewThreads: [],
+                commits: [],
+              }),
+            watchFingerprint: () => Effect.succeed(null),
+            invalidate: () => Effect.void,
+            changes: () => Effect.succeed(live ? Stream.never : Stream.empty),
+          }),
+        );
+        const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+        const summaries = Effect.map(
+          orchestrator.getThreadRecords(threadId, ["messages"]),
+          ({ messages }) => messages.flatMap((message) => message.notification?.summary ?? []),
+        );
+        yield* setWatching(true);
+        yield* reactor.sweep;
+        yield* reactor.checks;
+        assert.isTrue((yield* watch)?.checksPending);
+        assert.equal(probes, live ? 0 : 1);
+        assert.equal(details, 1);
+
+        status = "success";
+        yield* reactor.checks;
+        yield* worker.drain();
+        assert.equal((yield* watch)?.checksPending, live);
+        assert.deepEqual(yield* summaries, live ? [] : ["#470: checks passed"]);
+        yield* reactor.checks;
+        assert.equal(probes, live ? 0 : 2);
+        yield* setWatching(false);
+      }),
   );
 
   // regression: #23701 a head no check runs on never woke the watch
@@ -7838,6 +8101,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(PullRequestService.PullRequestService)({
+          withSharedProjectReads: (effect) => effect,
+          pollsChecks: () => Effect.succeed(false),
           detail: () =>
             Effect.sync(() => ({
               ...watchedPullRequestDetail({
@@ -7901,7 +8166,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
   );
 
   it.effect(
-    "reads a watched pull request when the host reports a change, and wakes once per change",
+    "reads a watched pull request when the host reports a change or the agent pushes, and wakes once per change",
     () =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -7941,23 +8206,31 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         let checks: PullRequestDetail["checks"] = [
           { name: "lint", status: "pending", description: null, url: null, required: true },
         ];
+        let headSha = "aaaaaaaaaa";
         let fingerprints = 0;
         const events = yield* Queue.unbounded<void>();
         const following = yield* Deferred.make<void>();
         const detailReads = yield* Queue.unbounded<void>();
+        let sharingReads = false;
+        let feedSharedReads = false;
+        const feedLanes: Array<ReadonlyArray<boolean>> = [];
         const host = Layer.mergeAll(
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(PullRequestService.PullRequestService)({
-            detail: () =>
-              Queue.offer(detailReads, undefined).pipe(
+            // Watches left by earlier tests are read too; only this one counts and gets the feed.
+            detail: (input) =>
+              (input.projectId === projectId
+                ? Queue.offer(detailReads, undefined)
+                : Effect.void
+              ).pipe(
                 Effect.as({
                   ...watchedPullRequestDetail({
                     projectId,
                     number: 15,
                     at: "2026-10-02T12:00:00.000Z",
                   }),
-                  headSha: "aaaaaaaaaa",
+                  headSha,
                   checks,
                 }),
               ),
@@ -7973,9 +8246,30 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             watchFingerprint: () =>
               Effect.sync(() => ({ status: String(++fingerprints), remarks: "" })),
             invalidate: () => Effect.void,
-            changes: () =>
-              Stream.fromEffectDrain(Deferred.succeed(following, undefined)).pipe(
-                Stream.concat(Stream.fromQueue(events)),
+            changes: (input) =>
+              Effect.gen(function* () {
+                if (input.projectId !== projectId) return Stream.empty;
+                feedSharedReads = sharingReads;
+                const lane = Effect.all([VcsProcess.Background, GitVcsDriver.BackgroundGitWork]);
+                feedLanes.push(yield* lane);
+                return Stream.fromEffectDrain(
+                  lane.pipe(
+                    Effect.tap((observed) => Effect.sync(() => feedLanes.push(observed))),
+                    Effect.andThen(Deferred.succeed(following, undefined)),
+                  ),
+                ).pipe(Stream.concat(Stream.fromQueue(events)));
+              }),
+            pollsChecks: () => Effect.succeed(false),
+            withSharedProjectReads: (effect) =>
+              Effect.acquireUseRelease(
+                Effect.sync(() => {
+                  sharingReads = true;
+                }),
+                () => effect,
+                () =>
+                  Effect.sync(() => {
+                    sharingReads = false;
+                  }),
               ),
           }),
         );
@@ -7991,6 +8285,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         yield* reactor.start();
         // The feed starts after the first sweep has read the pull request.
         yield* Deferred.await(following);
+        // Its project resolves with the sweep's shared reads, not once per pull request.
+        assert.isTrue(feedSharedReads);
+        // Both resolving the feed and following it stay out of the foreground's way.
+        assert.deepEqual(feedLanes, [
+          [true, true],
+          [true, true],
+        ]);
         yield* Queue.take(detailReads);
 
         checks = [
@@ -8008,6 +8309,50 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const woken = yield* wakes;
         assert.lengthOf(woken, 1);
         assert.include(woken[0]!.notification?.summary ?? "", "failed");
+
+        // The push triggers an immediate read, but the host still serves the previous
+        // commit and now reports its checks passing.
+        yield* Queue.clear(detailReads);
+        checks = [
+          { name: "lint", status: "success", description: null, url: null, required: true },
+        ];
+        const push = (id: string) =>
+          orchestrator.dispatch({
+            type: "thread.pull-request-watch.checks-reopen",
+            commandId: CommandId.make(id),
+            threadId,
+            afterPush: true,
+          });
+        yield* push("pr-watch-host-event-push");
+        yield* Queue.take(detailReads);
+        // The second push still needs protection after the first one's grace expires.
+        yield* TestClock.adjust("25 seconds");
+        yield* push("pr-watch-second-push");
+        yield* TestClock.adjust("6 seconds");
+        yield* reactor.sweep;
+        const watch = Effect.map(
+          orchestrator.getThreadShell(threadId),
+          (thread) => thread?.pullRequests?.[0]?.watch,
+        );
+        assert.isUndefined((yield* watch)?.checksPending);
+        assert.lengthOf(yield* wakes, 1);
+
+        headSha = "bbbbbbbbbb";
+        checks = [
+          { name: "lint", status: "pending", description: null, url: null, required: true },
+        ];
+        yield* reactor.sweep;
+        assert.equal((yield* watch)?.headSha, headSha);
+        assert.isTrue((yield* watch)?.checksPending);
+
+        // A push to another branch will never change this pull request's head.
+        yield* push("pr-watch-other-branch");
+        checks = [
+          { name: "lint", status: "success", description: null, url: null, required: true },
+        ];
+        yield* TestClock.adjust("2 minutes");
+        yield* reactor.sweep;
+        assert.isFalse((yield* watch)?.checksPending);
 
         yield* orchestrator.dispatch({
           type: "thread.pull-request.watch",
@@ -8059,6 +8404,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(PullRequestService.PullRequestService)({
+            withSharedProjectReads: (effect) => effect,
+            pollsChecks: () => Effect.succeed(false),
             // Earlier tests can leave watches in other projects; only this one's reads count.
             detail: (input) =>
               (input.projectId === projectId
@@ -8084,7 +8431,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                 commits: [],
               }),
             invalidate: () => Effect.void,
-            changes: () => Stream.never,
+            changes: () => Effect.succeed(Stream.never),
           }),
           // Each subscriber reads every event, as each event sink stream does, and replay means one
           // that subscribes late misses none.
@@ -8192,6 +8539,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(PullRequestService.PullRequestService)({
+          withSharedProjectReads: (effect) => effect,
+          pollsChecks: () => Effect.succeed(false),
           detail: () =>
             Effect.sync(() => ({
               ...watchedPullRequestDetail({
@@ -8310,6 +8659,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(PullRequestService.PullRequestService)({
+            withSharedProjectReads: (effect) => effect,
+            pollsChecks: () => Effect.succeed(false),
             // The host reports the same fingerprint throughout, so only the deadline can prompt a read.
             watchFingerprint: () =>
               Effect.succeed(fingerprinted ? { status: "quiet", remarks: "none" } : null),
@@ -8419,6 +8770,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(PullRequestService.PullRequestService)({
+            withSharedProjectReads: (effect) => effect,
+            pollsChecks: () => Effect.succeed(false),
             watchFingerprint: () => Effect.sync(() => ({ status, remarks: "none", coversDetail })),
             invalidate: () => Effect.void,
             detail: (input) =>
@@ -8588,6 +8941,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(PullRequestService.PullRequestService)({
+          withSharedProjectReads: (effect) => effect,
+          pollsChecks: () => Effect.succeed(false),
           watchFingerprint: () =>
             Effect.succeed({ status: removal?.id ?? "green", remarks: "none" }),
           invalidate: () => Effect.void,
@@ -8736,6 +9091,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             NodeServices.layer,
             NodeCrypto.layer,
             Layer.mock(PullRequestService.PullRequestService)({
+              withSharedProjectReads: (effect) => effect,
+              pollsChecks: () => Effect.succeed(false),
               detail: () => Effect.succeed(detail),
               activity: () =>
                 Effect.succeed({
@@ -8930,7 +9287,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         dispatchMode: { type: "start_immediately" },
       });
       const wakeMessageId = MessageId.make(`${threadId}-wake`);
-      const recordedWatch = { ...watch, headSha: "abc123", wakes: 1 };
+      const recordedWatch = { ...watch, headSha: "abc123", checksPending: false, wakes: 1 };
       yield* orchestrator.dispatch({
         type: "thread.pull-request-watch.sync",
         commandId: CommandId.make(`${threadId}-wake`),
@@ -9012,6 +9369,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           ...key,
         });
         if (mode === "closed notice unlinked and relinked") {
+          yield* TestClock.adjust("1 millis");
           yield* orchestrator.dispatch({
             type: "thread.pull-request.link",
             commandId: CommandId.make(`${threadId}-relink`),
@@ -9128,6 +9486,196 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  it.effect("combines new approvals behind a busy turn only for the same watched head", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, key } = yield* createWatchedThread("approval-batches");
+      let headSha = "aaaaaaaaaa";
+      let checks: PullRequestDetail["checks"] = [];
+      const reactor = yield* PullRequestWatchReactor.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            Layer.mock(PullRequestService.PullRequestService)({
+              withSharedProjectReads: (effect) => effect,
+              pollsChecks: () => Effect.succeed(false),
+              activity: () =>
+                Effect.succeed({
+                  comments: [],
+                  commentCount: 0,
+                  commentsTruncated: false,
+                  reviewThreads: [],
+                  commits: [],
+                }),
+              invalidate: () => Effect.void,
+              watchFingerprint: () => Effect.succeed({ status: headSha, remarks: "" }),
+              detail: () =>
+                Effect.sync(() => ({
+                  ...watchedPullRequestDetail({
+                    projectId: ProjectId.make(`${threadId}-project`),
+                    number: key.number,
+                    at: "2026-10-02T12:00:00.000Z",
+                  }),
+                  headSha,
+                  checks,
+                })),
+            }),
+          ),
+        ),
+      );
+      const approval = (name: string) => ({
+        name,
+        status: "action-required" as const,
+        description: null,
+        url: null,
+      });
+      // Keep the first notification active while the next two arrive in separate sweeps.
+      checks = [approval("Build")];
+      yield* reactor.sweep;
+      checks = [approval("Test")];
+      yield* reactor.sweep;
+      checks = [approval("Test"), approval("Preview")];
+      yield* reactor.sweep;
+      const notices = Effect.map(
+        orchestrator.getThreadRecords(threadId, ["runs", "messages"]),
+        ({ runs, messages }) =>
+          runs.map((run) => ({
+            status: run.status,
+            text: messages.find((message) => message.id === run.userMessageId)?.text ?? "",
+          })),
+      );
+      const pending = yield* notices;
+      assert.deepEqual(
+        pending.map((notice) => notice.status),
+        ["starting", "queued"],
+      );
+      assert.include(pending[0]!.text, "Build");
+      assert.notInclude(pending[0]!.text, "Preview");
+      assert.include(pending[1]!.text, "Test");
+      assert.include(pending[1]!.text, "Preview");
+      assert.notInclude(pending[1]!.text, "Build");
+
+      checks = Array.from({ length: 28 }, (_, index) => approval(`Job ${index}`));
+      yield* reactor.sweep;
+      const batched = yield* notices;
+      assert.lengthOf(batched, 2);
+      assert.include(batched[1]!.text, "and 20 more");
+
+      headSha = "bbbbbbbbbb";
+      checks = [approval("Deploy")];
+      yield* reactor.sweep;
+      const pushed = yield* notices;
+      assert.lengthOf(pushed, 3);
+      assert.include(pushed[2]!.text, "Deploy");
+      assert.notInclude(pushed[2]!.text, "Preview");
+    }),
+  );
+
+  it.effect("holds a wake queued before a push until the watch reads the new head", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const { threadId, key, watch } = yield* createWatchedThread("push-hold");
+      const send = (name: string) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}-${name}`),
+          threadId,
+          messageId: MessageId.make(`${threadId}-${name}`),
+          text: name,
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "queue_after_active" },
+        });
+      const runOf = (name: string) =>
+        Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) =>
+          runs.find((run) => run.userMessageId === `${threadId}-${name}`),
+        );
+      const end = Effect.fnUntraced(function* (name: string) {
+        const run = (yield* runOf(name))!;
+        const now = yield* DateTime.now;
+        yield* eventSink.commitCommand({
+          commandId: CommandId.make(`${threadId}-${name}-end`),
+          threadId,
+          commandType: "provider-runtime.reconcile",
+          acceptedAt: now,
+          events: [
+            {
+              id: EventId.make(`${threadId}-${name}-end`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            },
+          ],
+          effects: [],
+        });
+      });
+      const read = (headSha: string, wake?: string, checksPendingBefore?: boolean) =>
+        orchestrator.dispatch({
+          type: "thread.pull-request-watch.sync",
+          commandId: CommandId.make(`${threadId}-read-${wake ?? headSha}`),
+          threadId,
+          ...key,
+          startedAt: watch.startedAt,
+          watch: { ...watch, headSha, checksPending: false, wakes: 1 },
+          ...(checksPendingBefore === undefined ? {} : { checksPendingBefore }),
+          ...(wake === undefined
+            ? {}
+            : {
+                wake: {
+                  messageId: MessageId.make(`${threadId}-${wake}`),
+                  text: "Checks failed",
+                  notification: {
+                    source: { kind: "monitor" as const },
+                    outcome: "updated" as const,
+                    summary: "#7: checks failed",
+                  },
+                },
+              }),
+        });
+
+      yield* send("work");
+      yield* read("aaaaaaaaaa", "wake");
+      yield* send("later");
+      assert.equal((yield* runOf("wake"))?.status, "queued");
+      // The agent pushes and ends its turn before the watch reads the new head.
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request-watch.checks-reopen",
+        commandId: CommandId.make(`${threadId}-push`),
+        threadId,
+      });
+      const laterId = (yield* runOf("later"))!.id;
+      const beforeEnd = yield* eventSink.latestSequence({ threadId });
+      yield* end("work");
+      // The queue starts in its own fiber after the run ends; the replay cannot miss its event.
+      yield* eventSink.stream({ threadId, afterSequence: beforeEnd }).pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "run.updated" &&
+            event.payload.id === laterId &&
+            event.payload.status !== "queued",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      // The held wake lets later work go ahead of it.
+      assert.equal((yield* runOf("wake"))?.status, "queued");
+      assert.equal((yield* runOf("later"))?.status, "starting");
+
+      yield* end("later");
+      // A read that started before the push reports the old head, so its wake never starts.
+      yield* Effect.flip(read("aaaaaaaaaa", "raced", false));
+      assert.equal(yield* runOf("raced"), undefined);
+      yield* read("bbbbbbbbbb");
+      assert.equal((yield* runOf("wake"))?.status, "cancelled");
+    }),
+  );
+
   it.effect.each(["open", "merged", "closed", "closed notice", "reopened"] as const)(
     "revalidates a pull-request wake before idle dispatch: %s",
     (mode) =>
@@ -9235,6 +9783,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(PullRequestService.PullRequestService)({
+          withSharedProjectReads: (effect) => effect,
+          pollsChecks: () => Effect.succeed(false),
           watchFingerprint: (input) =>
             input.number === 21
               ? Deferred.await(read22).pipe(Effect.as(null))
@@ -16577,6 +17127,83 @@ it.layer(Layer.fresh(layerSharedApplicationDataPlaneTest))("PR link events", (it
         (yield* orchestrator.getThreadShell(threadId))?.pullRequests,
         after?.pullRequests,
       );
+
+      // Unlinking any PR leaves a lean tombstone (no snapshot or stack) so discovery does not
+      // bring it back.
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.unlink",
+        commandId: CommandId.make("compact-pr-unlink-1"),
+        threadId,
+        ...key,
+        number: 1,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.unlink",
+        commandId: CommandId.make("compact-pr-unlink-2"),
+        threadId,
+        ...key,
+        number: 2,
+      });
+      const afterUnlink = yield* orchestrator.getThreadShell(threadId);
+      const unlinked1 = afterUnlink?.pullRequests?.find((link) => link.number === 1);
+      const unlinked2 = afterUnlink?.pullRequests?.find((link) => link.number === 2);
+      assert.equal(unlinked1?.source, "stack-dismissed");
+      assert.equal(unlinked1?.snapshot, null);
+      assert.equal(unlinked1?.stack, null);
+      assert.equal(unlinked2?.source, "stack-dismissed");
+      assert.equal(unlinked2?.snapshot, null);
+      assert.equal(unlinked2?.stack, null);
+      assert.isUndefined(unlinked2?.watch);
+      assert.isDefined(unlinked2?.endedWatch);
+      assert.isTrue((yield* maintenance.rebuild).valid);
+    }),
+  );
+
+  it.effect("links a dismissed stack layer anew when the user restores it", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("restore-pr-link");
+      const key = { host: "github.com", repository: "pingdotgg/t3code", number: 7 };
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("restore-pr-create"),
+        threadId,
+        projectId: ProjectId.make("restore-pr-project"),
+        title: "Restore PR link",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const link = (commandId: string, source: "stack" | "manual") =>
+        orchestrator.dispatch({
+          type: "thread.pull-request.link",
+          commandId: CommandId.make(commandId),
+          threadId,
+          ...key,
+          url: "https://github.com/pingdotgg/t3code/pull/7",
+          source,
+        });
+      const linkOf = Effect.map(orchestrator.getThreadShell(threadId), (shell) =>
+        shell?.pullRequests?.find((entry) => entry.number === key.number),
+      );
+      yield* link("restore-pr-stack", "stack");
+      const stacked = yield* linkOf;
+      yield* TestClock.adjust("1 hour");
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.unlink",
+        commandId: CommandId.make("restore-pr-unlink"),
+        threadId,
+        ...key,
+      });
+      assert.equal((yield* linkOf)?.source, "stack-dismissed");
+      yield* link("restore-pr-manual", "manual");
+      const restored = yield* linkOf;
+      assert.equal(restored?.source, "manual");
+      assert.isAbove(Date.parse(restored!.linkedAt), Date.parse(stacked!.linkedAt));
     }),
   );
 

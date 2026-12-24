@@ -181,6 +181,7 @@ import { guideRunKey, useGuideRunStore } from "./guide/guideRunStore";
 import { useReviewGuideWriter } from "./guide/useReviewGuideWriter";
 
 import { changeRequestTermKind, type ChangeRequestTermKind } from "./changeRequestTerm";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 
 const actionFailureLabels = (term: ChangeRequestTermKind): Record<PullRequestAction, string> => ({
   merge: m(
@@ -407,6 +408,7 @@ export function PullRequestDetailPanel({
   initialTab?: PullRequestDetailTab;
   onTabChange?: ((tab: PullRequestDetailTab) => void) | undefined;
 }) {
+  const formatCount = new Intl.NumberFormat(useFormattingLocale()).format;
   const gt = useGT();
   const resolve = useMessages();
   const environmentConfigs = useServerConfigs();
@@ -1839,12 +1841,12 @@ export function PullRequestDetailPanel({
                           "{count, plural, one {{formatted} changed file} other {{formatted} changed files}}",
                           {
                             count: detail.changedFiles,
-                            formatted: detail.changedFiles.toLocaleString(),
+                            formatted: formatCount(detail.changedFiles),
                           },
                         )}
                       >
                         <FileDiffIcon aria-hidden className="size-3 self-center" />
-                        {detail.changedFiles.toLocaleString()}
+                        {formatCount(detail.changedFiles)}
                       </span>
                       <PullRequestChangeBreakdownStat
                         environmentId={environmentId}
@@ -1957,7 +1959,7 @@ export function PullRequestDetailPanel({
                   }
                   files={gt("{count, plural, one {{formatted} file} other {{formatted} files}}", {
                     count: detail.changedFiles,
-                    formatted: detail.changedFiles.toLocaleString(),
+                    formatted: formatCount(detail.changedFiles),
                   })}
                   diffStat={
                     <PullRequestChangeBreakdownStat
@@ -2055,7 +2057,7 @@ export function PullRequestDetailPanel({
                               "{count, plural, one {{formatted} comment} other {{formatted} comments}}",
                               {
                                 count: detail.commentCount,
-                                formatted: detail.commentCount.toLocaleString(),
+                                formatted: formatCount(detail.commentCount),
                               },
                             )
                       }
@@ -2065,7 +2067,7 @@ export function PullRequestDetailPanel({
                         ? "-"
                         : activityPending
                           ? "…"
-                          : detail.commentCount.toLocaleString()}
+                          : formatCount(detail.commentCount)}
                     </span>
                     <span
                       className="inline-flex items-center gap-1"
@@ -2076,7 +2078,7 @@ export function PullRequestDetailPanel({
                               "{count, plural, one {{formatted} commit} other {{formatted} commits}}",
                               {
                                 count: detail.commits.length,
-                                formatted: detail.commits.length.toLocaleString(),
+                                formatted: formatCount(detail.commits.length),
                               },
                             )
                       }
@@ -2086,7 +2088,7 @@ export function PullRequestDetailPanel({
                         ? "-"
                         : activityPending
                           ? "…"
-                          : detail.commits.length.toLocaleString()}
+                          : formatCount(detail.commits.length)}
                     </span>
                     {approvalCount > 0 ? (
                       <span
@@ -2096,11 +2098,11 @@ export function PullRequestDetailPanel({
                         )}
                       >
                         <PullRequestReviewOutcomeIcon outcome="approved" className="size-3" />
-                        <span aria-hidden>{approvalCount.toLocaleString()}</span>
+                        <span aria-hidden>{formatCount(approvalCount)}</span>
                         <span className="sr-only">
                           {gt(
                             "{count, plural, one {{formatted} approval} other {{formatted} approvals}}",
-                            { count: approvalCount, formatted: approvalCount.toLocaleString() },
+                            { count: approvalCount, formatted: formatCount(approvalCount) },
                           )}
                         </span>
                       </span>
