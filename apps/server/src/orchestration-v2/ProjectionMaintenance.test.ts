@@ -602,12 +602,12 @@ it.effect("a thread is written back only after a purge already running has ended
     yield* Deferred.await(purging);
     let wrote = false;
     const replace = yield* maintenance
-      .replaceDeletedThread(
-        thread.id,
-        Effect.sync(() => {
+      .replaceDeletedThread(thread.id, {
+        clearSnapshots: () => Effect.succeed(true),
+        write: Effect.sync(() => {
           wrote = true;
         }),
-      )
+      })
       .pipe(Effect.forkScoped);
     // Far more turns than an unlocked replacement needs to purge the thread and write.
     for (let turn = 0; turn < 500; turn++) {

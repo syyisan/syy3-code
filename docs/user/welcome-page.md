@@ -122,7 +122,9 @@ in the last 30 days, or whose file is gone, is not listed. A thread that worked 
 a separate folder (a worktree) cannot come back once that folder is gone;
 syy3code shows how many there are. If the deletion is
 still running, or a fork still shows the thread, syy3code says so and leaves it
-deleted.
+deleted. It says the same when the file snapshots from before the deletion cannot
+be removed, for example because a repository the thread changed is no longer in
+its folder.
 
 You can start without importing. While an import runs, syy3code stays on the
 Welcome page. If you quit, open the Welcome page again from **Settings → About**; the

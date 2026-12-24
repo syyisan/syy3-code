@@ -4045,6 +4045,38 @@ it.effect("deletes checkpoint refs without walking submodules in a repository th
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("clears every checkpoint ref below a prefix, and fails when one stays", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-clear-" });
+    const { git } = yield* makeCheckpointFixture(driver, cwd);
+    const prefix = "refs/t3/checkpoints/cleared";
+    const kept = "refs/t3/checkpoints/cleared-other/ordinal/0";
+    const head = (yield* git(["symbolic-ref", "HEAD"])).stdout.trim();
+    for (const ref of [`${prefix}/ordinal/0`, `${prefix}/ordinal/1-start`, kept]) {
+      yield* git(["update-ref", ref, "HEAD"]);
+    }
+    yield* git(["symbolic-ref", `${prefix}/pre-rewind`, head]);
+    const refs = git(["for-each-ref", "--format=%(refname)", "refs/t3"]).pipe(
+      Effect.map((result) => result.stdout.trim().split("\n")),
+    );
+
+    const lock = `${cwd}/.git/${prefix}/ordinal/0.lock`;
+    yield* fileSystem.writeFileString(lock, "");
+    const blocked = yield* Effect.result(
+      driver.checkpoints.clearCheckpointRefs({ cwd, prefixes: [prefix] }),
+    );
+    assert.strictEqual(blocked._tag, "Failure");
+    assert.include(yield* refs, `${prefix}/ordinal/0`);
+
+    yield* fileSystem.remove(lock);
+    yield* driver.checkpoints.clearCheckpointRefs({ cwd, prefixes: [prefix] });
+    assert.deepStrictEqual(yield* refs, [kept]);
+    yield* git(["rev-parse", "--verify", head]);
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("copies a checkpoint under another name without making a commit", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;

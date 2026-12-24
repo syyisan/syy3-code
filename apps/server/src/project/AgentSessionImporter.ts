@@ -37,12 +37,14 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as CheckpointService from "../orchestration-v2/CheckpointService.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ImportedHistory from "../orchestration-v2/importedHistory.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
@@ -147,6 +149,8 @@ const make = Effect.gen(function* () {
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+  const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+  const projectStore = yield* ProjectStore.ProjectStoreV2;
   const ceiling = settingsService.managedPolicy?.limits?.maxRuntimeMode;
 
   const readProject = Effect.fnUntraced(function* (projectId: ProjectId) {
@@ -481,13 +485,33 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         if ((yield* readDeleted) === undefined) return yield* refuse("not-deleted");
         const written = yield* maintenance
-          .replaceDeletedThread(
-            threadId,
-            eventSink.write({ unlessNativeThreadOwned: session.providerThread, events }),
-          )
+          .replaceDeletedThread(threadId, {
+            clearSnapshots: (recorded) =>
+              checkpoints.clearThreadSnapshots({
+                thread: {
+                  id: threadId,
+                  projectId: project.id,
+                  worktreePath: found.value.worktree?.path ?? null,
+                },
+                workspaceRoot: project.workspaceRoot,
+                recorded,
+              }),
+            write: eventSink.write({
+              unlessNativeThreadOwned: session.providerThread,
+              // The project can be deleted while the transcript is read.
+              onlyIf: projectStore.get(project.id).pipe(
+                Effect.map(Option.isSome),
+                Effect.orElseSucceed(() => false),
+              ),
+              events,
+            }),
+          })
           .pipe(Effect.mapError(scanError));
         if (Option.isNone(written)) return yield* refuse("still-deleting");
-        if (written.value.length === 0) return yield* refuse("in-use");
+        if (written.value.length === 0) {
+          yield* readProject(project.id);
+          return yield* refuse("in-use");
+        }
         yield* runtimes
           .upsert(session.runtime)
           .pipe(

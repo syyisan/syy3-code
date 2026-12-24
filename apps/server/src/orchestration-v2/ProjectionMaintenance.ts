@@ -15,6 +15,7 @@ import {
   EVENT_LOG_PRUNE_MARK,
   EVENT_LOG_PRUNED_THROUGH,
 } from "../persistence/OrchestrationEventStore.ts";
+import type { RecordedCheckpointScope } from "./CheckpointService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 export class ProjectionMaintenanceError extends Schema.TaggedError<ProjectionMaintenanceError>()(
@@ -48,12 +49,18 @@ export interface ProjectionMaintenanceV2Shape {
   ) => Effect.Effect<number, ProjectionMaintenanceError>;
   /**
    * Finishes a deleted thread's purge, then runs `write` while no purge can touch the thread.
-   * None, without running it, when the thread is live or something still reads its content.
+   * None, without running it, when the thread is live, something still reads its content, or
+   * `clearSnapshots` could not delete every snapshot its checkpoint scopes name.
    */
-  readonly replaceDeletedThread: <A, E, R>(
+  readonly replaceDeletedThread: <A, E, R, R2>(
     threadId: ThreadId,
-    write: Effect.Effect<A, E, R>,
-  ) => Effect.Effect<Option.Option<A>, E | ProjectionMaintenanceError, R>;
+    input: {
+      readonly clearSnapshots: (
+        recorded: ReadonlyArray<RecordedCheckpointScope>,
+      ) => Effect.Effect<boolean, never, R2>;
+      readonly write: Effect.Effect<A, E, R>;
+    },
+  ) => Effect.Effect<Option.Option<A>, E | ProjectionMaintenanceError, R | R2>;
 }
 
 export class ProjectionMaintenanceV2 extends Context.Service<
@@ -623,13 +630,34 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
 
     const replaceDeletedThread: ProjectionMaintenanceV2Shape["replaceDeletedThread"] = (
       threadId,
-      write,
+      { clearSnapshots, write },
     ) =>
       purgeLock.withPermit(
         Effect.gen(function* () {
           const cleared = yield* Effect.gen(function* () {
             const purgeable = yield* purgeableThreads(threadId);
             if (!purgeable.some((thread) => thread.thread_id === threadId)) return false;
+            const recorded = yield* sql<RecordedCheckpointScope>`
+              SELECT scope_id AS id,
+                json_extract(payload_json, '$.cwd') AS cwd,
+                json_extract(payload_json, '$.repositoryPath') AS "repositoryPath"
+              FROM orchestration_v2_projection_checkpoint_scopes
+              WHERE thread_id = ${threadId}
+            `.pipe(NodeSqliteClient.readOnly);
+            if (!(yield* clearSnapshots(recorded))) return false;
+            // After the refs: these rows are the only record of where they are, so a crash in
+            // between leaves a deleted thread that the next restore or sweep can still clear.
+            yield* sql.withTransaction(
+              Effect.gen(function* () {
+                yield* sql`
+                  DELETE FROM orchestration_v2_projection_checkpoints WHERE thread_id = ${threadId}
+                `;
+                yield* sql`
+                  DELETE FROM orchestration_v2_projection_checkpoint_scopes
+                  WHERE thread_id = ${threadId}
+                `;
+              }),
+            );
             yield* purgeThread(threadId, Effect.void);
             const left = yield* sql`
               SELECT 1 WHERE ${sql.or(

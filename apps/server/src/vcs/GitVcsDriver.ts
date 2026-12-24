@@ -3567,6 +3567,34 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         }
       },
     ),
+
+    clearCheckpointRefs: Effect.fn("GitVcsDriver.checkpoints.clearCheckpointRefs")(
+      function* (input) {
+        if (input.prefixes.length === 0) return;
+        const listed = yield* execute({
+          operation: "GitVcsDriver.checkpoints.clearCheckpointRefs.list",
+          cwd: input.cwd,
+          args: ["for-each-ref", "--format=%(refname)", ...input.prefixes],
+          maxOutputBytes: 16 * 1024 * 1024,
+          outputMode: "error",
+        });
+        const refs = listed.stdout.split("\n").filter((ref) => ref !== "");
+        if (refs.length > 0) {
+          yield* execute({
+            operation: "GitVcsDriver.checkpoints.clearCheckpointRefs.delete",
+            cwd: input.cwd,
+            // Remove a symbolic checkpoint itself, never its branch/tag target.
+            args: ["update-ref", "--no-deref", "-z", "--stdin"],
+            stdin: refs.map((ref) => `delete ${ref}\0\0`).join(""),
+            ...(hostPlatform === "win32" ? { timeoutMs: 300_000 } : {}),
+          });
+        }
+        if (!(yield* hasGitlinks(input.cwd))) return;
+        for (const cwd of yield* listSubmodules(input.cwd)) {
+          yield* checkpoints.clearCheckpointRefs({ cwd, prefixes: input.prefixes });
+        }
+      },
+    ),
   };
 
   return {

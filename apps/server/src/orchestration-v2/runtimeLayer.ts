@@ -284,8 +284,10 @@ const layerAgentSessionImporterProvided = AgentSessionImporter.layer.pipe(
       ProjectionStore.layer,
       ThreadCommandExecutor.layer,
       layerProjectionMaintenanceProvided,
+      layerCheckpointServiceProvided,
     ),
   ),
+  Layer.provide(ProjectStore.layer),
 );
 
 const layerThreadManagementProvided = ThreadManagementService.layerWithLegacyImporter.pipe(

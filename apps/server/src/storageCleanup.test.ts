@@ -990,6 +990,43 @@ describe("checkpoint ref cleanup", () => {
     ),
   );
 
+  it.live("keeps the provider event log of a thread restored after its log was listed", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const sql = yield* SqlClient.SqlClient;
+        let restored = false;
+        const { service, config, addThread, enableFiles } = yield* checkpointCleanupFixture().pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            // The listing looks at the file before it takes the thread's lock.
+            lstat: (file) =>
+              file.endsWith("events.deleted.log") && !restored
+                ? Effect.sync(() => {
+                    restored = true;
+                  }).pipe(
+                    Effect.andThen(
+                      sql`UPDATE orchestration_v2_projection_threads SET deleted_at = NULL`,
+                    ),
+                    Effect.orDie,
+                    Effect.andThen(fs.lstat(file)),
+                  )
+                : fs.lstat(file),
+          }),
+        );
+        yield* addThread("deleted", { deleted: true });
+        enableFiles();
+        yield* fs.makeDirectory(config.providerLogsDir, { recursive: true });
+        const log = `${config.providerLogsDir}/events.deleted.log`;
+        yield* fs.writeFileString(log, "[2026-01-01T00:00:00.000Z] NTIVE: {}\n");
+        yield* fs.utimes(log, 1, 1);
+        yield* service.runNow;
+        expect(restored).toBe(true);
+        expect(yield* fs.exists(log)).toBe(true);
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
   it.live("waits for a deleted thread's pending checkpoint effects", () =>
     runCleanupTest(
       Effect.gen(function* () {
