@@ -8694,6 +8694,14 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         };
         const { manager } = yield* makeManager({
           ...(localBranch === "checkout-race" ? { gitSpawnGate: gate } : {}),
+          // The shared Git driver and the manager have separate default worktree folders here.
+          ...(localBranch === "deleted-worktree"
+            ? {
+                serverSettings: {
+                  worktreesDirectory: yield* makeTempDir("t3code-git-manager-"),
+                },
+              }
+            : {}),
           providerScenario: {
             pullRequest: {
               number: 88,
@@ -8757,7 +8765,17 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
   );
 
-  it.effect("keeps the PR branch's worktree and what it staged while its drive is away", () =>
+  it.effect.each([
+    { place: "a drive" },
+    { place: "a drive whose mount folder stays", mountStays: true },
+    {
+      place: "a drive whose mount folder stays, with nothing staged",
+      mountStays: true,
+      clean: true,
+    },
+    { place: "the worktrees folder", managed: true },
+    { place: "the worktrees folder, in a merge", managed: true, merging: true },
+  ])("keeps the PR branch's worktree and its work while it is missing from $place", (row) =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
       yield* initRepo(repoDir);
@@ -8766,14 +8784,24 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
       yield* runGit(repoDir, ["branch", "feature/pr-away"]);
       yield* runGit(repoDir, ["push", "-u", "origin", "feature/pr-away"]);
-      const drive = NodePath.join(yield* makeTempDir("t3code-git-manager-"), "drive");
+      const root = yield* makeTempDir("t3code-git-manager-");
+      const drive = NodePath.join(root, row.managed ? "worktrees/repo" : "drive");
       const worktreePath = NodePath.join(drive, "worktree");
       yield* runGit(repoDir, ["worktree", "add", worktreePath, "feature/pr-away"]);
-      NodeFS.writeFileSync(NodePath.join(worktreePath, "staged.txt"), "staged\n");
-      yield* runGit(worktreePath, ["add", "staged.txt"]);
+      if (row.merging) {
+        yield* runGit(repoDir, ["checkout", "-b", "other"]);
+        yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "Other"]);
+        yield* runGit(worktreePath, ["merge", "--no-ff", "--no-commit", "other"]);
+      } else if (!row.clean) {
+        NodeFS.writeFileSync(NodePath.join(worktreePath, "staged.txt"), "staged\n");
+        yield* runGit(worktreePath, ["add", "staged.txt"]);
+      }
+      const status = (yield* runGit(worktreePath, ["status"])).stdout;
       NodeFS.renameSync(drive, `${drive}-away`);
+      if (row.mountStays || row.managed) NodeFS.mkdirSync(drive);
 
       const { manager } = yield* makeManager({
+        serverSettings: { worktreesDirectory: NodePath.join(root, "worktrees") },
         providerScenario: {
           pullRequest: {
             number: 90,
@@ -8798,11 +8826,11 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         mode: "worktree",
       }).pipe(Effect.flip);
 
-      expect(error).toMatchObject({ _tag: "GitCommandError" });
+      expect(error).toMatchObject({ _tag: "GitManagerError" });
+      expect(error.message).toContain("reconnect the drive");
+      if (row.mountStays || row.managed) NodeFS.rmdirSync(drive);
       NodeFS.renameSync(`${drive}-away`, drive);
-      expect((yield* runGit(worktreePath, ["status", "--porcelain"])).stdout).toBe(
-        "A  staged.txt\n",
-      );
+      expect((yield* runGit(worktreePath, ["status"])).stdout).toBe(status);
     }),
   );
 
