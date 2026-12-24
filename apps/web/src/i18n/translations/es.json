@@ -13859,5 +13859,6 @@
   "4c9831cf4c1c7b39": "Aún se están insertando las instrucciones de la habilidad en este mensaje.",
   "8f9a7ffd7b224c5c": "Vuelve a enviar cuando aparezcan en el borrador.",
   "7a3e1434021a96ad": "Propietario",
-  "caaba3154aaea948": "Issue"
+  "caaba3154aaea948": "Issue",
+  "49bebc42afdc9546": "El nombre de esta carpeta termina con un espacio en blanco, que las rutas de proyecto no pueden conservar. Cambia el nombre de la carpeta y vuelve a seleccionarla."
 }

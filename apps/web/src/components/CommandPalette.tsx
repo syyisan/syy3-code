@@ -2187,7 +2187,11 @@ function OpenCommandPaletteDialog(props: {
     };
   }
 
-  const submitBrowseFolder = async (rawCwd: string, closeProjectView?: () => void) => {
+  const submitBrowseFolder = async (
+    rawCwd: string,
+    closeProjectView?: () => void,
+    pathSource: "typed" | "picked" = "typed",
+  ) => {
     if (!browseEnvironmentId) return;
     if (workspaceFolder !== null) {
       if (workspaceFolderSubmitting.current || !rawCwd.trim()) return;
@@ -2239,6 +2243,7 @@ function OpenCommandPaletteDialog(props: {
       rawCwd,
       platform: browseEnvironmentPlatform,
       currentProjectCwd: currentProjectCwdForBrowse,
+      pathSource,
     });
   };
 
@@ -3143,6 +3148,7 @@ function OpenCommandPaletteDialog(props: {
         rawCwd: selection.linuxPath,
         platform: "Linux",
         currentProjectCwd: null,
+        pathSource: "picked",
       });
       return;
     }
@@ -3156,7 +3162,7 @@ function OpenCommandPaletteDialog(props: {
       );
       return;
     }
-    await submitBrowseFolder(pickedPath, closeProjectView);
+    await submitBrowseFolder(pickedPath, closeProjectView, "picked");
   };
 
   const submitButtonId = useId();

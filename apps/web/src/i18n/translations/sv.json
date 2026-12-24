@@ -13871,5 +13871,6 @@
   "4c9831cf4c1c7b39": "Infogar fortfarande färdighetens instruktioner i det här meddelandet.",
   "8f9a7ffd7b224c5c": "Skicka igen när de visas i utkastet.",
   "7a3e1434021a96ad": "Ägare",
-  "caaba3154aaea948": "Ärende"
+  "caaba3154aaea948": "Ärende",
+  "49bebc42afdc9546": "Mappnamnet slutar med ett blanktecken som inte kan bevaras i en projektsökväg. Byt namn på mappen och välj den igen."
 }

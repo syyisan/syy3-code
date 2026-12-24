@@ -301,6 +301,56 @@ describe("buildThreadActionItems", () => {
     ]);
   });
 
+  it.each([
+    { query: "schema check", whole: "Schema check", partial: "Schema for the check run" },
+    { query: "検索の一致", whole: "検索の一致", partial: "検索の一致と順位の表示" },
+  ])(
+    "lists an exact message phrase below a whole name and above weaker matches for $query",
+    ({ query, whole, partial }) => {
+      const items = buildThreadActionItems({
+        threads: [
+          makeThread({ id: ThreadId.make("partial"), title: partial }),
+          makeThread({ id: ThreadId.make("whole"), title: whole }),
+          makeThread({ id: ThreadId.make("phrase"), title: "Other work" }),
+          makeThread({ id: ThreadId.make("words"), title: "More work" }),
+        ],
+        projectByKey: new Map(),
+        icon: null,
+        runThread: async () => undefined,
+      });
+      const matched = (index: number, quality: number, matchedQuery = query) => ({
+        ...items[index]!,
+        threadContentMatch: {
+          source: "user" as const,
+          snippet: query,
+          query: matchedQuery,
+          quality,
+        },
+      });
+      const filter = (threadMessageItems: typeof items) =>
+        filterCommandPaletteGroups({
+          activeGroups: [],
+          query: `${query} `,
+          isInSubmenu: false,
+          projectSearchItems: [],
+          threadSearchItems: items,
+          threadMessageItems,
+        }).map((group) => [group.label, group.items.map((item) => item.value.split(":").at(-1))]);
+
+      expect(filter([matched(2, 1.5), matched(3, 1)])).toEqual([
+        ["Threads", ["whole"]],
+        ["In messages", ["phrase"]],
+        ["Threads", ["partial"]],
+        ["In messages", ["words"]],
+      ]);
+      // A phrase found for an earlier query says nothing about this one.
+      expect(filter([matched(2, 1.5, "older"), matched(3, 1)])).toEqual([
+        ["Threads", ["whole", "partial"]],
+        ["In messages", ["phrase", "words"]],
+      ]);
+    },
+  );
+
   it("keeps an active thread first while its title is typed, above settings and actions", () => {
     const now = Date.parse("2026-10-23T00:00:00.000Z");
     const action = (value: string, title: string, searchTerms: string[] = [title]) => ({

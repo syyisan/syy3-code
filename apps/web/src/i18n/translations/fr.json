@@ -13863,5 +13863,6 @@
   "4c9831cf4c1c7b39": "Insertion des instructions de la compétence dans ce message en cours.",
   "8f9a7ffd7b224c5c": "Renvoyez quand elles apparaissent dans le brouillon.",
   "7a3e1434021a96ad": "Propriétaire",
-  "caaba3154aaea948": "Ticket"
+  "caaba3154aaea948": "Ticket",
+  "49bebc42afdc9546": "Le nom de ce dossier se termine par un caractère d’espacement, que les chemins de projet ne peuvent pas conserver. Renommez le dossier, puis sélectionnez-le de nouveau."
 }

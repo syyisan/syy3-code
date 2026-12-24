@@ -2682,7 +2682,7 @@ export const PALETTE_MESSAGE_LIMIT = 10;
 /** Next to matching threads, other groups show only their best few rows. */
 export const PALETTE_SECONDARY_LIMIT = 3;
 
-function isWholeNameMatch(quality: number): boolean {
+export function isWholeNameMatch(quality: number): boolean {
   return quality >= WHOLE_NAME;
 }
 
