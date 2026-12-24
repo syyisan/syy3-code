@@ -436,10 +436,7 @@ const layerProductionTest = RuntimeLayer.layerProduction.pipe(
       Layer.mock(ProviderRegistry.ProviderRegistry)({}),
       Layer.mock(SecretResolver)({}),
       Layer.mock(ServerEnvironment.ServerEnvironment)({}),
-      Layer.mock(ServerSecretStore.ServerSecretStore)({
-        directory: undefined,
-        getOrCreateRandom: () => Effect.succeed(new Uint8Array(32)),
-      }),
+      ServerSecretStore.layer,
       Layer.mock(TerminalManager.TerminalManager)({}),
       Layer.mock(TextGeneration.TextGeneration)({}),
       Layer.mock(VcsStatusBroadcaster)({}),
