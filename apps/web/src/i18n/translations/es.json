@@ -14109,5 +14109,14 @@
   "f176841f32adda9c": "Redirige el turno actual cuando puede recibir nuevas instrucciones. Si no, funciona como «En cola», que inicia un turno nuevo cuando el hilo está inactivo.",
   "fbc459a7d34b4986": "En cola",
   "7f62a49b219003ce": "Entrega",
-  "86483cadbf3ff97f": "Solo funciona con acceso completo. En cualquier otro modo, la ejecución falla."
+  "86483cadbf3ff97f": "Solo funciona con acceso completo. En cualquier otro modo, la ejecución falla.",
+  "5bb17c812e043f8d": "Cuando un agente consulta los límites de uso, se vuelven a leer si la última lectura fue hace al menos estos minutos.",
+  "98bfdf695e537f58": "Restablecer el intervalo de actualización de uso para agentes al valor predeterminado",
+  "772d683740ec73c6": "Intervalo de actualización de uso para agentes en minutos",
+  "53717b5bff7d8838": "Vuelve a leer los límites de uso en segundo plano mientras usas la aplicación o trabaja un agente. Si está desactivado, se leen cuando actualizas o abres Uso, cuando un agente los consulta y después de que un límite detenga un turno.",
+  "1c1239259ff9d75f": "Restablecer la actualización periódica del uso al valor predeterminado",
+  "8eecc506fc74d085": "Actualizar el uso periódicamente",
+  "1e29e5c97d73c8eb": "Intervalo de actualización de uso para agentes",
+  "bc3f191764da4bf1": "límites de uso cuota agente releer espera minutos",
+  "169640874766a9b7": "límites de uso cuota automático segundo plano sondeo temporizador"
 }

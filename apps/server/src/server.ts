@@ -147,6 +147,7 @@ import * as VendorCliInstallation from "./provider/VendorCliInstallation.ts";
 import * as CodexInstallation from "./provider/CodexInstallation.ts";
 import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
+import * as ProviderUsageService from "./provider/ProviderUsageService.ts";
 import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as ProviderUsageLimitsIngestion from "./provider/ProviderUsageLimitsIngestion.ts";
@@ -714,15 +715,18 @@ const layerScheduledTaskWebhookOrigin = Layer.effect(
 const layerScheduledTaskUsageLimitWindows = Layer.effect(
   ScheduledTaskUsageLimitWindows,
   Effect.gen(function* () {
-    const registry = yield* ProviderRegistry.ProviderRegistry;
-    return (instanceId) =>
-      registry.getProviders.pipe(
-        Effect.map(
-          (providers) =>
-            providers.find((provider) => provider.instanceId === instanceId)?.usageLimits
-              ?.windows ?? [],
-        ),
+    const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+    return Effect.fn("ScheduledTaskUsageLimitWindows.read")(function* (instanceId) {
+      const snapshot = (yield* instances.getInstance(instanceId))?.snapshot;
+      if (!snapshot) return [];
+      // The run just hit its limit, which the last reading may predate. This joins the read that
+      // the failed turn started, or starts the one that read then joins.
+      yield* (snapshot.refreshStaleUsage?.("read") ?? Effect.void).pipe(
+        Effect.timeoutOption(ProviderUsageService.USAGE_READ_WAIT),
+        Effect.ignoreCause({ log: true }),
       );
+      return (yield* snapshot.getSnapshot).usageLimits?.windows ?? [];
+    });
   }),
 );
 

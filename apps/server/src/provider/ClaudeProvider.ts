@@ -62,6 +62,7 @@ import {
 } from "./Drivers/ClaudeSkills.ts";
 import { readClaudeLaunchArgSettings } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import type { ProviderWorkspaceSnapshot } from "@t3tools/provider-core/server/driver";
+import { SkipUsageRead } from "@t3tools/provider-core/server/managedProvider";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import {
   type ClaudeScopedLimitNames,
@@ -553,10 +554,10 @@ const probeClaudeCapabilities = (
   claudeSettings: ClaudeSettings,
   environment?: NodeJS.ProcessEnv,
   cwd?: string,
-  includeStatus: boolean | "usageOnly" = true,
+  includeStatus: boolean | "usageOnly" | "withoutUsage" = true,
 ) => {
-  const includeUsage = includeStatus !== false;
-  const includeSettings = includeStatus === true;
+  const includeUsage = includeStatus === true || includeStatus === "usageOnly";
+  const includeSettings = includeStatus === true || includeStatus === "withoutUsage";
   const abort = new AbortController();
   const abortProbe = Effect.sync(() => {
     if (!abort.signal.aborted) abort.abort();
@@ -974,6 +975,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       apiKeySource: capabilities.apiKeySource,
     });
   const usageCheckedAt = capabilities.usageCheckedAt ?? checkedAt;
+  const skipUsage = yield* SkipUsageRead;
   const usageLimits = !capabilities.usage
     ? makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" })
     : scopedLimitNames
@@ -986,6 +988,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
           checkedAt: usageCheckedAt,
         }).limits;
   const resetCredits =
+    !skipUsage &&
     resolveResetCredits &&
     capabilities.subscriptionType &&
     !usageLimits.unavailable &&
@@ -1011,7 +1014,9 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
         ...(authMetadata ? authMetadata : {}),
       },
       ...(versionUpgradeMessage ? { message: versionUpgradeMessage } : {}),
-      usageLimits: resetCredits ? { ...usageLimits, resetCredits } : usageLimits,
+      ...(skipUsage
+        ? {}
+        : { usageLimits: resetCredits ? { ...usageLimits, resetCredits } : usageLimits }),
     },
   });
   // Claude Code lists gateway models only while its one gateway cache holds this base URL, and

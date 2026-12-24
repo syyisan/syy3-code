@@ -173,7 +173,7 @@ export const makeCodexUsagePoll = Effect.fn("makeCodexUsagePoll")(function* (inp
       const auth = yield* readCodexAuth(input.codexHome);
       const checked = yield* check;
       // A failed check can be discarded in favor of the limits already published.
-      if (checked.status === "ready") {
+      if (checked.status === "ready" && checked.usageLimits !== undefined) {
         yield* Ref.set(checkedAccountId, auth?.tokens?.account_id?.trim() || undefined);
       }
       return checked;

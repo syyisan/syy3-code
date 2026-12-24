@@ -35,7 +35,12 @@ export const sweep = Effect.fn("ProviderAutoUpdate.sweep")(function* (
   const runner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
   const now = yield* Clock.currentTimeMillis;
   const skippedInstallations = new Set<string>();
-  for (const { instanceId } of yield* registry.refresh()) {
+  const periodicUsage = yield* settings.getSettings.pipe(
+    Effect.map((current) => current.refreshUsagePeriodically),
+    Effect.orElseSucceed(() => false),
+  );
+  const checked = yield* periodicUsage ? registry.refresh() : registry.refreshWithoutUsage;
+  for (const { instanceId } of checked) {
     // Re-read: an update's result lands on every instance sharing its installation.
     const next = (yield* registry.getProviders).find((p) => p.instanceId === instanceId);
     const latest = next?.versionAdvisory?.latestVersion;

@@ -33,6 +33,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import { SkipUsageRead } from "@t3tools/provider-core/server/managedProvider";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ModelManifest from "./ModelManifest.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
@@ -72,6 +73,9 @@ export class ProviderRegistry extends Context.Service<
     readonly refresh: (
       provider?: ProviderDriverKind,
     ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
+
+    /** `refresh` for every provider, for a timer that may not ask for usage limits. */
+    readonly refreshWithoutUsage: Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     /** Unknown instance ids return the cached list without error. */
     readonly refreshInstance: (
@@ -162,8 +166,8 @@ export class ProviderRegistry extends Context.Service<
     ) => Effect.Effect<void>;
 
     /**
-     * Re-reads limits too old to answer with, where that starts no CLI. Each instance keeps its
-     * own pace, so callers may ask as often as they read.
+     * An agent is asking for limits: re-reads those older than the configured interval, as a
+     * user's refresh would. Each instance keeps its own pace, so callers may ask as often as they read.
      */
     readonly refreshStaleUsage: Effect.Effect<void>;
 
@@ -862,10 +866,14 @@ export const layer = Layer.effect(
         .getInstance(instance.instanceId)
         .pipe(Effect.map((current) => current === instance));
 
-    const refreshOneSource = Effect.fn("refreshOneSource")(function* (instance: ProviderInstance) {
+    const refreshOneSource = Effect.fn("refreshOneSource")(function* (
+      instance: ProviderInstance,
+      skipUsage = false,
+    ) {
       const providerSource = buildSnapshotSource(instance);
       // Enrichment can publish a newer snapshot before refresh returns its pre-enrichment probe.
       const probe = yield* providerSource.refresh.pipe(
+        Effect.provideService(SkipUsageRead, skipUsage),
         Effect.andThen(providerSource.getSnapshot),
         Effect.exit,
       );
@@ -919,7 +927,7 @@ export const layer = Layer.effect(
     // What the last full pass could see; a later manifest fetch does not reach providers by itself.
     const probedManifestUpdatedAt = yield* Ref.make(initialManifest.updatedAt);
 
-    const refreshAll = Effect.fn("refreshAll")(function* () {
+    const refreshAll = Effect.fn("refreshAll")(function* (skipUsage = false) {
       yield* refreshHostPath;
       const claimed = yield* Ref.modify(
         refreshAllInFlightRef,
@@ -944,10 +952,14 @@ export const layer = Layer.effect(
             syncLiveSourcesAndContinue.pipe(
               Effect.andThen(Ref.get(liveSubsRef)),
               Effect.flatMap((instances) =>
-                Effect.forEach(instances.values(), (instance) => refreshOneSource(instance), {
-                  concurrency: "unbounded",
-                  discard: true,
-                }),
+                Effect.forEach(
+                  instances.values(),
+                  (instance) => refreshOneSource(instance, skipUsage),
+                  {
+                    concurrency: "unbounded",
+                    discard: true,
+                  },
+                ),
               ),
               Effect.andThen(Ref.get(providersRef)),
               Effect.tap(() => Ref.set(probedManifestUpdatedAt, updatedAt)),
@@ -1740,6 +1752,7 @@ export const layer = Layer.effect(
       getProviders: Ref.get(providersRef),
       refresh: (provider?: ProviderDriverKind) =>
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
+      refreshWithoutUsage: refreshAll(true).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstance: (instanceId: ProviderInstanceId) =>
         refreshInstance(instanceId).pipe(Effect.catchCause(recoverRefreshFailure)),
       reloadSecretsAndRefresh: (instanceId?: ProviderInstanceId) =>

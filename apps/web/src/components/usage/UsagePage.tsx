@@ -217,6 +217,8 @@ export function UsagePage() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [limitsNow, setLimitsNow] = useState(() => Date.now());
   const refreshingRef = useRef(false);
+  /** Environments whose limits were read since they came into view; a reconnect is no new view. */
+  const autoReadLimitsRef = useRef(new Set<EnvironmentId>());
   const [priceDialog, setPriceDialog] = useState<{ readonly model?: string } | null>(null);
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
@@ -280,6 +282,13 @@ export function UsagePage() {
         Array.from(presentations, ([environmentId, presentation]) => {
           if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(environmentId)) return;
           if (presentation.connection.phase === "connected" && presentation.serverConfig !== null) {
+            if (
+              automatic &&
+              autoReadLimitsRef.current.has(environmentId) &&
+              !presentation.serverConfig.settings.refreshUsagePeriodically
+            )
+              return;
+            autoReadLimitsRef.current.add(environmentId);
             return refreshUsageLimits(
               environmentId,
               () =>
@@ -366,7 +375,8 @@ export function UsagePage() {
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes provider limits from the server when the connected environment set changes
   useEffect(() => {
-    if (showingLimits && connectedLimitsEnvironments) autoRefreshLimits();
+    if (!showingLimits) autoReadLimitsRef.current.clear();
+    else if (connectedLimitsEnvironments) autoRefreshLimits();
   }, [showingLimits, connectedLimitsEnvironments]);
 
   const days = enumerateDays(shownWindow.sinceDay, shownWindow.untilDay);
