@@ -3904,6 +3904,10 @@ it.effect("a refreshed ref list reads the current branch and repository paths on
       yield* git(cwd, ["checkout", "-b", "outside-checkout"]).pipe(
         Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
       );
+      // A packed branch cannot be read from HEAD alone, so Git answers for it.
+      yield* git(cwd, ["pack-refs", "--all"]).pipe(
+        Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+      );
       spawnedArgs.length = 0;
 
       // The branch selector's paginated queries send two refreshes at once.
