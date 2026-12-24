@@ -3,6 +3,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ServerSettings,
   ServerSettingsError,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -19,7 +20,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderHost from "./ProviderHost.ts";
-import { makeManagedServerProvider, UsagePollError } from "./managedProvider.ts";
+import { makeManagedServerProvider, SkipUsageRead, UsagePollError } from "./managedProvider.ts";
 
 const emptyCapabilities = createModelCapabilities({ optionDescriptors: [] });
 const fastModeCapabilities = createModelCapabilities({
@@ -129,6 +130,21 @@ function layerProviderHost(input: {
 }
 
 const layerAlwaysRunTest = layerProviderHost({ runBackgroundWork: true });
+
+const usageSettings = (current: () => Partial<ServerSettings>) => {
+  const get = Effect.sync(() => ({ ...DEFAULT_SERVER_SETTINGS, ...current() }));
+  return {
+    get,
+    withSnapshot: (use) => Effect.flatMap(get, use),
+    changes: Stream.empty,
+    subscribe: Effect.succeed(Stream.empty),
+  } satisfies ProviderHost.ProviderHost["Service"]["settings"];
+};
+const periodicUsage = usageSettings(() => ({ refreshUsagePeriodically: true }));
+const layerPeriodicUsageTest = layerProviderHost({
+  runBackgroundWork: true,
+  settings: periodicUsage,
+});
 
 const enrichedSnapshotSecond: ServerProvider = {
   ...refreshedSnapshotSecond,
@@ -460,7 +476,7 @@ describe("makeManagedServerProvider", () => {
         yield* TestClock.adjust("1 second");
         assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits, recovered);
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
+    ).pipe(Effect.provide(Layer.mergeAll(layerPeriodicUsageTest, TestClock.layer()))),
   );
 
   const at = (minutes: number) => DateTime.formatIso(DateTime.makeUnsafe(minutes * 60_000));
@@ -512,10 +528,10 @@ describe("makeManagedServerProvider", () => {
         assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits, weekly(10, 20));
         assert.strictEqual(checks, 1);
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
+    ).pipe(Effect.provide(Layer.mergeAll(layerPeriodicUsageTest, TestClock.layer()))),
   );
 
-  it.effect("without a client open, polls only while turns run or when someone reads", () =>
+  it.effect("without a client open, polls only while turns run", () =>
     Effect.scoped(
       Effect.gen(function* () {
         let polls = 0;
@@ -534,18 +550,21 @@ describe("makeManagedServerProvider", () => {
         yield* TestClock.adjust("3 hours");
         assert.strictEqual(polls, 0);
         yield* Effect.all(
-          [provider.refreshStaleUsage!("activity"), provider.refreshStaleUsage!("read")],
+          [provider.refreshStaleUsage!("activity"), provider.refreshStaleUsage!("activity")],
           { concurrency: "unbounded" },
         );
         assert.strictEqual(polls, 1);
         assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits, weekly(180, 1));
         yield* TestClock.adjust("9 minutes");
-        yield* provider.refreshStaleUsage!("read");
+        yield* provider.refreshStaleUsage!("activity");
         assert.strictEqual(polls, 1);
       }),
     ).pipe(
       Effect.provide(
-        Layer.mergeAll(layerProviderHost({ runBackgroundWork: false }), TestClock.layer()),
+        Layer.mergeAll(
+          layerProviderHost({ runBackgroundWork: false, settings: periodicUsage }),
+          TestClock.layer(),
+        ),
       ),
     ),
   );
@@ -576,9 +595,9 @@ describe("makeManagedServerProvider", () => {
           pollUsage: () => Effect.die("must not poll"),
         });
         yield* TestClock.adjust("1 hour");
-        yield* provider.refreshStaleUsage!("read");
+        yield* provider.refreshStaleUsage!("activity");
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
+    ).pipe(Effect.provide(Layer.mergeAll(layerPeriodicUsageTest, TestClock.layer()))),
   );
 
   it.effect("does not make a new account wait out the previous account's rate limit", () =>
@@ -602,19 +621,22 @@ describe("makeManagedServerProvider", () => {
             }),
         });
         yield* TestClock.adjust("1 hour");
-        yield* provider.refreshStaleUsage!("read");
+        yield* provider.refreshStaleUsage!("activity");
         yield* provider.refresh;
-        yield* provider.refreshStaleUsage!("read");
+        yield* provider.refreshStaleUsage!("activity");
         assert.deepStrictEqual(polled, ["first@example.test"]);
 
         email = "second@example.test";
         yield* provider.refresh;
-        yield* provider.refreshStaleUsage!("read");
+        yield* provider.refreshStaleUsage!("activity");
         assert.deepStrictEqual(polled, ["first@example.test", "second@example.test"]);
       }),
     ).pipe(
       Effect.provide(
-        Layer.mergeAll(layerProviderHost({ runBackgroundWork: false }), TestClock.layer()),
+        Layer.mergeAll(
+          layerProviderHost({ runBackgroundWork: false, settings: periodicUsage }),
+          TestClock.layer(),
+        ),
       ),
     ),
   );
@@ -640,7 +662,7 @@ describe("makeManagedServerProvider", () => {
             ),
         });
         yield* TestClock.adjust("1 hour");
-        const poll = yield* provider.refreshStaleUsage!("read").pipe(Effect.forkScoped);
+        const poll = yield* provider.refreshStaleUsage!("activity").pipe(Effect.forkScoped);
         yield* Deferred.await(reading);
         auth = { status: "authenticated", workspaceId: "second-workspace" };
         yield* provider.refresh;
@@ -650,7 +672,10 @@ describe("makeManagedServerProvider", () => {
       }),
     ).pipe(
       Effect.provide(
-        Layer.mergeAll(layerProviderHost({ runBackgroundWork: false }), TestClock.layer()),
+        Layer.mergeAll(
+          layerProviderHost({ runBackgroundWork: false, settings: periodicUsage }),
+          TestClock.layer(),
+        ),
       ),
     ),
   );
@@ -658,21 +683,226 @@ describe("makeManagedServerProvider", () => {
   it.effect("turning health checks off stops polls for turns, not for a reader", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        let polls = 0;
+        let reads = 0;
         const provider = yield* makeManagedServerProvider<TestSettings>({
           ...noFullCheckWhenReady,
           checkProvider: Effect.succeed({ ...refreshedSnapshot, usageLimits: weekly(0, 10) }),
-          pollUsage: () => Effect.sync(() => weekly(60, ++polls)),
+          checkUsageLimits: Effect.sync(() => weekly(60, ++reads)),
+          pollUsage: () => Effect.die("must not poll"),
           refreshInterval: "0 seconds",
         });
         yield* TestClock.adjust("1 hour");
         yield* provider.refreshStaleUsage!("activity");
-        assert.strictEqual(polls, 0);
+        assert.strictEqual(reads, 0);
         yield* provider.refreshStaleUsage!("read");
-        assert.strictEqual(polls, 1);
+        assert.strictEqual(reads, 1);
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
+    ).pipe(Effect.provide(Layer.mergeAll(layerPeriodicUsageTest, TestClock.layer()))),
   );
+
+  const minuteNow = TestClock.testClockWith((clock) =>
+    Effect.sync(() => clock.currentTimeMillisUnsafe() / 60_000),
+  );
+
+  it.effect("reads for an agent once per interval, counted from the last attempt", () => {
+    let minutes: number | undefined;
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const readAt: Array<number> = [];
+        let fails = false;
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          ...noFullCheckWhenReady,
+          checkProvider: Effect.succeed({ ...refreshedSnapshot, usageLimits: weekly(0, 10) }),
+          checkUsageLimits: Effect.map(minuteNow, (minute) => {
+            readAt.push(minute);
+            return fails
+              ? { checkedAt: at(minute), windows: [], unavailable: { reason: "probeFailed" } }
+              : weekly(minute, 20);
+          }),
+        });
+        const read = provider.refreshStaleUsage!("read");
+        yield* provider.refresh;
+        yield* TestClock.adjust("9 minutes");
+        yield* read;
+        assert.deepStrictEqual(readAt, []);
+        yield* TestClock.adjust("1 minute");
+        yield* read;
+        yield* read;
+        assert.deepStrictEqual(readAt, [10]);
+        assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits, weekly(10, 20));
+
+        fails = true;
+        yield* TestClock.adjust("10 minutes");
+        yield* read;
+        yield* TestClock.adjust("9 minutes");
+        yield* read;
+        assert.deepStrictEqual(readAt, [10, 20]);
+        // The values and their own time outlive a failed read.
+        assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits, weekly(10, 20));
+
+        minutes = 5;
+        yield* read;
+        assert.deepStrictEqual(readAt, [10, 20, 29]);
+        minutes = 60;
+        yield* TestClock.adjust("59 minutes");
+        yield* read;
+        assert.deepStrictEqual(readAt, [10, 20, 29]);
+        // A user's refresh ignores the interval, and an agent counts from it.
+        yield* provider.refreshUsage!();
+        yield* TestClock.adjust("59 minutes");
+        yield* read;
+        assert.deepStrictEqual(readAt, [10, 20, 29, 88]);
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerProviderHost({
+            runBackgroundWork: true,
+            settings: usageSettings(() =>
+              minutes === undefined ? {} : { agentUsageRefreshMinutes: minutes },
+            ),
+          }),
+          TestClock.layer(),
+        ),
+      ),
+    );
+  });
+
+  it.effect("joins agents and a user who ask during one read", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const reading = yield* Deferred.make<void>();
+        const answer = yield* Deferred.make<void>();
+        let reads = 0;
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          ...noFullCheckWhenReady,
+          checkProvider: Effect.succeed({ ...refreshedSnapshot, usageLimits: weekly(0, 10) }),
+          checkUsageLimits: Effect.suspend(() => {
+            reads += 1;
+            return Deferred.succeed(reading, undefined).pipe(
+              Effect.andThen(Deferred.await(answer)),
+              Effect.as(weekly(60, 20)),
+            );
+          }),
+          pollUsage: () => Effect.die("must not poll"),
+        });
+        yield* provider.refresh;
+        yield* TestClock.adjust("1 hour");
+        const start = Effect.forkScoped({ startImmediately: true });
+        const first = yield* provider.refreshStaleUsage!("read").pipe(start);
+        yield* Deferred.await(reading);
+        const others = yield* Effect.all(
+          [
+            provider.refreshStaleUsage!("read"),
+            provider.refreshUsage!(),
+            provider.refreshStaleUsage!("activity"),
+          ].map((request) => request.pipe(start)),
+        );
+        yield* Deferred.succeed(answer, undefined);
+        yield* Fiber.joinAll([first, ...others]);
+        assert.strictEqual(reads, 1);
+        assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits, weekly(60, 20));
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerProviderHost({ runBackgroundWork: false, settings: periodicUsage }),
+          TestClock.layer(),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("an agent waits out the time the service asked for", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        let reads = 0;
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          ...noFullCheckWhenReady,
+          checkProvider: Effect.succeed({ ...refreshedSnapshot, usageLimits: weekly(0, 10) }),
+          checkUsageLimits: Effect.sync(() => weekly(240, ++reads)),
+          pollUsage: () =>
+            Effect.fail(new UsagePollError({ retryAfterMs: 3 * 60 * 60_000, cause: "refused" })),
+        });
+        yield* provider.refresh;
+        yield* TestClock.adjust("1 hour");
+        yield* provider.refreshStaleUsage!("activity");
+        yield* TestClock.adjust("179 minutes");
+        yield* provider.refreshStaleUsage!("read");
+        assert.strictEqual(reads, 0);
+        yield* TestClock.adjust("1 minute");
+        yield* provider.refreshStaleUsage!("read");
+        assert.strictEqual(reads, 1);
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerProviderHost({ runBackgroundWork: false, settings: periodicUsage }),
+          TestClock.layer(),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("timers read no usage until periodic reads are turned on", () => {
+    let on: boolean | undefined;
+    return Effect.scoped(
+      Effect.gen(function* () {
+        let checks = 0;
+        let usageReads = 0;
+        const readUsage = Effect.map(minuteNow, (minute) => {
+          usageReads += 1;
+          return weekly(minute, usageReads);
+        });
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          ...noFullCheckWhenReady,
+          refreshOnInterval: () => true,
+          refreshInterval: "5 minutes",
+          checkProvider: Effect.gen(function* () {
+            checks += 1;
+            const usageLimits = (yield* SkipUsageRead) ? undefined : yield* readUsage;
+            return { ...refreshedSnapshot, version: `1.0.${checks}`, usageLimits };
+          }),
+          refreshUsageOnInterval: readUsage,
+          pollUsage: () => readUsage,
+        });
+        yield* Effect.yieldNow;
+        assert.strictEqual(usageReads, 1);
+
+        for (let i = 0; i < 24; i++) {
+          yield* TestClock.adjust("5 minutes");
+          yield* provider.refreshStaleUsage!("activity");
+        }
+        assert.strictEqual(usageReads, 1);
+        assert.strictEqual(checks, 25);
+        const snapshot = yield* provider.getSnapshot;
+        assert.strictEqual(snapshot.version, "1.0.25");
+        assert.deepStrictEqual(snapshot.usageLimits, weekly(0, 1));
+
+        on = true;
+        yield* TestClock.adjust("5 minutes");
+        assert.isAbove(usageReads, 1);
+        assert.strictEqual((yield* provider.getSnapshot).usageLimits?.checkedAt, at(125));
+
+        on = false;
+        const readsWhileOn = usageReads;
+        yield* TestClock.adjust("1 hour");
+        assert.strictEqual(usageReads, readsWhileOn);
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerProviderHost({
+            runBackgroundWork: true,
+            settings: usageSettings(() =>
+              on === undefined ? {} : { refreshUsagePeriodically: on },
+            ),
+          }),
+          TestClock.layer(),
+        ),
+      ),
+    );
+  });
 
   it.effect("looks for new versions of a healthy provider without checking it again", () =>
     Effect.scoped(

@@ -1284,13 +1284,14 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
             settings: scenario.intervalOff
               ? {
                   ...DEFAULT_SERVER_SETTINGS,
+                  refreshUsagePeriodically: true,
                   backgroundActivity: {
                     ...DEFAULT_SERVER_SETTINGS.backgroundActivity,
                     profile: "custom",
                     overrides: { providerHealthRefreshInterval: Duration.zero },
                   },
                 }
-              : DEFAULT_SERVER_SETTINGS,
+              : { ...DEFAULT_SERVER_SETTINGS, refreshUsagePeriodically: true },
           }),
         ),
         Effect.provideService(HttpClient.HttpClient, server),
@@ -1710,12 +1711,18 @@ it.layer(Layer.mergeAll(layer, Layer.succeed(OpenCodeRuntime.OpenCodeRuntime, op
         const readsBefore = usageReads;
         yield* TestClock.adjust("11 minutes");
         cliMayRun = false;
-        yield* instance.snapshot.refreshStaleUsage!("read");
+        yield* instance.snapshot.refreshStaleUsage!("activity");
         assert.strictEqual(usageReads, readsBefore + 1);
       }).pipe(
         Effect.scoped,
         Effect.provide(
-          Layer.mergeAll(TestProviderHost.layer({ runBackgroundWork: false }), TestClock.layer()),
+          Layer.mergeAll(
+            TestProviderHost.layer({
+              runBackgroundWork: false,
+              settings: { ...DEFAULT_SERVER_SETTINGS, refreshUsagePeriodically: true },
+            }),
+            TestClock.layer(),
+          ),
         ),
       ),
     );
