@@ -31,8 +31,9 @@ syy3code supports, A to Z.
 
 **Set up** opens one agent and walks you through numbered steps. Only one agent is open at a time.
 
-1. **Install** runs the vendor's own installer on the computer you are setting up. **Show command**
-   shows what runs before you start it. The step is skipped when the CLI is already installed.
+1. **Install** runs the vendor's own installer on the computer you are setting up. It starts as
+   soon as you select **Set up**, and it may also change your shell profile. **Show command**
+   shows the command that runs. The step is skipped when the CLI is already installed.
 2. **Sign in**: press **Open** to open the vendor's sign-in page in a new tab. Nothing opens until
    you press it.
 3. **Paste the code**: when the page shows a code, paste it and press **Finish**. On the same

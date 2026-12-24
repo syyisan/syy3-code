@@ -1,5 +1,6 @@
 import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-instance-display";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { vendorInstallerNote } from "@t3tools/client-runtime/provider-install";
 import { m } from "~/i18n/messages";
 import {
   isAtomCommandInterrupted,
@@ -126,11 +127,12 @@ function ProviderSetupActions({
   readonly managedRuntime: boolean;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const target = { environmentId, input: { instanceId } };
-  const authQuery = useEnvironmentQuery(serverEnvironment.providerAuthState(target), useMessages());
+  const authQuery = useEnvironmentQuery(serverEnvironment.providerAuthState(target), messages);
   const installQuery = useEnvironmentQuery(
     serverEnvironment.providerInstallState(target),
-    useMessages(),
+    messages,
   );
   const auth = authQuery.data;
   const installation = installQuery.data;
@@ -154,6 +156,10 @@ function ProviderSetupActions({
   const installed =
     provider.installed || (!usesCustomBinary && installation?.installedVersion != null);
   const checking = !installed && isProviderCheckPending(provider);
+  const installerNote =
+    provider.setup?.canInstall === true && !usesCustomBinary && !checking
+      ? vendorInstallerNote(provider, installation)
+      : null;
   const queryError = authQuery.error ?? installQuery.error;
   const actionsDisabled = pendingLabel !== null || queryError !== null;
   const installationStatusMessage =
@@ -241,6 +247,9 @@ function ProviderSetupActions({
         description={gt("Install and manage {name}.", { name })}
         status={
           <div className="space-y-2">
+            {installerNote === null ? null : (
+              <p className="text-muted-foreground">{messages(installerNote)}</p>
+            )}
             {usesCustomBinary ? (
               <p className="text-muted-foreground">
                 <T>Uses the custom binary path below. Installation keeps that path.</T>

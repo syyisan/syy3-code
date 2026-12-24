@@ -8,6 +8,7 @@ import type {
 } from "@t3tools/contracts";
 import { resolveProviderInstanceDisplayName as agentName } from "@t3tools/client-runtime/state/provider-instance-display";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { vendorInstallerNote } from "@t3tools/client-runtime/provider-install";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -836,6 +837,7 @@ function StepBody({
   readonly onOpenTerminal: () => void;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const instanceId = provider.instanceId;
   const name = agentName(provider);
   const respond = useAtomCommand(serverEnvironment.respondProviderAuth, QUIET);
@@ -955,6 +957,7 @@ function StepBody({
       const running = isInstallRunning(install);
       const startError = setup.installErrors.get(instanceId) ?? null;
       const failed = startError !== null || install?.phase === "failed";
+      const installerNote = vendorInstallerNote(provider, install);
       const command = isFirstClassAgentDriver(provider.driver)
         ? vendorCliInstallCommand(provider.driver, platform)
         : null;
@@ -976,16 +979,17 @@ function StepBody({
               {startError ?? install?.message ?? gt("Could not install.")}
             </p>
           ) : (
-            <StepText>
+            <>
               {running ? (
-                <InstallProgressText install={install} />
+                <StepText>
+                  <InstallProgressText install={install} />
+                </StepText>
               ) : setup.preparing.has(instanceId) ? (
-                gt("Starting the official installer…")
-              ) : (
-                gt("Installs with the official installer.")
-              )}
-            </StepText>
+                <StepText>{gt("Starting the official installer…")}</StepText>
+              ) : null}
+            </>
           )}
+          {installerNote === null ? null : <StepText>{messages(installerNote)}</StepText>}
           <StepActions>
             {!running && !setup.preparing.has(instanceId) ? (
               <Button size="xs" disabled={!canSetUp} onClick={() => setup.retryInstall(instanceId)}>
