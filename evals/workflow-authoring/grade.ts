@@ -14,6 +14,7 @@ import * as Stream from "effect/Stream";
 import WorkflowsMigration from "../../apps/server/src/persistence/Migrations/133_Workflows.ts";
 import WorkflowRunTagsMigration from "../../apps/server/src/persistence/Migrations/138_WorkflowRunTags.ts";
 import WorkflowRunResultPreviewsMigration from "../../apps/server/src/persistence/Migrations/172_WorkflowRunResultPreviews.ts";
+import WorkflowStepMessageMigration from "../../apps/server/src/persistence/Migrations/191_WorkflowStepMessage.ts";
 import type { WorkflowDefinition } from "../../apps/server/src/workflows/workflow.ts";
 import {
   type AgentResult,
@@ -83,6 +84,7 @@ const world = Effect.fn("gradeWorkflow.world")(function* (
   yield* Effect.provide(
     Effect.andThen(WorkflowsMigration, WorkflowRunTagsMigration).pipe(
       Effect.andThen(WorkflowRunResultPreviewsMigration),
+      Effect.andThen(WorkflowStepMessageMigration),
     ),
     database,
   );
