@@ -78,12 +78,15 @@ const isPlainDirectory = Effect.fnUntraced(function* (
   return Option.isSome(info) && info.value.type === "Directory";
 });
 
-/** What a directory is, whatever its name; undefined where the volume gives no usable file ID. */
+/**
+ * What a directory is, whatever its name; undefined where the volume gives no usable file ID.
+ * The creation time tells it from a later directory that got a deleted one's ID.
+ */
 const directoryIdentity = (fs: FileSystem.FileSystem, target: string) =>
   fs.lstat(target).pipe(
     Effect.map((info) =>
       info.type === "Directory" && Option.isSome(info.ino) && info.ino.value !== 0n
-        ? `${info.dev}:${info.ino.value}`
+        ? `${info.dev}:${info.ino.value}:${Option.getOrUndefined(info.birthtime)?.getTime()}`
         : undefined,
     ),
     Effect.orElseSucceed(() => undefined),
@@ -132,13 +135,21 @@ const removeRetiredDir = Effect.fnUntraced(function* (
   path: Path.Path,
   retired: RetiredDir,
 ) {
-  if ((yield* directoryIdentity(fs, retired.path)) !== retired.identity) return;
-  if (!(yield* isPlainDirectory(fs, path, retired.path))) return;
+  const isUnchanged = Effect.gen(function* () {
+    return (
+      (yield* directoryIdentity(fs, retired.path)) === retired.identity &&
+      (yield* isPlainDirectory(fs, path, retired.path))
+    );
+  });
+  if (!(yield* isUnchanged)) return;
   const entries = yield* fs.readDirectory(retired.path);
+  // Checked before each deletion: a large one takes long enough for the path to change hands.
   for (const entry of entries) {
     if (entry === MARKER_ROOT) continue;
+    if (!(yield* isUnchanged)) return;
     yield* fs.remove(path.join(retired.path, entry), { recursive: true, force: true });
   }
+  if (!(yield* isUnchanged)) return;
   yield* fs.remove(retired.path, { recursive: true, force: true });
 });
 
@@ -258,13 +269,7 @@ const sweepHostTempDirectory = Effect.fnUntraced(function* (
   if (Option.isNone(resolved)) return;
   const root = resolved.value;
   // Names can differ for one folder (a share's aliases) or match for two (case-sensitive folders).
-  // A volume reuses the ID of a deleted folder, so the creation time counts too.
-  const identity = yield* directoryIdentity(fileSystem, root);
-  const created = yield* fileSystem.stat(root).pipe(
-    Effect.map((info) => Option.getOrUndefined(info.birthtime)?.getTime()),
-    Effect.orElseSucceed(() => undefined),
-  );
-  const key = identity === undefined ? root : `${identity}:${created}`;
+  const key = (yield* directoryIdentity(fileSystem, root)) ?? root;
   if (hostTempSweeps.done.has(key) || hostTempSweeps.running.has(key)) return;
   // Releases at most once so a closing instance cannot free a key a later instance now holds.
   let owned = false;

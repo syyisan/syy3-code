@@ -606,6 +606,52 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
       }),
     );
 
+    it.effect("stops deleting when another folder takes the path partway", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const outer = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-host-temp-partway-" });
+        const tempRoot = path.join(outer, "temp");
+        const at = DateTime.toDate(DateTime.makeUnsafe("2026-12-02T12:00:00.000Z"));
+        const seed = Effect.fnUntraced(function* (directory: string) {
+          yield* seedStaleDir(fs, directory, markerSegments, at);
+          for (const name of ["a.dll", "b.dll"])
+            yield* fs.writeFileString(path.join(directory, name), name);
+          return directory;
+        });
+        const retired = yield* seed(
+          path.join(tempRoot, "t3-antigravity-mei-retired-00000000-0000-4000-8000-000000000032"),
+        );
+        let removals = 0;
+        const swapping = FileSystem.FileSystem.of({
+          ...fs,
+          remove: (target, options) =>
+            fs
+              .remove(target, options)
+              .pipe(
+                Effect.andThen(
+                  Effect.suspend(() =>
+                    ++removals > 1
+                      ? Effect.void
+                      : fs
+                          .rename(retired, path.join(outer, "moved"))
+                          .pipe(Effect.andThen(seed(retired)), Effect.asVoid),
+                  ),
+                ),
+              ),
+        });
+        yield* Effect.flatten(retireAntigravityHostTempDirs(tempRoot)).pipe(
+          Effect.provideService(FileSystem.FileSystem, swapping),
+        );
+        expect(removals).toBe(1);
+        expect((yield* fs.readDirectory(retired)).toSorted()).toEqual([
+          "a.dll",
+          "b.dll",
+          "google3",
+        ]);
+      }),
+    );
+
     it.effect("on Windows, keeps a folder whose attributes do not show a plain directory", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
