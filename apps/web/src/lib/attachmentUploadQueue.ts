@@ -16,6 +16,7 @@ import {
 import {
   deletePendingAttachmentUpload,
   runAttachmentUploadCycle,
+  uploadTooLargeMessage,
   verifyPersistedAttachmentUpload,
   type PersistedAttachmentVerification,
 } from "@t3tools/client-runtime/state/attachments";
@@ -33,10 +34,12 @@ import {
   type ComposerImageAttachment,
   type ComposerThreadTarget,
 } from "../composerDraftStore";
+import { environmentFileUploadLimit } from "../components/chat/composerAttachmentFiles";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentCatalog } from "../connection/catalog";
 import { assetEnvironment } from "../state/assets";
 import { attachmentEnvironment } from "../state/attachments";
+import { environmentServerConfigsAtom } from "../state/server";
 import { readEnvironmentScope, readPreparedConnection } from "../state/session";
 import type { AttachmentUploadState, ReadyAttachmentUpload } from "./attachmentUploadState";
 import { m } from "../i18n/messages";
@@ -278,6 +281,22 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
   if (!file) return yield* failUpload(job, msg("Original file is no longer available"));
   if (!canOperate(job.environmentId)) {
     return yield* failUpload(job, msg("This connection cannot upload attachments."));
+  }
+  // No open composer checks the route for an upload that retries in the background.
+  if (job.image.type === "file") {
+    const { maxFileAttachmentBytes, indirectUploadRoute } = environmentFileUploadLimit(
+      appAtomRegistry.get(environmentServerConfigsAtom).get(job.environmentId) ?? null,
+      readPreparedConnection(job.environmentId),
+    );
+    if (maxFileAttachmentBytes !== null && file.size > maxFileAttachmentBytes) {
+      const reason = uploadTooLargeMessage(
+        { name: job.image.name, sizeBytes: file.size },
+        maxFileAttachmentBytes,
+        indirectUploadRoute,
+        m,
+      );
+      return yield* failUpload(job, msg("{reason}", { reason }));
+    }
   }
 
   let lastStep = -1;
