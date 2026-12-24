@@ -28,7 +28,17 @@ import type {
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
-import { memo, useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import {
+  memo,
+  use,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { CommitDialogDraftsContext } from "./commitDialogDrafts";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { useNowSecond } from "../hooks/useNowSecond";
 import { flushSync } from "react-dom";
@@ -1010,10 +1020,11 @@ export const GitActionsControl = memo(function GitActionsControl(props: GitActio
     props.target?.key ?? null,
     props.target?.cwd ?? null,
   ]);
-  return <CheckoutGitActionsControl key={checkoutKey} {...props} />;
+  return <CheckoutGitActionsControl key={checkoutKey} checkoutKey={checkoutKey} {...props} />;
 });
 
 function CheckoutGitActionsControl({
+  checkoutKey,
   target,
   threadRef: activeThreadRef,
   owner,
@@ -1025,7 +1036,7 @@ function CheckoutGitActionsControl({
   showChanges = true,
   onOpenChanges,
   workspaceMutationId = null,
-}: GitActionsControlProps) {
+}: GitActionsControlProps & { checkoutKey: string }) {
   const gt = useGT();
   const formatDiffTotal = useDiffTotalFormat();
   const messages = useMessages();
@@ -1045,13 +1056,33 @@ function CheckoutGitActionsControl({
   );
   const threadToastData = activeThreadRef ? { threadRef: activeThreadRef } : undefined;
   const canCreateFeatureBranch = canWriteSourceControl && (branchFollower?.canFollow() ?? true);
-  const [isCommitDialogOpen, setIsCommitDialogOpen] = useState(false);
-  const [dialogCommitMessage, setDialogCommitMessage] = useState("");
-  const [excludedFiles, setExcludedFiles] = useState<ReadonlySet<string>>(new Set());
+  const commitDialogDrafts = use(CommitDialogDraftsContext);
+  const [restoredDraft] = useState(() => commitDialogDrafts?.read(checkoutKey));
+  const [isCommitDialogOpen, setIsCommitDialogOpen] = useState(restoredDraft?.open ?? false);
+  const [dialogCommitMessage, setDialogCommitMessage] = useState(restoredDraft?.message ?? "");
+  const [excludedFiles, setExcludedFiles] = useState<ReadonlySet<string>>(
+    restoredDraft?.excludedFiles ?? new Set(),
+  );
   const [featureCommitSelection, setFeatureCommitSelection] = useState<{
     readonly createdBranch: string | null;
   } | null>(null);
-  const [isEditingFiles, setIsEditingFiles] = useState(false);
+  const [isEditingFiles, setIsEditingFiles] = useState(restoredDraft?.editingFiles ?? false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands the dialog's draft to its owner, because the thread details card remounts this row when it switches between inline and popover
+  useLayoutEffect(() => {
+    commitDialogDrafts?.save(checkoutKey, {
+      open: isCommitDialogOpen,
+      message: dialogCommitMessage,
+      excludedFiles,
+      editingFiles: isEditingFiles,
+    });
+  }, [
+    commitDialogDrafts,
+    checkoutKey,
+    isCommitDialogOpen,
+    dialogCommitMessage,
+    excludedFiles,
+    isEditingFiles,
+  ]);
   const [isPublishDialogOpen, setIsPublishDialogOpen] = useState(false);
   const [inlineSuccess, setInlineSuccess] = useState<InlineGitActionSuccess | null>(null);
   const [pendingDefaultBranchAction, setPendingDefaultBranchAction] =

@@ -78,6 +78,10 @@ vi.mock(import("~/state/server"), async (importOriginal) => {
     },
   };
 });
+vi.mock(import("~/state/session"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useEnvironmentScope: () => true,
+}));
 // Neither folder is a repository, which is what the server reports for both.
 vi.mock(import("~/state/vcs"), async (importOriginal) => {
   const actual = await importOriginal();
@@ -195,12 +199,15 @@ function PanelContent({
   draftEnvMode,
   onMachines = false,
   isGitRepo = false,
+  popover = false,
 }: {
   fixture: ReturnType<typeof setup>;
   /** Renders an unsent draft in this mode instead of a started thread. */
   draftEnvMode?: "local" | "worktree";
   onMachines?: boolean;
   isGitRepo?: boolean;
+  /** Too narrow for the card beside the chat, so it opens as a popover. */
+  popover?: boolean;
 }) {
   const noop = () => {};
   const scriptResult = async () => ({ ok: true }) as never;
@@ -214,7 +221,7 @@ function PanelContent({
         measureDetailsCard: noop,
         detailsCardTopInset: 0,
         preferredDetailsCard: placement,
-        detailsCardPlacement: placement,
+        detailsCardPlacement: popover ? null : placement,
       }}
     >
       <ThreadDetailsPanel
@@ -331,6 +338,28 @@ it("names the Changes row's line counts in words for screen readers", async () =
 
   const changes = page.getByRole("button", { name: /^Changes/ });
   await expect.element(changes).toHaveAccessibleName(/84 additions, 2 deletions/);
+});
+
+it("keeps a commit message being written when the card switches between popover and inline", async () => {
+  using fixture = setup({
+    workspaceRoot: "/work/repo",
+    folder: "/work/repo",
+    repo: { currentBranch: "feature" },
+    workingTree: { insertions: 1, deletions: 0 },
+  });
+  useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", true);
+
+  await using screen = await render(<Panel fixture={fixture} isGitRepo popover />);
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Commit", exact: true }).click();
+  const message = page.getByPlaceholder("Leave empty to auto-generate");
+  await message.fill("half-written message");
+
+  await screen.rerender(<Panel fixture={fixture} isGitRepo />);
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-thread-details-panel="popover"]')).toBeNull(),
+  );
+  await expect.element(message).toHaveValue("half-written message");
 });
 
 it("shortens a very large change total in the Changes row", async () => {
