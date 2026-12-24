@@ -454,4 +454,188 @@ describe("CodexAdapterV2 late websocket interrupt recovery", () => {
         }
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
+
+  const userMessage = (threadId: string, turnId: string) => ({
+    phase: "completed" as const,
+    threadId,
+    turnId,
+    item: {
+      type: "userMessage" as const,
+      id: `user-${turnId}`,
+      content: [{ type: "text" as const, text: "Continue.", text_elements: [] }],
+    },
+  });
+
+  it.effect.each(["stream-reconnect", "capacity-continuation"] as const)(
+    "keeps a run whose hidden reasoning is silent past the retry deadline ($0)",
+    (mode) =>
+      Effect.gen(function* () {
+        let starts = 0;
+        const { harness, thread, controller } = yield* openCodexHarness({
+          scenario: `silent-reasoning-${mode}`,
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                if (starts++ === 0) {
+                  yield* controller.emitItem(userMessage(threadId, turnId));
+                  if (mode === "capacity-continuation") {
+                    yield* controller.emitError({
+                      threadId,
+                      turnId,
+                      willRetry: false,
+                      ...capacityError,
+                    });
+                    return yield* controller.completeTurn({
+                      threadId,
+                      turnId,
+                      status: "failed",
+                      error: capacityError,
+                    });
+                  }
+                  yield* controller.emitError({
+                    threadId,
+                    turnId,
+                    willRetry: true,
+                    message: "Reconnecting... 1/5",
+                    codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
+                  });
+                  yield* Effect.sleep("2 seconds");
+                }
+                yield* controller.emitItem({
+                  phase: "started",
+                  threadId,
+                  turnId,
+                  item: { type: "reasoning", id: "hidden", summary: [], content: [] },
+                });
+                yield* Effect.sleep("11 minutes");
+                yield* controller.emitTextTurn({ threadId, turnId, text: "Answer" });
+              }),
+            onTurnInterrupt: ({ threadId, turnId, controller }) =>
+              controller.completeTurn({ threadId, turnId, status: "interrupted" }),
+          },
+        });
+        const turn = yield* thread.startTurn("Continue.");
+        yield* harness.awaitEventOf(
+          "turn_item.updated",
+          (event) => event.turnItem.type === "error" && event.turnItem.status === "running",
+        );
+        yield* TestClock.adjust("2 seconds");
+        yield* harness.awaitEventOf(
+          "turn_item.updated",
+          (event) => event.turnItem.type === "error" && event.turnItem.status === "completed",
+        );
+        yield* TestClock.adjust("12 minutes");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.isFalse(controller.requests().some((r) => r.method === "turn/interrupt"));
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each(["already-started", "still-queued"] as const)(
+    "ends or reports a Stop that Codex rejects on a queued turn ($0)",
+    (mode) =>
+      Effect.gen(function* () {
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: `rejected-stop-${mode}`,
+          client: {
+            onRequest: (method, params, ctrl, fallback) => {
+              if (method === "turn/interrupt")
+                return Effect.fail(codexRpcError(method, -32_000, "Stop failed"));
+              if (method !== "turn/start") return fallback();
+              const { threadId } = params as { readonly threadId: string };
+              const started = ctrl.emitTurnStarted({ threadId, turnId: "queued-turn" });
+              return ctrl
+                .schedule(mode === "still-queued" ? Effect.delay(started, "5 seconds") : started)
+                .pipe(
+                  Effect.as({
+                    turn: {
+                      id: "queued-turn",
+                      items: [],
+                      itemsView: "notLoaded",
+                      status: "inProgress",
+                      error: null,
+                      startedAt: null,
+                      completedAt: null,
+                      durationMs: null,
+                    },
+                  }),
+                );
+            },
+          },
+        });
+        const turn = yield* thread.startTurn("Continue.");
+        yield* turn.awaitStarted();
+        yield* TestClock.adjust("1 second");
+        const stop = yield* turn.interrupt().pipe(Effect.flip, Effect.forkScoped);
+        yield* TestClock.adjust("6 seconds");
+        const failure = yield* Fiber.join(stop);
+        if (mode === "still-queued") {
+          assert.equal(failure._tag, "ProviderAdapterInterruptTimeoutError");
+          assert.isEmpty(harness.terminals());
+          // Force stop unloads the thread.
+          yield* harness.session.unloadThread!({
+            providerThread: thread.currentProviderThread(),
+          });
+        } else {
+          assert.equal(failure._tag, "ProviderAdapterInterruptError");
+        }
+        assert.equal((yield* turn.awaitTerminal()).status, "interrupted");
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each(["delay", "preparing"] as const)(
+    "archiving during a retry's $0 does not start it again",
+    (phase) =>
+      Effect.gen(function* () {
+        let starts = 0;
+        const preparing = yield* Deferred.make<void>();
+        const { harness, thread, controller } = yield* openCodexHarness({
+          scenario: `archive-retry-${phase}`,
+          client: {
+            onRequest: (method, _params, _ctrl, fallback) =>
+              method === "config/read" && starts === 1
+                ? Deferred.succeed(preparing, undefined).pipe(
+                    Effect.andThen(Effect.delay(fallback(), "20 seconds")),
+                  )
+                : fallback(),
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                if (starts++ > 0)
+                  return yield* controller.emitTextTurn({ threadId, turnId, text: "Again" });
+                yield* controller.emitItem(userMessage(threadId, turnId));
+                yield* controller.emitError({
+                  threadId,
+                  turnId,
+                  willRetry: false,
+                  ...lateInterruptError,
+                });
+                yield* controller.completeTurn({
+                  threadId,
+                  turnId,
+                  status: "failed",
+                  error: lateInterruptError,
+                });
+              }),
+          },
+        });
+        const turn = yield* thread.startTurn("Continue.");
+        yield* harness.awaitEventOf(
+          "turn_item.updated",
+          (event) => event.turnItem.type === "error" && event.turnItem.status === "running",
+        );
+        if (phase === "preparing") {
+          yield* TestClock.adjust("2 seconds");
+          yield* Deferred.await(preparing);
+        }
+        yield* harness.session.unloadThread!({
+          providerThread: thread.currentProviderThread(),
+          archive: true,
+        });
+        yield* TestClock.adjust("30 seconds");
+        assert.equal((yield* turn.awaitTerminal()).status, "interrupted");
+        assert.lengthOf(
+          controller.requests().filter((r) => r.method === "turn/start"),
+          1,
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
 });

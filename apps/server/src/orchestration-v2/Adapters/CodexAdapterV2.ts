@@ -3660,9 +3660,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const completeProviderRetry = Effect.fnUntraced(function* (
           context: ActiveCodexTurnContext,
           updatedAt: DateTime.Utc,
+          hasOutput = true,
         ) {
           // A native goal follow-up can make progress after its retry row has closed.
-          context.modelOutputSinceLateInterrupt ??= true;
+          if (hasOutput) context.modelOutputSinceLateInterrupt ??= true;
           const providerRetry = yield* Ref.modify(providerRetries, (current) => {
             const retry = current.get(context.providerTurnId);
             if (retry === undefined) {
@@ -7047,6 +7048,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 (item.summary?.some(Boolean) || item.content?.some(Boolean)))
             ) {
               yield* completeProviderRetry(context, yield* DateTime.now);
+            } else if (item.type === "reasoning") {
+              // Hidden reasoning can stay silent past the retry deadline. Its start shows that the
+              // model answers again, but is no output that could earn another late-interrupt retry.
+              yield* completeProviderRetry(context, yield* DateTime.now, false);
             }
             if (payload.item.type !== "reasoning") {
               yield* resolveItemPosition(
@@ -10637,6 +10642,24 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               sessionApprovals.delete(nativeThreadId);
               // Another writer can take an unloaded thread, so its goal is no longer T3's to pause.
               restartLoads.delete(nativeThreadId);
+              // A retry that has not sent turn/start yet would load the thread again.
+              for (const context of (yield* Ref.get(activeTurns)).values()) {
+                if (
+                  context.providerThread.id !== unloadInput.providerThread.id ||
+                  context.turnRetryPending === undefined
+                )
+                  continue;
+                yield* finalizeCodexTurn({
+                  context,
+                  nativeTurnId: context.nativeTurnId,
+                  status: "interrupted",
+                  completedAt: yield* DateTime.now,
+                });
+              }
+              const preparingRetry = turnContinuations.get(nativeThreadId);
+              if (preparingRetry !== undefined) {
+                yield* Deferred.fail(preparingRetry.stop, retryStopped);
+              }
               // Archive also unloads, inline and without thread/closed; resumeNativeThread
               // unarchives it on the next turn.
               if (unloadInput.archive === true) {
@@ -10652,10 +10675,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // Force stop can unload one thread while the shared session stays alive.
               // A stopped start can no longer register on this attachment.
               const retry = turnContinuations.get(nativeThreadId);
-              if (
-                retry?.context.turnRetryPending !== undefined &&
-                Deferred.isDoneUnsafe(retry.stop)
-              ) {
+              if (retry?.context.turnRetryPending !== undefined) {
                 yield* Deferred.fail(retry.unloaded, retryStopped);
                 yield* Deferred.await(retry.context.turnRetryPending);
               }
@@ -11043,7 +11063,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               });
 
               const waitingForStart =
-                pendingRetry !== undefined || activeTurn?.nativeStartReady !== undefined;
+                pendingRetry !== undefined ||
+                (activeTurn?.nativeStartReady !== undefined &&
+                  !Deferred.isDoneUnsafe(activeTurn.nativeStartReady));
               const unconfirmed = yield* Effect.gen(function* () {
                 // A delayed root must not keep already running children or their commands alive.
                 const targets: Array<Effect.Effect<(typeof interruptTargets)[number] | undefined>> =
@@ -11109,7 +11131,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     }))[0]
                   : yield* deliver;
                 for (const result of results) {
-                  if (result._tag === "Failure") return yield* result.failure;
+                  if (result._tag !== "Failure") continue;
+                  // The turn stays open below, so report it as unconfirmed to offer Force stop.
+                  if (waitingForStart && (yield* deferToActiveRoots)) return true;
+                  return yield* result.failure;
                 }
                 const [, completed] = yield* Effect.all(
                   [
