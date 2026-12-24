@@ -1,4 +1,5 @@
 {
+  "ccae41e656b3966e": "Pré-visualização: localizar na página ou no arquivo Markdown",
   "dde180accbcfcc4c": "Iniciar uma nova conversa interrompeu este trabalho em segundo plano: {work}",
   "ec868c8538b5c31d": "O Claude foi iniciado sem estes servidores MCP porque um deles não terminou de se conectar: {servers}. Para usá-los de novo, corrija ou desative o servidor que não consegue se conectar. Depois, deixe esta thread parada por alguns minutos, sem trabalho em segundo plano, e envie uma mensagem.",
   "6f46be43ee7227b0": "Ao reverter os arquivos, o worktree desta thread foi recriado. Os arquivos que não puderam ser colocados de volta foram mantidos em {folder}. Copie para o worktree o que ainda precisar e depois exclua essa pasta.",
@@ -9281,7 +9282,6 @@
   "718ca73c22303297": "Uso: período: 90 dias",
   "77cc8be47de8ec5c": "Reabrir aba fechada",
   "69953eacfa5204be": "Pré-visualização: focar URL",
-  "0754bfbdfe21adc3": "Pré-visualização: localizar na página",
   "7009e107f33abfe3": "Thread: ir para: {n}",
   "6fed8a652201d444": "Seletor de modelos: ir para: {n}",
   "06f94d20873a36e8": "Executar script: {name}",

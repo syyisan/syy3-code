@@ -1,4 +1,5 @@
 {
+  "ccae41e656b3966e": "Förhandsvisning: sök på sidan eller i Markdown-filen",
   "dde180accbcfcc4c": "En ny konversation startades och stoppade detta bakgrundsarbete: {work}",
   "ec868c8538b5c31d": "Claude startade utan dessa MCP-servrar eftersom en av dem aldrig blev klar med anslutningen: {servers}. Om du vill använda dem igen åtgärdar du eller stänger av servern som inte kan ansluta. Låt sedan tråden vara inaktiv i några minuter utan bakgrundsarbete och skicka ett meddelande.",
   "6f46be43ee7227b0": "När filerna återställdes skapades trådens worktree på nytt. Filer som inte kunde läggas tillbaka finns kvar i {folder}. Kopiera det du fortfarande behöver till worktreen och ta sedan bort mappen.",
@@ -9289,7 +9290,6 @@
   "718ca73c22303297": "Användning: period: 90 dagar",
   "77cc8be47de8ec5c": "Öppna stängd flik igen",
   "69953eacfa5204be": "Förhandsvisning: fokusera URL",
-  "0754bfbdfe21adc3": "Förhandsvisning: sök på sidan",
   "7009e107f33abfe3": "Tråd: hoppa: {n}",
   "6fed8a652201d444": "Modellväljare: hoppa: {n}",
   "06f94d20873a36e8": "Kör skript: {name}",

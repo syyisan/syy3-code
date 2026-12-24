@@ -1,4 +1,5 @@
 {
+  "ccae41e656b3966e": "Vista previa: buscar en la página o en el archivo Markdown",
   "dde180accbcfcc4c": "Al iniciar una nueva conversación se detuvo este trabajo en segundo plano: {work}",
   "ec868c8538b5c31d": "Claude se inició sin estos servidores MCP porque uno de ellos no terminó de conectarse: {servers}. Para volver a usarlos, corrige o desactiva el servidor que no puede conectarse. Después, deja este hilo inactivo unos minutos, sin trabajo en segundo plano, y envía un mensaje.",
   "6f46be43ee7227b0": "Al revertir los archivos se volvió a crear el worktree de este hilo. Los archivos que no se pudieron devolver se conservaron en {folder}. Copia al worktree lo que aún necesites y luego elimina esa carpeta.",
@@ -9281,7 +9282,6 @@
   "718ca73c22303297": "Uso: periodo: 90 días",
   "77cc8be47de8ec5c": "Reabrir pestaña cerrada",
   "69953eacfa5204be": "Vista previa: enfocar URL",
-  "0754bfbdfe21adc3": "Vista previa: buscar en la página",
   "7009e107f33abfe3": "Hilo: saltar: {n}",
   "6fed8a652201d444": "Selector de modelos: saltar: {n}",
   "06f94d20873a36e8": "Ejecutar script: {name}",

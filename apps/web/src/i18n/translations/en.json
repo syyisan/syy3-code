@@ -1,4 +1,5 @@
 {
+  "ccae41e656b3966e": "Preview: Find on Page or in Markdown File",
   "dde180accbcfcc4c": "Starting a new conversation stopped this background work: {work}",
   "ec868c8538b5c31d": "Claude started without these MCP servers because one of them never finished connecting: {servers}. To use them again, fix or turn off the server that can't connect. Then let this thread sit idle for a few minutes with no background work, and send a message.",
   "6f46be43ee7227b0": "Reverting files recreated this thread's worktree. Files that could not be put back were kept in {folder}. Copy what you still need into the worktree, then delete that folder.",
@@ -9291,7 +9292,6 @@
   "718ca73c22303297": "Usage: Period: 90 days",
   "77cc8be47de8ec5c": "Reopen Closed Tab",
   "69953eacfa5204be": "Preview: Focus URL",
-  "0754bfbdfe21adc3": "Preview: Find on Page",
   "7009e107f33abfe3": "Thread: Jump: {n}",
   "6fed8a652201d444": "Model Picker: Jump: {n}",
   "06f94d20873a36e8": "Run Script: {name}",

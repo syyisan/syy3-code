@@ -178,7 +178,8 @@ update an older server to enable it. Select **Retry** if a search fails. It defa
 `preview.find` (`mod+f` while a browser has focus) searches the open page in the desktop app. It
 is also in the browser's **⋮** menu and the command palette. A page that handles `mod+f` itself,
 such as a code editor, keeps its own find. Use the **⋮** menu to reach the browser's find there.
-Streamed browser tabs and syy3code in a web browser do not support it.
+Streamed browser tabs and syy3code in a web browser do not support it. The same command also
+searches [a rendered Markdown file](#find-in-a-rendered-markdown-file), on every client.
 
 ## Precedence
 
