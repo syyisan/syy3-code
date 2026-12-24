@@ -95,6 +95,12 @@ export interface VcsDeleteCheckpointRefsInput {
   readonly checkpointRefs: ReadonlyArray<CheckpointRef>;
 }
 
+export interface VcsClearCheckpointRefsInput {
+  readonly cwd: string;
+  /** Without a trailing slash. */
+  readonly prefixes: ReadonlyArray<string>;
+}
+
 export interface VcsCheckpointOps {
   /** The range from `previousCheckpointRef`, or null when there is none to compare with. */
   readonly captureCheckpoint: (
@@ -141,6 +147,13 @@ export interface VcsCheckpointOps {
   ) => Effect.Effect<ReadonlySet<string> | null, VcsError>;
   readonly deleteCheckpointRefs: (
     input: VcsDeleteCheckpointRefsInput,
+  ) => Effect.Effect<void, VcsError>;
+  /**
+   * Deletes every ref below these prefixes, in populated submodules too. Unlike
+   * `deleteCheckpointRefs` it fails unless all of them are gone.
+   */
+  readonly clearCheckpointRefs: (
+    input: VcsClearCheckpointRefsInput,
   ) => Effect.Effect<void, VcsError>;
 }
 

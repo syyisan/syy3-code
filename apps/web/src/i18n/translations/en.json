@@ -14007,5 +14007,18 @@
   "425fa37ab9e98ee0": "Find in terminal",
   "c82287d954f7e23f": "Hide Terminal ({shortcut})",
   "ac53234a85fe92bc": "Hide Terminal",
-  "2e556e64ff85140b": "This part of the app could not be loaded. Reload the app to try again."
+  "2e556e64ff85140b": "This part of the app could not be loaded. Reload the app to try again.",
+  "903901dda10fc6a1": "This thread is no longer deleted.",
+  "be209467688d5b3d": "The original conversation was not found.",
+  "cfd4a22dbcfe608e": "The deletion has not finished, a fork still shows this thread, or the file snapshots from before the deletion could not be removed.",
+  "f330774faeacc532": "Another thread already continues this conversation.",
+  "e150050a05754fa7": "Deleted threads in {project}",
+  "b41134716c9fe257": "Restored {title}",
+  "ed70f42b8a19fd3d": "Could not restore {title}",
+  "e9b42e5e0d144ed1": "Looking for the original conversations…",
+  "ae8f8d07cff85cd4": "Restore {title}",
+  "0c9ee4c6d003bc5f": "No original conversation from the last 30 days was found.",
+  "4fc630d6b2bf647f": "Restore",
+  "b0364137779aae82": "The folder this thread worked in no longer exists.",
+  "7628bfc4f4b45861": "Not restorable because their folder no longer exists: {count}"
 }

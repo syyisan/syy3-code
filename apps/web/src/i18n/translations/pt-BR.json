@@ -13995,5 +13995,18 @@
   "425fa37ab9e98ee0": "Localizar no terminal",
   "c82287d954f7e23f": "Ocultar terminal ({shortcut})",
   "ac53234a85fe92bc": "Ocultar terminal",
-  "2e556e64ff85140b": "Não foi possível carregar esta parte do app. Recarregue o app para tentar novamente."
+  "2e556e64ff85140b": "Não foi possível carregar esta parte do app. Recarregue o app para tentar novamente.",
+  "903901dda10fc6a1": "Esta thread não está mais excluída.",
+  "be209467688d5b3d": "A conversa original não foi encontrada.",
+  "cfd4a22dbcfe608e": "A exclusão não terminou, um fork ainda mostra esta thread ou não foi possível remover os snapshots de arquivos anteriores à exclusão.",
+  "f330774faeacc532": "Outra thread já dá continuidade a esta conversa.",
+  "e150050a05754fa7": "Threads excluídas em {project}",
+  "b41134716c9fe257": "{title} restaurada",
+  "ed70f42b8a19fd3d": "Não foi possível restaurar {title}",
+  "e9b42e5e0d144ed1": "Procurando as conversas originais…",
+  "ae8f8d07cff85cd4": "Restaurar {title}",
+  "0c9ee4c6d003bc5f": "Nenhuma conversa original dos últimos 30 dias foi encontrada.",
+  "4fc630d6b2bf647f": "Restaurar",
+  "b0364137779aae82": "A pasta em que esta thread trabalhava não existe mais.",
+  "7628bfc4f4b45861": "Não podem ser restauradas porque a pasta não existe mais: {count}"
 }

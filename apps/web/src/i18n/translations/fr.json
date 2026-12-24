@@ -13995,5 +13995,18 @@
   "425fa37ab9e98ee0": "Rechercher dans le terminal",
   "c82287d954f7e23f": "Masquer le terminal ({shortcut})",
   "ac53234a85fe92bc": "Masquer le terminal",
-  "2e556e64ff85140b": "Cette partie de l’application n’a pas pu être chargée. Rechargez l’application pour réessayer."
+  "2e556e64ff85140b": "Cette partie de l’application n’a pas pu être chargée. Rechargez l’application pour réessayer.",
+  "903901dda10fc6a1": "Ce fil n’est plus supprimé.",
+  "be209467688d5b3d": "La conversation d’origine est introuvable.",
+  "cfd4a22dbcfe608e": "La suppression n’est pas terminée, un fork affiche encore ce fil, ou les instantanés de fichiers antérieurs à la suppression n’ont pas pu être supprimés.",
+  "f330774faeacc532": "Un autre fil poursuit déjà cette conversation.",
+  "e150050a05754fa7": "Fils supprimés dans {project}",
+  "b41134716c9fe257": "{title} restauré",
+  "ed70f42b8a19fd3d": "Impossible de restaurer {title}",
+  "e9b42e5e0d144ed1": "Recherche des conversations d’origine…",
+  "ae8f8d07cff85cd4": "Restaurer {title}",
+  "0c9ee4c6d003bc5f": "Aucune conversation d’origine des 30 derniers jours n’a été trouvée.",
+  "4fc630d6b2bf647f": "Restaurer",
+  "b0364137779aae82": "Le dossier dans lequel ce fil travaillait n’existe plus.",
+  "7628bfc4f4b45861": "Impossibles à restaurer, car leur dossier n’existe plus : {count}"
 }

@@ -168,6 +168,19 @@ describe("evaluatePullRequestWatch", () => {
     assert.equal(later.next.checksPendingSince, "2026-10-01T09:00:00.000Z");
   });
 
+  it("dates a check rerun beside one that never finishes", () => {
+    const at = (now: string) => Date.parse(now);
+    const read = (test: PullRequestCheck["status"]) =>
+      detail({ checks: [check("stuck", "pending"), check("test", test)] });
+    const started = evaluate(watch(), read("pending"), null, at("2026-10-01T09:00:00.000Z"));
+    const finished = evaluate(started.next, read("success"), null, at("2026-10-01T10:00:00.000Z"));
+    assert.equal(finished.next.checksPendingSince, "2026-10-01T09:00:00.000Z");
+    const rerun = evaluate(finished.next, read("pending"), null, at("2026-10-01T16:00:00.000Z"));
+    assert.equal(rerun.next.checksPendingSince, "2026-10-01T16:00:00.000Z");
+    const later = evaluate(rerun.next, read("pending"), null, at("2026-10-01T17:00:00.000Z"));
+    assert.equal(later.next.checksPendingSince, "2026-10-01T16:00:00.000Z");
+  });
+
   it.each([false, true])("baselines already-passed checks (required: %s)", (required) => {
     const green = detail({ checks: [{ ...check("test", "success"), required }] });
     const baseline = evaluatePullRequestWatch(watch({ awaitingBaseline: "all" }), green, noRemarks);

@@ -333,8 +333,21 @@ export function evaluatePullRequestWatch(
     checksPending = true;
   }
 
+  // A check that hangs keeps `checksPending` true, so a rerun beside it shows only by name.
+  const pendingBefore = headMoved ? [] : watch.pendingChecks;
+  const pendingChecks =
+    checks.length === 0
+      ? pendingBefore
+      : [
+          ...new Set(
+            checks.filter((check) => check.status === "pending").map((check) => check.name),
+          ),
+        ].toSorted();
+  const checkStarted =
+    pendingBefore !== undefined &&
+    pendingChecks?.some((name) => !pendingBefore.includes(name)) === true;
   const checksPendingSince =
-    checksPending && watch.checksPending !== true
+    checksPending && (watch.checksPending !== true || checkStarted)
       ? DateTime.formatIso(DateTime.makeUnsafe(now))
       : watch.checksPendingSince;
 
@@ -426,6 +439,7 @@ export function evaluatePullRequestWatch(
         }),
       checksAwaitedSince,
       checksPending,
+      ...(pendingChecks !== undefined && { pendingChecks }),
       ...(checksPendingSince !== undefined && { checksPendingSince }),
       ...(headMovedAt !== undefined && { headMovedAt }),
       ...(watch.until !== undefined && { until: watch.until }),

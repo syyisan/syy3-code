@@ -13994,5 +13994,18 @@
   "425fa37ab9e98ee0": "Im Terminal suchen",
   "c82287d954f7e23f": "Terminal ausblenden ({shortcut})",
   "ac53234a85fe92bc": "Terminal ausblenden",
-  "2e556e64ff85140b": "Dieser Teil der App konnte nicht geladen werden. Lade die App neu, um es erneut zu versuchen."
+  "2e556e64ff85140b": "Dieser Teil der App konnte nicht geladen werden. Lade die App neu, um es erneut zu versuchen.",
+  "903901dda10fc6a1": "Dieser Thread ist nicht mehr gelöscht.",
+  "be209467688d5b3d": "Die ursprüngliche Unterhaltung wurde nicht gefunden.",
+  "cfd4a22dbcfe608e": "Das Löschen ist noch nicht abgeschlossen, ein Fork zeigt diesen Thread noch an, oder die Datei-Snapshots von vor dem Löschen konnten nicht entfernt werden.",
+  "f330774faeacc532": "Ein anderer Thread setzt diese Unterhaltung bereits fort.",
+  "e150050a05754fa7": "Gelöschte Threads in {project}",
+  "b41134716c9fe257": "{title} wiederhergestellt",
+  "ed70f42b8a19fd3d": "{title} konnte nicht wiederhergestellt werden",
+  "e9b42e5e0d144ed1": "Ursprüngliche Unterhaltungen werden gesucht…",
+  "ae8f8d07cff85cd4": "{title} wiederherstellen",
+  "0c9ee4c6d003bc5f": "Es wurde keine ursprüngliche Unterhaltung aus den letzten 30 Tagen gefunden.",
+  "4fc630d6b2bf647f": "Wiederherstellen",
+  "b0364137779aae82": "Der Ordner, in dem dieser Thread gearbeitet hat, existiert nicht mehr.",
+  "7628bfc4f4b45861": "Nicht wiederherstellbar, weil der Ordner nicht mehr existiert: {count}"
 }

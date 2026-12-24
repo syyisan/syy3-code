@@ -17,3 +17,13 @@ export const agentSessionImport = createEnvironmentRpcCommand(connectionAtomRunt
   label: "environment-data:agent-sessions:import",
   tag: WS_METHODS.agentSessionsImport,
 });
+
+export const deletedAgentSessions = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
+  label: "environment-data:agent-sessions:list-deleted",
+  tag: WS_METHODS.agentSessionsListDeleted,
+});
+
+export const agentSessionRestore = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:agent-sessions:restore",
+  tag: WS_METHODS.agentSessionsRestore,
+});

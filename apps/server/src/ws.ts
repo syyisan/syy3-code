@@ -3390,23 +3390,31 @@ export const layerWsRpc = (
           ).pipe(Effect.andThen(taskFolders.layoutCommands(input.projectId))),
         [WS_METHODS.attachmentsCreateUploadUrl]: (input) => issueAttachmentUploadUrl(input),
         [WS_METHODS.attachmentsDelete]: (input) => deletePendingAttachment(input.attachmentId),
-        [WS_METHODS.agentSessionsScan]: () => agentSessionScanner.scan,
+        [WS_METHODS.agentSessionsScan]: () =>
+          agentSessionScanner.scan.pipe(Effect.flatMap(agentSessionImporter.countDeletedThreads)),
+        [WS_METHODS.agentSessionsListDeleted]: (input) =>
+          agentSessionImporter.listDeletedThreads(input.projectId),
+        [WS_METHODS.agentSessionsRestore]: (input) =>
+          agentSessionImporter.restoreDeletedThread(input),
         [WS_METHODS.agentSessionsImport]: (input) =>
           agentSessionImporter.importRecentAgentThreads(input),
         [WS_METHODS.assetsCreateUrl]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* (input) {
             const path = yield* Path.Path;
+            const absoluteMediaFile =
+              input.resource._tag === "media-file" &&
+              path.isAbsolute(input.resource.path) &&
+              !isNetworkPath(input.resource.path);
             if (
               input.resource._tag === "attachment" ||
               input.resource._tag === "native-app-icon" ||
               input.resource._tag === "environment-theme-background" ||
               input.resource._tag === "tool-output-image" ||
               input.resource._tag === SOURCE_CONTROL_MEDIA_ASSET ||
-              // A network path is served only from the thread's project, looked up below.
-              (input.resource._tag === "media-file" &&
-                path.isAbsolute(input.resource.path) &&
-                !isNetworkPath(input.resource.path))
+              // A network path is served only from the thread's project, looked up below. So is a
+              // local path on Windows, where the project folder may be a link onto a share.
+              (absoluteMediaFile && (yield* HostProcess.Platform) !== "win32")
             ) {
               return yield* issueAssetUrl({ resource: input.resource });
             }
@@ -3445,35 +3453,36 @@ export const layerWsRpc = (
                   : {}),
               });
             }
-            const thread = yield* threadManagement
-              .getThreadRecords(input.resource.threadId, [])
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new AssetWorkspaceContextResolutionError({
-                      resource: input.resource,
-                      cause,
-                    }),
-                ),
-              );
-            const project = yield* projectService.getById(thread.thread.projectId).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new AssetWorkspaceContextResolutionError({
-                    resource: input.resource,
-                    cause,
-                  }),
-              ),
-            );
-            if (Option.isNone(project)) {
-              return yield* new AssetWorkspaceContextNotFoundError({
-                resource: input.resource,
+            const { resource } = input;
+            const threadWorkspaceRoot = Effect.gen(function* () {
+              const thread = yield* threadManagement
+                .getThreadRecords(resource.threadId, [])
+                .pipe(
+                  Effect.mapError(
+                    (cause) => new AssetWorkspaceContextResolutionError({ resource, cause }),
+                  ),
+                );
+              const project = yield* projectService
+                .getById(thread.thread.projectId)
+                .pipe(
+                  Effect.mapError(
+                    (cause) => new AssetWorkspaceContextResolutionError({ resource, cause }),
+                  ),
+                );
+              if (Option.isNone(project)) {
+                return yield* new AssetWorkspaceContextNotFoundError({ resource });
+              }
+              return thread.thread.worktreePath ?? project.value.workspaceRoot;
+            });
+            if (absoluteMediaFile) {
+              // The file needs no project; without one, no link onto a share is trusted.
+              const workspaceRoot = yield* Effect.option(threadWorkspaceRoot);
+              return yield* issueAssetUrl({
+                resource,
+                ...(Option.isSome(workspaceRoot) ? { workspaceRoot: workspaceRoot.value } : {}),
               });
             }
-            return yield* issueAssetUrl({
-              resource: input.resource,
-              workspaceRoot: thread.thread.worktreePath ?? project.value.workspaceRoot,
-            });
+            return yield* issueAssetUrl({ resource, workspaceRoot: yield* threadWorkspaceRoot });
           }),
         [WS_METHODS.assetsPersistChatAttachments]: (input) =>
           persistChatAttachments(input).pipe(Effect.map((attachments) => ({ attachments }))),

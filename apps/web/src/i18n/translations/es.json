@@ -13991,5 +13991,18 @@
   "425fa37ab9e98ee0": "Buscar en la terminal",
   "c82287d954f7e23f": "Ocultar terminal ({shortcut})",
   "ac53234a85fe92bc": "Ocultar terminal",
-  "2e556e64ff85140b": "No se pudo cargar esta parte de la aplicación. Recárgala para volver a intentarlo."
+  "2e556e64ff85140b": "No se pudo cargar esta parte de la aplicación. Recárgala para volver a intentarlo.",
+  "903901dda10fc6a1": "Este hilo ya no está eliminado.",
+  "be209467688d5b3d": "No se encontró la conversación original.",
+  "cfd4a22dbcfe608e": "La eliminación no ha terminado, una bifurcación todavía muestra este hilo o no se pudieron eliminar las instantáneas de archivos anteriores a la eliminación.",
+  "f330774faeacc532": "Otro hilo ya continúa esta conversación.",
+  "e150050a05754fa7": "Hilos eliminados en {project}",
+  "b41134716c9fe257": "Se restauró {title}",
+  "ed70f42b8a19fd3d": "No se pudo restaurar {title}",
+  "e9b42e5e0d144ed1": "Buscando las conversaciones originales…",
+  "ae8f8d07cff85cd4": "Restaurar {title}",
+  "0c9ee4c6d003bc5f": "No se encontró ninguna conversación original de los últimos 30 días.",
+  "4fc630d6b2bf647f": "Restaurar",
+  "b0364137779aae82": "La carpeta en la que trabajaba este hilo ya no existe.",
+  "7628bfc4f4b45861": "No se pueden restaurar porque su carpeta ya no existe: {count}"
 }

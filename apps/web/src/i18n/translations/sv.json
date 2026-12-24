@@ -14003,5 +14003,18 @@
   "425fa37ab9e98ee0": "Sök i terminalen",
   "c82287d954f7e23f": "Dölj terminal ({shortcut})",
   "ac53234a85fe92bc": "Dölj terminal",
-  "2e556e64ff85140b": "Den här delen av appen kunde inte läsas in. Ladda om appen och försök igen."
+  "2e556e64ff85140b": "Den här delen av appen kunde inte läsas in. Ladda om appen och försök igen.",
+  "903901dda10fc6a1": "Den här tråden är inte längre borttagen.",
+  "be209467688d5b3d": "Den ursprungliga konversationen hittades inte.",
+  "cfd4a22dbcfe608e": "Borttagningen är inte klar, en fork visar fortfarande tråden eller så gick det inte att ta bort filögonblicksbilderna från före borttagningen.",
+  "f330774faeacc532": "En annan tråd fortsätter redan den här konversationen.",
+  "e150050a05754fa7": "Borttagna trådar i {project}",
+  "b41134716c9fe257": "{title} har återställts",
+  "ed70f42b8a19fd3d": "Det gick inte att återställa {title}",
+  "e9b42e5e0d144ed1": "Letar efter de ursprungliga konversationerna…",
+  "ae8f8d07cff85cd4": "Återställ {title}",
+  "0c9ee4c6d003bc5f": "Ingen ursprunglig konversation från de senaste 30 dagarna hittades.",
+  "4fc630d6b2bf647f": "Återställ",
+  "b0364137779aae82": "Mappen som tråden arbetade i finns inte längre.",
+  "7628bfc4f4b45861": "Kan inte återställas eftersom mappen inte längre finns: {count}"
 }

@@ -45,6 +45,7 @@ import { HttpClient } from "effect/http";
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { WindowsFileAttributes } from "../acp/windowsFileAttributes.ts";
 import * as AntigravityInstallation from "../AntigravityInstallation.ts";
 import {
   ANTIGRAVITY_AUTH_STDOUT_PREFIX,
@@ -1435,6 +1436,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       }).pipe(
         Effect.provide(installationLayer),
         Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(WindowsFileAttributes, () => 0x10),
         Effect.provideService(FileSystem.FileSystem, guardedFs),
       );
       yield* Deferred.await(retiredRemoved);
@@ -1527,6 +1529,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           }).pipe(
             Effect.provide(installationLayer),
             Effect.provideService(HostProcess.Platform, "win32"),
+            Effect.provideService(WindowsFileAttributes, () => 0x10),
             Effect.provideService(FileSystem.FileSystem, countingFs),
           );
 
@@ -1595,6 +1598,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           }).pipe(
             Effect.provide(installationLayer),
             Effect.provideService(HostProcess.Platform, "win32"),
+            Effect.provideService(WindowsFileAttributes, () => 0x10),
             Effect.provideService(FileSystem.FileSystem, instanceFs),
           );
 
@@ -1693,6 +1697,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       }).pipe(
         Effect.provide(installationLayer),
         Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(WindowsFileAttributes, () => 0x10),
         Effect.provideService(FileSystem.FileSystem, instanceFs),
       );
     return { fs, path, outer, hostTemp, hostTempReal, seedStale, createInstance };
