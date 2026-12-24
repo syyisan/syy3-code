@@ -5,20 +5,40 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
+import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
 import "../../index.css";
 import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
 import type { EnvironmentPresentation } from "../../state/environments";
 import type { Project } from "../../types";
 
 const decodeServerConfig = Schema.decodeSync(ServerConfig);
+const codexProvider = (models: ReadonlyArray<string>) => ({
+  instanceId: "codex",
+  driver: "codex",
+  enabled: true,
+  installed: true,
+  version: "1.0.0",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-01-01T00:00:00.000Z",
+  models: models.map((name) => ({
+    slug: name.toLowerCase().replaceAll(" ", "-"),
+    name,
+    isCustom: false,
+    capabilities: null,
+  })),
+  slashCommands: [],
+  skills: [],
+});
 const makeConfig = (
   environmentId: EnvironmentId,
   label: string,
   settings: object = {},
   capabilities: object = { webhookNotifications: true },
+  models: ReadonlyArray<string> = [],
 ) =>
   decodeServerConfig({
     environment: {
@@ -39,7 +59,7 @@ const makeConfig = (
     keybindingsConfigPath: "/workspace/keybindings.json",
     keybindings: [],
     issues: [],
-    providers: [],
+    providers: models.length === 0 ? [] : [codexProvider(models)],
     availableEditors: [],
     settings,
     // Inert compatibility key upstream clients require; this fork exports nothing.
@@ -59,7 +79,12 @@ const awayId = EnvironmentId.make("away");
 const makeEnvironment = (
   environmentId: EnvironmentId,
   label: string,
-  options: { settings?: object; connected?: boolean; capabilities?: object } = {},
+  options: {
+    settings?: object;
+    connected?: boolean;
+    capabilities?: object;
+    models?: ReadonlyArray<string>;
+  } = {},
 ): EnvironmentPresentation => ({
   environmentId,
   label,
@@ -85,11 +110,11 @@ const makeEnvironment = (
   serverConfig:
     options.connected === false
       ? null
-      : makeConfig(environmentId, label, options.settings, options.capabilities),
+      : makeConfig(environmentId, label, options.settings, options.capabilities, options.models),
 });
 const environments = [
-  makeEnvironment(deskId, "Desk"),
-  makeEnvironment(labId, "Lab"),
+  makeEnvironment(deskId, "Desk", { models: ["Desk Model"] }),
+  makeEnvironment(labId, "Lab", { models: ["Lab Model"] }),
   makeEnvironment(quietId, "Quiet", {
     settings: { deleteOneTimeTasksAfterSuccess: false },
     capabilities: {},
@@ -146,6 +171,13 @@ vi.mock(import("../../state/environments"), async (original) => ({
     environments,
     presentationById: new Map(),
   }),
+  useEnvironmentProviders: () =>
+    new Map(
+      environments.map((environment) => [
+        environment.environmentId,
+        environment.serverConfig?.providers ?? [],
+      ]),
+    ),
   usePrimaryEnvironmentId: () => deskId,
   usePrimaryEnvironment: () => environments[0]!,
   readEnvironment: (environmentId: EnvironmentId) =>
@@ -288,6 +320,34 @@ it("keeps the window close behavior editable under all projects", async () => {
   expect(isInert(screen.getByRole("combobox", { name: "When closing the window" }).element())).toBe(
     false,
   );
+});
+
+it.each([
+  { chosen: "the selected environment", search: { machine: labId }, model: "Lab Model" },
+  { chosen: "the first environment under all", search: {}, model: "Desk Model" },
+  // The choice belongs to this device, so a disconnected environment does not take it away.
+  { chosen: "a connected one while offline", search: { machine: awayId }, model: "Desk Model" },
+])("offers the side chat models of $chosen", async ({ search, model }) => {
+  const previous = getClientSettings();
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => __setClientSettingsForTests(previous));
+  __setClientSettingsForTests({ ...previous, sideChatDefaultModelSelection: null });
+  await using screen = await renderPanel(search);
+
+  await userEvent.click(screen.getByRole("button", { name: /Inherit parent model/ }));
+  const options = page.getByRole("option");
+  await expect.element(options.filter({ hasText: model })).toBeVisible();
+  expect(options.elements()).toHaveLength(1);
+  await userEvent.click(options.first());
+
+  await vi.waitFor(() =>
+    expect(getClientSettings().sideChatDefaultModelSelection).toMatchObject({
+      instanceId: "codex",
+      model: model.toLowerCase().replaceAll(" ", "-"),
+    }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Reset side chat model" }));
+  await vi.waitFor(() => expect(getClientSettings().sideChatDefaultModelSelection).toBeNull());
 });
 
 it("shows a desktop notice instead of controls on web", async () => {
