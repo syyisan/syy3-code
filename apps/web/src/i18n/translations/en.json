@@ -530,7 +530,6 @@
   "0c0150a90b582a7a": "The environment URL is invalid.",
   "693cb5c4fb40f109": "Only saved bearer environments can be edited.",
   "5f5844b910cb1544": "The saved bearer credential is unavailable.",
-  "51b0133f1ed3cf5c": "Environment label cannot be empty.",
   "f82d215f41af6401": "Update {appName} on {host} manually; it cannot update itself.",
   "6fd310d23099f107": "{host} did not come back on a compatible {appName} version.",
   "c4b734620a437799": "Local",
@@ -554,7 +553,6 @@
   "1d195c550f6dea22": "This environment does not have a saved connection endpoint.",
   "c0794944a743d980": "That address claims to be {host}, which is already saved. Add it as a route from that environment's settings instead.",
   "7eabeed193759388": "The route order must list every saved route once.",
-  "c7c99d2df952b633": "Remote Connect environments cannot be renamed here.",
   "18de69e3b6ac3891": "Connection profile {connectionId} is not a bearer connection.",
   "0a84ce2f4fb90d82": "Connection profile {connectionId} is not an SSH connection.",
   "468d32c6b30df608": "Tailscale HTTPS",
@@ -10332,10 +10330,7 @@
   "5c0c973276a61fdb": "Could not save pull request routing permission",
   "1bfcffe8411e2439": "{environment} pull request routing",
   "ae4761ddc038b102": "Machines you trust here can read PR data through each other's source control access. Enable both machines. Read and act may use broader permissions than the machine that owns them. This applies only to this device.",
-  "97b2dbeab0530a77": "Could not rename environment",
-  "dbb0d030f5ddf24d": "The label was not saved.",
   "7a5b4572ef7aeae7": "Rename environment",
-  "12213bee093a9859": "Label",
   "02bca2d9c90e5f1e": "{value}s",
   "af22f973466903c3": "{value}m",
   "401ba3f2391d8742": "{value}h",
@@ -13994,5 +13989,8 @@
   ],
   "906ff163a619191c": "Use a pairing code instead",
   "1f215f3a4f65e4ac": "Voice input stopped",
-  "35dcb68ee66168d6": "The recording was discarded because its text field was closed or became unavailable."
+  "35dcb68ee66168d6": "The recording was discarded because its text field was closed or became unavailable.",
+  "a0b14e52396a93d0": "Connect to this environment to rename it.",
+  "a5b35390114b8a4f": "Update {appName} on this environment to rename it.",
+  "5f08f0994dfe385a": "Machine name"
 }

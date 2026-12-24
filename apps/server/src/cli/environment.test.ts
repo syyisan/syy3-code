@@ -141,3 +141,35 @@ it.effect("links a file of environments, reports each line, and fails when one d
     }),
   ).pipe(Effect.provide(Layer.mergeAll(layerCliRuntime, TestConsole.layer))),
 );
+
+it.effect("names the environment in settings, keeps other settings, and resets the name", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-environment-name-" });
+      const { settingsPath } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
+      yield* fs.makeDirectory(NodePath.dirname(settingsPath), { recursive: true });
+      yield* fs.writeFileString(settingsPath, JSON.stringify({ keptByOlderVersions: 1 }));
+      const saved = fs
+        .readFileString(settingsPath)
+        .pipe(Effect.map((raw) => JSON.parse(raw) as unknown));
+      const name = (...args: ReadonlyArray<string>) =>
+        runCli(["environment", "name", ...args, "--base-dir", baseDir]);
+
+      yield* name("  Big Box  ");
+      expect(yield* saved).toEqual({ keptByOlderVersions: 1, environmentName: "Big Box" });
+      yield* name();
+      expect((yield* TestConsole.logLines).at(-1)).toBe("Big Box\n");
+
+      for (const refused of [["   "], ["x".repeat(65)], ["Other", "--reset"]]) {
+        expect(yield* name(...refused).pipe(Effect.flip)).toMatchObject({
+          _tag: "EnvironmentNameUsageError",
+        });
+      }
+      expect(yield* saved).toEqual({ keptByOlderVersions: 1, environmentName: "Big Box" });
+
+      yield* name("--reset");
+      expect(yield* saved).toEqual({ keptByOlderVersions: 1 });
+    }),
+  ).pipe(Effect.provide(Layer.mergeAll(layerCliRuntime, TestConsole.layer))),
+);
