@@ -1211,6 +1211,9 @@ it("a mounted thread view lets go of the thread structures it has replaced", asy
     shown.push(new WeakRef(appAtomRegistry.get(structureAtom)!.projection));
     await open(other.id, "Answer 2 for other.");
   }
+  // One collection occasionally spares a structure that a heap snapshot shows nothing holds. The
+  // next one takes it, while a structure the app still holds survives any number.
+  await cdp().send("HeapProfiler.collectGarbage");
   await cdp().send("HeapProfiler.collectGarbage");
 
   // The thread keeps its latest structure, and the timeline may remember the one before it.
