@@ -2123,6 +2123,7 @@ const mergedTaskFolderWithNestedCheckout = (
   unregisteredGitlinkFiles: boolean,
   withTeardown?: "gitlink" | "ignored checkout",
   deleteWhileEdited = false,
+  lateNestedFile = false,
 ) =>
   runCleanupTest(
     Effect.gen(function* () {
@@ -2258,7 +2259,27 @@ if (operation === "create") {
           updatedAt: "2026-06-08T12:00:00.000Z",
         } as GitManager.GitBranchPullRequest,
       });
-      setTaskFolders(taskFolders);
+      // Written where the removed checkout was, which git status does not look into.
+      const late = `${projectCheckout}/nested/late.txt`;
+      const writeLate = fs
+        .makeDirectory(`${projectCheckout}/nested`)
+        .pipe(Effect.andThen(fs.writeFileString(late, "local\n")), Effect.orDie);
+      setTaskFolders(
+        lateNestedFile
+          ? {
+              ...taskFolders,
+              remove: (input) =>
+                taskFolders.remove({
+                  ...input,
+                  inspect: (checkout, phase) =>
+                    (phase === "remove" && checkout.worktreePath === projectCheckout
+                      ? writeLate
+                      : Effect.void
+                    ).pipe(Effect.andThen(input.inspect!(checkout, phase))),
+                }),
+            }
+          : taskFolders,
+      );
       setThreads([
         shell({
           branch: "task",
@@ -2273,6 +2294,10 @@ if (operation === "create") {
       const report = yield* service.runNow;
 
       if (withTeardown) expect(yield* fs.exists(`${repo}/task-cache`)).toBe(false);
+      if (lateNestedFile) {
+        expect(yield* fs.readFileString(late)).toBe("local\n");
+        return;
+      }
       if (unregisteredGitlinkFiles) {
         expect(report.entries.find((entry) => entry.path === root)).toMatchObject({
           outcome: "kept",
@@ -2334,6 +2359,10 @@ it.live.each(["with", "without"])(
 
 it.live("finishes deleting a task folder after edits in the outer checkout are reverted", () =>
   mergedTaskFolderWithNestedCheckout(false, undefined, true),
+);
+
+it.live("keeps files written into a nested checkout's folder after its removal", () =>
+  mergedTaskFolderWithNestedCheckout(false, undefined, false, true),
 );
 
 it.live("removes clean submodules recursively, including deinitialized repositories", () =>
