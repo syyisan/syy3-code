@@ -1118,4 +1118,20 @@ describe("chunked Markdown footnotes", () => {
     expect(footnotes).toBeUndefined();
     expect(joinMarkdownChunks(chunks)).toContain("[^1]: Note");
   });
+
+  it("keeps notes of a file with too many references readable as text at the end", () => {
+    const body = Array.from({ length: 1_000 }, () => "word[^a] ".repeat(20).trimEnd()).join("\n\n");
+    const notes =
+      "[^a]: First\n\n    - [ ] task\n\n[^A]: Copy\n\n[^near]: Shown beside its reference\n\n[^never]: Uncited";
+    const uncited = "Plain words. ".repeat(20).trimEnd().concat("\n\n").repeat(400);
+    const text = `${body}\n\n${uncited}# End\n\nSee[^near].\n\n${notes}\n`;
+    const { footnotes, plainFootnotes } = splitMarkdown(text);
+    expect(footnotes).toBeUndefined();
+    expect(plainFootnotes?.text).toBe("\\[^a]: First\n\n- [ ] task");
+    const marker = plainFootnotes!.text.indexOf("- [ ]");
+    expect(plainFootnotes!.fileOffset(marker)).toBe(text.indexOf("- [ ]"));
+    expect(plainFootnotes!.fileOffset(0)).toBeNull();
+    // A file under the limit keeps real footnotes.
+    expect(splitMarkdown(`${body.slice(0, 40_000)}\n\n${notes}`).plainFootnotes).toBeUndefined();
+  });
 });

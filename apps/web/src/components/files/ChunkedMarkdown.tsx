@@ -16,6 +16,7 @@ import {
   type MarkdownFootnotes,
   type MarkdownFootnotesSection,
   prepareMarkdownChunk,
+  withMarkdownDefinitions,
 } from "@t3tools/shared/markdownChunks";
 
 const ESTIMATED_LINE_PX = 24;
@@ -161,6 +162,8 @@ export function ChunkedMarkdown(props: {
   readonly definitions: string;
   /** Document-wide footnote metadata so references and definitions resolve across pieces. */
   readonly footnotes?: MarkdownFootnotes | undefined;
+  /** Notes shown as text at the end when the file cites too much to share its footnotes. */
+  readonly plainFootnotes?: MarkdownFootnotesSection | undefined;
   /** Shows a spinner after the last chunk while more of the file streams in. */
   readonly loading?: boolean;
   readonly cwd: string;
@@ -182,7 +185,15 @@ export function ChunkedMarkdown(props: {
   }
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const selectedRows = useSelectedRowIndices(container);
-  const footnotesSection = buildMarkdownFootnotesSection(props.definitions, props.footnotes);
+  const footnotesSection = props.plainFootnotes
+    ? {
+        text: withMarkdownDefinitions(props.plainFootnotes.text, props.definitions),
+        fileOffset: (offset: number) =>
+          props.plainFootnotes!.fileOffset(
+            offset - (props.definitions ? props.definitions.length + 2 : 0),
+          ),
+      }
+    : buildMarkdownFootnotesSection(props.definitions, props.footnotes);
   const footnotesItemIndex = footnotesSection !== null ? items.length : null;
   if (footnotesSection !== null) {
     items.push({ kind: "footnotes", index: items.length, section: footnotesSection });
@@ -322,7 +333,7 @@ export function ChunkedMarkdown(props: {
                   threadRef={props.threadRef}
                   workspaceMutationId={props.workspaceMutationId}
                   className="mx-auto max-w-4xl px-6"
-                  extensions={CHUNK_FOOTNOTES_ONLY}
+                  extensions={props.plainFootnotes ? undefined : CHUNK_FOOTNOTES_ONLY}
                   onTaskListChange={
                     onTaskListChange &&
                     ((input) => {
