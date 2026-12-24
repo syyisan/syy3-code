@@ -5,6 +5,7 @@ import {
   type OrchestrationV2ProviderCapabilities,
   type ProviderSetupError,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Clock from "effect/Clock";
@@ -44,6 +45,7 @@ import {
   readAntigravitySubagentTranscript,
 } from "../../provider/acp/AntigravityChildWork.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
+import { readAntigravityPreEditFile } from "../../provider/acp/AntigravityEditLocation.ts";
 import { antigravitySessionBelongsToOtherWorkspace } from "../../provider/acp/AntigravitySessionFiles.ts";
 import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
@@ -514,7 +516,17 @@ export function makeAntigravityAcpAdapterFlavor(
       };
     },
     extractElicitationForm: extractAntigravityElicitationForm,
-    normalizeToolCall: normalizeAntigravityToolCall,
+    normalizeToolCall: (toolCall, folders) =>
+      normalizeAntigravityToolCall(
+        toolCall,
+        folders &&
+          ((file) =>
+            readAntigravityPreEditFile(file, {
+              path: options.path,
+              platform: HostProcess.Platform.defaultValue(),
+              folders,
+            })),
+      ),
     extractSubagentUpdate: extractAntigravitySubagentUpdate,
     supportsImagePrompts: true,
     compactViaAdvertisedCommand: true,

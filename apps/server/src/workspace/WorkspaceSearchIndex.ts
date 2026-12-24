@@ -46,6 +46,7 @@ import {
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { isFilesystemRoot } from "../worktreesDirectory.ts";
 import { type IgnoreDecision, type IgnoreFile, parseIgnoreFile } from "./IgnorePatterns.ts";
+import { type LinkCache, workspacePathLeadsToForeignShare } from "./foreignShareLinks.ts";
 
 // fff-node's native library stays external; single-executables require disk packages instead of importing them.
 const requireForFff = NodeModule.createRequire(import.meta.url);
@@ -954,6 +955,7 @@ const scanDirectory = Effect.fnUntraced(function* (
   root: string,
   directory: string,
   stamp: string | undefined,
+  leadsToShare: ((absolutePath: string) => Effect.Effect<boolean>) | undefined,
 ) {
   // Effect's readDirectory returns bare names; one lstat per child would cost far more.
   const children = yield* Effect.promise(() =>
@@ -976,6 +978,7 @@ const scanDirectory = Effect.fnUntraced(function* (
     const entryPath = joinEntryPath(directory, child.name);
     linkPaths.push(entryPath);
     const absolutePath = path.join(cwd, entryPath);
+    if (leadsToShare !== undefined && (yield* leadsToShare(absolutePath))) continue;
     const target = yield* Effect.all([
       fileSystem.realPath(absolutePath),
       fileSystem.stat(absolutePath),
@@ -2677,6 +2680,17 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         }
       }
     }
+    // Many links lead through the same folders, so one scan reads each of those once.
+    const linkCache: LinkCache = new Map();
+    const leadsToShare = hostIsWindows
+      ? (target: string) =>
+          workspacePathLeadsToForeignShare({
+            target,
+            workspaceRoot: cwd,
+            canonicalRoot: root,
+            cache: linkCache,
+          }).pipe(Effect.provideService(Path.Path, path))
+      : undefined;
     // A few workers pull folders in turn, which spares a fiber per folder.
     const reread: ScannedDirectory[] = [];
     let nextStale = 0;
@@ -2693,6 +2707,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
             previous === undefined
               ? readDirectoryStamp(path.join(cwd, directory), settledBefore)
               : stamp,
+            leadsToShare,
           ),
         );
       }

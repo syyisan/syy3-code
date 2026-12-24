@@ -738,6 +738,34 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
 );
 
 it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "leaves an entry that links onto another share out of a thread's folder",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository, isLink } = yield* fixture;
+        const shop = path.join(tmp, "shop");
+        state.workspaceRoot = shop;
+        state.trackedFolders = tracked(yield* repository("shop/api"));
+        yield* fileSystem.makeDirectory(path.join(shop, "notes"));
+        yield* fileSystem.makeDirectory(path.join(tmp, "away"));
+        yield* fileSystem.symlink("notes", path.join(shop, "local"));
+        yield* fileSystem.symlink(`/${tmp}/away`, path.join(shop, "brand"));
+
+        const { taskFolder } = yield* create("feature").pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+        );
+
+        assert.deepEqual((yield* fileSystem.readDirectory(taskFolder.root)).toSorted(), [
+          "api",
+          "local",
+          "notes",
+        ]);
+        assert.isTrue(yield* isLink(path.join(taskFolder.root, "local")));
+      }),
+    ),
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "restores a repository whose own .git links onto another share",
   () =>
     withState((state) =>

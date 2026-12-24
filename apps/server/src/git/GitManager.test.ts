@@ -4137,6 +4137,44 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  // Elsewhere `//tmp/x` opens `/tmp/x` while reading as a share, so a real link stands in for one.
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "leaves out an AGENTS.md link onto another share on Windows",
+    () =>
+      Effect.forEach(
+        [
+          { platform: "win32", included: false },
+          { platform: "linux", included: true },
+        ] as const,
+        (expected) =>
+          Effect.gen(function* () {
+            const repoDir = yield* makeTempDir("t3code-git-manager-");
+            yield* initRepo(repoDir);
+            NodeFS.writeFileSync(NodePath.join(repoDir, "guide.md"), "Use imperative subjects.\n");
+            NodeFS.symlinkSync(`/${repoDir}/guide.md`, NodePath.join(repoDir, "AGENTS.md"));
+            const commitInstructions: Array<string | undefined> = [];
+            const { manager } = yield* makeManager({
+              textGeneration: {
+                generateCommitMessage: (input) => {
+                  commitInstructions.push(input.policy?.commitInstructions);
+                  return Effect.succeed({ subject: "Add guide", body: "" });
+                },
+              },
+            });
+
+            yield* runStackedAction(manager, { cwd: repoDir, action: "commit" }).pipe(
+              Effect.provideService(HostProcess.Platform, expected.platform),
+            );
+
+            expect(commitInstructions).toHaveLength(1);
+            expect(commitInstructions[0]?.includes("Local AGENTS.md:") ?? false).toBe(
+              expected.included,
+            );
+          }),
+        { discard: true },
+      ),
+  );
+
   it.effect("keeps signature output out of recent commit subjects", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");

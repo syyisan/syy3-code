@@ -937,6 +937,8 @@ const make = Effect.gen(function* () {
         const entry = path.join(source, name);
         const link = path.join(target, name);
         if (name === ".git" || name === skip || trackedRepositories.includes(entry)) continue;
+        // Windows looks at what an entry leads to when it makes a link to it.
+        if (yield* leadsToShare(source, name)) continue;
         if (yield* exists(link)) continue;
         if (trackedRepositories.some((repository) => isWithinRoot(path, repository, entry))) {
           yield* linkFolder(entry, link, trackedRepositories);

@@ -12,6 +12,8 @@ import * as PlatformError from "effect/PlatformError";
 import { vi } from "vite-plus/test";
 
 import {
+  agentPathLeadsToForeignShare,
+  agentPathLeadsToForeignShareSync,
   findForeignShareLink,
   makeProjectShareCheck,
   projectFileLeadsToForeignShare,
@@ -25,7 +27,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFS>();
-  return { ...actual, realpath: vi.fn(actual.realpath) };
+  return {
+    ...actual,
+    realpath: vi.fn(actual.realpath),
+    realpathSync: vi.fn(actual.realpathSync),
+    lstatSync: vi.fn(actual.lstatSync),
+    readlinkSync: vi.fn(actual.readlinkSync),
+  };
 });
 
 /** Answers lstat and readlink from `links`; every other path is a plain entry. */
@@ -403,4 +411,86 @@ it.effect("reads nothing on other platforms", () =>
     expect(yield* find("C:\\project", links, "linux")).toBeNull();
     expect(NodeFSP.lstat).not.toHaveBeenCalled();
   }),
+);
+
+it.effect("judges a path from an agent by every folder its session may use", () =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path;
+    const real: Record<string, string> = { "C:\\opened": "\\\\nas.test\\work\\app" };
+    const links: Record<string, string> = {
+      "C:\\opened": "\\\\nas.test\\work\\app",
+      "C:\\repo\\nas": "\\\\nas.test\\work\\docs",
+      "C:\\repo\\evil": "\\\\attacker.test\\s",
+      "C:\\repo\\plain": "src",
+    };
+    useLinks(links);
+    vi.mocked(NodeFS.realpathSync).mockImplementation(
+      ((target: string) => real[target] ?? target) as unknown as typeof NodeFS.realpathSync,
+    );
+    vi.mocked(NodeFS.lstatSync).mockImplementation(((target: string) => ({
+      isSymbolicLink: () => Object.hasOwn(links, target),
+    })) as unknown as typeof NodeFS.lstatSync);
+    vi.mocked(NodeFS.readlinkSync).mockImplementation(
+      ((target: string) => links[target]) as unknown as typeof NodeFS.readlinkSync,
+    );
+    const fileSystem = FileSystem.layerNoop({
+      realPath: (target) => Effect.succeed(real[target] ?? target),
+    });
+
+    const both = ["C:\\repo", "C:\\opened"];
+    for (const [target, folders, leads] of [
+      ["C:\\repo\\src\\a.ts", both, false],
+      ["C:\\repo\\plain\\a.ts", both, false],
+      ["C:\\elsewhere\\a.ts", both, false],
+      ["C:\\opened\\a.ts", both, false],
+      ["\\\\nas.test\\work\\app\\a.ts", both, false],
+      ["C:\\repo\\nas\\a.md", both, false],
+      ["C:\\repo\\nas\\a.md", ["C:\\repo"], true],
+      ["C:\\opened\\a.ts", ["C:\\repo"], true],
+      ["C:\\repo\\evil\\a.ts", both, true],
+      ["\\\\attacker.test\\s\\a.ts", both, true],
+      ["\\\\?\\UNC\\attacker.test\\s\\a.ts", both, true],
+      ["\\??\\UNC\\attacker.test\\s\\a.ts", both, true],
+    ] as const) {
+      const check = agentPathLeadsToForeignShare({ target, folders }).pipe(
+        Effect.provide(fileSystem),
+      );
+      const checkSync = (platform: NodeJS.Platform) =>
+        agentPathLeadsToForeignShareSync({ path, platform, target, folders });
+      expect(yield* check.pipe(Effect.provideService(HostProcess.Platform, "win32")), target).toBe(
+        leads,
+      );
+      expect(checkSync("win32"), target).toBe(leads);
+      expect(yield* check.pipe(Effect.provideService(HostProcess.Platform, "linux"))).toBe(false);
+      expect(checkSync("linux")).toBe(false);
+    }
+  }).pipe(Effect.provide(NodePath.layerWin32)),
+);
+
+it.effect("reads each entry once for the links one cache serves", () =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path;
+    useLinks({ "C:\\repo\\a": "shared\\x", "C:\\repo\\b": "shared\\y" });
+    vi.mocked(NodeFSP.lstat).mockClear();
+    const cache = new Map();
+    for (const name of ["a", "b"]) {
+      yield* Effect.promise(() =>
+        findForeignShareLink({
+          path,
+          platform: "win32",
+          from: "C:\\repo",
+          target: `C:\\repo\\${name}`,
+          trustedRoots: ["C:\\repo"],
+          cache,
+        }),
+      );
+    }
+    expect(vi.mocked(NodeFSP.lstat).mock.calls.map(([target]) => target)).toEqual([
+      "C:\\repo\\a",
+      "C:\\repo\\shared",
+      "C:\\repo\\shared\\x",
+      "C:\\repo\\b",
+      "C:\\repo\\shared\\y",
+    ]);
+  }).pipe(Effect.provide(NodePath.layerWin32)),
 );
