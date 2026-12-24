@@ -3,7 +3,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 
 const detail = vi.hoisted(() => ({
   tracker: "github",
@@ -107,6 +107,29 @@ function setComments(comments: IssueDetail["comments"]) {
 }
 
 describe("IssueDetailPanel", () => {
+  it("keeps the age of a comment current while the panel stays open", async () => {
+    const createdAt = "2026-10-01T00:00:00.000Z";
+    using _timers = fakeTimers({ now: Date.parse(createdAt) + 60_000 });
+    setComments([
+      {
+        id: "1",
+        body: "Still broken",
+        createdAt,
+        updatedAt: null,
+        author: null,
+        url: null,
+      } as unknown as IssueDetail["comments"][number],
+    ]);
+    await using screen = await render(
+      <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />,
+    );
+    const article = () => screen.container.textContent;
+    expect(article()).toContain("1m ago");
+    await act(() => vi.advanceTimersByTime(4 * 60_000));
+    expect(article()).toContain("5m ago");
+    expect(article()).not.toContain("1m ago");
+  });
+
   it("puts the description before the labels and assignees", async () => {
     setComments([]);
     await using screen = await render(
