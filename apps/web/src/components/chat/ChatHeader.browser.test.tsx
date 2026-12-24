@@ -1,6 +1,7 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
+import type { ComponentProps } from "react";
 
 const persisted = vi.hoisted(() => ({ title: "" }));
 const openMenu = vi.hoisted(() => vi.fn());
@@ -24,7 +25,9 @@ vi.mock(import("~/hooks/useThreadActionMenu"), () => ({
 import { render, stubGlobal } from "../../../test/render";
 import { ChatHeader } from "./ChatHeader";
 
-function header(title: string) {
+type HeaderProject = ComponentProps<typeof ChatHeader>["activeProject"];
+
+function header(title: string, activeProject: HeaderProject = null) {
   return (
     <>
       <ChatHeader
@@ -32,13 +35,14 @@ function header(title: string) {
         activeThreadId={ThreadId.make("thread")}
         activeThreadTitle={title}
         isServerThread
-        activeProject={null}
+        activeProject={activeProject}
         parentThreadLink={null}
         onOpenThread={() => {}}
         rightPanelOpen={false}
         onNewThreadInProject={() => {}}
       />
       <div tabIndex={0}>Outside rename</div>
+      <button type="button">Outside button</button>
     </>
   );
 }
@@ -117,4 +121,26 @@ it("keeps the Escape that cancels a rename from also reaching window shortcuts",
   await expect.element(titleButton).toHaveFocus();
   expect(persisted.title).toBe("New thread");
   expect(windowEscapes).not.toContain(false);
+});
+
+it.each([
+  ["saves", "Outside button", "Edited title"],
+  ["abandons", "New thread in Project", "New thread"],
+] as const)("%s an edited title when focus moves to %s", async (_outcome, button, expected) => {
+  persisted.title = "New thread";
+  const project = {
+    environmentId: EnvironmentId.make("environment"),
+    id: ProjectId.make("project"),
+    title: "Project",
+    workspaceRoot: "/work/project",
+    icon: { type: "emoji", emoji: "🧪" },
+  } as unknown as HeaderProject;
+  await using screen = await render(header(persisted.title, project));
+  await screen.getByRole("button", { name: "Thread actions for New thread" }).dblClick();
+  const input = screen.getByRole("textbox", { name: "Thread title" });
+  await input.fill("Edited title");
+  await screen.getByRole("button", { name: button }).click();
+
+  await expect.element(input).not.toBeInTheDocument();
+  expect(persisted.title).toBe(expected);
 });
