@@ -368,6 +368,7 @@ function backgroundWorkNowItem(
           tasks={input.tasks}
           turnItems={input.turnItems}
           onOpenThread={onOpenThread}
+          lineLabel={only?.task.label}
         />
         {input.showStop ? (
           <InlineButton disabled={input.stopDisabled} onClick={() => void input.onStop()}>

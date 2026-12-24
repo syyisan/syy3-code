@@ -83,6 +83,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#349 の区切り 1: コピーした Markdown の画像と代替テキストを保つ](upstream-ledger/syy3-349-1.md)
 - [#350 作業ログとコマンド出力の表示を直す（区切り A）](upstream-ledger/syy3-350.md)
 - [#350 作業ログとコマンド出力の表示を直す（区切り C）](upstream-ledger/syy3-350-3.md)
+- [#350 作業ログの状態と展開した行の表示を直す（区切り B）](upstream-ledger/syy3-350-2.md)
 - [#362 レビュー専用のスレッドを PR のマージ後に片付ける](upstream-ledger/362.md)
 - [#369 T3 Code v0.1.17 までの DB の引き取り](upstream-ledger/syy3-369.md)
 - [#384 巻き戻しで無視対象のファイルが消える経路](upstream-ledger/syy3-384.md)
