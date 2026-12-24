@@ -47,6 +47,7 @@ import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
+import { historicalMessage, limitCommandOutput } from "@t3tools/provider-core/server/handoffBudget";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 
@@ -7913,7 +7914,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const nowIso = DateTime.formatIso(now);
       const threadId = ThreadId.make("thread:paged-scrollback");
       const runId = RunId.make("run:paged-scrollback");
-      const itemCount = 1_200;
+      const itemCount = 2_100;
       yield* projectionStore.apply({
         id: EventId.make("event:paged-scrollback:thread"),
         type: "thread.created",
@@ -8054,6 +8055,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       }
       assert.strictEqual(new Set(timelineIds).size, itemCount);
       assert.isAtLeast(timelinePages, 4);
+
+      for (const index of [0, 1, itemCount - 2, itemCount - 1]) {
+        const page = yield* projectionStore.getTimelinePage(threadId, {
+          view: "activity",
+          itemId: TurnItemId.make(timelineIds[index]!),
+          limit: 1,
+        });
+        assert.strictEqual(page.items[0]?.position, index);
+      }
 
       assert.isAtMost(
         wholeThreadReads(history.statements),
@@ -13346,6 +13356,20 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         limit: expectedNestedIds.length + 1,
       });
       assert.deepEqual(nestedForward.items, fullNested.visibleTurnItems);
+      const prContext = yield* projectionStore.getPullRequestThreadContext(nestedThreadId);
+      const digest = (items: ReadonlyArray<OrchestrationV2TurnItem>) =>
+        items.flatMap((item) => historicalMessage(limitCommandOutput(item)) ?? []);
+      assert.deepEqual(
+        digest(prContext.history),
+        digest(fullNested.visibleTurnItems.map(({ item }) => item)),
+      );
+      assert.deepEqual(
+        prContext.visibleItems,
+        fullNested.visibleTurnItems.map(({ item }) => ({
+          threadId: item.threadId,
+          runId: item.runId,
+        })),
+      );
       const messagePage = yield* projectionStore.getTimelinePage(nestedThreadId, {
         view: "messages",
         limit: 2,

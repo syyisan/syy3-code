@@ -914,6 +914,19 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<Extract<OrchestrationV2TurnItem, { readonly type: "error" }>>,
     ProjectionStoreV2Error
   >;
+  /**
+   * A thread's visible items as the full projection shows them, with payloads only for handoff
+   * history rows (compacted as for a turn start). Builds a pull request's thread digest.
+   */
+  readonly getPullRequestThreadContext: (threadId: ThreadId) => Effect.Effect<
+    {
+      readonly thread: OrchestrationV2ThreadProjection["thread"];
+      readonly runs: OrchestrationV2ThreadProjection["runs"];
+      readonly visibleItems: ReadonlyArray<Pick<OrchestrationV2TurnItem, "threadId" | "runId">>;
+      readonly history: ReadonlyArray<OrchestrationV2TurnItem>;
+    },
+    ProjectionStoreV2Error
+  >;
   /** Includes non-message rows for fork visibility, summaries and coverage. */
   readonly getHandoffItems: (
     threadId: ThreadId,
@@ -3043,6 +3056,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       OrchestrationV2TurnItem,
       "id" | "threadId" | "runId" | "nodeId" | "parentItemId" | "type" | "status" | "ordinal"
     > & {
+      /** Stable only within the transaction that read it. */
+      readonly rowid?: number;
       readonly inputIntent?: Extract<
         OrchestrationV2TurnItem,
         { type: "user_message" }
@@ -6771,6 +6786,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         effect.pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause }))),
     );
 
+    // Fetches payloads in key order, in pages of at most 1,024 rows or 4 MiB; one oversized item
+    // can occupy a page on its own. Call inside one transaction so rowids stay stable across pages.
+    const visitPayloadPages = Effect.fnUntraced(function* <E>(
+      keys: ReadonlyArray<{ readonly rowid: number; readonly bytes: number }>,
+      visit: (payload: string | undefined) => Effect.Effect<void, E>,
+    ) {
+      for (let start = 0; start < keys.length;) {
+        const ids: number[] = [];
+        let bytes = 0;
+        while (start + ids.length < keys.length && ids.length < 1024) {
+          const key = keys[start + ids.length]!;
+          if (ids.length && bytes + key.bytes > 4 * 1024 * 1024) break;
+          bytes += key.bytes;
+          ids.push(key.rowid);
+        }
+        const rows = yield* sql<PayloadRow & { readonly rowid: number }>`
+          SELECT rowid, payload_json FROM orchestration_v2_projection_turn_items
+          WHERE rowid IN (SELECT value FROM json_each(${encodeRowIdList(ids)}))
+        `;
+        const payloads = new Map(rows.map((row) => [row.rowid, row.payload_json]));
+        for (const rowid of ids) yield* visit(payloads.get(rowid));
+        start += ids.length;
+      }
+    });
+
     // Sort only keys, never payloads. A single SQLite snapshot keeps rowids stable across pages.
     const visitHistory = Effect.fn("ProjectionStore.visitHistory")(
       function* (
@@ -6794,24 +6834,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ${runIds === undefined ? sql`` : turnItemRunIdsMatch(threadId, runIds)}
           ORDER BY ${runIds === undefined ? sql`ordinal` : sql`+ordinal`} ASC, turn_item_id ASC
         `;
-        for (let start = 0; start < keys.length;) {
-          // One oversized item can occupy a page on its own.
-          const ids: number[] = [];
-          let bytes = 0;
-          while (start + ids.length < keys.length && ids.length < 1024) {
-            const key = keys[start + ids.length]!;
-            if (ids.length && bytes + key.bytes > 4 * 1024 * 1024) break;
-            bytes += key.bytes;
-            ids.push(key.rowid);
-          }
-          const rows = yield* sql<PayloadRow & { readonly rowid: number }>`
-            SELECT rowid, payload_json FROM orchestration_v2_projection_turn_items
-            WHERE rowid IN (SELECT value FROM json_each(${encodeRowIdList(ids)}))
-          `;
-          const payloads = new Map(rows.map((row) => [row.rowid, row.payload_json]));
-          for (const rowid of ids) visit(yield* decodeTurnItemPayload(payloads.get(rowid)!));
-          start += ids.length;
-        }
+        yield* visitPayloadPages(keys, (payload) =>
+          decodeTurnItemPayload(payload).pipe(Effect.map(visit)),
+        );
       },
       (effect, threadId) =>
         sql
@@ -8522,6 +8547,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       function* (threadId: ThreadId, seen: ReadonlySet<ThreadId>, includeAttempts = false) {
         const records = yield* getThreadRecords(threadId, ["runs", "attempts"]);
         const rows = yield* sql<{
+          rowid: number;
           turn_item_id: string;
           run_id: string | null;
           node_id: string | null;
@@ -8535,7 +8561,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           persistent_output: number;
           attempt_id: string | null;
           attempt_status: string | null;
-        }>`SELECT item.turn_item_id, item.run_id, item.node_id, item.parent_item_id, item.type, item.status, item.ordinal,
+        }>`SELECT item.rowid AS rowid, item.turn_item_id, item.run_id, item.node_id, item.parent_item_id, item.type, item.status, item.ordinal,
           ${includeAttempts ? sql`item.inline_work_output` : sql`0`} AS persistent_output,
           ${includeAttempts ? sql`attempt.attempt_id` : sql`NULL`} AS attempt_id,
           ${includeAttempts ? sql`attempt.status` : sql`NULL`} AS attempt_status,
@@ -8557,6 +8583,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ORDER BY item.ordinal ASC, item.turn_item_id ASC`;
         const runStatuses = new Map(records.runs.map((run) => [String(run.id), run.status]));
         const items: Array<TimelineIndexItem> = rows.map((row) => ({
+          rowid: row.rowid,
           id: TurnItemId.make(row.turn_item_id),
           threadId,
           runId: row.run_id === null ? null : RunId.make(row.run_id),
@@ -8685,6 +8712,59 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         return index;
       },
     );
+
+    const getPullRequestThreadContext: ProjectionStoreV2Shape["getPullRequestThreadContext"] =
+      Effect.fn("ProjectionStore.getPullRequestThreadContext")(
+        function* (threadId) {
+          const index = yield* readTimelineIndex(threadId, new Set());
+          const eligible = new Set<string>(HANDOFF_HISTORY_ITEM_TYPES);
+          const rowids = index.visible.flatMap(({ item, synthetic }) =>
+            synthetic === undefined && item.rowid !== undefined && eligible.has(item.type)
+              ? [item.rowid]
+              : [],
+          );
+          const sizes =
+            rowids.length === 0
+              ? []
+              : yield* sql<{ readonly rowid: number; readonly bytes: number }>`
+                  SELECT item.rowid AS rowid, octet_length(item.payload_json) AS bytes
+                  FROM json_each(${encodeRowIdList(rowids)}) AS wanted
+                  CROSS JOIN orchestration_v2_projection_turn_items AS item
+                    ON item.rowid = wanted.value`;
+          const bytes = new Map(sizes.map((row) => [row.rowid, row.bytes]));
+          const history: OrchestrationV2TurnItem[] = [];
+          // A key with no row has no payload, and its decode fails the read.
+          yield* visitPayloadPages(
+            rowids.map((rowid) => ({ rowid, bytes: bytes.get(rowid) ?? 0 })),
+            (payload) =>
+              decodeTurnItemPayload(payload).pipe(
+                Effect.map((item) => {
+                  // The digest quotes commands in full; compacting would cut a long one.
+                  history.push(item.type === "command_execution" ? item : compactHandoffItem(item));
+                }),
+              ),
+          );
+          return {
+            thread: index.records.thread,
+            runs: index.records.runs,
+            visibleItems: index.visible.map(({ item }) => ({
+              threadId: item.threadId,
+              runId: item.runId,
+            })),
+            history,
+          };
+        },
+        (effect, threadId) =>
+          sql
+            .withTransaction(effect)
+            .pipe(
+              Effect.mapError((cause) =>
+                isProjectionStoreThreadNotFoundError(cause) || isProjectionStoreReadError(cause)
+                  ? cause
+                  : new ProjectionStoreReadError({ threadId, cause }),
+              ),
+            ),
+      );
 
     const { searchThread, searchThreadStream } = yield* makeThreadFind((threadId) =>
       readTimelineIndex(threadId, new Set()).pipe(Effect.map((index) => index.visible)),
@@ -8889,9 +8969,29 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ordinal: number,
         itemId = "",
       ) {
-        const rows = yield* sql<{ count: number }>`
-          SELECT COUNT(*) AS count FROM orchestration_v2_projection_turn_items
+        // A recent history page should not count every older item. Ordinals may tie or skip;
+        // use them only to choose a direction, then cap the suffix scan and count exact keys.
+        const prefix = sql`
+          SELECT COUNT(*) FROM orchestration_v2_projection_turn_items
           WHERE thread_id = ${threadId} AND (ordinal, turn_item_id) < (${ordinal}, ${itemId})`;
+        const tailLimit = 2048;
+        const rows = yield* sql<{ count: number }>`
+          SELECT CASE WHEN ${ordinal} < (
+            SELECT MAX(ordinal) FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ${threadId}
+          ) - ${tailLimit} THEN (${prefix}) ELSE (
+            WITH tail AS (
+              SELECT COUNT(*) AS n FROM (
+                SELECT 1 FROM orchestration_v2_projection_turn_items
+                WHERE thread_id = ${threadId} AND (ordinal, turn_item_id) >= (${ordinal}, ${itemId})
+                LIMIT ${tailLimit + 1}
+              )
+            )
+            SELECT CASE WHEN n <= ${tailLimit} THEN (
+              SELECT COALESCE(SUM(item_count), 0) FROM orchestration_v2_projection_turn_item_counts
+              WHERE thread_id = ${threadId}
+            ) - n ELSE (${prefix}) END FROM tail
+          ) END AS count`;
         const hiddenBefore = hidden.filter(
           (row) =>
             row.ordinal < ordinal ||
@@ -12009,6 +12109,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getThreadProjection: readOnReader(getThreadProjection),
       getTurnStartContext: readOnReader(getTurnStartContext),
       getHandoffItems: readOnReader(getHandoffItems),
+      getPullRequestThreadContext: readOnReader(getPullRequestThreadContext),
       getTurnItemTail: readOnReader(getTurnItemTail),
       sumTurnStartHistory: readOnReader(sumTurnStartHistory),
       getTurnStartHistory: readOnReader(getTurnStartHistory),

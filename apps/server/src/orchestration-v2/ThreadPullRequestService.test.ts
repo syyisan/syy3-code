@@ -122,7 +122,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       const lookups: Array<{ readonly refresh: boolean }> = [];
       const dependencies = Layer.mergeAll(
         Layer.mock(Orchestrator.OrchestratorV2)({
-          streamDomainEvents: Stream.fromQueue(domainEvents),
+          streamReactorEvents: () => Stream.fromQueue(domainEvents),
           getPullRequestSnapshot: () =>
             Effect.succeed({
               schemaVersion: 2,
@@ -235,16 +235,17 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       const refreshedBranches: Array<string> = [];
       const dependencies = Layer.mergeAll(
         Layer.mock(Orchestrator.OrchestratorV2)({
-          streamDomainEvents: Stream.fromQueue(domainEvents).pipe(
-            // A pull for the next commit means the one before it was handled.
-            Stream.flatMap((commit) =>
-              Stream.fromIterable(commit).pipe(
-                Stream.concat(
-                  Stream.fromEffect(Queue.offer(handled, undefined)).pipe(Stream.drain),
+          streamReactorEvents: () =>
+            Stream.fromQueue(domainEvents).pipe(
+              // A pull for the next commit means the one before it was handled.
+              Stream.flatMap((commit) =>
+                Stream.fromIterable(commit).pipe(
+                  Stream.concat(
+                    Stream.fromEffect(Queue.offer(handled, undefined)).pipe(Stream.drain),
+                  ),
                 ),
               ),
             ),
-          ),
           getPullRequestSnapshot: () =>
             Effect.succeed({
               schemaVersion: 2,
@@ -335,7 +336,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       const notified = yield* Queue.unbounded<void>();
       const dependencies = Layer.mergeAll(
         Layer.mock(Orchestrator.OrchestratorV2)({
-          streamDomainEvents: Stream.fromQueue(domainEvents),
+          streamReactorEvents: () => Stream.fromQueue(domainEvents),
           getPullRequestSnapshot: () =>
             Effect.succeed({
               schemaVersion: 2,
@@ -425,19 +426,20 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       const dependencies = Layer.mergeAll(
         Layer.mock(Orchestrator.OrchestratorV2)({
           // The batch arrives while the worker is busy with the startup sweep.
-          streamDomainEvents: Stream.fromEffect(Deferred.await(sweepStarted)).pipe(
-            Stream.drain,
-            Stream.concat(Stream.fromIterable(turnEnd)),
-            Stream.concat(
-              Stream.fromEffect(Deferred.succeed(turnEndQueued, undefined)).pipe(Stream.drain),
+          streamReactorEvents: () =>
+            Stream.fromEffect(Deferred.await(sweepStarted)).pipe(
+              Stream.drain,
+              Stream.concat(Stream.fromIterable(turnEnd)),
+              Stream.concat(
+                Stream.fromEffect(Deferred.succeed(turnEndQueued, undefined)).pipe(Stream.drain),
+              ),
+              Stream.concat(Stream.fromEffect(Deferred.await(lookupStarted)).pipe(Stream.drain)),
+              Stream.concat(Stream.fromIterable(duringLookup)),
+              Stream.concat(
+                Stream.fromEffect(Deferred.succeed(followUpQueued, undefined)).pipe(Stream.drain),
+              ),
+              Stream.concat(Stream.never),
             ),
-            Stream.concat(Stream.fromEffect(Deferred.await(lookupStarted)).pipe(Stream.drain)),
-            Stream.concat(Stream.fromIterable(duringLookup)),
-            Stream.concat(
-              Stream.fromEffect(Deferred.succeed(followUpQueued, undefined)).pipe(Stream.drain),
-            ),
-            Stream.concat(Stream.never),
-          ),
           getPullRequestSnapshot: ({ threadId }) =>
             Effect.succeed({
               schemaVersion: 2,
@@ -569,7 +571,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         const lookupCwds: Array<string> = [];
         const dependencies = Layer.mergeAll(
           Layer.mock(Orchestrator.OrchestratorV2)({
-            streamDomainEvents: Stream.never,
+            streamReactorEvents: () => Stream.never,
             getPullRequestSnapshot: () =>
               Deferred.succeed(sweepStarted, undefined).pipe(
                 Effect.as({
@@ -683,7 +685,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
           const dispatched: Array<OrchestrationV2ServerCommand> = [];
           const dependencies = Layer.mergeAll(
             Layer.mock(Orchestrator.OrchestratorV2)({
-              streamDomainEvents: Stream.fromQueue(domainEvents),
+              streamReactorEvents: () => Stream.fromQueue(domainEvents),
               getPullRequestSnapshot: () =>
                 Queue.offer(refreshed, undefined).pipe(
                   Effect.map(() => ({
@@ -851,7 +853,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       const lookups: Array<{ readonly branch: string; readonly refresh: boolean }> = [];
       const dependencies = Layer.mergeAll(
         Layer.mock(Orchestrator.OrchestratorV2)({
-          streamDomainEvents: Stream.fromQueue(domainEvents),
+          streamReactorEvents: () => Stream.fromQueue(domainEvents),
           getPullRequestSnapshot: ({ threadId, excludeSubagents }) =>
             threadId !== undefined
               ? Effect.succeed({ snapshotSequence: 1, threads: [child] })
@@ -973,7 +975,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       const lookups: Array<{ readonly cwd: string; readonly branch: string }> = [];
       const dependencies = Layer.mergeAll(
         Layer.mock(Orchestrator.OrchestratorV2)({
-          streamDomainEvents: Stream.never,
+          streamReactorEvents: () => Stream.never,
           getPullRequestSnapshot: ({ settled }) =>
             Queue.offer(sweeps, undefined).pipe(
               Effect.as({
@@ -1092,7 +1094,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         const commands: Array<OrchestrationV2ServerCommand> = [];
         const dependencies = Layer.mergeAll(
           Layer.mock(Orchestrator.OrchestratorV2)({
-            streamDomainEvents: Stream.never,
+            streamReactorEvents: () => Stream.never,
             getPullRequestSnapshot: () =>
               Deferred.succeed(sweepStarted, undefined).pipe(
                 Effect.as({ snapshotSequence: 1, threads }),
@@ -1203,7 +1205,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         let snapshotThread: unknown;
         const dependencies = Layer.mergeAll(
           Layer.mock(Orchestrator.OrchestratorV2)({
-            streamDomainEvents: Stream.never,
+            streamReactorEvents: () => Stream.never,
             getPullRequestSnapshot: (options) =>
               Effect.gen(function* () {
                 const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -1348,7 +1350,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         [];
       const dependencies = Layer.mergeAll(
         Layer.mock(Orchestrator.OrchestratorV2)({
-          streamDomainEvents: Stream.never,
+          streamReactorEvents: () => Stream.never,
           getPullRequestSnapshot: () =>
             Queue.offer(sweeps, undefined).pipe(
               Effect.as({
@@ -1486,7 +1488,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       const commands: Array<OrchestrationV2ServerCommand> = [];
       const dependencies = Layer.mergeAll(
         Layer.mock(Orchestrator.OrchestratorV2)({
-          streamDomainEvents: Stream.never,
+          streamReactorEvents: () => Stream.never,
           getPullRequestSnapshot: () =>
             Queue.offer(sweeps, undefined).pipe(
               Effect.as({
