@@ -150,6 +150,7 @@ describe("checkFxProviderStatus", () => {
         "status --json",
         "status --json",
         "status --json",
+        "status --json",
         "models --json",
       ],
     },
@@ -260,6 +261,7 @@ describe("checkFxProviderStatus", () => {
           " status --json": status("fx login"),
           "gateway status --json": status("fx login"),
           "gateway models --json": GATEWAY_MODELS,
+          "google status --json": status("missing"),
           "codex status --json": status("missing"),
           "grok status --json": status("missing"),
           "local status --json": status("fx login"),
@@ -272,7 +274,7 @@ describe("checkFxProviderStatus", () => {
       );
       assert.deepEqual(
         draft.subProviders?.map((subProvider) => subProvider.name),
-        ["Vercel AI Gateway", "Codex subscription", "Grok subscription", "local"],
+        ["Vercel AI Gateway", "Google", "Codex subscription", "Grok subscription", "local"],
       );
     }),
   );
@@ -407,6 +409,7 @@ describe("checkFxProviderStatus", () => {
         " status --json": status("fx login"),
         "gateway status --json": status("fx login"),
         "gateway models --json": gatewayModels,
+        "google status --json": status("missing"),
         "codex status --json": status("chatgpt subscription"),
         "codex models --json": models(["gpt-5.5"]),
         "grok status --json": status("missing"),
