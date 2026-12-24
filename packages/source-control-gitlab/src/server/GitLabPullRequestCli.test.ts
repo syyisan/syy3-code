@@ -1,5 +1,5 @@
 import { afterEach, assert, describe, expect, it, vi } from "@effect/vitest";
-import { VcsProcessExitError } from "@t3tools/contracts";
+import { VcsProcessExitError, VcsProcessTimeoutError } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -2159,6 +2159,91 @@ layer("GitLabPullRequestCli.layer", (it) => {
       yield* cli.submitReview(approval);
       expect(argsOfCall(1)[1]).toContain("merge_requests/7/approve");
       expect(callAt(1).stdin).toBeUndefined();
+    }),
+  );
+
+  it.effect("says why a job was not retried, and never posts the same retry twice", () =>
+    Effect.gen(function* () {
+      const context = { operation: "GitLabCli.execute", command: "glab", cwd: "/w" };
+      const failed = (cause: unknown) =>
+        Effect.fail(
+          new GitLabCli.GitLabCliCommandError({
+            operation: "execute",
+            command: "glab",
+            cwd: "/w",
+            cause,
+          }),
+        );
+      mockedExecute.mockImplementation(({ args }) =>
+        !args.includes("POST")
+          ? Effect.succeed(output('{"status":"failed"}'))
+          : args[1]?.includes("/13/")
+            ? failed(
+                new VcsProcessExitError({
+                  ...context,
+                  exitCode: 1,
+                  detail: "Process exited with a non-zero status.",
+                  failureKind: "command-failed",
+                }),
+              )
+            : failed(new VcsProcessTimeoutError({ ...context, timeoutMs: 30_000 })),
+      );
+      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+
+      const [refused, unanswered, repeated] = yield* cli.rerunChecks({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "gitlab.com",
+        checks: [
+          { name: "denied", url: null, nativeId: "42/13" },
+          { name: "slow", url: null, nativeId: "42/14" },
+          { name: "slow again", url: null, nativeId: "42/14" },
+        ],
+      });
+
+      expect(refused).toMatchObject({
+        rerun: false,
+        detail: expect.stringContaining("the account may run this job"),
+      });
+      expect(unanswered).toMatchObject({
+        rerun: false,
+        detail: expect.stringContaining("may have been retried"),
+      });
+      expect(repeated?.detail).toBe(unanswered?.detail);
+      expect(mockedExecute.mock.calls.filter(([{ args }]) => args.includes("POST"))).toHaveLength(
+        2,
+      );
+    }),
+  );
+
+  it.effect("retries only a job GitLab reports as failed or canceled, even by name", () =>
+    Effect.gen(function* () {
+      const statuses = ["failed", "canceled", "success", "running", "manual", undefined];
+      mockedExecute.mockImplementation(({ args }) => {
+        const id = Number(/jobs\/(\d+)/.exec(args[1] ?? "")?.[1]);
+        return Effect.succeed(output(JSON.stringify({ status: statuses[id - 1] })));
+      });
+      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+
+      const reruns = yield* cli.rerunChecks({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "gitlab.com",
+        checks: statuses.map((status, index) => ({
+          name: status ?? "unreadable",
+          url: null,
+          nativeId: `42/${index + 1}`,
+        })),
+      });
+
+      expect(reruns.map(({ rerun }) => rerun)).toEqual([true, true, false, false, false, false]);
+      expect(reruns[2]?.detail).toContain("was not retried");
+      expect(
+        mockedExecute.mock.calls
+          .map(([{ args }]) => args)
+          .filter((args) => args.includes("POST"))
+          .map((args) => args[1]),
+      ).toEqual(["projects/42/jobs/1/retry", "projects/42/jobs/2/retry"]);
     }),
   );
 
