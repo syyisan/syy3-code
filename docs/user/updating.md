@@ -239,9 +239,10 @@ provider CLIs** in **Settings → Providers → Advanced**. It is off by default
 for each environment, and needs provider update checks. syy3code waits until a
 release has been the latest for a day, and installs it only while no agent is
 working or waiting for you in any syy3code server on that machine that also has
-this version. A failed update is retried once, a day later. If you connect
-OpenCode through its own local server, restart that server yourself to use the new
-version.
+this version. An idle session left open on another server does not hold the
+update back; on Windows it can stop the update from replacing the CLI. A failed
+update is retried once, a day later. If you connect OpenCode through its own
+local server, restart that server yourself to use the new version.
 
 ## Mobile updates
 
