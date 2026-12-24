@@ -1,7 +1,12 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { ProjectId, WS_METHODS } from "@t3tools/contracts";
+import {
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
+import { EnvironmentId, ProjectId, ProviderInstanceId, WS_METHODS } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { createModelSelection } from "@t3tools/shared/model";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
@@ -13,6 +18,7 @@ import "~/components/ChatView";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useUiStateStore } from "~/uiStateStore";
 import {
   ENVIRONMENT_ID,
@@ -22,6 +28,7 @@ import {
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
 import { render } from "../../../test/render";
+import { draftFanoutSelectionsAtom } from "./chatViewSend";
 import {
   addPreparingComposerImages,
   cancelPreparingComposerImages,
@@ -167,4 +174,38 @@ it("starting without a project moves focus to the newly mounted No project trigg
     expect(trigger?.textContent).toBe("No project");
     expect(document.activeElement).toBe(trigger);
   });
+});
+
+it("picking another machine's project keeps the draft's selected models", async () => {
+  using _environment = installFakeEnvironment([]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const previousEnvironmentId = EnvironmentId.make("environment-previous");
+  const draftId = DraftId.make("draft-fanout-machine");
+  const store = useComposerDraftStore.getState();
+  store.setProjectDraftThreadId(scopeProjectRef(previousEnvironmentId, PROJECT_ID), draftId);
+  store.setPrompt(draftId, "Compare two models");
+  const { threadId } = store.getDraftSession(draftId)!;
+  const selectionsOn = (id: EnvironmentId) =>
+    draftFanoutSelectionsAtom(scopedThreadKey(scopeThreadRef(id, threadId)));
+  const selections = ["model-a", "model-b"].map((model) =>
+    createModelSelection(ProviderInstanceId.make("codex"), model),
+  );
+  appAtomRegistry.set(selectionsOn(previousEnvironmentId), selections);
+
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const trigger = await vi.waitUntil(() =>
+    document.querySelector<HTMLElement>("[data-draft-project-trigger]"),
+  );
+  await userEvent.click(page.elementLocator(trigger));
+  await userEvent.click(page.getByRole("option", { name: "render" }));
+
+  await vi.waitFor(() =>
+    expect(store.getDraftSession(draftId)?.environmentId).toBe(ENVIRONMENT_ID),
+  );
+  expect(appAtomRegistry.get(selectionsOn(ENVIRONMENT_ID))).toEqual(selections);
 });

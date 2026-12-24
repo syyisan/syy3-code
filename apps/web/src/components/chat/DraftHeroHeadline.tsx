@@ -50,6 +50,7 @@ import { DraftProjectName } from "./DraftProjectName";
 import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
 import { countPreparingComposerImages } from "./preparingComposerImages";
 import { TriageDraftHero } from "./TriageDraftHero";
+import { carryFanoutSelections } from "./useDraftEnvironmentRouting";
 
 const ADD_PROJECT_VALUE = "add-project";
 
@@ -195,6 +196,8 @@ export function DraftHeroHeadline({
       await (group ? openProjectDraft(projectRef, { group }) : openProjectDraft(projectRef));
       return;
     }
+    const session = useComposerDraftStore.getState().getDraftSession(draftId);
+    if (session) carryFanoutSelections(session, project.environmentId);
     setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, draftId);
     seedDraftModelSelection(draftId, projectRef);
   };
