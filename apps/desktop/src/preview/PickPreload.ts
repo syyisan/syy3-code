@@ -1,6 +1,6 @@
 // @effect-diagnostics globalDate:off globalTimers:off - This isolated Electron preload does not run inside an Effect runtime.
 import { ipcRenderer } from "electron";
-import { matchesKeybindingShortcut } from "@t3tools/shared/keybindingMatching";
+import { matchesKeybindingShortcut, resolveEventKeys } from "@t3tools/shared/keybindingMatching";
 import type {
   DesktopPreviewAnnotationTheme,
   DesktopPreviewAnnotationVoiceConfig,
@@ -152,7 +152,9 @@ interface SelectedElement {
   element: Element;
   outline: HTMLDivElement;
   label: HTMLDivElement;
-  baselineStyles: Map<string, string>;
+  // Inline style before the first edit; null until something is edited.
+  baselineCssText: string | null;
+  editedProperties: Set<string>;
   // Last rect measured while connected; a detached node reports 0x0.
   rect: PreviewAnnotationRect;
 }
@@ -387,16 +389,19 @@ function visibleElementRect(element: Element): PreviewAnnotationRect {
     for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
       if (ancestor === document.body || ancestor === document.documentElement) break;
       const style = getComputedStyle(ancestor);
-      const bounds = ancestor.getBoundingClientRect();
-      const clipLeft = bounds.left + ancestor.clientLeft;
-      const clipTop = bounds.top + ancestor.clientTop;
-      if (style.overflowX !== "visible") {
-        left = Math.max(left, clipLeft);
-        right = Math.min(right, clipLeft + ancestor.clientWidth);
-      }
-      if (style.overflowY !== "visible") {
-        top = Math.max(top, clipTop);
-        bottom = Math.min(bottom, clipTop + ancestor.clientHeight);
+      // A display:contents ancestor has no box, so it clips nothing, though its overflow still reads.
+      if (style.display !== "contents") {
+        const bounds = ancestor.getBoundingClientRect();
+        const clipLeft = bounds.left + ancestor.clientLeft;
+        const clipTop = bounds.top + ancestor.clientTop;
+        if (style.overflowX !== "visible") {
+          left = Math.max(left, clipLeft);
+          right = Math.min(right, clipLeft + ancestor.clientWidth);
+        }
+        if (style.overflowY !== "visible") {
+          top = Math.max(top, clipTop);
+          bottom = Math.min(bottom, clipTop + ancestor.clientHeight);
+        }
       }
     }
   }
@@ -617,7 +622,6 @@ function startAnnotation(
   svg.setAttribute(OVERLAY_ATTRIBUTE, "");
   svg.setAttribute("width", "100%");
   svg.setAttribute("height", "100%");
-  svg.setAttribute("viewBox", `0 0 ${window.innerWidth} ${window.innerHeight}`);
   svg.style.cssText = "position:fixed;inset:0;overflow:visible;pointer-events:none";
   svg.style.zIndex = String(CONTENT_LAYER_Z_INDEX);
   root.appendChild(svg);
@@ -974,13 +978,32 @@ function startAnnotation(
     document.documentElement.setAttribute("data-t3code-annotation-tool", tool);
   };
 
-  const removeSelected = (target: SelectedElement): void => {
-    if (target.element instanceof HTMLElement || target.element instanceof SVGElement) {
-      for (const [property, baseline] of target.baselineStyles) {
-        if (baseline) target.element.style.setProperty(property, baseline);
-        else target.element.style.removeProperty(property);
-      }
+  const longhandsOf = (property: string): string[] => {
+    const scratch = document.createElement("div").style;
+    scratch.setProperty(property, "initial");
+    return scratch.length > 0 ? Array.from(scratch) : [property];
+  };
+
+  // Per-property snapshots lose shorthands: one reads back as "" when its inline longhands are
+  // partial or mixed-priority, and its longhands read back as "" when it holds a var(). So clear
+  // the edited longhands and replay every baseline declaration that overlaps them.
+  const restoreBaseline = (target: SelectedElement): void => {
+    if (target.baselineCssText === null) return;
+    if (!(target.element instanceof HTMLElement || target.element instanceof SVGElement)) return;
+    const { style } = target.element;
+    const baseline = document.createElement("div").style;
+    baseline.cssText = target.baselineCssText;
+    const edited = new Set(Array.from(target.editedProperties).flatMap(longhandsOf));
+    for (const longhand of edited) style.removeProperty(longhand);
+    for (const [, property = ""] of baseline.cssText.matchAll(/(?:^|;\s*)(-?-?[a-z][\w-]*):/gi)) {
+      const value = baseline.getPropertyValue(property);
+      if (!value || !longhandsOf(property).some((longhand) => edited.has(longhand))) continue;
+      style.setProperty(property, value, baseline.getPropertyPriority(property));
     }
+  };
+
+  const removeSelected = (target: SelectedElement): void => {
+    restoreBaseline(target);
     selected.delete(target.element);
     target.outline.remove();
     target.label.remove();
@@ -996,7 +1019,8 @@ function startAnnotation(
       element,
       outline: createBox(PRIMARY, PRIMARY_FILL),
       label: createLabel(),
-      baselineStyles: new Map(),
+      baselineCssText: null,
+      editedProperties: new Set(),
       rect: rectFromDomRect(element.getBoundingClientRect()),
     };
     selected.set(element, target);
@@ -1025,9 +1049,8 @@ function startAnnotation(
     for (const target of selected.values()) {
       if (!(target.element instanceof HTMLElement || target.element instanceof SVGElement))
         continue;
-      if (!target.baselineStyles.has(property)) {
-        target.baselineStyles.set(property, target.element.style.getPropertyValue(property));
-      }
+      target.baselineCssText ??= target.element.style.cssText;
+      target.editedProperties.add(property);
       const key = `${target.id}:${property}`;
       const previousValue =
         styleChanges.get(key)?.previousValue ??
@@ -1677,12 +1700,7 @@ function startAnnotation(
 
   const restoreStyles = (): void => {
     for (const target of selected.values()) {
-      if (!(target.element instanceof HTMLElement || target.element instanceof SVGElement))
-        continue;
-      for (const [property, baseline] of target.baselineStyles) {
-        if (baseline) target.element.style.setProperty(property, baseline);
-        else target.element.style.removeProperty(property);
-      }
+      restoreBaseline(target);
     }
   };
 
@@ -1760,10 +1778,12 @@ function startAnnotation(
       return;
     }
     if (shadowRoot.activeElement?.matches("input, textarea, select")) return;
-    if (event.key === "v") tool = "select";
-    else if (event.key === "r") tool = "marquee";
-    else if (event.key === "d") tool = "draw";
-    else if (event.key === "e") tool = "erase";
+    // Only a letter falls back to its physical key; Dvorak's "." on KeyE is not E.
+    const keys = /^\p{L}$/u.test(event.key) ? resolveEventKeys(event) : new Set<string>();
+    if (keys.has("v")) tool = "select";
+    else if (keys.has("r")) tool = "marquee";
+    else if (keys.has("d")) tool = "draw";
+    else if (keys.has("e")) tool = "erase";
     else return;
     refreshToolButtons();
   };

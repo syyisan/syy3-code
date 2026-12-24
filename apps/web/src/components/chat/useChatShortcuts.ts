@@ -170,6 +170,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       const shortcutContext = getShortcutContext();
       if (
         !shortcutContext.terminalFocus &&
+        !shortcutContext.previewFocus &&
         !shortcutContext.modelPickerOpen &&
         input.composerRef.current?.insertTextAtEnd(event.key) === true
       ) {
