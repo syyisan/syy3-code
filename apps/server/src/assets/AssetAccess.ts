@@ -65,6 +65,7 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import {
   absolutePathLeadsToForeignShare,
   leadsToForeignShare,
+  projectFileLeadsToForeignShare,
   workspacePathLeadsToForeignShare,
 } from "../workspace/foreignShareLinks.ts";
 import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
@@ -967,7 +968,11 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       const canonicalFaviconPath = sourceFaviconPath
         ? yield* (
             isExternalOverride
-              ? resolveCanonicalFile(sourceFaviconPath)
+              ? projectFileLeadsToForeignShare({ workspaceRoot, target: sourceFaviconPath }).pipe(
+                  Effect.flatMap((linksToShare) =>
+                    linksToShare ? Effect.succeed(null) : resolveCanonicalFile(sourceFaviconPath),
+                  ),
+                )
               : resolveCanonicalWorkspaceFile({ workspaceRoot, relativePath: sourceFaviconPath })
           ).pipe(
             Effect.mapError(
@@ -1208,6 +1213,14 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   }
 
   if (claims.kind === "project-favicon-external") {
+    // The signed path held no links; a folder on it can have become one since.
+    const path = yield* Path.Path;
+    const linksToShare = yield* leadsToForeignShare({
+      from: path.parse(claims.filePath).root,
+      target: claims.filePath,
+      trustedRoots: [],
+    });
+    if (linksToShare) return null;
     const faviconPath = yield* resolveCanonicalFile(claims.filePath).pipe(
       Effect.tapError((cause) =>
         Effect.logError("Failed to resolve canonical asset path.", {

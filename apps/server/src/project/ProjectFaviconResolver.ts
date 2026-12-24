@@ -13,6 +13,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
+import { projectFileLeadsToForeignShare } from "../workspace/foreignShareLinks.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as T3ProjectFileLoader from "./T3ProjectFileLoader.ts";
 
@@ -190,6 +191,17 @@ export const make = Effect.gen(function* () {
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const projectFileLoader = yield* T3ProjectFileLoader.T3ProjectFileLoader;
 
+  // `stat` would already sign in to a share on Windows, so links are read first.
+  const statProjectFile = Effect.fnUntraced(function* (workspaceRoot: string, target: string) {
+    const linksToShare = yield* projectFileLeadsToForeignShare({ workspaceRoot, target }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
+    return linksToShare
+      ? Option.none<FileSystem.File.Info>()
+      : yield* optionOnMissing(fileSystem.stat(target));
+  });
+
   const resolveIconHref = (href: string): ReadonlyArray<string> => {
     // `data:`, `https:` and `//host` icons name no project file, and a long data URL fails `stat`.
     if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href.trim())) return [];
@@ -225,7 +237,7 @@ export const make = Effect.gen(function* () {
       if (Option.isNone(candidate)) {
         continue;
       }
-      const stats = yield* optionOnMissing(fileSystem.stat(candidate.value.absolutePath)).pipe(
+      const stats = yield* statProjectFile(projectCwd, candidate.value.absolutePath).pipe(
         Effect.mapError(
           (cause) =>
             new ProjectFaviconResolutionError({
@@ -264,7 +276,7 @@ export const make = Effect.gen(function* () {
             }),
         ),
       );
-    const stats = yield* optionOnMissing(fileSystem.stat(sourcePath.absolutePath)).pipe(
+    const stats = yield* statProjectFile(projectCwd, sourcePath.absolutePath).pipe(
       Effect.mapError(
         (cause) =>
           new ProjectFaviconResolutionError({
@@ -396,7 +408,7 @@ export const make = Effect.gen(function* () {
       return null;
     }
 
-    const stats = yield* optionOnMissing(fileSystem.stat(cached)).pipe(
+    const stats = yield* statProjectFile(cwd, cached).pipe(
       Effect.mapError(
         (cause) =>
           new ProjectFaviconResolutionError({
