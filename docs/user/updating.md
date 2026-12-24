@@ -6,7 +6,7 @@ of the sidebar and **Settings → Environments** offer to update it.
 
 ## Update everything at once
 
-On a machine that is always on (up about 22 hours a day for two of the last three days), the desktop app and the syy3code background service download updates for their current track in advance. On other machines, such as laptops and new installs, updates download when you choose to update. Preparing an update leaves the app and server running. Choose when to install it, since restarting can interrupt work. Nightly builds can download several times a day. The desktop app also waits for you when Windows or NetworkManager marks the connection as metered.
+On a machine that is always on (up about 22 hours a day for two of the last three days), the desktop app and the syy3code background service download updates for their current track in advance. On other machines, such as laptops and new installs, updates download when you choose to update. So does a desktop app with **Local environment** off, because the local environment measures how long the machine stays on. Preparing an update leaves the app and server running. Choose when to install it, since restarting can interrupt work. Nightly builds can download several times a day. The desktop app also waits for you when Windows or NetworkManager marks the connection as metered.
 
 The update button at the bottom of the sidebar updates every connected machine
 in one step. On each machine it updates outdated providers, then the server if it
