@@ -15748,6 +15748,145 @@ it.layer(layerSharedApplicationDataPlaneTest)("run output after a stop", (it) =>
   );
 });
 
+it.layer(Layer.fresh(layerTest))("pull request watch over hours", (it) => {
+  it.effect("reads checks that stay pending ever less often, until something changes", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make("watch-stuck-checks");
+      const projectId = ProjectId.make("watch-stuck-project");
+      const at = "2026-10-01T00:00:00.000Z";
+      yield* seedProject({
+        projectId,
+        title: "Stuck checks",
+        workspaceRoot: "/workspace/watch-stuck",
+        defaultModelSelection: null,
+        createdAt: at,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("watch-stuck-create"),
+        threadId,
+        projectId,
+        title: "Stuck checks",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const key = { host: "forge.example", repository: "team/repo", number: 661 };
+      const setWatching = (watching: boolean) =>
+        orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`watch-stuck-${watching}`),
+          threadId,
+          ...key,
+          watching,
+          link: { url: "https://forge.example/team/repo/pulls/661", source: "agent" },
+        });
+      let headSha = "aaaaaaaaaa";
+      let status: "pending" | "success" = "pending";
+      const checks = () => [{ name: "ci", status, description: null, url: null }];
+      let probes = 0;
+      let details = 0;
+      const reactor = yield* PullRequestWatchReactor.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            Layer.mock(PullRequestService.PullRequestService)({
+              withSharedProjectReads: (effect) => effect,
+              detail: (input) =>
+                Effect.sync(() => {
+                  if (input.projectId === projectId) details++;
+                  return {
+                    ...watchedPullRequestDetail({ projectId, number: input.number, at }),
+                    provider: SourceControlProviderKind.make("forgejo"),
+                    headSha,
+                    checks: checks(),
+                  };
+                }),
+              checks: (input) =>
+                Effect.sync(() => {
+                  if (input.projectId === projectId) probes++;
+                  return { state: "open" as const, checks: checks() };
+                }),
+              pollsChecks: () => Effect.succeed(true),
+              activity: () =>
+                Effect.succeed({
+                  comments: [],
+                  commentCount: 0,
+                  commentsTruncated: false,
+                  reviewThreads: [],
+                  commits: [],
+                }),
+              watchFingerprint: () => Effect.succeed(null),
+              invalidate: () => Effect.void,
+              changes: () => Effect.succeed(Stream.empty),
+            }),
+          ),
+        ),
+      );
+      /** Host reads over `minutes` of the reactor's own timers. */
+      const reads = Effect.fnUntraced(function* (minutes: number) {
+        const before = { probes, details };
+        for (let tick = 1; tick <= minutes * 2; tick++) {
+          yield* TestClock.adjust("30 seconds");
+          if (tick % 4 === 0) yield* reactor.sweep;
+          yield* reactor.checks;
+        }
+        return { probes: probes - before.probes, details: details - before.details };
+      });
+      yield* setWatching(true);
+      yield* reactor.sweep;
+      // Short runs keep the shortest interval.
+      assert.deepEqual(yield* reads(4), { probes: 8, details: 2 });
+      yield* reads(6 * 60);
+      const quiet = yield* reads(60);
+      assert.isAtMost(quiet.probes, 7);
+      assert.isAtMost(quiet.details, 7);
+      assert.isAtLeast(quiet.details, 5);
+
+      // A push read from the host, whoever made it, starts over.
+      headSha = "bbbbbbbbbb";
+      yield* reads(10);
+      assert.isAtLeast((yield* reads(2)).probes, 3);
+
+      yield* reads(6 * 60);
+      yield* reactor.start();
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("watch-stuck-message"),
+        threadId,
+        messageId: MessageId.make("watch-stuck-message"),
+        text: "I restarted CI",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      // Far sooner than the ten minutes between quiet reads.
+      const before = probes;
+      for (let tick = 0; tick < 8; tick++) yield* TestClock.adjust("30 seconds");
+      assert.isAtLeast(probes - before, 4);
+
+      yield* TestClock.adjust("6 hours");
+      status = "success";
+      yield* TestClock.adjust("10 minutes");
+      yield* worker.drain();
+      const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
+      assert.deepEqual(
+        messages.flatMap((message) => message.notification?.summary ?? []),
+        ["#661: checks passed"],
+      );
+      yield* setWatching(false);
+    }),
+  );
+});
+
 it.layer(layerTest)("snooze queued runs", (it) => {
   it.effect.each([
     "notification",

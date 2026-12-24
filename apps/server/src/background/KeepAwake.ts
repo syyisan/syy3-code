@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -24,6 +25,10 @@ import { holdWindowsSleepInhibitorNative } from "./windowsKeepAwake.ts";
 
 // Bridges gaps between back-to-back runs, so a long-idle machine does not sleep mid-queue.
 const RELEASE_GRACE = Duration.seconds(60);
+
+// Checks can stay pending for good (a status someone must set, a stopped CI, a host that cannot be
+// read). As long as the longest job GitHub Actions runs, the watch goes on after it without the hold.
+const CHECKS_HOLD_LIMIT_MS = Duration.toMillis("6 hours");
 
 // Events that can change whether any run, background task, or checks-pending watch is holding work.
 const workEvents: ReadonlySet<OrchestrationV2DomainEvent["type"]> = new Set([
@@ -157,11 +162,11 @@ class KeepAwakeInhibitorExited extends Schema.TaggedError<KeepAwakeInhibitorExit
   }
 }
 
-// An active run, background work `backgroundWorkHoldsCompletion` holds a thread for, or a pull
-// request watch with checks running (or unanswered after a push), which resumes its thread with no
-// run in between. A watch waiting on a person must not hold: it can stay open for days. The payload
-// filters match partial indexes; json_each throws on a payload that is not JSON.
-export const hasActiveWork = Effect.gen(function* () {
+// `until` is when the hold ends without an event. Runs and background work hold until they finish; a
+// watch with checks running resumes its thread with no run in between, so it holds too, but only so
+// long after it last moved. One waiting on a person must not hold: it can stay open for days. The
+// payload filters match partial indexes; json_each throws on a payload that is not JSON.
+export const activeWork = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql<{ readonly active: number }>`
     SELECT (
@@ -193,27 +198,59 @@ export const hasActiveWork = Effect.gen(function* () {
               OR json_extract(task.value, '$.kind') IN ('subagent', 'background_task')
           )
       )
-      OR EXISTS (
-        SELECT 1 FROM orchestration_v2_projection_threads AS thread
-        WHERE thread.deleted_at IS NULL
-          AND thread.archived_at IS NULL
-          AND (CASE WHEN json_valid(thread.payload_json)
-               THEN json_type(thread.payload_json, '$.pullRequests[0]')
-               END) IS NOT NULL
-          AND EXISTS (
-            SELECT 1 FROM json_each(
-              CASE WHEN json_valid(thread.payload_json) THEN thread.payload_json ELSE '{}' END,
-              '$.pullRequests'
-            ) AS link
-            WHERE json_type(link.value, '$.watch') = 'object'
-              AND json_extract(link.value, '$.source') IS NOT 'stack-dismissed'
-              AND IFNULL(json_extract(link.value, '$.watch.checksPending'), 1) = 1
-          )
-      )
     ) AS active
   `.pipe(NodeSqliteClient.readOnly);
-  return rows[0]?.active === 1;
+  if (rows[0]?.active === 1) return { active: true, until: null };
+  const watches = yield* sql<{ readonly since: string | null }>`
+    SELECT MAX(MAX(
+      IFNULL(json_extract(link.value, '$.watch.startedAt'), ''),
+      IFNULL(json_extract(link.value, '$.watch.headMovedAt'), ''),
+      IFNULL((
+        SELECT MAX(run.requested_at, IFNULL(run.completed_at, ''))
+        FROM orchestration_v2_projection_runs AS run
+        WHERE run.thread_id = thread.thread_id
+        ORDER BY run.ordinal DESC LIMIT 1
+      ), '')
+    )) AS since
+    FROM orchestration_v2_projection_threads AS thread
+    CROSS JOIN json_each(
+      CASE WHEN json_valid(thread.payload_json) THEN thread.payload_json ELSE '{}' END,
+      '$.pullRequests'
+    ) AS link
+    WHERE thread.deleted_at IS NULL
+      AND thread.archived_at IS NULL
+      AND (CASE WHEN json_valid(thread.payload_json)
+           THEN json_type(thread.payload_json, '$.pullRequests[0]')
+           END) IS NOT NULL
+      AND json_type(link.value, '$.watch') = 'object'
+      AND json_extract(link.value, '$.source') IS NOT 'stack-dismissed'
+      AND IFNULL(json_extract(link.value, '$.watch.checksPending'), 1) = 1
+  `.pipe(NodeSqliteClient.readOnly);
+  const since = watches[0]?.since;
+  if (!since) return { active: false, until: null };
+  const until = Date.parse(since) + CHECKS_HOLD_LIMIT_MS;
+  return until > (yield* Clock.currentTimeMillis)
+    ? { active: true, until }
+    : { active: false, until: null };
 });
+
+/** Whether work is active: `reads` as it arrives, and false once a read's `until` passes. */
+export const untilExpired = <E, R>(reads: Stream.Stream<Effect.Success<typeof activeWork>, E, R>) =>
+  reads.pipe(
+    Stream.switchMap(({ active, until }) =>
+      until === null
+        ? Stream.succeed(active)
+        : Stream.concat(
+            Stream.succeed(active),
+            Stream.fromEffect(
+              Clock.currentTimeMillis.pipe(
+                Effect.flatMap((now) => Effect.sleep(until - now)),
+                Effect.as(false),
+              ),
+            ),
+          ),
+    ),
+  );
 
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -250,11 +287,12 @@ export const layer = Layer.effectDiscard(
       ),
     ).pipe(
       Stream.mapEffect(() =>
-        hasActiveWork.pipe(
+        activeWork.pipe(
           Effect.provideService(SqlClient.SqlClient, sql),
           retryWithBackoff("keep-awake could not read active work"),
         ),
       ),
+      untilExpired,
       // A failed subscription resubscribes, which re-reads the cursor and the snapshot.
       Stream.tapCause((cause) =>
         Effect.logWarning("keep-awake work event stream failed", { cause }),
