@@ -148,7 +148,8 @@ describe("DesktopClientSettings", () => {
     ),
   );
 
-  it.effect("removes its temporary file when replacing the settings file fails", () =>
+  // Live clock: Windows reports this rename as a lock, and the save retries for two seconds.
+  it.live("removes its temporary file when replacing the settings file fails", () =>
     withClientSettings(
       Effect.gen(function* () {
         const environment = yield* DesktopEnvironment.DesktopEnvironment;
