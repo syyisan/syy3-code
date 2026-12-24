@@ -2656,7 +2656,10 @@ describe("deriveMessagesTimelineRows", () => {
           createdBy: "user" as const,
           creationSource: "web" as const,
         },
-        read("read-sidebar", 1, "/repo/docs/sidebar.png"),
+        {
+          ...read("read-sidebar", 1, "/repo/docs/sidebar.png"),
+          viewedImageDimensions: { width: 40, height: 20 },
+        },
         read("read-notes", 2, "/repo/docs/notes.md"),
         read("read-missing", 3, "/repo/docs/missing.png", "failed"),
         read("read-sidebar-again", 4, "/repo/docs/sidebar.png"),
@@ -2704,15 +2707,18 @@ describe("deriveMessagesTimelineRows", () => {
         supportsConversationRollback: false,
       });
       return rows.flatMap((row, index) =>
-        row.kind === "viewed-images" ? [{ after: rows[index - 1]?.kind, paths: row.paths }] : [],
+        row.kind === "viewed-images" ? [{ after: rows[index - 1]?.kind, images: row.images }] : [],
       );
     };
-    const paths = ["/repo/docs/sidebar.png", "/repo/docs/topbar.png"];
+    const images = [
+      { path: "/repo/docs/sidebar.png", dimensions: { width: 40, height: 20 } },
+      { path: "/repo/docs/topbar.png" },
+    ];
 
-    expect(viewedImages(false)).toEqual([{ after: "work-live", paths }]);
+    expect(viewedImages(false)).toEqual([{ after: "work-live", images }]);
     // A settled turn's fold keeps hiding its work, images included, until it is opened.
     expect(viewedImages(true)).toEqual([]);
-    expect(viewedImages(true, new Set([runId]))).toEqual([{ after: "work-toggle", paths }]);
+    expect(viewedImages(true, new Set([runId]))).toEqual([{ after: "work-toggle", images }]);
   });
 
   it("keeps imported V1 turns folded once the thread's first V2 run starts", () => {

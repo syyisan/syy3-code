@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
+import ChatMarkdown from "../ChatMarkdown";
 import { downloadMedia } from "../media/mediaContent";
 import { ChatMarkdownAssetImage, ChatMarkdownImage, markdownImageCopy } from "./ChatMarkdownMedia";
 
@@ -12,8 +13,9 @@ import { ChatMarkdownAssetImage, ChatMarkdownImage, markdownImageCopy } from "./
 const assetQuery = vi.hoisted(() => ({ mints: 0 }));
 vi.mock(import("~/state/assets"), async (original) => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
-  const createUrl = Atom.family((_key: string) =>
+  const createUrl = Atom.family((key: string) =>
     Atom.make(() => {
+      if (key.includes("pending.png")) return AsyncResult.initial(true);
       assetQuery.mints += 1;
       return AsyncResult.success({
         relativeUrl:
@@ -85,6 +87,49 @@ describe("ChatMarkdownAssetImage", () => {
     await using screen = await render(<ChatMarkdownAssetImage {...image.props} />);
     await expect.element(screen.getByRole("img", { name: "diagram" })).toBeInTheDocument();
     expect(assetQuery.mints).toBe(2);
+  });
+
+  it("reserves the recorded size before the asset URL arrives", async () => {
+    await using screen = await render(
+      <ChatMarkdownAssetImage
+        environmentId={EnvironmentId.make("environment-1")}
+        resource={{
+          _tag: "media-file",
+          threadId: ThreadId.make("thread-1"),
+          path: "/repo/pending.png",
+        }}
+        alt="pending shot"
+        knownSize={{ width: 200, height: 100 }}
+      />,
+    );
+    const frame = await vi.waitFor(() => {
+      const element = screen.container.querySelector<HTMLElement>('[style*="aspect-ratio"]');
+      expect(element).toBeTruthy();
+      return element!;
+    });
+    expect(frame.style.aspectRatio.replaceAll(" ", "")).toBe("200/100");
+  });
+});
+
+describe("ChatMarkdown", () => {
+  it("sizes a local image from its message's recorded sizes while the URL is pending", async () => {
+    await using screen = await render(
+      <ChatMarkdown
+        text="![pending](<./my pending.png>)"
+        cwd="/repo"
+        threadRef={{
+          environmentId: EnvironmentId.make("environment-1"),
+          threadId: ThreadId.make("thread-1"),
+        }}
+        mediaSizes={{ "./my pending.png": { width: 300, height: 100 } }}
+      />,
+    );
+    const frame = await vi.waitFor(() => {
+      const element = screen.container.querySelector<HTMLElement>('[style*="aspect-ratio"]');
+      expect(element).toBeTruthy();
+      return element!;
+    });
+    expect(frame.style.aspectRatio.replaceAll(" ", "")).toBe("300/100");
   });
 });
 

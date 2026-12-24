@@ -10,9 +10,11 @@ import {
   CHAT_MARKDOWN_REMARK_PLUGINS,
   CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS,
   CHAT_USER_MARKDOWN_REMARK_PLUGINS,
+  chatMarkdownImageSources,
   remarkAssistantInsights,
   remarkEnableOrderedListNumbers,
 } from "./markdownPipeline.ts";
+import { markdownImageSizeKey } from "./markdownLinks.ts";
 
 it.each([
   ["default", CHAT_MARKDOWN_REMARK_PLUGINS],
@@ -1067,4 +1069,22 @@ it("still pairs brackets that follow a long run of closing brackets", () => {
   expect(found).toContain("image");
   expect(found).toContain("footnoteReference");
   expect(found).toContain("footnoteDefinition");
+});
+
+// Stored media sizes are keyed on the server from this parse and read back by each client's renderer.
+it("keys image sources by the host path the renderer loads", () => {
+  const markdown = [
+    "![one](./shots/one.png)",
+    '![two](</tmp/my shot.png> "Title")',
+    "![three](./shots/screen\\(1\\).png)",
+    "![four](/tmp/a&amp;b.png)",
+    '<img src="/abs/five&amp;six.webp" width="10">',
+  ].join("\n\n");
+  expect(chatMarkdownImageSources(markdown).map(markdownImageSizeKey)).toEqual([
+    "./shots/one.png",
+    "/tmp/my shot.png",
+    "./shots/screen(1).png",
+    "/tmp/a&b.png",
+    "/abs/five&six.webp",
+  ]);
 });

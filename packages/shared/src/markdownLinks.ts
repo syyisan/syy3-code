@@ -329,6 +329,15 @@ export function markdownDestinationHostPath(source: string): string | null {
   );
 }
 
+/**
+ * The key a message's media sizes use for an image `src`. Clients read the percent-encoded `src`
+ * the chat pipeline renders, and mobile parsers may not encode it, so both key by the decoded host path.
+ */
+export function markdownImageSizeKey(destination: string): string {
+  const normalized = normalizeMarkdownLinkDestination(destination);
+  return markdownDestinationHostPath(normalized) ?? normalized;
+}
+
 const DIRECT_IMAGE_SOURCE_PATTERN = /^(?:https?:|data:|blob:|\/\/)/i;
 const URI_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 
@@ -385,6 +394,14 @@ export function classifyMarkdownImageSource(
   if (!workspaceRoot) return { _tag: "Blocked" };
 
   return { _tag: "WorkspaceFile", path: joinWorkspacePath(workspaceRoot, path), relative: true };
+}
+
+/**
+ * A tool reports the literal path it read, not a markdown destination. Escape what markdown
+ * resolution would decode or split off, so a name like Grok's `sessions/%2FUsers...` survives.
+ */
+export function viewedImageMarkdownSource(path: string): string {
+  return /^file:/i.test(path) ? path : path.replace(/[%#?]/g, encodeURIComponent);
 }
 
 export function shouldRenderMarkdownImageAsFileLink(

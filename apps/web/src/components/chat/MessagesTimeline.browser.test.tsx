@@ -3072,7 +3072,11 @@ describe("MessagesTimeline attachments", () => {
             kind: "viewed-images",
             id: "viewed",
             createdAt: CREATED_AT,
-            paths: ["/repo/first.png", "/repo/second.png", "/repo/third.png"],
+            images: [
+              { path: "/repo/first.png" },
+              { path: "/repo/second.png" },
+              { path: "/repo/third.png" },
+            ],
           }}
         />
       </TimelineRowCtx>,
@@ -3107,7 +3111,7 @@ describe("MessagesTimeline attachments", () => {
             kind: "viewed-images",
             id: "viewed",
             createdAt: CREATED_AT,
-            paths: ["/repo/step-1.jpg", "/repo/step-3.jpg"],
+            images: [{ path: "/repo/step-1.jpg" }, { path: "/repo/step-3.jpg" }],
           }}
         />
       </TimelineRowCtx>,
