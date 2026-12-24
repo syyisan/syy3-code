@@ -131,6 +131,40 @@ it.each([
   }
 });
 
+it.each([
+  {
+    name: "itself",
+    value: "Hello dictated words",
+    expected: "Hello IMAGE dictated words",
+  },
+  { name: "inside it", value: "Hello wor new ld", expected: "Hello IMAGE wor new ld" },
+  { name: "only after it", value: "Hello world @src/a.ts", expected: "Hello IMAGE @src/a.ts" },
+  { name: "only before it", value: "Oh, Hello world", expected: "Oh, Hello IMAGE" },
+])(
+  "replaces a selection only while a rewrite changes nothing in it: $name",
+  ({ value, expected }) => {
+    const paragraph = (text: string) => ({
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    });
+    const editor = createEditor(paragraph("Hello world"));
+    try {
+      using _alive = vi.spyOn(editor, "isDestroyed", "get").mockReturnValue(false);
+      editor.view.dispatch(
+        editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 7, 12)),
+      );
+      const insertion = captureComposerAttachmentInsertion(editor, () => "draft");
+      editor.commands.setContent(paragraph(value), { emitUpdate: false });
+      expect(insertion.insert([image])).toBe(true);
+      expect(serializeEditorDoc(editor.state.doc).value.trimEnd()).toBe(
+        expected.replace("IMAGE", formatInlineContextReference(image)),
+      );
+    } finally {
+      editor.destroy();
+    }
+  },
+);
+
 it("keeps a pending image reference as text inside a code block", () => {
   const editor = createEditor({
     type: "doc",

@@ -19,11 +19,21 @@ import { markAsClipboardEdit } from "../composer-undo-grouping";
 const INSERTION_ORDER_META = "composerAttachmentInsertionOrder";
 let nextInsertionOrder = 0;
 
-/** Where `pos` lands after a rewrite of the draft, or null when the text around it changed. */
-function positionAfterRewrite(before: Node, after: Node, pos: number): number | null {
+/**
+ * Where a paste over `start` to `end` lands after a rewrite of the draft, or null when the text
+ * around it changed. A selection whose text changed shrinks to its start, so the paste adds to
+ * the new text instead of replacing it.
+ */
+function rangeAfterRewrite(
+  before: Node,
+  after: Node,
+  start: number,
+  end: number,
+): { from: number; to: number } | null {
   const from = serializeEditorDoc(before);
   const to = serializeEditorDoc(after);
-  const offset = flatToMarkdown(from, pmToFlat(from, pos));
+  const startOffset = flatToMarkdown(from, pmToFlat(from, start));
+  const endOffset = flatToMarkdown(from, pmToFlat(from, end));
   const shared = Math.min(from.value.length, to.value.length);
   let prefix = 0;
   while (prefix < shared && from.value[prefix] === to.value[prefix]) prefix += 1;
@@ -33,13 +43,21 @@ function positionAfterRewrite(before: Node, after: Node, pos: number): number | 
     from.value[from.value.length - 1 - suffix] === to.value[to.value.length - 1 - suffix]
   )
     suffix += 1;
-  const kept =
+  const carry = (offset: number) =>
     offset <= prefix
       ? offset
       : offset >= from.value.length - suffix
         ? offset + to.value.length - from.value.length
         : null;
-  return kept === null ? null : flatToPm(to, markdownToFlat(to, kept));
+  const keptStart = carry(startOffset);
+  if (keptStart === null) return null;
+  const keptEnd = carry(endOffset);
+  const unchanged =
+    keptEnd !== null &&
+    to.value.slice(keptStart, keptEnd) === from.value.slice(startOffset, endOffset);
+  const position = (offset: number) => flatToPm(to, markdownToFlat(to, offset));
+  const keptFrom = position(keptStart);
+  return { from: keptFrom, to: unchanged ? Math.max(keptFrom, position(keptEnd)) : keptFrom };
 }
 
 export function captureComposerAttachmentInsertion(editor: Editor, readDraftKey: () => string) {
@@ -82,12 +100,10 @@ export function captureComposerAttachmentInsertion(editor: Editor, readDraftKey:
       // added transcript. When the text around the paste point itself is gone, the caller falls
       // back to the current caret.
       if (start.deletedAcross || end.deletedAcross) {
-        const keptFrom = positionAfterRewrite(tr.before, tr.doc, from);
-        const keptTo = positionAfterRewrite(tr.before, tr.doc, to);
-        if (keptFrom === null || keptTo === null) lost = true;
+        const kept = rangeAfterRewrite(tr.before, tr.doc, from, to);
+        if (kept === null) lost = true;
         else {
-          from = keptFrom;
-          to = Math.max(keptFrom, keptTo);
+          ({ from, to } = kept);
           continue;
         }
       }
