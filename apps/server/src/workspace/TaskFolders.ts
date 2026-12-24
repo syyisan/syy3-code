@@ -63,12 +63,19 @@ import {
   removeEmptyDirectory,
   type RemoveEmptyDirectoryError,
 } from "../vcs/removeEmptyDirectory.ts";
-import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
+import {
+  makeWorktreeLeadsToForeignShare,
+  resolveWorktreesDirectory,
+} from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import { projectFolders, parseGitmodulesPaths } from "./WorkspaceFolders.ts";
-import { entryLeadsToForeignShare, projectFileLeadsToForeignShare } from "./foreignShareLinks.ts";
+import {
+  agentPathLeadsToForeignShare,
+  entryLeadsToForeignShare,
+  projectFileLeadsToForeignShare,
+} from "./foreignShareLinks.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
 
 // Each worktree is a checkout: enough at once to finish four repositories together, few enough
@@ -491,6 +498,7 @@ const make = Effect.gen(function* () {
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
     );
+  const worktreeLeadsToShare = yield* makeWorktreeLeadsToForeignShare;
   // Git needs a gitfile or a `.git` directory with HEAD; tools can leave just `.git/info/exclude`.
   const isRepository = Effect.fnUntraced(function* (folder: string) {
     if (yield* leadsToShare(folder, ".git")) return false;
@@ -705,15 +713,18 @@ const make = Effect.gen(function* () {
     if (yield* leadsToShare(checkout.worktreePath, ".git")) return null;
     const resolved = yield* gitDirPointer(checkout.worktreePath);
     if (resolved === null) return null;
+    const commonGitDir = yield* realCommonGitDir(checkout.repositoryPath);
+    // The file may name any share; only one the repository is on can hold its worktrees.
+    const leavesRepository = yield* agentPathLeadsToForeignShare({
+      target: resolved,
+      folders: [commonGitDir, path.join(checkout.repositoryPath, ".git"), checkout.repositoryPath],
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
+    if (leavesRepository) return null;
     const realResolved = yield* real(resolved);
-    if (
-      !isWithinRoot(
-        path,
-        realResolved,
-        path.join(yield* realCommonGitDir(checkout.repositoryPath), "worktrees"),
-      )
-    )
-      return null;
+    if (!isWithinRoot(path, realResolved, path.join(commonGitDir, "worktrees"))) return null;
     // Git registers one path per worktree: a copy of the checkout elsewhere points here too.
     const registered = (yield* fileSystem
       .readFileString(path.join(resolved, "gitdir"))
@@ -2331,6 +2342,16 @@ const make = Effect.gen(function* () {
     recreate,
   }) {
     const restoreFailed = fail("create", "Could not restore the worktrees");
+    for (const { worktreePath, repositoryPath } of [
+      { worktreePath: taskFolder.projectPath, repositoryPath: taskFolder.projectRoot },
+      ...taskFolder.repositories,
+    ]) {
+      if (!(yield* worktreeLeadsToShare(worktreePath, repositoryPath))) continue;
+      return yield* new TaskFolderError({
+        operation: "create",
+        detail: `${worktreePath} may lead onto another network share. Remove the link to restore the thread's worktree.`,
+      });
+    }
     // A project that lays its own folder out rebuilds it; whatever is still missing after that
     // comes back as a plain checkout below.
     const config = yield* projectFile(taskFolder.projectRoot);

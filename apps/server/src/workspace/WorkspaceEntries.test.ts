@@ -284,6 +284,27 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         }),
     );
 
+    it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
+      "follows a link that names a workspace on a share by the path it was opened under",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const share = yield* makeTempDir();
+          const mount = path.join(yield* makeTempDir(), "mount");
+          yield* writeTextFile(share, "app/src/index.ts");
+          yield* fileSystem.symlink(`/${share}`, mount);
+          const cwd = path.join(mount, "app");
+          yield* fileSystem.symlink(path.join(cwd, "src"), path.join(share, "app", "named"));
+
+          const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+          const { entries } = yield* workspaceEntries
+            .list({ cwd, directoryPath: "named" })
+            .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+          expect(entries).toEqual([{ path: "named/index.ts", kind: "file" }]);
+        }),
+    );
+
     // Windows opens `.git` under any casing, so its listings match the name the way writes
     // do. Elsewhere only `.git` itself is hidden.
     it.effect.each(["win32", "linux", "darwin"] as const)(
@@ -730,6 +751,34 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         expect(paths).not.toContain(".git");
         expect(paths).not.toContain("vendor/sub/.git");
       }),
+    );
+
+    it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
+      "finds no pasted path that links onto another share from a nested worktree",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir({ git: true });
+          const share = yield* makeTempDir();
+          yield* writeTextFile(share, "only.ts");
+          yield* writeTextFile(cwd, ".gitignore", ".worktrees/\n");
+          yield* git(cwd, ["add", "."]);
+          yield* git(cwd, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "init"]);
+          yield* git(cwd, ["worktree", "add", ".worktrees/x"]);
+          yield* writeTextFile(cwd, ".worktrees/x/src/own.ts");
+          yield* fileSystem.symlink(`/${share}`, path.join(cwd, ".worktrees/x/linked"));
+          const search = (query: string, platform: NodeJS.Platform) =>
+            searchWorkspaceEntries({ cwd, query, limit: 10, kind: "file" }).pipe(
+              Effect.provideService(HostProcess.Platform, platform),
+              Effect.map((result) => result.entries.map((entry) => entry.path)),
+            );
+          for (const query of ["linked/only.ts", ".worktrees/x/linked/only.ts"]) {
+            expect(yield* search(query, "linux")).toEqual([".worktrees/x/linked/only.ts"]);
+            expect(yield* search(query, "win32")).toEqual([]);
+          }
+          expect(yield* search("src/own.ts", "win32")).toEqual([".worktrees/x/src/own.ts"]);
+        }),
     );
 
     it.effect("finds pasted paths that already name a nested worktree", () =>

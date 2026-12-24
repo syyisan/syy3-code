@@ -766,6 +766,92 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
 );
 
 it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "restores no checkout that leaves the worktrees directory for another share",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository } = yield* fixture;
+        state.workspaceRoot = path.join(tmp, "shop");
+        state.trackedFolders = tracked(yield* repository("shop/api"));
+        const { taskFolder } = yield* create("feature");
+        const checkout = path.join(taskFolder.root, "api");
+        const share = path.join(tmp, "share");
+        yield* fileSystem.makeDirectory(share);
+        const restore = (yield* TaskFolders.TaskFolders)
+          .restore({
+            taskFolder,
+            branch: "feature",
+            projectCommands: "permitted",
+            recreate: () => Effect.die("nothing is recreated"),
+          })
+          .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+        // A thread's folder kept outside the worktrees directory is where its owner chose.
+        const elsewhere = path.join(tmp, "elsewhere");
+        yield* fileSystem.symlink(`/${share}`, elsewhere);
+        const recreated: Array<string> = [];
+        yield* (yield* TaskFolders.TaskFolders)
+          .restore({
+            taskFolder: {
+              ...taskFolder,
+              root: elsewhere,
+              projectPath: elsewhere,
+              repositories: taskFolder.repositories.map((entry) => ({
+                ...entry,
+                worktreePath: path.join(elsewhere, "api"),
+              })),
+            },
+            branch: "feature",
+            projectCommands: "permitted",
+            recreate: ({ worktreePath }) => Effect.sync(() => void recreated.push(worktreePath)),
+          })
+          .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+        assert.deepEqual(recreated, [path.join(elsewhere, "api")]);
+        for (const link of [checkout, taskFolder.root]) {
+          yield* fileSystem.remove(link, { recursive: true });
+          yield* fileSystem.symlink(`/${share}`, link);
+          const refused = yield* Effect.flip(restore);
+          assert.include(refused.detail, "may lead onto another network share");
+          assert.deepEqual(yield* fileSystem.readDirectory(share), []);
+        }
+      }),
+    ),
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "does not open a Git directory a checkout names on another share",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository } = yield* fixture;
+        state.workspaceRoot = path.join(tmp, "shop");
+        state.trackedFolders = tracked(yield* repository("shop/api"));
+        const { taskFolder } = yield* create("feature");
+        const checkout = path.join(taskFolder.root, "api");
+        const linked = path.join(tmp, "linked");
+        const pointer = yield* fileSystem.readFileString(path.join(checkout, ".git"));
+        const gitDir = pointer.replace(/^gitdir:/, "").trim();
+        yield* fileSystem.symlink(`/${path.dirname(gitDir)}`, linked);
+        const restore = (yield* TaskFolders.TaskFolders).restore({
+          taskFolder,
+          branch: "feature",
+          projectCommands: "permitted",
+          recreate: () => Effect.die("an existing checkout is never recreated"),
+        });
+        yield* fileSystem.writeFileString(
+          path.join(checkout, ".git"),
+          `gitdir: ${path.join(linked, path.basename(gitDir))}\n`,
+        );
+
+        yield* restore;
+        const refused = yield* Effect.flip(
+          restore.pipe(Effect.provideService(HostProcess.Platform, "win32")),
+        );
+        assert.include(refused.detail, "is not a worktree of");
+      }),
+    ),
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "restores a repository whose own .git links onto another share",
   () =>
     withState((state) =>

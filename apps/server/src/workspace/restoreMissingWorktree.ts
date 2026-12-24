@@ -22,7 +22,11 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import { parseGitfileTarget } from "../project/worktreeContainer.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
+import {
+  makeIsManagedWorktreePath,
+  makeWorktreeLeadsToForeignShare,
+} from "../worktreesDirectory.ts";
+import { entryLeadsToForeignShare } from "./foreignShareLinks.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
 import * as TaskFolders from "./TaskFolders.ts";
@@ -75,31 +79,27 @@ interface WorktreeThread {
   readonly linkOrigin?: OrchestrationV2LinkOrigin | undefined;
 }
 
-// Only folders holding nothing but leftovers are cleared, never user files.
-const isLeftoverWorktreeFolder = (
-  fileSystem: FileSystem.FileSystem,
-  path: Path.Path,
-  worktreePath: string,
-) =>
-  fileSystem.exists(path.join(worktreePath, ".git")).pipe(
-    Effect.flatMap((hasGit) =>
-      hasGit
-        ? Effect.succeed(false)
-        : fileSystem.readDirectory(worktreePath).pipe(
-            Effect.flatMap((entries) =>
-              Effect.forEach(entries, (entry) =>
-                LEFTOVER_WORKTREE_ENTRIES.has(entry)
-                  ? fileSystem
-                      .stat(path.join(worktreePath, entry))
-                      .pipe(Effect.map((info) => info.type === "Directory"))
-                  : Effect.succeed(false),
-              ),
-            ),
-            Effect.map((leftovers) => leftovers.every(Boolean)),
-          ),
+// Only folders holding nothing but leftovers are cleared, never user files. A link onto another
+// share is not followed, so what it leads to cannot be told to be a leftover.
+const isLeftoverWorktreeFolder = Effect.fn("isLeftoverWorktreeFolder")(
+  function* (fileSystem: FileSystem.FileSystem, path: Path.Path, worktreePath: string) {
+    if (yield* entryLeadsToForeignShare(worktreePath, ".git")) return false;
+    if (yield* fileSystem.exists(path.join(worktreePath, ".git"))) return false;
+    for (const entry of yield* fileSystem.readDirectory(worktreePath)) {
+      if (!LEFTOVER_WORKTREE_ENTRIES.has(entry)) return false;
+      if (yield* entryLeadsToForeignShare(worktreePath, entry)) return false;
+      const info = yield* fileSystem.stat(path.join(worktreePath, entry));
+      if (info.type !== "Directory") return false;
+    }
+    return true;
+  },
+  (effect, fileSystem, path) =>
+    effect.pipe(
+      Effect.orElseSucceed(() => false),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
     ),
-    Effect.orElseSucceed(() => false),
-  );
+);
 
 const isRemovedWorktree = (
   fileSystem: FileSystem.FileSystem,
@@ -119,12 +119,14 @@ export const makeFindRemovedWorktree = Effect.fn("makeFindRemovedWorktree")(func
   const path = yield* Path.Path;
   const taskFolders = yield* TaskFolders.TaskFolders;
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+  const leadsToShare = yield* makeWorktreeLeadsToForeignShare;
   const isRemoved = (worktreePath: string) => isRemovedWorktree(fileSystem, path, worktreePath);
   return Effect.fn("findRemovedWorktree")(function* (
     thread: Pick<WorktreeThread, "worktreePath" | "branch">,
   ) {
     const { worktreePath } = thread;
     if (worktreePath === null || thread.branch === null) return Option.none<string>();
+    if (yield* leadsToShare(worktreePath)) return Option.none<string>();
     const taskFolder = yield* taskFolders.find(worktreePath).pipe(Effect.orElseSucceed(() => null));
     if (taskFolder === null) {
       return (yield* isRemoved(worktreePath)) && (yield* isManagedWorktreePath(worktreePath))
@@ -138,13 +140,14 @@ export const makeFindRemovedWorktree = Effect.fn("makeFindRemovedWorktree")(func
     ) {
       return Option.some(taskFolder.projectPath);
     }
-    return yield* Effect.findFirst(
-      [
-        ...(taskFolder.projectIsWorktree ? [taskFolder.projectPath] : []),
-        ...taskFolder.repositories.map((entry) => entry.worktreePath),
-      ],
-      isRemoved,
-    );
+    if (taskFolder.projectIsWorktree && (yield* isRemoved(taskFolder.projectPath))) {
+      return Option.some(taskFolder.projectPath);
+    }
+    for (const { worktreePath, repositoryPath } of taskFolder.repositories) {
+      if (yield* leadsToShare(worktreePath, repositoryPath)) continue;
+      if (yield* isRemoved(worktreePath)) return Option.some(worktreePath);
+    }
+    return Option.none<string>();
   });
 });
 
@@ -156,6 +159,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
   const projects = yield* ProjectService.ProjectService;
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+  const leadsToShare = yield* makeWorktreeLeadsToForeignShare;
   const serverConfig = yield* ServerConfig.ServerConfig;
 
   // Storage cleanup prunes idle No project folders, which have no branch to restore from.
@@ -205,6 +209,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
   const taskFolders = yield* TaskFolders.TaskFolders;
   const pendingSubmodulesMark = Effect.fn("restoreMissingWorktree.pendingSubmodulesMark")(
     function* (worktreePath: string) {
+      if (yield* entryLeadsToForeignShare(worktreePath, ".git")) return null;
       const adminDir = parseGitfileTarget(
         yield* fileSystem.readFileString(path.join(worktreePath, ".git")),
       );
@@ -213,6 +218,8 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
         : path.join(path.resolve(worktreePath, adminDir), PENDING_SUBMODULES_MARK);
     },
     Effect.orElseSucceed(() => null),
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path),
   );
   const recordPendingSubmodules = Effect.fn("restoreMissingWorktree.recordPendingSubmodules")(
     function* (worktreePath: string) {
@@ -337,6 +344,19 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     const { worktreePath, branch } = thread;
     if (worktreePath === null) return;
     if (branch === null) return yield* recreateScratchFolder(thread, worktreePath);
+    const leavesWorktrees =
+      (yield* leadsToShare(worktreePath)) &&
+      (yield* projects.getById(thread.projectId).pipe(
+        Effect.map(Option.getOrUndefined),
+        Effect.orElseSucceed(() => undefined),
+        Effect.flatMap((project) => leadsToShare(worktreePath, project?.workspaceRoot)),
+      ));
+    if (leavesWorktrees) {
+      return yield* Effect.logWarning("left a worktree alone: it may lead onto another share", {
+        threadId: thread.id,
+        folder: path.basename(worktreePath),
+      });
+    }
     // A task folder can miss one repository's worktree while the thread's own folder is there.
     const taskFolder = yield* taskFolders.find(worktreePath).pipe(Effect.orElseSucceed(() => null));
     if (taskFolder !== null) {

@@ -7,6 +7,7 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
 import * as ServerConfig from "./config.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import { agentPathLeadsToForeignShare } from "./workspace/foreignShareLinks.ts";
 
 /** Null for filesystem roots or settings not absolute on this host, including synced foreign-platform paths. */
 export function resolveWorktreesDirectory(
@@ -44,14 +45,8 @@ export function managedWorktreesDirectories(
   return [...directories];
 }
 
-// Client paths/branches are untrusted; recreate only real paths matching managed-folder/repo/branch.
-export const makeIsManagedWorktreePath = Effect.gen(function* () {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const serverConfig = yield* ServerConfig.ServerConfig;
-  const serverSettings = yield* ServerSettings.ServerSettingsService;
-
-  // Match Git's symlink-following location: nearest real ancestor plus missing path components.
+// Match Git's symlink-following location: nearest real ancestor plus missing path components.
+const makeRealLocation = (fileSystem: FileSystem.FileSystem, path: Path.Path) => {
   const realLocation = (target: string): Effect.Effect<string> =>
     fileSystem.realPath(target).pipe(
       Effect.catch(() => {
@@ -61,27 +56,72 @@ export const makeIsManagedWorktreePath = Effect.gen(function* () {
           : Effect.map(realLocation(parent), (real) => path.join(real, path.basename(target)));
       }),
     );
+  return realLocation;
+};
+
+const currentWorktreesDirectories = Effect.gen(function* () {
+  const path = yield* Path.Path;
+  const { worktreesDir } = yield* ServerConfig.ServerConfig;
+  const { getSettings } = yield* ServerSettings.ServerSettingsService;
+  return Effect.gen(function* () {
+    const settings = yield* getSettings.pipe(
+      Effect.orElseSucceed(() => ({ worktreesDirectory: "", previousWorktreesDirectories: [] })),
+    );
+    return managedWorktreesDirectories(
+      settings,
+      worktreesDir,
+      path,
+      yield* HostProcess.HomeDirectory,
+    );
+  });
+});
+
+/**
+ * Whether a link below the worktrees directory sends a checkout onto a share neither that
+ * directory nor `repositoryPath` is on. A worktree kept elsewhere is where its owner chose.
+ */
+export const makeWorktreeLeadsToForeignShare = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const directories = yield* currentWorktreesDirectories;
+  const realLocation = makeRealLocation(fileSystem, path);
+  return Effect.fnUntraced(
+    function* (worktreePath: string, repositoryPath?: string) {
+      if ((yield* HostProcess.Platform) !== "win32") return false;
+      const roots: Array<string> = [];
+      for (const directory of yield* directories) {
+        for (const root of new Set([directory, yield* realLocation(directory)])) {
+          const relative = path.relative(root, worktreePath);
+          if (relative.split(path.sep)[0] === ".." || path.isAbsolute(relative)) continue;
+          // A folder that is gone holds no links, and cannot be resolved.
+          if (yield* fileSystem.exists(root).pipe(Effect.orElseSucceed(() => false)))
+            roots.push(root);
+        }
+      }
+      if (roots.length === 0) return false;
+      return yield* agentPathLeadsToForeignShare({
+        target: worktreePath,
+        folders: repositoryPath === undefined ? roots : [...roots, repositoryPath],
+      });
+    },
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path),
+  );
+});
+
+// Client paths/branches are untrusted; recreate only real paths matching managed-folder/repo/branch.
+export const makeIsManagedWorktreePath = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const directories = yield* currentWorktreesDirectories;
+  const realLocation = makeRealLocation(fileSystem, path);
 
   return Effect.fn("worktreesDirectory.isManagedWorktreePath")(function* (worktreePath: string) {
     // git resolves a relative path against the project, not the server cwd.
     if (!path.isAbsolute(worktreePath)) return false;
     // Require normalized paths; Git and realPath disagree on .. after symlink traversal.
     if (path.resolve(worktreePath) !== worktreePath) return false;
-    const settings = yield* serverSettings.getSettings.pipe(
-      Effect.orElseSucceed(() => ({
-        worktreesDirectory: "",
-        previousWorktreesDirectories: [],
-      })),
-    );
-    const roots = yield* Effect.forEach(
-      managedWorktreesDirectories(
-        settings,
-        serverConfig.worktreesDir,
-        path,
-        yield* HostProcess.HomeDirectory,
-      ),
-      realLocation,
-    );
+    const roots = yield* Effect.forEach(yield* directories, realLocation);
     const candidate = yield* realLocation(worktreePath);
     return roots.some((root) => {
       if (isFilesystemRoot(root, path)) return false;

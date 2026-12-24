@@ -465,9 +465,23 @@ export const make = Effect.gen(function* () {
         ? []
         : [relativeRoot.split(path.sep).join("/")];
     });
+    const platform = yield* HostProcess.Platform;
     const isFile = (candidate: string) =>
       Effect.promise(async () => {
-        const stat = await NodeFSP.stat(path.join(realCwd, candidate)).catch(() => null);
+        const target = path.join(realCwd, candidate);
+        const leadsToShare = await findForeignShareLink({
+          path,
+          platform,
+          from: realCwd,
+          target,
+          trustedRoots: [realCwd],
+          linkedRoot: { written: cwd, real: realCwd },
+        }).then(
+          (link) => link !== null,
+          () => true,
+        );
+        if (leadsToShare) return null;
+        const stat = await NodeFSP.stat(target).catch(() => null);
         return stat?.isFile() ? candidate : null;
       });
     // A pasted workspace-relative path may already name the worktree. A checkout can also
