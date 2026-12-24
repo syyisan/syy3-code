@@ -235,6 +235,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#841 F1 の区切り 1: プロバイダー・PR 一覧・CLI の修正](upstream-ledger/syy3-841-f1.md)
 - [#841 F1 の区切り 2: 画面・Cursor・GitHub・CLI の残り](upstream-ledger/syy3-841-f1-2.md)
 - [#841 性能の改善: 会話の操作のときの読み取り](upstream-ledger/syy3-841-p1.md)
+- [#841 Claude、共有の部品、テスト（区切り 2）](upstream-ledger/syy3-841-2.md)
 
 ## 台帳の書き方
 

@@ -7928,6 +7928,155 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     );
   });
 
+  it.effect("keeps rejected and cancelled SendUserMessage calls out of the replies", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("send-user-message"),
+          providerTurnOrdinal: 1,
+          text: "Send me the report.",
+          attachments: [],
+        }),
+      );
+      const send = (id: string, message: string) =>
+        claudeSdkFrame({
+          type: "assistant",
+          parent_tool_use_id: null,
+          session_id: WAKE_NATIVE_SESSION,
+          uuid: `${id}-call`,
+          message: {
+            id: `${id}-message`,
+            role: "assistant",
+            type: "message",
+            model: "claude-opus-5-5",
+            stop_reason: "tool_use",
+            content: [{ type: "tool_use", id, name: "SendUserMessage", input: { message } }],
+          },
+        });
+      const result = (id: string, content: string, extra: object, frame: object = {}) =>
+        claudeSdkFrame({
+          type: "user",
+          parent_tool_use_id: null,
+          session_id: WAKE_NATIVE_SESSION,
+          uuid: `${id}-result`,
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: id, content, ...extra }],
+          },
+          ...frame,
+        });
+      for (const frame of [
+        send("sent", "**Report:** all checks passed."),
+        result("sent", "Message delivered.", {}),
+        send("rejected", "Not delivered"),
+        result("rejected", "File not found", { is_error: true }),
+        send("cancelled", "Never sent"),
+        result(
+          "cancelled",
+          "Cancelled",
+          {},
+          { tool_result_meta: [{ id: "cancelled", non_execution_kind: "cancelled" }] },
+        ),
+        makeAssistantTextFrame({ uuid: "send-reply", text: "The report is above." }),
+        makeResultFrame({ uuid: "send-result", result: "The report is above." }),
+      ]) {
+        yield* harness.offerAndWait(frame);
+      }
+      yield* Queue.take(harness.terminalReceipts);
+      const replies = harness.events.flatMap((event) =>
+        event.type === "turn_item.updated" && event.turnItem.type === "assistant_message"
+          ? [event.turnItem.text]
+          : [],
+      );
+      assert.deepEqual(
+        [...new Set(replies)],
+        ["**Report:** all checks passed.", "The report is above."],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerUpstreamFixes)),
+  );
+
+  it.effect("ends a wake run once when Claude exits while its buffered result is replayed", () =>
+    Effect.gen(function* () {
+      const exits: Array<Effect.Effect<unknown>> = [];
+      const harness = yield* makeWakeHarnessWithOptions({
+        freshQueueOnReopen: true,
+        // The replayed result reads a subagent's transcript; Claude exits during that read.
+        lookUpSubagentModel: () =>
+          Effect.suspend(() => exits.pop() ?? Effect.void).pipe(
+            Effect.andThen(TestClock.adjust("1 second")),
+            Effect.as(null),
+          ),
+      });
+      let ordinal = 0;
+      const startTurn = Effect.fnUntraced(function* (text: string, wake = false) {
+        ordinal += 1;
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`exit-during-replay-${ordinal}`),
+            providerTurnOrdinal: ordinal,
+            text,
+            attachments: [],
+            ...(wake ? { messageCreatedBy: "agent", messageCreationSource: "provider" } : {}),
+          }),
+        );
+      });
+      yield* startTurn("Run the build in the background.");
+      yield* harness.offerAndWait(wakeTaskStarted);
+      yield* harness.offerAndWait(turnOneResult);
+      yield* harness.awaitTerminal(1);
+
+      const subagent = {
+        type: "system",
+        task_id: "wake-subagent",
+        tool_use_id: "toolu_wake_subagent",
+        session_id: WAKE_NATIVE_SESSION,
+      };
+      for (const frame of [
+        wakeNotification,
+        wakeTurnInit,
+        claudeSdkFrame({
+          ...subagent,
+          subtype: "task_started",
+          description: "Check the build",
+          task_type: "local_agent",
+          uuid: "wake-subagent-started",
+        }),
+        claudeSdkFrame({
+          ...subagent,
+          subtype: "task_notification",
+          status: "completed",
+          output_file: "",
+          summary: "Checked.",
+          uuid: "wake-subagent-done",
+        }),
+        wakeAssistant,
+        wakeResult,
+      ]) {
+        yield* harness.offerAndWait(frame);
+      }
+      exits.push(Queue.shutdown(harness.sdkMessages));
+      yield* startTurn("Background task completed.", true);
+      yield* harness.awaitTerminal(2);
+
+      yield* startTurn("What did the build say?");
+      yield* harness.offerAndWait(makeResultFrame({ uuid: "exit-result", result: "It passed." }));
+      yield* harness.awaitTerminal(3);
+      assert.deepEqual(
+        harness.terminalEvents().map((terminal) => terminal.status),
+        ["completed", "completed", "completed"],
+      );
+      assert.lengthOf(exits, 0);
+      assert.lengthOf(harness.processQueues, 2);
+    }).pipe(Effect.scoped, Effect.provide(layerUpstreamFixes)),
+  );
+
   // regression: #15475 MCP title arriving after the tool starts must survive to completion
   it.effect.each([
     { isError: false, title: "Check weather" },
@@ -30332,9 +30481,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     Effect.gen(function* () {
       const digestStarted = yield* Deferred.make<void>();
       const releaseDigest = yield* Deferred.make<void>();
+      const processClosed = yield* Deferred.make<void>();
       let pauseDigest = false;
       yield* Effect.gen(function* () {
-        const harness = yield* makeWorkflowHarnessWithOptions({ close: Queue.shutdown });
+        const harness = yield* makeWorkflowHarnessWithOptions({
+          close: (queue) =>
+            Queue.shutdown(queue).pipe(Effect.andThen(Deferred.succeed(processClosed, undefined))),
+        });
         const secondTaskId = "task-workflow-buffered-completion";
         const secondToolUseId = "toolu-workflow-buffered-completion";
         yield* harness.runtime.startTurn(
@@ -30407,15 +30560,20 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         pauseDigest = true;
         const replay = yield* harness.runtime.startTurn(continuationInput).pipe(Effect.forkScoped);
         yield* Deferred.await(digestStarted);
-        yield* harness.runtime.interruptTurn({
-          providerThread: harness.providerThread,
-          providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
-            nativeTurnId: `turn:${continuationInput.attemptId}`,
-          }),
-        });
+        // The stop is confirmed once the replay lets go of the process it was reading for.
+        const stop = yield* harness.runtime
+          .interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+              driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+              nativeTurnId: `turn:${continuationInput.attemptId}`,
+            }),
+          })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(processClosed);
         yield* Deferred.succeed(releaseDigest, undefined);
         yield* Fiber.join(replay);
+        yield* Fiber.join(stop);
         const second = harness.events
           .flatMap((event) =>
             event.type === "subagent.updated" &&
