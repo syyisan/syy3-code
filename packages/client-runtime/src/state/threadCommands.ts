@@ -615,6 +615,9 @@ export function createThreadEnvironmentAtoms<R, E>(
       return connection !== null && connectionProjectionPhase(connection[0]) === "disconnected";
     }),
   );
+  const renameMetadata = optimistic.wrap(commands.updateMetadata, (thread, input) =>
+    input.title === undefined ? thread : { ...thread, title: input.title },
+  );
   const regenerateTitle = {
     label: commands.armTitleRegeneration.label,
     run: (
@@ -709,6 +712,21 @@ export function createThreadEnvironmentAtoms<R, E>(
       ...thread,
       activeOrderKey: input.orderKey,
     })),
+    // A new title shows until the server publishes it; other metadata is sent as before.
+    updateMetadata: {
+      label: commands.updateMetadata.label,
+      run: (
+        registry: AtomRegistry.AtomRegistry,
+        target: {
+          readonly environmentId: EnvironmentId;
+          readonly input: UpdateThreadMetadataInput;
+        },
+      ) =>
+        (target.input.title === undefined ? commands.updateMetadata : renameMetadata).run(
+          registry,
+          target,
+        ),
+    },
     // Shown at once, so a composer that releases its accepted pick keeps showing it.
     setModelSelection: optimistic.wrap(commands.setModelSelection, (thread, input) => ({
       ...thread,

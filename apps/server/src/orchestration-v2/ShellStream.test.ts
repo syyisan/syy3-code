@@ -404,6 +404,44 @@ describe("omitOlderSettledShells", () => {
       expect(snapshot.olderSettled?.counts).toEqual([{ projectId: "project-a", count: 1 }]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
+
+  it.effect("keeps an older settled thread that was moved here when trimming", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const moved = row("thread:import:moved", 35);
+      const all = [...newest, row("old", 30), moved];
+      const { snapshot } = yield* loadSubscriberShellSnapshot({
+        sql,
+        listShellIndex: Effect.succeed(
+          all.map((thread) => ({
+            ...thread,
+            pinnedAt: null,
+            snoozedUntil: null,
+            mayBeLive: false,
+            hasRemoteTasks: false,
+          })),
+        ),
+        readThreads: (threadIds) =>
+          Effect.succeed(
+            Effect.succeed({
+              schemaVersion: 1,
+              snapshotSequence: 0,
+              threads: all.filter((thread) => threadIds?.includes(thread.id) ?? true),
+              archivedThreads: [],
+            }),
+          ),
+        listProjects: Effect.succeed([]),
+        latestSequence: Effect.succeed(0),
+        options: { omitIdleSubagents: true, omitOlderSettled: true },
+      });
+      expect(snapshot.threads.map((thread) => thread.id)).toEqual([
+        ...newest.map((thread) => thread.id),
+        "thread:import:moved",
+      ]);
+      // Trimming full shells, as the HTTP snapshot does, keeps the same rows.
+      expect(omit(all).threads.map((thread) => thread.id)).toContain("thread:import:moved");
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
 });
 
 describe("shellStreamItemsFromInitialSnapshot", () => {

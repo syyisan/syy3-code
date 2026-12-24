@@ -183,6 +183,10 @@
       "types": "./src/toolActivity.ts",
       "import": "./src/toolActivity.ts"
     },
+    "./notebookOutput": {
+      "types": "./src/notebookOutput.ts",
+      "import": "./src/notebookOutput.ts"
+    },
     "./terminalOutput": {
       "types": "./src/terminalOutput.ts",
       "import": "./src/terminalOutput.ts"
@@ -666,6 +670,10 @@
     "./markdownMath": {
       "types": "./src/markdownMath.ts",
       "import": "./src/markdownMath.ts"
+    },
+    "./markdownClipboard": {
+      "types": "./src/markdownClipboard.ts",
+      "import": "./src/markdownClipboard.ts"
     },
     "./url": {
       "types": "./src/url.ts",

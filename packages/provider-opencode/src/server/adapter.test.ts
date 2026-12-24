@@ -634,6 +634,23 @@ describe("OpenCodeAdapterV2", () => {
       assert.isTrue(Exit.isFailure(yield* Fiber.join(firstSteer)));
       assert.isTrue(Exit.isFailure(yield* Fiber.join(secondSteer)));
       assert.deepEqual(calls, ["catalog", "catalog-aborted", "abort"]);
+      const received = yield* harness.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* Effect.promise(() =>
+        nativeEvents.push({
+          type: "session.status",
+          properties: { sessionID: sessionId, status: { type: "idle" } },
+        }),
+      );
+      const settled = yield* Fiber.join(received);
+      const stoppedTurn = settled.findLast((event) => event.type === "provider_turn.updated");
+      const terminal = settled.at(-1);
+      assert.equal(stoppedTurn?.providerTurn.status, "interrupted");
+      assert.isTrue(stoppedTurn?.providerTurn.promptDropped);
+      assert.isTrue(terminal?.type === "turn.terminal" && terminal.promptDropped === true);
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
   );
 
@@ -759,6 +776,146 @@ describe("OpenCodeAdapterV2", () => {
       assert.equal(terminal?.status, "failed");
       assert.equal(terminal?.failure?.class, "usage_limit");
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+  );
+
+  it.effect(
+    "surfaces usage-limit retries with their reset time and keeps them on terminal failure",
+    () =>
+      Effect.gen(function* () {
+        const nativeEvents = asyncEventStream();
+        const promptIds: string[] = [];
+        const harness = yield* makeOpenCodeRuntimeHarness("usage-limit-retry", "root", {
+          event: { subscribe: async () => ({ stream: nativeEvents.stream }) },
+          session: {
+            create: async () => ({ data: { id: "root", time: { created: 1, updated: 1 } } }),
+            promptAsync: async (input: { messageID: string }) => {
+              promptIds.push(input.messageID);
+              return { data: true };
+            },
+            abort: async () => ({ data: true }),
+            children: async () => ({ data: [] }),
+          },
+        });
+        const push = (...events: ReadonlyArray<unknown>) =>
+          Effect.promise(async () => {
+            for (const event of events) await nativeEvents.push(event);
+          });
+        const status = (value: Record<string, unknown>) => ({
+          type: "session.status",
+          properties: { sessionID: "root", status: value },
+        });
+        const retry = (
+          message: string,
+          next: number,
+          attempt: number,
+          action?: Record<string, string>,
+        ) => status({ type: "retry", attempt, message, next, action });
+        const user = (id: string) => ({
+          type: "message.updated",
+          properties: {
+            sessionID: "root",
+            info: { id, sessionID: "root", role: "user", time: { created: 1 } },
+          },
+        });
+        const text = (id: string, messageID: string, value: string) => ({
+          type: "message.part.updated",
+          properties: {
+            sessionID: "root",
+            part: { id, sessionID: "root", messageID, type: "text", text: value },
+          },
+        });
+        const error = (name: string, message: string) => ({
+          type: "session.error",
+          properties: { sessionID: "root", error: { name, data: { message } } },
+        });
+        // Collects events up to the end of the turn, then returns its retry items and terminal.
+        const settle = Effect.gen(function* () {
+          const events = yield* harness.events.pipe(
+            Stream.takeUntil((event) => event.type === "turn.terminal"),
+            Stream.runCollect,
+          );
+          return {
+            terminal: events.find((event) => event.type === "turn.terminal"),
+            errors: events.flatMap((event) =>
+              event.type === "turn_item.updated" && event.turnItem.type === "error"
+                ? [event.turnItem]
+                : [],
+            ),
+          };
+        });
+
+        const freeTierMessage =
+          "You've used today's free messages. They reset at Dec 19, 2026, 10:21 PM.";
+        const next = DateTime.toEpochMillis(yield* DateTime.now) + 3_600_000;
+        yield* harness.startTurn("hello");
+        yield* push(
+          user(promptIds[0]!),
+          status({ type: "busy" }),
+          retry(freeTierMessage, next, 2),
+          text("part-recovered", "msg-assistant", "Recovered"),
+          status({ type: "idle" }),
+        );
+        const recovered = yield* settle;
+        assert.equal(recovered.terminal?.status, "completed");
+        assert.deepEqual(
+          recovered.errors.map((item) => item.status),
+          ["running", "completed"],
+        );
+        const running = recovered.errors[0]!;
+        assert.equal(recovered.errors[1]!.id, running.id);
+        assert.equal(running.failure.class, "usage_limit");
+        assert.equal(running.failure.message, freeTierMessage);
+        assert.isUndefined(running.failure.resetAt);
+        assert.equal(running.retry?.attempt, 2);
+        assert.equal(running.retry?.retryDelayMs, 3_600_000);
+
+        yield* harness.startTurn("second", undefined, undefined, false, "second");
+        yield* push(
+          user(promptIds[1]!),
+          status({ type: "busy" }),
+          text("part-before-retry", "msg-before", "Starting"),
+          retry("You've hit your session limit · Resets at 2026-12-19T21:00:00Z", next, 1),
+          retry("You've hit your session limit · Resets at 2026-12-19T16:21:00-06:00", next, 2),
+          retry("Rate limit exceeded", next, 3),
+          text("part-empty", "msg-retry", ""),
+          error("APIError", "Rate limit exceeded"),
+        );
+        const failed = yield* settle;
+        const resetAt = "2026-12-19T22:21:00.000Z";
+        assert.equal(failed.terminal?.status, "failed");
+        if (failed.terminal?.status === "failed") {
+          assert.equal(failed.terminal.failure.class, "usage_limit");
+          assert.equal(failed.terminal.failure.resetAt, resetAt);
+          assert.equal(failed.terminal.retry?.attempt, 3);
+          assert.isDefined(failed.terminal.retryStartedAt);
+        }
+        const failedItem = failed.errors.at(-1);
+        assert.equal(failedItem?.status, "failed");
+        assert.equal(failedItem?.retry?.attempt, 3);
+        assert.equal(failedItem?.failure.resetAt, resetAt);
+
+        const goMessage = "Usage limit reached. It will reset in 1 hour.";
+        yield* harness.startTurn("third", undefined, undefined, false, "third");
+        yield* push(
+          user(promptIds[2]!),
+          status({ type: "busy" }),
+          retry(goMessage, DateTime.toEpochMillis(yield* DateTime.now) + 60_000, 1, {
+            reason: "account_rate_limit",
+            provider: "opencode-go",
+            title: "Go limit reached",
+            message: goMessage,
+            label: "open settings",
+          }),
+          error("UnknownError", "too_many_requests"),
+        );
+        const go = yield* settle;
+        assert.equal(go.terminal?.status, "failed");
+        if (go.terminal?.status === "failed") {
+          assert.equal(go.terminal.failure.class, "usage_limit");
+          assert.isUndefined(go.terminal.failure.resetAt);
+          assert.equal(go.terminal.retry?.retryDelayMs, 60_000);
+        }
+      }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
   );
 
   it.effect("applies a changed runtime policy to the session on resume and turn start", () =>
@@ -1770,6 +1927,7 @@ describe("OpenCodeAdapterV2", () => {
     { state: "settled", end: "stop-before-error" },
     { state: "settled", end: "foreground-error" },
     { state: "settled", end: "foreground-overflow" },
+    { state: "settled", end: "foreground-retry" },
     { state: "settled", end: "catalog-live" },
     { state: "settled", end: "catalog-replay" },
     { state: "settled", end: "retry-registration" },
@@ -2120,6 +2278,33 @@ describe("OpenCodeAdapterV2", () => {
           yield* Fiber.join(starting);
           assert.equal(promptIds.length, 1, "failed waiting foreground cannot submit");
           yield* harness.awaitLatestTurn((turn) => turn.status === "failed");
+          return;
+        }
+        if (end === "foreground-retry") {
+          const retry = (message: string) => ({
+            type: "session.status",
+            properties: {
+              sessionID: root,
+              status: { type: "retry", attempt: 1, message, next: 100 },
+            },
+          });
+          const starting = yield* harness.startTurn("follow up").pipe(Effect.forkScoped);
+          yield* TestClock.adjust(0);
+          yield* push(retry("background rate limit"));
+          yield* push(status("idle"));
+          yield* Fiber.join(starting);
+          assert.equal(promptIds.length, 2);
+          yield* push(user(promptIds[1]!));
+          yield* push(status("busy"));
+          yield* push(retry("foreground rate limit"));
+          yield* push(status("idle"));
+          const events = yield* harness.events.pipe(
+            Stream.takeUntil((event) => event.type === "turn.terminal"),
+            Stream.runCollect,
+          );
+          const messages = JSON.stringify(events);
+          assert.notInclude(messages, "background rate limit");
+          assert.include(messages, "foreground rate limit");
           return;
         }
         if (end === "catalog-live" || end === "catalog-replay") {
@@ -4610,6 +4795,7 @@ describe("OpenCodeAdapterV2", () => {
       const nativeEvents = asyncEventStream();
       const promptStarted = promiseGate<void>();
       const abortCalled = promiseGate<void>();
+      const sends: Array<string> = [];
       let abortCalls = 0;
       const client = {
         event: {
@@ -4733,6 +4919,8 @@ describe("OpenCodeAdapterV2", () => {
           },
           modelSelection,
           runtimePolicy: policy,
+          onPromptOffer: Effect.sync(() => void sends.push("offered")),
+          onPromptOutcomeUnknown: Effect.sync(() => void sends.push("unknown")),
         })
         .pipe(Effect.forkScoped);
 
@@ -4760,6 +4948,8 @@ describe("OpenCodeAdapterV2", () => {
       assert.equal(abortCalls, 1);
       assert.lengthOf(terminals, 1);
       assert.equal(terminals[0]?.status, "interrupted");
+      assert.deepEqual(sends, ["offered", "unknown"]);
+      assert.isUndefined(terminals[0]?.promptDropped);
       assert.isNull(terminals[0]?.failure ?? null);
       assert.isFalse(
         events.some(

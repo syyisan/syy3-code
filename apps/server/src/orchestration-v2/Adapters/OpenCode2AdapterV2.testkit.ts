@@ -276,6 +276,7 @@ export const replayServer = (
             ),
       forget: Effect.void,
       isRunning: Effect.succeed(true),
+      closeIdle: Effect.void,
       connections: Stream.never,
     });
   });

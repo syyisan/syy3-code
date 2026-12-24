@@ -9,7 +9,11 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   applyPendingPullRequestReactions,
   canReactPullRequestComment,
+  EMPTY_PENDING_REACTIONS,
+  retainPendingPullRequestReactions,
+  togglePullRequestReaction,
 } from "./pullRequestReactions.ts";
+import { reuseUnchanged } from "./state/serverConfigProjection.ts";
 
 function reaction(overrides: Partial<PullRequestReaction> = {}): PullRequestReaction {
   return {
@@ -91,5 +95,46 @@ describe("pending reactions", () => {
       reactions,
     );
     expect(applyPendingPullRequestReactions([], pending([["heart", false]]))).toEqual([]);
+  });
+
+  it("keeps in-flight toggles and saved toggles the host has not reported yet", () => {
+    const retained = retainPendingPullRequestReactions(
+      [reaction({ viewerHasReacted: true }), reaction({ content: "rocket" })],
+      new Map([
+        ["heart", { reacted: true }],
+        ["rocket", { reacted: true }],
+        ["eyes", { reacted: true, saved: true }],
+        ["laugh", { reacted: false }],
+        ["thumbs-up", { reacted: false, saved: true }],
+      ]),
+    );
+    expect([...retained]).toEqual([
+      ["heart", { reacted: true }],
+      ["rocket", { reacted: true }],
+      ["eyes", { reacted: true, saved: true }],
+      ["laugh", { reacted: false }],
+    ]);
+  });
+
+  it("shows a later host change after a saved undo whose refetch changed nothing", async () => {
+    const shown = [reaction()];
+    let entries = EMPTY_PENDING_REACTIONS;
+    const toggle = (reacted: boolean) =>
+      togglePullRequestReaction(
+        "heart",
+        reacted,
+        () => Promise.resolve(true),
+        (update) => {
+          entries = update(entries);
+        },
+      );
+    await Promise.all([toggle(true), toggle(false)]);
+
+    const refetched = reuseUnchanged(shown, [reaction()]);
+    entries = retainPendingPullRequestReactions(refetched, entries);
+
+    const reported = [reaction({ count: 2, viewerHasReacted: true })];
+    entries = retainPendingPullRequestReactions(reported, entries);
+    expect(applyPendingPullRequestReactions(reported, entries)).toEqual(reported);
   });
 });

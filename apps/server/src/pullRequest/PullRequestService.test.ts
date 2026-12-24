@@ -2363,9 +2363,14 @@ it.effect("routes a hosted reference to another repository through a project on 
   Effect.gen(function* () {
     const seen: Array<{ cwd: string; repository: string; host: string }> = [];
     let projectReads = 0;
+    let failNextRead = false;
     const service = yield* makeService({
       onProjectRead: () => {
         projectReads += 1;
+        if (failNextRead) {
+          failNextRead = false;
+          throw new Error("transient project read failure");
+        }
       },
       projects: [
         project({ id: "frontend", title: "web", workspaceRoot: "/web", repository: "acme/web" }),
@@ -2402,6 +2407,14 @@ it.effect("routes a hosted reference to another repository through a project on 
     assert.strictEqual(projectReads, readsPerReference + 2);
     yield* read(11);
     assert.strictEqual(projectReads, readsPerReference * 2 + 2);
+
+    // A failed read is not replayed to later lookups in the same sweep.
+    const recovered = yield* service.withSharedProjectReads(
+      Effect.sync(() => {
+        failNextRead = true;
+      }).pipe(Effect.andThen(Effect.exit(read(12))), Effect.andThen(read(13))),
+    );
+    assert.strictEqual(recovered.number, 7);
   }),
 );
 
@@ -3089,7 +3102,7 @@ it.effect("a read during a refresh cannot keep the provider's old change request
   }),
 );
 
-it.effect("close and reopen notify subscribed readers after invalidating their cached state", () =>
+it.effect("close, reopen, and manual refresh invalidate the state returned to readers", () =>
   Effect.gen(function* () {
     let hostCalls = 0;
     let state: "open" | "closed" = "open";
@@ -3135,6 +3148,10 @@ it.effect("close and reopen notify subscribed readers after invalidating their c
       );
     }
     assert.strictEqual(hostCalls, 3);
+
+    state = "closed";
+    yield* service.invalidate({}, { notifyReaders: true });
+    assert.strictEqual((yield* service.summary(reference)).state, "closed");
   }),
 );
 

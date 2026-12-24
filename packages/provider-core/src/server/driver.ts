@@ -67,7 +67,12 @@ export interface ProviderInstance {
   readonly workspaceRescans?: Stream.Stream<string>;
   readonly refreshModels?: () => Effect.Effect<void, ProviderDriverError>;
   readonly invalidateCaches?: Effect.Effect<void>;
-  /** Moves a long-lived service onto a newly updated binary before its version is read back. */
+  /** Stops idle processes T3 keeps running from the binary an update is about to replace. */
+  readonly beforeUpdate?: Effect.Effect<void>;
+  /**
+   * Moves a long-lived service onto a newly updated binary before its version is read back. New
+   * sessions wait for it. Managed updates install beside the running runtime and skip it.
+   */
   readonly afterUpdate?: Effect.Effect<void, ProviderDriverError>;
   readonly consumeResetCredit?: (
     creditId: string | undefined,

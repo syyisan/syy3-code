@@ -1,5 +1,6 @@
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { describe, it, assert } from "@effect/vitest";
 import {
   ProviderDriverKind,
@@ -229,6 +230,8 @@ function makeRegistry(
       reloadSecretsAndRefresh: () => Ref.get(providersRef),
       rebuildMissingAndRefresh: Ref.get(providersRef),
       applySecretAndRefresh: () => Ref.get(providersRef),
+      prepareUpdate: () => Effect.void,
+      finishUpdate: () => Effect.void,
       refreshAfterUpdate: () => {
         const version = options?.installedVersionAfterUpdate;
         if (version === undefined) {
@@ -290,6 +293,7 @@ const makeTestRunner = (
           }),
           latestVersions,
           providerSessions,
+          NodeFileSystem.layer,
           // Layers memoize by reference, so a test that provides the gate shares it.
           ProviderInstallationGate.layer,
         ),
@@ -418,6 +422,54 @@ describe("providerMaintenanceRunner", () => {
       const seen = (yield* fileSystem.readFileString(seenPath)).trim().split("\n");
       assert.deepStrictEqual(seen, ["[]"]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("allows Homebrew to fail a stalled download and retries after releasing its lock", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const { registry } = yield* makeRegistry(baseProvider);
+      const maintenance = makeProviderMaintenanceCapabilities({
+        provider: CODEX_DRIVER,
+        packageName: null,
+        updateExecutable: "brew",
+        updateArgs: ["upgrade", "--cask", "codex"],
+        updateLockKey: "homebrew",
+      });
+      let curlConfigPath: string | undefined;
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.gen(function* () {
+          assert(command._tag === "StandardCommand");
+          const configPath = command.options.env?.HOMEBREW_CURLRC;
+          assert(typeof configPath === "string");
+          curlConfigPath = configPath;
+          const config = yield* fileSystem.readFileString(curlConfigPath).pipe(Effect.orDie);
+          assert.include(config, "speed-limit = 1");
+          assert.include(config, "speed-time = 120");
+          return mockHandle({ code: 1, stderr: "curl: (28) Operation too slow" });
+        }),
+      );
+      const updater = yield* makeTestRunner({
+        ...registry,
+        getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(maintenance),
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const result = yield* updater.updateProvider(CODEX_DRIVER);
+        assert.equal(result.providers[0]?.updateState?.status, "failed");
+        assert.include(result.providers[0]?.updateState?.output ?? "", "Operation too slow");
+        assert(curlConfigPath);
+        assert.isFalse(yield* fileSystem.exists(curlConfigPath));
+      }
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeFileSystem.layer,
+          layerLatestVersionHttpClient("1.0.0"),
+          Layer.succeed(HostProcess.Environment, {}),
+          layerNonWindowsPlatform,
+        ),
+      ),
+    ),
   );
 
   it.effect.each([
@@ -591,6 +643,7 @@ describe("providerMaintenanceRunner", () => {
       const releaseArm = Deferred.makeUnsafe<void>();
       const intelQueued = Deferred.makeUnsafe<void>();
       const spawnedExecutables: Array<string> = [];
+      const prepared: Array<ReadonlyArray<ProviderInstanceId>> = [];
       return Effect.gen(function* () {
         const { registry, providersRef } = yield* makeRegistry(
           [
@@ -612,6 +665,7 @@ describe("providerMaintenanceRunner", () => {
           ...registry,
           getProviderMaintenanceCapabilitiesForInstance: (id) =>
             Effect.succeed(capabilitiesFor(id)),
+          prepareUpdate: (instanceIds) => Effect.sync(() => void prepared.push(instanceIds)),
           setProviderMaintenanceActionState: Effect.fn(
             "providerMaintenanceRunner.test.trackIntelQueued",
           )(function* (input) {
@@ -656,6 +710,8 @@ describe("providerMaintenanceRunner", () => {
           "/opt/homebrew/bin/brew",
           "/usr/local/bin/brew",
         ]);
+        // The other prefix keeps its own binary, so its helpers and servers stay up.
+        assert.deepStrictEqual(prepared, [[ARM_1, ARM_2], [INTEL]]);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -1136,33 +1192,88 @@ describe("providerMaintenanceRunner", () => {
     );
   });
 
-  it.effect("records command failure output in provider update state", () =>
-    Effect.gen(function* () {
-      const { registry } = yield* makeRegistry();
-      const updater = yield* makeTestRunner(registry);
-
-      const result = yield* updater.updateProvider(CODEX_DRIVER);
-      const updateState = result.providers[0]?.updateState;
-
-      assert.strictEqual(updateState?.status, "failed");
-      assert.strictEqual(
-        updateState?.message,
+  it.effect.each([
+    {
+      name: "last error line",
+      stdout: "checking install\n",
+      stderr: "Error: Could not detect the Codex installation method.\n\n",
+      code: 1,
+      message:
         "Update command exited with code 1: Error: Could not detect the Codex installation method.",
-      );
-      assert.include(updateState?.output ?? "", "checking install");
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          layerNonWindowsPlatform,
-          layerLatestVersionHttpClient("1.0.0"),
-          layerMockSpawner(() => ({
-            stdout: "checking install\n",
-            stderr: "Error: Could not detect the Codex installation method.\n\n",
-            code: 1,
-          })),
+      output: "checking install",
+    },
+    {
+      name: "npm system error over its trailing hints",
+      stdout: "",
+      stderr: [
+        "npm error code EACCES",
+        "npm error Error: EACCES: permission denied, rename '/usr/lib/node_modules/@openai/codex'",
+        "npm error If you believe this might be a permissions issue, please double-check the permissions.",
+        "npm error A complete log of this run can be found in: /tmp/npm-debug-0.log",
+      ].join("\n"),
+      code: 243,
+      message:
+        "Update command exited with code 243: npm error Error: EACCES: permission denied, rename '/usr/lib/node_modules/@openai/codex'",
+      output: "npm error code EACCES",
+    },
+    {
+      name: "npm network error over its proxy hint",
+      stdout: "",
+      stderr: [
+        "npm error code ECONNREFUSED",
+        "npm error syscall connect",
+        "npm error errno ECONNREFUSED",
+        "npm error FetchError: request to http://127.0.0.1:9/@openai%2fcodex failed, reason: connect ECONNREFUSED 127.0.0.1:9",
+        "npm error     at ClientRequest.<anonymous> (/usr/lib/node_modules/npm/node_modules/minipass-fetch/lib/index.js:130:14)",
+        "npm error",
+        "npm error If you are behind a proxy, please make sure that the 'proxy' config is set properly.  See: 'npm help config'",
+        "npm error A complete log of this run can be found in: /tmp/npm-debug-0.log",
+      ].join("\n"),
+      code: 1,
+      message:
+        "Update command exited with code 1: npm error FetchError: request to http://127.0.0.1:9/@openai%2fcodex failed, reason: connect ECONNREFUSED 127.0.0.1:9",
+      output: "npm error code ECONNREFUSED",
+    },
+    {
+      name: "npm registry error over its trailing hints",
+      stdout: "",
+      stderr: [
+        "npm error code E404",
+        "npm error 404 Not Found - GET https://npm.jsr.io/@openai%2fcodex",
+        "npm error 404",
+        "npm error 404  The requested resource '@openai/codex@latest' could not be found or you do not have permission to access it.",
+        "npm error 404",
+        "npm error 404 Note that you can also install from a",
+        "npm error 404 tarball, folder, http url, or git url.",
+        "npm error A complete log of this run can be found in: /tmp/npm-debug-0.log",
+      ].join("\n"),
+      code: 1,
+      message:
+        "Update command exited with code 1: npm error 404 Not Found - GET https://npm.jsr.io/@openai%2fcodex",
+      output: "npm error code E404",
+    },
+  ] as const)(
+    "records command failure output in provider update state: $name",
+    ({ stdout, stderr, code, message, output }) =>
+      Effect.gen(function* () {
+        const { registry } = yield* makeRegistry();
+        const updater = yield* makeTestRunner(registry);
+
+        const result = yield* updater.updateProvider(CODEX_DRIVER);
+        const updateState = result.providers[0]?.updateState;
+
+        assert.strictEqual(updateState?.status, "failed");
+        assert.strictEqual(updateState?.message, message);
+        assert.include(updateState?.output ?? "", output);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerNonWindowsPlatform,
+            layerLatestVersionHttpClient("1.0.0"),
+            layerMockSpawner(() => ({ stdout, stderr, code })),
+          ),
         ),
       ),
-    ),
   );
 
   it.effect("reports the updater's error rather than a trailing hint after it", () =>
@@ -1509,7 +1620,15 @@ describe("providerMaintenanceRunner", () => {
         { installedVersionAfterUpdate: "1.0.0" },
       );
       // OpenCode installs into the same npm prefix, so it shares the lock key but not the package.
-      const updater = yield* makeTestRunner(registry);
+      const updater = yield* makeTestRunner({
+        ...registry,
+        prepareUpdate: (instanceIds) =>
+          Effect.sync(() => log.push(`prepared ${instanceIds.join(",")}`)),
+        finishUpdate: (instanceId) =>
+          Effect.sleep("1 minute").pipe(
+            Effect.andThen(Effect.sync(() => log.push(`service replaced for ${instanceId}`))),
+          ),
+      });
       const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
 
       const update = yield* updater.updateProvider(CODEX_DRIVER).pipe(Effect.forkScoped);
@@ -1527,13 +1646,16 @@ describe("providerMaintenanceRunner", () => {
         )
         .pipe(Effect.forkScoped);
       yield* TestClock.adjust("1 minute");
+      yield* TestClock.adjust("1 minute");
       yield* Fiber.join(update);
       yield* Fiber.join(shared);
       yield* Fiber.join(other);
 
       assert.deepStrictEqual(log, [
+        `prepared ${CODEX_INSTANCE_ID},${CODEX_WORK_INSTANCE_ID}`,
         "other driver ran",
         "update command exited",
+        `service replaced for ${CODEX_INSTANCE_ID}`,
         "shared installation ran",
       ]);
     }).pipe(

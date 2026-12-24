@@ -128,6 +128,26 @@ describe("createTerminalInputWriter", () => {
     await after;
   });
 
+  it("releases an interrupted plain write before later input", async () => {
+    const sent: Array<[string, string | undefined]> = [];
+    let aborts = 0;
+    const write = createTerminalInputWriter();
+    const send = async (chunk: string, framing?: { readonly plainWrite?: string }) => {
+      sent.push([chunk.slice(0, 5), framing?.plainWrite]);
+      if (framing?.plainWrite === "abort") return ++aborts > 1;
+      return framing?.plainWrite !== "end";
+    };
+    await write("p".repeat(70_000), send);
+    await write("after", send);
+    expect(sent).toEqual([
+      ["ppppp", "start"],
+      ["ppppp", "end"],
+      ["", "abort"],
+      ["", "abort"],
+      ["after", undefined],
+    ]);
+  });
+
   it("closes an opening chunk whose acknowledgement was lost without retrying payload", async () => {
     const sent: string[] = [];
     const write = createTerminalInputWriter();
@@ -160,7 +180,7 @@ describe("createTerminalInputWriter", () => {
     expect(interrupted).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["\x03", "\x04"])(
+  it.each(["\x03", "\x04", "\x1b[99;5u"])(
     "sends %j past a split write and cancels the rest of it",
     async (control) => {
       const write = createTerminalInputWriter();
