@@ -1328,7 +1328,7 @@ it("shows a quiet note for silence that clears itself", async () => {
   await screen.rerender(view("thread-b"));
   using _timers = fakeTimers();
   await act(async () => {
-    screen.getByRole("button", { name: "Finish voice input" }).element().click();
+    (screen.getByRole("button", { name: "Finish voice input" }).element() as HTMLElement).click();
     await vi.advanceTimersByTimeAsync(0);
   });
   const note = page.getByText("No speech heard", { exact: true });
