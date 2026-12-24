@@ -231,16 +231,12 @@ try {
 }
 const statements = new Map();
 const prepare = (sql, cached) => {
-  if (!cached) return db.prepare(sql);
-  let statement = statements.get(sql);
-  if (statement === undefined) {
-    statement = db.prepare(sql);
-    if (statements.size >= workerData.prepareCacheSize) statements.delete(statements.keys().next().value);
-  } else {
-    statements.delete(sql);
-  }
-  statements.set(sql, statement);
-  return statement;
+  if (!cached) return { statement: db.prepare(sql) };
+  const entry = statements.get(sql) ?? { statement: db.prepare(sql) };
+  statements.delete(sql);
+  if (statements.size >= workerData.prepareCacheSize) statements.delete(statements.keys().next().value);
+  statements.set(sql, entry);
+  return entry;
 };
 parentPort.on("message", (request) => {
   if (request.type === "close") {
@@ -259,10 +255,12 @@ parentPort.on("message", (request) => {
     operation = "execute";
     for (const savepoint of savepoints) db.exec(savepoint);
     operation = "prepare";
-    const statement = prepare(sql, cached);
+    const entry = prepare(sql, cached);
+    const { statement } = entry;
     operation = "execute";
     statement.setReadBigInts(safeIntegers);
-    if (statement.columns().length > 0 || ${incrementalVacuum}.test(sql)) {
+    entry.hasRows ??= statement.columns().length > 0 || ${incrementalVacuum}.test(sql);
+    if (entry.hasRows) {
       const canceled = () => workerData.readOnly && Atomics.load(received, 1);
       // A sort or aggregate can scan the entire table before yielding its first row.
       if (canceled()) {
