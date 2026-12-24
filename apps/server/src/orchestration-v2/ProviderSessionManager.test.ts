@@ -597,6 +597,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
   options: {
     readonly failEventStream?: boolean;
     readonly normalizeThreadLoadModelSelection?: (selection: ModelSelection) => ModelSelection;
+    readonly driver?: ProviderDriverKind;
     readonly capabilities?: OrchestrationV2ProviderCapabilities;
     readonly extensionStatuses?: OrchestrationV2ProviderSession["extensionStatuses"];
     readonly mcpConfigs?: Ref.Ref<
@@ -605,6 +606,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly beforeOpen?: (input: {
       readonly providerSessionId: ProviderSessionId;
       readonly initialProviderItemIdentityVersion?: 2;
+      readonly backgroundCompaction?: Effect.Effect<boolean>;
     }) => Effect.Effect<void>;
     readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
     readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
@@ -652,7 +654,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
   );
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: ProviderInstanceId.make("codex"),
-    driver: CODEX_DRIVER,
+    driver: options.driver ?? CODEX_DRIVER,
     getCapabilities: () => Effect.succeed(options.capabilities ?? CodexCapabilities),
     threadTools: Effect.succeed({ mcpServers: true, skills: true }),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
@@ -702,7 +704,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
 
         return {
           instanceId: ProviderInstanceId.make("codex"),
-          driver: CODEX_DRIVER,
+          driver: options.driver ?? CODEX_DRIVER,
           providerSessionId: input.providerSessionId,
           ...(options.normalizeThreadLoadModelSelection === undefined
             ? {}
@@ -820,6 +822,7 @@ function layerTest(input: {
   readonly beforeOpen?: (input: {
     readonly providerSessionId: ProviderSessionId;
     readonly initialProviderItemIdentityVersion?: 2;
+    readonly backgroundCompaction?: Effect.Effect<boolean>;
   }) => Effect.Effect<void>;
   readonly failReleaseEventWrites?: boolean;
   readonly flakyReleaseWrites?: FlakyReleaseWrites;
@@ -835,6 +838,7 @@ function layerTest(input: {
   readonly backgroundTasksEndWithProcess?: boolean;
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
+  readonly driver?: ProviderDriverKind;
   readonly prepareCompaction?: ProviderAdapter.ProviderAdapterV2SessionRuntime["prepareCompaction"];
   readonly interruptTurn?: Effect.Effect<void>;
   readonly beforeUnload?: Effect.Effect<void>;
@@ -880,6 +884,7 @@ function layerTest(input: {
       ...(input.normalizeThreadLoadModelSelection === undefined
         ? {}
         : { normalizeThreadLoadModelSelection: input.normalizeThreadLoadModelSelection }),
+      ...(input.driver === undefined ? {} : { driver: input.driver }),
       ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
       ...(input.extensionStatuses === undefined
         ? {}
@@ -3358,6 +3363,53 @@ it.effect.each(["completed", "stalled"] as const)(
         ),
       );
     }),
+);
+
+it.effect.each([
+  { driver: "codex", works: true },
+  { driver: "claudeAgent", works: true },
+  { driver: "opencode", works: false },
+  { driver: "pi", works: false },
+])("ProviderSessionManagerV2 background compaction on $driver works: $works", ({ driver, works }) =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const enabled = yield* Ref.make(!works);
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const threadId = ThreadId.make(`thread-background-compaction-${driver}`);
+      yield* eventSink.write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+        ],
+      });
+      const runtime = yield* manager.open({
+        threadId,
+        providerSessionId: yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        }),
+        modelSelection,
+        runtimePolicy,
+      });
+      assert.equal(runtime.prepareCompaction !== undefined, works);
+      assert.equal(yield* Ref.get(enabled), works);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          driver: ProviderDriverKind.make(driver),
+          serverSettingsLayer: ServerSettings.layerTest({ backgroundCompactionEnabled: true }),
+          prepareCompaction: () => Effect.succeed(null),
+          beforeOpen: (input) =>
+            (input.backgroundCompaction ?? Effect.succeed(false)).pipe(
+              Effect.flatMap((on) => Ref.set(enabled, on)),
+            ),
+        }),
+      ),
+    );
+  }),
 );
 
 it.effect.each(["completed", "interrupted"] as const)(

@@ -14013,8 +14013,6 @@
   "d31be69e1822fc92": "Fäst {label}",
   "d8ce3f7287cadb41": "Sök i filen",
   "4fd62ecdaafad38f": "Komprimering i bakgrunden",
-  "5b772ef49cd659d8": "beta komprimera komprimering kontext kontextfönster sammanfatta paus codex claude pi opencode",
-  "91421ad89afb86dd": "Förbered kontexten medan agenten arbetar med {providers}. För {openCode} börjar ändringarna gälla nästa gång {appName} startar servern. I Codex-tester minskade pauserna från 7–8 sekunder till cirka 20 ms. Codex kräver fjärrkomprimering v2 och tillämpar ändringar nästa tur.",
   "34cd7ecdba15034c": "Kontexten komprimerades",
   "0ef507551b6c4248": [
     "(",
@@ -14033,5 +14031,7 @@
       "v": "v"
     },
     " token)"
-  ]
+  ],
+  "372a8f2a46112c87": "Förbered kontexten medan agenten arbetar med {providers}. Det förbrukar fler token, även om den förberedda kontexten aldrig används. För {openCode} börjar ändringarna gälla nästa gång {appName} startar servern. I Codex-tester minskade pauserna från 7–8 sekunder till cirka 20 ms. Codex kräver fjärrkomprimering v2 och tillämpar ändringar nästa tur.",
+  "d47e410e79270e13": "beta komprimera komprimering kontext kontextfönster sammanfatta paus codex claude opencode token förbrukning"
 }

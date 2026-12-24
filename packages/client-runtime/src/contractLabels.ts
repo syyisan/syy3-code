@@ -215,9 +215,9 @@ export function managedCapabilityDenial(
 }
 
 export const backgroundCompactionDescription = msg(
-  "Prepare context while the agent works with {providers}. For {openCode}, changes apply the next time {appName} starts the server. In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2 and applies changes on the next turn.",
+  "Prepare context while the agent works with {providers}. This uses more tokens, even if the prepared context is never needed. For {openCode}, changes apply the next time {appName} starts the server. In Codex tests, pauses fell from 7–8 seconds to about 20 ms. Codex requires remote compaction v2 and applies changes on the next turn.",
   {
-    providers: "Codex, Claude, Pi, OpenCode 1.x",
+    providers: "Codex, Claude, OpenCode 2.3.1+",
     openCode: "OpenCode 2.3.1+",
     appName: APP_NAME,
   },

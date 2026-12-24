@@ -14004,8 +14004,6 @@
   "d31be69e1822fc92": "{label} anheften",
   "d8ce3f7287cadb41": "In Datei suchen",
   "4fd62ecdaafad38f": "Komprimierung im Hintergrund",
-  "5b772ef49cd659d8": "beta komprimieren komprimierung kontext kontextfenster zusammenfassen pause compact codex claude pi opencode",
-  "91421ad89afb86dd": "Kontext vorbereiten, während der Agent mit {providers} arbeitet. Für {openCode} werden Änderungen beim nächsten Start des Servers durch {appName} wirksam. In Codex-Tests sanken Pausen von 7–8 Sekunden auf etwa 20 ms. Codex benötigt Remote-Kompaktierung v2 und übernimmt Änderungen im nächsten Zug.",
   "34cd7ecdba15034c": "Kontext komprimiert",
   "0ef507551b6c4248": [
     "(",
@@ -14024,5 +14022,7 @@
       "v": "v"
     },
     " Tokens)"
-  ]
+  ],
+  "372a8f2a46112c87": "Kontext vorbereiten, während der Agent mit {providers} arbeitet. Das verbraucht mehr Tokens, auch wenn der vorbereitete Kontext nie gebraucht wird. Für {openCode} werden Änderungen beim nächsten Start des Servers durch {appName} wirksam. In Codex-Tests sanken Pausen von 7–8 Sekunden auf etwa 20 ms. Codex benötigt Remote-Kompaktierung v2 und übernimmt Änderungen im nächsten Zug.",
+  "d47e410e79270e13": "beta komprimieren komprimierung kontext kontextfenster zusammenfassen pause compact codex claude opencode tokens verbrauch"
 }

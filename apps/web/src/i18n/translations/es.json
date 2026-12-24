@@ -14001,8 +14001,6 @@
   "d31be69e1822fc92": "Fijar {label}",
   "d8ce3f7287cadb41": "Buscar en el archivo",
   "4fd62ecdaafad38f": "Compactación en segundo plano",
-  "5b772ef49cd659d8": "beta compactar compactación contexto ventana de contexto resumir pausa codex claude pi opencode",
-  "91421ad89afb86dd": "Prepara el contexto mientras el agente trabaja con {providers}. En {openCode}, los cambios se aplican la próxima vez que {appName} inicia el servidor. En pruebas con Codex, las pausas pasaron de 7–8 segundos a unos 20 ms. Codex necesita compactación remota v2 y aplica los cambios en el siguiente turno.",
   "34cd7ecdba15034c": "Contexto compactado",
   "0ef507551b6c4248": [
     "(",
@@ -14021,5 +14019,7 @@
       "v": "v"
     },
     " tokens)"
-  ]
+  ],
+  "372a8f2a46112c87": "Prepara el contexto mientras el agente trabaja con {providers}. Esto consume más tokens, aunque el contexto preparado nunca se use. En {openCode}, los cambios se aplican la próxima vez que {appName} inicia el servidor. En pruebas con Codex, las pausas pasaron de 7–8 segundos a unos 20 ms. Codex necesita compactación remota v2 y aplica los cambios en el siguiente turno.",
+  "d47e410e79270e13": "beta compactar compactación contexto ventana de contexto resumir pausa codex claude opencode tokens uso"
 }

@@ -670,7 +670,9 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     scope: "environment-defaults",
     searchTerms: [
-      msg("beta compact compaction context window summarize pause codex claude pi opencode"),
+      msg(
+        "beta compact compaction context window summarize pause codex claude opencode tokens usage",
+      ),
     ],
   },
   {

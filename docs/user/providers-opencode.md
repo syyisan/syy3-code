@@ -38,7 +38,7 @@ Send `/compact` to compact a thread yourself.
 Turn on **Settings → Labs → Background compaction** to prepare a summary before the
 context fills up. Preparing a summary uses tokens even if you never need it.
 
-- **OpenCode 1.x**: syy3code prepares the summary in a copy of the session.
+- **OpenCode 1.x**: the switch has no effect. OpenCode compacts when the context fills up.
 - **OpenCode 2.3.1 and later**: OpenCode prepares the summary itself. The switch takes
   effect the next time syy3code starts the OpenCode server. It leaves running sessions
   alone and respects `compaction.background: false` and `compaction.auto: false`. If you

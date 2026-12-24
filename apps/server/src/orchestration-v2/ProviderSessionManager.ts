@@ -113,6 +113,11 @@ type ProviderRetryItem = ProviderErrorItem & {
   readonly providerThreadId: ProviderThreadId;
   readonly retry: NonNullable<ProviderErrorItem["retry"]>;
 };
+/**
+ * Drivers whose background compaction sends model-facing text that has not passed the evals yet.
+ * They compact as if the setting were off; remove a driver here once its evals pass.
+ */
+const BACKGROUND_COMPACTION_AWAITING_EVALS: ReadonlySet<string> = new Set(["opencode", "pi"]);
 /** Suggestions outlive their sessions, so keep only the most recently updated threads. */
 const MAX_PROMPT_SUGGESTIONS = 256;
 const WORKING_RUN_STATUSES: ReadonlyArray<OrchestrationV2Run["status"]> = [
@@ -2905,7 +2910,10 @@ export const layerWithOptions = (
         readyCompactions: LiveSessionEntry["readyCompactions"],
       ): ProviderAdapter.ProviderAdapterV2SessionRuntime => {
         const providerSessionId = runtime.providerSessionId;
-        const prepareCompaction = runtime.prepareCompaction;
+        const { prepareCompaction: adapterPrepareCompaction, ...undecorated } = runtime;
+        const prepareCompaction = BACKGROUND_COMPACTION_AWAITING_EVALS.has(runtime.driver)
+          ? undefined
+          : adapterPrepareCompaction;
         const applyPreparedCompaction = runtime.applyPreparedCompaction;
         const discardPreparedCompaction = runtime.discardPreparedCompaction;
         const releaseReadyCompaction = (
@@ -2997,7 +3005,7 @@ export const layerWithOptions = (
             ),
           );
         return {
-          ...runtime,
+          ...undecorated,
           // Pi replaces its session snapshot as metadata changes.
           get providerSession() {
             return runtime.providerSession;
@@ -3815,7 +3823,9 @@ export const layerWithOptions = (
                     modelSelection: input.modelSelection,
                     runtimePolicy: input.runtimePolicy,
                     promptSuggestions: promptSuggestionsEnabled,
-                    backgroundCompaction: backgroundCompactionEnabled,
+                    backgroundCompaction: BACKGROUND_COMPACTION_AWAITING_EVALS.has(adapter.driver)
+                      ? Effect.succeed(false)
+                      : backgroundCompactionEnabled,
                     ...(input.resumeFromSession === undefined
                       ? {}
                       : { resumeFromSession: input.resumeFromSession }),
