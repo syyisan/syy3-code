@@ -2,6 +2,7 @@ import { pickModelSelection } from "@t3tools/shared/model";
 
 import { getCustomModelOptionsByInstance } from "~/modelSelection";
 import { isProviderInstancePickerReady, providerInstanceEntriesFor } from "~/providerInstances";
+import { useInCatalogOrder } from "~/state/environmentOrder";
 import { useEnvironmentProviders, useEnvironments } from "~/state/environments";
 import { EMPTY_SERVER_PROVIDERS } from "~/state/server";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
@@ -41,7 +42,7 @@ export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly deskt
   const serverSettings = useScopedSettings();
   const updateServerSettings = useUpdateScopedSettings();
   const sideChatModel = useClientSettings((settings) => settings.sideChatDefaultModelSelection);
-  const { environments } = useEnvironments();
+  const environments = useInCatalogOrder(useEnvironments().environments);
   const providersByEnvironment = useEnvironmentProviders();
   const environment = environments.find((candidate) => candidate.serverConfig);
   const providers = environment
