@@ -124,6 +124,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#349 の区切り 6: 数式・引用・HTML の前後で脚注を保つ](upstream-ledger/syy3-349-6.md)
 - [#349 の区切り 7: `$` を含むファイルのリンクと `@pierre/words` の更新](upstream-ledger/syy3-349-7.md)
 - [#349 の区切り 8: 画像の大きさの記録と、レビューの軽い直し](upstream-ledger/syy3-349-8.md)
+- [#349 の区切り 9: 長い Markdown の見出しリンクと、残りの機能の抜け](upstream-ledger/syy3-349-9.md)
 - [#350 作業ログとコマンド出力の表示を直す（区切り A）](upstream-ledger/syy3-350.md)
 - [#350 作業ログとコマンド出力の表示を直す（区切り C）](upstream-ledger/syy3-350-3.md)
 - [#350 作業ログの状態と展開した行の表示を直す（区切り B）](upstream-ledger/syy3-350-2.md)
