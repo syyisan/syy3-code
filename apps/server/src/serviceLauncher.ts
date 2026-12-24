@@ -724,6 +724,7 @@ async function startOnlineDatabaseBackup(
   baseDir: string,
   pending: PendingServiceUpdate,
   signal: AbortSignal,
+  log: (line: string) => void,
   probe: Partial<BackupSpaceProbe> = {},
 ): Promise<(() => Promise<void>) | undefined> {
   if (!isBackupName(pending.id)) return undefined;
@@ -767,7 +768,7 @@ async function startOnlineDatabaseBackup(
     await discardStaging();
     // A stop aborts the copy; the offline backup then sees the abort and leaves the update pending.
     if (signal.aborted) return undefined;
-    process.stderr.write(
+    log(
       `[service-launcher] Copying the database while the server runs failed; backing it up offline: ${cause instanceof Error ? cause.message : String(cause)}\n`,
     );
     return undefined;
@@ -775,7 +776,7 @@ async function startOnlineDatabaseBackup(
   let snapshot: InstanceType<typeof NodeSqlite.DatabaseSync> | undefined;
   let dbPath = pending.dbPath;
   const mainCopy = databaseBackupFile(stagingDir, "");
-  let originalSize: number;
+  let snapshotSize: number;
   const release = () => {
     try {
       snapshot?.close();
@@ -791,11 +792,23 @@ async function startOnlineDatabaseBackup(
     if (mode.toLowerCase() !== "wal") throw new Error(`journal_mode is ${mode}, not wal.`);
     snapshot.exec("BEGIN");
     snapshot.prepare("SELECT count(*) FROM sqlite_schema").get();
+    const startedAt = performance.now();
+    log(
+      "[service-launcher] Backing up the database before the update. The server keeps running until the copy finishes.\n",
+    );
     if (clone) await checkpointUpToSnapshot(NodeSqlite.DatabaseSync, dbPath, signal);
-    originalSize = (await NodeFSP.stat(dbPath)).size;
+    // A checkpoint mid-copy can truncate the file to the snapshot's page count when a vacuum shrank it.
+    const pages = snapshot
+      .prepare("SELECT page_count * page_size AS bytes FROM pragma_page_count, pragma_page_size")
+      .get();
+    snapshotSize = Math.min((await NodeFSP.stat(dbPath)).size, Number(pages?.bytes));
     // The space check only covers a clone, so a failed one must not become a full copy here.
     await copyWithoutOpening(dbPath, mainCopy, signal, clone ? ["--reflink=always"] : []);
     await syncFile(mainCopy);
+    signal.throwIfAborted();
+    log(
+      `[service-launcher] Copied the database in ${((performance.now() - startedAt) / 1000).toFixed(1)}s. Stopping the server to finish the update.\n`,
+    );
   } catch (cause) {
     release();
     return fallBack(cause);
@@ -810,7 +823,7 @@ async function startOnlineDatabaseBackup(
       await syncFile(walCopy);
       release();
       // The WAL can supply both page one and the latest event even if older pages are missing.
-      if ((await NodeFSP.stat(mainCopy)).size < originalSize) {
+      if ((await NodeFSP.stat(mainCopy)).size < snapshotSize) {
         throw new Error("The database copy is shorter than the original.");
       }
       const live = databaseHead(dbPath);
@@ -2063,6 +2076,7 @@ export class Launcher {
       this.#baseDir,
       pending,
       this.#stopSignal.signal,
+      (line) => this.#log(line),
       this.#backupSpaceProbe,
     ).catch(() => undefined);
     this.#child = null;
