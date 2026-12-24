@@ -244,6 +244,10 @@ update back; on Windows it can stop the update from replacing the CLI. A failed
 update is retried once, a day later. If you connect OpenCode through its own
 local server, restart that server yourself to use the new version.
 
+Leave this setting off if you installed a CLI at a version you chose. An
+automatic update moves CLIs installed with npm, bun, pnpm, or Volta to the latest
+release, even when you picked an older one.
+
 ## Mobile updates
 
 To update an environment from your phone, open **Settings → Environments** and

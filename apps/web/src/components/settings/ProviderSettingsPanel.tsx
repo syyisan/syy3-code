@@ -1180,7 +1180,7 @@ export function EnvironmentProviderSettings({
           {...searchableSetting("provider-auto-update")}
           settingKeys={["autoUpdateProviders"]}
           description={gt(
-            "Install newer provider CLIs when no agent is working. Needs provider update checks; pinned or manually installed CLIs are left alone.",
+            "Install newer provider CLIs when no agent is working. Needs provider update checks. Manually installed CLIs are left alone. Leave this off if you installed a CLI at a version you chose.",
           )}
           control={
             <Switch
