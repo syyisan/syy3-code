@@ -55,7 +55,8 @@ import {
 import { environmentThreadDetails, environmentThreadShells, threadFamilies } from "./threads";
 import { waitForAtomValue } from "./waitForAtomValue";
 import { m } from "../i18n/messages";
-import { isShownUnderParent, quietThreadShellList } from "@t3tools/client-runtime/state/threads";
+import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
+import { quietThreadShellList } from "@t3tools/client-runtime/state/threads";
 
 const EMPTY_THREAD_REFS: ReadonlyArray<ScopedThreadRef> = Object.freeze([]);
 const EMPTY_VISIBLE_TURN_ITEMS: ReadonlyArray<OrchestrationV2ProjectedTurnItem> = Object.freeze([]);
@@ -549,20 +550,9 @@ export function readThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
 }
 
-/**
- * Visible threads now, without those the sidebar shows under their parent, so opening a project
- * never lands on one.
- */
+/** Visible threads now that search can list, so opening a project lands on a top-level one. */
 export function readListedThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
-  const delegatedUnderParent = readDelegatedUnderParent();
-  return readVisibleThreadShells().filter(
-    (thread) =>
-      !isShownUnderParent(
-        { environmentId: thread.environmentId, threadId: thread.id },
-        thread.lineage,
-        delegatedUnderParent,
-      ),
-  );
+  return filterSearchableThreads(readVisibleThreadShells());
 }
 
 export function readDelegatedUnderParent(): ReadonlySet<string> {

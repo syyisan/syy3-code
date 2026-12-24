@@ -61,7 +61,7 @@ function shell(
   };
 }
 
-it("ranks thread mentions like the palette and leaves out subagent threads", () => {
+it("ranks thread mentions like the palette and leaves out subagent, delegated and moved threads", () => {
   const items = matchComposerThreadItems({
     shells: [
       shell("newer-mid-word", "Remodel the settings page", {
@@ -73,6 +73,22 @@ it("ranks thread mentions like the palette and leaves out subagent threads", () 
           rootThreadId: ThreadId.make("word"),
           parentThreadId: ThreadId.make("word"),
           relationshipToParent: "subagent",
+        },
+      }),
+      shell("remote-delegate", "Model task", {
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("env-parent"),
+          threadId: ThreadId.make("parent"),
+          title: "Model task",
+        },
+      }),
+      shell("departed", "Model handoff", {
+        handoff: {
+          handoffId: "h-1",
+          state: "departed",
+          environmentId: EnvironmentId.make("env-dest"),
+          label: "Dest",
+          threadId: ThreadId.make("dest"),
         },
       }),
       shell("other-environment", "Model docs", { environmentId: EnvironmentId.make("env-other") }),
