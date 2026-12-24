@@ -30,7 +30,10 @@ import * as InstallerProcess from "./installerProcess.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
-import { makeProviderMaintenanceCommandCoordinator } from "./providerMaintenanceCommandCoordinator.ts";
+import {
+  makeProviderMaintenanceCommandCoordinator,
+  recordInstaller,
+} from "./providerMaintenanceCommandCoordinator.ts";
 import {
   enrichProviderSnapshotWithVersionAdvisory,
   HOMEBREW_UPDATE_LOCK_KEY,
@@ -134,6 +137,8 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
     readonly args: ReadonlyArray<string>;
     readonly env?: NodeJS.ProcessEnv;
     readonly homebrew: boolean;
+    readonly lockKey: string;
+    readonly installation: ProviderInstallationGate.LocatedInstallation | null;
     readonly onProgress?: (line: string) => Effect.Effect<void>;
   }) {
     const collectCommandResult = Effect.fn("ProviderMaintenanceRunner.collectCommandResult")(
@@ -185,6 +190,11 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
             ),
           );
         yield* Effect.addFinalizer(() => child.cleanUp);
+        yield* recordInstaller({
+          pid: child.pid,
+          lockKey: input.lockKey,
+          installation: input.installation,
+        });
 
         const pendingProgress = yield* Ref.make<string | null>(null);
         const onProgress = input.onProgress;
@@ -416,6 +426,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
   const runMaintenanceCommand = (
     update: ProviderMaintenanceCommandAction,
     onProgress: (line: string) => Effect.Effect<void>,
+    installation: ProviderInstallationGate.LocatedInstallation | null,
   ) =>
     runProviderMaintenanceCommandWithSpawner({
       spawn,
@@ -423,6 +434,8 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
       command: update.executable,
       args: update.args,
       homebrew: update.lockKey === HOMEBREW_UPDATE_LOCK_KEY,
+      lockKey: update.lockKey,
+      installation,
       onProgress,
       ...(update.env ? { env: update.env } : {}),
     });
@@ -830,6 +843,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                         const commandResult = yield* runMaintenanceCommand(
                           command,
                           setRunningMessage,
+                          ProviderInstallationGate.installingIdentity(fresh),
                         );
                         // Still inside the gate, so no session opens on a service about to restart.
                         // It can end work of another client that T3 cannot see, so an automatic update

@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - The installer record is a file other server processes read.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -44,7 +47,11 @@ import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import * as InstallerProcess from "./installerProcess.ts";
 import * as ModelManifest from "./ModelManifest.ts";
-import { machineHasWork, workLease } from "./providerMaintenanceCommandCoordinator.ts";
+import {
+  machineHasWork,
+  machineLockFile,
+  workLease,
+} from "./providerMaintenanceCommandCoordinator.ts";
 import * as ProviderMaintenanceRunner from "./providerMaintenanceRunner.ts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import {
@@ -146,9 +153,10 @@ function mockHandle(result: {
   readonly code?: number;
   readonly exitCode?: Effect.Effect<ChildProcessSpawner.ExitCode>;
   readonly kill?: () => Effect.Effect<void>;
+  readonly pid?: number;
 }) {
   return ChildProcessSpawner.makeHandle({
-    pid: ChildProcessSpawner.ProcessId(1),
+    pid: ChildProcessSpawner.ProcessId(result.pid ?? 1),
     exitCode: result.exitCode ?? Effect.succeed(ChildProcessSpawner.ExitCode(result.code ?? 0)),
     isRunning: Effect.succeed(false),
     kill: result.kill ?? (() => Effect.void),
@@ -173,6 +181,7 @@ function layerMockSpawner(
     readonly code?: number;
     readonly exitCode?: Effect.Effect<ChildProcessSpawner.ExitCode>;
     readonly kill?: () => Effect.Effect<void>;
+    readonly pid?: number;
   },
 ) {
   return Layer.succeed(
@@ -660,6 +669,39 @@ describe("providerMaintenanceRunner", () => {
               ),
             };
           }),
+        ),
+      ),
+    );
+  });
+
+  it.effect("records its running installer for servers that start before it ends", () => {
+    const lockKey = `test:${NodeCrypto.randomUUID()}`;
+    const record = `${machineLockFile(lockKey)}.installer`;
+    const seen: boolean[] = [];
+    return Effect.gen(function* () {
+      const { registry } = yield* makeRegistry(baseProvider);
+      const updater = yield* makeTestRunner({
+        ...registry,
+        getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
+          Effect.succeed({
+            ...lifecycleFor(provider),
+            update: { command: "codex update", executable: "codex", args: ["update"], lockKey },
+          }),
+      });
+      yield* updater.updateProvider(CODEX_DRIVER);
+      assert.deepStrictEqual([...seen, NodeFS.existsSync(record)], [true, false]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner(() => ({
+            pid: process.pid,
+            exitCode: Effect.sync(() => {
+              seen.push(NodeFS.existsSync(record));
+              return ChildProcessSpawner.ExitCode(0);
+            }),
+          })),
         ),
       ),
     );
