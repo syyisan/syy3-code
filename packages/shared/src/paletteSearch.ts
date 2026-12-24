@@ -2626,7 +2626,7 @@ function messageMatchWeight(hits: number): number {
 
 const USER_MESSAGE_SOURCE_BOOST = 1.35;
 
-/** `withoutTitleMatches` reserves message rows for threads with a better match in their messages. */
+/** `withoutTitleMatches` leaves out threads the palette already lists, so message rows go to others. */
 export function rankMessageMatches<
   T extends {
     readonly source?: "user" | "assistant";
@@ -2648,10 +2648,11 @@ export function rankMessageMatches<
       // Older servers send no quality; their matches count as words.
       const quality = match.quality ?? 1;
       const matchTier = isMessagePhraseMatch(quality) ? 2 : quality >= MESSAGE_PREFIX ? 1 : 0;
-      if (options?.withoutTitleMatches) {
-        const titleMatch = scoreThreadSearch(normalizedQuery, subject, now, { picks: false });
-        if (titleMatch !== null && (matchTier < 2 || isWholeNameMatch(titleMatch.quality)))
-          return [];
+      if (
+        options?.withoutTitleMatches &&
+        scoreThreadSearch(normalizedQuery, subject, now, { picks: false }) !== null
+      ) {
+        return [];
       }
       const sourceBoost = match.source === "user" ? USER_MESSAGE_SOURCE_BOOST : 1;
       return [

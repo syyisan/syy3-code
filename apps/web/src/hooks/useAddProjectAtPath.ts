@@ -4,6 +4,7 @@ import {
   findProjectByPath,
   inferProjectTitleFromPath,
   isExplicitRelativeProjectPath,
+  isUnrepresentablePickedProjectPath,
   isUnsupportedWindowsProjectPath,
   resolveProjectPathForDispatch,
 } from "@t3tools/client-runtime/state/projects";
@@ -36,6 +37,8 @@ export interface AddProjectAtPathInput {
   readonly rawCwd: string;
   readonly platform: string;
   readonly currentProjectCwd: string | null;
+  /** A native or WSL picker returned this physical folder instead of typed text. */
+  readonly pathSource?: "typed" | "picked";
 }
 
 export type AddProjectPathResolution =
@@ -44,8 +47,22 @@ export type AddProjectPathResolution =
   | { readonly kind: "invalid"; readonly message: string };
 
 export function resolveAddProjectPath(
-  input: Pick<AddProjectAtPathInput, "rawCwd" | "platform" | "currentProjectCwd">,
+  input: Pick<AddProjectAtPathInput, "rawCwd" | "platform" | "currentProjectCwd" | "pathSource">,
 ): AddProjectPathResolution {
+  // The trimmed path would name the folder's sibling and open or create the wrong project.
+  if (
+    input.pathSource === "picked" &&
+    isUnrepresentablePickedProjectPath(input.rawCwd, input.platform)
+  ) {
+    return {
+      kind: "invalid",
+      message: m(
+        msg(
+          "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
+        ),
+      ),
+    };
+  }
   const trimmed = input.rawCwd.trim();
   if (isUnsupportedWindowsProjectPath(trimmed, input.platform)) {
     return {

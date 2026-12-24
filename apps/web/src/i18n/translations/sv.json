@@ -13880,5 +13880,7 @@
   "ada62b41d24cfd85": "{count, plural, one {{count}+ filer} other {{count}+ filer}}",
   "fe099d9be146c2af": "{count, plural, one {Lossa {count} tråd?} other {Lossa {count} trådar?}}",
   "53ea14bd731b00dd": "Det här flyttar dessa trådar från dina fästa trådar.",
-  "caaba3154aaea948": "Ärende"
+  "caaba3154aaea948": "Ärende",
+  "caaba3154aaea948": "Ärende",
+  "49bebc42afdc9546": "Mappnamnet slutar med ett blanktecken som inte kan bevaras i en projektsökväg. Byt namn på mappen och välj den igen."
 }

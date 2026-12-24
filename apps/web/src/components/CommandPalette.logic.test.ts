@@ -301,6 +301,56 @@ describe("buildThreadActionItems", () => {
     ]);
   });
 
+  it.each([
+    { query: "schema check", partial: "Schema for the check run" },
+    { query: "検索 一致", partial: "検索の順位と一致の表示" },
+  ])(
+    "keeps every row in place when a late message match holds $query as typed",
+    ({ query, partial }) => {
+      const action = {
+        kind: "action" as const,
+        value: "action:schema",
+        searchTerms: [`Open ${query} settings`],
+        title: `Open ${query} settings`,
+        icon: null,
+        run: async () => undefined,
+      };
+      const [listed, open, phrase] = buildThreadActionItems({
+        threads: [
+          makeThread({ id: ThreadId.make("listed"), title: partial }),
+          makeThread({ id: ThreadId.make("open"), title: query }),
+          makeThread({ id: ThreadId.make("phrase"), title: "Other work" }),
+        ],
+        projectByKey: new Map(),
+        icon: null,
+        runThread: async () => undefined,
+      });
+      // The open thread's row: Enter on it goes nowhere.
+      const threadSearchItems = [listed!, { ...open!, secondary: true }];
+      const values = (threadMessageItems: ReadonlyArray<typeof phrase & {}>) =>
+        filterCommandPaletteGroups({
+          activeGroups: [{ value: "actions", label: "Actions", items: [action] }],
+          query,
+          isInSubmenu: false,
+          projectSearchItems: [],
+          threadSearchItems,
+          threadMessageItems,
+        }).flatMap((group) => group.items.map((item) => item.value));
+
+      const before = values([]);
+      expect(before).toHaveLength(3);
+      expect(before[0]).not.toBe(open!.value);
+      const heldAsTyped = (item: typeof phrase & {}) => ({
+        ...item,
+        threadContentMatch: { source: "user" as const, snippet: query, query, quality: 1.25 },
+      });
+      expect(values([heldAsTyped(phrase!), heldAsTyped(listed!)])).toEqual([
+        ...before,
+        phrase!.value,
+      ]);
+    },
+  );
+
   it("keeps an active thread first while its title is typed, above settings and actions", () => {
     const now = Date.parse("2026-10-23T00:00:00.000Z");
     const action = (value: string, title: string, searchTerms: string[] = [title]) => ({

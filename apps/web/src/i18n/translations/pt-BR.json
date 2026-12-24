@@ -13872,5 +13872,7 @@
   "ada62b41d24cfd85": "{count, plural, one {{count}+ arquivos} other {{count}+ arquivos}}",
   "fe099d9be146c2af": "{count, plural, one {Desafixar {count} thread?} other {Desafixar {count} threads?}}",
   "53ea14bd731b00dd": "Essas threads sairão da seção de fixadas.",
-  "caaba3154aaea948": "Issue"
+  "caaba3154aaea948": "Issue",
+  "caaba3154aaea948": "Issue",
+  "49bebc42afdc9546": "O nome desta pasta termina com um caractere em branco que os caminhos de projeto não podem manter. Renomeie a pasta e selecione-a novamente."
 }

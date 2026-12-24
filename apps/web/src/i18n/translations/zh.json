@@ -13891,5 +13891,7 @@
   "ada62b41d24cfd85": "{count, plural, other {{count}+ 个文件}}",
   "fe099d9be146c2af": "{count, plural, other {取消置顶 {count} 个会话？}}",
   "53ea14bd731b00dd": "这会将这些会话移出置顶区域。",
-  "caaba3154aaea948": "issue"
+  "caaba3154aaea948": "issue",
+  "caaba3154aaea948": "issue",
+  "49bebc42afdc9546": "文件夹名称末尾有空白字符，项目路径无法保留这些字符。请重命名文件夹后重新选择。"
 }

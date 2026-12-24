@@ -13819,5 +13819,7 @@
   "ada62b41d24cfd85": "{count, plural, other {파일 {count}+개}}",
   "fe099d9be146c2af": "{count, plural, other {스레드 {count}개의 고정을 해제할까요?}}",
   "53ea14bd731b00dd": "이 스레드들이 고정 섹션에서 빠집니다.",
-  "caaba3154aaea948": "이슈"
+  "caaba3154aaea948": "이슈",
+  "caaba3154aaea948": "이슈",
+  "49bebc42afdc9546": "이 폴더 이름 끝에 공백 문자가 있습니다. 프로젝트 경로에는 끝의 공백을 유지할 수 없습니다. 폴더 이름을 바꾼 후 다시 선택하세요."
 }

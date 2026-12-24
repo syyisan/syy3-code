@@ -13871,5 +13871,7 @@
   "ada62b41d24cfd85": "{count, plural, one {{count}+ Dateien} other {{count}+ Dateien}}",
   "fe099d9be146c2af": "{count, plural, one {{count} Thread loslösen?} other {{count} Threads loslösen?}}",
   "53ea14bd731b00dd": "Dadurch werden diese Threads aus deinem Bereich „Angeheftet“ entfernt.",
-  "caaba3154aaea948": "Issue"
+  "caaba3154aaea948": "Issue",
+  "caaba3154aaea948": "Issue",
+  "49bebc42afdc9546": "Der Ordnername endet mit einem Leerzeichen oder einem anderen Leerraumzeichen. Projektpfade können diese Zeichen am Ende nicht beibehalten. Benenne den Ordner um und wähle ihn erneut aus."
 }

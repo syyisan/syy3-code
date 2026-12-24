@@ -13777,5 +13777,7 @@
   "ada62b41d24cfd85": "{count, plural, other {{count}+ 個のファイル}}",
   "fe099d9be146c2af": "{count, plural, other {{count} 件のスレッドのピン留めを解除しますか？}}",
   "53ea14bd731b00dd": "これらのスレッドがピン留めセクションから移動します。",
-  "caaba3154aaea948": "Issue"
+  "caaba3154aaea948": "Issue",
+  "caaba3154aaea948": "Issue",
+  "49bebc42afdc9546": "このフォルダー名の末尾に空白文字があります。プロジェクトパスでは末尾の空白を保持できません。フォルダー名を変更してから、もう一度選択してください。"
 }
