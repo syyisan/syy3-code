@@ -1,5 +1,6 @@
 {
-  "d8e8a7f51ed0fb28": "Claude started without these MCP servers because one of them never finished connecting: {servers}",
+  "dde180accbcfcc4c": "Starting a new conversation stopped this background work: {work}",
+  "ec868c8538b5c31d": "Claude started without these MCP servers because one of them never finished connecting: {servers}. To use them again, fix or turn off the server that can't connect. Then let this thread sit idle for a few minutes with no background work, and send a message.",
   "6f46be43ee7227b0": "Reverting files recreated this thread's worktree. Files that could not be put back were kept in {folder}. Copy what you still need into the worktree, then delete that folder.",
   "34d1a65bf2a3f005": "Codex was updated. If a tool failed, wait for your other Codex threads to finish, then send another message.",
   "29987bd71cde67a7": "This worktree was made without {repositories}. {reason}",

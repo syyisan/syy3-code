@@ -3907,6 +3907,172 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a queued new conversation asks the session it ends to report its background work", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:queued-fresh");
+    const now = yield* DateTime.now;
+    const sessionId = ProviderSessionId.make("session:queued-fresh");
+    const providerThreadId = ProviderThreadId.make("provider-thread:queued-fresh");
+    const runId = RunId.make("run:queued-fresh");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-queued-fresh"),
+      threadId,
+      projectId: ProjectId.make("project:queued-fresh"),
+      title: "Queued fresh",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const run = {
+      id: runId,
+      threadId,
+      ordinal: 1,
+      providerInstanceId: instanceId,
+      modelSelection,
+      providerThreadId,
+      userMessageId: MessageId.make("message:queued-fresh"),
+      rootNodeId: NodeId.make("node:queued-fresh"),
+      activeAttemptId: null,
+      status: "running" as const,
+      requestedAt: now,
+      startedAt: now,
+      completedAt: null,
+      checkpointId: null,
+      contextHandoffId: null,
+    };
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("queued-fresh:session"),
+          type: "provider-session.attached",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: sessionId,
+            driver: adapter.driver,
+            providerInstanceId: instanceId,
+            status: "ready",
+            cwd: "/repo",
+            model: modelSelection.model,
+            capabilities: {
+              ...CodexProviderCapabilitiesV2,
+              sessions: {
+                ...CodexProviderCapabilitiesV2.sessions,
+                supportsMultipleProviderThreadsPerSession: false,
+              },
+            },
+            createdAt: now,
+            updatedAt: now,
+            lastError: null,
+          },
+        },
+        {
+          id: EventId.make("queued-fresh:provider-thread"),
+          type: "provider-thread.updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: providerThreadId,
+            driver: adapter.driver,
+            providerInstanceId: instanceId,
+            providerSessionId: sessionId,
+            appThreadId: threadId,
+            ownerNodeId: null,
+            nativeThreadRef: {
+              driver: adapter.driver,
+              nativeId: "native:queued-fresh",
+              strength: "strong",
+            },
+            nativeConversationHeadRef: null,
+            status: "idle",
+            firstRunOrdinal: 1,
+            lastRunOrdinal: 1,
+            handoffIds: [],
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            pendingBackgroundTasks: [
+              { taskId: "dev-server", kind: "command", description: "vite dev" },
+            ],
+          },
+        },
+        {
+          id: EventId.make("queued-fresh:thread"),
+          type: "thread.metadata-updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            ...(yield* projections.getThread(threadId)),
+            activeProviderThreadId: providerThreadId,
+          },
+        },
+        {
+          id: EventId.make("queued-fresh:run"),
+          type: "run.created",
+          threadId,
+          runId,
+          occurredAt: now,
+          payload: run,
+        },
+      ],
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send-queued-fresh"),
+      threadId,
+      messageId: MessageId.make("message:queued-fresh-next"),
+      text: "Start over",
+      attachments: [],
+      freshContext: true,
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("queued-fresh:run-completed"),
+          type: "run.updated",
+          threadId,
+          runId,
+          occurredAt: now,
+          payload: { ...run, status: "completed", completedAt: now },
+        },
+      ],
+    });
+    yield* orchestrator.dispatch({
+      type: "queue.resume",
+      commandId: CommandId.make("resume-queued-fresh"),
+      threadId,
+    });
+
+    const detaches = yield* sql<{ readonly payload: string }>`
+      SELECT payload_json AS payload FROM orchestration_v2_effect_outbox
+      WHERE thread_id = ${threadId} AND effect_type = 'provider-session.detach'
+    `;
+    assert.deepEqual(
+      detaches.map(({ payload }) => JSON.parse(payload)),
+      [
+        {
+          type: "provider-session.detach",
+          providerSessionId: sessionId,
+          detail: "Started a fresh session.",
+          reportStoppedWork: true,
+        },
+      ],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a message waits for the worktree a launch is still preparing", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

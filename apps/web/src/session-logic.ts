@@ -20,6 +20,7 @@ import {
 import { extractToolActivityPresentation } from "@t3tools/client-runtime/work-log/tool-presentation";
 import { classifyToolActivity, collectToolFilePaths } from "@t3tools/shared/toolActivity";
 import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
+import { backgroundWorkStoppedNames } from "@t3tools/shared/backgroundWorkStopped";
 import { mcpServersLeftOutNames } from "@t3tools/shared/mcpServersLeftOut";
 import { worktreeSetAsideFolder } from "@t3tools/shared/worktreeSetAside";
 import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivityCopy";
@@ -512,6 +513,7 @@ function projectedWorkEntry(
     case "system_notice": {
       const setAsideFolder = worktreeSetAsideFolder(item.message);
       const leftOutMcpServers = mcpServersLeftOutNames(item.message);
+      const stoppedWork = backgroundWorkStoppedNames(item.message);
       return {
         ...common,
         label: item.windowsSandboxSetup
@@ -541,11 +543,17 @@ function projectedWorkEntry(
                 : leftOutMcpServers
                   ? resolve(
                       msg(
-                        "Claude started without these MCP servers because one of them never finished connecting: {servers}",
+                        "Claude started without these MCP servers because one of them never finished connecting: {servers}. To use them again, fix or turn off the server that can't connect. Then let this thread sit idle for a few minutes with no background work, and send a message.",
                         { servers: leftOutMcpServers },
                       ),
                     )
-                  : item.message,
+                  : stoppedWork !== null
+                    ? resolve(
+                        msg("Starting a new conversation stopped this background work: {work}", {
+                          work: stoppedWork,
+                        }),
+                      )
+                    : item.message,
         ...(item.level === "info" ? {} : { sourceActivityKind: "runtime.warning" }),
       };
     }

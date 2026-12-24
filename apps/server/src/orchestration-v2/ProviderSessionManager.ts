@@ -1,3 +1,4 @@
+import { backgroundWorkStoppedMessage } from "@t3tools/shared/backgroundWorkStopped";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -62,6 +63,7 @@ import {
   awaitingProviderThreadId,
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
+  cancelledWorkName,
   latestStartedRun,
   mergeRestartCancelledBackgroundWork,
 } from "./RestartBackgroundNote.ts";
@@ -288,6 +290,8 @@ export interface ProviderSessionManagerV2Shape {
     readonly threadId: ThreadId;
     readonly detail?: string;
     readonly revokeMcpCredential?: boolean;
+    /** Tells the user which background work ends with the session, without waking the agent. */
+    readonly reportStoppedWork?: boolean;
     readonly handoffProviderThread?: OrchestrationV2ProviderThread;
   }) => Effect.Effect<void, ProviderSessionManagerV2Error>;
   /**
@@ -1169,7 +1173,10 @@ export const layerWithOptions = (
           readonly entry: LiveSessionEntry;
           readonly reason: ProviderSessionReleaseReason;
           readonly detachedThreadId?: ThreadId;
+          readonly reportStoppedWork?: boolean;
         }) {
+          const recordsLostWork =
+            input.reason === "runtime_error" || input.reportStoppedWork === true;
           if (
             input.reason === "server_shutdown" ||
             input.entry.runtime.backgroundTasksEndWithProcess !== true
@@ -1187,15 +1194,14 @@ export const layerWithOptions = (
             );
             // Read before subscribers fail: a run's consumer may end this work first.
             const openItems =
-              input.reason === "runtime_error" && sessionThreads.length > 0
+              recordsLostWork && sessionThreads.length > 0
                 ? (yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
                     turnItemTypes: lostWorkItemTypes,
                     turnItemStatuses: activeTurnItemStatuses,
                   })).turnItems
                 : [];
             for (const providerThread of sessionThreads) {
-              const noteLostWork =
-                input.reason === "runtime_error" && providerThread.ownerNodeId === null;
+              const noteLostWork = recordsLostWork && providerThread.ownerNodeId === null;
               released.push({
                 threadId,
                 providerSessionId,
@@ -1435,12 +1441,15 @@ export const layerWithOptions = (
 
       // Like restart recovery: an unexpected exit records the work it cancelled on the run that
       // started it and wakes that run, so the agent restarts awaited work instead of waiting on it.
+      // Work the user's own new conversation ended is recorded too, but shown to the user instead:
+      // a wake would take turns outside that conversation.
       const writeReleasedWorkNote = Effect.fn("ProviderSessionManager.writeReleasedWorkNote")(
         function* (
           released: Pick<
             ReleasedProviderThread,
             "threadId" | "providerSessionId" | "providerThreadId" | "lostTasks" | "lostItems"
           >,
+          tellUser = false,
         ) {
           const { threadId, providerSessionId, lostTasks, lostItems } = released;
           if (lostTasks.length === 0 && lostItems.length === 0) return;
@@ -1492,6 +1501,42 @@ export const layerWithOptions = (
                 ),
               },
             });
+            if (tellUser) {
+              events.push({
+                id: yield* idAllocator.allocate.event({ threadId, providerSessionId }),
+                type: "turn-item.updated",
+                threadId,
+                runId: run.id,
+                providerInstanceId: run.providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  id: idAllocator.derive.runSignalTurnItem({
+                    runId: run.id,
+                    signal: "background-work-stopped",
+                  }),
+                  threadId,
+                  runId: run.id,
+                  nodeId: run.rootNodeId,
+                  providerThreadId: run.providerThreadId,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  // EventSink allocates the real position, after the run's existing items.
+                  ordinal: 0,
+                  type: "system_notice",
+                  status: "completed",
+                  title: "Background work stopped",
+                  message: backgroundWorkStoppedMessage(
+                    mergeRestartCancelledBackgroundWork(work).map(cancelledWorkName),
+                  ),
+                  level: "warning",
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                },
+              });
+              continue;
+            }
             effects.push({
               id: `effect:restart-continuation:${run.id}`,
               commandId: CommandId.make(`command:provider-exit-continuation:${run.id}`),
@@ -1510,6 +1555,7 @@ export const layerWithOptions = (
       const writeReleasedBackgroundWorkEvents = (
         released: ReadonlyArray<ReleasedProviderThread>,
         releasedAt: DateTime.Utc,
+        reportStoppedWork: boolean,
       ) =>
         Effect.forEach(
           released,
@@ -1517,7 +1563,7 @@ export const layerWithOptions = (
             writeReleasedRosterEvents(providerThread).pipe(
               Effect.andThen(writeReleasedToolCallEvents(providerThread, releasedAt)),
               Effect.andThen(writeReleasedSubagentEvents(providerThread, releasedAt)),
-              Effect.andThen(writeReleasedWorkNote(providerThread)),
+              Effect.andThen(writeReleasedWorkNote(providerThread, reportStoppedWork)),
             ),
           { discard: true },
         );
@@ -1529,6 +1575,7 @@ export const layerWithOptions = (
         readonly releasedProviderThreads: ReadonlyArray<ReleasedProviderThread>;
         readonly releasedAt: DateTime.Utc;
         readonly detachedThreadId?: ThreadId;
+        readonly reportStoppedWork?: boolean;
       }) =>
         Effect.all(
           [
@@ -1539,7 +1586,11 @@ export const layerWithOptions = (
               ),
             ),
             Effect.exit(
-              writeReleasedBackgroundWorkEvents(input.releasedProviderThreads, input.releasedAt),
+              writeReleasedBackgroundWorkEvents(
+                input.releasedProviderThreads,
+                input.releasedAt,
+                input.reportStoppedWork === true,
+              ),
             ),
           ],
           { concurrency: 1 },
@@ -1691,6 +1742,7 @@ export const layerWithOptions = (
         readonly reason: ProviderSessionReleaseReason;
         readonly detail?: string;
         readonly detachedThreadId?: ThreadId;
+        readonly reportStoppedWork?: boolean;
         readonly cancelIdleFiber?: boolean;
         readonly onlyIfIdleGeneration?: number;
         readonly keepIfBusyOtherThan?: OwnBusyTurns;
@@ -1706,10 +1758,14 @@ export const layerWithOptions = (
               // @effect-diagnostics-next-line effectFnOpportunity:off
               onSome: (entry) =>
                 Effect.gen(function* () {
-                  const detachedThread =
-                    input.detachedThreadId === undefined
+                  const detachedThread = {
+                    ...(input.detachedThreadId === undefined
                       ? {}
-                      : { detachedThreadId: input.detachedThreadId };
+                      : { detachedThreadId: input.detachedThreadId }),
+                    ...(input.reportStoppedWork === undefined
+                      ? {}
+                      : { reportStoppedWork: input.reportStoppedWork }),
+                  };
                   const releasedProviderThreads = yield* readReleasedProviderThreads({
                     entry,
                     reason: input.reason,
@@ -4048,6 +4104,9 @@ export const layerWithOptions = (
                 providerSessionId: input.providerSessionId,
                 reason: "manual_shutdown",
                 ...(input.detail === undefined ? {} : { detail: input.detail }),
+                ...(input.reportStoppedWork === undefined
+                  ? {}
+                  : { reportStoppedWork: input.reportStoppedWork }),
                 detachedThreadId: input.threadId,
               });
               return;
