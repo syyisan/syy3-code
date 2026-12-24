@@ -231,6 +231,7 @@ function makeRegistry(
       rebuildMissingAndRefresh: Ref.get(providersRef),
       applySecretAndRefresh: () => Ref.get(providersRef),
       prepareUpdate: () => Effect.void,
+      finishUpdate: () => Effect.void,
       refreshAfterUpdate: () => {
         const version = options?.installedVersionAfterUpdate;
         if (version === undefined) {
@@ -642,6 +643,7 @@ describe("providerMaintenanceRunner", () => {
       const releaseArm = Deferred.makeUnsafe<void>();
       const intelQueued = Deferred.makeUnsafe<void>();
       const spawnedExecutables: Array<string> = [];
+      const prepared: Array<ReadonlyArray<ProviderInstanceId>> = [];
       return Effect.gen(function* () {
         const { registry, providersRef } = yield* makeRegistry(
           [
@@ -663,6 +665,7 @@ describe("providerMaintenanceRunner", () => {
           ...registry,
           getProviderMaintenanceCapabilitiesForInstance: (id) =>
             Effect.succeed(capabilitiesFor(id)),
+          prepareUpdate: (instanceIds) => Effect.sync(() => void prepared.push(instanceIds)),
           setProviderMaintenanceActionState: Effect.fn(
             "providerMaintenanceRunner.test.trackIntelQueued",
           )(function* (input) {
@@ -707,6 +710,8 @@ describe("providerMaintenanceRunner", () => {
           "/opt/homebrew/bin/brew",
           "/usr/local/bin/brew",
         ]);
+        // The other prefix keeps its own binary, so its helpers and servers stay up.
+        assert.deepStrictEqual(prepared, [[ARM_1, ARM_2], [INTEL]]);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -1619,6 +1624,10 @@ describe("providerMaintenanceRunner", () => {
         ...registry,
         prepareUpdate: (instanceIds) =>
           Effect.sync(() => log.push(`prepared ${instanceIds.join(",")}`)),
+        finishUpdate: (instanceId) =>
+          Effect.sleep("1 minute").pipe(
+            Effect.andThen(Effect.sync(() => log.push(`service replaced for ${instanceId}`))),
+          ),
       });
       const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
 
@@ -1637,6 +1646,7 @@ describe("providerMaintenanceRunner", () => {
         )
         .pipe(Effect.forkScoped);
       yield* TestClock.adjust("1 minute");
+      yield* TestClock.adjust("1 minute");
       yield* Fiber.join(update);
       yield* Fiber.join(shared);
       yield* Fiber.join(other);
@@ -1645,6 +1655,7 @@ describe("providerMaintenanceRunner", () => {
         `prepared ${CODEX_INSTANCE_ID},${CODEX_WORK_INSTANCE_ID}`,
         "other driver ran",
         "update command exited",
+        `service replaced for ${CODEX_INSTANCE_ID}`,
         "shared installation ran",
       ]);
     }).pipe(
