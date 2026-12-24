@@ -20,8 +20,10 @@ import {
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as GitManager from "../../../git/GitManager.ts";
@@ -48,6 +50,7 @@ import {
 } from "../../../sourceControl/threadPullRequests.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as TaskFolders from "../../../workspace/TaskFolders.ts";
+import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
 import * as McpClientInput from "../../McpClientInput.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -348,6 +351,9 @@ const make = Effect.gen(function* () {
   const pullRequests = yield* PullRequestService.PullRequestService;
   const pullRequestSync = yield* PullRequestSyncReactor.PullRequestSyncReactor;
   const git = yield* GitManager.GitManager;
+  const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
 
   const projects = yield* ProjectService.ProjectService;
   const random = yield* SecureRandom.SecureRandom;
@@ -394,6 +400,29 @@ const make = Effect.gen(function* () {
     pullRequests
       .addressedProject(thread.projectId)
       .pipe(Effect.mapError((cause) => new Failure({ cause })));
+
+  // A multi-repository project's folder is usually not a repository itself, so the PR opens from
+  // the one repository the thread works in there.
+  const pullRequestCwd = Effect.fn("PullRequestsToolkit.pullRequestCwd")(function* (
+    thread: OrchestrationV2ThreadShell,
+    project: OrchestrationProjectShell,
+  ) {
+    const own = thread.worktreePath ?? project.workspaceRoot;
+    if (project.repositoryIdentity != null) return own;
+    // A repository with no remote also has no identity; its PR must not go to a nested one.
+    const ownIsRepository = yield* fileSystem
+      .exists(path.join(own, ".git"))
+      .pipe(Effect.orElseSucceed(() => false));
+    if (ownIsRepository) return own;
+    const repositories = yield* workspaceFolders
+      .forThread({ projectId: thread.projectId, worktreePath: thread.worktreePath })
+      .pipe(
+        Effect.map(({ folders }) => folders.filter((folder) => folder.isGitRepository)),
+        Effect.orElseSucceed(() => []),
+      );
+    // With several, Git's own error for the folder answers: nothing says which one was meant.
+    return repositories.length === 1 ? repositories[0]!.path : own;
+  });
 
   const dispatchFailure =
     (Failure: typeof PullRequestLinkFailedError | typeof PullRequestUnlinkFailedError) =>
@@ -1180,7 +1209,7 @@ const make = Effect.gen(function* () {
         if (project === undefined) {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
-        const cwd = thread.worktreePath ?? project.workspaceRoot;
+        const cwd = yield* pullRequestCwd(thread, project);
         const create = (
           pushHooks?: Parameters<
             GitManager.GitManager["Service"]["createPullRequest"]

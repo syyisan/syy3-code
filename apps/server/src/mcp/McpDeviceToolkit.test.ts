@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DeviceHostUnavailableError,
   DeviceId,
+  DeviceOperationError,
   EnvironmentId,
   ProviderInstanceId,
   ThreadId,
@@ -608,6 +609,61 @@ describe("device targeting across hosts", () => {
         expect(opened).toEqual([]);
       }),
     ),
+  );
+
+  it.effect("keeps the not-found wording when the id is missing because a listing failed", () =>
+    Effect.gen(function* () {
+      const listFailure = new DeviceService.DeviceListFailedError({
+        deviceId: DeviceId.make("Medium_Phone"),
+        hosts: [{ ...macMini, detail: "hub unreachable" }],
+      });
+      const failedState = {
+        ...multiHostState,
+        hostStatuses: {
+          local: { status: "ready" as const },
+          "mac-mini": { status: "failed" as const, detail: "hub unreachable" },
+        },
+      };
+      yield* run(
+        [],
+        ({ opened, call }) =>
+          Effect.gen(function* () {
+            const missing = yield* call("device_open", { deviceId: "Medium_Phone" });
+            expect(missing.isError).toBe(true);
+            expect(text(missing)).toBe(
+              "No device Medium_Phone on any host. 'Mac Mini' (hostId mac-mini) failed to start: hub unreachable Call device_list for current ids.",
+            );
+            const elsewhere = yield* call("device_open", {
+              deviceId: "UDID-1",
+              hostId: "mac-mini",
+            });
+            expect(text(elsewhere)).toBe(
+              "Device UDID-1 is not on 'Mac Mini' (hostId mac-mini). It is on 'This machine' (hostId local); pass that hostId.",
+            );
+            expect(opened).toEqual([]);
+          }),
+        { list: Effect.succeed(failedState), locateDevice: () => Effect.fail(listFailure) },
+      );
+      yield* run(
+        [],
+        ({ call }) =>
+          Effect.gen(function* () {
+            const result = yield* call("device_open", { deviceId: "Pixel_10", hostId: "local" });
+            expect(result.isError).toBe(true);
+            expect(text(result)).toBe("Device Medium_Phone was not found on host local.");
+          }),
+        {
+          open: () =>
+            Effect.fail(
+              new DeviceOperationError({
+                operation: "list",
+                reason: "request_failed",
+                cause: listFailure,
+              }),
+            ),
+        },
+      );
+    }),
   );
 
   it.effect("screenshots an open device by id on whichever host it is on", () =>

@@ -49,10 +49,22 @@ describe("shortcutKeyFromEvent", () => {
 });
 
 describe("resolveEventKeys", () => {
-  it("adds the physical letter when the layout types punctuation there", () => {
-    const keys = resolveEventKeys(event(",", { code: "KeyW" }));
-    expect(keys.has(",")).toBe(true);
+  it("keeps a shortcut symbol typed on a letter key as the symbol, not the letter", () => {
+    const keys = resolveEventKeys(event(",", { code: "KeyW", metaKey: true }));
+    expect([...keys]).toEqual([","]);
+  });
+
+  it("keeps the physical letter for punctuation on a non-Latin layout's letter key", () => {
+    const keys = resolveEventKeys(event("'", { code: "KeyW", ctrlKey: true }));
     expect(keys.has("w")).toBe(true);
+  });
+
+  it("does not add the physical letter for a named key from a layout's navigation layer", () => {
+    const keys = resolveEventKeys(
+      event("ArrowRight", { code: "KeyF", ctrlKey: true, shiftKey: true }),
+    );
+    expect(keys.has("arrowright")).toBe(true);
+    expect(keys.has("f")).toBe(false);
   });
 });
 

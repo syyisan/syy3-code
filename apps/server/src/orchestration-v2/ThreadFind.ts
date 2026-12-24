@@ -8,7 +8,12 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import { searchableMessageSegments, searchablePlanSegments } from "@t3tools/shared/threadFindText";
-import { countThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
+import {
+  countThreadSearchOccurrences,
+  findThreadSearchOccurrences,
+} from "@t3tools/shared/threadSearch";
+import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
+import { questionAnswerEntries } from "@t3tools/shared/questionAnswers";
 import { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Cache from "effect/Cache";
 import * as Data from "effect/Data";
@@ -137,6 +142,66 @@ function countSegments(segments: readonly string[], query: string) {
   return segments.reduce((sum, text) => sum + countThreadSearchOccurrences(text, query), 0);
 }
 
+const WORD_CHARACTER = /[\p{L}\p{N}]/u;
+
+/** How many letters and digits `a` and `b` share walking from `aAt` and `bAt`, skipping the rest. */
+function sharedRun(a: string, aAt: number, b: string, bAt: number, step: 1 | -1): number {
+  let shared = 0;
+  for (;;) {
+    while (a[aAt] !== undefined && !WORD_CHARACTER.test(a[aAt]!)) aAt += step;
+    if (a[aAt] === undefined) return shared;
+    while (b[bAt] !== undefined && !WORD_CHARACTER.test(b[bAt]!)) bAt += step;
+    if (a[aAt] !== b[bAt]) return shared;
+    shared++;
+    aAt += step;
+    bAt += step;
+  }
+}
+
+/**
+ * Where find starts in the start's entry. A search snippet is cut from the
+ * message's source, which the rendered text differs from (markdown marks,
+ * collapsed whitespace, paths shown as labels), so its hit is the rendered one
+ * sharing the most letters and digits on both sides.
+ */
+function startOccurrence(
+  segments: readonly string[],
+  query: string,
+  start: NonNullable<OrchestrationV2SearchThreadInput["start"]>,
+): number {
+  const { near } = start;
+  if (!near) return start.occurrence;
+  // Hits are numbered per segment, but a snippet reads on past a paragraph or heading.
+  const whole = segments.join("\n");
+  const symbolsOnly = !WORD_CHARACTER.test(query);
+  let previousEnd = 0;
+  let best = { occurrence: 0, shared: 0 };
+  let occurrence = 0;
+  let base = 0;
+  for (const text of segments) {
+    const lengths: number[] = [];
+    const offsets = findThreadSearchOccurrences(text, query, lengths);
+    for (const [index, offset] of offsets.entries()) {
+      const at = base + offset;
+      const end = at + lengths[index]!;
+      const current = occurrence++;
+      // Consecutive symbol hits with no letters or digits between them see the
+      // same context on both sides. Score only the first, which wins the tie.
+      if (symbolsOnly) {
+        const sameContext = current > 0 && !WORD_CHARACTER.test(whole.slice(previousEnd, at));
+        previousEnd = end;
+        if (sameContext) continue;
+      }
+      const shared =
+        sharedRun(near.before, near.before.length - 1, whole, at - 1, -1) +
+        sharedRun(near.after, 0, whole, end, 1);
+      if (shared > best.shared) best = { occurrence: current, shared };
+    }
+    base += text.length + 1;
+  }
+  return best.occurrence;
+}
+
 function selectMatch(
   documents: readonly FindDocument[],
   input: Pick<OrchestrationV2SearchThreadInput, "index" | "start" | "offset">,
@@ -228,6 +293,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         query: Schema.optional(Schema.String),
         skills: OrchestrationV2SearchThreadInput.fields.skills,
         theme: OrchestrationV2SearchThreadInput.fields.theme,
+        noneSelectedLabel: OrchestrationV2SearchThreadInput.fields.noneSelectedLabel,
       }),
     ),
   );
@@ -334,7 +400,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       scans: CompletedScans,
       renderedSnapshot: RenderedSnapshot,
     ) {
-      const { threadId, theme } = input;
+      const { threadId, theme, noneSelectedLabel } = input;
       const active = yield* sql<{ cwd: string | null }>`
       SELECT COALESCE(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root) AS cwd
       FROM orchestration_v2_projection_threads t JOIN projection_projects p ON p.project_id = t.project_id
@@ -348,8 +414,10 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         query: input.query,
         skills: input.skills ?? [],
         ...(theme === undefined ? {} : { theme }),
+        ...(noneSelectedLabel === undefined ? {} : { noneSelectedLabel }),
       });
-      const cached = scans.get(cacheKey);
+      // Completed scans keep counts only; a snippet's hit is found in the rendered text.
+      const cached = input.start?.near ? undefined : scans.get(cacheKey);
       if (cached && cached.sequence === (yield* readRevision(cached.sourceThreadIds))) {
         const selected = selectMatch(cached.documents, input);
         scans.delete(cacheKey);
@@ -361,6 +429,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         cwd,
         skills: input.skills ?? [],
         ...(theme === undefined ? {} : { theme }),
+        ...(noneSelectedLabel === undefined ? {} : { noneSelectedLabel }),
       });
       const rendered = renderedSnapshot.current;
       if (
@@ -412,7 +481,21 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
               emptyReplyRunIds.has(row.item.runId),
           ),
       );
-      return { payloads, toolPayloads, cwd, sequence, cacheKey, documentKey, sourceThreadIds };
+      const compactedRunIds = new Set(
+        index.flatMap((row) =>
+          row.item.type === "compaction" && row.item.runId !== null ? [row.item.runId] : [],
+        ),
+      );
+      return {
+        payloads,
+        toolPayloads,
+        compactedRunIds,
+        cwd,
+        sequence,
+        cacheKey,
+        documentKey,
+        sourceThreadIds,
+      };
     },
     (effect) => sql.withTransaction(effect).pipe(NodeSqliteClient.readOnly),
     (effect, input) =>
@@ -441,13 +524,38 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
               (cause) => new ProjectionStoreReadError({ threadId: input.threadId, cause }),
             ),
           );
-        // Answers rendered inside question cards must not appear as separate matches.
+        // An answered question card shows its questions and answers, including an answer sent
+        // during the same run, which must not match again as its own message.
         const foldedAnswerRunIds = new Map<string, OrchestrationV2TurnItem["runId"]>();
+        const answeredCards = new Map<number, RenderedDocument>();
         for (const payload of payloads) {
           if (payload.type !== "user_input_request") continue;
-          const { item } = yield* decode(payload);
-          if (item.type === "user_input_request" && item.questionAnswer)
-            foldedAnswerRunIds.set(`async-answer:${item.questionAnswer.requestId}`, item.runId);
+          const decoded = yield* decode(payload);
+          const { item } = decoded;
+          if (item.type !== "user_input_request" || !item.questionAnswer) continue;
+          foldedAnswerRunIds.set(`async-answer:${item.questionAnswer.requestId}`, item.runId);
+          // The timeline replaces an answered Claude resume prompt with its run's compaction.
+          if (
+            item.runId !== null &&
+            data.compactedRunIds?.has(item.runId) &&
+            claudeResumeCompactionAge(item.questionAnswer) !== null
+          )
+            continue;
+          // The web card shows only the stored question text, and its translated label for an
+          // empty optional choice, which older clients do not send.
+          const questionTextById = item.questionAnswer.questionTextById;
+          const segments = questionAnswerEntries(item.questionAnswer, item.questions).flatMap(
+            (entry) =>
+              [
+                questionTextById?.[entry.id],
+                entry.noneSelected ? (input.noneSelectedLabel ?? "None selected") : entry.text,
+              ].filter((text): text is string => Boolean(text)),
+          );
+          answeredCards.set(payload.position, {
+            ...documentFor(decoded, 0),
+            segments,
+            sourceLength: segments.reduce((sum, text) => sum + text.length, 0),
+          });
         }
         // The timeline hides an empty reply's fallback when its run shows an HTML render or MCP app.
         const embeddedResultRunIds = new Set<OrchestrationV2TurnItem["runId"]>();
@@ -464,7 +572,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           data.rendered ??
           payloads.filter(
             (row) =>
-              row.type !== "user_input_request" &&
+              (row.type !== "user_input_request" || answeredCards.has(row.position)) &&
               !(row.type === "user_message" && foldedAnswerRunIds.get(row.entryId) === row.runId),
           );
         const documents = new Map<number, FindDocument & RenderedDocument>();
@@ -472,8 +580,11 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           const cached = documents.get(row.position);
           if (cached) return cached;
           let rendered: RenderedDocument;
+          const card = "segments" in row ? undefined : answeredCards.get(row.position);
           if ("segments" in row) {
             rendered = row;
+          } else if (card) {
+            rendered = card;
           } else {
             const decoded = yield* decode(row);
             const key = textKey(decoded.item, cwd, input.skills ?? [], input.theme);
@@ -520,7 +631,18 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
             const oldest = scans.keys().next().value;
             if (oldest !== undefined) scans.delete(oldest);
           }
-          return resultForSelection(selectMatch(ordered, input), ordered, sequence);
+          const { start } = input;
+          const startDocument = start?.near && ordered.find((doc) => doc.entryId === start.entryId);
+          const from = startDocument
+            ? {
+                ...input,
+                start: {
+                  entryId: start.entryId,
+                  occurrence: startOccurrence(startDocument.segments, input.query, start),
+                },
+              }
+            : input;
+          return resultForSelection(selectMatch(ordered, from), ordered, sequence);
         });
         if (input.index !== undefined || (input.offset ?? 0) !== 0)
           return Stream.fromEffect(finish);
@@ -535,7 +657,10 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           const document = yield* count(row);
           const occurrence =
             step === 0 && row.entryId === input.start?.entryId
-              ? Math.min(input.start.occurrence, document.count)
+              ? Math.min(
+                  startOccurrence(document.segments, input.query, input.start),
+                  document.count,
+                )
               : 0;
           if (occurrence >= document.count) continue;
           const first: OrchestrationV2SearchThreadResult = {

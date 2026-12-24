@@ -1,6 +1,6 @@
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
-import { CJK_LETTERS } from "@t3tools/shared/paletteSearch";
+import { CJK_LETTERS, INDEX_DROPPED_ACCENTS } from "@t3tools/shared/paletteSearch";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -18,6 +18,18 @@ export const nonPlaceholderMessageCondition = (sql: SqlClient.SqlClient, row = "
     ELSE json_extract(${row}.payload_json, '$.text')
   END COLLATE BINARY <> '${ATTACHMENT_ONLY_BOOTSTRAP_PROMPT.replaceAll("'", "''")}'
 `);
+
+/**
+ * Threads thread search lists: not archived, deleted, subagent or side chat. The lineage terms
+ * repeat the active shell index's expressions, so SQLite can read them from the index.
+ */
+export const searchableThreadCondition = (sql: SqlClient.SqlClient, alias = "threads") =>
+  sql.literal(`(
+  ${alias}.deleted_at IS NULL
+  AND ${alias}.archived_at IS NULL
+  AND (CASE WHEN json_valid(${alias}.payload_json) THEN json_extract(${alias}.payload_json, '$.lineage.relationshipToParent') END) IS NOT 'subagent'
+  AND (CASE WHEN json_valid(${alias}.payload_json) THEN json_extract(${alias}.payload_json, '$.lineage.sideChat') END) IS NOT 1
+)`);
 
 /**
  * Exclude attachment placeholders, generated notices and subagent threads. ACP subagents
@@ -71,13 +83,26 @@ export const readableSearchText = (text: string) => {
   return readable === text ? null : readable;
 };
 
-/** A message's text as it reads, for thread search. */
-export const messageSearchText = (sql: SqlClient.SqlClient) =>
-  sql.literal(readableText("messages"));
-
 /** What the index stores for a message, so a scan matches the folded query as the index does. */
-export const foldedMessageSearchText = (sql: SqlClient.SqlClient, row = "messages") =>
+const foldedMessageSearchText = (sql: SqlClient.SqlClient, row = "messages") =>
   sql.literal(foldApostrophes(readableText(row)));
+
+/**
+ * The folded text without the separate accents the index drops, so a scan's substring
+ * filters read "resume" in "re\u0301sume\u0301" as the index does.
+ */
+export const unaccentedMessageSearchText = (sql: SqlClient.SqlClient) => {
+  const text = foldApostrophes(readableText("messages"));
+  const stripped = Array.from(INDEX_DROPPED_ACCENTS).reduce(
+    (inner, accent) => `replace(${inner}, '${accent}', '')`,
+    text,
+  );
+  // Each dropped accent is U+0300-U+0331, whose UTF-8 starts with byte 0xCC: a byte search
+  // skips the slow character-class scan for messages that cannot hold one.
+  return sql.literal(
+    `CASE WHEN instr(CAST(${text} AS BLOB), x'cc') > 0 AND ${text} GLOB '*[${INDEX_DROPPED_ACCENTS}]*' THEN ${stripped} ELSE ${text} END`,
+  );
+};
 
 /**
  * A message's stored text with apostrophes folded, what the index held before
@@ -104,7 +129,7 @@ const indexedText = Effect.fn("MessageSearchIndex.indexedText")(function* (
 });
 
 const CJK_WORD = new RegExp(`^[${CJK_LETTERS}]{2,}$`);
-const CJK_PAIRS = new RegExp(`(?=([${CJK_LETTERS}]{2}))`, "g");
+const CJK_RUNS = new RegExp(`[${CJK_LETTERS}]{2,}`, "g");
 // Decomposed Hangul starts at U+1100; nothing below it is or composes to a CJK letter.
 const MAY_HOLD_CJK = /[\u1100-\uffff]/;
 
@@ -118,8 +143,19 @@ export const isCjkWord = (token: string) => CJK_WORD.test(token);
  */
 export const cjkSearchPairs = (text: string): string | null => {
   if (!MAY_HOLD_CJK.test(text)) return null;
-  const pairs = new Set(Array.from(text.normalize("NFC").matchAll(CJK_PAIRS), (found) => found[1]));
-  return pairs.size === 0 ? null : Array.from(pairs).join(" ");
+  const seen = new Set<number>();
+  const pairs: string[] = [];
+  // The regex skips non-CJK text natively; only letters inside a run are read one by one.
+  for (const [run] of text.normalize("NFC").matchAll(CJK_RUNS)) {
+    for (let i = 1; i < run.length; i += 1) {
+      const key = (run.charCodeAt(i - 1) << 16) | run.charCodeAt(i);
+      if (!seen.has(key)) {
+        seen.add(key);
+        pairs.push(run.slice(i - 1, i + 1));
+      }
+    }
+  }
+  return pairs.length === 0 ? null : pairs.join(" ");
 };
 
 export const createMessageSearchTriggers = Effect.fn("MessageSearchIndex.createTriggers")(

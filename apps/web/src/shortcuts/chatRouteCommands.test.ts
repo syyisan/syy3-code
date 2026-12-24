@@ -115,6 +115,7 @@ describe("preview commands", () => {
     using stack = new DisposableStack();
     stack.defer(() => useComposerDraftStore.getState().clearDraftThread(draftId));
     using _focus = vi.spyOn(previewFocus, "isPanelFindAvailable").mockReturnValue(true);
+    using _browserFocus = vi.spyOn(previewFocus, "isBrowserSurfaceFocused").mockReturnValue(true);
     using _scope = vi.spyOn(session, "readEnvironmentScope").mockReturnValue(true);
     using dispatch = vi.spyOn(previewActions, "dispatchPreviewAction").mockImplementation(() => {});
     using register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});

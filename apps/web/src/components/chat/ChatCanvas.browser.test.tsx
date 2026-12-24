@@ -10,10 +10,9 @@ import type { ChatCanvasPreview } from "./chatCanvasLayout";
 
 const floating = (y: number): ChatCanvasPreview => ({
   key: "browser:one",
-  width: 320,
+  width: null,
   position: { x: 100, y },
   source: { width: 1600, height: 1000 },
-  lastInteraction: "drag",
 });
 
 it("reaches the timeline with a preview's inset, but not with a taller composer", async () => {

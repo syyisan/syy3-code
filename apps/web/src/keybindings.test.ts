@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts";
 import {
   effectiveShortcutsForCommand,
+  findStepFromShortcut,
   formatShortcutLabel,
   isRichTextBoldShortcut,
   isRichTextFormattingShortcut,
@@ -22,6 +23,7 @@ import {
   resolveChatShortcutCommand,
   resolveShortcutCommand,
   shouldShowThreadJumpHintsForModifiers,
+  shortcutContextForCommand,
   shortcutLabelForCommand,
   terminalNavigationShortcutData,
   type ShortcutEventLike,
@@ -300,6 +302,30 @@ describe("split/new/close terminal shortcuts", () => {
         context: { terminalOpen: true, terminalFocus: false },
       }),
     );
+  });
+
+  it("labels a context-only binding in the context its own rule requires", () => {
+    const label = (
+      command: KeybindingCommand,
+      platform: string,
+      composerRequiresModifier = false,
+    ) =>
+      shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, command, {
+        platform,
+        context: shortcutContextForCommand(DEFAULT_RESOLVED_KEYBINDINGS, command, {
+          platform,
+          context: { composerRequiresModifier },
+        }),
+      });
+    assert.isNull(shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, "terminal.split", "Linux"));
+    assert.strictEqual(label("terminal.split", "Linux"), "Ctrl+D");
+    assert.strictEqual(label("diff.toggle", "Linux"), "Ctrl+D");
+    assert.strictEqual(label("terminal.previous", "Linux"), "Ctrl+Alt+[");
+    assert.strictEqual(label("terminal.previous", "MacIntel"), "\u21e7\u2318[");
+    assert.strictEqual(label("usage.period.month", "MacIntel"), "\u21e7\u23183");
+    assert.strictEqual(label("composer.sendAlternate", "Linux", true), "Ctrl+Shift+Enter");
+    // Platform identifiers keep their real values: web never gets the desktop-only jumps.
+    assert.isNull(label("thread.jump.1", "Linux"));
   });
 });
 
@@ -1360,5 +1386,18 @@ describe("Usage shortcuts", () => {
         platform: "Linux",
       }),
     );
+  });
+});
+
+describe("findStepFromShortcut", () => {
+  it("steps with Cmd+G on macOS and Ctrl+G elsewhere", () => {
+    assert.strictEqual(findStepFromShortcut(event({ key: "g", metaKey: true }), "MacIntel"), 1);
+    assert.strictEqual(
+      findStepFromShortcut(event({ key: "G", metaKey: true, shiftKey: true }), "MacIntel"),
+      -1,
+    );
+    assert.isNull(findStepFromShortcut(event({ key: "g", ctrlKey: true }), "MacIntel"));
+    assert.strictEqual(findStepFromShortcut(event({ key: "g", ctrlKey: true }), "Win32"), 1);
+    assert.isNull(findStepFromShortcut(event({ key: "g", metaKey: true }), "Win32"));
   });
 });

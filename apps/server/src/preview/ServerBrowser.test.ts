@@ -103,6 +103,12 @@ const PNG_HEADER = (() => {
   return header.toString("base64");
 })();
 
+/** A tab with a page to go back to. */
+const VISITED_HISTORY = {
+  currentIndex: 1,
+  entries: [{ url: "http://localhost:5173/start" }, { url: "http://localhost:5173/" }],
+};
+
 function makeSession(
   frame: ReturnType<typeof makeFrame> | undefined,
   viewport: { width: number; height: number },
@@ -139,9 +145,9 @@ function makeSession(
           executionContextId: worldContexts[(input as { worldName: string }).worldName] ?? 7,
         };
       }
-      // A title watch settles only when the document's title changes.
+      // A title watch answers at once and reports a change through its binding.
       if (method === "Runtime.evaluate" && (input as { contextId?: number }).contextId === 11)
-        return new Promise(() => {});
+        return { result: { type: "undefined" } };
       if (method === "Runtime.evaluate" && (input as { contextId?: number }).contextId === 1) {
         return { result: { value: [] } };
       }
@@ -907,6 +913,7 @@ it.effect.each([
           }
           if (method === "Runtime.terminateExecution") stopped = true;
           if (method === "Page.reload") navigatedAfterStop.push(stopped);
+          if (method === "Page.getNavigationHistory") return Promise.resolve(VISITED_HISTORY);
           return send(method, input);
         });
       }
@@ -1256,6 +1263,12 @@ it.effect.each([
       const started = Promise.withResolvers<void>();
       const committed = Promise.withResolvers<void>();
       const page = contexts[0]!.page;
+      for (const session of contexts[0]!.sessions) {
+        const send = session.send.getMockImplementation()!;
+        session.send.mockImplementation(async (operation, input) =>
+          operation === "Page.getNavigationHistory" ? VISITED_HISTORY : send(operation, input),
+        );
+      }
       page[method].mockImplementationOnce(() => {
         started.resolve();
         return committed.promise;
@@ -3469,6 +3482,32 @@ it.effect("a desktop tab reports the size the desktop draws after a resize", () 
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("tells a desktop tab's viewers when the desktop closes a dialog", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { viewer, context, cdp } = yield* openDesktopViewer;
+      context.page.emit("dialog", {
+        type: () => "beforeunload",
+        message: () => "",
+        defaultValue: () => "",
+        accept: async () => undefined,
+        dismiss: async () => undefined,
+      });
+      expect(yield* Queue.clear(viewer.output)).toContainEqual(
+        expect.objectContaining({
+          _tag: "control",
+          dialog: expect.objectContaining({ type: "beforeunload" }),
+        }),
+      );
+      // The person at the desktop answered it there, so no viewer did.
+      yield* Effect.promise(() => cdp.emitAsync("Page.javascriptDialogClosed"));
+      expect(yield* Queue.clear(viewer.output)).toContainEqual(
+        expect.objectContaining({ _tag: "control", dialog: null }),
+      );
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("a stalled desktop viewer still gets its size, control and reconnect", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -4501,7 +4540,7 @@ it.effect("reports a desktop tab's load failure from before the server connected
   ).pipe(Effect.provide(layer)),
 );
 
-it.effect("a popup opens in its opener's appearance", () =>
+it.effect("a popup opens in its opener's appearance and names its opener", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const browser = yield* ServerBrowser.ServerBrowser;
@@ -4518,6 +4557,7 @@ it.effect("a popup opens in its opener's appearance", () =>
       let event = yield* PubSub.take(events);
       while (event.type !== "opened") event = yield* PubSub.take(events);
       expect(event.snapshot.colorScheme).toBe("dark");
+      expect(event.snapshot.openerTabId).toBe(opened.tabId);
     }),
   ).pipe(Effect.provide(layer)),
 );
@@ -4544,8 +4584,8 @@ it.live("a page's title change without navigation reaches its session", () =>
         if (
           args[0] === "Runtime.evaluate" &&
           args[1] &&
-          "awaitPromise" in args[1] &&
-          args[1].awaitPromise
+          "expression" in args[1] &&
+          args[1].expression.includes("__t3PreviewTitleChanged")
         ) {
           void send("Runtime.evaluate", { expression: "0" }).then(
             () => watched.resolve(),
@@ -4734,4 +4774,56 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         expect(goto.mock.calls[0]?.[1]?.timeout).not.toBe(1);
       }),
     ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a popup that loaded before it was adopted reports success", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const manager = yield* Manager.PreviewManager;
+      yield* Effect.yieldNow;
+      const opened = yield* manager.open({ threadId: scope.thread.threadId, runtime: "server" });
+      yield* browser.attachViewer(viewerInput(opened.tabId, true));
+      const events = yield* manager.subscribeEvents;
+      const popup = makeContext().page;
+      popup.commit("http://localhost:5173/popup");
+      contexts[0]!.page.emit("popup", popup);
+      let event = yield* PubSub.take(events);
+      while (event.type !== "navigated" || event.snapshot.navStatus._tag !== "Success")
+        event = yield* PubSub.take(events);
+      expect(event.snapshot.openerTabId).toBe(opened.tabId);
+      expect(event.snapshot.navStatus).toMatchObject({ url: "http://localhost:5173/popup" });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("viewer Back does not return to the tab's initial about:blank", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* ready;
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* viewer.input({ type: "takeControl" });
+      const { page, sessions } = contexts[0]!;
+      let firstEntryUrl = "about:blank";
+      for (const cdp of sessions) {
+        const send = cdp.send.getMockImplementation()!;
+        cdp.send.mockImplementation(async (method, input) =>
+          method === "Page.getNavigationHistory"
+            ? {
+                currentIndex: 1,
+                entries: [{ url: firstEntryUrl }, { url: "http://localhost:5173/" }],
+              }
+            : send(method, input),
+        );
+      }
+
+      yield* viewer.input({ type: "history", delta: -1 });
+      expect(page.goBack).not.toHaveBeenCalled();
+
+      firstEntryUrl = "http://localhost:5173/start";
+      yield* viewer.input({ type: "history", delta: -1 });
+      expect(page.goBack).toHaveBeenCalledOnce();
+      yield* viewer.input({ type: "releaseControl" });
+    }),
+  ).pipe(Effect.provide(layer)),
 );

@@ -146,6 +146,12 @@ export const AvailableMemoryBytes = Context.Reference<() => number>(
   { defaultValue: () => process.availableMemory },
 );
 
+export const NetworkInterfaces = Context.Reference<
+  () => ReturnType<typeof NodeOS.networkInterfaces>
+>("@t3tools/shared/HostProcess/NetworkInterfaces", {
+  defaultValue: () => NodeOS.networkInterfaces,
+});
+
 export const TotalMemoryBytes = Context.Reference<() => number>(
   "@t3tools/shared/HostProcess/TotalMemoryBytes",
   {

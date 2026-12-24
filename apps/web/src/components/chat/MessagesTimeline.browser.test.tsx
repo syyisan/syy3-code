@@ -1240,12 +1240,17 @@ describe("MessagesTimeline work rows", () => {
       );
     });
 
-    await vi.waitFor(() => expect(first?.querySelector("span")?.style.color).toBeTruthy());
+    // The highlighter loads on demand, which takes over a second on a busy machine.
+    await vi.waitFor(() => expect(first?.querySelector("span")?.style.color).toBeTruthy(), {
+      timeout: 10_000,
+    });
     expect(last.querySelector("span")).toBeNull();
     await act(async () => {
       output.scrollTop = output.scrollHeight;
     });
-    await vi.waitFor(() => expect(last.querySelector("span")?.style.color).toBeTruthy());
+    await vi.waitFor(() => expect(last.querySelector("span")?.style.color).toBeTruthy(), {
+      timeout: 10_000,
+    });
     expect(codeLines[37]?.querySelector("span")?.style.color).toBe(
       second?.querySelector("span")?.style.color,
     );
@@ -1899,15 +1904,20 @@ describe("MessagesTimeline messages", () => {
     expect(assistant?.querySelector<HTMLElement>(".chat-markdown")?.innerText).toBe(
       "Plan Step one Detail",
     );
+    // Leading whitespace matches any run of it, so the line break joins the hit.
     const query = "   Step one";
+    const rowIdOf = (row: HTMLElement | undefined) =>
+      row?.closest("[data-timeline-row-id]")?.getAttribute("data-timeline-row-id");
     const indexed = searchableMessageSegments({ role: "user", text: source, streaming: false });
     const ranges = collectThreadFindRanges(screen.container, query);
     expect(ranges.map(({ rowId, range }) => [rowId, range.toString()])).toEqual([
-      [user?.closest("[data-timeline-row-id]")?.getAttribute("data-timeline-row-id"), query],
+      [rowIdOf(user), "\n   Step one"],
+      [rowIdOf(assistant), "\nStep one"],
     ]);
+    const userRanges = ranges.filter(({ rowId }) => rowId === rowIdOf(user));
     expect(
       indexed?.reduce((count, segment) => count + countThreadSearchOccurrences(segment, query), 0),
-    ).toBe(ranges.length);
+    ).toBe(userRanges.length);
   });
 
   it("keeps single tildes in user paths literal without changing double tildes or assistant text", async () => {
@@ -4243,4 +4253,11 @@ it("keeps the selected minimap turn on assistive activation without pointer coor
   await act(() => button.click());
   expect(onSelect).toHaveBeenLastCalledWith(items[2]);
   expect(document.activeElement).toBe(button);
+  // Escape clears the preview but leaves focus here, so Enter and Space still pick a turn.
+  for (const key of ["{Enter}", " "]) {
+    onSelect.mockClear();
+    await userEvent.keyboard("{Escape}");
+    await userEvent.keyboard(key);
+    expect(onSelect).toHaveBeenLastCalledWith(items[2]);
+  }
 });

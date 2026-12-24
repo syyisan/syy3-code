@@ -1002,3 +1002,95 @@ it.live("resolves a path inside a git worktree of the project's repository to th
     assert.deepStrictEqual(yield* resolveFrom([sample], path.join(worktree, "pkg")), sample);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.live("resolves a path inside a tracked folder without overriding registered projects", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-thread-tracked-" });
+    const primary = path.join(root, "primary");
+    const external = path.join(root, "shared");
+    const cwd = path.join(external, "src");
+    const unrelated = path.join(root, "shared-copy");
+    yield* fileSystem.makeDirectory(primary);
+    yield* fileSystem.makeDirectory(cwd, { recursive: true });
+    yield* fileSystem.makeDirectory(unrelated);
+
+    const first = {
+      id: ProjectId.make("primary-project"),
+      title: "Primary project",
+      workspaceRoot: primary,
+      trackedFolders: [{ path: external, name: "Shared" }],
+    };
+    const other = {
+      ...first,
+      id: ProjectId.make("other-project"),
+      title: "Other project",
+      workspaceRoot: unrelated,
+    };
+    const registered = {
+      id: ProjectId.make("shared-project"),
+      title: "Shared project",
+      workspaceRoot: external,
+    };
+    const resolve = (projects: ReadonlyArray<typeof first | typeof registered>, identifier = ".") =>
+      resolveProject(
+        scriptedTools({ t3_project_list: [{ projects, nextCursor: null }] }).tools,
+        identifier,
+      ).pipe(
+        Effect.map((project) => project.id),
+        Effect.provideService(HostProcess.WorkingDirectory, cwd),
+      );
+
+    assert.strictEqual(yield* resolve([first]), first.id);
+    assert.strictEqual(yield* resolve([first], "not-created.ts"), first.id);
+    const notFound = yield* Effect.flip(resolve([first], unrelated));
+    assert.strictEqual(notFound._tag, "ThreadProjectNotFoundError");
+
+    const ambiguous = yield* Effect.flip(resolve([first, other]));
+    assert.strictEqual(ambiguous._tag, "ThreadUsageError");
+    assert.include(ambiguous.message, "Primary project (primary-project)");
+    assert.include(ambiguous.message, "Other project (other-project)");
+
+    const nested = { ...other, trackedFolders: [{ path: cwd, name: "Nested" }] };
+    assert.strictEqual(yield* resolve([first, nested]), other.id);
+    assert.strictEqual(yield* resolve([first, other, registered]), registered.id);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("resolves a file that does not exist yet through a linked folder to its project", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-thread-linked-" });
+    const cwd = path.join(root, "current");
+    const models = path.join(root, "intended", "models");
+    const outside = path.join(root, "outside");
+    yield* fileSystem.makeDirectory(cwd);
+    yield* fileSystem.makeDirectory(models, { recursive: true });
+    yield* fileSystem.makeDirectory(outside);
+    yield* fileSystem.symlink(models, path.join(cwd, "models"));
+    yield* fileSystem.symlink(outside, path.join(cwd, "outside"));
+    const projects = [
+      { id: ProjectId.make("current-project"), title: "Current", workspaceRoot: cwd },
+      {
+        id: ProjectId.make("intended-project"),
+        title: "Intended",
+        workspaceRoot: path.join(root, "intended"),
+      },
+    ];
+    const resolve = (identifier: string) =>
+      resolveProject(
+        scriptedTools({ t3_project_list: [{ projects, nextCursor: null }] }).tools,
+        identifier,
+      ).pipe(
+        Effect.map((project) => project.id),
+        Effect.provideService(HostProcess.WorkingDirectory, cwd),
+      );
+
+    assert.strictEqual(yield* resolve("new.ts"), "current-project");
+    assert.strictEqual(yield* resolve("models/new.ts"), "intended-project");
+    const error = yield* Effect.flip(resolve("outside/new.ts"));
+    assert.strictEqual(error._tag, "ThreadProjectNotFoundError");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

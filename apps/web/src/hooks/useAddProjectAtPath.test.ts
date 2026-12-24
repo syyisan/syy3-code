@@ -24,6 +24,19 @@ describe("resolveAddProjectPath", () => {
       expected: { kind: "path", cwd: "/home/me/app" },
     },
     {
+      input: {
+        rawCwd: "/home/me/アプリ ",
+        platform: "Linux",
+        currentProjectCwd: null,
+        pathSource: "picked",
+      } as const,
+      expected: {
+        kind: "invalid",
+        message:
+          "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
+      },
+    },
+    {
       input: { rawCwd: "   ", platform: "Linux", currentProjectCwd: null },
       expected: { kind: "empty" },
     },

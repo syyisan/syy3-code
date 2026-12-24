@@ -357,6 +357,36 @@ describe("workspace area focus", () => {
     expect(document.activeElement).toBe(loaded);
   });
 
+  it("visits a side chat's areas in the panel's place in the cycle", () => {
+    using fixture = setup();
+    const sidebar = fixture.area("sidebar", 0);
+    const conversation = fixture.area("conversation", 1);
+    const composer = fixture.area("composer", 2);
+    const panel = fixture.area("panel", 4);
+    const pane = panel.element.appendChild(document.createElement("div"));
+    const sideConversation = fixture.area("conversation", 1, pane);
+    const sideComposer = fixture.area("composer", 2, pane);
+    const terminal = fixture.area("terminal", 5);
+    const cycle = [
+      sidebar.button,
+      conversation.element,
+      composer.button,
+      sideConversation.element,
+      sideComposer.button,
+      panel.button,
+      terminal.button,
+    ];
+    sidebar.button.focus();
+    for (const expected of [...cycle.slice(1), sidebar.button]) {
+      fixture.controller.move(1);
+      expect(document.activeElement).toBe(expected);
+    }
+    for (const expected of cycle.toReversed()) {
+      fixture.controller.move(-1);
+      expect(document.activeElement).toBe(expected);
+    }
+  });
+
   it("waits for a requested area to mount", async () => {
     using fixture = setup();
     fixture.area("composer", 2);
@@ -436,5 +466,27 @@ describe("workspace area focus", () => {
     fixture.controller.move(1);
     expect(document.activeElement).toBe(home);
     expect(outline(), "F6 onto the only, already focused area shows no ring").toBe("solid");
+  });
+
+  it("waits for the selected tab's content while a kept document panel stays mounted", () => {
+    using fixture = setup();
+    const panel = fixture.area("panel", 3);
+    const content = document.createElement("div");
+    content.setAttribute("data-right-panel-surface-content", "");
+    const kept = document.createElement("div");
+    kept.setAttribute("data-right-panel-kept-surface", "");
+    kept.inert = true;
+    kept.append(document.createElement("button"));
+    // A file panel still loading its chunk has a wrapper and nothing in it.
+    const loading = document.createElement("div");
+    loading.setAttribute("data-right-panel-kept-surface", "");
+    content.append(kept, loading);
+    panel.element.append(content);
+    expect(fixture.controller.focus("panel")).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+    const loaded = document.createElement("button");
+    loading.append(loaded);
+    expect(fixture.controller.focus("panel")).toBe(true);
+    expect(kept.contains(document.activeElement)).toBe(false);
   });
 });

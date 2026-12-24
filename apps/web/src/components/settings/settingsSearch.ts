@@ -59,6 +59,7 @@ export interface SettingsSearchItem {
   readonly title: string;
   readonly to: SettingsPath;
   readonly targetId?: string;
+  readonly keybindingCommand?: KeybindingCommand;
   readonly searchTerms?: ReadonlyArray<string>;
   readonly scope?: SettingsSearchScope;
   readonly desktopOnly?: boolean;
@@ -222,6 +223,7 @@ const KEYBINDING_SEARCH_ITEMS = STATIC_KEYBINDING_COMMANDS.toSorted((left, right
     id: keybindingSearchAnchorId(command),
     title: commandLabel(command, untranslated),
     to: "/settings/keybindings" as const,
+    keybindingCommand: command,
     searchTerms: [command, ...defaultKeys],
     secondary: true,
     desktopOnly: command === "thread.popout",
@@ -311,7 +313,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Worktree location"),
     to: "/settings/worktrees",
     scope: "environment-defaults",
-    searchTerms: [msg("worktree location folder directory path drive external disk")],
+    searchTerms: [
+      msg("Creation", { $context: "settings section about creating worktrees" }),
+      msg("worktree location folder directory path drive external disk"),
+    ],
   },
   {
     id: "storage-artifacts",
@@ -379,7 +384,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "theme",
     title: msg("Themes"),
     to: "/settings/appearance",
-    searchTerms: [msg("appearance colors palette custom import")],
+    searchTerms: [msg("Colors & themes"), msg("appearance colors palette custom import")],
     targetId: "appearance",
   },
   {
@@ -448,7 +453,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Environment identification"),
     to: "/settings/appearance",
     searchTerms: [msg("dev nightly latest channel artwork pill label hide none")],
-    targetId: "appearance-interface",
   },
   {
     id: "interface-font",
@@ -627,7 +631,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "guest-links",
     title: msg("Guest links"),
     to: "/settings/labs",
-    scope: "environment",
+    scope: "environment-defaults",
     searchTerms: [msg("beta share guest invite link teammate watch t3 connect tunnel")],
     cloudOnly: true,
   },
@@ -635,14 +639,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "linked-environments-beta",
     title: msg("Linked environments"),
     to: "/settings/labs",
-    scope: "environment",
+    scope: "environment-defaults",
     searchTerms: [msg("beta link another machine vps peer agents work there delegate")],
   },
   {
     id: "workflows-beta",
     title: msg("Workflows"),
     to: "/settings/labs",
-    scope: "environment",
+    scope: "environment-defaults",
     searchTerms: [msg("beta workflow durable runs automation steps schedule webhook folder")],
   },
   {
@@ -651,21 +655,21 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     // Shown only while workflows are on, so search lands on the switch that turns them on.
     targetId: "workflows-beta",
-    scope: "environment",
+    scope: "environment-defaults",
     searchTerms: [msg("workflow history retention delete old skipped runs webhook")],
   },
   {
     id: "prompt-suggestions-beta",
     title: msg("Suggest next prompt"),
     to: "/settings/labs",
-    scope: "environment",
+    scope: "environment-defaults",
     searchTerms: [msg("beta tab autocomplete predict next message claude codex ghost text")],
   },
   {
     id: "simlock-hosts",
     title: msg("Simlock device hosts (alpha)"),
     to: "/settings/labs",
-    scope: "environment",
+    scope: "environment-defaults",
     searchTerms: [
       msg("beta alpha simlock callstack simulator emulator ios android pool lease gateway"),
     ],
@@ -718,6 +722,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/voice",
     scope: "project-defaults",
     searchTerms: [
+      msg("Shared dictionary"),
       msg("speech voice transcription vocabulary shared dictionary team environment glossary"),
     ],
   },
@@ -750,7 +755,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "speech-post-processing",
     title: msg("Clean up transcripts"),
     to: "/settings/voice",
-    searchTerms: [msg("speech transcription polish clean provider prompt post-processing")],
+    searchTerms: [
+      msg("Cleanup"),
+      msg("speech transcription polish clean provider prompt post-processing"),
+    ],
   },
   {
     id: "speech-models",
@@ -914,7 +922,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "follow-up-behavior",
     title: msg("Follow-up behavior"),
     to: "/settings/chat",
-    searchTerms: [msg("queue steer running turn send default behavior composer")],
+    searchTerms: [
+      msg("Follow-ups"),
+      msg("queue steer running turn send default behavior composer"),
+    ],
   },
   {
     id: "side-thread-open-target",
@@ -976,58 +987,70 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Submodules"),
     to: "/settings/worktrees",
     scope: "project-defaults",
-    searchTerms: [msg("git submodule init recursive top-level none worktree t3.json")],
+    searchTerms: [
+      msg("Creation", { $context: "settings section about creating worktrees" }),
+      msg("git submodule init recursive top-level none worktree t3.json"),
+    ],
   },
   {
     id: "start-from-origin",
     title: msg("Start from remote"),
     to: "/settings/worktrees",
     scope: "project-defaults",
-    searchTerms: [msg("new worktrees start remote origin latest fetched branch local")],
+    searchTerms: [
+      msg("Creation", { $context: "settings section about creating worktrees" }),
+      msg("new worktrees start remote origin latest fetched branch local"),
+    ],
   },
   {
     id: "add-project-starts-in",
     title: msg("Add project starts in"),
     to: "/settings/threads",
     scope: "environment-defaults",
-    searchTerms: [msg("base directory folder browser path home")],
+    searchTerms: [msg("New projects"), msg("base directory folder browser path home")],
   },
   {
     id: "ghq-clone-layout",
     title: msg("Clone into host folders"),
     to: "/settings/threads",
     scope: "environment-defaults",
-    searchTerms: [msg("ghq clone destination host owner repository root layout")],
+    searchTerms: [
+      msg("New projects"),
+      msg("ghq clone destination host owner repository root layout"),
+    ],
   },
   {
     id: "unpin-confirmation",
     title: msg("Unpin confirmation"),
     to: "/settings/general",
-    searchTerms: [msg("ask before thread pinned section")],
+    searchTerms: [msg("Confirmations"), msg("ask before thread pinned section")],
   },
   {
     id: "archive-confirmation",
     title: msg("Archive confirmation"),
     to: "/settings/general",
-    searchTerms: [msg("ask before thread second click inline action")],
+    searchTerms: [msg("Confirmations"), msg("ask before thread second click inline action")],
   },
   {
     id: "delete-confirmation",
     title: msg("Delete confirmation"),
     to: "/settings/general",
-    searchTerms: [msg("ask before thread chat history")],
+    searchTerms: [msg("Confirmations"), msg("ask before thread chat history")],
   },
   {
     id: "terminal-close-confirmation",
     title: msg("Terminal close confirmation"),
     to: "/settings/general",
-    searchTerms: ["ask before delete stop process shell console history"],
+    searchTerms: [msg("Confirmations"), "ask before delete stop process shell console history"],
   },
   {
     id: "quit-confirmation",
     title: msg("Quit shortcut"),
     to: "/settings/general",
-    searchTerms: [msg("confirmation desktop app exit direct hold double click press twice")],
+    searchTerms: [
+      msg("Confirmations"),
+      msg("confirmation desktop app exit direct hold double click press twice"),
+    ],
     desktopOnly: true,
   },
   {
@@ -1170,18 +1193,27 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "privacy-policy",
     title: msg("Privacy policy"),
     to: "/settings/about",
-    searchTerms: [msg("usage data tracking legal opt out")],
+    searchTerms: [msg("Legal"), msg("usage data tracking legal opt out")],
   },
   {
     id: "diagnostics",
     title: msg("Diagnostics"),
     to: "/settings/maintenance",
-    searchTerms: [msg("logs processes resource history failures cpu memory")],
+    searchTerms: [
+      msg("logs processes resource history failures cpu memory"),
+      msg("Live Processes"),
+      msg("Resource monitor"),
+      msg("Host & collection"),
+      msg("Resource timeline"),
+      msg("Live process tree"),
+      msg("Instrumented application I/O"),
+    ],
   },
   {
     id: "open-source-licenses",
     title: msg("Open source licenses"),
     to: "/settings/about",
+    searchTerms: [msg("Legal")],
   },
   {
     id: "uninstall-app",
@@ -1346,6 +1378,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Browser profiles"),
     to: "/settings/browser",
     targetId: "browser",
+    searchTerms: [msg("Browsing")],
   },
   {
     id: "browser-default-profile",
@@ -1450,6 +1483,8 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/source-control",
     scope: "environment-defaults",
     searchTerms: [
+      msg("Version Control"),
+      msg("Server environment"),
       `version control git ${SOURCE_CONTROL_HOST_TERMS} hosting integrations credentials scan server environment`,
     ],
   },
@@ -1468,7 +1503,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "worktree-branch-naming",
     title: msg("Worktree branch naming"),
     to: "/settings/worktrees",
-    searchTerms: [msg("static semantic prefix custom prompt instructions feat fix refactor chore")],
+    searchTerms: [
+      msg("Branches"),
+      msg("static semantic prefix custom prompt instructions feat fix refactor chore"),
+    ],
     environmentOnly: true,
     scope: "project-defaults",
   },
@@ -1478,26 +1516,31 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Commit and pull request writing"),
     to: "/settings/source-control",
     searchTerms: [
+      msg("Commits & pull requests"),
       msg(
         "repository conventions conventional commits custom instructions commit messages change pr pull request merge request titles descriptions body style prompt write my own",
       ),
     ],
     environmentOnly: true,
+    scope: "project-defaults",
   },
   {
     id: "follow-change-request-templates",
     title: msg("Follow pull request templates"),
     to: "/settings/source-control",
     searchTerms: [
+      msg("Commits & pull requests"),
       msg("repository pr pull request merge request change request description structure"),
     ],
     environmentOnly: true,
+    scope: "project-defaults",
   },
   {
     id: "source-control-writer-model",
     title: msg("Source control writer model"),
     to: "/settings/source-control",
     searchTerms: [
+      msg("Commits & pull requests"),
       msg("override generated commit change request pr titles descriptions branch bookmark"),
     ],
     environmentOnly: true,
@@ -1507,7 +1550,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "review-guides",
     title: msg("Review guides (beta)"),
     to: "/settings/source-control",
-    searchTerms: [msg("pull request pr guided review guide tour beta experimental")],
+    searchTerms: [
+      msg("Commits & pull requests"),
+      msg("pull request pr guided review guide tour beta experimental"),
+    ],
     environmentOnly: true,
   },
   {
@@ -1911,7 +1957,7 @@ export function searchSettings(
         normalizeSearchText(SETTINGS_SECTION_LABELS[item.to]),
         displayedTitle,
         normalizeSearchText(translate(SETTINGS_SECTION_LABELS[item.to])),
-        ...(item.searchTerms ?? []).map(normalizeSearchText),
+        ...(item.searchTerms ?? []).map((term) => normalizeSearchText(decodeMsg(term))),
         ...(item.searchTerms ?? []).map((term) => normalizeSearchText(translate(term))),
       ];
       if (!queryTokens.every((token) => fields.some((field) => field.includes(token)))) return [];

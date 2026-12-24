@@ -28,16 +28,19 @@ import { getThreadSortTimestamp } from "./threadSort.ts";
 const sentThreadOpens = new Map<string, number>();
 // When this client last opened each thread, sent or not, so recent threads
 // follow quick switches the server merges.
-const localThreadOpens = new Map<string, number>();
-let localThreadOpensVersion = 0;
+const localThreadOpens = new Map<EnvironmentId, Map<string, number>>();
 /**
  * Records that this client opened a thread, and says whether to send the open
  * to the server now.
  */
 export function claimThreadOpen(environmentId: EnvironmentId, threadId: string, now: number) {
+  let byThread = localThreadOpens.get(environmentId);
+  if (byThread === undefined) {
+    byThread = new Map();
+    localThreadOpens.set(environmentId, byThread);
+  }
+  byThread.set(threadId, now);
   const key = `${environmentId}:${threadId}`;
-  localThreadOpens.set(key, now);
-  localThreadOpensVersion += 1;
   if (now - (sentThreadOpens.get(key) ?? Number.NEGATIVE_INFINITY) < THREAD_OPEN_DEDUPE_MS) {
     return false;
   }
@@ -214,7 +217,17 @@ export type ThreadSearchShell = Pick<
   | "latestUserAuthoredMessageAt"
   | "opens"
 > &
-  Partial<Pick<EnvironmentThreadShell, "pullRequests" | "linkedPullRequest" | "branchPullRequest">>;
+  Partial<
+    Pick<
+      EnvironmentThreadShell,
+      | "settledOverride"
+      | "pinnedAt"
+      | "pullRequests"
+      | "linkedPullRequest"
+      | "branchPullRequest"
+      | "issues"
+    >
+  >;
 
 /**
  * What the web and mobile palettes rank a thread shell by. Pass the
@@ -227,21 +240,17 @@ export function threadSearchSubject(
 ): ThreadSearchSubject {
   // A keystroke ranks the same shells again, so a subject is built once per shell.
   const cached = subjectCache.get(thread);
+  const localOpenedAt = localThreadOpens.get(thread.environmentId)?.get(thread.id) ?? 0;
   if (
     cached !== undefined &&
     cached.projectTitle === projectTitle &&
     cached.environmentLabel === environmentLabel &&
-    cached.opensVersion === localThreadOpensVersion
+    cached.localOpenedAt === localOpenedAt
   ) {
     return cached.subject;
   }
-  const subject = buildThreadSearchSubject(thread, projectTitle, environmentLabel);
-  subjectCache.set(thread, {
-    projectTitle,
-    environmentLabel,
-    opensVersion: localThreadOpensVersion,
-    subject,
-  });
+  const subject = buildThreadSearchSubject(thread, projectTitle, environmentLabel, localOpenedAt);
+  subjectCache.set(thread, { projectTitle, environmentLabel, localOpenedAt, subject });
   return subject;
 }
 
@@ -250,7 +259,7 @@ const subjectCache = new WeakMap<
   {
     readonly projectTitle: string | null | undefined;
     readonly environmentLabel: string | null | undefined;
-    readonly opensVersion: number;
+    readonly localOpenedAt: number;
     readonly subject: ThreadSearchSubject;
   }
 >();
@@ -259,9 +268,19 @@ function buildThreadSearchSubject(
   thread: ThreadSearchShell,
   projectTitle: string | null | undefined,
   environmentLabel: string | null | undefined,
+  localOpenedAt: number,
 ): ThreadSearchSubject {
   const activityAt = getThreadSortTimestamp(thread, "updated_at");
-  const localOpenedAt = localThreadOpens.get(`${thread.environmentId}:${thread.id}`) ?? 0;
+  // This client's own latest open counts too: the server merged it, or has
+  // no record yet (an older server ignores opens).
+  const opens =
+    localOpenedAt > (thread.opens?.openedAt ?? 0)
+      ? { score: 1, picks: [], ...thread.opens, openedAt: localOpenedAt }
+      : (thread.opens ?? null);
+  const untouchedAutomated =
+    thread.latestUserMessageAt !== null &&
+    thread.latestUserAuthoredMessageAt === null &&
+    opens === null;
   return {
     id: thread.id,
     title: thread.title,
@@ -270,12 +289,11 @@ function buildThreadSearchSubject(
     environmentLabel: environmentLabel ?? null,
     pullRequests: threadSearchPullRequests(thread),
     activityAt: Number.isFinite(activityAt) ? activityAt : null,
-    // This client's own latest open counts too: the server merged it, or has
-    // no record yet (an older server ignores opens).
-    opens:
-      localOpenedAt > (thread.opens?.openedAt ?? 0)
-        ? { score: 1, picks: [], ...thread.opens, openedAt: localOpenedAt }
-        : (thread.opens ?? null),
+    opens,
+    ...(thread.issues?.length ? { issues: thread.issues } : {}),
+    ...(untouchedAutomated ? { untouchedAutomated: true } : {}),
+    ...(thread.settledOverride === "settled" ? { settled: true } : {}),
+    ...(thread.pinnedAt != null ? { pinned: true } : {}),
   };
 }
 

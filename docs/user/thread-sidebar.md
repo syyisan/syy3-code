@@ -221,8 +221,9 @@ project's folder comes last and shows only while it has active threads. Click a 
 close it. A closed folder shows how many threads it holds, and a dot when one of them
 needs you. Use the pen button on a folder, or right-click it, to start a thread in that project.
 Pinned threads stay above the folders, and Snoozed and Settled stay below them. In this mode you
-can drag a thread onto the composer to mention it, but not within the sidebar, and the Working
-section is off. Each device keeps its own choice.
+can drag a thread onto the composer to mention it, but not reorder it within the sidebar, and the
+Working section is off. Drop a thread on another project's folder to open **Move to project…** with
+that project chosen. Each device keeps its own choice.
 
 On web and desktop, set **Settings → General → Project order** to **Manual**, then drag a
 project folder onto another folder to move it and its threads. Pinned projects stay above
@@ -345,9 +346,9 @@ and copying a thread reference. A copied reference uses the thread's pull reques
 link when available, otherwise a link to the thread, which opens it from anywhere
 you paste it and pastes into a composer as a thread chip (see
 [sharing a thread](./prompt-links.md#share-a-thread)). To copy the thread even
-when it has a PR, choose **Copy → Thread** from its context menu, or **Copy
+when it has a PR, choose **Copy link** from its context menu, or **Copy
 thread** from its long-press menu on mobile.
-**Thread ID** copies the bare ID for scripts and the `syy3code` CLI. See
+**Copy other → Thread ID** copies the bare ID for scripts and the `syy3code` CLI. See
 [keybindings](./keybindings.md) for custom configuration.
 
 ## Inspect agent work

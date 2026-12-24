@@ -1,6 +1,6 @@
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import type { Thread } from "../types";
 import { makeThreadFixture } from "../test-fixtures";
 import {
@@ -301,6 +301,56 @@ describe("buildThreadActionItems", () => {
     ]);
   });
 
+  it.each([
+    { query: "schema check", partial: "Schema for the check run" },
+    { query: "検索 一致", partial: "検索の順位と一致の表示" },
+  ])(
+    "keeps every row in place when a late message match holds $query as typed",
+    ({ query, partial }) => {
+      const action = {
+        kind: "action" as const,
+        value: "action:schema",
+        searchTerms: [`Open ${query} settings`],
+        title: `Open ${query} settings`,
+        icon: null,
+        run: async () => undefined,
+      };
+      const [listed, open, phrase] = buildThreadActionItems({
+        threads: [
+          makeThread({ id: ThreadId.make("listed"), title: partial }),
+          makeThread({ id: ThreadId.make("open"), title: query }),
+          makeThread({ id: ThreadId.make("phrase"), title: "Other work" }),
+        ],
+        projectByKey: new Map(),
+        icon: null,
+        runThread: async () => undefined,
+      });
+      // The open thread's row: Enter on it goes nowhere.
+      const threadSearchItems = [listed!, { ...open!, secondary: true }];
+      const values = (threadMessageItems: ReadonlyArray<typeof phrase & {}>) =>
+        filterCommandPaletteGroups({
+          activeGroups: [{ value: "actions", label: "Actions", items: [action] }],
+          query,
+          isInSubmenu: false,
+          projectSearchItems: [],
+          threadSearchItems,
+          threadMessageItems,
+        }).flatMap((group) => group.items.map((item) => item.value));
+
+      const before = values([]);
+      expect(before).toHaveLength(3);
+      expect(before[0]).not.toBe(open!.value);
+      const heldAsTyped = (item: typeof phrase & {}) => ({
+        ...item,
+        threadContentMatch: { source: "user" as const, snippet: query, query, quality: 1.25 },
+      });
+      expect(values([heldAsTyped(phrase!), heldAsTyped(listed!)])).toEqual([
+        ...before,
+        phrase!.value,
+      ]);
+    },
+  );
+
   it("keeps an active thread first while its title is typed, above settings and actions", () => {
     const now = Date.parse("2026-10-23T00:00:00.000Z");
     const action = (value: string, title: string, searchTerms: string[] = [title]) => ({
@@ -401,6 +451,35 @@ describe("buildThreadActionItems", () => {
     ]);
     expect(labels("up")).toEqual(["Actions", "Threads"]);
     expect(labels("pnpm up")).toEqual(["Threads"]);
+  });
+
+  it("labels a thread by its latest run, not only its last message", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-03-04T00:01:00.000Z"));
+    try {
+      const [item] = buildThreadActionItems({
+        threads: [
+          makeThread({
+            latestUserMessageAt: "2026-03-01T00:00:00.000Z",
+            latestRun: {
+              runId: RunId.make("run-1"),
+              status: "completed",
+              requestedAt: "2026-03-01T00:00:00.000Z",
+              startedAt: "2026-03-01T00:00:00.000Z",
+              completedAt: "2026-03-04T00:00:00.000Z",
+              assistantMessageId: null,
+            },
+          }),
+        ],
+        projectByKey: new Map(),
+        icon: null,
+        runThread: async () => undefined,
+      });
+
+      expect(item?.timestamp).toBe("1m ago");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("runs the command for its whole name over a thread with that title, and lists the open thread last", () => {

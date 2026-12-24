@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - the test runs a real TLS h2 server to see which protocol fetch negotiates.
+import * as NodeDns from "node:dns";
 import * as NodeHttp2 from "node:http2";
 import * as NodeNet from "node:net";
 import * as NodeTls from "node:tls";
@@ -18,6 +19,7 @@ import {
   installHttp1FetchDispatcher,
   trustSystemCertificates,
 } from "./outboundHttp.ts";
+import * as PeerNameLookup from "./peer/PeerNameLookup.ts";
 
 // Non-secret, self-signed 127.0.0.1 certificate, valid until 2126; ALPN h2 requires TLS.
 const TEST_KEY = `-----BEGIN PRIVATE KEY-----
@@ -249,6 +251,15 @@ describe("trustSystemCertificates", () => {
       const version = yield* versionViaBuiltinFetch();
       expect(Undici.getGlobalDispatcher()).toBeInstanceOf(Undici.EnvHttpProxyAgent);
       if (fallback) expect(version).toBe("1.1");
+      // Peers use a dispatcher of their own, directly and through a proxy's exclusions.
+      for (const proxy of [undefined, { httpsProxy: "http://127.0.0.1:9", noProxy: "127.0.0.1" }]) {
+        const peers = PeerNameLookup.makeFetch(NodeDns.lookup, proxy);
+        const response = yield* Effect.promise(() =>
+          peers.fetch(origin).then(async (answer) => ({ text: await answer.text() })),
+        );
+        expect(response.text).toBe("1.1");
+        yield* Effect.promise(() => peers.close());
+      }
     }).pipe(Effect.scoped),
   );
 });

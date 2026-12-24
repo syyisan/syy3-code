@@ -1,5 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 
@@ -155,7 +157,54 @@ function tracker(
   );
 }
 
+const TARGET = { cwd: "/w", host: "forgejo.test:3000", scope: "acme/web", key: "42" };
+
 describe("ForgejoIssueTracker", () => {
+  it.effect("fetches comments and linked pull requests concurrently in getIssue", () =>
+    Effect.gen(function* () {
+      const commentsStarted = yield* Deferred.make<void>();
+      const pullStarted = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const api = yield* ForgejoIssueTracker.make.pipe(
+        Effect.provide(
+          Layer.mock(ForgejoCli.ForgejoCli)({
+            api: (input) => {
+              const [route] = input.path.split("?");
+              const result = answer(input.path);
+              const output = TestSourceControlHost.processOutput(result.stdout, {
+                stderr: result.stderr ?? "",
+              });
+              const started =
+                route === "repos/acme/web/issues/42/comments"
+                  ? commentsStarted
+                  : route === "repos/acme/web/pulls/50"
+                    ? pullStarted
+                    : undefined;
+              if (started) {
+                return Deferred.succeed(started, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.as(output),
+                );
+              }
+              return Effect.succeed(output);
+            },
+          }),
+        ),
+      );
+
+      const detailFiber = yield* Effect.forkChild(api.getIssue(TARGET), {
+        startImmediately: true,
+      });
+
+      yield* Effect.all([Deferred.await(commentsStarted), Deferred.await(pullStarted)], {
+        concurrency: "unbounded",
+      });
+      yield* Deferred.succeed(release, undefined);
+
+      yield* Fiber.join(detailFiber);
+    }),
+  );
+
   it.effect("joins the issue, timeline and conversation into the neutral issue shape", () =>
     Effect.gen(function* () {
       const hosts = new Set<string | undefined>();
@@ -232,6 +281,61 @@ describe("ForgejoIssueTracker", () => {
           closesIssue: false,
         },
       ]);
+    }),
+  );
+
+  // Forgejo computes a pull request's diff statistics on every read of it.
+  it.effect("takes linked pull requests from timeline rows that already describe them", () =>
+    Effect.gen(function* () {
+      const row = (
+        number: number,
+        title: string,
+        state: string,
+        merged: boolean,
+        draft: boolean,
+      ) => ({
+        id: number,
+        type: "pull_ref",
+        user: { login: "theo" },
+        created_at: "2026-07-02T01:00:00Z",
+        ref_issue: {
+          number,
+          title,
+          state,
+          html_url: `https://forgejo.test:3000/acme/web/pulls/${number}`,
+          repository: { full_name: "acme/web" },
+          pull_request: { merged, draft },
+        },
+      });
+      const rows = [
+        row(50, "fix: open", "open", false, false),
+        row(51, "WIP: fix: draft", "open", false, true),
+        row(52, "fix: closed", "closed", false, false),
+        row(53, "fix: merged", "closed", true, false),
+      ];
+      const pullReads: string[] = [];
+      const api = yield* tracker((input) => {
+        const pull = /^repos\/acme\/web\/pulls\/(\d+)$/.exec(input.path);
+        if (pull) {
+          pullReads.push(input.path);
+          const { ref_issue } = rows.find((entry) => entry.id === Number(pull[1]))!;
+          return { stdout: encode({ ...ref_issue, ...ref_issue.pull_request }) };
+        }
+        if (input.path.startsWith("repos/acme/web/issues/42/timeline?")) {
+          return { stdout: input.path.endsWith("page=1") ? encode(rows) : "[]" };
+        }
+        return answer(input.path);
+      });
+      const issue = yield* api.getIssue(TARGET);
+      expect(
+        issue.linkedPullRequests.map((pull) => [pull.number, pull.title, pull.state, pull.isDraft]),
+      ).toEqual([
+        [50, "fix: open", "open", false],
+        [51, "WIP: fix: draft", "open", true],
+        [52, "fix: closed", "closed", false],
+        [53, "fix: merged", "merged", false],
+      ]);
+      expect(pullReads).toEqual([]);
     }),
   );
 

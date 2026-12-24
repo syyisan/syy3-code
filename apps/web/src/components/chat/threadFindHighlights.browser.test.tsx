@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 
 import { collectThreadFindRanges, useThreadFindHighlights } from "./threadFindHighlights";
+import { readThreadFindPosition } from "./threadFindPosition";
 
 function row(html: string) {
   const container = document.createElement("div");
@@ -33,6 +34,22 @@ describe("collectThreadFindRanges", () => {
     expect(
       collectThreadFindRanges(container, "first needle").map((match) => match.range.toString()),
     ).toEqual(["first\r\nneedle"]);
+  });
+
+  it("finds a search snippet's phrase across the message's repeated spaces", () => {
+    const container = row('<span class="whitespace-pre-wrap">Please deploy  Café today</span>');
+    expect(
+      collectThreadFindRanges(container, "deploy Café").map((match) => match.range.toString()),
+    ).toEqual(["deploy  Café"]);
+  });
+
+  it("covers the whole match when its accents or voiced marks are stored apart", () => {
+    const text = "バグを直す café".normalize("NFD");
+    const container = row(`<p>${text}</p>`);
+    const matched = (query: string) =>
+      collectThreadFindRanges(container, query).map((match) => match.range.toString());
+    expect(matched("バグ")).toEqual(["バグ".normalize("NFD")]);
+    expect(matched("café")).toEqual(["café".normalize("NFD")]);
   });
 });
 
@@ -65,6 +82,7 @@ it("paints only matches near the viewport plus the active one, in a row with mor
       query="e"
       activeRowId="row"
       activeOccurrence={count - 1}
+      navigationId={0}
       onActiveRange={onActiveRange}
     />,
   );
@@ -108,6 +126,7 @@ it("paints every match near the viewport when cells lay text out in a different 
       query="e"
       activeRowId={null}
       activeOccurrence={0}
+      navigationId={0}
       onActiveRange={() => {}}
     />,
   );
@@ -132,6 +151,7 @@ it("skips a hidden block's matches without measuring each one", async () => {
       query="e"
       activeRowId={null}
       activeOccurrence={0}
+      navigationId={0}
       onActiveRange={() => {}}
     />,
   );
@@ -141,10 +161,13 @@ it("skips a hidden block's matches without measuring each one", async () => {
 
 it("registers a row's matches only while it is near the viewport, and again after its text changes", async () => {
   using timeline = mountTimeline(
-    `<div data-timeline-row-id="near"><div data-thread-find-text>e e e</div></div>
-     <div style="height: 5000px"></div>
-     <div data-timeline-row-id="far"><div data-thread-find-text>e e</div></div>`,
+    `<div data-list style="height: 100%; overflow: auto">
+       <div data-timeline-row-id="near"><div data-thread-find-text>e e e</div></div>
+       <div style="height: 5000px"></div>
+       <div data-timeline-row-id="far"><div data-thread-find-text>e e</div></div>
+     </div>`,
   );
+  const list = timeline.container.querySelector("[data-list]")!;
   const [near, far] = [...timeline.container.querySelectorAll("[data-thread-find-text]")];
   const onActiveRange = vi.fn<(range: Range | null) => void>();
   await using _screen = await render(
@@ -153,6 +176,7 @@ it("registers a row's matches only while it is near the viewport, and again afte
       query="e"
       activeRowId="far"
       activeOccurrence={1}
+      navigationId={0}
       onActiveRange={onActiveRange}
     />,
   );
@@ -163,7 +187,7 @@ it("registers a row's matches only while it is near the viewport, and again afte
   near!.append(" e");
   await vi.waitFor(() => expect(paintedIn(near!)).toBe(4));
 
-  timeline.container.scrollTop = timeline.container.scrollHeight;
+  list.scrollTop = list.scrollHeight;
   await vi.waitFor(() => expect([paintedIn(near!), paintedIn(far!)]).toEqual([0, 1]));
 });
 
@@ -178,6 +202,7 @@ it("paints a row's matches once the hidden wrapper around it is revealed", async
       query="e"
       activeRowId={null}
       activeOccurrence={0}
+      navigationId={0}
       onActiveRange={() => {}}
     />,
   );
@@ -185,4 +210,115 @@ it("paints a row's matches once the hidden wrapper around it is revealed", async
 
   timeline.container.querySelector("#wrap")!.removeAttribute("hidden");
   await vi.waitFor(() => expect(paintedIn(text)).toBe(2));
+});
+
+it("opens a folded match when find navigates to it, and leaves a fold the user closes closed", async () => {
+  using timeline = mountTimeline(
+    `<div data-timeline-row-id="row"><div hidden="until-found"><div data-thread-find-text>needle needle</div></div></div>`,
+  );
+  const fold = timeline.container.querySelector("[hidden]")!;
+  let reveals = 0;
+  fold.addEventListener("beforematch", () => {
+    reveals++;
+    fold.removeAttribute("hidden");
+  });
+  const onActiveRange = vi.fn<(range: Range | null) => void>();
+  const highlights = (navigationId: number, activeOccurrence: number) => (
+    <Highlights
+      container={timeline.container}
+      query="needle"
+      activeRowId="row"
+      activeOccurrence={activeOccurrence}
+      navigationId={navigationId}
+      onActiveRange={onActiveRange}
+    />
+  );
+  const shown = () => vi.waitFor(() => expect(onActiveRange.mock.lastCall?.[0]).toBeTruthy());
+  const collapseStays = async () => {
+    const calls = onActiveRange.mock.calls.length;
+    fold.setAttribute("hidden", "until-found");
+    await vi.waitFor(() => expect(onActiveRange.mock.calls.length).toBeGreaterThan(calls));
+    expect(fold.hasAttribute("hidden")).toBe(true);
+  };
+  await using screen = await render(highlights(0, 0));
+  await shown();
+  await collapseStays();
+
+  await screen.rerender(highlights(1, 1));
+  await shown();
+  // Stepping to another match inside the open fold does not let it reopen after a collapse.
+  await screen.rerender(highlights(2, 0));
+  await shown();
+  await collapseStays();
+
+  await screen.rerender(highlights(3, 0));
+  await shown();
+  expect(reveals).toBe(3);
+});
+
+it("starts at occurrence 0 when the top visible row forwards to another entry", () => {
+  using timeline = mountTimeline(
+    `<div data-timeline-row-id="work-1" style="height: 120px">
+       <div data-thread-find-text style="height: 30px">needle needle</div>
+     </div>
+     <div data-timeline-row-id="msg-2" style="height: 120px">
+       <div data-thread-find-text>needle</div>
+     </div>`,
+  );
+  timeline.container.scrollTop = 50;
+  expect(
+    readThreadFindPosition(
+      timeline.container,
+      "needle",
+      (rowId) => (rowId === "work-1" ? "msg-2" : rowId),
+      0,
+    ),
+  ).toEqual({ entryId: "msg-2", occurrence: 0 });
+});
+
+it("anchors hidden matches to their enclosing rendered box in readThreadFindPosition", () => {
+  const wrapper = document.createElement("div");
+  wrapper.innerHTML = `<div style="height: 60px"></div>`;
+  document.body.append(wrapper);
+  try {
+    const timeline = document.createElement("div");
+    timeline.style.cssText = "height: 200px; width: 300px; overflow: auto";
+    wrapper.append(timeline);
+
+    timeline.innerHTML = `<div data-timeline-row-id="folded">
+      <div style="height: 40px">Automation header</div>
+      <div class="overflow-hidden"><div hidden data-thread-find-text>needle needle</div></div>
+    </div>`;
+    expect(readThreadFindPosition(timeline, "needle", (id) => id, 0)).toEqual({
+      entryId: "folded",
+      occurrence: 0,
+    });
+
+    timeline.innerHTML = `<div data-timeline-row-id="mermaid">
+      <div data-thread-find-text>
+        <p style="margin: 0; height: 40px">needle</p>
+        <div>
+          <div data-markdown-mermaid style="height: 120px">diagram</div>
+          <pre hidden aria-hidden>needle</pre>
+        </div>
+        <p style="margin: 0; height: 400px">needle</p>
+      </div>
+    </div>`;
+    expect(readThreadFindPosition(timeline, "needle", (id) => id, 0)).toEqual({
+      entryId: "mermaid",
+      occurrence: 0,
+    });
+    timeline.scrollTop = 60;
+    expect(readThreadFindPosition(timeline, "needle", (id) => id, 0)).toEqual({
+      entryId: "mermaid",
+      occurrence: 1,
+    });
+    timeline.scrollTop = 170;
+    expect(readThreadFindPosition(timeline, "needle", (id) => id, 0)).toEqual({
+      entryId: "mermaid",
+      occurrence: 2,
+    });
+  } finally {
+    wrapper.remove();
+  }
 });

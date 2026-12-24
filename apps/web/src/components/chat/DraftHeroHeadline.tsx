@@ -20,6 +20,7 @@ import { useClientSettings } from "~/hooks/useSettings";
 import { seedDraftModelSelection } from "~/lib/seedDraftModelSelection";
 import {
   deriveLogicalProjectKeyFromSettings,
+  groupIconFallbacks,
   pickableProjectGroups,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
@@ -50,6 +51,7 @@ import { DraftProjectName } from "./DraftProjectName";
 import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
 import { countPreparingComposerImages } from "./preparingComposerImages";
 import { TriageDraftHero } from "./TriageDraftHero";
+import { carryFanoutSelections } from "./useDraftEnvironmentRouting";
 
 const ADD_PROJECT_VALUE = "add-project";
 
@@ -181,7 +183,7 @@ export function DraftHeroHeadline({
       : null;
   };
   // Retargeting an empty draft would overwrite the project's draft and strand browser tabs.
-  const selectProject = (project: (typeof projects)[number], logicalProjectKey: string) => {
+  const selectProject = async (project: (typeof projects)[number], logicalProjectKey: string) => {
     if (!draftId) {
       return;
     }
@@ -192,9 +194,11 @@ export function DraftHeroHeadline({
       countPreparingComposerImages(draftId) === 0
     ) {
       const group = useComposerDraftStore.getState().getDraftSession(draftId)?.group;
-      void (group ? openProjectDraft(projectRef, { group }) : openProjectDraft(projectRef));
+      await (group ? openProjectDraft(projectRef, { group }) : openProjectDraft(projectRef));
       return;
     }
+    const session = useComposerDraftStore.getState().getDraftSession(draftId);
+    if (session) carryFanoutSelections(session, project.environmentId);
     setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, draftId);
     seedDraftModelSelection(draftId, projectRef);
   };
@@ -210,10 +214,16 @@ export function DraftHeroHeadline({
       return false;
     }
     pendingScratchRef.current = null;
-    selectProject(project, deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings));
+    await selectProject(
+      project,
+      deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings),
+    );
     return true;
   };
 
+  const triggerLabel = isScratchDraft
+    ? gt("No project")
+    : (activeProjectTitle ?? gt("Choose a project"));
   const projectSelector = shouldShowProjectMenu ? (
     <Combobox
       items={pickerItems}
@@ -241,7 +251,7 @@ export function DraftHeroHeadline({
         if (!entry || item.value === activeProjectKey) {
           return;
         }
-        selectProject(readNewThreadProject(entry.targetProject), entry.group.projectKey);
+        void selectProject(readNewThreadProject(entry.targetProject), entry.group.projectKey);
       }}
     >
       <Tooltip>
@@ -249,17 +259,14 @@ export function DraftHeroHeadline({
           render={
             <ComboboxTrigger
               render={<InlineButton tone="picker" />}
+              // A combobox is named only by attributes, never by the project name inside it.
+              aria-label={triggerLabel}
               data-draft-project-trigger=""
               className="pointer-events-auto min-w-0 max-w-full align-baseline"
             />
           }
         >
-          <DraftProjectName
-            value={
-              isScratchDraft ? gt("No project") : (activeProjectTitle ?? gt("Choose a project"))
-            }
-            singleLine
-          />
+          <DraftProjectName value={triggerLabel} singleLine />
         </TooltipTrigger>
         {activeProjectTitle && !isScratchDraft ? (
           <TooltipPopup side="top">{activeProjectTitle}</TooltipPopup>
@@ -293,7 +300,11 @@ export function DraftHeroHeadline({
                 {item.value === ADD_PROJECT_VALUE ? (
                   <FolderPlusIcon className="size-4 shrink-0" />
                 ) : entry ? (
-                  <ProjectFavicon project={entry.group} className="size-4 shrink-0" />
+                  <ProjectFavicon
+                    project={entry.group}
+                    fallbackProjects={groupIconFallbacks(entry.group.memberProjects, entry.group)}
+                    className="size-4 shrink-0"
+                  />
                 ) : null}
                 <Tooltip>
                   <TooltipTrigger render={<span className="min-w-0 flex-1 text-sm" />}>

@@ -50,16 +50,22 @@ vi.mock("../components/settings/settingsLayout", () => ({
 }));
 
 vi.mock("../state/environments", () => ({ usePrimaryEnvironment: () => null }));
-vi.mock("../state/session", () => ({
+vi.mock("../state/session", async (original) => ({
+  ...(await original<typeof import("../state/session")>()),
   readEnvironmentScope: () => true,
   useEnvironmentScope: () => true,
 }));
-vi.mock("../state/server", () => ({
-  serverEnvironment: {
-    resourceMonitor: monitor.query,
-    resourceMonitorHistory: monitor.history,
-  },
-}));
+vi.mock("../state/server", async (original) => {
+  const server = await original<typeof import("../state/server")>();
+  return {
+    ...server,
+    serverEnvironment: {
+      ...server.serverEnvironment,
+      resourceMonitor: monitor.query,
+      resourceMonitorHistory: monitor.history,
+    },
+  };
+});
 vi.mock("../state/use-atom-command", () => ({ useAtomCommand: () => monitor.retry }));
 
 import { ResourceMonitorDiagnostics } from "../components/settings/ResourceMonitorDiagnostics";

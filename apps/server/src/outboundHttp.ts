@@ -80,6 +80,15 @@ type CaStore = {
   setDefaultCACertificates?: typeof NodeTls.setDefaultCACertificates | undefined;
 };
 
+let dispatcherCa: Array<string> | undefined;
+
+/**
+ * TLS options for a dispatcher made outside this module. They carry the CAs only where Node
+ * cannot replace its defaults, so a dispatcher of its own would otherwise miss the OS roots.
+ */
+export const systemCertificateOptions = (): { readonly ca?: Array<string> } =>
+  dispatcherCa === undefined ? {} : { ca: dispatcherCa };
+
 /** Add the OS roots that a corporate proxy or private server may rely on. */
 export function trustSystemCertificates(tls: CaStore = NodeTls): void {
   const current = tls.getCACertificates("default");
@@ -100,6 +109,7 @@ export function trustSystemCertificates(tls: CaStore = NodeTls): void {
     tls.setDefaultCACertificates(ca);
     return;
   }
+  dispatcherCa = ca;
   // Node 22.16-22.18 and 23 need fetch to carry the CAs on direct, proxy and tunneled connections.
   const undici = loadUndici();
   undici.setGlobalDispatcher(

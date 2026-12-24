@@ -5,15 +5,24 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { ProjectId, type ProjectTrackedFolder } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import * as WorkspaceFolders from "./WorkspaceFolders.ts";
+
+const isWithin = (path: Path.Path, root: string, target: string) => {
+  const relative = path.relative(root, target);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+};
 
 const projectId = ProjectId.make("project:workspace-folders");
 
@@ -57,7 +66,123 @@ const makeTempDir = Effect.gen(function* () {
   );
 });
 
+it("matches reopened submodule sections by their decoded, case-sensitive names", () => {
+  const gitmodules = String.raw`
+[submodule.Legacy] path = stale
+[SUBMODULE "le\gacy"] path = real
+[submodule "Legacy"] path = another
+`;
+  assert.deepEqual(WorkspaceFolders.parseGitmodulesPaths(gitmodules), ["real", "another"]);
+});
+
 it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
+  it.effect("keeps sibling repositories when an entry vanishes during a directory listing", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* makeTempDir;
+      const wrapper = path.join(root, "src");
+      const repo = path.join(wrapper, "api");
+      yield* fs.makeDirectory(path.join(repo, ".git"), { recursive: true });
+      for (const folder of [root, wrapper]) {
+        const found = yield* WorkspaceFolders.discoverFolders(root).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            readDirectoryEntries: (directory) =>
+              directory === folder
+                ? fs.lstat(path.join(directory, "vanished")).pipe(Effect.as([]))
+                : fs.readDirectoryEntries(directory),
+          }),
+        );
+        assert.deepEqual(
+          found.map((entry) => entry.path),
+          [repo],
+        );
+      }
+    }),
+  );
+
+  // A headless macOS service waits about 5 s in open() for each TCC-protected folder in `~`, then
+  // gets EPERM. Each wait holds one of libuv's 4 threads, which every other fs call queues behind.
+  it.effect("does not hold every libuv thread on folders whose listing stalls", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* makeTempDir;
+      const protectedFolders = ["Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures"];
+      for (const name of protectedFolders) {
+        yield* fs.makeDirectory(path.join(home, name));
+      }
+      yield* fs.makeDirectory(path.join(home, "code", "api", ".git"), { recursive: true });
+      const isProtected = (target: string) =>
+        protectedFolders.some((name) => isWithin(path, path.join(home, name), target));
+      const denied = (method: string, target: string) =>
+        PlatformError.systemError({
+          _tag: "PermissionDenied",
+          module: "FileSystem",
+          method,
+          pathOrDescriptor: target,
+        });
+      const firstStall = yield* Deferred.make<void>();
+      let inFlight = 0;
+      let peak = 0;
+      const discovery = yield* WorkspaceFolders.discoverFolders(home).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          stat: (target) =>
+            isProtected(target) ? Effect.fail(denied("stat", target)) : fs.stat(target),
+          readDirectoryEntries: (directory) =>
+            isProtected(directory)
+              ? Effect.gen(function* () {
+                  inFlight += 1;
+                  peak = Math.max(peak, inFlight);
+                  yield* Deferred.succeed(firstStall, undefined);
+                  yield* Effect.sleep("5 seconds");
+                  inFlight -= 1;
+                  return yield* denied("readDirectoryEntries", directory);
+                })
+              : fs.readDirectoryEntries(directory),
+        }),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(firstStall);
+      yield* TestClock.adjust("1 minute");
+      const found = yield* Fiber.join(discovery);
+      assert.deepEqual(
+        found.map((entry) => entry.path),
+        [path.join(home, "code", "api")],
+      );
+      assert.isBelow(peak, 4);
+    }),
+  );
+
+  it.effect("skips Git probes under regular files at both discovery depths", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* makeTempDir;
+      const repo = path.join(root, "src", "api");
+      yield* fs.makeDirectory(path.join(repo, ".git"), { recursive: true });
+      const files = [path.join(root, "README"), path.join(root, "src", "main.ts")];
+      for (const file of files) yield* fs.writeFileString(file, "");
+      const probes = new Set<string>();
+      const found = yield* WorkspaceFolders.discoverFolders(root).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          stat: (target) => {
+            probes.add(target);
+            return fs.stat(target);
+          },
+        }),
+      );
+      assert.deepEqual(
+        found.map((folder) => folder.path),
+        [repo],
+      );
+      for (const file of files) assert.isFalse(probes.has(path.join(file, ".git")));
+    }),
+  );
+
   it.effect("scans child repositories and the folders a code-workspace file lists", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -76,12 +201,21 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
         `${padded}/.git`,
         "api/.git",
         "web/.git",
+        "unrelated/.git",
         "sub/.git",
         " notes",
+        "libs/hash/.git",
+        "libs/semi/.git",
+        "libs/a#b/.git",
+        "libs/cont/.git",
+        "libs/inline/.git",
+        "extra/repo/.git",
+        "extra/joined/.git",
         "notes",
         "src/svc/.git",
         "tree",
         ".hidden/.git",
+        ".cache/inner/.git",
         "node_modules/.git",
         "../outside/.git",
       ]) {
@@ -97,10 +231,45 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
         path.join(root, "tree", ".git"),
         `gitdir: ${path.join(root, "api", ".git", "worktrees", "tree")}\n`,
       );
+      // Read as Git reads it: comments, quotes, escapes and keys outside `submodule` sections.
       yield* fileSystem.writeFileString(
         path.join(root, ".gitmodules"),
-        '[submodule "sub"]\n\tpath = sub\n\turl = https://example.test/sub.git\n',
+        [
+          "[include]",
+          "\tpath = extra/repo",
+          '[submodule "sub"]',
+          "\tpath = unrelated",
+          "\tpath = sub",
+          "\turl = https://example.test/sub.git",
+          '[submodule "hash"]',
+          "\tpath = libs/hash # pinned",
+          '[submodule "semi"]',
+          "\tpath = libs/semi ; pinned",
+          '[submodule "quoted"]',
+          '\tpath = "libs/a#b"',
+          '[submodule "cont"]',
+          "\tpath = libs/\\",
+          "cont",
+          '[submodule "inline"] path = libs/inline',
+          '[submodule "joined"]',
+          "\turl = https://example.test/joined.git\\",
+          "\tpath = extra/joined",
+          "",
+        ].join("\n"),
       );
+      // Workspace files sorted first that list no folders do not hide the valid one.
+      yield* fileSystem.writeFileString(
+        path.join(root, "old.code-workspace"),
+        "{ this file is incomplete",
+      );
+      yield* fileSystem.writeFileString(
+        path.join(root, "settings.code-workspace"),
+        '{ "settings": {} }',
+      );
+      // A FIFO with no writer is skipped instead of blocking the scan.
+      if (!(yield* HostProcess.isWindows)) {
+        NodeChildProcess.execFileSync("mkfifo", [path.join(root, "pipe.code-workspace")]);
+      }
       yield* fileSystem.writeFileString(
         path.join(root, "team.code-workspace"),
         `{
@@ -146,6 +315,13 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
           },
           { path: outside, name: "outside", isGitRepository: true, source: "code-workspace" },
           { path: path.join(root, padded), name: "🚀", isGitRepository: true, source: "child" },
+          // A dot-folder that owns its `.git` is a repository; one without is not looked inside.
+          {
+            path: path.join(root, ".hidden"),
+            name: ".hidden",
+            isGitRepository: true,
+            source: "child",
+          },
           {
             path: path.join(root, cut),
             name: "a".repeat(127),
@@ -155,8 +331,26 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
           { path: path.join(root, fits), name: fits, isGitRepository: true, source: "child" },
           // One level below a plain folder is looked into.
           {
+            path: path.join(root, "extra", "joined"),
+            name: "joined",
+            isGitRepository: true,
+            source: "child",
+          },
+          {
+            path: path.join(root, "extra", "repo"),
+            name: "repo",
+            isGitRepository: true,
+            source: "child",
+          },
+          {
             path: path.join(root, "src", "svc"),
             name: "svc",
+            isGitRepository: true,
+            source: "child",
+          },
+          {
+            path: path.join(root, "unrelated"),
+            name: "unrelated",
             isGitRepository: true,
             source: "child",
           },
@@ -182,6 +376,31 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
       for (const folder of ["src/api/.git", "src/notes", "docs/.git", "vendor/big/.git", "tree"]) {
         yield* fileSystem.makeDirectory(path.join(workspaceRoot, folder), { recursive: true });
       }
+      // A separate Git directory owns its history even though the checkout's .git is a file.
+      const checkout = path.join(workspaceRoot, "separate");
+      const gitDir = path.join(tmp, "metadata");
+      yield* fileSystem.makeDirectory(checkout);
+      for (const entry of ["objects", "refs"]) {
+        yield* fileSystem.makeDirectory(path.join(gitDir, entry), { recursive: true });
+      }
+      yield* fileSystem.writeFileString(path.join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+      yield* fileSystem.writeFileString(path.join(gitDir, "config"), "[core]\n\tbare = false\n");
+      yield* fileSystem.writeFileString(
+        path.join(checkout, ".git"),
+        `gitdir: ${path.relative(checkout, gitDir)}\n`,
+      );
+      // A submodule's owning Git project may sit above the selected T3 project.
+      const submodule = path.join(workspaceRoot, "submodule");
+      yield* fileSystem.makeDirectory(submodule);
+      yield* fileSystem.makeDirectory(path.join(tmp, ".git"));
+      yield* fileSystem.writeFileString(
+        path.join(tmp, ".gitmodules"),
+        '[submodule "submodule"]\n\tpath = wrapper/submodule\n',
+      );
+      yield* fileSystem.writeFileString(
+        path.join(submodule, ".git"),
+        `gitdir: ${path.relative(submodule, gitDir)}\n`,
+      );
       // A worktree of `docs` follows that repository, even when a workspace file lists it.
       yield* fileSystem.writeFileString(
         path.join(workspaceRoot, "tree", ".git"),
@@ -211,6 +430,7 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
         );
         assert.deepEqual(yield* listed, [
           ["docs", path.join(workspaceRoot, "docs")],
+          ["separate", checkout],
           ["api", repository("api")],
           ["Outside", outside],
         ]);
@@ -218,6 +438,7 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
         yield* fileSystem.remove(repository("api"), { recursive: true });
         assert.deepEqual(yield* listed, [
           ["docs", path.join(workspaceRoot, "docs")],
+          ["separate", checkout],
           ["web", repository("web")],
           ["Outside", outside],
         ]);
@@ -322,6 +543,103 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
     }),
   );
 
+  it.effect("leaves out the git dependencies Mix clones into deps/ without a t3.json", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceRoot = yield* makeTempDir;
+      yield* fileSystem.writeFileString(path.join(workspaceRoot, "mix.exs"), "");
+      yield* fileSystem.writeFileString(path.join(workspaceRoot, ".gitignore"), "/deps/\n");
+      // `mix deps.get` clones `{:heroicons, github: ...}` here, with its own history.
+      for (const folder of [".git", "deps/heroicons/.git", "code/.git"]) {
+        yield* fileSystem.makeDirectory(path.join(workspaceRoot, folder), { recursive: true });
+      }
+
+      const found = yield* WorkspaceFolders.discoverFolders(workspaceRoot);
+
+      assert.deepEqual(
+        found.map((folder) => folder.path),
+        [path.join(workspaceRoot, "code")],
+      );
+    }),
+  );
+
+  it.effect("skips ignored packages and reads each .gitmodules once per discovery", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmp = yield* makeTempDir;
+      const root = path.join(tmp, "project");
+      const gitDir = path.join(tmp, "metadata");
+      for (const folder of [
+        ".git",
+        "apps/web/.git",
+        "packages/big/.git",
+        "packages/small/.git",
+        "vendor/a/.git",
+        "vendor/b",
+        "vendor/c",
+      ]) {
+        yield* fs.makeDirectory(path.join(root, folder), { recursive: true });
+      }
+      for (const entry of ["objects", "refs"]) {
+        yield* fs.makeDirectory(path.join(gitDir, entry), { recursive: true });
+      }
+      yield* fs.writeFileString(path.join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+      const submodules = ["libs/one", "libs/two", "libs/three"];
+      for (const submodule of submodules) {
+        const checkout = path.join(root, submodule);
+        yield* fs.makeDirectory(checkout, { recursive: true });
+        yield* fs.writeFileString(path.join(checkout, ".git"), `gitdir: ${gitDir}\n`);
+      }
+      const gitmodules = path.join(root, ".gitmodules");
+      yield* fs.writeFileString(
+        gitmodules,
+        submodules
+          .map((submodule) => `[submodule "${submodule}"]\n\tpath = ${submodule}\n`)
+          .join(""),
+      );
+      // A link to a file, as agent repos keep for instructions, says nothing about ignored folders.
+      yield* fs.writeFileString(path.join(root, "AGENTS.md"), "");
+      yield* fs.symlink(path.join(root, "AGENTS.md"), path.join(root, "CLAUDE.md"));
+      yield* fs.writeFileString(
+        path.join(root, "t3.json"),
+        JSON.stringify({ ignoreRepositories: ["vendor", "packages/big"] }),
+      );
+      const vendor = path.join(root, "vendor");
+      const big = path.join(root, "packages", "big");
+      let ignoredProbes = 0;
+      let gitmodulesReads = 0;
+      const found = yield* WorkspaceFolders.discoverFolders(root).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          stat: (target) => {
+            if (
+              (isWithin(path, vendor, target) && target !== path.join(vendor, ".git")) ||
+              isWithin(path, big, target)
+            ) {
+              ignoredProbes += 1;
+            }
+            return fs.stat(target);
+          },
+          readFileString: (target, encoding) => {
+            if (target === gitmodules) gitmodulesReads += 1;
+            return fs.readFileString(target, encoding);
+          },
+        }),
+      );
+      assert.deepEqual(
+        found.map((folder) => folder.path),
+        [path.join(root, "apps", "web"), path.join(root, "packages", "small")],
+      );
+      assert.deepEqual(
+        { ignoredProbes, gitmodulesReads },
+        { ignoredProbes: 0, gitmodulesReads: 1 },
+        "discovery probed ignored packages or reread .gitmodules",
+      );
+    }),
+  );
+
   it.effect("reports each tracked folder's state and grants a thread the ones outside", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -339,7 +657,7 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
       const shared = path.join(tmp, "shared");
       const worktree = path.join(tmp, "tree");
       // `lib` is checked out with a submodule of its own; `docs` was never initialized. A path
-      // listed twice is one submodule.
+      // listed twice is one submodule. Git reads config keys in any case, so `PATH` declares one.
       // `ext` is a symlink out of the repository, so what it leads to is no submodule of it.
       const gitmodules =
         '[submodule "lib"]\n\tpath = vendor/lib\n[submodule "docs"]\n\tpath = docs\n[submodule "again"]\n\tpath = vendor/lib\n[submodule "out"]\n\tpath = ext/x\n';
@@ -352,7 +670,7 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
         yield* fileSystem.writeFileString(path.join(root, ".gitmodules"), gitmodules);
         yield* fileSystem.writeFileString(
           path.join(root, "vendor", "lib", ".gitmodules"),
-          '[submodule "deep"]\n\tpath = deep\n',
+          '[submodule "deep"]\n\tPATH = deep\n',
         );
       }
       for (const directory of [inside.path, path.join(repository.path, ".git"), shared]) {

@@ -1,5 +1,5 @@
 import { AuthTerminalOperateScope, type EnvironmentId } from "@t3tools/contracts";
-import { isLoopbackHost } from "@t3tools/shared/preview";
+import { isLoopbackHostname } from "@t3tools/shared/preview";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
 
@@ -23,12 +23,12 @@ import {
 
 const isSameMachinePortForwardError = Schema.is(SameMachinePortForwardError);
 
-/** The port of an http(s) URL on localhost, 127.0.0.1 or ::1; null for any other URL. */
+/** The port of an http(s) URL on a loopback or wildcard host; null for any other URL. */
 export function loopbackWebPort(url: string): number | null {
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    if (!isLoopbackHost(parsed.hostname)) return null;
+    if (!isLoopbackHostname(parsed.hostname)) return null;
     return Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
   } catch {
     return null;

@@ -105,6 +105,7 @@ describe("cloneUrlForProtocol", () => {
     "git@ssh.dev.azure.com:v3/Fabrikam/Project1/fab_repo",
     "ssh://git@ssh.dev.azure.com/v3/Fabrikam/Project1/fab_repo",
     "git@SSH.DEV.AZURE.COM:v3/Fabrikam/Project1/fab_repo",
+    "git@ssh.dev.azure.com:v3/Fabrikam/Project1/fab_repo/",
   ])("uses Azure's HTTPS host and repository path for %s", (url) => {
     expect(cloneUrlForProtocol(url, "https")).toBe(
       "https://dev.azure.com/Fabrikam/Project1/_git/fab_repo",
@@ -112,13 +113,51 @@ describe("cloneUrlForProtocol", () => {
   });
 
   it.each([
-    "https://dev.azure.com/Fabrikam/Project1/_git/fab_repo",
-    "https://Fabrikam@dev.azure.com/Fabrikam/Project1/_git/fab_repo",
-    "https://DEV.AZURE.COM/Fabrikam/Project1/_git/fab_repo",
-  ])("uses Azure's SSH host and repository path for %s", (url) => {
-    expect(cloneUrlForProtocol(url, "ssh")).toBe(
+    [
+      "https://dev.azure.com/Fabrikam/Project1/_git/fab_repo",
       "git@ssh.dev.azure.com:v3/Fabrikam/Project1/fab_repo",
+    ],
+    [
+      "https://dev.azure.com/Fabrikam/Project1/_git/fab_repo/",
+      "git@ssh.dev.azure.com:v3/Fabrikam/Project1/fab_repo",
+    ],
+    [
+      "https://Fabrikam@dev.azure.com/Fabrikam/Project1/_git/fab_repo",
+      "git@ssh.dev.azure.com:v3/Fabrikam/Project1/fab_repo",
+    ],
+    [
+      "https://dev.azure.com/Fabrikam/_git/MyProject",
+      "git@ssh.dev.azure.com:v3/Fabrikam/MyProject/MyProject",
+    ],
+  ])("uses Azure's SSH host and repository path for %s", (url, expected) => {
+    expect(cloneUrlForProtocol(url, "ssh")).toBe(expected);
+  });
+
+  it("switches legacy visualstudio.com remotes between Azure's SSH and HTTPS forms", () => {
+    expect(
+      cloneUrlForProtocol("https://Fabrikam.visualstudio.com/Project1/_git/fab_repo", "ssh"),
+    ).toBe("Fabrikam@vs-ssh.visualstudio.com:v3/Fabrikam/Project1/fab_repo");
+    expect(
+      cloneUrlForProtocol(
+        "https://Fabrikam.visualstudio.com/DefaultCollection/Project1/_git/fab_repo",
+        "ssh",
+      ),
+    ).toBe("Fabrikam@vs-ssh.visualstudio.com:v3/Fabrikam/Project1/fab_repo");
+    expect(
+      cloneUrlForProtocol(
+        "https://Fabrikam.visualstudio.com/DefaultCollection/_git/MyProject",
+        "ssh",
+      ),
+    ).toBe("Fabrikam@vs-ssh.visualstudio.com:v3/Fabrikam/MyProject/MyProject");
+    expect(cloneUrlForProtocol("https://Fabrikam.visualstudio.com/_git/MyProject", "ssh")).toBe(
+      "Fabrikam@vs-ssh.visualstudio.com:v3/Fabrikam/MyProject/MyProject",
     );
+    expect(
+      cloneUrlForProtocol(
+        "Fabrikam@vs-ssh.visualstudio.com:v3/Fabrikam/Project1/fab_repo",
+        "https",
+      ),
+    ).toBe("https://Fabrikam.visualstudio.com/Project1/_git/fab_repo");
   });
 
   it("switches Bitbucket Cloud between its SSH and HTTPS hosts", () => {
@@ -139,9 +178,8 @@ describe("cloneUrlForProtocol", () => {
     expect(cloneUrlForProtocol(https, "https")).toBe(https);
   });
 
-  it("refuses Azure rewrites when the project is missing or a custom port is set", () => {
+  it("refuses Azure rewrites when an SSH path has no project or a custom port is set", () => {
     expect(cloneUrlForProtocol("git@ssh.dev.azure.com:v3/Fabrikam/fab_repo", "https")).toBeNull();
-    expect(cloneUrlForProtocol("https://dev.azure.com/Fabrikam/_git/fab_repo", "ssh")).toBeNull();
     expect(
       cloneUrlForProtocol("git@ssh.dev.azure.com:v3/Fabrikam?token/Project1/fab_repo", "https"),
     ).toBeNull();

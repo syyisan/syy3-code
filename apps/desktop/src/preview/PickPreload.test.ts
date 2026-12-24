@@ -331,3 +331,67 @@ it("keeps the hover outline on the element under the pointer when the page scrol
   for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
   element.remove();
 });
+
+it("restores an edited element's inline !important style when the annotation is cancelled", () => {
+  const element = document.createElement("div");
+  element.style.cssText = "opacity: 0.5 !important; color: red";
+  document.body.append(element);
+  document.elementsFromPoint = () => [element];
+  const shadowRoot = startAnnotation();
+  element.dispatchEvent(
+    new PointerEvent("pointerdown", { button: 0, clientX: 100, clientY: 100, bubbles: true }),
+  );
+  const opacity = shadowRoot.querySelector<HTMLInputElement>('input[type="range"]');
+  if (!opacity) throw new Error("opacity input not found");
+
+  opacity.value = "0.2";
+  opacity.dispatchEvent(new Event("input"));
+  expect(element.style.getPropertyValue("opacity")).toBe("0.2");
+  for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
+
+  expect(element.style.getPropertyValue("opacity")).toBe("0.5");
+  expect(element.style.getPropertyPriority("opacity")).toBe("important");
+  expect(element.style.getPropertyValue("color")).toBe("red");
+  element.remove();
+});
+
+it("switches tools by physical key on a non-Latin layout, but not for punctuation", () => {
+  startAnnotation();
+
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: ".", code: "KeyE" }));
+  expect(document.documentElement.getAttribute("data-t3code-annotation-tool")).toBe("select");
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "в", code: "KeyD" }));
+
+  expect(document.documentElement.getAttribute("data-t3code-annotation-tool")).toBe("draw");
+});
+
+it("outlines a hovered element inside a display:contents wrapper that sets overflow", () => {
+  using _width = vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(800);
+  using _height = vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(600);
+  // SvelteKit wraps the app in `<div style="display: contents">`. That box does not exist, so it
+  // reports a zero rect, yet its computed overflow still says hidden.
+  const wrapper = document.body.appendChild(document.createElement("div"));
+  wrapper.style.display = "contents";
+  wrapper.style.overflowX = "hidden";
+  wrapper.style.overflowY = "hidden";
+  wrapper.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+  using _wrapperWidth = vi.spyOn(wrapper, "clientWidth", "get").mockReturnValue(0);
+  using _wrapperHeight = vi.spyOn(wrapper, "clientHeight", "get").mockReturnValue(0);
+  const item = wrapper.appendChild(document.createElement("button"));
+  item.getBoundingClientRect = () => new DOMRect(100, 200, 128, 42);
+  document.elementsFromPoint = () => [item, wrapper];
+  const shadowRoot = startAnnotation();
+
+  item.dispatchEvent(
+    new PointerEvent("pointermove", { clientX: 120, clientY: 220, bubbles: true }),
+  );
+
+  const outlines = Array.from(shadowRoot.querySelectorAll<HTMLElement>("div")).filter(
+    (box) => box.style.display === "block" && box.style.transform.startsWith("translate("),
+  );
+  expect(outlines.map((box) => [box.style.transform, box.style.width, box.style.height])).toEqual([
+    ["translate(100px, 200px)", "128px", "42px"],
+  ]);
+  for (const listener of ipcListeners.get(CANCEL_PICK_CHANNEL) ?? []) listener({});
+  wrapper.remove();
+});

@@ -99,6 +99,25 @@ describe("GitHub change request URLs", () => {
   });
 });
 
+describe("GitHub commit URLs", () => {
+  const parseCommit = (url: string) => definition.parseCommitUrl(new URL(url), false);
+
+  it("reads pull request changes commit URLs and rejects ranges or files paths", () => {
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    expect(parseCommit(`https://github.com/t3tools/t3code/pull/42/changes/${sha}`)).toEqual({
+      host: "github.com",
+      repository: "t3tools/t3code",
+      sha,
+    });
+    for (const url of [
+      `https://github.com/t3tools/t3code/pull/42/changes/${sha}..${sha}`,
+      `https://github.com/t3tools/t3code/pull/42/files/${sha}`,
+    ]) {
+      expect(parseCommit(url), url).toBeNull();
+    }
+  });
+});
+
 describe("GitHub CLI commands", () => {
   it("recognizes shell pull request creates, including gh's `new` alias", () => {
     for (const command of ["gh pr create --fill", "gh pr new --fill"]) {
@@ -232,5 +251,27 @@ describe("GitHub media URLs", () => {
     });
     expect(rawFileUrl("https://github.com/owner/repo", "a.png", "main")).toBeNull();
     expect(rawFileUrl("https://github.example.com/owner/repo", "a.png")).toBeNull();
+  });
+});
+
+describe("GitHub repository page URLs", () => {
+  const repositoryUrl = (url: string) => definition.repositoryUrlFromPage(new URL(url));
+
+  it("normalizes repository pages and bare URLs while leaving reserved and unknown paths alone", () => {
+    expect(repositoryUrl("https://github.com/o/r?tab=readme-ov-file#readme")).toBe(
+      "https://github.com/o/r",
+    );
+    expect(repositoryUrl("https://github.com/o/r.git?ref=main")).toBe("https://github.com/o/r.git");
+    expect(repositoryUrl("https://github.com/o/r/pulls")).toBe("https://github.com/o/r");
+    expect(repositoryUrl("https://token@acme.ghe.com:8443/o/r/releases/tag/v1?x=1#y")).toBe(
+      "https://token@acme.ghe.com:8443/o/r",
+    );
+    for (const url of [
+      "https://github.com/orgs/pingdotgg/discussions",
+      "https://github.com/pulls/review-requested?query=foo",
+      "https://github.com/o/r/commit-list",
+    ]) {
+      expect(repositoryUrl(url), url).toBeNull();
+    }
   });
 });

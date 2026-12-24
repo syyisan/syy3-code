@@ -169,6 +169,7 @@ it.effect("parses pull request responses from the Bitbucket REST API", () => {
     response: () =>
       Response.json({
         ...bitbucketPullRequest,
+        destination: { ...bitbucketPullRequest.destination, branch: { name: "main\u00a0" } },
       }),
   });
 
@@ -183,7 +184,7 @@ it.effect("parses pull request responses from the Bitbucket REST API", () => {
       number: 42,
       title: "Add Bitbucket provider",
       url: "https://bitbucket.org/pingdotgg/t3code/pull-requests/42",
-      baseRefName: "main",
+      baseRefName: "main\u00a0",
       headRefName: "feature/source-control",
       state: "open",
       updatedAt: Option.some(DateTime.makeUnsafe("2026-01-02T00:00:00.000Z")),
@@ -579,8 +580,8 @@ it.effect(
           request.url.endsWith("/branching-model")
             ? {
                 development: {
-                  branch: { name: "develop" },
-                  name: "develop",
+                  branch: { name: "develop\u00a0" },
+                  name: "develop\u00a0",
                   use_mainbranch: false,
                 },
               }
@@ -592,7 +593,7 @@ it.effect(
       const bitbucket = yield* BitbucketApi.BitbucketApi;
       const defaultBranch = yield* bitbucket.getDefaultBranch({ cwd: "/repo" });
 
-      assert.strictEqual(defaultBranch, "develop");
+      assert.strictEqual(defaultBranch, "develop\u00a0");
       assert.deepStrictEqual(
         execute.mock.calls.map((call) => call[0].url).toSorted(),
         [
@@ -618,7 +619,7 @@ it.effect(
                   is_valid: false,
                 },
               }
-            : repositoryJson,
+            : { ...repositoryJson, mainbranch: { name: "main\u00a0" } },
         ),
     });
 
@@ -626,10 +627,53 @@ it.effect(
       const bitbucket = yield* BitbucketApi.BitbucketApi;
       const defaultBranch = yield* bitbucket.getDefaultBranch({ cwd: "/repo" });
 
-      assert.strictEqual(defaultBranch, "main");
+      assert.strictEqual(defaultBranch, "main\u00a0");
     }).pipe(Effect.provide(layer));
   },
 );
+
+it.effect("targets a confirmed Bitbucket development branch literally named null", () => {
+  const { layer } = makeLayer({
+    response: (request) =>
+      Response.json(
+        request.url.endsWith("/branching-model")
+          ? {
+              development: {
+                branch: { name: "null" },
+                name: "null",
+                use_mainbranch: false,
+                is_valid: true,
+              },
+            }
+          : { ...repositoryJson, mainbranch: { name: "main" } },
+      ),
+  });
+
+  return Effect.gen(function* () {
+    const bitbucket = yield* BitbucketApi.BitbucketApi;
+    const defaultBranch = yield* bitbucket.getDefaultBranch({ cwd: "/repo" });
+
+    assert.strictEqual(defaultBranch, "null");
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("ignores a legacy null development name without a concrete branch", () => {
+  const { layer } = makeLayer({
+    response: (request) =>
+      Response.json(
+        request.url.endsWith("/branching-model")
+          ? { development: { name: "null", use_mainbranch: false } }
+          : { ...repositoryJson, mainbranch: { name: "main" } },
+      ),
+  });
+
+  return Effect.gen(function* () {
+    const bitbucket = yield* BitbucketApi.BitbucketApi;
+    const defaultBranch = yield* bitbucket.getDefaultBranch({ cwd: "/repo" });
+
+    assert.strictEqual(defaultBranch, "main");
+  }).pipe(Effect.provide(layer));
+});
 
 it.effect("creates pull requests using the official REST payload shape", () => {
   const { execute, layer } = makeLayer({
