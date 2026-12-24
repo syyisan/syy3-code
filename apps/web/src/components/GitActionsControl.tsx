@@ -73,6 +73,7 @@ import {
   resolveGitActionSuccessDescription,
   resolveThreadBranchUpdate,
 } from "./GitActionsControl.logic";
+import { toBranchActionErrorMessage } from "./BranchToolbar.logic";
 import { WizardPopup, WizardHeader, WizardSteps, WizardPanel, WizardFooter } from "./ui/wizard";
 import { StartTruncatedPath } from "./StartTruncatedPath";
 import { Button } from "~/components/ui/button";
@@ -1303,7 +1304,7 @@ function CheckoutGitActionsControl({
         stackedThreadToast({
           type: "error",
           title: gt("Action failed"),
-          description: thrownErrorMessage(error, m) ?? gt("An error occurred."),
+          description: toBranchActionErrorMessage(error),
           timeout: errorToastTiming.timeout,
           ...(scopedToastData !== undefined ? { data: scopedToastData } : {}),
         }),
@@ -1388,7 +1389,7 @@ function CheckoutGitActionsControl({
             stackedThreadToast({
               type: "error",
               title: gt("Pull failed"),
-              description: thrownErrorMessage(error, m) ?? gt("An error occurred."),
+              description: toBranchActionErrorMessage(error),
               timeout: errorToastTiming.timeout,
               ...(threadToastData !== undefined ? { data: threadToastData } : {}),
             }),

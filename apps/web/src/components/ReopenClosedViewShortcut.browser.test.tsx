@@ -18,6 +18,8 @@ const state = vi.hoisted(() => ({
   keybindings: [] as ResolvedKeybindingsConfig,
   params: {} as Record<string, string>,
   workspaceAvailable: true,
+  /** Null while the shell lists the thread; otherwise what its family read answers. */
+  family: null as { threads: { id: string; projectId: string }[] } | null,
   navigate: vi.fn(),
   openPreview: vi.fn(),
   setShortcuts: vi.fn(async () => undefined),
@@ -73,10 +75,22 @@ vi.mock(import("../state/shell"), async (original) => {
 });
 vi.mock(import("../state/entities"), async (original) => ({
   ...(await original()),
-  readThreadShell: (() => ({ projectId: "project-1", worktreePath: null })) as never,
+  readThreadShell: (() =>
+    state.family ? null : { projectId: "project-1", worktreePath: null }) as never,
   readProject: (() =>
     state.workspaceAvailable ? { workspaceRoot: "/work/project" } : null) as never,
 }));
+vi.mock(import("../state/threads"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...actual,
+    threadFamilies: {
+      ...actual.threadFamilies,
+      familyAtom: (() => Atom.make(AsyncResult.success(state.family))) as never,
+    },
+  };
+});
 vi.mock(import("./ui/toast"), async (original) => {
   const actual = await original();
   return { ...actual, toastManager: { ...actual.toastManager, add: state.toast } };
@@ -104,6 +118,7 @@ function setup() {
     keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
     params: {},
     workspaceAvailable: true,
+    family: null,
   });
   state.navigate.mockResolvedValue(undefined);
   state.openPreview.mockReset();
@@ -193,6 +208,50 @@ describe("root reopen shortcut", () => {
       expect(history.location.pathname).toBe(expectedPath);
     },
   );
+
+  it("restores a tab whose settled thread is older than the shell lists", async () => {
+    setup();
+    state.family = { threads: [{ id: ref.threadId, projectId: "project-1" }] };
+    useClosedViewStore
+      .getState()
+      .remember({ kind: "panel-tab", threadRef: ref, surface: { kind: "diff", id: "diff" } });
+    await using _view = await renderShortcut();
+
+    await act(() => {
+      press();
+    });
+
+    await vi.waitFor(() => expect(state.navigate).toHaveBeenCalledTimes(1));
+    const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
+    expect(panel.surfaces.map((surface) => surface.id)).toContain("diff");
+    expect(useClosedViewStore.getState().entries).toEqual([]);
+  });
+
+  it("skips a tab of a thread that its family no longer has", async () => {
+    setup();
+    state.family = { threads: [{ id: ref.threadId, projectId: "project-1" }] };
+    const deletedRef = { ...ref, threadId: "deleted-thread" } as ScopedThreadRef;
+    const store = useClosedViewStore.getState();
+    store.remember({ kind: "panel-tab", threadRef: ref, surface: { kind: "diff", id: "diff" } });
+    store.remember({
+      kind: "panel-tab",
+      threadRef: deletedRef,
+      surface: { kind: "diff", id: "diff" },
+    });
+    await using _view = await renderShortcut();
+
+    await act(() => {
+      press();
+    });
+
+    await vi.waitFor(() => expect(state.navigate).toHaveBeenCalledTimes(1));
+    expect(state.navigate.mock.calls[0]?.[0]).toMatchObject({
+      params: { threadId: ref.threadId },
+    });
+    expect(useClosedViewStore.getState().entries.map((entry) => entry.threadRef)).toEqual([
+      deletedRef,
+    ]);
+  });
 
   it("serializes deliberate presses while a browser restore waits for RPC", async () => {
     setup();

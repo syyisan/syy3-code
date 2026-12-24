@@ -133,6 +133,8 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#355 設定の検索・保存・対象の選択とテーマを直す（区切り 3）](upstream-ledger/syy3-355-3.md)
 - [#355 設定の検索・保存・対象の選択とテーマを直す（区切り 4）](upstream-ledger/syy3-355-4.md)
 - [#355 設定の検索・保存・対象の選択とテーマを直す（区切り 5）](upstream-ledger/syy3-355-5.md)
+- [#356 デスクトップの別ウィンドウと通知の不具合を直す（区切り 1）](upstream-ledger/syy3-356-1.md)
+- [#356 デスクトップの別ウィンドウと通知の不具合を直す（区切り 2）](upstream-ledger/syy3-356-2.md)
 - [#362 レビュー専用のスレッドを PR のマージ後に片付ける](upstream-ledger/362.md)
 - [#369 T3 Code v0.1.17 までの DB の引き取り](upstream-ledger/syy3-369.md)
 - [#384 巻き戻しで無視対象のファイルが消える経路](upstream-ledger/syy3-384.md)

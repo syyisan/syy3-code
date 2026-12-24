@@ -48,6 +48,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("unlocks quietly when the browser has Web Audio disabled", async () => {
+  vi.stubGlobal("AudioContext", undefined);
+  await expect(loadUnlocked()).resolves.toBeDefined();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 describe("playNotificationSound", () => {
   it("preloads both sounds on unlock and reuses them for playback", async () => {
     const { unlockNotificationAudio, playNotificationSound } = await loadUnlocked();
