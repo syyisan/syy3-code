@@ -4,8 +4,8 @@ import {
   secretRequestDisplay,
   secretRequestFailureMessage,
   secretRequestInputs,
-  secretRequestLink,
   secretRequestPrivacyNote,
+  secretRequestReasonParts,
   secretRequestReference,
   configuredSecretSources,
   secretRequestValue,
@@ -27,10 +27,10 @@ import {
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import {
+  ArrowUpRightIcon,
   CheckIcon,
-  ExternalLinkIcon,
   EyeIcon,
   EyeOffIcon,
   KeyRoundIcon,
@@ -47,6 +47,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SecretSourceSelect } from "../settings/SecretSourceInput";
 import { WorkLogRow } from "./WorkLog";
 
@@ -104,6 +105,30 @@ export function fillPendingSecretRequest(
 
 const NO_SOURCES: ReadonlyArray<SecretRequestSource> = [];
 const EMPTY_SECRET_PROVIDERS: ServerSettings["secretProviders"] = {};
+
+/** The host as a text link inside the reason; the full address shows on hover and focus. */
+function HostLink(props: { readonly href: string; readonly host: string }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <a
+            href={props.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-0.5 font-medium text-foreground underline underline-offset-4"
+          />
+        }
+      >
+        {props.host}
+        <ArrowUpRightIcon aria-hidden className="size-3.5 shrink-0" />
+      </TooltipTrigger>
+      <TooltipPopup variant="code" side="bottom">
+        {props.href}
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
 
 function useSecretRequestSources(environmentId: EnvironmentId) {
   const configAtom = serverEnvironment.configValueAtom(environmentId);
@@ -225,7 +250,7 @@ function PendingSecretRequestForm(props: {
     }
   };
 
-  const link = secretRequestLink(item);
+  const reason = secretRequestReasonParts(item);
   const field = (input: SecretRequestInput, index: number) => (
     <SecretRequestField
       key={input.key}
@@ -283,28 +308,14 @@ function PendingSecretRequestForm(props: {
         </p>
       </div>
       <div className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-background px-2.5 pt-2 pb-2.5">
-        {item.reason.trim() ? (
+        {reason.before !== "" || reason.link !== null ? (
           <p className="min-w-0 px-1 text-sm wrap-anywhere whitespace-pre-line text-muted-foreground">
-            {item.reason}
-          </p>
-        ) : null}
-        {link !== null ? (
-          <div className="flex min-w-0 flex-col items-start gap-1.5 px-1">
-            <Button
-              variant="outline"
-              size="sm"
-              render={<a href={link.href} target="_blank" rel="noopener noreferrer" />}
-            >
-              <T>
-                Open <Var>{link.host}</Var>
-              </T>
-              <ExternalLinkIcon aria-hidden />
-            </Button>
-            {/* A link found in the reason is already shown there. */}
-            {item.url !== undefined ? (
-              <p className="font-mono text-xs wrap-anywhere text-muted-foreground">{item.url}</p>
+            {reason.before}
+            {reason.link !== null ? (
+              <HostLink href={reason.link.href} host={reason.link.host} />
             ) : null}
-          </div>
+            {reason.after}
+          </p>
         ) : null}
         {multiple ? <div className="flex min-w-0 flex-col gap-2">{inputs.map(field)}</div> : null}
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
