@@ -11,15 +11,23 @@ import * as Semaphore from "effect/Semaphore";
 interface InstanceGate {
   readonly turnstile: Semaphore.Semaphore;
   readonly room: Semaphore.Semaphore;
+  readonly scans: Semaphore.Semaphore;
 }
 
 const ROOM_PERMITS = Number.MAX_SAFE_INTEGER;
+/** Scans end on their own, unlike a task someone is running, so an update outwaits a slow one. */
+const SCAN_DRAIN_TIMEOUT = "1 minute";
 
 export class ProviderInstallationGate extends Context.Service<
   ProviderInstallationGate,
   {
     /** Runs provider work once no update of the instance's installation is running or waiting. */
     readonly execute: <A, E, R>(
+      instanceId: ProviderInstanceId,
+      effect: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E, R>;
+    /** `execute` for a short read, which does not count as work still running at `drainTimeout`. */
+    readonly scan: <A, E, R>(
       instanceId: ProviderInstanceId,
       effect: Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E, R>;
@@ -48,6 +56,7 @@ export const layer = Layer.sync(ProviderInstallationGate, () => {
       const gate = {
         turnstile: Semaphore.makeUnsafe(1),
         room: Semaphore.makeUnsafe(ROOM_PERMITS),
+        scans: Semaphore.makeUnsafe(ROOM_PERMITS),
       };
       gates.set(instanceId, gate);
       return gate;
@@ -60,6 +69,15 @@ export const layer = Layer.sync(ProviderInstallationGate, () => {
     const gate = yield* gateFor(instanceId);
     yield* gate.turnstile.withPermits(1)(Effect.void);
     return yield* gate.room.withPermits(1)(effect);
+  });
+
+  const scan = Effect.fn("ProviderInstallationGate.scan")(function* <A, E, R>(
+    instanceId: ProviderInstanceId,
+    effect: Effect.Effect<A, E, R>,
+  ) {
+    const gate = yield* gateFor(instanceId);
+    yield* gate.turnstile.withPermits(1)(Effect.void);
+    return yield* gate.scans.withPermits(1)(effect);
   });
 
   const update = Effect.fn("ProviderInstallationGate.update")(function* <A, E, R>(
@@ -75,18 +93,28 @@ export const layer = Layer.sync(ProviderInstallationGate, () => {
     return yield* Effect.scoped(
       Effect.gen(function* () {
         for (const gate of instanceGates) yield* gate.turnstile.takeScoped(1);
-        const drain = Effect.forEach(instanceGates, (gate) => gate.room.takeScoped(ROOM_PERMITS), {
-          discard: true,
-        });
+        const drain = (kind: "room" | "scans") =>
+          Effect.forEach(instanceGates, (gate) => gate[kind].takeScoped(ROOM_PERMITS), {
+            discard: true,
+          });
         if (options === undefined) {
-          yield* drain;
-        } else if (Option.isNone(yield* drain.pipe(Effect.timeoutOption(options.drainTimeout)))) {
-          return yield* options.onTimeout;
+          yield* drain("room");
+          yield* drain("scans");
+        } else {
+          const drained = yield* drain("room").pipe(
+            Effect.timeoutOption(options.drainTimeout),
+            Effect.flatMap((worked) =>
+              Option.isNone(worked)
+                ? Effect.succeedNone
+                : drain("scans").pipe(Effect.timeoutOption(SCAN_DRAIN_TIMEOUT)),
+            ),
+          );
+          if (Option.isNone(drained)) return yield* options.onTimeout;
         }
         return yield* effect;
       }),
     );
   });
 
-  return ProviderInstallationGate.of({ execute, update });
+  return ProviderInstallationGate.of({ execute, scan, update });
 });

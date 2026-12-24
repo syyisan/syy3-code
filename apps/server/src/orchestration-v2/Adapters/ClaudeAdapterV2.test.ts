@@ -1902,6 +1902,7 @@ describe("ClaudeAdapterV2 provider installation gate", () => {
               Effect.andThen(effect),
               Effect.ensuring(Effect.sync(() => log.push("exit"))),
             ),
+          scan: () => Effect.die("unused"),
           update: () => Effect.die("unused"),
         }),
         queryRunner: {
@@ -4103,6 +4104,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     readonly onSessionInit?: (cwd: string) => Effect.Effect<void>;
     readonly subagentLaunchToolUseId?: string;
     readonly subagentModel?: string;
+    readonly lookUpSubagentModel?: (agentId: string) => Effect.Effect<string | null>;
     readonly nativeSessionId?: string;
     readonly settings?: ClaudeSettings;
     readonly modelCatalog?: Effect.Effect<ClaudeModelCatalog>;
@@ -4297,7 +4299,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             }),
           forkSession: options?.forkSession ?? (() => Effect.die("unused forkSession")),
           subagentLaunchToolUseId: () => Effect.succeed(options?.subagentLaunchToolUseId ?? null),
-          subagentModel: () => Effect.succeed(options?.subagentModel ?? null),
+          subagentModel: ({ agentId }) =>
+            options?.lookUpSubagentModel?.(agentId) ??
+            Effect.succeed(options?.subagentModel ?? null),
           assertComplete: Effect.void,
         },
       });
@@ -26282,6 +26286,104 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ),
         ),
       ),
+  );
+
+  it.effect("looks up several subagents' models at once, four at a time", () =>
+    Effect.gen(function* () {
+      const lookups = yield* Queue.unbounded<Deferred.Deferred<void>>();
+      const harness = yield* makeWakeHarnessWithOptions({
+        lookUpSubagentModel: () =>
+          Effect.gen(function* () {
+            const answered = yield* Deferred.make<void>();
+            yield* Queue.offer(lookups, answered);
+            yield* Deferred.await(answered);
+            return "claude-haiku-4-5-20251001";
+          }),
+      });
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-many-transcript-models"),
+          text: "Ask five subagents one thing each.",
+          attachments: [],
+          modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, model: "claude-opus-4-6" },
+        }),
+      );
+      const agents = [1, 2, 3, 4, 5];
+      for (const agent of agents) {
+        for (const frame of [
+          claudeSdkFrame({
+            type: "assistant",
+            parent_tool_use_id: null,
+            message: {
+              model: "claude-opus-4-6",
+              id: `msg_many_models_${agent}`,
+              type: "message",
+              role: "assistant",
+              content: [
+                {
+                  type: "tool_use",
+                  id: `toolu-many-models-${agent}`,
+                  name: "Agent",
+                  input: { description: "One thing", prompt: "Check one thing." },
+                },
+              ],
+            },
+            uuid: `00000000-0000-4000-8000-0000000b${agent}001`,
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+          claudeSdkFrame({
+            type: "system",
+            subtype: "task_started",
+            task_id: `task-many-models-${agent}`,
+            tool_use_id: `toolu-many-models-${agent}`,
+            description: "One thing",
+            task_type: "local_agent",
+            uuid: `00000000-0000-4000-8000-0000000b${agent}002`,
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+          makeSubagentNotificationFrame({
+            taskId: `task-many-models-${agent}`,
+            toolUseId: `toolu-many-models-${agent}`,
+            summary: "OK",
+            uuid: `00000000-0000-4000-8000-0000000b${agent}003`,
+          }),
+        ]) {
+          yield* Queue.offer(harness.sdkMessages, frame);
+        }
+      }
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({ uuid: "00000000-0000-4000-8000-0000000b9001", result: "OK" }),
+      );
+
+      const first = yield* Queue.takeN(lookups, 4);
+      assert.equal(yield* Queue.size(lookups), 0);
+      yield* Effect.forEach(first, (answered) => Deferred.succeed(answered, undefined));
+      yield* Deferred.succeed(yield* Queue.take(lookups), undefined);
+      yield* Queue.take(harness.terminalReceipts);
+
+      const models = new Map(
+        harness.events.flatMap((event) =>
+          event.type === "subagent.updated" ? [[event.subagent.id, event.subagent.model]] : [],
+        ),
+      );
+      assert.deepEqual(
+        [...models.values()],
+        agents.map(() => "claude-haiku-4-5"),
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
   );
 
   // Frame order captured from Claude Code 2.1.332: the fork's work arrives only after task_notification.

@@ -1511,6 +1511,9 @@ const decodeClaudeResumePoint = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ClaudeResumePoint),
 );
 
+/** Every lookup reads transcripts in a Node process of its own. */
+const SUBAGENT_MODEL_LOOKUPS = 4;
+
 const decodeClaudeSubagentAnswer = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.NullOr(Schema.String)),
 );
@@ -14097,8 +14100,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               );
               return;
             }
-            for (const taskId of context.subagentsByTaskId.keys()) {
-              const model = yield* transcriptModel(context, liveQuery.nativeThreadId, taskId);
+            // Each lookup starts a process and the turn's end waits for all of them.
+            const transcriptModels = yield* Effect.forEach(
+              Array.from(context.subagentsByTaskId.keys()),
+              (taskId) =>
+                transcriptModel(context, liveQuery.nativeThreadId, taskId).pipe(
+                  Effect.map((model) => ({ taskId, model })),
+                ),
+              { concurrency: SUBAGENT_MODEL_LOOKUPS },
+            );
+            for (const { taskId, model } of transcriptModels) {
               const status = (yield* Ref.get(sessionSubagentsByTaskId)).get(taskId)?.task.status;
               if (
                 model !== undefined &&
