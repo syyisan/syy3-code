@@ -1313,7 +1313,7 @@ describe("source control tools", () => {
         ...reviewThread(id, false),
         comments: [comment("x".repeat(20_000))],
       });
-      const listed: Array<PullRequestListInput> = [];
+      const listed: Array<PullRequestListInput & { readonly brief?: boolean }> = [];
       let firstResolved = false;
       const harness = yield* makeHarness({
         thread: branchThread,
@@ -1376,6 +1376,7 @@ describe("source control tools", () => {
         undefined,
         { "t3tools/t3code": "page-2" },
       ]);
+      expect(listed).toMatchObject([{ brief: true }, { brief: true }]);
       const invalid = yield* harness
         .call("pull_request_read", { cursor: "not-a-cursor" })
         .pipe(Effect.flip);

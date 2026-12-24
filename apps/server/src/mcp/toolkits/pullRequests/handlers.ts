@@ -1176,6 +1176,7 @@ const make = Effect.gen(function* () {
             state: input.state ?? "open",
             involvement: input.involvement ?? "all",
             limit: input.limit ?? 30,
+            brief: true,
             ...(input.query === undefined ? {} : { query: input.query }),
             ...(input.cursor === undefined
               ? {}

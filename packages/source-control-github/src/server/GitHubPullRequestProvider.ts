@@ -294,6 +294,7 @@ export const make = Effect.gen(function* () {
           involvement: "all",
           viewer: input.viewer,
           limit: 1,
+          brief: true,
         }),
       ).pipe(Effect.map((batch) => batch.items.length > 0)),
     );
@@ -315,6 +316,9 @@ export const make = Effect.gen(function* () {
     // older than the cut, so it vouches for none. Past the first slice silence from a covered
     // repository means its rows are older rather than absent.
     if (input.cursor === undefined && batch.truncated) return silent;
+    // Only the plain first page has another way to read a repository. With a text or a cursor its
+    // own read is this same search again, so an answer without rows is already the final one.
+    if (input.cursor !== undefined || (input.query?.trim().length ?? 0) > 0) return [];
     return yield* Effect.filter(
       silent,
       (repository) =>
@@ -479,6 +483,7 @@ export const make = Effect.gen(function* () {
           query: input.query,
           cursor: input.cursor,
           filters: input.filters,
+          brief: input.brief,
         })
         .pipe(
           Effect.mapError(fail("listChangeRequestsAcross")),

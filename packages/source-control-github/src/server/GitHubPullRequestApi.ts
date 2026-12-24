@@ -7,13 +7,17 @@ import { removeAgentCredits } from "@t3tools/source-control-core/server/mergeMes
 import { KnownWorkflowRuns, makeChecksRevalidator } from "./gitHubConditionalChecks.ts";
 import { runGitHubStackAction, type GitHubStackActionError } from "./githubStackActions.ts";
 import * as Cache from "effect/Cache";
+import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Base64 from "effect/encoding/Base64";
 import { GraphQLClient, GraphQLClientError, GraphQLGroup, GraphQLResolver } from "effect/graphql";
 import { HttpClient } from "effect/http";
 import * as RequestResolver from "effect/RequestResolver";
@@ -476,6 +480,7 @@ const FILES_VIEWED_MAX_PAGES = 5;
 const FILES_VIEWED_PER_REQUEST = 100;
 
 export const NODE_ID_CACHE_CAPACITY = 128;
+const SEARCH_SLICE_ROWS = 25;
 
 const REVIEW_THREAD_PAGES = 10;
 
@@ -571,6 +576,8 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly query?: string | undefined;
       readonly cursor?: ProviderAcrossListCursor | undefined;
       readonly filters?: PullRequestListFilters | undefined;
+      /** Rows without mergeability, labels and review requests, which GitHub is slow to answer. */
+      readonly brief?: boolean | undefined;
     }) => Effect.Effect<GitHubPullRequestSearchBatch, GitHubPullRequestApiError>;
 
     readonly listPullRequestStats: (input: {
@@ -1973,6 +1980,47 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  /**
+   * The first rows of a search, read side by side: GitHub takes as long as it has rows to resolve.
+   * Its search cursors are row offsets, which it does not promise, so each slice also reads the
+   * next one's first row. Null when those differ or GitHub refuses a cursor.
+   */
+  const searchInSlices = Effect.fnUntraced(
+    function* (list: { readonly q: string; readonly first: number; readonly stacks: boolean }) {
+      const slices = yield* Effect.forEach(
+        Arr.range(0, Math.ceil(list.first / SEARCH_SLICE_ROWS) - 1),
+        (index) => {
+          const start = index * SEARCH_SLICE_ROWS;
+          return client
+            .PullRequestSearch({
+              ...list,
+              first: Math.min(SEARCH_SLICE_ROWS + 1, list.first - start),
+              after: start === 0 ? null : Base64.encode(`cursor:${start}`),
+              stats: false,
+              brief: true,
+            })
+            .pipe(Effect.map(({ search }) => search));
+        },
+        { concurrency: "unbounded" },
+      );
+      const joined = slices.every(
+        ({ nodes }, index) =>
+          index === slices.length - 1 ||
+          Equal.equals(nodes?.[SEARCH_SLICE_ROWS], slices[index + 1]?.nodes?.[0]),
+      );
+      const last = slices.findLast(({ nodes }) => nodes?.length) ?? slices[0];
+      if (!joined || last === undefined) return null;
+      return {
+        pageInfo: last.pageInfo,
+        nodes: slices.flatMap(({ nodes }) => nodes?.slice(0, SEARCH_SLICE_ROWS) ?? []),
+      };
+    },
+    Effect.catchIf(
+      (error) => isGraphQlClientError(error) && error.reason._tag === "ResponseError",
+      () => Effect.succeed(null),
+    ),
+  );
+
   /** Preserve policy errors; map not-found per lookup and other failures to read errors. */
   const batchedRead = <A, E, R>(
     input: { readonly cwd: string; readonly host: string; readonly operation: string },
@@ -2125,6 +2173,7 @@ export const make = Effect.gen(function* () {
                   // Stack badges come from their own batched read below, for the rows that stay.
                   stacks: false,
                   stats: true,
+                  brief: false,
                 })
                 .pipe(Effect.map((result) => toPage(toPullRequestRows(result.search))))
             : client
@@ -2136,6 +2185,7 @@ export const make = Effect.gen(function* () {
                   after,
                   stacks: false,
                   stats: true,
+                  brief: false,
                 })
                 .pipe(
                   Effect.map((result) =>
@@ -2251,6 +2301,7 @@ export const make = Effect.gen(function* () {
         ),
       );
       const stacks = input.host.toLowerCase() === "github.com";
+      const brief = input.brief === true;
       let endedShort = false;
       const {
         items: rawItems,
@@ -2258,25 +2309,32 @@ export const make = Effect.gen(function* () {
         truncated,
       } = yield* collect(
         Math.min(input.limit + 1, PULL_REQUEST_SEARCH_MAX_ROWS) + seenAt.size,
-        (after, rows) =>
-          client
-            .PullRequestSearch({ q: query, first: pageRows(rows), after, stacks, stats: false })
-            .pipe(
-              graphql({ ...input, operation: "searchPullRequests" }),
-              Effect.map(({ search }) => {
-                const page = toPullRequestRows(search);
-                // A short page that says it has more is where this read stops, not a gap to read past.
-                const short = page.endCursor !== null && page.rawCount < pageRows(rows);
-                if (short) endedShort = true;
-                return {
-                  items: page.rows.flatMap(({ item, repository }) =>
-                    repository === null ? [] : [{ ...item, repository }],
-                  ),
-                  rawCount: page.rawCount,
-                  endCursor: short ? null : page.endCursor,
-                };
-              }),
-            ),
+        (after, rows) => {
+          const list = { q: query, first: pageRows(rows), after, stacks };
+          const whole = client
+            .PullRequestSearch({ ...list, stats: false, brief })
+            .pipe(Effect.map(({ search }) => search));
+          return (
+            stacks && brief && after === null && list.first > 2 * SEARCH_SLICE_ROWS
+              ? searchInSlices(list).pipe(Effect.filterOrElse(Predicate.isNotNull, () => whole))
+              : whole
+          ).pipe(
+            graphql({ ...input, operation: "searchPullRequests" }),
+            Effect.map((search) => {
+              const page = toPullRequestRows(search);
+              // A short page that says it has more is where this read stops, not a gap to read past.
+              const short = page.endCursor !== null && page.rawCount < pageRows(rows);
+              if (short) endedShort = true;
+              return {
+                items: page.rows.flatMap(({ item, repository }) =>
+                  repository === null ? [] : [{ ...item, repository }],
+                ),
+                rawCount: page.rawCount,
+                endCursor: short ? null : page.endCursor,
+              };
+            }),
+          );
+        },
       );
       const items = rawItems.filter(
         (item) =>

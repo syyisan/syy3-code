@@ -236,6 +236,35 @@ it.effect("shows a listed pull request's preview without asking the host again",
   }),
 );
 
+it.effect("a brief list never answers for the screen's own list", () =>
+  Effect.gen(function* () {
+    const asked: Array<boolean | undefined> = [];
+    const label = { name: "bug", color: null, description: null };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/w", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: (input) =>
+            Effect.sync(() => {
+              asked.push(input.brief);
+              const row = changeRequest(1, "2026-07-02T00:00:00Z");
+              return {
+                items: [{ ...row, labels: input.brief === true ? [] : [label] }],
+                truncated: false,
+                continues: false,
+              };
+            }),
+        }),
+      ],
+    });
+    yield* service.list({ state: "open", brief: true });
+    yield* service.list({ state: "open", brief: true });
+    const shown = yield* service.list({ state: "open" });
+    assert.deepStrictEqual(shown.entries[0]?.labels, [label]);
+    assert.deepStrictEqual(asked, [true, false]);
+  }),
+);
+
 it.effect("a list read under a pinned account leaves the shared preview to the host", () =>
   Effect.gen(function* () {
     let previewReads = 0;

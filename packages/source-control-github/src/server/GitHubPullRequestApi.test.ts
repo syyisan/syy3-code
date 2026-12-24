@@ -2334,6 +2334,60 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  // An agent sees the same rows in the same order, however they were read.
+  it.effect("reads a large brief page in slices, and whole where they do not meet", () =>
+    Effect.gen(function* () {
+      const matching = rows(130, 1, () => ({ repository: { nameWithOwner: "acme/web" } }));
+      let offsetOf = (cursor: string) => Number(atob(cursor).slice("cursor:".length));
+      mockedExecute.mockImplementation((call) => {
+        const variables = call.kind === "graphql" ? (call.variables ?? {}) : {};
+        const start = variables["after"] == null ? 0 : offsetOf(String(variables["after"]));
+        const end = start + Number(variables["first"]);
+        const hasNextPage = end < matching.length;
+        return Effect.succeed(
+          output(
+            encodeJson({
+              data: {
+                search: {
+                  pageInfo: { hasNextPage, endCursor: hasNextPage ? btoa(`cursor:${end}`) : null },
+                  nodes: matching.slice(start, end),
+                },
+              },
+            }),
+          ),
+        );
+      });
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const page = (options: { readonly host?: string; readonly brief?: boolean }) =>
+        cli.searchPullRequests({
+          cwd: "/w",
+          host: "github.com",
+          repositories: ["acme/web"],
+          state: "open",
+          involvement: "all",
+          viewer: "bilal",
+          limit: 100,
+          ...options,
+        });
+      const whole = yield* page({});
+      expect(mockedExecute).toHaveBeenCalledTimes(1);
+      expect(whole.truncated).toBe(true);
+      expect(whole.items.map((item) => item.number)).toEqual(
+        Array.from({ length: 100 }, (_, index) => index + 1),
+      );
+      for (const requests of [4, 5]) {
+        mockedExecute.mockClear();
+        expect(yield* page({ brief: true })).toEqual(whole);
+        expect(mockedExecute).toHaveBeenCalledTimes(requests);
+        offsetOf = () => 3;
+      }
+      mockedExecute.mockClear();
+      yield* page({ brief: true, host: "acme.ghe.com" });
+      expect(mockedExecute).toHaveBeenCalledTimes(1);
+      expect(variablesOf("PullRequestSearch")).toMatchObject([{ brief: true, after: null }]);
+    }),
+  );
+
   it.effect("answers a search that found nothing with nothing, not with the whole repository", () =>
     Effect.gen(function* () {
       mockedExecute.mockReturnValueOnce(Effect.succeed(emptySearch()));
