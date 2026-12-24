@@ -939,6 +939,7 @@
   "c07bd24ff49e85d9": "{count, plural, one {{count} repositorio} other {{count} repositorios}}",
   "1b799ebfa94c2408": "Aprobación de hooks de push",
   "d9892778113644b8": "Permitir siempre en este proyecto",
+  "a773a0d7e42cca87": "Permite todas las llamadas futuras a esta herramienta, sean cuales sean sus argumentos.",
   "81d703184fe5112e": "¿Ejecutar los hooks de push de este repositorio?",
   "027b0d65c7a67af6": "Archivo de hook",
   "ade585910165bb52": "Hook configurado",

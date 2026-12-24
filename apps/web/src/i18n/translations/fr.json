@@ -939,6 +939,7 @@
   "c07bd24ff49e85d9": "{count, plural, one {{count} dépôt} other {{count} dépôts}}",
   "1b799ebfa94c2408": "Approbation des hooks de push",
   "d9892778113644b8": "Toujours autoriser dans ce projet",
+  "a773a0d7e42cca87": "Autorise tous les futurs appels à cet outil, quels que soient leurs arguments.",
   "81d703184fe5112e": "Exécuter les hooks de push de ce dépôt ?",
   "027b0d65c7a67af6": "Fichier de hook",
   "ade585910165bb52": "Hook configuré",

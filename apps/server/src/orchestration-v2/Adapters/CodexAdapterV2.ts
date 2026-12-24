@@ -7616,8 +7616,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const described = describeMcpElicitation(payload);
             const tool = persistableCodexMcpTool(payload);
             const server = payload.serverName;
+            // Only a choice the card shows may be saved: its scope is what the permission check reads.
+            const offersAlways = described.options.some(
+              (option) => option.decision === "acceptAlways",
+            );
             const projectApproval: CodexMcpToolApproval | undefined =
               ownRequest === undefined &&
+              offersAlways &&
               loadedConfig.get(payload.threadId)?.hasT3Mcp === true &&
               (server === CODEX_T3_MCP_SERVER || server === CODEX_T3_DIRECT_MCP_SERVER) &&
               tool !== undefined &&
@@ -7656,7 +7661,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ? [option]
                   : projectApproval === undefined
                     ? []
-                    : [{ ...option, label: "Always allow in this project", scope: "project" }],
+                    : [
+                        {
+                          ...option,
+                          label: "Always allow in this project",
+                          warning: "Allows every future call to this tool, whatever its arguments.",
+                          scope: "project",
+                        },
+                      ],
               ),
             });
             const decision = yield* Deferred.make<ProviderApprovalDecision, never>();

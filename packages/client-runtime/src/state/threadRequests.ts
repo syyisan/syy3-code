@@ -291,6 +291,9 @@ export function approvalTextParts(
 
 export const PUSH_HOOKS_APPROVAL_LABEL = msg("Push hooks approval");
 export const PROJECT_APPROVAL_LABEL = msg("Always allow in this project");
+export const PROJECT_APPROVAL_WARNING = msg(
+  "Allows every future call to this tool, whatever its arguments.",
+);
 export const PUSH_HOOKS_APPROVAL_QUESTION = msg("Run this repository's push hooks?");
 
 export interface ApprovalDetailRow {

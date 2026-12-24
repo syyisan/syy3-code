@@ -2686,7 +2686,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       const call = Effect.fnUntraced(function* (
         scenario: string,
         decision: "accept" | "acceptAlways",
-        options: { projectId?: ProjectId; tool?: string; t3Mcp?: boolean } = {},
+        options: {
+          projectId?: ProjectId;
+          tool?: string;
+          t3Mcp?: boolean;
+          toolParams?: Schema.Json;
+        } = {},
       ) {
         const nativeThreadId = `native-${scenario}`;
         const nativeTurnId = `turn-${scenario}`;
@@ -2741,6 +2746,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                       codex_approval_kind: "mcp_tool_call",
                       tool_name: tool,
                       persist: ["session", "always"],
+                      ...(options.toolParams === undefined
+                        ? {}
+                        : { tool_params: options.toolParams }),
                     },
                     requestedSchema: { type: "object", properties: {} },
                   },
@@ -2799,8 +2807,15 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       const always = {
         decision: "acceptAlways",
         label: "Always allow in this project",
+        warning: "Allows every future call to this tool, whatever its arguments.",
         scope: "project",
       } as const;
+
+      // An argument named like the app's name hides the choice, so an answer that picks it anyway
+      // approves this call only.
+      const hidden = yield* call("hidden", "acceptAlways", { toolParams: { app: { id: 1 } } });
+      assert.isUndefined(hidden.always);
+      assert.isEmpty((yield* serverSettings.getSettings).codexMcpToolApprovals);
 
       assert.deepEqual(yield* call("first", "acceptAlways"), { always, notices: [] });
       assert.deepEqual((yield* serverSettings.getSettings).codexMcpToolApprovals, [approval]);

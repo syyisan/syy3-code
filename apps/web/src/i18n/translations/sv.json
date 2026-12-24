@@ -939,6 +939,7 @@
   "c07bd24ff49e85d9": "{count, plural, one {{count} repo} other {{count} repon}}",
   "1b799ebfa94c2408": "Godkännande av push-hooks",
   "d9892778113644b8": "Tillåt alltid i det här projektet",
+  "a773a0d7e42cca87": "Tillåter alla framtida anrop till det här verktyget, oavsett argument.",
   "81d703184fe5112e": "Köra det här repositoryts push-hooks?",
   "027b0d65c7a67af6": "Hook-fil",
   "ade585910165bb52": "Konfigurerad hook",

@@ -939,6 +939,7 @@
   "c07bd24ff49e85d9": "{count, plural, one {{count} Repository} other {{count} Repositorys}}",
   "1b799ebfa94c2408": "Genehmigung für Push-Hooks",
   "d9892778113644b8": "In diesem Projekt immer erlauben",
+  "a773a0d7e42cca87": "Erlaubt alle künftigen Aufrufe dieses Tools, unabhängig von den Argumenten.",
   "81d703184fe5112e": "Push-Hooks dieses Repositorys ausführen?",
   "027b0d65c7a67af6": "Hook-Datei",
   "ade585910165bb52": "Konfigurierter Hook",

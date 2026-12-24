@@ -125,9 +125,15 @@ it.each([true, false])(
     await expect
       .element(screen.getByRole("menuitem", { name: "Allow for this session" }))
       .toBeVisible();
-    expect(
-      screen.getByRole("menuitem", { name: "Always allow in this project" }).elements(),
-    ).toHaveLength(canWriteSettings ? 1 : 0);
+    const always = screen.getByRole("menuitem", { name: "Always allow in this project" });
+    expect(always.elements()).toHaveLength(canWriteSettings ? 1 : 0);
+    if (canWriteSettings) {
+      await expect
+        .element(always)
+        .toHaveAccessibleDescription(
+          "Allows every future call to this tool, whatever its arguments.",
+        );
+    }
     state.canWriteSettings = true;
   },
 );

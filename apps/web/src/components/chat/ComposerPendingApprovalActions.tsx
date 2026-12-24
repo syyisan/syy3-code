@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import {
   PROJECT_APPROVAL_LABEL,
+  PROJECT_APPROVAL_WARNING,
   THREAD_APPROVAL_REVOKE_HINT,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { msg, useGT, useMessages } from "gt-react";
@@ -120,17 +121,19 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
           </MenuTrigger>
           <MenuPopup {...composerFloatingLayerProps} side="top" align="end" width="content">
             {moreOptions.map((option) => {
+              const warning =
+                option.scope === "project" ? m(PROJECT_APPROVAL_WARNING) : option.warning;
               const item = (
                 <MenuItem
                   key={option.decision}
                   disabled={disabled || isResponding || !canRespond}
-                  aria-description={option.warning}
+                  aria-description={warning}
                   onClick={() => {
                     if (!disabled && !isResponding && canRespond)
                       void onRespondToApproval(requestId, option.decision);
                   }}
                 >
-                  {option.warning ? <TriangleAlertIcon className="size-3 text-warning" /> : null}
+                  {warning ? <TriangleAlertIcon className="size-3 text-warning" /> : null}
                   <span className="min-w-0 whitespace-normal wrap-break-word">
                     {option.scope === "project"
                       ? m(PROJECT_APPROVAL_LABEL)
@@ -138,10 +141,10 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
                   </span>
                 </MenuItem>
               );
-              return option.warning ? (
+              return warning ? (
                 <Tooltip key={option.decision}>
                   <TooltipTrigger render={item} />
-                  <TooltipPopup side="top">{option.warning}</TooltipPopup>
+                  <TooltipPopup side="top">{warning}</TooltipPopup>
                 </Tooltip>
               ) : (
                 item
