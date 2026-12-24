@@ -1835,3 +1835,123 @@ it.effect("returns method-not-found when SDK elicitation has no question handler
     assert.equal(response.error.code, -32601);
   }),
 );
+
+const permissionRequest = {
+  sessionId: "session-1",
+  toolCall: { toolCallId: "tool-1", title: "Run tests", kind: "execute" },
+  options: [
+    { optionId: "yes", name: "Allow", kind: "allow_once" },
+    { optionId: "no", name: "Reject", kind: "reject_once" },
+  ],
+};
+
+it.effect.each([
+  [
+    "option kind",
+    { options: [...permissionRequest.options, { optionId: "x", name: "X", kind: "allow_future" }] },
+  ],
+  ["tool kind", { toolCall: { ...permissionRequest.toolCall, kind: "future_kind" } }],
+  ["tool status", { toolCall: { ...permissionRequest.toolCall, status: "future_status" } }],
+  [
+    "tool content next to a v1 diff",
+    {
+      toolCall: {
+        ...permissionRequest.toolCall,
+        content: [
+          { type: "diff", path: "/repo/a.ts", oldText: "a", newText: "b" },
+          { type: "future_content", value: 1 },
+          { type: "content", content: { type: "future_block" } },
+        ],
+      },
+    },
+  ],
+  [
+    "subagent session content",
+    {
+      toolCall: {
+        ...permissionRequest.toolCall,
+        content: [{ type: "session", sessionId: "child" }],
+      },
+    },
+  ],
+] as const)("still asks for approval when a v1 request has an unknown %s", ([, patch]) =>
+  Effect.gen(function* () {
+    const { stdio, input, output } = yield* makeInMemoryStdio();
+    const acp = yield* AcpClient.make(stdio);
+    const asked = yield* Ref.make<unknown>(undefined);
+    yield* acp.handleRequestPermission((request) =>
+      Ref.set(asked, request).pipe(
+        Effect.as({ outcome: { outcome: "selected" as const, optionId: "yes" } }),
+      ),
+    );
+    const params = { ...permissionRequest, ...patch };
+    yield* Queue.offer(
+      input,
+      yield* encodeJsonl(jsonRpcRequest("session/request_permission", Schema.Unknown), {
+        jsonrpc: "2.0",
+        id: 91,
+        headers: [],
+        method: "session/request_permission",
+        params,
+      }),
+    );
+    assert.deepEqual(yield* decodeWireResponse(yield* Queue.take(output)), {
+      jsonrpc: "2.0",
+      id: 91,
+      result: { outcome: { outcome: "selected", optionId: "yes" } },
+    });
+    assert.deepEqual(yield* Ref.get(asked), params);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("opens v1 sessions whose config options include a type it does not know", () =>
+  Effect.gen(function* () {
+    const { stdio, input, output } = yield* makeInMemoryStdio();
+    const acp = yield* AcpClient.make(stdio);
+    const known = {
+      id: "model",
+      name: "Model",
+      type: "select" as const,
+      currentValue: "a",
+      options: [{ value: "a", name: "A" }],
+    };
+    const configOptions = [{ id: "future", name: "Future", type: "range", currentValue: 3 }, known];
+    const answer = Effect.fn(function* <A, E>(call: Effect.Effect<A, E>, result: unknown) {
+      const fiber = yield* Effect.forkChild(call);
+      const request = yield* decodeWireResponse(yield* Queue.take(output));
+      yield* Queue.offer(
+        input,
+        yield* encodeJsonl(jsonRpcResponse(Schema.Unknown), {
+          jsonrpc: "2.0",
+          id: (request as { id: number }).id,
+          result,
+        }),
+      );
+      return yield* Fiber.join(fiber);
+    });
+    yield* answer(acp.agent.initialize({ protocolVersion: 2 }), { protocolVersion: 1 });
+    const setup = { sessionId: "session-1", cwd: "/repo", mcpServers: [] };
+    const modes = { currentModeId: "ask", availableModes: [{ id: "ask", name: "Ask" }] };
+    assert.deepEqual(
+      yield* answer(acp.agent.createSession({ cwd: "/repo", mcpServers: [] }), {
+        sessionId: "session-1",
+        modes,
+        configOptions,
+      }),
+      { sessionId: "session-1", modes, configOptions: [known] },
+    );
+    for (const call of [
+      acp.agent.loadSession(setup),
+      acp.agent.resumeSession(setup),
+      acp.agent.setSessionConfigOption({
+        sessionId: "session-1",
+        configId: "model",
+        value: "a",
+      }),
+    ]) {
+      assert.deepEqual(yield* answer<unknown, AcpError.AcpError>(call, { configOptions }), {
+        configOptions: [known],
+      });
+    }
+  }).pipe(Effect.scoped),
+);
