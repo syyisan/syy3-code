@@ -27,6 +27,7 @@ export function PullRequestMarkdownEditor({
   label,
   saving,
   allowEmpty = false,
+  autoFocus = true,
   className,
   onSave,
   onCancel,
@@ -41,6 +42,8 @@ export function PullRequestMarkdownEditor({
   readonly label: string;
   readonly saving: boolean;
   readonly allowEmpty?: boolean;
+  /** Off when the editor comes back by itself, so it does not take the keys typed elsewhere. */
+  readonly autoFocus?: boolean;
   readonly className?: string | undefined;
   readonly onSave: (next: string) => void;
   readonly onCancel: () => void;
@@ -50,6 +53,7 @@ export function PullRequestMarkdownEditor({
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const [draft, setDraft] = useState(value);
   const [preview, setPreview] = useState(false);
+  const [modeChosen, setModeChosen] = useState(false);
   const [seed, setSeed] = useState(value);
   if (seed !== value) {
     setSeed(value);
@@ -91,7 +95,9 @@ export function PullRequestMarkdownEditor({
         disabled={saving}
         onValueChange={(next) => {
           const mode = next[0];
-          if (mode === "write" || mode === "preview") setPreview(mode === "preview");
+          if (mode !== "write" && mode !== "preview") return;
+          setPreview(mode === "preview");
+          setModeChosen(true);
         }}
       >
         <Toggle value="write">
@@ -118,7 +124,7 @@ export function PullRequestMarkdownEditor({
         </div>
       ) : (
         <PullRequestMarkdownTextarea
-          autoFocus
+          autoFocus={autoFocus || modeChosen}
           disabled={saving}
           completionScope={completionScope}
           value={draft}

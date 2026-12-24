@@ -153,3 +153,92 @@ it("keeps a reply typed while the previous one was sending", async () => {
   expect(onReply.mock.calls).toEqual([["First"], ["Second"]]);
   await expect.element(reply()).not.toBeInTheDocument();
 });
+
+it("leaves the focus where the reader types when a refresh remounts an open edit or reply", async () => {
+  const card = (key: string) => (
+    <>
+      <textarea aria-label="Elsewhere" />
+      <ReviewThreadCard
+        key={key}
+        thread={{ ...thread, id: "remounted-while-typing-elsewhere" }}
+        workspaceRoot="/workspace"
+        canReply
+        canResolve={false}
+        canReact={false}
+        environmentId={EnvironmentId.make("environment")}
+        reference={{ projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 }}
+        completionScope={null}
+        pending={false}
+        onReply={async () => true}
+        onLoadMore={async () => null}
+        canEditComment={() => true}
+        onEditComment={async () => true}
+        onToggleResolved={() => {}}
+        onReacted={() => {}}
+      />
+    </>
+  );
+  await using screen = await render(card("first"));
+  const elsewhere = screen.getByRole("textbox", { name: "Elsewhere" });
+  for (const [index, { button, field }] of [
+    { button: "Edit comment", field: "Edit comment" },
+    { button: "Reply", field: "Reply to this conversation" },
+  ].entries()) {
+    await screen.getByRole("button", { name: button, exact: true }).click();
+    const input = () => screen.getByRole("textbox", { name: field });
+    await expect.element(input()).toHaveFocus();
+    await input().fill("Unsent words");
+
+    await elsewhere.click();
+    await screen.rerender(card(`remount-${index}`));
+    await expect.element(input()).toHaveValue("Unsent words");
+    await expect.element(elsewhere).toHaveFocus();
+
+    await input().click();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(input()).not.toBeInTheDocument();
+  }
+});
+
+it("offers to load more when someone replies after the last page was read", async () => {
+  const comment = (id: string) => ({ ...thread.comments[0]!, id, body: `Body ${id}` });
+  // One comment of this conversation is hidden on the host, which its count still includes.
+  const pages = [[comment("2")], [comment("2"), comment("3")]];
+  const onLoadMore = vi.fn(async () => ({ comments: pages.shift()!, nextCursor: null }));
+  const card = (commentCount: number) => (
+    <ReviewThreadCard
+      thread={{
+        ...thread,
+        id: "grows-after-last-page",
+        comments: [comment("1")],
+        commentCount,
+        nextCommentsCursor: "page-2",
+      }}
+      workspaceRoot="/workspace"
+      canReply
+      canResolve={false}
+      canReact={false}
+      environmentId={EnvironmentId.make("environment")}
+      reference={{ projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 }}
+      completionScope={null}
+      pending={false}
+      onReply={async () => true}
+      onLoadMore={onLoadMore}
+      canEditComment={() => false}
+      onEditComment={async () => false}
+      onToggleResolved={() => {}}
+      onReacted={() => {}}
+    />
+  );
+  await using screen = await render(card(3));
+  const loadMore = screen.getByRole("button", { name: "Load more comments" });
+  await loadMore.click();
+  await expect.element(screen.getByText("Body 2")).toBeVisible();
+  await expect.element(loadMore).not.toBeInTheDocument();
+
+  await screen.rerender(card(4));
+  await loadMore.click();
+  await expect.element(screen.getByText("Body 3")).toBeVisible();
+  await expect.element(loadMore).not.toBeInTheDocument();
+  expect(onLoadMore.mock.calls).toEqual([["page-2"], ["page-2"]]);
+});
