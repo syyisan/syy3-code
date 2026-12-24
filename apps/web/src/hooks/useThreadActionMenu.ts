@@ -174,6 +174,7 @@ export function useThreadActionMenu(input: {
       isRegeneratingTitle,
       isRunning: !threadRuntimeCanArchive(thread.runtime),
       hasCompletedRun: canMarkLatestRunUnread(thread.latestRun, thread.source),
+      isUnread: isThreadUnread(thread),
       supports,
       snoozePresets,
       canShareWithGuest,
@@ -323,6 +324,9 @@ export function useThreadActionMenu(input: {
           if (toast) toastManager.add(toast);
           return;
         }
+        case "mark-read":
+          markThreadRead(threadRef);
+          return;
         case "mark-unread":
           markThreadUnread(threadRef);
           return;

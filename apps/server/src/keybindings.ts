@@ -103,8 +103,22 @@ function defaultKeybinding(command: KeybindingRule["command"], key: string): Key
 const LATE_DEFAULT_KEYBINDINGS: ReadonlyArray<{
   readonly id: string;
   readonly alongside: KeybindingRule;
+  /** Skips commands with any saved rule besides `alongside`, since the user changed those. */
+  readonly onlyStock?: true;
   readonly rule: KeybindingRule;
 }> = [
+  {
+    id: "thread.next:add-ctrl+tab",
+    alongside: defaultKeybinding("thread.next", "mod+shift+]"),
+    onlyStock: true,
+    rule: defaultKeybinding("thread.next", "ctrl+tab"),
+  },
+  {
+    id: "thread.previous:add-ctrl+shift+tab",
+    alongside: defaultKeybinding("thread.previous", "mod+shift+["),
+    onlyStock: true,
+    rule: defaultKeybinding("thread.previous", "ctrl+shift+tab"),
+  },
   {
     id: "composer.sendBackground:mod+enter",
     alongside: defaultKeybinding("composer.sendBackground", "mod+alt+enter"),
@@ -534,9 +548,16 @@ const make = Effect.gen(function* () {
         }
         missingDefaults.push(defaultRule);
       }
-      for (const { alongside, rule } of pendingLateDefaults) {
+      for (const { alongside, onlyStock, rule } of pendingLateDefaults) {
         if (
           customConfig.some((entry) => isSameKeybindingRule(entry, alongside)) &&
+          !(
+            onlyStock &&
+            customConfig.some(
+              (entry) =>
+                entry.command === alongside.command && !isSameKeybindingRule(entry, alongside),
+            )
+          ) &&
           !customConfig.some(
             (entry) =>
               hasSameShortcutContext(entry, rule) ||
