@@ -35,6 +35,41 @@ describe("resolvePreviewMiniPlayerSourceSize", () => {
 });
 
 describe("resolvePreviewMiniPlayerFrame", () => {
+  it("fits a portrait phone's default preview inside the default box", () => {
+    expect(
+      resolvePreviewMiniPlayerFrame({
+        width: null,
+        position: null,
+        source: { width: 390, height: 844 },
+        container,
+      }),
+    ).toMatchObject({ width: 148, height: 320 });
+  });
+
+  it.each([
+    { width: 390, height: 844 },
+    { width: 768, height: 1024 },
+    { width: 1024, height: 768 },
+  ])("lets a $width×$height device shrink below 240 pixels wide", (source) => {
+    const requestedWidth = source.width > source.height ? 210 : 140;
+    const expected = {
+      width: requestedWidth,
+      height: Math.round((requestedWidth * source.height) / source.width),
+    };
+    expect(
+      resolvePreviewMiniPlayerFrame({ width: requestedWidth, position: null, source, container }),
+    ).toMatchObject(expected);
+    expect(
+      resizePreviewMiniPlayer({
+        start: { x: 12, y: 12, width: 240, height: (240 * source.height) / source.width },
+        direction: "east",
+        delta: { x: requestedWidth - 240, y: 0 },
+        source,
+        container,
+      }),
+    ).toMatchObject(expected);
+  });
+
   it("shrinks to the space above the composer without losing the stored width", () => {
     const frame = resolvePreviewMiniPlayerFrame({
       width: 800,
@@ -66,6 +101,23 @@ describe("resolvePreviewMiniPlayerFrame", () => {
         obstacles: beside,
       }),
     ).toEqual(resized);
+  });
+
+  it("fits a default-size player between the find bar and the composer", () => {
+    const frame = (position: { x: number; y: number } | null, findBarBottom = 100) =>
+      resolvePreviewMiniPlayerFrame({
+        width: null,
+        position,
+        source: { width: 390, height: 844 },
+        container,
+        obstacles: {
+          ...tallComposer,
+          detailsCard: { left: 100, right: 988, bottom: findBarBottom },
+        },
+      });
+    expect(frame({ x: 600, y: 300 })).toEqual({ x: 600, y: 100 + gap, width: 128, height: 276 });
+    expect(frame(null)).toEqual({ x: 860, y: 100 + gap, width: 128, height: 276 });
+    expect(frame({ x: 600, y: 300 }, 300)).toMatchObject({ width: 148, height: 320 });
   });
 });
 

@@ -40,6 +40,7 @@ import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { toastManager } from "~/components/ui/toast";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { m } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
@@ -113,7 +114,7 @@ const historyDeltaOf = (button: number): -1 | 1 | null =>
 /** Browsers may refuse a write that arrives after the key press; a toast button is a fresh gesture. */
 async function copyPageText(text: string) {
   try {
-    await navigator.clipboard.writeText(text);
+    await writeTextToClipboard(text);
   } catch {
     const id = toastManager.add({
       type: "info",
@@ -122,7 +123,7 @@ async function copyPageText(text: string) {
         children: m(msg("Copy", { $context: "verb, copies text to the clipboard" })),
         onClick: () => {
           toastManager.close(id);
-          void navigator.clipboard.writeText(text).catch(() => undefined);
+          void writeTextToClipboard(text).catch(() => undefined);
         },
       },
     });
@@ -210,6 +211,7 @@ export function ServerBrowserSurface(props: {
   const [accessDenied, setAccessDenied] = useState(false);
   const access = usePreviewStreamAccess(environmentId, { retry: visible && !accessDenied });
   const [hostSetup, setHostSetup] = useState<PreviewStreamHostSetup | null>(null);
+  const [unavailable, setUnavailable] = useState<string | null>(null);
   const pendingMoveRef = useRef<MouseInput | null>(null);
   const pendingWheelRef = useRef<WheelInput | null>(null);
   const inputFrameRef = useRef<number | null>(null);
@@ -392,7 +394,16 @@ export function ServerBrowserSurface(props: {
   useEffect(() => {
     const canvas = canvasRef.current;
     const cap = capRef.current;
-    if (!visible || accessDenied || hostSetup || !access || capGeneration === 0 || !cap || !canvas)
+    if (
+      !visible ||
+      accessDenied ||
+      hostSetup ||
+      unavailable !== null ||
+      !access ||
+      capGeneration === 0 ||
+      !cap ||
+      !canvas
+    )
       return;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
     let noFrameTimer: ReturnType<typeof setTimeout> | null = null;
@@ -476,6 +487,7 @@ export function ServerBrowserSurface(props: {
           clearInput();
         },
         onHostSetup: setHostSetup,
+        onUnavailable: setUnavailable,
         onUnauthorized: () => {
           const refusals = ++unauthorizedRef.current;
           if (refusals >= MAX_UNAUTHORIZED_REFUSALS) {
@@ -512,6 +524,7 @@ export function ServerBrowserSurface(props: {
     hostSetup,
     tabId,
     threadId,
+    unavailable,
     visible,
   ]);
 
@@ -1001,6 +1014,16 @@ export function ServerBrowserSurface(props: {
           </p>
           <CommandBlock command={hostSetup.command} className="w-full max-w-md text-left" />
           <Button variant="outline" size="sm" onClick={() => setHostSetup(null)}>
+            <T>Try again</T>
+          </Button>
+        </div>
+      ) : null}
+      {visible && unavailable !== null ? (
+        <div className="visible absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-background p-4 text-center">
+          <p role="alert" className="max-w-sm text-sm text-muted-foreground">
+            {unavailable}
+          </p>
+          <Button variant="outline" size="sm" onClick={() => setUnavailable(null)}>
             <T>Try again</T>
           </Button>
         </div>

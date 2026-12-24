@@ -1,30 +1,34 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 
-import { floatDeviceSurface } from "../components/preview/agentOpenedPreviews";
-import { browserMiniPlayerSource, usePreviewMiniPlayerStore } from "../previewMiniPlayerStore";
+import {
+  floatPanelSurfaceOnClose,
+  panelSurfaceMiniPlayerSource,
+} from "../components/preview/agentOpenedPreviews";
+import { getClientSettings } from "../hooks/useSettings";
+import { readThreadPreviewState } from "../previewStateStore";
 import { type RightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { deviceEnvironment } from "../state/device";
 
-/** Closes the thread's panel, floating the browser or device that `activeSurface` shows. */
+/**
+ * Closes the thread's panel, floating the browser or device that `activeSurface` shows when
+ * Auto-show floating preview is on.
+ */
 export function closeRightPanel(
   threadRef: ScopedThreadRef,
   activeSurface: RightPanelSurface | null,
 ): void {
-  if (activeSurface?.kind === "preview" && activeSurface.resourceId) {
-    usePreviewMiniPlayerStore
-      .getState()
-      .open(threadRef, browserMiniPlayerSource(activeSurface.resourceId));
-  } else if (activeSurface?.kind === "device" && activeSurface.target) {
-    const state = appAtomRegistry.get(
+  const source = panelSurfaceMiniPlayerSource(activeSurface);
+  if (source) {
+    const deviceState = appAtomRegistry.get(
       deviceEnvironment.state({ environmentId: threadRef.environmentId, input: {} }),
     );
-    floatDeviceSurface(
-      threadRef,
-      { kind: "device", ...activeSurface.target },
-      AsyncResult.getOrElse(state, () => null),
-    );
+    floatPanelSurfaceOnClose(threadRef, source, {
+      autoShowFloatingPreview: getClientSettings().browserAutoShowFloatingPreview,
+      previewState: readThreadPreviewState(threadRef),
+      deviceState: AsyncResult.getOrElse(deviceState, () => null),
+    });
   }
   const panels = useRightPanelStore.getState();
   panels.setMaximized(threadRef, false);
