@@ -10990,7 +10990,7 @@
   "f9251f92691626cd": "Redefinir o editor de mensagens com rich text para o padrão",
   "b59ca5c465dbe742": "Escolha quando Enter envia um prompt ou insere uma nova linha",
   "147e9953f6fc550d": "Redefinir o atalho de envio para o padrão",
-  "976fb6283481d9af": "Redimensiona imagens anexadas para no máximo 2000px no lado maior. Desative para manter as dimensões originais até 10 MB; alguns provedores rejeitam imagens grandes em threads longas. Salvo neste dispositivo.",
+  "761285f352c1b306": "Redimensiona imagens anexadas para no máximo 2000px no lado maior. Desative para manter as dimensões originais até 10 MB. O Claude informa 8000px por lado como máximo e rejeita imagens acima de 3000px quando uma solicitação contém mais de 20 imagens, incluindo as anteriores da thread. Salvo neste dispositivo.",
   "ab85cf6eb1b8a6e7": "Redefinir o redimensionamento de imagens anexadas para o padrão",
   "4a1201bd18283940": "Inclui também as skills no menu de comandos /. As skills sempre aparecem quando você digita $.",
   "950712602a01125d": "Redefinir as skills no menu de barra para o padrão",

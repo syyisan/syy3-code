@@ -1367,7 +1367,7 @@ export function ChatSettingsPanel() {
           {...setting("resize-image-attachments")}
           devicePreference
           description={gt(
-            "Scale attached images to at most 2000px on the longest edge. Turn off to keep original dimensions up to 10 MB; some providers reject oversized images in long threads. Saved on this device.",
+            "Scale attached images to at most 2000px on the longest edge. Turn off to keep original dimensions up to 10 MB. Claude lists 8000px per side as its maximum, and rejects images over 3000px once a request holds more than 20 images, including earlier ones in the thread. Saved on this device.",
           )}
           resetAction={
             resizeImageAttachments !== DEFAULT_RESIZE_IMAGE_ATTACHMENTS ? (

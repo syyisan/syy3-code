@@ -11001,7 +11001,7 @@
   "f9251f92691626cd": "Reset rich text composer to default",
   "b59ca5c465dbe742": "Choose when Enter sends a prompt or inserts a new line",
   "147e9953f6fc550d": "Reset send shortcut to default",
-  "976fb6283481d9af": "Scale attached images to at most 2000px on the longest edge. Turn off to keep original dimensions up to 10 MB; some providers reject oversized images in long threads. Saved on this device.",
+  "761285f352c1b306": "Scale attached images to at most 2000px on the longest edge. Turn off to keep original dimensions up to 10 MB. Claude lists 8000px per side as its maximum, and rejects images over 3000px once a request holds more than 20 images, including earlier ones in the thread. Saved on this device.",
   "ab85cf6eb1b8a6e7": "Reset image attachment resizing to default",
   "4a1201bd18283940": "Also include skills in the / command menu. Skills always appear when you type $.",
   "950712602a01125d": "Reset skills in slash menu to default",

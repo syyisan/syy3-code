@@ -10999,7 +10999,7 @@
   "f9251f92691626cd": "Återställ inmatningsfält med formaterad text till standard",
   "b59ca5c465dbe742": "Välj när Enter skickar en prompt eller infogar en ny rad",
   "147e9953f6fc550d": "Återställ kortkommando för att skicka till standard",
-  "976fb6283481d9af": "Skala bifogade bilder till högst 2000px på den längsta sidan. Stäng av för att behålla originalmåtten upp till 10 MB; vissa leverantörer avvisar för stora bilder i långa trådar. Sparas på den här enheten.",
+  "761285f352c1b306": "Skala bifogade bilder till högst 2000px på den längsta sidan. Stäng av för att behålla originalmåtten upp till 10 MB. Claude anger 8000px per sida som maximum och avvisar bilder över 3000px när en begäran innehåller fler än 20 bilder, inklusive tidigare bilder i tråden. Sparas på den här enheten.",
   "ab85cf6eb1b8a6e7": "Återställ storleksändring av bifogade bilder till standard",
   "4a1201bd18283940": "Ta även med färdigheter i kommandomenyn /. Färdigheter visas alltid när du skriver $.",
   "950712602a01125d": "Återställ färdigheter i snedstrecksmenyn till standard",

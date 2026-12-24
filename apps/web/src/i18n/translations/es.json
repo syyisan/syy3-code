@@ -10989,7 +10989,7 @@
   "f9251f92691626cd": "Restablecer el cuadro de mensaje con texto enriquecido al valor predeterminado",
   "b59ca5c465dbe742": "Elige cuándo Enter envía un prompt o inserta una línea nueva",
   "147e9953f6fc550d": "Restablecer el atajo de envío al valor predeterminado",
-  "976fb6283481d9af": "Escala las imágenes adjuntas a un máximo de 2000px en el lado más largo. Desactívalo para conservar las dimensiones originales hasta 10 MB; algunos proveedores rechazan imágenes muy grandes en hilos largos. Se guarda en este dispositivo.",
+  "761285f352c1b306": "Escala las imágenes adjuntas a un máximo de 2000px en el lado más largo. Desactívalo para conservar las dimensiones originales hasta 10 MB. Claude indica 8000px por lado como máximo y rechaza las imágenes de más de 3000px cuando una solicitud contiene más de 20 imágenes, incluidas las anteriores del hilo. Se guarda en este dispositivo.",
   "ab85cf6eb1b8a6e7": "Restablecer el redimensionamiento de imágenes adjuntas al valor predeterminado",
   "4a1201bd18283940": "Incluye también las skills en el menú de comandos /. Las skills siempre aparecen al escribir $.",
   "950712602a01125d": "Restablecer las skills del menú de barra al valor predeterminado",
