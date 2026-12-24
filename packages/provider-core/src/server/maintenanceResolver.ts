@@ -1410,10 +1410,40 @@ export const makeCachedProviderMaintenanceResolution = Effect.fn(
     timeToLive: MAINTENANCE_CAPABILITIES_CACHE_TTL,
     lookup: () => resolve,
   });
-  const cached = Cache.get(cache, undefined);
-  return (options?: { readonly fresh?: boolean }) =>
-    options?.fresh ? Cache.invalidate(cache, undefined).pipe(Effect.andThen(cached)) : cached;
+  let last: ProviderMaintenanceCapabilities | undefined;
+  const cached = Cache.get(cache, undefined).pipe(
+    Effect.tap((resolved) =>
+      Effect.sync(() => {
+        last = resolved;
+      }),
+    ),
+  );
+  return (options?: { readonly fresh?: boolean; readonly reuse?: boolean }) =>
+    options?.fresh
+      ? Cache.invalidate(cache, undefined).pipe(Effect.andThen(cached))
+      : options?.reuse
+        ? Effect.suspend(() => (last ? Effect.succeed(last) : cached))
+        : cached;
 });
+
+/** Changes when the CLI is replaced, however it was updated. Undefined while it cannot be found. */
+export const readInstallFingerprint = Effect.fn("readInstallFingerprint")(
+  function* (binaryPath: string, env: NodeJS.ProcessEnv) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const command = yield* resolveCommandPath(binaryPath, { env });
+    if (!command) return undefined;
+    const file = yield* fileSystem.realPath(command);
+    const info = yield* fileSystem.stat(file);
+    // npm gives every published file the same modification time, so the inode tells versions apart.
+    return [
+      file,
+      Option.getOrElse(info.ino, () => 0),
+      info.size,
+      Option.match(info.mtime, { onNone: () => 0, onSome: (mtime) => mtime.getTime() }),
+    ].join(":");
+  },
+  Effect.orElseSucceed(() => undefined),
+);
 
 function manualUpdateMessage(latestVersion: string, installPath: string | undefined): string {
   return installPath

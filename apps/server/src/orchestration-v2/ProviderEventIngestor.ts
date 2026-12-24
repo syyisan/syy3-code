@@ -19,6 +19,7 @@ import {
   type RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -72,6 +73,8 @@ export class ProviderEventPublishError extends Schema.TaggedError<ProviderEventP
 // A write that outlasts busy_timeout at BEGIN IMMEDIATE fails before anything
 // commits, and the sink publishes only after a commit, so repeating the whole
 // write is safe. Failing it would fail the run over a brief lock.
+const USAGE_IN_USE_ASK_INTERVAL_MS = 60_000;
+
 const isLockTimeout = (error: EventSink.EventSinkV2Error) =>
   SqlError.isSqlError(error.cause) && error.cause.reason._tag === "LockTimeoutError";
 const retryLockTimeout = <A, R>(write: Effect.Effect<A, EventSink.EventSinkV2Error, R>) =>
@@ -285,6 +288,21 @@ export const layer: Layer.Layer<
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const usageLimitResets = yield* UsageLimitResetFallback;
     const scope = yield* Effect.scope;
+
+    // Health checks need a client in the foreground; a running turn is what keeps limits moving.
+    const usageAskedAtMs = new Map<ProviderInstanceId, number>();
+    /* Runs for every stored event; the ingest operation owns the span. */
+    const refreshUsageInUse = Effect.fnUntraced(function* (instanceId: ProviderInstanceId) {
+      const now = yield* Clock.currentTimeMillis;
+      const askedAt = usageAskedAtMs.get(instanceId);
+      if (askedAt !== undefined && now - askedAt < USAGE_IN_USE_ASK_INTERVAL_MS) return;
+      usageAskedAtMs.set(instanceId, now);
+      const instance = yield* instances.getInstance(instanceId);
+      if (!instance?.snapshot.refreshStaleUsage) return;
+      yield* instance.snapshot
+        .refreshStaleUsage("activity")
+        .pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));
+    });
 
     const makeDomainEvent =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
@@ -911,6 +929,11 @@ export const layer: Layer.Layer<
           },
           (effect, input) =>
             effect.pipe(
+              Effect.tap((storedEvents) =>
+                storedEvents.length === 0
+                  ? Effect.void
+                  : refreshUsageInUse(input.providerInstanceId),
+              ),
               Effect.tap((storedEvents) =>
                 Effect.gen(function* () {
                   if (

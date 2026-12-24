@@ -28,8 +28,16 @@ import {
   grokUsageResponseToLimits,
 } from "@t3tools/provider-grok/server";
 import { codexPlanLabel } from "../provider/CodexProvider.ts";
-import { codexRateLimitsToLimits } from "../provider/codexUsageLimits.ts";
-import { claudeUsageResponseToLimits } from "../provider/claudeUsageLimits.ts";
+import {
+  CODEX_USAGE_URL,
+  CodexUsageApiResponse,
+  codexUsageApiToLimits,
+} from "../provider/codexUsageLimits.ts";
+import {
+  ClaudeUsageApiResponse,
+  claudeUsageApiToResponse,
+  claudeUsageResponseToLimits,
+} from "../provider/claudeUsageLimits.ts";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 
 /** A hub with its management key already read from wherever the setting keeps it. */
@@ -58,59 +66,7 @@ const AuthFileModels = Schema.Struct({
   models: Schema.Array(Schema.Struct({ id: Schema.String })),
 });
 const ApiResponse = Schema.Struct({ status_code: Schema.Number, body: Schema.String });
-const isResetDelay = Schema.is(Schema.Int.check(Schema.isGreaterThan(0)));
-const CodexWindow = Schema.Struct({
-  used_percent: Schema.Number,
-  reset_at: Schema.optional(Schema.NullOr(Schema.Number)),
-  reset_after_seconds: Schema.optional(Schema.Unknown),
-  limit_window_seconds: Schema.optional(Schema.Number),
-});
-const CodexUsage = Schema.Struct({
-  plan_type: Schema.optional(Schema.String),
-  rate_limit: Schema.NullOr(
-    Schema.Struct({
-      primary_window: Schema.optional(Schema.NullOr(CodexWindow)),
-      secondary_window: Schema.optional(Schema.NullOr(CodexWindow)),
-    }),
-  ),
-});
 const OPTIONAL_HUB_CALL_TIMEOUT = "2 seconds";
-// The usage endpoint can report a window without a utilization, as the CLI's own schema allows.
-const ClaudeWindow = Schema.Struct({
-  utilization: Schema.NullOr(Schema.Number),
-  resets_at: Schema.NullOr(Schema.String),
-});
-const ClaudeUsage = Schema.Struct({
-  five_hour: Schema.optional(Schema.NullOr(ClaudeWindow)),
-  seven_day: Schema.optional(Schema.NullOr(ClaudeWindow)),
-  spend: Schema.optional(Schema.Unknown),
-  extra_usage: Schema.optional(
-    Schema.NullOr(
-      Schema.Struct({
-        is_enabled: Schema.Boolean,
-        monthly_limit: Schema.NullOr(Schema.Number),
-        used_credits: Schema.NullOr(Schema.Number),
-        utilization: Schema.NullOr(Schema.Number),
-      }),
-    ),
-  ),
-  limits: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        kind: Schema.String,
-        percent: Schema.optional(Schema.NullOr(Schema.Number)),
-        resets_at: Schema.optional(Schema.NullOr(Schema.String)),
-        scope: Schema.optional(
-          Schema.NullOr(
-            Schema.Struct({
-              model: Schema.optional(Schema.NullOr(Schema.Struct({ display_name: Schema.String }))),
-            }),
-          ),
-        ),
-      }),
-    ),
-  ),
-});
 const CreditList = Schema.Struct({
   credits: Schema.Array(
     Schema.Struct({
@@ -127,8 +83,8 @@ const decodeAuthFileModels = Schema.decodeUnknownEffect(AuthFileModels);
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeApiResponse = Schema.decodeUnknownEffect(ApiResponse);
 const decodeCreditList = Schema.decodeUnknownEffect(Schema.fromJsonString(CreditList));
-const decodeClaudeUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(ClaudeUsage));
-const decodeCodexUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(CodexUsage));
+const decodeClaudeUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(ClaudeUsageApiResponse));
+const decodeCodexUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(CodexUsageApiResponse));
 const decodeGrokUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(GrokUsageResponse));
 const isUsageLimitSourceError = Schema.is(UsageLimitSourceError);
 
@@ -174,8 +130,7 @@ const decodeConsumeResponse = Schema.decodeUnknownEffect(
   ),
 );
 
-const CODEX_BASE = "https://chatgpt.com/backend-api/wham";
-const CREDIT_URL = `${CODEX_BASE}/rate-limit-reset-credits`;
+const CREDIT_URL = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
 
 const CREDIT_REDEEM_NAMESPACE = new Uint8Array([
   0x6f, 0x1c, 0x2a, 0x9e, 0x2d, 0x4b, 0x4c, 0x1e, 0x9a, 0x7f, 0x3b, 0x8d, 0x5e, 0x0c, 0x1a, 0x42,
@@ -253,7 +208,7 @@ const CODEX_HUB: HubProvider = {
   read: Effect.fnUntraced(function* ({ account, call, checkedAt }) {
     const [[usage, receivedAtMs], available] = yield* Effect.all(
       [
-        call(`${CODEX_BASE}/usage`).pipe(
+        call(CODEX_USAGE_URL).pipe(
           Effect.flatMap(decodeCodexUsage),
           Effect.zip(Clock.currentTimeMillis),
         ),
@@ -265,20 +220,6 @@ const CODEX_HUB: HubProvider = {
       ],
       { concurrency: 2 },
     );
-    const toWindow = (window: typeof CodexWindow.Type | null | undefined) =>
-      window
-        ? {
-            usedPercent: window.used_percent,
-            resetsAt:
-              window.reset_at ??
-              (isResetDelay(window.reset_after_seconds)
-                ? receivedAtMs / 1000 + window.reset_after_seconds
-                : null),
-            ...(window.limit_window_seconds === undefined
-              ? {}
-              : { windowDurationMins: window.limit_window_seconds / 60 }),
-          }
-        : null;
     const next = available?.[0];
     const planType =
       usage.plan_type ?? account.id_token?.plan_type ?? account.id_token?.chatgpt_plan_type;
@@ -286,14 +227,7 @@ const CODEX_HUB: HubProvider = {
       ...listedIdentity(account),
       plan: codexPlanLabel(planType),
       usageLimits: {
-        ...codexRateLimitsToLimits({
-          checkedAt,
-          snapshot: {
-            planType: planType ?? null,
-            primary: toWindow(usage.rate_limit?.primary_window),
-            secondary: toWindow(usage.rate_limit?.secondary_window),
-          },
-        }),
+        ...codexUsageApiToLimits({ usage, receivedAtMs, checkedAt, planType }),
         ...(available
           ? {
               resetCredits: {
@@ -331,30 +265,12 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
         const usage = yield* decodeClaudeUsage(
           yield* call("https://api.anthropic.com/api/oauth/usage"),
         );
-        const model_scoped = (usage.limits ?? []).flatMap((limit) =>
-          limit.kind === "weekly_scoped" && limit.scope?.model && typeof limit.percent === "number"
-            ? [
-                {
-                  display_name: limit.scope.model.display_name,
-                  utilization: limit.percent,
-                  resets_at: limit.resets_at ?? null,
-                },
-              ]
-            : [],
-        );
-        const rateLimits = {
-          five_hour: usage.five_hour ?? null,
-          seven_day: usage.seven_day ?? null,
-          model_scoped,
-          spend: usage.spend,
-          extra_usage: usage.extra_usage ?? null,
-        };
         return {
           ...listedIdentity(account),
           plan: "Claude Subscription",
           usageLimits: claudeUsageResponseToLimits({
             checkedAt,
-            response: { rate_limits_available: true, rate_limits: rateLimits },
+            response: claudeUsageApiToResponse(usage),
           }).limits,
         };
       }),

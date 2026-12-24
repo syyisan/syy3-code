@@ -29,6 +29,7 @@ import {
 } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import { ProviderDriverError } from "../Errors.ts";
 import { claudeUsageReader } from "./claudeUsage.ts";
+import { pollClaudeUsage } from "../accountUsagePoll.ts";
 import { makeClaudeScopedLimitNames, recordClaudeUsageResponse } from "../claudeUsageLimits.ts";
 import * as ClaudeResetCredits from "../claudeResetCredits.ts";
 import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
@@ -390,6 +391,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ),
       checkProvider,
       checkUsageLimits,
+      pollUsage: (current) =>
+        pollClaudeUsage({
+          configDir,
+          accountConfigPath,
+          environment: processEnv,
+          scopedLimitNames,
+          snapshot: current,
+        }).pipe(
+          Effect.provideService(HttpClient.HttpClient, httpClient),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        ),
       invalidateUsageCache: Cache.invalidateAll(capabilitiesProbeCache),
       // Counted from creation, the first check would land before the startup usage reading expires.
       delayFirstInterval: true,

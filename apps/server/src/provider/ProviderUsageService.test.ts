@@ -1,7 +1,10 @@
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import * as ProviderUsageService from "./ProviderUsageService.ts";
@@ -34,7 +37,10 @@ const provider = (driver: string, extra: Partial<ServerProvider> = {}): ServerPr
   ...extra,
 });
 
-const read = (providers: ReadonlyArray<ServerProvider>) =>
+const read = (
+  providers: ReadonlyArray<ServerProvider>,
+  registry: Partial<ProviderRegistry.ProviderRegistry["Service"]> = {},
+) =>
   ProviderUsageService.ProviderUsageService.pipe(
     Effect.flatMap((usage) => usage.read()),
     Effect.provide(
@@ -42,6 +48,8 @@ const read = (providers: ReadonlyArray<ServerProvider>) =>
         Layer.provide(
           Layer.mock(ProviderRegistry.ProviderRegistry)({
             getProviders: Effect.succeed(providers),
+            refreshStaleUsage: Effect.void,
+            ...registry,
           }),
         ),
       ),
@@ -103,7 +111,7 @@ it.effect("labels known Antigravity model families without forwarding raw quota 
   }),
 );
 
-it.effect("explains unavailability without refreshing providers", () =>
+it.effect("explains unavailability", () =>
   Effect.gen(function* () {
     const result = yield* read([
       provider("antigravity"),
@@ -199,5 +207,32 @@ it.effect("rounds remaining percent to one decimal place", () =>
       status: "available",
       windows: [{ remainingPercent: 19.9 }],
     });
+  }),
+);
+
+it.effect("answers with limits re-read because the cached ones were stale", () =>
+  Effect.gen(function* () {
+    const fresh = "2026-11-20T13:00:00.000Z";
+    const cached = yield* Ref.make([
+      provider("claudeAgent", { usageLimits: { checkedAt, windows } }),
+    ]);
+    const result = yield* read([], {
+      getProviders: Ref.get(cached),
+      refreshStaleUsage: Ref.set(cached, [
+        provider("claudeAgent", { usageLimits: { checkedAt: fresh, windows } }),
+      ]),
+    });
+    expect(result.providers[0]?.fetchedAt).toBe(fresh);
+  }),
+);
+
+it.effect("answers from the cache when the re-read is slow", () =>
+  Effect.gen(function* () {
+    const reading = yield* read(
+      [provider("claudeAgent", { usageLimits: { checkedAt, windows } })],
+      { refreshStaleUsage: Effect.never },
+    ).pipe(Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust("5 seconds");
+    expect((yield* Fiber.join(reading)).providers[0]?.fetchedAt).toBe(checkedAt);
   }),
 );

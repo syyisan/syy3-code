@@ -4,6 +4,7 @@ import {
   ServerSettingsError,
 } from "@t3tools/contracts";
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -13,6 +14,7 @@ import * as Fiber from "effect/Fiber";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Semaphore from "effect/Semaphore";
@@ -45,6 +47,33 @@ function withUsageLimits(
 }
 
 const FAILED_CHECK_RECHECK_DELAY = "30 seconds";
+
+const USAGE_STALE_AFTER_MS = Duration.toMillis("10 minutes");
+const USAGE_POLL_MAX_BACKOFF_MS = Duration.toMillis("2 hours");
+const USAGE_POLL_MAX_RETRY_AFTER_MS = Duration.toMillis("1 day");
+const ADVISORY_REFRESH_MS = Duration.toMillis("6 hours");
+const ADVISORY_RETRY_MS = Duration.toMillis("1 hour");
+
+/** A failed `pollUsage`. It keeps the published limits and delays the next poll. */
+export class UsagePollError extends Schema.TaggedError<UsagePollError>()("UsagePollError", {
+  /** How long the service asked callers to wait. */
+  retryAfterMs: Schema.optional(Schema.Number),
+  cause: Schema.Defect(),
+}) {
+  override get message(): string {
+    return "Failed to read provider usage limits.";
+  }
+}
+
+/** A lookup that found no version is often offline; it must not withdraw a known update. */
+function keepKnownVersionAdvisory(previous: ServerProvider, next: ServerProvider): ServerProvider {
+  const known = previous.versionAdvisory;
+  return known?.latestVersion != null &&
+    next.versionAdvisory?.latestVersion == null &&
+    next.versionAdvisory?.currentVersion === known.currentVersion
+    ? { ...next, versionAdvisory: known }
+    : next;
+}
 
 /**
  * True inside a `checkProvider` whose failure over a ready provider is discarded for a recheck.
@@ -86,12 +115,25 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   /** While usage reads probeFailed, the interval reruns only `checkUsageLimits`, not the full check. */
   readonly recoverUsageOnInterval?: boolean;
   readonly refreshUsageOnInterval?: Effect.Effect<UsageLimitsProbeResult>;
+  /**
+   * Reads usage without starting the provider's CLI or changing its login. Undefined means the
+   * account cannot be read this way. Runs only for limits older than 10 minutes and backs off
+   * after failures: on the interval when no full check is due, while turns run, and when an
+   * agent asks.
+   */
+  readonly pollUsage?: (
+    snapshot: ServerProvider,
+  ) => Effect.Effect<UsageLimitsProbeResult, UsagePollError>;
+  /** Identifies the installed CLI without starting it; a change makes the interval check fully. */
+  readonly installFingerprint?: Effect.Effect<string | undefined>;
   readonly invalidateUsageCache?: Effect.Effect<void>;
   readonly enrichSnapshot?: (input: {
     readonly settings: Settings;
     readonly snapshot: ServerProvider;
     readonly getSnapshot: Effect.Effect<ServerProvider>;
     readonly publishSnapshot: (snapshot: ServerProvider) => Effect.Effect<void>;
+    /** The install has not changed since the last check, so its resolved maintenance still holds. */
+    readonly reuseMaintenance: boolean;
   }) => Effect.Effect<void>;
   readonly refreshInterval?: Duration.Input;
   readonly refreshOnInterval?: boolean | ((snapshot: ServerProvider) => boolean);
@@ -125,6 +167,9 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const recheckPendingRef = yield* Ref.make(false);
   const refreshIntervalChanges = yield* Queue.sliding<void>(1);
   const firstCheck = yield* Deferred.make<void>();
+  const usagePollRef = yield* Ref.make({ failures: 0, nextAtMs: 0 });
+  const enrichedAtMsRef = yield* Ref.make(0);
+  const checkedInstallRef = yield* Ref.make<string | undefined>(undefined);
   const enrichmentFiberRef = yield* Ref.make<Fiber.Fiber<void, unknown> | null>(null);
   const scope = yield* Effect.scope;
 
@@ -161,6 +206,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     settings: Settings,
     snapshot: ServerProvider,
     generation: number,
+    periodic = false,
   ) {
     const previousFiber = yield* Ref.getAndSet(enrichmentFiberRef, null);
     if (previousFiber) {
@@ -171,12 +217,18 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       return;
     }
 
+    yield* Ref.set(enrichedAtMsRef, yield* Clock.currentTimeMillis);
     const fiber = yield* input
       .enrichSnapshot({
         settings,
         snapshot,
         getSnapshot: Ref.get(snapshotStateRef).pipe(Effect.map((state) => state.snapshot)),
-        publishSnapshot: (nextSnapshot) => publishEnrichedSnapshot(generation, nextSnapshot),
+        publishSnapshot: (nextSnapshot) =>
+          publishEnrichedSnapshot(
+            generation,
+            periodic ? keepKnownVersionAdvisory(snapshot, nextSnapshot) : nextSnapshot,
+          ),
+        reuseMaintenance: periodic,
       })
       .pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));
 
@@ -217,6 +269,8 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
 
     // A probe without usage must not erase a report published while its I/O was in flight.
     const usageBeforeProbe = (yield* Ref.get(snapshotStateRef)).snapshot.usageLimits;
+    // Read before the check, so an update landing during it is still seen as a change.
+    const checkedInstall = yield* input.installFingerprint ?? Effect.undefined;
     const probedSnapshot = yield* input.checkProvider.pipe(
       Effect.provideService(DeferringFailedCheck, options?.deferFailure === true),
     );
@@ -286,6 +340,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       },
     );
     yield* Ref.set(settingsRef, nextSettings);
+    yield* Ref.set(checkedInstallRef, checkedInstall);
     if (input.retryCheckSoon !== undefined) {
       const retry = input.retryCheckSoon(nextSnapshot);
       // Wake the interval loop so its next sleep matches this check, wherever the check ran.
@@ -493,6 +548,89 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     return snapshot.usageLimits?.windows.length ? input.refreshUsageOnInterval : undefined;
   };
 
+  const isUsagePollDue = Effect.fnUntraced(function* (snapshot: ServerProvider) {
+    const { usageLimits } = snapshot;
+    if (
+      !input.pollUsage ||
+      !canRefreshUsage(snapshot) ||
+      !snapshot.installed ||
+      snapshot.status !== "ready" ||
+      snapshot.auth.status !== "authenticated" ||
+      !usageLimits ||
+      usageLimits.unavailable?.reason === "unsupported"
+    ) {
+      return false;
+    }
+    const now = yield* Clock.currentTimeMillis;
+    return (
+      now >= (yield* Ref.get(usagePollRef)).nextAtMs &&
+      now - Date.parse(usageLimits.checkedAt) >= USAGE_STALE_AFTER_MS
+    );
+  });
+
+  const pollStaleUsage = Effect.fn("ManagedServerProvider.pollStaleUsage")(function* () {
+    const { pollUsage } = input;
+    if (!pollUsage || !(yield* isUsagePollDue((yield* Ref.get(snapshotStateRef)).snapshot))) return;
+    yield* usageRefreshSemaphore.withPermits(1)(
+      Effect.gen(function* () {
+        // A read that finished while this one waited leaves nothing to do.
+        const { snapshot } = yield* Ref.get(snapshotStateRef);
+        if (!(yield* isUsagePollDue(snapshot))) return;
+        const polled = yield* pollUsage(snapshot).pipe(Effect.result);
+        const now = yield* Clock.currentTimeMillis;
+        if (
+          polled._tag === "Success" &&
+          unpackUsageLimitsProbe(polled.success).usageLimits?.unavailable?.reason !== "probeFailed"
+        ) {
+          yield* Ref.set(usagePollRef, { failures: 0, nextAtMs: now + USAGE_STALE_AFTER_MS });
+          yield* applyUsageLimitsResult(snapshot, polled.success);
+          return;
+        }
+        const retryAfterMs =
+          polled._tag === "Failure"
+            ? Math.min(polled.failure.retryAfterMs ?? 0, USAGE_POLL_MAX_RETRY_AFTER_MS)
+            : 0;
+        yield* Ref.update(usagePollRef, ({ failures }) => ({
+          failures: failures + 1,
+          nextAtMs:
+            now +
+            Math.max(
+              retryAfterMs,
+              Math.min(USAGE_STALE_AFTER_MS * 2 ** failures, USAGE_POLL_MAX_BACKOFF_MS),
+            ),
+        }));
+      }),
+    );
+  });
+
+  const refreshAdvisoryWhenDue = Effect.fn("ManagedServerProvider.refreshAdvisoryWhenDue")(
+    function* () {
+      const { snapshot } = yield* Ref.get(snapshotStateRef);
+      if (!input.enrichSnapshot || !snapshot.installed) return;
+      const age = (yield* Clock.currentTimeMillis) - (yield* Ref.get(enrichedAtMsRef));
+      if (age < (snapshot.versionAdvisory?.latestVersion ? ADVISORY_REFRESH_MS : ADVISORY_RETRY_MS))
+        return;
+      const state = yield* Ref.updateAndGet(snapshotStateRef, (current) => ({
+        ...current,
+        enrichmentGeneration: current.enrichmentGeneration + 1,
+      }));
+      yield* restartSnapshotEnrichment(
+        yield* Ref.get(settingsRef),
+        state.snapshot,
+        state.enrichmentGeneration,
+        true,
+      );
+    },
+  );
+
+  const hasInstallChanged = Effect.gen(function* () {
+    const checked = yield* Ref.get(checkedInstallRef);
+    if (!input.installFingerprint || checked === undefined) return false;
+    const current = yield* input.installFingerprint;
+    // An updater can remove the CLI for a moment before it writes the new one.
+    return current !== undefined && current !== checked;
+  });
+
   const needsProviderRefresh = (snapshot: ServerProvider) =>
     input.refreshOnInterval !== false &&
     (typeof input.refreshOnInterval !== "function" || input.refreshOnInterval(snapshot));
@@ -502,14 +640,21 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   ) {
     const { snapshot } = yield* Ref.get(snapshotStateRef);
     if (!snapshot.enabled) return;
-    const usageRead = intervalUsageRead(snapshot);
-    if (!usageRead) {
-      if (needsProviderRefresh(snapshot)) {
-        yield* applySnapshotBase(yield* input.getSettings, { forceRefresh: true, deferFailure });
-      }
+    if (yield* hasInstallChanged) {
+      yield* input.resolveMaintenance({ fresh: true });
+      yield* applySnapshotBase(yield* input.getSettings, { forceRefresh: true, deferFailure });
       return;
     }
-    yield* usageRefreshSemaphore.withPermits(1)(applyUsageLimitsProbe(usageRead));
+    const usageRead = intervalUsageRead(snapshot);
+    if (usageRead) {
+      yield* usageRefreshSemaphore.withPermits(1)(applyUsageLimitsProbe(usageRead));
+    } else if (needsProviderRefresh(snapshot)) {
+      yield* applySnapshotBase(yield* input.getSettings, { forceRefresh: true, deferFailure });
+      return;
+    }
+    if (needsProviderRefresh(snapshot)) return;
+    yield* refreshAdvisoryWhenDue();
+    if (!usageRead) yield* pollStaleUsage();
   });
 
   const shouldRefreshOnInterval = Effect.gen(function* () {
@@ -518,7 +663,11 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     // republish a snapshot that differs in checkedAt.
     if (
       !state.snapshot.enabled ||
-      (!intervalUsageRead(state.snapshot) && !needsProviderRefresh(state.snapshot))
+      (!intervalUsageRead(state.snapshot) &&
+        !needsProviderRefresh(state.snapshot) &&
+        !input.pollUsage &&
+        !input.installFingerprint &&
+        !input.enrichSnapshot)
     ) {
       return false;
     }
@@ -631,6 +780,16 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     ),
     applyUsageLimits,
     refreshUsage: () => refreshUsage(),
+    refreshStaleUsage: (trigger) =>
+      trigger === "read"
+        ? pollStaleUsage()
+        : getRefreshInterval.pipe(
+            Effect.flatMap((interval) =>
+              Duration.isPositive(Duration.fromInputUnsafe(interval))
+                ? pollStaleUsage()
+                : Effect.void,
+            ),
+          ),
     publishUsageProbe: (result) =>
       Ref.get(snapshotStateRef).pipe(
         Effect.flatMap(({ snapshot }) => applyUsageLimitsResult(snapshot, result, true)),

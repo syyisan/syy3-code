@@ -8,6 +8,7 @@ import {
   type SecretReference,
   type ServerProvider,
   type ServerProviderUpdateState,
+  type ServerSettingsError,
 } from "@t3tools/contracts";
 import type { ProviderDriverError } from "./Errors.ts";
 import * as Cause from "effect/Cause";
@@ -158,6 +159,12 @@ export class ProviderRegistry extends Context.Service<
       instanceId?: ProviderInstanceId,
       options?: { readonly fresh?: boolean },
     ) => Effect.Effect<void>;
+
+    /**
+     * Re-reads limits too old to answer with, where that starts no CLI. Each instance keeps its
+     * own pace, so callers may ask as often as they read.
+     */
+    readonly refreshStaleUsage: Effect.Effect<void>;
 
     readonly getProviderMaintenanceCapabilitiesForInstance: (
       instanceId: ProviderInstanceId,
@@ -1579,13 +1586,11 @@ export const layer = Layer.effect(
 
     const refreshOneUsage = Effect.fn("refreshOneUsage")(function* (
       instance: ProviderInstance,
-      fresh: boolean,
+      read: Effect.Effect<void, ServerSettingsError> | undefined,
     ) {
-      if (!instance.enabled || !instance.snapshot.refreshUsage) return;
+      if (!instance.enabled || !read) return;
       const providerSource = buildSnapshotSource(instance);
-      const result = yield* instance.snapshot
-        .refreshUsage({ fresh })
-        .pipe(Effect.andThen(providerSource.getSnapshot), Effect.exit);
+      const result = yield* read.pipe(Effect.andThen(providerSource.getSnapshot), Effect.exit);
       if (!(yield* isCurrentInstance(instance))) return;
       if (Exit.isFailure(result)) {
         if (Cause.hasInterruptsOnly(result.cause)) return yield* Effect.interrupt;
@@ -1609,10 +1614,14 @@ export const layer = Layer.effect(
     const runAllUsageLimits = syncLiveSourcesAndContinue.pipe(
       Effect.andThen(Ref.get(liveSubsRef)),
       Effect.flatMap((instances) =>
-        Effect.forEach(instances.values(), (instance) => refreshOneUsage(instance, false), {
-          concurrency: "unbounded",
-          discard: true,
-        }),
+        Effect.forEach(
+          instances.values(),
+          (instance) => refreshOneUsage(instance, instance.snapshot.refreshUsage?.()),
+          {
+            concurrency: "unbounded",
+            discard: true,
+          },
+        ),
       ),
     );
 
@@ -1666,14 +1675,24 @@ export const layer = Layer.effect(
       yield* syncLiveSourcesAndContinue;
       const live = yield* Ref.get(liveSubsRef);
       if (instanceId === undefined) {
-        yield* Effect.forEach(live.values(), (instance) => refreshOneUsage(instance, true), {
-          concurrency: "unbounded",
-          discard: true,
-        });
+        yield* Effect.forEach(
+          live.values(),
+          (instance) => refreshOneUsage(instance, instance.snapshot.refreshUsage?.({ fresh })),
+          { concurrency: "unbounded", discard: true },
+        );
         return;
       }
       const instance = live.get(instanceId);
-      if (instance) yield* refreshOneUsage(instance, fresh);
+      if (instance) yield* refreshOneUsage(instance, instance.snapshot.refreshUsage?.({ fresh }));
+    });
+
+    const refreshStaleUsage = Effect.fn("ProviderRegistry.refreshStaleUsage")(function* () {
+      const live = yield* Ref.get(liveSubsRef);
+      yield* Effect.forEach(
+        live.values(),
+        (instance) => refreshOneUsage(instance, instance.snapshot.refreshStaleUsage?.("read")),
+        { concurrency: "unbounded", discard: true },
+      );
     });
 
     return {
@@ -1706,6 +1725,7 @@ export const layer = Layer.effect(
           Effect.catchCause(recoverRefreshFailure),
           Effect.asVoid,
         ),
+      refreshStaleUsage: refreshStaleUsage(),
       getProviderMaintenanceCapabilitiesForInstance,
       setProviderMaintenanceActionState,
       get streamChanges() {

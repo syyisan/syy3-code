@@ -267,6 +267,10 @@ it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the sn
       },
       snapshot: {
         refreshUsage: () => Deferred.succeed(refreshed, undefined).pipe(Effect.asVoid),
+        refreshStaleUsage: (trigger) =>
+          Effect.sync(() => {
+            staleReads.push(trigger);
+          }),
         getSnapshot: Effect.succeed({
           auth: { status: "authenticated", endpoint: "http://hub.test:8317" },
         } as ServerProvider),
@@ -276,6 +280,7 @@ it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the sn
         streamChanges: Stream.empty,
       },
     };
+    const staleReads: string[] = [];
     const lookups: ProviderInstanceId[] = [];
     const hubLookups: Array<[string, string, string | null]> = [];
     const instances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
@@ -325,8 +330,13 @@ it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the sn
           },
         });
         assert.equal(stored.length, 1);
-        if (failureClass === "validation_error") assert.deepEqual(lookups, []);
-        else {
+        if (failureClass === "validation_error") {
+          // Any stored event asks once whether the limits went stale.
+          assert.deepEqual(lookups, [instance.instanceId]);
+          yield* Effect.yieldNow;
+          assert.deepEqual(staleReads, ["activity"]);
+          assert.isFalse(yield* Deferred.isDone(refreshed));
+        } else {
           const event = stored[0]?.event;
           assert.equal(
             event?.type === "turn-item.updated" && event.payload.type === "error"
@@ -336,7 +346,11 @@ it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the sn
           );
         }
       }
-      assert.deepEqual(lookups, [instance.instanceId, instance.instanceId]);
+      assert.deepEqual(
+        lookups,
+        Array.from({ length: 3 }, () => instance.instanceId),
+      );
+      assert.deepEqual(staleReads, ["activity"]);
       assert.deepEqual(hubLookups, [["cursor", "http://hub.test:8317", "gpt-5.4"]]);
       yield* Deferred.await(refreshed);
     }).pipe(

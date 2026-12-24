@@ -6,6 +6,7 @@ import type {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type * as CodexErrors from "effect-codex-app-server/errors";
 
 import { clampPercent, makeUsageLimits } from "@t3tools/provider-core/server/usageLimits";
@@ -35,6 +36,24 @@ export interface CodexResetCreditsSummary {
     readonly expiresAt?: number | null;
   }> | null;
 }
+
+export const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
+const isResetDelay = Schema.is(Schema.Int.check(Schema.isGreaterThan(0)));
+const CodexWindow = Schema.Struct({
+  used_percent: Schema.Number,
+  reset_at: Schema.optional(Schema.NullOr(Schema.Number)),
+  reset_after_seconds: Schema.optional(Schema.Unknown),
+  limit_window_seconds: Schema.optional(Schema.Number),
+});
+export const CodexUsageApiResponse = Schema.Struct({
+  plan_type: Schema.optional(Schema.String),
+  rate_limit: Schema.NullOr(
+    Schema.Struct({
+      primary_window: Schema.optional(Schema.NullOr(CodexWindow)),
+      secondary_window: Schema.optional(Schema.NullOr(CodexWindow)),
+    }),
+  ),
+});
 
 const SESSION_MINS = 5 * 60;
 const WEEK_MINS = 7 * 24 * 60;
@@ -131,6 +150,37 @@ export function codexRateLimitsToLimits(input: {
     }),
     ...(resetCredits ? { resetCredits } : {}),
   };
+}
+
+/** The account's own usage endpoint, which Codex reads through its app-server. */
+export function codexUsageApiToLimits(input: {
+  readonly usage: typeof CodexUsageApiResponse.Type;
+  readonly receivedAtMs: number;
+  readonly checkedAt: string;
+  readonly planType?: string | undefined;
+}): ServerProviderUsageLimits {
+  const toWindow = (window: typeof CodexWindow.Type | null | undefined) =>
+    window
+      ? {
+          usedPercent: window.used_percent,
+          resetsAt:
+            window.reset_at ??
+            (isResetDelay(window.reset_after_seconds)
+              ? input.receivedAtMs / 1000 + window.reset_after_seconds
+              : null),
+          ...(window.limit_window_seconds === undefined
+            ? {}
+            : { windowDurationMins: window.limit_window_seconds / 60 }),
+        }
+      : null;
+  return codexRateLimitsToLimits({
+    checkedAt: input.checkedAt,
+    snapshot: {
+      planType: input.planType ?? input.usage.plan_type ?? null,
+      primary: toWindow(input.usage.rate_limit?.primary_window),
+      secondary: toWindow(input.usage.rate_limit?.secondary_window),
+    },
+  });
 }
 
 export function codexRateLimitsToUpdate(

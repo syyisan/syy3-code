@@ -33,6 +33,7 @@ import {
   npmGlobalPrefixFromCommandPath,
   parseChocolateyLatestVersion,
   parseHomebrewLatestVersion,
+  readInstallFingerprint,
   resolveLatestProviderVersion,
   resolvePackageManagedProviderMaintenance,
   resolveProviderMaintenanceCapabilitiesEffect,
@@ -2783,6 +2784,51 @@ it.layer(
       expect(yield* Fiber.join(fresh)).toEqual(manualPackageTool);
       yield* Fiber.join(advisory);
     }),
+  );
+
+  it.effect("reuses the last resolution however old it is", () =>
+    Effect.gen(function* () {
+      let resolutions = 0;
+      const resolve = yield* makeCachedProviderMaintenanceResolution(
+        Effect.sync(() => {
+          resolutions += 1;
+          return manualPackageTool;
+        }),
+      );
+      expect(yield* resolve({ reuse: true })).toEqual(manualPackageTool);
+      yield* TestClock.adjust("7 days");
+      expect(yield* resolve({ reuse: true })).toEqual(manualPackageTool);
+      expect(resolutions).toBe(1);
+      yield* resolve();
+      expect(resolutions).toBe(2);
+    }),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "tells a replaced install from an untouched one through its link",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* makeTempDir("install-fingerprint");
+        NodeFS.mkdirSync(directory, { recursive: true });
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true })),
+        );
+        const link = NodePath.join(directory, "tool");
+        const install = (version: string) => {
+          const target = NodePath.join(directory, version);
+          NodeFS.writeFileSync(target, version, { mode: 0o755 });
+          NodeFS.rmSync(link, { force: true });
+          NodeFS.symlinkSync(target, link);
+        };
+        install("1.0.0");
+        const first = yield* readInstallFingerprint(link, {});
+        expect(first).toBeDefined();
+        expect(yield* readInstallFingerprint(link, {})).toBe(first);
+        install("1.0.1");
+        expect(yield* readInstallFingerprint(link, {})).not.toBe(first);
+        NodeFS.rmSync(link);
+        expect(yield* readInstallFingerprint(link, {})).toBeUndefined();
+      }).pipe(Effect.scoped),
   );
 
   it.effect("resolves again after the first read is interrupted", () =>
