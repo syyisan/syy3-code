@@ -162,6 +162,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#437 描画・キャッシュ・検索・読み取りの性能](upstream-ledger/437.md)
 - [#430 外向き通信の OS 証明書の信頼・管理ポリシー・起動時の不具合](upstream-ledger/syy3-430.md)
 - [#431 Claude Opus 5.6 と Sonnet 5.6](upstream-ledger/431.md)
+- [#434 サイドバーのプロジェクト・スレッドを環境ごとに絞り込めるようにする](upstream-ledger/434.md)
 - [#451 更新が保留の間の単独のサーバーの起動](upstream-ledger/451.md)
 - [#464 内容検索が git の設定に左右される不具合](upstream-ledger/464.md)
 - [#502 待っている Webhook の配信をタスクごとに探す索引](upstream-ledger/syy3-502.md)
