@@ -4369,12 +4369,13 @@ describe("PiAdapterV2", () => {
       yield* startTurn(runtime, providerThread);
       yield* fake.takeRequest("prompt");
       yield* fake.emit({ type: "agent_start" });
-      const patch = "--- a.ts\n+++ a.ts\n@@ -1 +1 @@\n-old\n+new\n";
+      // Pi strips one leading @ before opening a file but names it as the model wrote it.
+      const patch = "--- @a.ts\n+++ @a.ts\n@@ -1 +1 @@\n-old\n+new\n";
       yield* fake.emit({
         type: "tool_execution_start",
         toolCallId: "call_edit",
         toolName: "edit",
-        args: { path: "a.ts", edits: [{ oldText: "old", newText: "new" }] },
+        args: { path: "@a.ts", edits: [{ oldText: "old", newText: "new" }] },
       });
       yield* fake.emit({
         type: "tool_execution_end",
@@ -4382,7 +4383,7 @@ describe("PiAdapterV2", () => {
         toolName: "edit",
         isError: false,
         result: {
-          content: [{ type: "text", text: "Successfully replaced 1 block(s) in a.ts." }],
+          content: [{ type: "text", text: "Successfully replaced 1 block(s) in @a.ts." }],
           details: { diff: "-1 old\n+1 new", patch, firstChangedLine: 1 },
         },
       });
@@ -4396,21 +4397,21 @@ describe("PiAdapterV2", () => {
         edit.type === "turn_item.updated" &&
           edit.turnItem.type === "file_change" &&
           edit.turnItem.fileName === "a.ts" &&
-          edit.turnItem.diffStr === patch,
+          edit.turnItem.diffStr === patch.replaceAll("@a.ts", "a.ts"),
       );
 
       yield* fake.emit({
         type: "tool_execution_start",
         toolCallId: "call_write",
         toolName: "write",
-        args: { path: "b.ts", content: "export {};\n" },
+        args: { path: "@@b.ts", content: "export {};\n" },
       });
       yield* fake.emit({
         type: "tool_execution_end",
         toolCallId: "call_write",
         toolName: "write",
         isError: false,
-        result: { content: [{ type: "text", text: "Successfully wrote to b.ts" }] },
+        result: { content: [{ type: "text", text: "Successfully wrote to @@b.ts" }] },
       });
       const write = yield* takeEvent(
         (event) =>
@@ -4421,7 +4422,7 @@ describe("PiAdapterV2", () => {
       assert.isTrue(
         write.type === "turn_item.updated" &&
           write.turnItem.type === "file_change" &&
-          write.turnItem.fileName === "b.ts" &&
+          write.turnItem.fileName === "@b.ts" &&
           write.turnItem.newStr === "export {};\n",
       );
 
@@ -4694,6 +4695,51 @@ describe("PiAdapterV2", () => {
       assert.deepInclude(
         completed.type === "provider_turn.updated" ? completed.providerTurn.tokenUsage : undefined,
         { inputTokens: 50_668, cachedInputTokens: 40_101 },
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("records turnTokenUsage summed over every assistant message of the turn", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "response", command: "prompt", success: true });
+      yield* fake.emit({ type: "agent_start" });
+      // A tool call then the answer: two model requests in one turn.
+      for (const usage of [
+        { input: 10, cacheRead: 0, cacheWrite: 41_825, output: 130 },
+        { input: 8, cacheRead: 41_825, cacheWrite: 173, output: 46 },
+      ]) {
+        yield* fake.emit({ type: "message_start", message: { role: "assistant" } });
+        yield* fake.emit({
+          type: "message_end",
+          message: { role: "assistant", content: [], usage },
+        });
+      }
+      yield* fake.emit({ type: "agent_settled" });
+      const completed = yield* takeEvent(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      assert.deepInclude(
+        completed.type === "provider_turn.updated"
+          ? completed.providerTurn.turnTokenUsage
+          : undefined,
+        {
+          usageScope: "main_agent",
+          usageStatus: "complete",
+          inputTokens: 83_841,
+          cachedInputTokens: 41_825,
+          cacheCreationTokens: 41_998,
+          outputTokens: 176,
+        },
       );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
@@ -5180,6 +5226,104 @@ describe("PiAdapterV2", () => {
       yield* fake.emit({ type: "response", command: "prompt", success: true, data });
       const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
       assert.isTrue(terminal.type === "turn.terminal" && terminal.status === "completed");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("shows a displayable extension custom message sent during a turn", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread, "default", [], "Run");
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      // Pi's live record for pi.sendMessage({ display: true }) carries no id.
+      yield* fake.emit({
+        type: "message_end",
+        message: {
+          role: "custom",
+          customType: "probe-in-turn",
+          content: "Turn summary",
+          display: true,
+          timestamp: 1796974417674,
+        },
+      });
+      yield* fake.emit({ type: "agent_end", messages: [], willRetry: false });
+      yield* fake.emit({ type: "agent_settled" });
+      const next = yield* takeEvent(
+        (event) =>
+          (event.type === "turn_item.updated" && event.turnItem.type === "system_notice") ||
+          event.type === "turn.terminal",
+      );
+      assert.isTrue(
+        next.type === "turn_item.updated" &&
+          next.turnItem.type === "system_notice" &&
+          next.turnItem.message.includes("Turn summary") &&
+          next.turnItem.level === "info",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("shows an extension notify that resolves after the turn settles", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread, "default", [], "First");
+      yield* fake.takeRequest("prompt");
+      const running = yield* takeEvent(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+      );
+      const firstTurnId =
+        running.type === "provider_turn.updated" ? running.providerTurn.id : undefined;
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({ type: "agent_end", messages: [], willRetry: false });
+      yield* fake.emit({ type: "agent_settled" });
+      yield* takeEvent((event) => event.type === "turn.terminal");
+
+      // An agent_end handler that awaited IO before notifying.
+      yield* fake.emit({
+        type: "extension_ui_request",
+        id: "ui-late",
+        method: "notify",
+        message: "Late notice",
+        notifyType: "warning",
+      });
+
+      // Pi events are handled in order, so the notice must arrive before this status.
+      yield* fake.emit({
+        type: "extension_ui_request",
+        id: "status-barrier",
+        method: "setStatus",
+        statusKey: "barrier",
+        statusText: "done",
+      });
+      const next = yield* takeEvent(
+        (event) =>
+          (event.type === "turn_item.updated" && event.turnItem.type === "system_notice") ||
+          (event.type === "provider_session.updated" &&
+            (event.providerSession.extensionStatuses ?? []).some(
+              (status) => status.key === "barrier",
+            )),
+      );
+      assert.isTrue(
+        next.type === "turn_item.updated" &&
+          next.turnItem.type === "system_notice" &&
+          next.turnItem.message === "Late notice",
+      );
+      // It belongs to the turn that emitted it.
+      assert.isTrue(
+        next.type === "turn_item.updated" && next.turnItem.providerTurnId === firstTurnId,
+      );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

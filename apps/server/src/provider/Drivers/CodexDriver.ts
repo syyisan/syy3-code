@@ -59,6 +59,7 @@ import {
   readInstallFingerprint,
   resolveProviderMaintenanceCapabilitiesEffect,
   type ProviderMaintenanceCapabilities,
+  type ProviderMaintenanceCapabilitiesResolver,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import {
   haveProviderSnapshotSettingsChanged,
@@ -98,8 +99,10 @@ function codexStandaloneHome(commandPath: string): string | null {
 
 // Standalone updates locate their install through CODEX_HOME. Account and auth-overlay
 // homes can share an executable, so only the updater uses the executable's owning home.
-function makeCodexMaintenanceResolver(sharedHomePath: string) {
-  return makePackageManagedProviderMaintenanceResolver({
+function makeCodexMaintenanceResolver(
+  sharedHomePath: string,
+): ProviderMaintenanceCapabilitiesResolver {
+  const resolver = makePackageManagedProviderMaintenanceResolver({
     provider: DRIVER_KIND,
     npmPackageName: "@openai/codex",
     mise: { tool: "codex" },
@@ -115,6 +118,21 @@ function makeCodexMaintenanceResolver(sharedHomePath: string) {
       }),
     },
   });
+  return {
+    resolve: (context) =>
+      resolver.resolve(context).pipe(
+        Effect.map((capabilities) =>
+          context && capabilities.update
+            ? {
+                ...capabilities,
+                // A managed account can reuse this PATH launcher without offering an update command.
+                installPath: context.resolvedCommandPath,
+                sessionsNeedInstallation: true,
+              }
+            : capabilities,
+        ),
+      ),
+  };
 }
 
 // `codex update` installs this channel's release, which can lag npm's latest tag.

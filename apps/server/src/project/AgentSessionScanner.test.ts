@@ -4136,13 +4136,14 @@ describe("parseAgentSessionTranscript", () => {
     });
   });
 
-  it("derives a Claude project import title from the prompt rather than its metadata", () => {
+  it("derives a Claude import title from the prompt rather than the context injected ahead of it", () => {
     const tag = '<project id="chan_fixture" type="project">';
     const context = `${tag}\nSynthetic project context\n</project>`;
-    const prompt = `${context}\nReview the fixture.`;
+    const reminder = "<system-reminder>\nSynthetic worktree notice\n</system-reminder>";
+    const prompt = `${reminder}\n${context}\nReview the fixture.`;
     const thread = AgentSessionScanner.parseAgentSessionTranscript({
       contents: [
-        ...[tag, context, prompt].map((content) =>
+        ...[tag, context, reminder, prompt].map((content) =>
           encodeTranscriptRecord({
             type: "user",
             sessionId: "claude-session",
@@ -4161,10 +4162,40 @@ describe("parseAgentSessionTranscript", () => {
       messages: [
         { role: "user", text: tag },
         { role: "user", text: context },
+        { role: "user", text: reminder },
         { role: "user", text: prompt },
         { role: "assistant", text: "Fixture answer" },
       ],
     });
+  });
+
+  it("titles a Claude import after the prompt, not the IDE context sent with it", () => {
+    const opened =
+      "<ide_opened_file>The user opened the file /fixture/src/app.ts in the IDE. This may or may not be related to the current task.</ide_opened_file>";
+    const selection =
+      "<ide_selection>The user selected the lines 1 to 2 from /fixture/src/app.ts:\nconst a = 1;\n\nThis may or may not be related to the current task.</ide_selection>";
+    const thread = AgentSessionScanner.parseAgentSessionTranscript({
+      contents: [
+        encodeTranscriptRecord({
+          type: "user",
+          sessionId: "claude-session",
+          message: {
+            role: "user",
+            content: [
+              { type: "text", text: opened },
+              { type: "text", text: selection },
+              { type: "text", text: "Rename the fixture constant." },
+            ],
+          },
+        }),
+        encodeTranscriptRecord({ type: "assistant", message: { content: "Fixture answer" } }),
+      ].join("\n"),
+      source: "claudeAgent",
+      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+      fallbackSessionId: "fallback",
+      lastActiveAtMs: Date.parse("2026-08-24T12:00:00.000Z"),
+    });
+    expect(thread?.title).toBe("Rename the fixture constant.");
   });
 
   it("keeps Claude text and titles while dropping malformed and tool records", () => {

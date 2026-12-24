@@ -74,7 +74,8 @@ import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { mcpToolResultOutput } from "@t3tools/shared/toolOutput";
-import { terminalOutputPlainText } from "@t3tools/shared/terminalOutput";
+import { notebookPlainText } from "@t3tools/shared/notebookOutput";
+import { truncate } from "@t3tools/shared/String";
 import { oauthCallbackUrl } from "@t3tools/shared/oauthCallback";
 import type {
   ChatAttachment,
@@ -254,7 +255,11 @@ function codexFileChangePatch(
       }
       const before = kind.type === "add" ? "/dev/null" : quotedPatchPath(`a/${oldPath}`);
       const after = kind.type === "delete" ? "/dev/null" : quotedPatchPath(`b/${newPath}`);
-      return `${git}--- ${before}\n+++ ${after}\n${hunks}`;
+      const mode =
+        kind.type === "update"
+          ? ""
+          : `${kind.type === "add" ? "new" : "deleted"} file mode 100644\n`;
+      return `${git}${mode}--- ${before}\n+++ ${after}\n${hunks}`;
     })
     .map((section) => (section.endsWith("\n") ? section : `${section}\n`))
     .join("");
@@ -1532,11 +1537,21 @@ function failureResetAt(
   );
 }
 
+// A hook can print anything, and one bound to tools runs many times a turn.
+const MAX_HOOK_TEXT_LENGTH = 2_000;
+const MAX_TURN_HOOK_WARNINGS = 10;
+const HOOK_CONTROL_CHARACTERS = /(?![\n\t])[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
+
+const hookPlainText = (text: string) =>
+  notebookPlainText(text).replace(/\r\n?/gu, "\n").replace(HOOK_CONTROL_CHARACTERS, "").trim();
+
 interface ActiveCodexTurnContext {
   /** Codex took this steer into the turn, so the next prompt follows it rather than the opening one. */
   lastAcceptedSteer?: ProviderAdapter.ProviderAdapterV2TurnMessage;
   promptPending?: boolean;
   hookStopReason?: string;
+  /** This turn's hook warning notices by the text each shows; `null` holds the overflow. */
+  hookWarnings?: Map<string | null, { readonly nativeItemId: string; count: number }>;
   appliedServiceTier?: string;
   capacityRetryAttempt?: number;
   capacityRetryPending?: Deferred.Deferred<ActiveCodexTurnContext | undefined>;
@@ -6271,17 +6286,66 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         yield* client.handleServerNotification("hook/completed", (payload) =>
           Effect.gen(function* () {
-            if (payload.turnId == null || payload.run.status !== "stopped") return;
+            if (payload.turnId == null) return;
             const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
             if (context?.providerThread.nativeThreadRef?.nativeId !== payload.threadId) return;
-            const reason = payload.run.entries
-              .filter((entry) => entry.kind === "stop")
-              .map((entry) => terminalOutputPlainText(entry.text).trim())
-              .filter(Boolean)
-              .join("\n");
-            if (!reason) return;
+            const entryText = (kind: string) =>
+              truncate(
+                payload.run.entries
+                  .filter((entry) => entry.kind === kind)
+                  .map((entry) => hookPlainText(entry.text))
+                  .filter(Boolean)
+                  .join("\n"),
+                MAX_HOOK_TEXT_LENGTH,
+              );
             const source = payload.run.source === undefined ? "" : ` (${payload.run.source})`;
-            context.hookStopReason = `${payload.run.eventName} hook${source}: ${reason}`;
+            const hookLabel = `${payload.run.eventName} hook${source}`;
+            const warning = entryText("warning");
+            if (warning) {
+              const warnings = (context.hookWarnings ??= new Map());
+              const text = `${hookLabel}\n${warning}`;
+              const key =
+                warnings.has(text) || warnings.size < MAX_TURN_HOOK_WARNINGS ? text : null;
+              const notice = warnings.get(key) ?? {
+                nativeItemId: `hook-warning:${context.providerTurnId}:${warnings.size}`,
+                count: 0,
+              };
+              notice.count += 1;
+              warnings.set(key, notice);
+              const { nativeItemId } = notice;
+              const { ordinal, startedAt } = yield* resolveItemPosition(context, nativeItemId);
+              const updatedAt = yield* DateTime.now;
+              yield* emitProviderEvent({
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem: {
+                  id: idAllocator.derive.turnItemFromProviderItem({
+                    driver: CODEX_PROVIDER,
+                    nativeItemId,
+                  }),
+                  threadId: context.projectionThreadId,
+                  runId: context.projectionRunId,
+                  nodeId: context.providerNodeId,
+                  providerThreadId: context.providerThread.id,
+                  providerTurnId: context.providerTurnId,
+                  nativeItemRef: { ...codexNativeItemRef(nativeItemId), strength: "weak" },
+                  parentItemId: null,
+                  ordinal,
+                  type: "system_notice",
+                  status: "completed",
+                  title: hookLabel,
+                  message:
+                    key !== null && notice.count > 1 ? `${warning} (×${notice.count})` : warning,
+                  startedAt,
+                  completedAt: updatedAt,
+                  updatedAt,
+                },
+              });
+            }
+            if (payload.run.status !== "stopped") return;
+            const reason = entryText("stop");
+            if (!reason) return;
+            context.hookStopReason = `${hookLabel}: ${reason}`;
           }),
         );
 

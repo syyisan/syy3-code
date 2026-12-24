@@ -1630,6 +1630,7 @@ it.effect("ProviderSessionManagerV2 opens provider sessions inside the installat
                 ),
               scan: () => Effect.die("unused"),
               update: () => Effect.die("unused"),
+              setInstallationResolver: () => Effect.void,
             }),
           ),
         }),
