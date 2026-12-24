@@ -11,13 +11,16 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import { flow } from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import * as ProcessRunner from "../processRunner.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
+import { gitVersionAtLeast } from "../vcs/GitVcsDriverCore.ts";
 import {
   explicitBareRepositoryEnv,
   hasGitConfigFileOverride,
@@ -30,6 +33,9 @@ const DEFAULT_REPOSITORY_IDENTITY_CACHE_CAPACITY = 512;
 const DEFAULT_POSITIVE_CACHE_TTL = Duration.minutes(15);
 const DEFAULT_NEGATIVE_CACHE_TTL = Duration.minutes(1);
 const CONFIG_STAT_TIMEOUT = Duration.seconds(5);
+// Pull request reads resolve every project and tracked folder at once, and entries filled
+// together expire together; uncapped, that started hundreds of Git processes in one burst.
+const GIT_PROCESS_CONCURRENCY = 4;
 
 // A repository without a usable remote. With a stamp of the config files that said so, the miss
 // keeps the positive TTL until one of them changes, so sweeps stop re-running Git for it.
@@ -81,12 +87,18 @@ function isLocalRemoteUrl(url: string): boolean {
 
 // `git remote -v` applies url.*.insteadOf, which can point a GitHub remote at a proxy or mirror.
 // A configured URL that names a forge wins; a shorthand like `gh:` is known only once rewritten.
-function parseConfiguredRemoteUrls(config: string): Map<string, string> {
+function parseConfiguredRemoteUrls(config: string, emptyClears: boolean): Map<string, string> {
   const urls = new Map<string, string>();
   for (const line of config.split("\n")) {
-    const match = /^remote\.(\S+)\.url (.+)$/u.exec(line);
-    // Git fetches from the first of several configured URLs.
-    if (match?.[1] && match[2] && !urls.has(match[1])) urls.set(match[1], match[2]);
+    const match = /^remote\.([^ ]+)\.url(?: (.*))?$/u.exec(line);
+    if (!match?.[1]) continue;
+    // Git fetches from the first of several configured URLs; from Git 2.46 an empty value clears
+    // the ones before it.
+    if (!match[2]) {
+      if (emptyClears) urls.delete(match[1]);
+    } else if (!urls.has(match[1])) {
+      urls.set(match[1], match[2]);
+    }
   }
   return urls;
 }
@@ -415,7 +427,14 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
   // Exits 1 when no key matches.
   const resolved =
     configResult._tag === "Some" && configResult.value.code === 0 ? configResult.value.stdout : "";
-  const remotes = parseRemoteFetchUrls(remoteResult.stdout, parseConfiguredRemoteUrls(resolved));
+  const version = resolved.split("\n").some((line) => /^remote\.[^ ]+\.url ?$/u.test(line))
+    ? yield* runGit(["version"])
+    : Option.none();
+  const emptyClears = version._tag === "Some" && gitVersionAtLeast(version.value.stdout, 46);
+  const remotes = parseRemoteFetchUrls(
+    remoteResult.stdout,
+    parseConfiguredRemoteUrls(resolved, emptyClears),
+  );
   const remote = pickPrimaryRemote(remotes, resolved);
   if (!remote) {
     // The stamp cannot see a file that an include pulls in, so a config with one keeps retrying.
@@ -443,7 +462,11 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
 export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
   options: RepositoryIdentityResolverOptions = {},
 ) {
-  const processRunner = yield* ProcessRunner.ProcessRunner;
+  const unboundedRunner = yield* ProcessRunner.ProcessRunner;
+  const gitProcesses = yield* Semaphore.make(GIT_PROCESS_CONCURRENCY);
+  const processRunner = ProcessRunner.ProcessRunner.of({
+    run: flow(unboundedRunner.run, gitProcesses.withPermits(1)),
+  });
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const cacheCapacity = options.cacheCapacity ?? DEFAULT_REPOSITORY_IDENTITY_CACHE_CAPACITY;

@@ -113,6 +113,69 @@ describe("add project shared logic", () => {
     expect(
       normalizePastedCloneUrl("https://alice:example@bitbucket.org/workspace/repo/src/master/"),
     ).toBe("https://alice:example@bitbucket.org/workspace/repo");
+
+    for (const [pageUrl, repositoryUrl] of [
+      [
+        "https://bitbucket.org/workspace/repo/pull-requests/5",
+        "https://bitbucket.org/workspace/repo",
+      ],
+      [
+        "https://bitbucket.org/workspace/repo/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "https://bitbucket.org/workspace/repo",
+      ],
+      [
+        "https://bitbucket.org/workspace/pull-requests",
+        "https://bitbucket.org/workspace/pull-requests",
+      ],
+      ["https://git.cafe/pingdotgg/t3code/pull/3", "https://git.cafe/pingdotgg/t3code"],
+      [
+        "https://git.cafe/pingdotgg/t3code/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "https://git.cafe/pingdotgg/t3code",
+      ],
+      ["https://git.cafe/pingdotgg/t3code/issues/3", "https://git.cafe/pingdotgg/t3code"],
+      [
+        "https://source.tanstack.com/@TanStack/router/pull/3",
+        "https://source.tanstack.com/@TanStack/router",
+      ],
+      [
+        "https://source.tanstack.com/%40TanStack/router/tree/main",
+        "https://source.tanstack.com/@TanStack/router",
+      ],
+      [
+        "https://source.tanstack.com/TanStack/router/tree/main",
+        "https://source.tanstack.com/TanStack/router",
+      ],
+      [
+        "https://source.tanstack.com/TanStack/router/settings",
+        "https://source.tanstack.com/TanStack/router/settings",
+      ],
+      ["https://codeberg.org/owner/repo/releases", "https://codeberg.org/owner/repo"],
+      [
+        "https://codeberg.org/owner/repo/issues/?state=closed#top",
+        "https://codeberg.org/owner/repo",
+      ],
+      ["https://codeberg.org/owner/repo/src/branch/main/a.md", "https://codeberg.org/owner/repo"],
+      ["https://codeberg.org/owner/wiki/issues/3", "https://codeberg.org/owner/wiki"],
+      ["https://codeberg.org/owner/releases", "https://codeberg.org/owner/releases"],
+      ["https://codeberg.org/user/settings/actions", "https://codeberg.org/user/settings/actions"],
+      // Below a mount path this is a repository named `wiki`.
+      [
+        "https://forgejo.example.test/git/owner/wiki",
+        "https://forgejo.example.test/git/owner/wiki",
+      ],
+    ] as const) {
+      expect.soft(normalizePastedCloneUrl(pageUrl)).toBe(repositoryUrl);
+    }
+  });
+
+  it("clones a TanStack Source repository from a page URL with either owner spelling", () => {
+    for (const owner of ["@TanStack", "%40TanStack"]) {
+      for (const page of ["tree/main", "blob/main/README.md"]) {
+        expect(normalizePastedCloneUrl(`https://source.tanstack.com/${owner}/router/${page}`)).toBe(
+          "https://source.tanstack.com/@TanStack/router",
+        );
+      }
+    }
   });
 
   it("uses HTTPS for repositories selected through a provider", () => {
@@ -130,6 +193,29 @@ describe("add project shared logic", () => {
         sshUrl: "ssh://git@forgejo.example.test:2222/owner/repo.git",
       }),
     ).toBe("https://forgejo.example.test:8443/owner/repo.git");
+  });
+
+  it("clones the repository from any page of a Bitbucket repository", () => {
+    for (const page of [
+      "src",
+      "branches/",
+      "branch/feature/login",
+      "pull-requests/?state=MERGED",
+      "pipelines#latest",
+    ]) {
+      const cloneUrl = normalizePastedCloneUrl(`https://bitbucket.org/workspace/repo/${page}`);
+      expect.soft(cloneUrl, page).toBe("https://bitbucket.org/workspace/repo");
+      expect.soft(getCloneDirectoryName(cloneUrl), page).toBe("repo");
+    }
+    for (const repositoryUrl of [
+      "https://bitbucket.org/workspace/downloads",
+      "https://bitbucket.org/workspace/repo/wiki",
+      "https://bitbucket.org/workspace/workspace/pull-requests/",
+      "https://bitbucket.example.test/scm/ops/pipelines",
+      "https://bitbucket.example.test/git/scm/pipelines/repo",
+    ]) {
+      expect.soft(normalizePastedCloneUrl(repositoryUrl)).toBe(repositoryUrl);
+    }
   });
 
   it("derives the clone folder name from any pasted clone URL", () => {
