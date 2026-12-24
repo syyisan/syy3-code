@@ -60,6 +60,7 @@ import * as CheckoutCloner from "./CheckoutCloner.ts";
 import * as CheckpointCaptureIndex from "./checkpointCaptureIndex.ts";
 import { IN_PROCESS_INDEX_DIFF_MAX_BYTES, indexHasAdditionalEntries } from "./gitIndexStat.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
+import { releaseIndexLock } from "./gitIndexLock.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
@@ -3361,7 +3362,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                   .pipe(retryIndexPublish, Effect.uninterruptible, Effect.mapError(notPutBack)),
               ),
             ),
-          () => fileSystem.remove(`${indexPath}.lock`, { force: true }).pipe(Effect.ignore),
+          () => releaseIndexLock(`${indexPath}.lock`),
         );
       });
       const restores: Array<Effect.Effect<void, VcsError>> = [];
