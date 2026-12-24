@@ -4271,15 +4271,18 @@ const decodeClaudeSubagentCacheSettings = Schema.decodeUnknownEffect(
     ),
   ),
 );
+const ClaudeCompactSettings = Schema.Struct({
+  autoCompactEnabled: Schema.optionalKey(Schema.Unknown),
+  precomputeCompactionEnabled: Schema.optionalKey(Schema.Unknown),
+  autoCompactWindow: Schema.optionalKey(Schema.Unknown),
+  modelSettings: Schema.optionalKey(Schema.Unknown),
+});
 const decodeClaudeCompactSettings = Schema.decodeUnknownOption(
-  fromLenientJson(
-    Schema.Struct({
-      autoCompactEnabled: Schema.optionalKey(Schema.Unknown),
-      precomputeCompactionEnabled: Schema.optionalKey(Schema.Unknown),
-      autoCompactWindow: Schema.optionalKey(Schema.Unknown),
-      modelSettings: Schema.optionalKey(Schema.Unknown),
-    }),
-  ),
+  Schema.fromJsonString(ClaudeCompactSettings),
+);
+// An opt-out counts even in a file with comments or trailing commas.
+const decodeClaudeCompactOptOut = Schema.decodeUnknownOption(
+  fromLenientJson(ClaudeCompactSettings),
 );
 const decodeClaudeCompactWindow = Schema.decodeUnknownOption(Schema.Int);
 // Claude Code reads token-count env values like "400k" or "1M": trimmed, optional k/m multiplier.
@@ -17312,7 +17315,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             );
             const preference = [
               live.launchArgSettings,
-              ...contents.map((raw) => Option.getOrUndefined(decodeClaudeCompactSettings(raw))),
+              ...contents.map((raw) => Option.getOrUndefined(decodeClaudeCompactOptOut(raw))),
             ].find((entry) => typeof entry?.precomputeCompactionEnabled === "boolean");
             if (preference?.precomputeCompactionEnabled === false) return null;
             const selection = compileClaudeModelSelection(

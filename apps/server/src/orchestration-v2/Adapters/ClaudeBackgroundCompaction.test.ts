@@ -1086,7 +1086,7 @@ describe("ClaudeAdapterV2 background compaction", () => {
       yield* fileSystem.writeFileString(settings, '{"precomputeCompactionEnabled":false}');
       assert.isNull(yield* prepare);
       yield* fileSystem.writeFileString(settings, '{"precomputeCompactionEnabled":true}');
-      yield* fileSystem.writeFileString(localSettings, '{"precomputeCompactionEnabled":false}');
+      yield* fileSystem.writeFileString(localSettings, '{"precomputeCompactionEnabled":false,}');
       assert.isNull(yield* prepare);
       assert.lengthOf(h.claude.openedInputs(), 1);
       yield* fileSystem.writeFileString(localSettings, "{}");
