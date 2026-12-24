@@ -1,5 +1,4 @@
-import { threadKey } from "@t3tools/client-runtime/state/entities";
-import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
+import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -20,7 +19,6 @@ const entities = vi.hoisted(() => ({
   projects: [] as ReadonlyArray<Project>,
   threads: [] as ReadonlyArray<Thread>,
   activeThread: undefined as Thread | undefined,
-  delegatedUnderParent: new Set<string>() as ReadonlySet<string>,
   handleNewThread: vi.fn(async () => undefined),
   remoteOpen: { mode: "local-exec" } as RemoteOpenState,
 }));
@@ -58,17 +56,8 @@ vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
   useProjects: () => entities.projects,
   usePaletteThreadShells: () => entities.threads,
-  readListedThreadShells: () =>
-    entities.threads.filter(
-      (thread) =>
-        !isShownUnderParent(
-          { environmentId: thread.environmentId, threadId: thread.id },
-          thread.lineage,
-          entities.delegatedUnderParent,
-        ),
-    ),
+  readListedThreadShells: () => filterSearchableThreads(entities.threads),
   readVisibleThreadShells: () => entities.threads,
-  useDelegatedUnderParent: () => entities.delegatedUnderParent,
 }));
 
 function setup(state: Partial<typeof entities> = {}) {
@@ -79,7 +68,6 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.projects = state.projects ?? [];
   entities.threads = state.threads ?? [];
   entities.activeThread = state.activeThread;
-  entities.delegatedUnderParent = state.delegatedUnderParent ?? new Set();
   entities.handleNewThread.mockClear();
   entities.remoteOpen = state.remoteOpen ?? { mode: "local-exec" };
 }
@@ -308,7 +296,6 @@ describe("CommandPalette open intents", () => {
     const parentId = ThreadId.make("parent");
     const delegatedId = ThreadId.make("delegated");
     setup({
-      delegatedUnderParent: new Set([threadKey({ environmentId, threadId: delegatedId })]),
       projects: [
         {
           id: projectId,
@@ -345,6 +332,7 @@ describe("CommandPalette open intents", () => {
           environmentId,
           projectId,
           latestUserMessageAt: "2026-03-04T00:00:00.000Z",
+          delegatedFrom: { environmentId, threadId: parentId, title: "Parent" },
         }),
         makeThreadFixture({
           id: ThreadId.make("settled"),

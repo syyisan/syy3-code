@@ -3,6 +3,7 @@
 T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り込んだ変更を [upstream-ledger/](upstream-ledger/) に記録する。取り込みとマイグレーションの基本ルールは [CONTRIBUTING.md](../../CONTRIBUTING.md#3-コミットと本家からの取り込み) を参照。
 
 - [#40 送信ショートカットと添付のパス挿入、他ホストの新規スレッドリンク](upstream-ledger/40.md)
+- [#41 オフラインになりやすいマシンを待たない同期](upstream-ledger/41.md)
 - [#44 最近のスレッド検索履歴と未使用ナビ項目の非表示](upstream-ledger/44.md)
 - [#47 プレビュー中ファイルのドラフト追加、Agent tasks、設定からのインポート](upstream-ledger/47.md)
 - [#58 環境名の変更（区切り 1）](upstream-ledger/58-1.md)
@@ -170,6 +171,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#428 Windows のパスの解決、PowerShell の端末リンク、CRLF の扱い](upstream-ledger/428.md)
 - [#429 Linux のメモリの誤警告・ランチャーの検出・GNOME・端末の貼り付け](upstream-ledger/429.md)
 - [#437 描画・キャッシュ・検索・読み取りの性能](upstream-ledger/437.md)
+- [#52 パスワード付きのファイルのプレビュー](upstream-ledger/52.md)
 - [#430 外向き通信の OS 証明書の信頼・管理ポリシー・起動時の不具合](upstream-ledger/syy3-430.md)
 - [#431 Claude Opus 5.6 と Sonnet 5.6](upstream-ledger/431.md)
 - [#433 画面共有のマスク（配信モード）](upstream-ledger/433.md)
@@ -195,10 +197,13 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#645 正常なプロバイダーの版のお知らせ・入っている版・利用量を古いまま残さない](upstream-ledger/syy3-645.md)
 - [#726 一覧から漏れていた GitLab・Forgejo・Git リモートの修正](upstream-ledger/syy3-726.md)
 - [#727 取りこぼしていたプロバイダーの修正 8 件](upstream-ledger/syy3-727.md)
+- [#743 2 GiB までの添付](upstream-ledger/syy3-743.md)
 - [#13 削除した取り込みスレッドの復元と、再接続後の読み直し](upstream-ledger/syy3-13.md)
 - [#113 プロバイダーの修正 129 件](upstream-ledger/113.md)
 - [#432 貼り付けた API キーと秘密の値を会話に残さない](upstream-ledger/432.md)
 - [#744 検索の索引の作り直しが要る上流の修正](upstream-ledger/syy3-744.md)
+- [#43 複数の環境の検索から、サブエージェントと委譲されたスレッドを外す](upstream-ledger/syy3-43.md)
+- [#782 保存してあるターンの終わりを turn.terminal で決める](upstream-ledger/syy3-782.md)
 - [#92 スレッドの移動と履歴ナビゲーション](upstream-ledger/syy3-92.md)
 - [#791 引用へ移動した後の「最後へ移動」](upstream-ledger/syy3-791.md)
 

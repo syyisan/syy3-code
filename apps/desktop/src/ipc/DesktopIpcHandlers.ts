@@ -92,6 +92,11 @@ import {
 import { flushLocalStorage } from "./methods/localStorage.ts";
 import { getWslState, setWslBackendEnabled, setWslDistro, setWslOnly } from "./methods/wsl.ts";
 import {
+  addLauncherEntry,
+  getLauncherEntryState,
+  removeLauncherEntry,
+} from "./methods/launcherEntry.ts";
+import {
   getCliCommandState,
   installCliCommand,
   uninstallCliCommand,
@@ -189,6 +194,9 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(downloadUpdate);
   yield* ipc.handle(installUpdate);
   yield* ipc.handle(checkForUpdate);
+  yield* ipc.handle(getLauncherEntryState);
+  yield* ipc.handle(addLauncherEntry);
+  yield* ipc.handle(removeLauncherEntry);
   yield* ipc.handle(getCliCommandState);
   yield* ipc.handle(installCliCommand);
   yield* ipc.handle(uninstallCliCommand);

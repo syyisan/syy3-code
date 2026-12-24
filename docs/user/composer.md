@@ -41,8 +41,12 @@ it. Very large code blocks are shown without syntax highlighting.
 
 Attach up to 100 files per message. Each image can be up to 10 MiB, with at most
 80 MiB of images in one message. Other files, including videos, can be up to
-50 MiB each, subject to the environment's upload support and limit. The agent
-receives them on the environment's machine. Provider and model limits still
+50 MiB each, subject to the environment's upload support and limit. On web and
+desktop, an environment on this computer, or one you reach directly over your
+local network or Tailscale, takes files up to 2 GiB each. A public IPv6
+address keeps the 50 MiB limit even on your local network; connect with the IPv4
+address or Tailscale instead. The agent receives them on the environment's
+machine. Provider and model limits still
 apply, including images already in the conversation. A video attachment gives
 the agent a file path; only [Antigravity](./providers-antigravity.md#skills-and-attachments)
 sends supported videos to Gemini models as video.
@@ -459,6 +463,12 @@ other document formats such as Word or Pages open in the device's own viewer whe
 If nothing on the device can show a format, save or share it to open it elsewhere. A ZIP up to
 50 MB opens as a folder list on every surface; on mobile, select a file inside it to preview,
 save, or add it to chat.
+
+When a preview asks for a file password, enter it and select **Unlock**. The password is used only
+on your device and is not saved, so you enter it again the next time you open the file. Web and
+desktop can unlock supported PDF, ZIP, EPUB, Word, Excel, PowerPoint, and OpenDocument files. Some
+newer encryption, such as the one recent LibreOffice versions use by default, is not supported;
+open those files in another app. Ebooks protected by DRM need a compatible reader.
 
 ## Images and videos in messages
 

@@ -1,4 +1,5 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
 import { CheckIcon, MessageSquareIcon } from "lucide-react";
 import { T, useGT } from "gt-react";
 import { useState } from "react";
@@ -36,11 +37,10 @@ export function ThreadLinkPicker({
       .map((project) => [project.id, project.title]),
   );
   const matches = threadLinkMatcher(query);
-  const candidates = threads
+  const candidates = filterSearchableThreads(threads)
     .filter(
       (thread) =>
         thread.environmentId === environmentId &&
-        thread.archivedAt === null &&
         matches(`${thread.title} ${projectNames.get(thread.projectId) ?? ""}`),
     )
     .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));

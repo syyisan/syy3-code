@@ -661,6 +661,49 @@ describe("EnvironmentRegistry", () => {
     }),
   );
 
+  it.effect("keeps one machine connected while another never answers, drops and returns", () =>
+    Effect.gen(function* () {
+      const LAPTOP = TARGET.environmentId;
+      const SERVER = SECOND_TARGET.environmentId;
+      let laptopAwake = false;
+      const harness = yield* makeHarness([TARGET, SECOND_TARGET], [], [], {
+        beforeSessionConnect: (environmentId) =>
+          environmentId === LAPTOP && !laptopAwake ? Effect.never : Effect.void,
+      });
+
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        const reaches = (environmentId: EnvironmentId, phase: SupervisorConnectionState["phase"]) =>
+          awaitConnectionState(registry, environmentId, (state) => state.phase === phase);
+        yield* registry.start;
+        // The clock has not moved, so the laptop is still in its first attempt.
+        yield* reaches(SERVER, "connected");
+        expect((yield* registry.state(LAPTOP)).phase).toBe("connecting");
+
+        yield* TestClock.adjust("15 seconds");
+        yield* reaches(LAPTOP, "backoff");
+        laptopAwake = true;
+        yield* TestClock.adjust("1 minute");
+        yield* reaches(LAPTOP, "connected");
+
+        laptopAwake = false;
+        const laptopSession = (yield* Ref.get(harness.sessions)).at(-1)!;
+        yield* Deferred.fail(
+          laptopSession.closed,
+          new ConnectionTransientError({ reason: "transport", detail: "asleep" }),
+        );
+        yield* TestClock.adjust("1 minute");
+        expect((yield* registry.state(LAPTOP)).phase).not.toBe("connected");
+        laptopAwake = true;
+        yield* TestClock.adjust("1 minute");
+        yield* reaches(LAPTOP, "connected");
+
+        const server = yield* registry.state(SERVER);
+        expect(server).toMatchObject({ phase: "connected", generation: 1, lastFailure: null });
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+    }),
+  );
+
   it.effect("does not expose a persisted environment as disconnected while it starts", () =>
     Effect.gen(function* () {
       const connectionStarted = yield* Deferred.make<void>();

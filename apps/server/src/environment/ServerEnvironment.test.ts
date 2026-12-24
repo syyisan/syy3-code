@@ -6,8 +6,11 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -343,6 +346,55 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         ),
       );
     }),
+  );
+
+  it.effect(
+    "reports whether the machine is always on, and still answers while the read stalls",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-server-environment-always-on-test-",
+        });
+        yield* TestClock.setTime(10 * 24 * 60 * 60_000);
+        // Measured for three days, answered in none of them.
+        let uptime: Effect.Effect<Option.Option<Uint8Array>> = Effect.succeedSome(
+          new TextEncoder().encode(JSON.stringify({ since: 0, slots: [] })),
+        );
+        const layerSecrets = Layer.succeed(
+          ServerSecretStore.ServerSecretStore,
+          ServerSecretStore.ServerSecretStore.of({
+            get: (name) =>
+              name === "environment-uptime" ? Effect.suspend(() => uptime) : Effect.succeedNone,
+            set: () => Effect.void,
+            create: () => Effect.void,
+            getOrCreateRandom: () => Effect.succeed(new Uint8Array()),
+            remove: () => Effect.void,
+          }),
+        );
+        yield* Effect.gen(function* () {
+          const { getDescriptor } = yield* ServerEnvironment.ServerEnvironment;
+          expect((yield* getDescriptor).alwaysOn).toBe(false);
+
+          const reading = yield* Deferred.make<void>();
+          uptime = Deferred.succeed(reading, undefined).pipe(Effect.andThen(Effect.never));
+          const stalled = yield* Effect.forkChild(getDescriptor);
+          yield* Deferred.await(reading);
+          yield* TestClock.adjust("1 second");
+          expect((yield* Fiber.join(stalled)).alwaysOn).toBe(false);
+
+          uptime = Effect.succeedNone;
+          expect(yield* getDescriptor).not.toHaveProperty("alwaysOn");
+        }).pipe(
+          Effect.provide(
+            ServerEnvironment.layer.pipe(
+              Layer.provide(layerSecrets),
+              Layer.provide(ServerSettings.layerTest()),
+              Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+            ),
+          ),
+        );
+      }),
   );
 
   it.effect("keeps agent activity publishing disabled even when relay secrets are present", () =>

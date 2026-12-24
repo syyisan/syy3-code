@@ -30,6 +30,7 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import * as DesktopAlwaysOn from "../backend/DesktopAlwaysOn.ts";
 import * as DesktopBackendManager from "../backend/DesktopBackendManager.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
@@ -420,6 +421,7 @@ export const make = Effect.gen(function* () {
   const desktopState = yield* DesktopState.DesktopState;
   const electronUpdater = yield* ElectronUpdater.ElectronUpdater;
   const powerMonitor = yield* ElectronPowerMonitor.ElectronPowerMonitor;
+  const alwaysOn = yield* DesktopAlwaysOn.DesktopAlwaysOn;
   const networkCost = yield* DesktopNetworkCost.DesktopNetworkCost;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -1321,6 +1323,12 @@ export const make = Effect.gen(function* () {
     const state = yield* Ref.get(updateStateRef);
     if (state.status !== "available" || state.availableVersion === previousInstallTarget) return;
     // The offer stays on screen, so the user can still download it by hand.
+    if (!(yield* alwaysOn.isAlwaysOn())) {
+      yield* logUpdaterInfo("skipping background download on a machine that is not always on", {
+        version: state.availableVersion,
+      });
+      return;
+    }
     if (yield* networkCost.isMetered()) {
       yield* logUpdaterInfo("skipping background download on a metered network", {
         version: state.availableVersion,

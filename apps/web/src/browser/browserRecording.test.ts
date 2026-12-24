@@ -1,6 +1,7 @@
 import {
   DESKTOP_PREVIEW_RECORDING_CAPTURE_TRIGGER,
   EnvironmentId,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   ThreadId,
   type DesktopPreviewBridge,
 } from "@t3tools/contracts";
@@ -237,6 +238,20 @@ describe("browser recording", () => {
     await stopBrowserRecording("recording-tab-2");
     expect(readActiveBrowserRecordingTabIds()).toEqual(new Set());
     expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the recorder's bytes only when the saved file is too large to read back", async () => {
+    using size = vi.spyOn(Blob.prototype, "size", "get");
+    size.mockReturnValue(PROVIDER_SEND_TURN_MAX_FILE_BYTES);
+    await startBrowserRecording("recording-tab");
+    expect(await stopBrowserRecording("recording-tab")).not.toHaveProperty("blob");
+
+    size.mockReturnValue(PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1);
+    await startBrowserRecording("recording-tab");
+    expect(await stopBrowserRecording("recording-tab")).toMatchObject({
+      path: "/tmp/recording-test.webm",
+      blob: expect.any(Blob),
+    });
   });
 
   it("keeps a recording reachable through its runtime id after a server epoch changes", async () => {

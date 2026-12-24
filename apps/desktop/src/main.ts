@@ -52,6 +52,7 @@ import * as DesktopAssets from "./app/DesktopAssets.ts";
 import * as DesktopClockFormat from "./app/DesktopClockFormat.ts";
 import * as DesktopNetworkCost from "./app/DesktopNetworkCost.ts";
 import * as DesktopPrimaryPaste from "./app/DesktopPrimaryPaste.ts";
+import * as DesktopAlwaysOn from "./backend/DesktopAlwaysOn.ts";
 import * as DesktopBackendConfiguration from "./backend/DesktopBackendConfiguration.ts";
 import * as DesktopBackendPool from "./backend/DesktopBackendPool.ts";
 import * as DesktopLocalEnvironmentAuth from "./backend/DesktopLocalEnvironmentAuth.ts";
@@ -59,6 +60,7 @@ import * as DesktopNetworkInterfaces from "./backend/DesktopNetworkInterfaces.ts
 import * as DesktopEnvironment from "./app/DesktopEnvironment.ts";
 import * as DesktopManagedPolicy from "./app/DesktopManagedPolicy.ts";
 import * as DesktopLifecycle from "./app/DesktopLifecycle.ts";
+import * as DesktopLinuxLauncherEntry from "./app/DesktopLinuxLauncherEntry.ts";
 import * as DesktopLinuxUrlHandler from "./app/DesktopLinuxUrlHandler.ts";
 import * as DesktopShutdown from "./app/DesktopShutdown.ts";
 import * as DesktopObservability from "./app/DesktopObservability.ts";
@@ -259,12 +261,14 @@ const layerDesktopApplication = Layer.mergeAll(
   DesktopCliCommand.layer,
   DesktopUninstall.layer.pipe(Layer.provide(DesktopCliCommand.layer)),
 ).pipe(
+  Layer.provideMerge(DesktopLinuxLauncherEntry.layer),
   Layer.provideMerge(layerDesktopSnapShot),
   Layer.provideMerge(
     DesktopUpdates.layer.pipe(
       Layer.provide(DesktopUpdatePolicy.layer),
       Layer.provide(DeprecationList.layer),
       Layer.provide(DesktopNetworkCost.layer),
+      Layer.provide(DesktopAlwaysOn.layer),
       // The same layer as the foundation's, so the policy is still read once.
       Layer.provide(DesktopManagedPolicy.layer),
     ),

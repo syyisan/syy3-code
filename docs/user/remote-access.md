@@ -198,6 +198,15 @@ For a plain HTTP LAN endpoint, use the direct pairing URL in a browser that can
 open it, or pair from the desktop app. On mobile, an IP address entered without a
 scheme uses HTTP, so include `https://` when your server uses HTTPS.
 
+### Machines that are often offline
+
+syy3code learns which machines stay online. A machine whose syy3code server runs less than
+22 hours on most days, such as a laptop, counts as often offline after two days of use. While
+another machine is connected or connecting, syy3code starts, opens links, and lists issues
+without waiting for it. Its saved projects and threads stay listed, and it catches up when it
+is back. Load balancing picks it only when no other machine can take the thread, also while it
+is online. There is no setting.
+
 ## Desktop-managed SSH
 
 In the desktop app, open **Settings → Environments → Add environment**, choose

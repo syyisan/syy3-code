@@ -25,26 +25,17 @@ On x64 Linux, download `syy3code-x86_64.AppImage` from the same page, make it
 executable (`chmod +x syy3code-x86_64.AppImage`), and run it. For a server without a
 desktop, see [Linux without the desktop app](#linux-without-the-desktop-app).
 
-The AppImage does not add itself to your app launcher. To add it, move the
-AppImage to a folder where it will stay, such as `~/Applications`, start it once
-so that it installs its icon, then create a launcher entry. If you keep it
-elsewhere, change the `Exec` path to match:
+To put the AppImage in your app launcher, move it to a folder where it will stay,
+such as `~/Applications`, start it, and choose **Settings → About → App launcher →
+Add**. **Remove** takes it off again. If you move or rename the AppImage later, start
+it once from its new place and the launcher opens it there. If you delete the AppImage,
+remove the entry first, or delete
+`~/.local/share/applications/syy3code-launcher.desktop` afterwards.
 
-```bash
-mkdir -p ~/.local/share/applications
-cat > ~/.local/share/applications/syy3code.desktop <<EOF
-[Desktop Entry]
-Type=Application
-Name=syy3code
-Exec="$HOME/Applications/syy3code-x86_64.AppImage" %U
-Icon=com.syyisan.syy3code
-Terminal=false
-Categories=Development;
-StartupWMClass=com.syyisan.syy3code
-EOF
-```
-
-To take it off the launcher, delete `~/.local/share/applications/syy3code.desktop`.
+If the app is already listed by an entry you made yourself or by a tool such as Gear
+Lever, Settings shows that file instead of **Add**, so that the app is not listed twice.
+Remove that entry first if you want to manage it from Settings. An entry made with an
+earlier version of this guide is `~/.local/share/applications/syy3code.desktop`.
 
 syy3code keeps its data in `~/.syy3code`, separate from T3 Code and M3 Code, so
 it can be installed next to either. On first launch it copies settings and

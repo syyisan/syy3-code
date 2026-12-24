@@ -363,10 +363,9 @@ function refreshFailed<Target, A, E>(
 }
 
 /**
- * One listing read across every environment at once: React cannot subscribe to a list of atoms
- * whose length changes, so the fan-out lives in one derived atom keyed by the targets. An
- * environment that fails contributes nothing rather than blanking the list. Retry reloads only
- * the environments that failed, so a read still in flight elsewhere is not restarted.
+ * One derived atom reads the listing across every environment, since React cannot subscribe to a
+ * varying number of atoms. An environment that fails does not blank the others, and retry reloads
+ * only failed ones. A left-out environment shows what it has but is neither awaited nor reported.
  */
 export function createMergedIssueListAtoms<E>(
   {
@@ -390,10 +389,16 @@ export function createMergedIssueListAtoms<E>(
       const answers: Array<readonly [EnvironmentId, IssueListResult]> = [];
       let error: string | null = null;
       let isPending = false;
-      for (const target of JSON.parse(key) as ReadonlyArray<IssueListTarget>) {
+      const [targets, leftOut] = JSON.parse(key) as readonly [
+        ReadonlyArray<IssueListTarget>,
+        ReadonlyArray<EnvironmentId>,
+      ];
+      for (const target of targets) {
         const result = get(list(target));
-        isPending ||= result.waiting;
-        if (result._tag === "Failure" && error === null) error = formatError(result.cause);
+        if (!leftOut.includes(target.environmentId)) {
+          isPending ||= result.waiting;
+          if (result._tag === "Failure" && error === null) error = formatError(result.cause);
+        }
         const value = Option.getOrNull(AsyncResult.value(result));
         if (value !== null) answers.push([target.environmentId, value]);
       }
@@ -411,9 +416,12 @@ export function createMergedIssueListAtoms<E>(
   // shown. Weak, so a closed search goes with its atom once the registry drops it.
   const targetsOf = new WeakMap<Atom.Atom<MergedIssueList>, ReadonlyArray<IssueListTarget>>();
   return {
-    atom: (targets: ReadonlyArray<IssueListTarget>) => {
+    atom: (
+      targets: ReadonlyArray<IssueListTarget>,
+      leftOut: ReadonlySet<EnvironmentId> = new Set(),
+    ) => {
       if (targets.length === 0) return empty;
-      const atom = family(JSON.stringify(targets));
+      const atom = family(JSON.stringify([targets, [...leftOut]]));
       targetsOf.set(atom, targets);
       return atom;
     },

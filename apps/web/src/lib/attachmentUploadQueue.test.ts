@@ -2,6 +2,7 @@ import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { Atom, AsyncResult } from "effect/reactivity";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { environmentServerConfigsAtom } from "../state/server";
 
 import {
   composerFileNeedsReattach,
@@ -76,6 +77,11 @@ vi.mock("../state/attachments", async () => {
       remove: mocks.removeUpload,
     },
   };
+});
+
+vi.mock("../state/server", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return { environmentServerConfigsAtom: Atom.keepAlive(Atom.make(new Map())) };
 });
 
 vi.mock("../state/session", () => ({
@@ -187,6 +193,9 @@ function makeFile(id: string): ComposerFileAttachment {
   };
 }
 
+const serverConfigs = environmentServerConfigsAtom as unknown as Atom.Writable<
+  ReadonlyMap<EnvironmentId, unknown>
+>;
 const connectionStates = Atom.family((_environmentId: EnvironmentId) =>
   Atom.make(AsyncResult.success({ phase: "connected" })),
 );
@@ -211,7 +220,10 @@ describe("attachmentUploadQueue", () => {
     mocks.runAtomCommand.mockReset();
     mocks.readEnvironmentScope.mockReset().mockReturnValue(true);
     mocks.readPreparedConnection.mockReset();
-    mocks.readPreparedConnection.mockReturnValue({ httpBaseUrl: "https://environment.test/" });
+    mocks.readPreparedConnection.mockReturnValue({
+      target: { _tag: "BearerConnectionTarget" },
+      httpBaseUrl: "https://environment.test/",
+    });
     mocks.runAtomCommand.mockImplementation(
       async (
         _registry: unknown,
@@ -243,6 +255,63 @@ describe("attachmentUploadQueue", () => {
       releaseAttachmentUpload(imageId);
     }
     vi.unstubAllGlobals();
+  });
+
+  it("checks the route before a background retry uploads a large file", async () => {
+    const usualCap = 50 * 1024 * 1024;
+    using _configs = {
+      [Symbol.dispose]: () => appAtomRegistry.set(serverConfigs, new Map()),
+    };
+    appAtomRegistry.set(
+      serverConfigs,
+      new Map([
+        [
+          firstEnvironment,
+          {
+            environment: {
+              capabilities: { fileAttachments: { maxUploadBytes: 2 * 1024 ** 3 } },
+            },
+          },
+        ],
+      ]),
+    );
+    const connect = (host: string) =>
+      mocks.readPreparedConnection.mockReturnValue({
+        target: { _tag: "BearerConnectionTarget" },
+        httpBaseUrl: `https://${host}/`,
+      });
+    const image = makeFile("large");
+    Object.defineProperty(image.file!, "size", { value: usualCap + 1 });
+
+    connect("192.168.1.20");
+    startAttachmentUpload({ environmentId: firstEnvironment, image });
+    await vi.waitFor(() => expect(TestXmlHttpRequest.requests).toHaveLength(1));
+    TestXmlHttpRequest.requests[0]!.fail();
+    await awaitAttachmentUploads([image.id]);
+
+    // The environment comes back through a tunnel.
+    setConnected(firstEnvironment, false);
+    connect("desk.example.com");
+    mocks.runAtomCommand.mockClear();
+    setConnected(firstEnvironment, true);
+    await vi.waitFor(() =>
+      expect(readAttachmentUpload(image.id)).toMatchObject({
+        status: "failed",
+        reason:
+          "'large.pdf' exceeds the 50 MB attachment limit on this connection. Connect over LAN or Tailscale to attach files up to 2 GB.",
+      }),
+    );
+    expect(mocks.runAtomCommand).not.toHaveBeenCalledWith(
+      expect.anything(),
+      mocks.createUploadUrl,
+      expect.anything(),
+    );
+
+    // A direct route takes it again.
+    setConnected(firstEnvironment, false);
+    connect("192.168.1.20");
+    setConnected(firstEnvironment, true);
+    await vi.waitFor(() => expect(TestXmlHttpRequest.requests).toHaveLength(2));
   });
 
   it("reuploads an expired image while retaining other ready images", async () => {
@@ -923,6 +992,43 @@ describe("attachmentUploadQueue", () => {
     await Promise.resolve();
     TestXmlHttpRequest.requests[4]!.complete();
     await awaitAttachmentUploads([images[3]!.id]);
+  });
+
+  it("lets an upload that keeps moving run past the stall timeout", async () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    const file = makeFile("long-upload");
+    startAttachmentUpload({ environmentId: firstEnvironment, image: file });
+    await vi.waitFor(() => expect(TestXmlHttpRequest.requests).toHaveLength(1));
+    const request = TestXmlHttpRequest.requests[0]!;
+    const stallMs = request.timeout;
+    expect(stallMs).toBeGreaterThan(0);
+
+    now.mockReturnValue(1_000 + stallMs - 1);
+    request.progress(1, 3);
+    expect(request.timeout).toBe(stallMs - 1 + stallMs);
+    now.mockRestore();
+    request.complete();
+    await awaitAttachmentUploads([file.id]);
+  });
+
+  it("says so when the server has no disk space, before or during the transfer", async () => {
+    const reason = "The server does not have enough disk space for this file.";
+    const during = makeFile("full-during");
+    startAttachmentUpload({ environmentId: firstEnvironment, image: during });
+    await vi.waitFor(() => expect(TestXmlHttpRequest.requests).toHaveLength(1));
+    TestXmlHttpRequest.requests[0]!.complete(507);
+    await awaitAttachmentUploads([during.id]);
+    expect(readAttachmentUpload(during.id)).toMatchObject({ status: "failed", reason });
+
+    mocks.runAtomCommand.mockResolvedValue({
+      _tag: "Failure",
+      error: { _tag: "AttachmentUploadNoSpaceError" },
+    });
+    const before = makeFile("full-before");
+    startAttachmentUpload({ environmentId: firstEnvironment, image: before });
+    await awaitAttachmentUploads([before.id]);
+    expect(readAttachmentUpload(before.id)).toMatchObject({ status: "failed", reason });
+    expect(TestXmlHttpRequest.requests).toHaveLength(1);
   });
 
   it("checks the HTTP origin on transport error and auto-retries after route failover, not on HTTP status rejection", async () => {

@@ -2004,6 +2004,45 @@ describe("prepareRevertedMessageAttachments", () => {
     expect(store.addImages(target, repeat)).toEqual([]);
     expect(store.getComposerDraft(target)?.images.map(({ id }) => id)).toEqual(["restored"]);
   });
+
+  it("ends the other downloads when one attachment cannot be restored", async () => {
+    const signals = new Map<string, AbortSignal>();
+    using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const name = String(input).split("/").pop()!;
+      signals.set(name, init!.signal!);
+      return name === "gone.mp4"
+        ? new Response(null, { status: 404 })
+        : new Response(new ReadableStream());
+    });
+    const file = (id: string) => ({
+      type: "file" as const,
+      id,
+      name: `${id}.mp4`,
+      mimeType: "video/mp4",
+      sizeBytes: 3,
+    });
+    const restoring = prepareRevertedMessageAttachments({
+      message: {
+        id: MessageId.make("rewound"),
+        role: "user",
+        text: "",
+        runId: null,
+        streaming: false,
+        createdAt: now,
+        updatedAt: now,
+        attachments: [file("large"), file("gone")],
+      },
+      environmentId: EnvironmentId.make("rewind-files"),
+      httpBaseUrl: "http://localhost",
+      createAssetUrl: async ({ input }) =>
+        AsyncResult.success({
+          relativeUrl: `/attachment/${(input.resource as { attachmentId: string }).attachmentId}.mp4`,
+          expiresAt: 0,
+        }),
+    });
+    await expect(restoring).rejects.toThrow("Could not restore attachment: gone.mp4");
+    expect(signals.get("large.mp4")!.aborted).toBe(true);
+  });
 });
 
 describe("resolveThreadErrorBanner", () => {

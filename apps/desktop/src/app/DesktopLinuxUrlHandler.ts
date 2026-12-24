@@ -50,7 +50,7 @@ export class DesktopLinuxUrlHandlerCacheRefreshError extends Schema.TaggedError<
 
 const isCacheRefreshError = Schema.is(DesktopLinuxUrlHandlerCacheRefreshError);
 
-const escapeDesktopEntryString = (value: string): string =>
+export const escapeDesktopEntryString = (value: string): string =>
   value
     .replaceAll("\\", "\\\\")
     .replaceAll("\n", "\\n")

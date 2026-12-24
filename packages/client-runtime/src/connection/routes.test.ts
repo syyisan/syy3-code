@@ -20,6 +20,7 @@ import {
   mergeLearnedRoutes,
   pendingRouteOrder,
   removedWithRelay,
+  isDirectUploadConnection,
   routeKeepsItsHost,
   routesAfterRemoving,
   sendsTokenInClear,
@@ -111,6 +112,24 @@ describe("connection routes", () => {
     expect(isNearbyAddress("https://desk.tail1234.ts.net/")).toBe(false);
     expect(isNearbyAddress("https://desk.example.com/")).toBe(false);
     expect(isNearbyAddress("not a url")).toBe(false);
+  });
+
+  it("takes large uploads on direct loopback, LAN and Tailscale routes", () => {
+    const connection = (route: ConnectionRoute, httpBaseUrl: string) => ({
+      target: route.target,
+      httpBaseUrl,
+    });
+    const reaches = (httpBaseUrl: string) => isDirectUploadConnection(connection(LAN, httpBaseUrl));
+    expect(reaches("http://127.0.0.1:3773/")).toBe(true);
+    expect(reaches("https://desk.tail1234.ts.net/")).toBe(true);
+    expect(reaches("http://100.101.102.103:3773/")).toBe(true);
+    expect(reaches("http://192.168.1.10:3773/")).toBe(true);
+    expect(reaches("http://desk:3773/")).toBe(true);
+    expect(reaches("https://desk.example.com/")).toBe(false);
+    expect(isDirectUploadConnection(connection(LAN, "https://desk.example.com/"), true)).toBe(true);
+    // A relay's address says nothing about the path the bytes take.
+    expect(isDirectUploadConnection(connection(RELAY, "http://127.0.0.1:3773/"), true)).toBe(false);
+    expect(isDirectUploadConnection(null)).toBe(false);
   });
 
   it("places a new route after faster kinds and ahead of Remote Connect", () => {

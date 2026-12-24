@@ -16,6 +16,7 @@ import {
 import {
   deletePendingAttachmentUpload,
   runAttachmentUploadCycle,
+  uploadTooLargeMessage,
   verifyPersistedAttachmentUpload,
   type PersistedAttachmentVerification,
 } from "@t3tools/client-runtime/state/attachments";
@@ -33,16 +34,18 @@ import {
   type ComposerImageAttachment,
   type ComposerThreadTarget,
 } from "../composerDraftStore";
+import { environmentFileUploadLimit } from "../components/chat/composerAttachmentFiles";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentCatalog } from "../connection/catalog";
 import { assetEnvironment } from "../state/assets";
 import { attachmentEnvironment } from "../state/attachments";
+import { environmentServerConfigsAtom } from "../state/server";
 import { readEnvironmentScope, readPreparedConnection } from "../state/session";
 import type { AttachmentUploadState, ReadyAttachmentUpload } from "./attachmentUploadState";
 import { m } from "../i18n/messages";
 
 const MAX_UPLOADS_PER_ENVIRONMENT = 3;
-const UPLOAD_TIMEOUT_MS = 5 * 60_000;
+const UPLOAD_STALL_TIMEOUT_MS = 5 * 60_000;
 
 interface AttachmentUploadStore {
   readonly uploadsByImageId: Readonly<Record<string, AttachmentUploadState>>;
@@ -143,6 +146,14 @@ function deletePendingUpload(environmentId: EnvironmentId, attachmentId: string)
   });
 }
 
+const noDiskSpaceMessage = msg("The server does not have enough disk space for this file.");
+
+const isNoDiskSpaceFailure = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  "_tag" in error &&
+  error._tag === "AttachmentUploadNoSpaceError";
+
 function uploadBytes(input: {
   readonly url: string;
   readonly file: File;
@@ -154,9 +165,13 @@ function uploadBytes(input: {
   const xhr = new XMLHttpRequest();
   return new Promise<void>((resolve, reject) => {
     xhr.open("POST", input.url, true);
-    xhr.timeout = UPLOAD_TIMEOUT_MS;
+    xhr.timeout = UPLOAD_STALL_TIMEOUT_MS;
     xhr.setRequestHeader("Content-Type", input.mimeType);
+    const startedAt = performance.now();
     xhr.upload.addEventListener("progress", (event) => {
+      // `timeout` counts from the start of the request. Moving it forward with each progress
+      // event lets a large file take as long as it needs and still ends one that stops moving.
+      xhr.timeout = Math.ceil(performance.now() - startedAt) + UPLOAD_STALL_TIMEOUT_MS;
       if (event.lengthComputable && event.total > 0) {
         input.onProgress(event.loaded / event.total);
       }
@@ -164,6 +179,8 @@ function uploadBytes(input: {
     xhr.addEventListener("load", () => {
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve();
+      } else if (xhr.status === 507) {
+        reject(new Error(m(noDiskSpaceMessage)));
       } else {
         reject(new Error(m(msg("Upload rejected ({status})", { status: xhr.status }))));
       }
@@ -265,6 +282,22 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
   if (!canOperate(job.environmentId)) {
     return yield* failUpload(job, msg("This connection cannot upload attachments."));
   }
+  // No open composer checks the route for an upload that retries in the background.
+  if (job.image.type === "file") {
+    const { maxFileAttachmentBytes, indirectUploadRoute } = environmentFileUploadLimit(
+      appAtomRegistry.get(environmentServerConfigsAtom).get(job.environmentId) ?? null,
+      readPreparedConnection(job.environmentId),
+    );
+    if (maxFileAttachmentBytes !== null && file.size > maxFileAttachmentBytes) {
+      const reason = uploadTooLargeMessage(
+        { name: job.image.name, sizeBytes: file.size },
+        maxFileAttachmentBytes,
+        indirectUploadRoute,
+        m,
+      );
+      return yield* failUpload(job, msg("{reason}", { reason }));
+    }
+  }
 
   let lastStep = -1;
   let transportFailed = false;
@@ -325,7 +358,9 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
   return yield* failUpload(
     job,
     result.step === "mint"
-      ? msg("Upload could not start")
+      ? isNoDiskSpaceFailure(result.error)
+        ? noDiskSpaceMessage
+        : msg("Upload could not start")
       : result.step === "resolve-url"
         ? canOperate(job.environmentId)
           ? msg("Not connected")

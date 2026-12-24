@@ -1,6 +1,7 @@
 import * as NodeZlib from "node:zlib";
+import * as DateTime from "effect/DateTime";
 import JSZip from "jszip";
-import { expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { boundedZip } from "./boundedZip.ts";
 
 interface SyntheticZipEntry {
@@ -257,7 +258,7 @@ it("falls back to JSZip for trailing deflate junk and missing DecompressionStrea
   }
 });
 
-it("leaves encrypted archives and names that are not UTF-8 to JSZip", async () => {
+it("asks for the password of an encrypted archive", async () => {
   const data = new TextEncoder().encode("content");
 
   const encrypted = buildZip([{ name: "a.txt", data }]);
@@ -265,11 +266,216 @@ it("leaves encrypted archives and names that are not UTF-8 to JSZip", async () =
   const directoryOffset = view.getUint32(encrypted.byteLength - 6, true);
   view.setUint16(6, 1, true);
   view.setUint16(directoryOffset + 8, 1, true);
-  await expect(boundedZip(encrypted)).rejects.toThrow("Encrypted zip are not supported");
+  await expect(boundedZip(encrypted)).rejects.toMatchObject({
+    code: "password-required",
+  });
+});
 
-  const legacyName = buildZip([{ name: "a.txt", data }]);
-  const legacyView = new DataView(legacyName);
-  legacyView.setUint8(30, 0x82);
-  legacyView.setUint8(legacyView.getUint32(legacyName.byteLength - 6, true) + 46, 0x82);
-  expect(summarize(await boundedZip(legacyName))).toEqual(await readWithJsZip(legacyName));
+it.each([false, true])("opens a password-protected ZIP (ZipCrypto: %s)", async (zipCrypto) => {
+  const { Uint8ArrayWriter, TextReader, ZipWriter } =
+    await import("@zip.js/zip.js/index-native.js");
+  const writer = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false });
+  await writer.add("public.txt", new TextReader("Public"), {
+    lastModDate: DateTime.toDateUtc(DateTime.makeUnsafe("2025-01-01T00:00:00.000Z")),
+    rawLastModDate: (44 << 25) | (12 << 21) | (3 << 16) | (14 << 11) | (15 << 5) | 8,
+  });
+  await writer.add("secret.txt", new TextReader("Unlocked ZIP".repeat(30)), {
+    password: "open me",
+    zipCrypto,
+  });
+  const bytes = (await writer.close()).buffer;
+  await expect(boundedZip(bytes)).rejects.toMatchObject({ code: "password-required" });
+  await expect(boundedZip(bytes, undefined, { password: "wrong" })).rejects.toMatchObject({
+    code: "password-incorrect",
+  });
+  const files = await boundedZip(bytes, undefined, { password: "open me" });
+  expect(new TextDecoder().decode(files.get("public.txt")?.bytes)).toBe("Public");
+  expect(files.get("public.txt")?.date.toISOString()).toBe("2024-12-03T14:15:16.000Z");
+  expect(new TextDecoder().decode(files.get("secret.txt")?.bytes)).toBe("Unlocked ZIP".repeat(30));
+  await expect(boundedZip(bytes, 50, { password: "open me" })).rejects.toMatchObject({
+    code: "archive-expanded-too-large",
+  });
+});
+
+it("rejects an encrypted ZIP whose Unicode path field exceeds the filename limit", async () => {
+  const { Uint8ArrayWriter, TextReader, ZipWriter } =
+    await import("@zip.js/zip.js/index-native.js");
+  const writer = new ZipWriter(new Uint8ArrayWriter(), {
+    useWebWorkers: false,
+    useUnicodeFileNames: false,
+  });
+  const fallback = "name.txt";
+  const name = new TextEncoder().encode("a".repeat(1025));
+  const unicodePath = new Uint8Array(5 + name.length);
+  unicodePath[0] = 1;
+  new DataView(unicodePath.buffer).setUint32(1, NodeZlib.crc32(fallback), true);
+  unicodePath.set(name, 5);
+  await writer.add(fallback, new TextReader("Locked"), {
+    password: "open me",
+    extraField: new Map([[0x7075, unicodePath]]),
+  });
+  const bytes = (await writer.close()).buffer;
+  await expect(boundedZip(bytes, undefined, { password: "open me" })).rejects.toMatchObject({
+    code: "archive-path-too-long",
+  });
+});
+
+async function zipOf(
+  files: ReadonlyArray<readonly [name: string, text: string]>,
+  password?: string,
+) {
+  const { Uint8ArrayWriter, TextReader, ZipWriter } =
+    await import("@zip.js/zip.js/index-native.js");
+  const writer = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false });
+  for (const [name, text] of files)
+    await writer.add(name, name.endsWith("/") ? undefined : new TextReader(text), {
+      directory: name.endsWith("/"),
+      ...(password === undefined ? {} : { password }),
+    });
+  return (await writer.close()).buffer;
+}
+
+it("counts the entries zip.js reads, not only those a ZIP64 directory declares", async () => {
+  const count = 2049;
+  const many = new Uint8Array(
+    buildZip(
+      Array.from({ length: count }, (_, i) => ({
+        name: `${i}.txt`,
+        data: new Uint8Array(),
+        method: 0 as const,
+      })),
+    ),
+  );
+  const end = many.byteLength - 22;
+  // One encrypted entry in a ZIP64 directory, which the ordinary end record does not point to.
+  const single = new Uint8Array(buildZip([{ name: "a.txt", data: new Uint8Array(), method: 0 }]));
+  const directory = single.slice(
+    new DataView(single.buffer).getUint32(single.byteLength - 6, true),
+    single.byteLength - 22,
+  );
+  new DataView(directory.buffer).setUint16(8, 1, true);
+  const record = end + directory.byteLength;
+  const bytes = new Uint8Array(record + 56 + 20 + 22);
+  bytes.set(many.subarray(0, end));
+  bytes.set(directory, end);
+  bytes.set(many.subarray(end), record + 76);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(record, 0x06064b50, true);
+  view.setBigUint64(record + 4, 44n, true);
+  view.setBigUint64(record + 24, 1n, true);
+  view.setBigUint64(record + 32, 1n, true);
+  view.setBigUint64(record + 40, BigInt(directory.byteLength), true);
+  view.setBigUint64(record + 48, BigInt(end), true);
+  view.setUint32(record + 56, 0x07064b50, true);
+  view.setBigUint64(record + 64, BigInt(record), true);
+  view.setUint32(record + 72, 1, true);
+  view.setUint16(record + 76 + 8, 0xffff, true);
+
+  await expect(boundedZip(bytes.buffer, undefined, { password: "open me" })).rejects.toMatchObject({
+    code: "archive-too-many-entries",
+  });
+});
+
+it("names the entries of an encrypted ZIP like those of an unencrypted one", async () => {
+  const files = [
+    ["/rooted.txt", "1"],
+    ["../parent.txt", "2"],
+    ["C:\\drive.txt", "3"],
+    ["a//./b/../c.txt", "4"],
+    ["/folder/", ""],
+    ["plain.txt", "5"],
+  ] as const;
+  const read = async (bytes: ArrayBuffer, password?: string) =>
+    [...(await boundedZip(bytes, undefined, { password }))].map(([name, file]) => [
+      name,
+      file.directory,
+      new TextDecoder().decode(file.bytes),
+    ]);
+  const encrypted = await read(await zipOf(files, "open me"), "open me");
+  expect(encrypted).toEqual(await read(await zipOf(files)));
+  expect(encrypted.map(([name]) => name)).toEqual([
+    "/rooted.txt",
+    "parent.txt",
+    "C:\\drive.txt",
+    "a/c.txt",
+    "/folder/",
+    "plain.txt",
+  ]);
+});
+
+it.each([
+  ["damaged data", (view: DataView) => view.setUint8(80, view.getUint8(80) ^ 0xff)],
+  [
+    "a wrong size",
+    (view: DataView) => {
+      const directory = view.getUint32(view.byteLength - 6, true);
+      view.setUint32(directory + 24, view.getUint32(directory + 24, true) + 1, true);
+    },
+  ],
+])("reports %s in an encrypted ZIP with a code, not library text", async (_case, damage) => {
+  const bytes = await zipOf([["a.txt", "Locked ".repeat(40)]], "open me");
+  damage(new DataView(bytes));
+  await expect(boundedZip(bytes, undefined, { password: "open me" })).rejects.toMatchObject({
+    code: "zip-unreadable",
+  });
+});
+
+// Writes each name as raw bytes with no UTF-8 flag, as legacy and macOS archivers do.
+async function zipWithRawNames(entries: ReadonlyArray<readonly [number[], string]>) {
+  const placeholders = entries.map(([raw], index) => String(index).padStart(raw.length, "_"));
+  const bytes = new Uint8Array(
+    await entries
+      .reduce((zip, [, content], index) => zip.file(placeholders[index]!, content), new JSZip())
+      .generateAsync({ type: "arraybuffer", compression: "STORE" }),
+  );
+  const text = new TextDecoder("latin1").decode(bytes);
+  entries.forEach(([raw], index) => {
+    for (const match of text.matchAll(new RegExp(placeholders[index]!, "g")))
+      bytes.set(raw, match.index);
+  });
+  return bytes.buffer;
+}
+
+const ascii = (text: string) => Array.from(text, (char) => char.charCodeAt(0));
+
+describe("boundedZip", () => {
+  it("decodes unflagged names as UTF-8, else CP437, without merging entries", async () => {
+    const files = await boundedZip(
+      await zipWithRawNames([
+        [[...ascii("caf"), 0x82, ...ascii(".txt")], "CP437 e-acute"],
+        [[...ascii("caf"), 0x8a, ...ascii(".txt")], "CP437 e-grave"],
+        [[...ascii("na"), 0xc3, 0xaf, ...ascii("ve.txt")], "UTF-8"],
+        [[0xef, 0xbb, 0xbf, ...ascii("a.txt")], "UTF-8 with BOM"],
+        [ascii("a.txt"), "ASCII"],
+      ]),
+    );
+    expect([...files].map(([name, file]) => [name, new TextDecoder().decode(file.bytes)])).toEqual([
+      ["café.txt", "CP437 e-acute"],
+      ["cafè.txt", "CP437 e-grave"],
+      ["naïve.txt", "UTF-8"],
+      ["\uFEFFa.txt", "UTF-8 with BOM"],
+      ["a.txt", "ASCII"],
+    ]);
+  });
+
+  it("enforces xmlLimit case-insensitively on unencrypted and encrypted ZIP entries", async () => {
+    const payload = "x".repeat(200);
+    const bytes = await new JSZip()
+      .file("word/document.XML", payload)
+      .generateAsync({ type: "arraybuffer", compression: "STORE" });
+    await expect(boundedZip(bytes, 1000, { xmlLimit: 100 })).rejects.toMatchObject({
+      code: "archive-expanded-too-large",
+    });
+
+    const { Uint8ArrayWriter, TextReader, ZipWriter } =
+      await import("@zip.js/zip.js/index-native.js");
+    const writer = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false });
+    await writer.add("word/document.XML", new TextReader(payload), { password: "open me" });
+    const encryptedBytes = (await writer.close()).buffer;
+    await expect(
+      boundedZip(encryptedBytes, 1000, { password: "open me", xmlLimit: 100 }),
+    ).rejects.toMatchObject({
+      code: "archive-expanded-too-large",
+    });
+  });
 });

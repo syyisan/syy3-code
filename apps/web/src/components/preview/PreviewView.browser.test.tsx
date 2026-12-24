@@ -5,6 +5,7 @@ import {
   DEFAULT_PREVIEW_ZOOM_FACTOR,
   EnvironmentId,
   FILL_PREVIEW_VIEWPORT,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   ThreadId,
 } from "@t3tools/contracts";
 import { type ComponentProps } from "react";
@@ -328,7 +329,7 @@ describe("PreviewView", () => {
     setup();
     const artifact = savedCapture(capture.kind);
     const attachFilesToThread = vi.fn(async (_threadRef: unknown, _files: File[]) => true);
-    const attachmentLimitFor = vi.fn(() => ({ maxBytes: 1024 }));
+    const attachmentLimitFor = vi.fn(() => ({ maxBytes: 1024, indirectUploadRoute: false }));
     await using _screen = await renderWithComposer({ attachFilesToThread, attachmentLimitFor });
     await userEvent.click(page.getByRole("button", { name: capture.capture }));
     await expect.element(page.getByText(capture.saved)).toBeVisible();
@@ -359,7 +360,7 @@ describe("PreviewView", () => {
     savedCapture("recording");
     await using _screen = await renderWithComposer({
       attachFilesToThread: async () => false,
-      attachmentLimitFor: () => ({ maxBytes: 1024 }),
+      attachmentLimitFor: () => ({ maxBytes: 1024, indirectUploadRoute: false }),
     });
     using writeText = vi
       .spyOn(navigator.clipboard, "writeText")
@@ -397,7 +398,9 @@ describe("PreviewView", () => {
     const attachFilesToThread = vi.fn(async () => true);
     await using _screen = await renderWithComposer({
       attachFilesToThread,
-      attachmentLimitFor: () => ({ maxBytes: 1024 * 1024 }),
+      getAttachmentTargetKey: () => "draft",
+      attachLocalFilePathToThread: async () => false,
+      attachmentLimitFor: () => ({ maxBytes: 1024 * 1024, indirectUploadRoute: false }),
     });
     await userEvent.click(page.getByRole("button", { name: "Stop recording" }));
     await userEvent.click(page.getByRole("button", { name: "Attach to chat" }));
@@ -409,6 +412,61 @@ describe("PreviewView", () => {
     await expect.element(page.getByRole("button", { name: /^Reveal in / })).toBeEnabled();
     expect(mocks.readArtifact).not.toHaveBeenCalled();
     expect(attachFilesToThread).not.toHaveBeenCalled();
+  });
+
+  it("attaches a recording past the usual cap by its path, or uploads the recorder's bytes", async () => {
+    setup();
+    const sizeBytes = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1;
+    const blob = new Blob(["recorded"], { type: "video/webm" });
+    mocks.stopBrowserRecording.mockResolvedValue({ ...savedCapture("recording", sizeBytes), blob });
+    let draftKey = "draft";
+    const attachFilesToThread = vi.fn(async (_threadRef: unknown, _files: File[]) => true);
+    const attachLocalFilePathToThread = vi.fn(async () => true);
+    const attachmentLimitFor = vi.fn(() => ({
+      maxBytes: 2 * 1024 ** 3,
+      indirectUploadRoute: false,
+    }));
+    await using _screen = await renderWithComposer({
+      attachFilesToThread,
+      attachmentLimitFor,
+      attachLocalFilePathToThread,
+      getAttachmentTargetKey: () => draftKey,
+    });
+    const attach = () => userEvent.click(page.getByRole("button", { name: "Attach to chat" }));
+    await userEvent.click(page.getByRole("button", { name: "Stop recording" }));
+    await attach();
+    await vi.waitFor(() => expect(attachLocalFilePathToThread).toHaveBeenCalledOnce());
+    expect(attachLocalFilePathToThread).toHaveBeenCalledWith(
+      TEST_THREAD_REF,
+      "/artifacts/clip.webm",
+    );
+    expect(attachFilesToThread).not.toHaveBeenCalled();
+
+    // The chat changed while the path was tried, so the bytes do not follow it.
+    attachLocalFilePathToThread.mockImplementationOnce(async () => {
+      draftKey = "other";
+      return false;
+    });
+    await attach();
+    await expect
+      .element(page.getByText("Open the chat this capture came from and try again."))
+      .toBeVisible();
+    expect(attachFilesToThread).not.toHaveBeenCalled();
+
+    attachmentLimitFor.mockReturnValueOnce({
+      maxBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+      indirectUploadRoute: true,
+    });
+    attachLocalFilePathToThread.mockResolvedValue(false);
+    await attach();
+    await expect.element(page.getByText(/clip\.webm.*Connect over LAN or Tailscale/)).toBeVisible();
+    expect(attachFilesToThread).not.toHaveBeenCalled();
+
+    await attach();
+    await vi.waitFor(() => expect(attachFilesToThread).toHaveBeenCalledOnce());
+    const [, [file]] = attachFilesToThread.mock.calls[0]!;
+    expect(await file!.text()).toBe("recorded");
+    expect(mocks.readArtifact).not.toHaveBeenCalled();
   });
 
   it("shows a desktop navigation before its backend status echo arrives", async () => {

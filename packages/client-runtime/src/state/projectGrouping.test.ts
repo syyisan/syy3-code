@@ -80,6 +80,23 @@ describe("load balancing shared project machines", () => {
     ).toBeNull();
   });
 
+  it("picks a machine that is often offline only when no other can take the thread", () => {
+    const laptop = {
+      environmentId: "laptop",
+      resources: { ...resources, cpuCount: 32 },
+      weight: 100,
+      alwaysOn: false,
+    };
+    const server = { environmentId: "server", resources, weight: 1, alwaysOn: true };
+    const older = { environmentId: "older-server", resources, weight: 2 };
+    expect(chooseLoadBalancedEnvironment([laptop, server], now)).toBe("server");
+    expect(chooseLoadBalancedEnvironment([server, laptop], now)).toBe("server");
+    expect(chooseLoadBalancedEnvironment([server, laptop, older], now)).toBe("older-server");
+    expect(chooseLoadBalancedEnvironment([laptop, { ...server, resources: null }], now)).toBe(
+      "laptop",
+    );
+  });
+
   it("uses client receipt time when host clocks differ", () => {
     const candidate = {
       environmentId: "different-clock",

@@ -18,6 +18,7 @@ vi.mock("~/state/entities", () => ({
       environmentId: "environment-1",
       projectId: "project-1",
       archivedAt: null,
+      lineage: { rootThreadId: title, parentThreadId: null, relationshipToParent: null },
       updatedAt: `2026-01-0${2 - index}T00:00:00.000Z`,
     })),
 }));

@@ -412,7 +412,7 @@ describe("databases upstream releases created", () => {
             index.startsWith("orchestration_v2_projection_turn_items_message_ordinal_idx: "),
           ),
         );
-        // Upstream 130 added thread triggers that empty the indexes of threads search lists here.
+        // Upstream 130 added thread triggers of its own.
         assert.deepEqual(yield* searchTriggers, expected.searchTriggers);
 
         assert.deepEqual(
@@ -467,8 +467,8 @@ describe("databases upstream releases created", () => {
         // Upstream's pairs leave out 々 and 〆, so its CJK index finds neither word.
         assert.deepEqual(yield* found("人々"), [threadId]);
         assert.deepEqual(yield* found("〆切"), [threadId]);
-        // Upstream 130 indexed neither a delegated nor an archived thread.
-        assert.deepEqual(yield* found("lighthouse"), ["thread:delegated", threadId]);
+        // Search lists neither a delegated nor an archived thread.
+        assert.deepEqual(yield* found("lighthouse"), [threadId]);
         const archivedId = ThreadId.make("thread:archived");
         for (const [step, type] of (
           ["thread.unarchive", "thread.archive", "thread.unarchive"] as const
@@ -480,13 +480,13 @@ describe("databases upstream releases created", () => {
           });
           assert.deepEqual(yield* found("archived"), type === "thread.archive" ? [] : [archivedId]);
         }
-        // Upstream 130's thread triggers would drop a thread as it moves to another environment.
+        // A thread that moves to another environment is found there.
         yield* sql`
           UPDATE orchestration_v2_projection_threads
           SET payload_json = json_set(payload_json, '$.handoff', json(${HANDOFF}))
           WHERE thread_id = ${archivedId}
         `;
-        assert.deepEqual(yield* found("lighthouse"), [archivedId, "thread:delegated", threadId]);
+        assert.deepEqual(yield* found("lighthouse"), [threadId]);
 
         yield* orchestrator.dispatch({
           type: "message.dispatch",
@@ -555,7 +555,7 @@ describe("databases upstream releases created", () => {
 
         // A build before migration 180 adopted the table and left its row out of the ledger.
         const db = new NodeSqlite.DatabaseSync(file);
-        db.exec("DELETE FROM effect_sql_migrations WHERE migration_id = 180");
+        db.exec("DELETE FROM effect_sql_migrations WHERE migration_id >= 180");
         db.close();
         assert.deepEqual(yield* releases, kept);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

@@ -263,6 +263,12 @@ export interface EnvironmentConnectionSummary {
   /** `connectionError` as marked text; display sites resolve it with `resolveMarkedText`. */
   readonly i18nConnectionError?: MarkedText;
   readonly connectionErrorTraceId: string | null;
+  /**
+   * A machine that is often offline (`alwaysOn: false`) does not answer. That is its normal
+   * state, so a workspace does not wait for it or report it. Never the machine that serves this app.
+   */
+  readonly isExpectedOffline?: boolean;
+  readonly awaitingApproval?: true;
 }
 
 export function projectEnvironmentConnectionSummary(
@@ -282,7 +288,45 @@ export function projectEnvironmentConnectionSummary(
       ? {}
       : { i18nConnectionError: environment.connection.i18nError }),
     connectionErrorTraceId: environment.connection.traceId,
+    isExpectedOffline: isExpectedOffline(environment),
+    ...(environment.connection.awaitingApproval ? { awaitingApproval: true } : {}),
   };
+}
+
+function isExpectedOffline(environment: EnvironmentPresentation): boolean {
+  return (
+    environment.entry.target._tag !== "PrimaryConnectionTarget" &&
+    environment.serverConfig?.environment.alwaysOn === false &&
+    (environment.connection.phase === "connecting" ||
+      (environment.connection.phase === "reconnecting" &&
+        environment.connection.awaitingApproval !== true))
+  );
+}
+
+/**
+ * The enabled machines a workspace does not wait for or report: those that are often offline
+ * and do not answer, while another machine is connected or can connect. Next to blocked
+ * machines alone, such a machine is still the user's workspace.
+ */
+export function leftOutEnvironmentIds(
+  environments: ReadonlyArray<EnvironmentConnectionSummary>,
+): ReadonlySet<EnvironmentId> {
+  const active = environments.filter((environment) => environment.isEnabled);
+  const hasAlternative = active.some(
+    (environment) =>
+      !environment.isExpectedOffline &&
+      !environment.awaitingApproval &&
+      (environment.connectionState === "connected" ||
+        environment.connectionState === "connecting" ||
+        environment.connectionState === "reconnecting"),
+  );
+  return new Set(
+    hasAlternative
+      ? active
+          .filter((environment) => environment.isExpectedOffline)
+          .map((environment) => environment.environmentId)
+      : [],
+  );
 }
 
 export function createEnvironmentSummaryAtoms(input: {
@@ -338,7 +382,9 @@ export function createEnvironmentSummaryAtoms(input: {
         previous.isPinned === next.isPinned &&
         previous.connectionState === next.connectionState &&
         previous.connectionError === next.connectionError &&
-        previous.connectionErrorTraceId === next.connectionErrorTraceId
+        previous.connectionErrorTraceId === next.connectionErrorTraceId &&
+        previous.awaitingApproval === next.awaitingApproval &&
+        previous.isExpectedOffline === next.isExpectedOffline
       )
         return previous;
       return next;
@@ -357,6 +403,15 @@ export function createEnvironmentSummaryAtoms(input: {
       ? previous
       : next;
   }).pipe(Atom.withLabel("environment-connection-summaries"));
+  const leftOutEnvironmentIdsAtom = Atom.make((get) => {
+    const next = leftOutEnvironmentIds(get(environmentsAtom));
+    const previous = Option.getOrNull(get.self<ReadonlySet<EnvironmentId>>());
+    return previous !== null &&
+      previous.size === next.size &&
+      [...next].every((id) => previous.has(id))
+      ? previous
+      : next;
+  }).pipe(Atom.withLabel("environment-left-out-ids"));
   const connectedEnvironmentIdsAtom = Atom.make((get) => {
     const next = get(environmentIdsAtom).filter(
       (id) => get(environmentAtom(id))?.connectionState === "connected",
@@ -401,6 +456,7 @@ export function createEnvironmentSummaryAtoms(input: {
   return {
     environmentIdsAtom,
     connectedEnvironmentIdsAtom,
+    leftOutEnvironmentIdsAtom,
     identitiesAtom,
     environmentsAtom,
     machineByIdAtom,

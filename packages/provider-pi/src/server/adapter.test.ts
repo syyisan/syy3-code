@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   CheckpointId,
   ChatAttachmentId,
   EnvironmentId,
@@ -1134,6 +1135,32 @@ describe("PiAdapterV2", () => {
     Effect.gen(function* () {
       const { runtime } = yield* openRuntime(yield* makeFakePi);
       assert.isTrue(runtime.backgroundTasksEndWithProcess);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("sends an image file past the usual cap by its path only", () =>
+    Effect.gen(function* () {
+      const host = yield* ProviderHost.ProviderHost;
+      const attachment: ChatAttachment = {
+        id: ChatAttachmentId.make("scan-tiff"),
+        type: "file",
+        name: "scan.tiff",
+        mimeType: "image/tiff",
+        sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1,
+      };
+      // Nothing is stored at the path, so reading the file fails the turn.
+      const path = host.resolveAttachmentPath(attachment)!;
+      const fake = yield* makeFakePi;
+      const { runtime } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread, "default", [attachment]);
+      const prompt = yield* fake.takeRequest("prompt");
+      assert.include(String(prompt["message"]), path);
+      assert.isUndefined(prompt["images"]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
