@@ -916,31 +916,61 @@ const clickTarget = async (
   return point;
 };
 
-type FocusCandidate = {
+type FocusCandidate = EventTarget & {
   readonly tagName: string;
   readonly type?: string;
   readonly disabled?: boolean;
   readonly readOnly?: boolean;
+  readonly maxLength?: number;
   readonly isContentEditable?: boolean;
+  readonly parentElement?: FocusCandidate | null;
   readonly shadowRoot?: { readonly activeElement: FocusCandidate | null } | null;
   readonly focus?: () => void;
+  readonly ownerDocument?: {
+    readonly defaultView?: {
+      getSelection?: () => {
+        readonly rangeCount: number;
+        readonly anchorNode: unknown;
+        removeAllRanges: () => void;
+        addRange: (range: unknown) => void;
+      } | null;
+    } | null;
+    createRange?: () => {
+      selectNodeContents: (node: unknown) => void;
+      collapse: (toStart: boolean) => void;
+    };
+  } | null;
+  closest(selector: string): { readonly control?: FocusCandidate | null } | null;
   getRootNode(): { readonly activeElement?: FocusCandidate | null };
   contains(other: FocusCandidate): boolean;
 };
 
 // Serialized into the page's main world, so it must not reference module scope.
-const focusTextTarget = (target: FocusCandidate | null) => {
+const textTarget = (target: FocusCandidate | null, fill = false) => {
+  const editingHost = (node: FocusCandidate): FocusCandidate => {
+    let host = node;
+    // An editable <html>, as in design mode, still reports <body> as its activeElement.
+    while (host.tagName !== "BODY" && host.parentElement?.isContentEditable)
+      host = host.parentElement;
+    return host;
+  };
+  // Resolve labels before fill, whose input event can move focus to another field.
+  if (target && fill) {
+    if (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
+      return target;
+    return target.closest("label")?.control ?? target;
+  }
   let element =
     target ??
     (globalThis as unknown as { document: { activeElement: FocusCandidate | null } }).document
       .activeElement;
   if (target === null) {
     while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
-    // Focus inside a frame cannot be checked from here, and an editable frame would pass as contentEditable.
+    // focusedTextTarget looks inside frames; an editable frame would pass as contentEditable here.
     if (element && ["IFRAME", "FRAME", "FENCEDFRAME", "OBJECT", "EMBED"].includes(element.tagName))
-      return false;
+      return null;
   }
-  if (element == null) return false;
+  if (element == null) return null;
   // Require an enabled, focused text target to avoid losing input or sending it to the previous field.
   const nonText = [
     "button",
@@ -957,12 +987,139 @@ const focusTextTarget = (target: FocusCandidate | null) => {
   const textControl =
     element.tagName === "TEXTAREA" ||
     (element.tagName === "INPUT" && !nonText.includes(element.type ?? "text"));
-  if (!(textControl || element.isContentEditable) || element.disabled || element.readOnly) {
-    return false;
+  if (!(textControl || element.isContentEditable)) return null;
+  const host = textControl ? element : editingHost(element);
+  if (host.disabled || host.readOnly) return null;
+  host.focus?.();
+  const active = host.getRootNode().activeElement;
+  if (active == null || !(active === host || host.contains(active))) return null;
+  if (textControl) return active;
+  const caretScope = target ?? host;
+  const doc = host.ownerDocument;
+  const selection = doc?.defaultView?.getSelection?.();
+  if (
+    selection &&
+    doc?.createRange &&
+    (selection.rangeCount === 0 ||
+      !(selection.anchorNode && caretScope.contains(selection.anchorNode as FocusCandidate)))
+  ) {
+    const range = doc.createRange();
+    range.selectNodeContents(caretScope);
+    range.collapse(false);
+    selection.removeAllRanges();
+    selection.addRange(range);
   }
-  element.focus?.();
-  const active = element.getRootNode().activeElement;
-  return active != null && (active === element || element.contains(active));
+  return active;
+};
+
+type FrameFocus = { activeElement: { focus?: () => void } | null };
+type FrameSelection = {
+  readonly rangeCount: number;
+  getRangeAt: (index: number) => { cloneRange: () => unknown };
+  removeAllRanges: () => void;
+  addRange: (range: unknown) => void;
+} | null;
+
+// Focusing an element inside a cross-origin OOPIF in a hidden desktop tab does not always move
+// the parent document's activeElement onto the <iframe>; focusing the frame chain top-down keeps
+// main-frame focus aligned so CDP key routing reaches the child frame. Focusing an <iframe> resets
+// the element focused inside it, so a frame already focused is left alone and the rest restored.
+const focusFrameChain = async (page: Page, frame: Frame, remaining: () => number) => {
+  const chain: Array<Frame> = [];
+  for (let current: Frame | null = frame; current && current !== page.mainFrame();) {
+    chain.push(current);
+    current = current.parentFrame();
+  }
+  chain.reverse();
+  await using saved = await pageAnswer(
+    frame.evaluateHandle(() => {
+      const scope = globalThis as unknown as {
+        document: FrameFocus;
+        getSelection: () => FrameSelection;
+      };
+      const selection = scope.getSelection();
+      return {
+        element: scope.document.activeElement,
+        range: selection && selection.rangeCount > 0 ? selection.getRangeAt(0).cloneRange() : null,
+      };
+    }),
+    remaining(),
+  );
+  let moved = false;
+  for (const child of chain) {
+    await using frameElement = await pageAnswer(child.frameElement(), remaining());
+    const focused = await pageAnswer(
+      frameElement.evaluate((element) => {
+        const target = element as unknown as {
+          focus?: () => void;
+          ownerDocument: FrameFocus;
+        };
+        if (target.ownerDocument.activeElement === target) return false;
+        target.focus?.();
+        return true;
+      }),
+      remaining(),
+    );
+    moved ||= focused;
+  }
+  if (!moved) return;
+  await pageAnswer(
+    saved.evaluate(({ element, range }) => {
+      element?.focus?.();
+      const selection = (
+        globalThis as unknown as { getSelection: () => FrameSelection }
+      ).getSelection();
+      if (range === null || selection === null) return;
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }),
+    remaining(),
+  );
+};
+
+// A frame still loading has no context to answer from, and one that does not answer at once is
+// not where the agent is typing; it must not hold the key back for the whole deadline.
+const FRAME_FOCUS_PROBE_MS = 500;
+
+const holdsFocus = (frame: Frame, remaining: () => number) =>
+  pageAnswer(
+    frame.evaluate(() => {
+      const { document } = globalThis as unknown as {
+        document: {
+          activeElement: { readonly tagName: string; readonly isContentEditable: boolean } | null;
+          hasFocus: () => boolean;
+        };
+      };
+      const active = document.activeElement;
+      if (active === null) return false;
+      if (active.tagName !== "BODY" && active.tagName !== "HTML") return true;
+      // <body> is also the activeElement of a frame without focus, so an editor there must have it.
+      return active.isContentEditable && document.hasFocus();
+    }),
+    Math.min(remaining(), FRAME_FOCUS_PROBE_MS),
+  ).catch(() => false);
+
+// In a hidden desktop tab, a routed click into a cross-origin OOPIF can focus its editor without
+// moving the parent's activeElement onto the <iframe>, so ask the frames. Chromium resets a frame's
+// activeElement to <body> when the frame loses focus.
+const focusedChildFrame = async (page: Page, remaining: () => number) => {
+  const children = page
+    .frames()
+    .filter((frame) => frame !== page.mainFrame() && !frame.isDetached());
+  const holding = await Promise.all(children.map((frame) => holdsFocus(frame, remaining)));
+  const focused = children.filter((_, index) => holding[index]);
+  // The focused frame's ancestors report its <iframe> as their activeElement.
+  return focused.find((frame) => !focused.some((other) => other.parentFrame() === frame)) ?? null;
+};
+
+const focusedTextTarget = async (page: Page, remaining: () => number) => {
+  const main = await pageAnswer(page.evaluateHandle(textTarget, null), remaining());
+  if (main.asElement() || page.frames().length === 1) return main;
+  await main.dispose().catch(constVoid);
+  const frame = await focusedChildFrame(page, remaining);
+  if (frame === null) return null;
+  await focusFrameChain(page, frame, remaining);
+  return await pageAnswer(frame.evaluateHandle(textTarget, null), remaining());
 };
 
 // Playwright's own timeout covers finding the element, not a page that stops answering the evaluation.
@@ -984,78 +1141,240 @@ const pageAnswer = async <A>(answer: Promise<A>, timeout: number) => {
   return await Promise.race([answer, expired]).finally(() => clearTimeout(timer));
 };
 
-// Serialized into the page's main world, so it must not reference module scope.
-const valueOnlyInput = (
-  target: FocusCandidate & {
-    closest(selector: string): { readonly control: FocusCandidate | null } | null;
-  },
-) => {
-  // As fill does, a target that is not a control stands for its label's control.
-  const element = target.tagName === "INPUT" ? target : target.closest("label")?.control;
-  return (
-    element?.tagName === "INPUT" &&
-    ["color", "date", "datetime-local", "month", "range", "time", "week"].includes(
-      element.type ?? "",
-    )
-  );
-};
-
-// Keys reach pages that build their value from keydown. Line breaks stay text: Enter would submit the form.
-const typeKeys = async (page: Page, text: string, timeoutMs: number, deadline: number) => {
-  let typed = 0;
-  for (const [index, part] of text.split(/([\r\n]+)/u).entries()) {
-    // Keys cost about a millisecond each, so long text is sent in pieces that stop at the deadline.
-    const pieces = index % 2 === 1 ? [part] : (part.match(/[^]{1,64}/gu) ?? []);
-    for (const piece of pieces) {
-      if (Date.now() >= deadline) {
-        const reason = `Typing stopped after ${typed} of ${text.length} characters, which the field now holds. Type the rest in another call or raise timeoutMs.`;
-        throw new ServerBrowserOperationError({
-          tag: "PreviewAutomationTimeoutError",
-          message: reason,
-          detail: { timeoutMs, reason },
+// Chromium can redirect a key between keydown and beforeinput. On blur, block
+// that edit in the page and notify the sender without polling across processes.
+const guardTyping = (target: FocusCandidate | null, timeout: number) => {
+  // fill selects the requested subtree, but the editing host receives focus.
+  let field = target;
+  if (field?.isContentEditable && field.tagName !== "INPUT" && field.tagName !== "TEXTAREA") {
+    // Stops where textTarget's editingHost does.
+    while (field.tagName !== "BODY" && field.parentElement?.isContentEditable)
+      field = field.parentElement;
+  }
+  const events = new AbortController();
+  const signal = AbortSignal.any([events.signal, AbortSignal.timeout(timeout)]);
+  const lost = Promise.withResolvers<void>();
+  const view = globalThis as unknown as EventTarget;
+  const options = { capture: true, signal };
+  let blocked = 0;
+  let blurred = false;
+  let filled = false;
+  const focused = () => field != null && field.getRootNode().activeElement === field;
+  // A code entered one character per field moves focus, or replaces the fields, after each one.
+  const isCodeBox = (element: FocusCandidate | null | undefined) =>
+    element?.tagName === "INPUT" && element.maxLength === 1;
+  const watchBlur = () => {
+    filled = false;
+    if (isCodeBox(field)) return;
+    field?.addEventListener(
+      "blur",
+      () => {
+        blurred = true;
+        lost.resolve();
+      },
+      { ...options, once: true },
+    );
+  };
+  const followCode = () => {
+    if (!isCodeBox(field) || focused()) return;
+    let next = (globalThis as unknown as { document: { activeElement: FocusCandidate | null } })
+      .document.activeElement;
+    while (next?.shadowRoot?.activeElement) next = next.shadowRoot.activeElement;
+    if (!isCodeBox(next) || next?.type !== field?.type) return;
+    field = next;
+    watchBlur();
+  };
+  const editable = () => {
+    followCode();
+    return (
+      blocked === 0 &&
+      field != null &&
+      !field.disabled &&
+      !field.readOnly &&
+      (isCodeBox(field) ? focused() : !blurred)
+    );
+  };
+  const preventRedirect = (event: Event) => {
+    if (!event.isTrusted || editable()) return;
+    blocked += 1;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    lost.resolve();
+  };
+  // Only watch for edits once fill has focused the target. Other inputs may
+  // still be in use while Playwright waits for the field to become actionable.
+  const arm = () => {
+    view.addEventListener("keydown", preventRedirect, options);
+    // A keydown that removes the field drops its character without a beforeinput.
+    view.addEventListener("keypress", preventRedirect, options);
+    view.addEventListener("beforeinput", preventRedirect, options);
+    view.addEventListener("input", () => (filled = true), options);
+    watchBlur();
+  };
+  if (focused()) arm();
+  else field?.addEventListener("focus", arm, { ...options, once: true });
+  signal.addEventListener("abort", () => lost.resolve(), { once: true });
+  return {
+    lost: lost.promise,
+    // "each" asks to be called before every key: a code can take a moment to reach its next field.
+    ready: async () => {
+      const settled = editable() && !filled;
+      if (isCodeBox(field) && !settled) {
+        await new Promise<void>((resolve) => {
+          view.addEventListener("focusin", () => resolve(), { ...options, once: true });
+          setTimeout(resolve, 250);
         });
       }
-      if (index % 2 === 1) await page.keyboard.insertText(piece);
-      else await page.keyboard.type(piece);
-      typed += piece.length;
-    }
-  }
+      if (signal.aborted || !editable() || !focused()) return false;
+      return isCodeBox(field) ? "each" : "once";
+    },
+    /** How many keys the page kept out of the field. */
+    stop: () => {
+      events.abort();
+      return blocked;
+    },
+  };
 };
 
-export const type = async (page: Page, input: PreviewAutomationTypeInput) => {
+const isPageGone = (cause: unknown) =>
+  cause instanceof Error &&
+  /Execution context was destroyed|Frame was detached/i.test(cause.message);
+
+const notEditable = () =>
+  new ServerBrowserOperationError({
+    tag: "PreviewAutomationTargetNotEditableError",
+    message: "The target is not an enabled text field, so no text was typed.",
+  });
+
+export const type = (page: Page, input: PreviewAutomationTypeInput) =>
+  typeText(page, input).catch((cause: unknown) => {
+    throw isPageGone(cause) ? notEditable() : cause;
+  });
+
+const typeText = async (page: Page, input: PreviewAutomationTypeInput) => {
   // One deadline across steps keeps the reply inside the broker's grace; Playwright reads 0 as none.
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
   const remaining = () => Math.max(1, deadline - Date.now());
   const locator = targetLocator(page, input);
-  if (locator !== null && input.clear) {
-    // Pickers and sliders take a value such as 2026-01-31 only from fill, and some reject an empty one.
-    const timeout = remaining();
-    if (await pageAnswer(locator.evaluate(valueOnlyInput, undefined, { timeout }), timeout)) {
-      await locator.fill(input.text, { timeout: remaining() });
-      return;
-    }
-    // fill follows a label to its control and leaves that control focused for the keys.
-    await locator.fill("", { timeout: remaining() });
-    await typeKeys(page, input.text, timeoutMs, deadline);
-    return;
-  }
-  const focused =
+  const timeout = remaining();
+  await using field =
     locator === null
       ? // A `*:focus` locator needs Playwright's utility world, which some desktop tabs never get.
-        await pageAnswer(page.evaluate(focusTextTarget, null), remaining())
-      : await locator.evaluate(focusTextTarget, undefined, { timeout: remaining() });
-  if (focused !== true) {
-    throw new ServerBrowserOperationError({
-      tag: "PreviewAutomationTargetNotEditableError",
-      message: "The target is not an enabled text field, so no text was typed.",
+        await focusedTextTarget(page, remaining)
+      : await pageAnswer(locator.evaluateHandle(textTarget, input.clear, { timeout }), timeout);
+  const element = field?.asElement() ?? null;
+  if (!field || !element) throw notEditable();
+  if (locator !== null) {
+    const ownerFrame = await pageAnswer(element.ownerFrame(), remaining());
+    if (ownerFrame && ownerFrame !== page.mainFrame()) {
+      await focusFrameChain(page, ownerFrame, remaining);
+      if (!input.clear) {
+        await pageAnswer(element.focus(), remaining());
+      }
+    }
+  }
+
+  if (input.clear && locator !== null) {
+    // Pickers and sliders take a value such as 2026-01-31 only from fill, and some reject an empty one.
+    const valueOnly = await pageAnswer(
+      field.evaluate(
+        (el) =>
+          el?.tagName === "INPUT" &&
+          ["color", "date", "datetime-local", "month", "range", "time", "week"].includes(
+            el.type ?? "",
+          ),
+      ),
+      remaining(),
+    );
+    if (valueOnly) {
+      await element.fill(input.text, { timeout: remaining() });
+      return;
+    }
+  }
+
+  const guardTimeout = remaining();
+  await using guard = await pageAnswer(
+    field.evaluateHandle(guardTyping, guardTimeout),
+    guardTimeout,
+  );
+  let interrupted = false;
+  const interrupt = () => {
+    interrupted = true;
+  };
+  void guard.evaluate((g) => g.lost).then(interrupt, interrupt);
+  const keys = Array.from(input.text.matchAll(/[\r\n]+|./gsu), ([key]) => key);
+  let sent = 0;
+  const progress = (blocked = 0) =>
+    `Typing stopped after ${keys.slice(0, sent - blocked).join("").length} of ${input.text.length} characters, which the field now holds. Type the rest in another call or raise timeoutMs.`;
+  const lostFocus = new Error("The field lost focus.");
+  const timedOut = () =>
+    new ServerBrowserOperationError({
+      tag: "PreviewAutomationTimeoutError",
+      message: progress(),
+      detail: { timeoutMs, reason: progress() },
     });
+  const checkDeadline = () => {
+    if (Date.now() >= deadline) throw timedOut();
+  };
+  // pageAnswer says that no text was typed, which is wrong once keys were sent.
+  const guardAnswer = <A>(answer: Promise<A>) =>
+    pageAnswer(answer, remaining()).catch((cause: unknown) => {
+      throw sent > 0 &&
+        isServerBrowserOperationError(cause) &&
+        cause.tag === "PreviewAutomationTimeoutError"
+        ? timedOut()
+        : cause;
+    });
+  const requireFocus = async () => {
+    checkDeadline();
+    const ready = await guardAnswer(guard.evaluate((g) => g.ready()));
+    if (!ready) throw lostFocus;
+    return ready;
+  };
+
+  const stop = () => guard.evaluate((g) => g.stop());
+  // Everything after the first key the page kept out was kept out too.
+  const stoppedAfter = (blocked: number) =>
+    sent <= blocked
+      ? notEditable()
+      : new ServerBrowserOperationError({
+          tag: "PreviewAutomationExecutionError",
+          message: progress(blocked),
+        });
+  try {
+    if (input.clear && locator !== null) {
+      await element.fill("", { timeout: remaining() });
+    } else if (input.clear) {
+      await requireFocus();
+      await page.keyboard.press("ControlOrMeta+A");
+      await requireFocus();
+      await page.keyboard.press("Delete");
+    }
+
+    // A single keyboard.type call cannot be cancelled when focus leaves the frame.
+    let checkEachKey = false;
+    for (const key of keys) {
+      // A document cannot intercept events routed to a different frame.
+      if (sent === 0 || checkEachKey || page.frames().length > 1)
+        checkEachKey = (await requireFocus()) === "each";
+      else checkDeadline();
+      if (interrupted) throw lostFocus;
+      if (key[0] === "\r" || key[0] === "\n") await page.keyboard.insertText(key);
+      else await page.keyboard.type(key);
+      sent += 1;
+    }
+  } catch (cause) {
+    // A page that is gone cannot say how many keys it kept out.
+    const blocked = await pageAnswer(stop(), 100).catch(() => 0);
+    throw cause === lostFocus || isPageGone(cause) ? stoppedAfter(blocked) : cause;
   }
-  if (input.clear) {
-    await page.keyboard.press("ControlOrMeta+A");
-    await page.keyboard.press("Delete");
-  }
-  await typeKeys(page, input.text, timeoutMs, deadline);
+  // The last character can submit a code and leave the page, which takes the guard with it.
+  const blocked = await guardAnswer(stop()).catch((cause: unknown) => {
+    if (isPageGone(cause)) return 0;
+    throw cause;
+  });
+  if (blocked > 0) throw stoppedAfter(blocked);
 };
 
 export const hover = async (
@@ -1149,6 +1468,12 @@ export const setInputFiles = async (page: Page, input: PreviewAutomationUploadIn
 };
 
 export const press = async (page: Page, input: PreviewAutomationPressInput) => {
+  const deadline = Date.now() + DEFAULT_TIMEOUT_MS;
+  const remaining = () => Math.max(1, deadline - Date.now());
+  if (page.frames().length > 1 && !(await holdsFocus(page.mainFrame(), remaining))) {
+    const frame = await focusedChildFrame(page, remaining);
+    if (frame !== null) await focusFrameChain(page, frame, remaining);
+  }
   await page.keyboard.press([...(input.modifiers ?? []), input.key].join("+"));
 };
 

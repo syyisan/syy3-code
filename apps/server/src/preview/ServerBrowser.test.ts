@@ -1857,13 +1857,25 @@ it.effect("stops typing long text at the request's deadline and says how far it 
     Effect.gen(function* () {
       const { broker, tabId } = yield* ready;
       const page = contexts[0]!.page;
-      page.evaluate.mockImplementation(async () => true as never);
+      const guard = { lost: new Promise(() => {}), ready: () => true, stop: () => false };
+      const field = {
+        asElement: (): unknown => field,
+        evaluateHandle: async () => ({
+          evaluate: async (read: (value: typeof guard) => unknown) => read(guard),
+          [Symbol.asyncDispose]: async () => {},
+        }),
+        [Symbol.asyncDispose]: async () => {},
+      };
       let now = 1_700_000_000_000;
       const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
       yield* Effect.addFinalizer(() => Effect.sync(() => clock.mockRestore()));
-      // Each piece of keys takes 10 seconds here: over the request's 5, under the 15-second default.
+      // Each key takes 10 seconds here: over the request's 5, under the 15-second default.
       const type = vi.fn(async (_text: string) => void (now += 10_000));
-      Object.assign(page, { keyboard: { type } });
+      Object.assign(page, {
+        keyboard: { type },
+        frames: () => [page],
+        evaluateHandle: async () => field,
+      });
       const failure = yield* broker
         .invoke<void>({
           scope,
@@ -1874,8 +1886,8 @@ it.effect("stops typing long text at the request's deadline and says how far it 
         })
         .pipe(Effect.flip);
       expect(failure._tag).toBe("PreviewAutomationTimeoutError");
-      expect(failure.message).toMatch(/after 64 of 200 characters/);
-      expect(type.mock.calls).toEqual([["a".repeat(64)]]);
+      expect(failure.message).toMatch(/after 1 of 200 characters/);
+      expect(type.mock.calls).toEqual([["a"]]);
     }),
   ).pipe(Effect.provide(layer)),
 );
@@ -2813,6 +2825,35 @@ it.effect.each([false, true])(
         }
       }),
     ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a saved download keeps its file extension so clients can open its path", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, broker, tabId } = yield* ready;
+      const page = contexts[0]!.page;
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* viewer.input({ type: "takeControl" });
+      yield* Queue.clear(viewer.output);
+      page.emit("download", {
+        failure: async () => null,
+        delete: async () => {},
+        saveAs: (path: string) => NodeFSP.writeFile(path, "%PDF-1.4"),
+        suggestedFilename: () => "document.pdf",
+        url: () => "https://example.test/document.pdf",
+      });
+      let offered = yield* Queue.take(viewer.output);
+      while (offered._tag !== "download") offered = yield* Queue.take(viewer.output);
+      const status = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        tabId,
+        operation: "status",
+        input: {},
+      });
+      const saved = status.downloads?.find((entry) => entry.fileName === "document.pdf");
+      expect(saved?.path).toMatch(/\.pdf$/);
+    }),
+  ).pipe(Effect.provide(layer)),
 );
 
 it.effect("a tab showing a data: page reports its URL without the content", () =>

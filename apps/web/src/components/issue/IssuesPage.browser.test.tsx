@@ -12,7 +12,7 @@ const selectedIssue = {
   scope: "owner/repo",
   key: "7",
 } as const;
-const state = vi.hoisted(() => ({ navigate: vi.fn() }));
+const state = vi.hoisted(() => ({ navigate: vi.fn(), answers: [] as Array<unknown> }));
 
 vi.mock(import("@tanstack/react-router"), async (original) => ({
   ...(await original()),
@@ -46,7 +46,7 @@ vi.mock(import("~/state/entities"), async (original) => ({
 vi.mock(import("~/state/issues"), async (original) => ({
   ...(await original()),
   useIssueList: (() => ({
-    answers: [],
+    answers: state.answers,
     isPending: false,
     error: null,
     refresh: () => {},
@@ -64,6 +64,7 @@ import { IssuesPage } from "./IssuesPage";
 
 function setup() {
   state.navigate.mockReset();
+  state.answers = [];
   useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} });
 }
 
@@ -86,5 +87,61 @@ describe("IssuesPage shortcuts", () => {
     expect(panelSurfaces()).toEqual([]);
     expect(state.navigate).toHaveBeenCalledOnce();
     expect(state.navigate).toHaveBeenCalledWith({ search: { who: "all", status: "open" } });
+  });
+
+  it("copies the open issue link on Cmd/Ctrl+Shift+C with feedback", async () => {
+    setup();
+    const url = "https://github.com/owner/repo/issues/7";
+    const entry = {
+      tracker: "github",
+      host: "github.com",
+      scope: "owner/repo",
+      key: "7",
+      displayKey: "#7",
+      title: "Selected issue",
+      url,
+      projectId: "project-1",
+      projectTitle: "repo",
+      state: { category: "open", name: "Open" },
+      createdAt: "2026-10-01T00:00:00.000Z",
+      updatedAt: "2026-10-01T00:00:00.000Z",
+      closedAt: null,
+      author: null,
+      assignees: [],
+      labels: [],
+      commentCount: 0,
+    };
+    const tracker = {
+      tracker: "github",
+      host: "github.com",
+      projectCount: 1,
+      configured: true,
+      capabilities: null,
+      detail: null,
+    };
+    state.answers = [
+      [
+        "env-1",
+        { viewers: {}, trackers: [tracker], errors: [], entries: [entry], nextCursors: {} },
+      ],
+    ];
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    using _clipboard = vi.spyOn(navigator.clipboard, "writeText").mockImplementation(writeText);
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    await using _screen = await render(<IssuesPage />);
+
+    await act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "C",
+          ctrlKey: true,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+
+    expect(writeText).toHaveBeenCalledWith(url);
   });
 });
