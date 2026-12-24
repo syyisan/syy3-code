@@ -92,6 +92,9 @@ export class ProviderRegistry extends Context.Service<
       value: string,
     ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
+    /** Runs each instance's `beforeUpdate` so nothing T3 keeps idle holds the binary being replaced. */
+    readonly prepareUpdate: (instanceIds: ReadonlyArray<ProviderInstanceId>) => Effect.Effect<void>;
+
     /** Only refreshed instances can verify an update; the published list still includes every row. */
     readonly refreshAfterUpdate: (
       provider: ProviderDriverKind,
@@ -993,6 +996,19 @@ export const layer = Layer.effect(
       return yield* Ref.get(providersRef);
     });
 
+    const prepareUpdate = Effect.fn("prepareUpdate")(function* (
+      instanceIds: ReadonlyArray<ProviderInstanceId>,
+    ) {
+      yield* Effect.forEach(
+        instanceIds,
+        (instanceId) =>
+          instanceRegistry
+            .getInstance(instanceId)
+            .pipe(Effect.flatMap((instance) => instance?.beforeUpdate ?? Effect.void)),
+        { concurrency: "unbounded", discard: true },
+      );
+    });
+
     const refreshAfterUpdate = Effect.fn("refreshAfterUpdate")(function* (
       provider: ProviderDriverKind,
       selectedInstanceId: ProviderInstanceId,
@@ -1148,8 +1164,14 @@ export const layer = Layer.effect(
         // Subscribe before reading so a probe completing mid-sync is observed by at least one path.
         for (const [, instance] of newlyAdded) {
           const source = buildSnapshotSource(instance);
+          // A replaced instance stays open while its sessions drain; its snapshots are stale.
           yield* Stream.runForEach(source.streamChanges, (provider) =>
-            correlateSnapshotWithSource(source, provider).pipe(Effect.flatMap(syncProvider)),
+            Effect.gen(function* () {
+              if (!(yield* isCurrentInstance(instance))) return;
+              yield* correlateSnapshotWithSource(source, provider).pipe(
+                Effect.flatMap(syncProvider),
+              );
+            }),
           ).pipe(Effect.forkScoped);
           if (instance.workspaceRescans) {
             yield* Stream.runForEach(instance.workspaceRescans, (cwd) =>
@@ -1647,6 +1669,7 @@ export const layer = Layer.effect(
       refreshWorkspaceSnapshot: (input) =>
         refreshWorkspaceSnapshot(input).pipe(Effect.catchCause(recoverRefreshFailure)),
       rescanWorkspace,
+      prepareUpdate,
       refreshAfterUpdate,
       runtimeModeLimits,
       invalidateModelCaches,

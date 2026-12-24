@@ -3,6 +3,7 @@ import {
   MessageId,
   NodeId,
   ProviderThreadId,
+  ProviderTurnId,
   RunAttemptId,
   RunId,
   type OrchestrationV2Run,
@@ -21,6 +22,7 @@ import {
   pendingRestartCancelledBackgroundWork,
   pendingStoppedDelegatedTasks,
   pendingStoppedPullRequestWatches,
+  restartContinuationBlockReason,
   restartContinuationNote,
   stoppedDelegatedTasksNote,
   stoppedPullRequestWatchesNote,
@@ -610,4 +612,31 @@ it("leaves a wake alone when a retry would fail again or something else carries 
       laterRuns: [run(9, codexThread, { restartContinuationOfRunId: RunId.make("run:2") })],
     }),
   );
+});
+
+it("continues again after the provider turn failed with a dropped prompt", () => {
+  const source = { ...run(1, claudeThread), completedAt: null };
+  const now = DateTime.makeUnsafe("2026-10-03T10:00:00.000Z");
+  const reason = (promptDropped?: true) =>
+    restartContinuationBlockReason(
+      {
+        thread: { archivedAt: null, deletedAt: null, settledOverride: null, snoozedUntil: null },
+        runtimeRequests: [],
+        providerTurns: [
+          {
+            id: ProviderTurnId.make("provider-turn:1"),
+            runAttemptId: source.activeAttemptId,
+            ordinal: 1,
+            status: "failed",
+            ...(promptDropped ? { promptDropped } : {}),
+          },
+        ],
+        turnItems: [],
+      },
+      source,
+      now,
+      false,
+    );
+  assert.equal(reason(), "provider-turn-ended");
+  assert.isUndefined(reason(true));
 });

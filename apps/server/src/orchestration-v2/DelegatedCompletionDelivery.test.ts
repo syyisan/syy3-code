@@ -912,6 +912,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
   ] as const)("compacts before the cache expires only when $name", ({ delivery, compacts }) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
       const now = yield* DateTime.now;
       const threadId = ThreadId.make(`thread:idle-compaction-delivery-${delivery}`);
       const runId = RunId.make(`run:idle-compaction-delivery-${delivery}`);
@@ -928,6 +929,63 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
         parentRunStatus: "completed",
         ...(delivery === "none" ? {} : { deliveryTaskIds: [taskId] }),
         now,
+      });
+      const seeded = yield* orchestrator.getThreadProjection(threadId);
+      const run = seeded.runs[0]!;
+      const claude = ProviderDriverKind.make("claudeAgent");
+      const seedEvent = { threadId, runId, occurredAt: now };
+      // Compaction re-checks for an idle Claude session with a large, still-cached context.
+      yield* sink.write({
+        events: [
+          {
+            ...seedEvent,
+            id: EventId.make(`event:idle-compaction-thread:${threadId}`),
+            type: "provider-thread.updated",
+            driver: claude,
+            payload: { ...seeded.providerThreads[0]!, driver: claude, status: "idle" },
+          },
+          {
+            ...seedEvent,
+            id: EventId.make(`event:idle-compaction-message:${threadId}`),
+            type: "message.updated",
+            payload: {
+              id: run.userMessageId,
+              threadId,
+              runId,
+              nodeId: run.rootNodeId,
+              role: "user",
+              text: "Start the delegated work",
+              attachments: [],
+              streaming: false,
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+          {
+            ...seedEvent,
+            id: EventId.make(`event:idle-compaction-turn:${threadId}`),
+            type: "provider-turn.updated",
+            driver: claude,
+            payload: {
+              id: ProviderTurnId.make(`provider-turn:idle-compaction-${delivery}`),
+              providerThreadId: run.providerThreadId!,
+              nodeId: run.rootNodeId!,
+              runAttemptId: null,
+              nativeTurnRef: null,
+              ordinal: 1,
+              status: "completed",
+              startedAt: now,
+              completedAt: now,
+              tokenUsage: {
+                usedTokens: 250_000,
+                promptCacheExpiresAt: DateTime.formatIso(DateTime.add(now, { minutes: 1 })),
+                updatedAt: DateTime.formatIso(now),
+              },
+            },
+          },
+        ],
       });
       if (delivery === "sent") {
         yield* orchestrator.dispatch({

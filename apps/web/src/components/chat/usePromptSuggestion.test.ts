@@ -6,9 +6,8 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { offeredPromptSuggestion } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import { describe, expect, it } from "vite-plus/test";
-
-import { offeredPromptSuggestion } from "./usePromptSuggestion";
 
 const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
 const run = (
