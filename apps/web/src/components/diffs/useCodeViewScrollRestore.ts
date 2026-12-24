@@ -1,6 +1,8 @@
 import type { CodeViewScrollTarget } from "@pierre/diffs";
 import { useEffect, useLayoutEffect, useState } from "react";
 
+import { ScopedViewState, useRetainedViewState } from "~/lib/scopedViewState";
+
 // StyledDiffCodeView's diffHeaderHeight.
 const STICKY_HEADER_HEIGHT = 32;
 
@@ -32,7 +34,7 @@ interface SavedPosition {
 }
 
 // Session-only, like the panel's folds.
-const positionByScopeKey = new Map<string, SavedPosition>();
+const positionByScopeKey = new ScopedViewState<SavedPosition>();
 
 // The first line under the sticky file header, by one hit test in the file's shadow root.
 function topLine(viewer: Viewer): TopLine | null {
@@ -156,6 +158,7 @@ export function useCodeViewScrollRestore(
   settled: boolean,
   loadMore: (() => void) | null,
 ) {
+  useRetainedViewState(positionByScopeKey, scopeKey);
   const [restore] = useState(createCodeViewScrollRestore);
   restore.update(scopeKey, settled, loadMore);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a loaded batch can leave the viewer's rendered items alone, so no ref or post-render call re-checks the pending position
