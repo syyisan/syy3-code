@@ -15,6 +15,7 @@ import {
   selectCell,
   settleMerges,
   skipHidden,
+  type Span,
 } from "./sheet-cells";
 
 describe("coverMerges", () => {

@@ -325,7 +325,7 @@ it("keeps the selected cell in view after an earlier keyboard jump finishes", as
   await using screen = await render(
     createElement(Spreadsheet, {
       bytes: await archive.generateAsync({ type: "arraybuffer" }),
-      view: { digitWidth: 7, themeFonts: { major: "Calibri Light", minor: "Calibri" } },
+      view: { hiddenGridlines: [], themeFonts: { major: "Calibri Light", minor: "Calibri" } },
       onDetails: vi.fn(),
       onError: vi.fn(),
     }),
@@ -481,7 +481,7 @@ it("Shift+Click on a hyperlinked cell does not follow the link", async () => {
   await using screen = await render(
     createElement(Spreadsheet, {
       bytes,
-      view: { digitWidth: 7, themeFonts: { major: "Calibri Light", minor: "Calibri" } },
+      view: { hiddenGridlines: [], themeFonts: { major: "Calibri Light", minor: "Calibri" } },
       onDetails: vi.fn(),
       onError: vi.fn(),
     }),
@@ -541,7 +541,7 @@ it("leaves modified arrow keys on sheet tabs to the browser", async () => {
   await using screen = await render(
     createElement(Spreadsheet, {
       bytes: await archive.generateAsync({ type: "arraybuffer" }),
-      view: { digitWidth: 7, themeFonts: { major: "Calibri Light", minor: "Calibri" } },
+      view: { hiddenGridlines: [], themeFonts: { major: "Calibri Light", minor: "Calibri" } },
       onDetails: vi.fn(),
       onError: vi.fn(),
     }),
@@ -674,7 +674,7 @@ it("copies the selected cell with Ctrl+C on a non-Latin layout", async () => {
   await using screen = await render(
     createElement(Spreadsheet, {
       bytes,
-      view: { digitWidth: 7, themeFonts: { major: "Calibri Light", minor: "Calibri" } },
+      view: { hiddenGridlines: [], themeFonts: { major: "Calibri Light", minor: "Calibri" } },
       onDetails: vi.fn(),
       onError: vi.fn(),
     }),
