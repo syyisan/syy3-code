@@ -1,4 +1,3 @@
-import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import { assert, describe, it } from "@effect/vitest";
 import {
   ClaudeSettings,
@@ -52,11 +51,6 @@ const CLAUDE_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterV2RuntimePolic
 const NATIVE_SESSION = "11111111-1111-4111-8111-111111111111";
 const WAKE_ASSISTANT_TEXT = "WAKE_DONE";
 
-const NOOP_RESOLVE_SETTINGS: typeof ClaudeSdk.resolveSettings = async () => ({
-  effective: {},
-  provenance: {},
-  sources: [],
-});
 const F = ClaudeSdkFrames;
 
 const wakeAssistant = F.assistantText(WAKE_ASSISTANT_TEXT);
@@ -69,7 +63,6 @@ interface ClaudeHarnessOptions {
   readonly routeModelCatalog?: ClaudeAdapterV2.ClaudeAdapterV2Options["routeModelCatalog"];
   readonly onSessionInit?: ClaudeAdapterV2.ClaudeAdapterV2Options["onSessionInit"];
   readonly installationGate?: ProviderInstallationGate.ProviderInstallationGate["Service"];
-  readonly resolveSettings?: typeof ClaudeSdk.resolveSettings;
   readonly fileSystem?: FileSystem.FileSystem;
   readonly query?: FakeClaudeQueryOptions;
   readonly threadId?: ThreadId;
@@ -124,7 +117,6 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapterV2.test.makeHarness")(function
     random,
     idAllocator,
     queryRunner: fake.runner,
-    resolveSettings: options.resolveSettings ?? NOOP_RESOLVE_SETTINGS,
     ...(options.modelCatalog === undefined ? {} : { modelCatalog: options.modelCatalog }),
     ...(options.routeModelCatalog === undefined
       ? {}
