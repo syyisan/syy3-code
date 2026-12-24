@@ -7716,13 +7716,26 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
   // regression: a Source PR synced from a fork names its head only by Source's pull ref, and the
   // same number on a GitHub checkout's origin is an unrelated pull request
   it.effect.each([
-    { ...SOURCE_PULL_REQUEST, reach: "HTTPS", originUrl: "https://github.com/acme/web.git" },
-    { ...GITLAB_MERGE_REQUEST, reach: "SSH", originUrl: "git@github.com:acme/web.git" },
+    {
+      ...SOURCE_PULL_REQUEST,
+      reach: "HTTPS",
+      originUrl: "https://github.com/acme/web.git",
+      sshError: null,
+      keepsSshRemote: false,
+    },
+    {
+      ...GITLAB_MERGE_REQUEST,
+      reach: "SSH",
+      originUrl: "git@github.com:acme/web.git",
+      sshError: null,
+      keepsSshRemote: true,
+    },
     {
       ...GITLAB_MERGE_REQUEST,
       reach: "HTTPS",
       originUrl: "git@github.com:acme/web.git",
       sshError: "Host key verification failed.",
+      keepsSshRemote: false,
     },
     {
       ...GITLAB_MERGE_REQUEST,
