@@ -241,6 +241,41 @@ it.effect.each([
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect("gives up on a history worker that floods stdout", () =>
+  Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    // Without the limit this is a valid answer, however long.
+    const flooding = ChildProcessSpawner.make(() =>
+      spawner.spawn(
+        ChildProcess.make(process.execPath, [
+          "-e",
+          "process.stdout.write(' '.repeat(9 * 1024 * 1024) + 'null')",
+        ]),
+      ),
+    );
+    const error = yield* ClaudeAgentSdkQueryRunner.pipe(
+      Effect.flatMap((runner) =>
+        runner.subagentModel({
+          sessionId: FORK_SESSION_ID,
+          agentId: "a1",
+          dir: "/repo",
+          environment: process.env,
+          threadId: ThreadId.make("thread-flooding-worker"),
+          providerSessionId: ProviderSessionId.make("session-flooding-worker"),
+        }),
+      ),
+      Effect.provide(
+        forkRunnerLayer.pipe(
+          Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, flooding)),
+        ),
+      ),
+      Effect.flip,
+    );
+    assert.propertyVal(error.cause, "_tag", "ProviderProbeOutputLimitError");
+    assert.propertyVal(error.cause, "stream", "stdout");
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect("forked Claude sessions keep their compaction chain", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -737,6 +772,55 @@ it.effect.each([true, false])("only retries after confirmed process exit: %s", (
     if (Exit.isSuccess(result)) yield* result.value.close;
     assert.equal(querySpy.mock.calls.length, exits ? 2 : 1);
     assert.equal(disposed.mock.calls.length, 1);
+  }).pipe(Effect.provide(realQueryRunner)),
+);
+
+it.effect("drops the user's MCP servers when registration stalls on the retry too", () =>
+  Effect.gen(function* () {
+    const input = {
+      ...resumedMcpQueryInput,
+      options: {
+        ...resumedMcpQueryInput.options,
+        mcpServers: {
+          offline: { type: "http", url: "http://10.255.255.1:3900/mcp/" },
+          ...resumedMcpQueryInput.options.mcpServers,
+        },
+      },
+    } satisfies ClaudeAgentSdkQueryOpenInput;
+    const stalled = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const registrations: Array<Record<string, ClaudeSdk.McpServerConfig>> = [];
+    const querySpy = vi.spyOn(ClaudeSdk, "query").mockImplementation(() => {
+      const attempt = registrations.length;
+      return {
+        initializationResult: async () => ({}),
+        setMcpServers: (servers: Record<string, ClaudeSdk.McpServerConfig>) => {
+          registrations.push(servers);
+          if (attempt === 2) {
+            return Promise.resolve({ added: ["t3-code"], removed: [], errors: {} });
+          }
+          stalled[attempt]!.resolve();
+          return new Promise<ClaudeSdk.McpSetServersResult>(() => {});
+        },
+        close: () => {},
+        [Symbol.asyncDispose]: async () => {},
+      } as unknown as ClaudeSdk.Query;
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => querySpy.mockRestore()));
+    const runner = yield* ClaudeAgentSdkQueryRunner;
+    const opening = yield* runner.open(input).pipe(Effect.forkChild);
+    for (const attempt of stalled) {
+      yield* Effect.promise(() => attempt.promise);
+      yield* TestClock.adjust("90 seconds");
+    }
+    const session = yield* Fiber.join(opening);
+    yield* Effect.addFinalizer(() => session.close.pipe(Effect.orDie));
+
+    assert.deepEqual(registrations, [
+      input.options.mcpServers,
+      input.options.mcpServers,
+      resumedMcpQueryInput.options.mcpServers,
+    ]);
+    assert.deepEqual(session.unavailableMcpServers, ["offline"]);
   }).pipe(Effect.provide(realQueryRunner)),
 );
 

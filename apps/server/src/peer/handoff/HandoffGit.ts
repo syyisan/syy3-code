@@ -1,4 +1,5 @@
 import {
+  GitCommandError,
   MAX_HANDOFF_SUBAGENT_BRANCHES,
   T3_PROJECT_FILE_NAME,
   VcsProcessTimeoutError,
@@ -16,9 +17,11 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { branchNameFromHeadRef } from "../../vcs/gitRefs.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
+import { removeLinkedWorktree, worktreeIdentity } from "../../vcs/worktreeRemoval.ts";
 
 /** A bundle larger than one upload can carry is refused; push the branch first. */
 export const MAX_HANDOFF_BUNDLE_BYTES = 50 * 1024 * 1024;
@@ -30,8 +33,11 @@ const MAX_SUBMODULE_DEPTH = 16;
 const FETCH_MISSING_TIMEOUT_MS = 120_000;
 
 const LFS_POINTER_MAX_BYTES = 1024;
-// 250 SHA-256 ids are about 16,000 characters, well under Windows' 32,767-character command line.
-const LFS_GREP_BATCH = 250;
+const LFS_POINTER_LINES = [
+  /(?:^|\n)version https:\/\/(?:git-lfs|hawser)\.github\.com\/spec\/v1\r?(?:\n|$)/,
+  /(?:^|\n)oid sha256:[0-9a-f]{64}\r?(?:\n|$)/,
+  /(?:^|\n)size [0-9]+\r?(?:\n|$)/,
+];
 
 const NON_INTERACTIVE_ENV: NodeJS.ProcessEnv = {
   GCM_INTERACTIVE: "never",
@@ -361,7 +367,7 @@ const gitSubcommand = (args: ReadonlyArray<string>): string => {
       index++;
       continue;
     }
-    if (args[index] === "--no-optional-locks") continue;
+    if (args[index] === "--no-optional-locks" || args[index]?.startsWith("--git-dir=")) continue;
     return args[index] ?? "git";
   }
   return "git";
@@ -462,6 +468,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const hostPlatform = yield* HostProcess.Platform;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   // Per-repository claim lock: serializes branch updates and worktree creation per repo,
   // while network submodule clones run outside it on the already-claimed worktree. Each
   // repository's `worktree remove` acts only on its own worktrees, so separate repos never race.
@@ -516,6 +523,55 @@ const make = Effect.gen(function* () {
 
   const ok = (cwd: string, args: ReadonlyArray<string>) =>
     git(cwd, args, { allowNonZeroExit: true }).pipe(Effect.map((result) => result.exitCode === 0));
+
+  /**
+   * Takes back a worktree the apply made, whole or not at all. Its files came from another machine,
+   * so every Git command runs with `env`'s hooks shut off, and none writes the index.
+   */
+  const removeMadeWorktree = Effect.fn("HandoffGit.removeMadeWorktree")(
+    function* (input: {
+      readonly repoRoot: string;
+      readonly worktreePath: string;
+      /** Read when it was made. The path can lead elsewhere since, even to someone's own checkout. */
+      readonly identity: string | null;
+      readonly env: NodeJS.ProcessEnv;
+    }) {
+      const noHooks = [...NO_HOOKS_ARGS, "-c", "core.fsmonitor=false"];
+      yield* removeLinkedWorktree({
+        operation: "HandoffGit",
+        cwd: input.repoRoot,
+        worktreePath: input.worktreePath,
+        force: true,
+        retryChanged: true,
+        identity: input.identity,
+        execute: ({ timeoutMs, args, env, ...command }) =>
+          processes
+            .run({
+              ...command,
+              command: "git",
+              args: [...noHooks, ...args],
+              env: { ...input.env, ...env, GIT_OPTIONAL_LOCKS: "0" },
+              ...(timeoutMs == null ? {} : { timeoutMs }),
+            })
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new GitCommandError({
+                    operation: command.operation,
+                    command: `git ${gitSubcommand(args)}`,
+                    cwd: command.cwd,
+                    detail: "Git failed while a handed-off checkout was being taken back.",
+                    cause,
+                  }),
+              ),
+            ),
+        run: (args, cwd) => git(cwd, [...noHooks, ...args], { env: input.env }),
+      });
+    },
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path),
+  );
 
   /** Calls `onPath` with each NUL-terminated path git prints, however the chunks split them. */
   const forEachPath = (
@@ -898,37 +954,39 @@ const make = Effect.gen(function* () {
     blobs: ReadonlyArray<string>,
   ) {
     const pointers = new Set<string>();
-    for (let start = 0; start < blobs.length; start += LFS_GREP_BATCH) {
-      const lfs = yield* git(
-        repoRoot,
-        [
-          "grep",
-          // `color.ui=always` colors piped output too, and the names are blob ids we compare.
-          "--no-color",
-          "--name-only",
-          "-z",
-          "--all-match",
-          "--extended-regexp",
-          "-e",
-          "^version https://(git-lfs[.]github[.]com|hawser[.]github[.]com)/spec/v1\r?$",
-          "-e",
-          "^oid sha256:[0-9a-f]{64}\r?$",
-          "-e",
-          "^size [0-9]+\r?$",
-          ...blobs.slice(start, start + LFS_GREP_BATCH),
-          "--",
-        ],
-        { allowNonZeroExit: true },
-      );
-      if (lfs.exitCode > 1 || lfs.stdoutTruncated) {
-        return yield* new HandoffGitStepError({
-          step: "grep",
-          detail: "The checkout could not be checked for Git LFS files.",
-        });
-      }
-      for (const blob of lfs.stdout.split("\0")) {
-        if (blob !== "") pointers.add(blob);
-      }
+    if (blobs.length === 0) return pointers;
+    let read = 0;
+    let partial = Buffer.alloc(0);
+    yield* git(repoRoot, ["cat-file", "--batch"], {
+      stdin: `${blobs.join("\n")}\n`,
+      onStdoutChunk: (chunk) => {
+        const bytes = Buffer.concat([partial, chunk]);
+        let start = 0;
+        // Each object is `<oid> blob <size>`, a line feed, its bytes, and another line feed.
+        for (;;) {
+          const headerEnd = bytes.indexOf(10, start);
+          if (headerEnd === -1) break;
+          const [oid = "", type, size] = bytes.toString("latin1", start, headerEnd).split(" ");
+          const contentEnd = headerEnd + 1 + (type === "blob" ? Number(size) : Number.NaN);
+          // A line that is not a blob's header, such as `<oid> missing`, is left out of `read`.
+          if (Number.isNaN(contentEnd)) {
+            start = headerEnd + 1;
+            continue;
+          }
+          if (contentEnd >= bytes.length) break;
+          const content = bytes.toString("latin1", headerEnd + 1, contentEnd);
+          if (LFS_POINTER_LINES.every((line) => line.test(content))) pointers.add(oid);
+          read += 1;
+          start = contentEnd + 1;
+        }
+        partial = bytes.subarray(start);
+      },
+    });
+    if (read !== blobs.length) {
+      return yield* new HandoffGitStepError({
+        step: "cat-file",
+        detail: "The checkout could not be checked for Git LFS files.",
+      });
     }
     return pointers;
   });
@@ -2581,14 +2639,25 @@ const make = Effect.gen(function* () {
               ],
               { env: noHooksEnv },
             ).pipe(
-              Effect.tap(() =>
+              Effect.andThen(worktreeIdentity(input.worktreePath)),
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.tap((identity) =>
                 Effect.sync(() => {
                   undo.push(
-                    git(
+                    removeMadeWorktree({
                       repoRoot,
-                      [...NO_HOOKS_ARGS, "worktree", "remove", "--force", input.worktreePath],
-                      { env: noHooksEnv },
-                    ).pipe(Effect.ignore),
+                      worktreePath: input.worktreePath,
+                      identity,
+                      env: noHooksEnv,
+                    }).pipe(
+                      Effect.catchCause((cause) =>
+                        Effect.logWarning("handoff-git.worktree-kept", {
+                          worktreePath: input.worktreePath,
+                          cause,
+                        }),
+                      ),
+                    ),
                   );
                 }),
               ),

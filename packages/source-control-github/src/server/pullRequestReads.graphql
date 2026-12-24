@@ -48,9 +48,9 @@ query WaitingWorkflowRuns($ids: [ID!]!) {
   }
 }
 
-# A check context of the head commit. `isRequired` and `pendingDeploymentRequest` are asked for on
-# github.com only (`$required`): an older Enterprise server may not know them, and an unknown field
-# fails the whole read.
+# A check context of the head commit. `isRequired` is read on github.com only (`$required`),
+# `pendingDeploymentRequest` on GitHub Enterprise Cloud too (`$deployments`). `@include(if: false)`
+# only leaves the value out: a server whose schema lacks the field still rejects the whole query.
 fragment CheckContext on StatusCheckRollupContext {
   ... on StatusContext {
     context
@@ -67,7 +67,7 @@ fragment CheckContext on StatusCheckRollupContext {
     startedAt
     completedAt
     detailsUrl
-    pendingDeploymentRequest @include(if: $required) {
+    pendingDeploymentRequest @include(if: $deployments) {
       ...DeploymentReviewers
     }
     isRequired(pullRequestNumber: $number) @include(if: $required)
@@ -92,6 +92,7 @@ query PullRequestCore(
   $number: Int!
   $headRef: String!
   $required: Boolean!
+  $deployments: Boolean!
   $requestedReviewers: Int!
   $mergeQueue: Boolean!
 ) {
@@ -231,6 +232,7 @@ query PullRequestCheckContexts(
   $name: String!
   $number: Int!
   $required: Boolean!
+  $deployments: Boolean!
   $after: String
 ) {
   repository(owner: $owner, name: $name) {

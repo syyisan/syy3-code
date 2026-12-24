@@ -159,6 +159,37 @@ const removeFolder = Effect.fn("WorktreeRemoval.removeFolder")(function* (worktr
 }, Effect.scoped);
 
 /**
+ * What tells one worktree from another later made or linked at its path, or null when that cannot
+ * be read. Creation times are in it because a file system can reuse a deleted folder's inode.
+ */
+export const worktreeIdentity = Effect.fn("WorktreeRemoval.worktreeIdentity")(
+  function* (worktreePath: string) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const realPath = yield* fileSystem.realPath(worktreePath);
+    const adminDir = path.resolve(
+      realPath,
+      (yield* fileSystem.readFileString(path.join(realPath, ".git")))
+        .replace(/^gitdir: /, "")
+        .trim(),
+    );
+    const folders = yield* Effect.forEach([realPath, adminDir], (folder) =>
+      fileSystem
+        .stat(folder)
+        .pipe(
+          Effect.map(({ type, dev, ino, birthtime }) =>
+            type === "Directory" && Option.isSome(ino) && Option.isSome(birthtime)
+              ? `${dev}:${ino.value}:${birthtime.value.getTime()}`
+              : null,
+          ),
+        ),
+    );
+    return folders.includes(null) ? null : [realPath, adminDir, ...folders].join("\0");
+  },
+  Effect.orElseSucceed(() => null),
+);
+
+/**
  * Git drops a worktree's metadata even when it fails to delete the folder partway, leaving a
  * folder no repository lists; Git for Windows before 2.54 also follows NTFS junctions. So mirror
  * Git's removal checks, remove the folder whole or not at all, without following junctions, and
@@ -174,6 +205,10 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   readonly worktreePath: string;
   readonly force: boolean;
   readonly allowUntracked?: boolean;
+  /** Tries again though the worktree holds changes: they are the caller's own copies. */
+  readonly retryChanged?: boolean;
+  /** The `worktreeIdentity` of the one to remove. Any other there, or a null, is left alone. */
+  readonly identity?: string | null;
   readonly execute: GitVcsDriver.GitVcsDriver["Service"]["execute"];
   readonly run: (args: ReadonlyArray<string>, cwd: string) => Effect.Effect<A, E, R>;
 }) {
@@ -187,6 +222,14 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   // Git's own refusals, worded the way it prints them.
   const refuse = (message: string, cause?: unknown) =>
     removalRefusal(input.operation, input.cwd, message, cause);
+  const isExpected =
+    input.identity === undefined
+      ? Effect.succeed(true)
+      : worktreeIdentity(input.worktreePath).pipe(
+          Effect.map((found) => found !== null && found === input.identity),
+        );
+  const replaced = refuse(`'${input.worktreePath}' is not the working tree to remove`);
+  if (!(yield* isExpected)) return yield* replaced;
   const annexed = yield* annexedAdminDir(worktreePath);
   if (Option.isSome(annexed)) {
     const adminDir = annexed.value;
@@ -307,13 +350,15 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
       "--porcelain=v2",
       "--branch",
       "--no-ahead-behind",
-      "--ignored",
-      "--untracked-files=normal",
+      // Not the files in an ignored folder, such as `node_modules`.
+      "--ignored=matching",
+      "--untracked-files=all",
       "--ignore-submodules=none",
     ],
     boundEnv,
   ).pipe(
     Effect.map((status) =>
+      input.retryChanged === true ||
       status.split("\n").every(
         (line) =>
           // A deleted file, or a nested worktree removed before this one, leaves nothing to lose.
@@ -373,6 +418,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
       if (Result.isFailure(lock)) return stop(lock.failure.detail);
       if ((yield* Clock.currentTimeMillis) > retryUntil) return stop("it took too long");
     }
+    if (!(yield* isExpected)) return { cause: replaced };
     const failure = yield* removeFolder(worktreePath).pipe(
       Effect.catch((cause) => Effect.succeed({ inUse: false as const, cause })),
       // Synchronous spawn throws (such as E2BIG) arrive as defects.

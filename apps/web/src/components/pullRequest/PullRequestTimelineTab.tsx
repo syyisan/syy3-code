@@ -84,6 +84,7 @@ import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { changeRequestTermKind, type ChangeRequestTermKind } from "./changeRequestTerm";
 import { openExternalOrToast } from "../../lib/openExternalOrToast";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
+import { ScopedViewState, useRetainedViewState } from "~/lib/scopedViewState";
 
 interface ReactionSurface {
   revealAnchor?: string | null;
@@ -849,9 +850,9 @@ function ReviewVerdictEvent({
 }
 
 // Session-only: switching threads unmounts the panel, and the Timeline comes back where it was left.
-const timelineScrollTopByScopeKey = new Map<string, number>();
+const timelineScrollTopByScopeKey = new ScopedViewState<number>();
 // Opened and closed conversations, by row key: their height decides where a scroll position lands.
-const timelineDisclosureByScopeKey = new Map<string, Map<string, boolean>>();
+const timelineDisclosureByScopeKey = new ScopedViewState<Map<string, boolean>>();
 
 export function PullRequestTimelineTab({
   revealUrl,
@@ -923,6 +924,7 @@ export function PullRequestTimelineTab({
   );
   // Each order has its own position: the same offset would land on other events.
   const viewKey = `${environmentId}:${detail.url}:${order}`;
+  useRetainedViewState(timelineScrollTopByScopeKey, viewKey);
   const orderedEvents = order === "newest" ? events : events.toReversed();
   const rows = groupPullRequestTimelineConversations(orderedEvents);
   const targetIndex = rows.findIndex((row) =>
@@ -982,6 +984,7 @@ export function PullRequestTimelineTab({
       : `thread:${event.id}:${matches(event) ? linkKey : ""}:${event.thread.isResolved}:${pullRequestReviewOutcome(event.reviewState) === "dismissed"}`;
   };
   const disclosureKey = `${environmentId}:${detail.url}`;
+  useRetainedViewState(timelineDisclosureByScopeKey, disclosureKey);
   const disclosureFor = (row: PullRequestTimelineRow): Disclosure => {
     const key = rowKey(row);
     return {

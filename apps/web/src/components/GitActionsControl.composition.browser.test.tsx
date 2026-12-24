@@ -6,7 +6,10 @@ import {
   ThreadId,
   type VcsStatusResult,
 } from "@t3tools/contracts";
-import type { RunVcsStackedActionInput } from "@t3tools/client-runtime/state/vcs";
+import {
+  EMPTY_VCS_ACTION_STATE,
+  type RunVcsStackedActionInput,
+} from "@t3tools/client-runtime/state/vcs";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
@@ -14,6 +17,10 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
+import { toastManager } from "./ui/toast";
+import { appAtomRegistry, AppAtomRegistryProvider } from "~/rpc/atomRegistry";
+import { vcsActionManager } from "~/state/vcs";
+import { CommitDialogDraftsContext, createCommitDialogDrafts } from "./commitDialogDrafts";
 import { GitActionsControl, PublishRepositoryDialog } from "./GitActionsControl";
 
 const publish = vi.hoisted(() => ({ run: vi.fn() }));
@@ -181,6 +188,109 @@ it("keeps edits to a retry selection when branch status arrives after the failur
     .not.toBeChecked();
 });
 
+const twoFileStatus: VcsStatusResult = {
+  isRepo: true,
+  hasPrimaryRemote: false,
+  isDefaultRef: false,
+  refName: "feature",
+  hasWorkingTreeChanges: true,
+  workingTree: {
+    files: ["include.txt", "later.txt"].map((path) => ({ path, insertions: 1, deletions: 0 })),
+    insertions: 2,
+    deletions: 0,
+  },
+  hasUpstream: false,
+  aheadCount: 0,
+  behindCount: 0,
+  pr: null,
+};
+
+function rowWithDrafts() {
+  const drafts = createCommitDialogDrafts();
+  // A new key stands for the details card remounting the row; null, for a closed card.
+  return (row: string | null) => (
+    <CommitDialogDraftsContext value={drafts}>
+      {row === null ? null : (
+        <GitActionsControl
+          key={row}
+          threadRef={{ environmentId: EnvironmentId.make("test"), threadId: ThreadId.make("test") }}
+          target={{ key: "repo", cwd: "/repo", name: "Repo" }}
+          showChanges={false}
+        />
+      )}
+    </CommitDialogDraftsContext>
+  );
+}
+
+async function openCommitFiles() {
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Commit", exact: true }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+}
+
+it.each([
+  { outcome: "succeeds", during: null },
+  { outcome: "succeeds", during: "second" },
+  { outcome: "fails", during: null },
+  { outcome: "fails", during: "second" },
+])(
+  "settles the draft when a commit $outcome after its row was replaced by $during",
+  async (test) => {
+    commit.status = twoFileStatus;
+    const finish = Promise.withResolvers<unknown>();
+    commit.run.mockReset();
+    commit.run.mockReturnValue(finish.promise);
+    const ui = rowWithDrafts();
+    await using screen = await render(ui("first"));
+    await openCommitFiles();
+    await page.getByRole("checkbox", { name: "Include later.txt" }).click();
+    const message = page.getByPlaceholder("Leave empty to auto-generate");
+    await message.fill("typed message");
+    await page.getByRole("button", { name: "Commit", exact: true }).click();
+    expect(commit.run).toHaveBeenCalledOnce();
+
+    await screen.rerender(ui(test.during));
+    await act(async () => {
+      finish.resolve(
+        test.outcome === "succeeds"
+          ? AsyncResult.success({
+              action: "commit",
+              branch: { status: "skipped_not_requested" },
+              commit: { status: "created" },
+              push: { status: "skipped_not_requested" },
+              pr: { status: "skipped_not_requested" },
+              toast: { title: "Committed", cta: { kind: "none" } },
+            })
+          : AsyncResult.failure(Cause.fail(new Error("Commit rejected"))),
+      );
+      await finish.promise;
+    });
+    await screen.rerender(ui("second"));
+    await openCommitFiles();
+    const later = page.getByRole("checkbox", { name: "Include later.txt" });
+    if (test.outcome === "succeeds") {
+      await expect.element(later).toBeChecked();
+      await expect.element(message).toHaveValue("");
+    } else {
+      await expect.element(later).not.toBeChecked();
+      await expect.element(message).toHaveValue("typed message");
+    }
+  },
+);
+
+it("drops exclusions when the branch changed while the row was gone", async () => {
+  commit.status = twoFileStatus;
+  const ui = rowWithDrafts();
+  await using screen = await render(ui("first"));
+  await openCommitFiles();
+  await page.getByRole("checkbox", { name: "Include later.txt" }).click();
+  await screen.rerender(ui(null));
+  commit.status = { ...twoFileStatus, refName: "other" };
+  await screen.rerender(ui("second"));
+  await openCommitFiles();
+  await expect.element(page.getByRole("checkbox", { name: "Include later.txt" })).toBeChecked();
+});
+
 it("includes or excludes a file from its row while editing the commit selection", async () => {
   commit.status = {
     isRepo: true,
@@ -258,5 +368,82 @@ it("opens a changed file by its exact name in the editor", async () => {
   }
   expect(editor.open.mock.calls).toEqual(
     files.map((path) => [`/repo/${path}`, { exactPath: true }]),
+  );
+});
+
+it("offers Cancel only while the running action can be stopped", async () => {
+  commit.status = twoFileStatus;
+  const environmentId = EnvironmentId.make("cancel-test");
+  const state = vcsActionManager.stateAtom({ environmentId, cwd: "/repo" });
+  const cancel = vi.fn();
+  const running = {
+    ...EMPTY_VCS_ACTION_STATE,
+    isRunning: true,
+    operation: "run_change_request",
+    actionId: "push",
+    action: "push",
+    currentLabel: "Pushing...",
+    currentPhaseLabel: "Pushing...",
+  } as const;
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <GitActionsControl
+        threadRef={{ environmentId, threadId: ThreadId.make("test") }}
+        target={{ key: "repo", cwd: "/repo", name: "Repo" }}
+        showChanges={false}
+      />
+    </AppAtomRegistryProvider>,
+  );
+  await act(() => appAtomRegistry.set(state, { ...running, cancel }));
+  const button = page.getByRole("button", { name: "Cancel" });
+  await button.click();
+  expect(cancel).toHaveBeenCalledOnce();
+
+  await act(() => appAtomRegistry.set(state, running));
+  await expect.element(page.getByText("Pushing...")).toBeVisible();
+  await expect.element(button).not.toBeInTheDocument();
+  await act(() => appAtomRegistry.set(state, EMPTY_VCS_ACTION_STATE));
+});
+
+it.each([
+  { phase: "commit", told: false },
+  { phase: "push", told: true },
+] as const)("a stop in the $phase phase says the push may have finished: $told", async (test) => {
+  commit.status = {
+    ...twoFileStatus,
+    hasPrimaryRemote: true,
+    hasUpstream: true,
+    hasWorkingTreeChanges: false,
+    workingTree: { files: [], insertions: 0, deletions: 0 },
+    aheadCount: 1,
+  };
+  using toast = vi.spyOn(toastManager, "add");
+  commit.run.mockReset();
+  commit.run.mockImplementation(
+    async ({ actionId, action, onProgress }: RunVcsStackedActionInput) => {
+      onProgress?.({
+        actionId,
+        cwd: "/repo",
+        action,
+        kind: "phase_started",
+        phase: test.phase,
+        label: "Working...",
+      });
+      return AsyncResult.failure(Cause.interrupt());
+    },
+  );
+  await using _screen = await render(
+    <GitActionsControl
+      threadRef={{ environmentId: EnvironmentId.make("test"), threadId: ThreadId.make("test") }}
+      target={{ key: "repo", cwd: "/repo", name: "Repo" }}
+      showChanges={false}
+    />,
+  );
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Push", exact: true }).click();
+  await vi.waitFor(() => expect(commit.run).toHaveBeenCalledOnce());
+  await act(async () => {});
+  expect(toast.mock.calls.map(([added]) => added.description)).toEqual(
+    test.told ? ["The push may already have finished."] : [],
   );
 });

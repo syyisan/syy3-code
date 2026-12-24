@@ -52,6 +52,7 @@ import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 
 import {
   checkCodexProviderStatus,
+  makePendingCodexProvider,
   mapCodexModelCapabilities,
   type CodexAppServerProviderSnapshot,
 } from "./CodexProvider.ts";
@@ -870,6 +871,35 @@ it.layer(
           driver: ProviderDriverKind.make("codex"),
         });
         assert.strictEqual(classified.compatibilityAdvisory?.status, "broken");
+      }),
+    );
+
+    it.effect("keeps Codex's built-in slash commands when the app-server probe fails", () =>
+      Effect.gen(function* () {
+        if ((yield* HostProcess.Platform) === "win32") return;
+        const { binaryPath } = yield* writeFakeCodexCli(
+          [`if [ "$1" = "--version" ]; then echo 0.174.0; exit 0; fi`, `exit 1`].join("\n"),
+        );
+        const settings = decodeCodexSettings({ binaryPath });
+
+        const status = yield* checkCodexProviderStatus(settings);
+
+        assert.strictEqual(status.status, "error");
+        assert.deepStrictEqual(
+          status.slashCommands.map((command) => command.name),
+          ["compact", "goal", "feedback"],
+        );
+      }),
+    );
+
+    it.effect("keeps Codex's built-in slash commands before the first probe finishes", () =>
+      Effect.gen(function* () {
+        const status = yield* makePendingCodexProvider(defaultCodexSettings);
+
+        assert.deepStrictEqual(
+          status.slashCommands.map((command) => command.name),
+          ["compact", "goal", "feedback"],
+        );
       }),
     );
 
@@ -3221,6 +3251,48 @@ it.layer(
         ]);
         yield* h.drainRescans;
         assert.isString(yield* h.rescannedAtOf);
+      }),
+    );
+
+    it.effect("an update of one provider does not hold up another's rescans", () =>
+      Effect.gen(function* () {
+        const h = yield* makeWorkspaceRescanHarness;
+        const updating = yield* Deferred.make<void>();
+        const other = ProviderInstanceId.make("other");
+        const scanned = yield* Queue.unbounded<string>();
+        yield* Ref.update(h.instances, (instances) => [
+          ...instances,
+          {
+            ...h.first.instance,
+            instanceId: other,
+            workspaceRescans: Stream.empty,
+            snapshot: {
+              ...h.first.instance.snapshot,
+              getSnapshot: Effect.map(h.first.instance.snapshot.getSnapshot, (snapshot) => ({
+                ...snapshot,
+                instanceId: other,
+              })),
+            },
+            snapshotForCwd: (cwd: string) =>
+              Queue.offer(scanned, cwd).pipe(Effect.andThen(h.first.instance.snapshot.getSnapshot)),
+          },
+        ]);
+        yield* PubSub.publish(h.changes, undefined);
+        yield* h.seed("/workspace");
+        yield* h.registry.refreshWorkspaceSnapshot({ instanceId: other, cwd: "/workspace" });
+        assert.strictEqual(yield* Queue.take(scanned), "/workspace");
+
+        const update = yield* h.gate
+          .update([h.first.instance.instanceId], Deferred.await(updating))
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        // The updated provider's rescan is first in line.
+        yield* h.registry.rescanWorkspace("/workspace");
+        assert.strictEqual(yield* Queue.take(scanned), "/workspace");
+        assert.strictEqual(yield* Queue.size(h.scans), 0);
+
+        yield* Deferred.succeed(updating, undefined);
+        yield* Fiber.join(update);
+        yield* (yield* h.nextScan("/workspace"))("linked");
       }),
     );
 

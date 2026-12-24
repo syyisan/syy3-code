@@ -171,6 +171,18 @@ describe("native Markdown adapters", () => {
     expect(renderCodexInlineDirectivesAsMarkdown(markdown)).toBe(markdown);
   });
 
+  it("renders citations in footnote paragraphs with gfm, and as written in footnote code", () => {
+    const citation = ':codex-file-citation{path="src/app.ts" line_range_start="12"}';
+    const link = "[app.ts](<src/app.ts#L12>)";
+    const gfm = (markdown: string) =>
+      renderCodexInlineDirectivesAsMarkdown(markdown, { gfm: true });
+    const footnote = `[^1]: Summary\n\n    Updated ${citation}.`;
+    expect(gfm(footnote)).toBe(`[^1]: Summary\n\n    Updated ${link}.`);
+    expect(renderCodexInlineDirectivesAsMarkdown(footnote)).toBe(footnote);
+    const code = `[^1]: Summary\n\n        code ${citation}`;
+    expect(gfm(code)).toBe(code);
+  });
+
   it("splits artifact cards from surrounding native Markdown", () => {
     expect(splitCodexArtifactTemplateMarkdown(`Before\n\n${ARTIFACT_TEMPLATE}\n\nAfter`)).toEqual([
       { kind: "markdown", markdown: "Before\n\n", sourceOffset: 0 },
