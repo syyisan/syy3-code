@@ -58,6 +58,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#335 大きな差分を開き直してもスレッドが落ちないようにする](upstream-ledger/335.md)
 - [#336 検索の一致・順位・強調表示をそろえる](upstream-ledger/336.md)
 - [#337 PR と Issue の一覧・詳細・レビューの不具合を直す（区切り 1）](upstream-ledger/syy3-337-1.md)
+- [#337 PR と Issue の一覧・詳細・レビューの不具合を直す（区切り 2）](upstream-ledger/syy3-337-2.md)
 - [#338 PR の紐付けと、GitHub・GitLab などのリンク解決を直す](upstream-ledger/syy3-338.md)
 - [#338 区切り 2: PR の作成・検出とスレッドへの紐付け](upstream-ledger/syy3-338-2.md)
 - [#339 入力欄の編集・候補・貼り付けの不具合を直す（残り）](upstream-ledger/syy3-339-9.md)
