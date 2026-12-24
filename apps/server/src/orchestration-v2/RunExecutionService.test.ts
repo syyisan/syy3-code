@@ -111,18 +111,28 @@ const sharedSession = {
     capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: true } },
   },
 } as Pick<ProviderAdapter.ProviderAdapterV2SessionRuntime, "providerSession">;
+const exclusiveSession = {
+  providerSession: {
+    capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+  },
+} as Pick<ProviderAdapter.ProviderAdapterV2SessionRuntime, "providerSession">;
 const subscribeFiltered =
   (
     subscribe: Effect.Effect<ProviderAdapter.ProviderAdapterV2EventSubscription>,
+    onSnapshotFilter?: (
+      accept: ((event: ProviderAdapter.ProviderAdapterV2Event) => boolean) | undefined,
+    ) => void,
   ): NonNullable<ProviderAdapter.ProviderAdapterV2SessionRuntime["subscribeEvents"]> =>
-  (accept) =>
-    Effect.map(subscribe, (subscription) => ({
+  (accept) => {
+    onSnapshotFilter?.(accept);
+    return Effect.map(subscribe, (subscription) => ({
       ...subscription,
       events:
         accept === undefined
           ? subscription.events
           : Stream.filter(subscription.events, (event) => accept(event)),
     }));
+  };
 
 it.effect("routes shared-runtime events only to their owning root run", () =>
   Effect.gen(function* () {
@@ -2484,6 +2494,79 @@ it.effect("seeds inherited background items before their next update", () =>
   }),
 );
 
+it.effect("keeps an inherited item's completion when a replay queues behind it", () =>
+  Effect.gen(function* () {
+    const key = "inherited-background-replay";
+    const priorRunId = RunId.make(`run:${key}:prior`);
+    const committing = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const scenario = yield* runBackgroundItemScenario(
+      key,
+      (ids) => {
+        const leading = backgroundTurnItemEvent(ids, "command_execution", "completed", 1);
+        if (leading.type !== "turn_item.updated") throw new Error("Missing turn item");
+        return [
+          { ...leading, turnItem: { ...leading.turnItem, id: TurnItemId.make("leading") } },
+          backgroundTurnItemEventForRun(ids, priorRunId, "subagent", "completed", 2),
+          backgroundTurnItemEventForRun(ids, priorRunId, "subagent", "running", 2),
+          rootTerminalEvent(ids, "completed"),
+        ];
+      },
+      {
+        batched: true,
+        onSharedCommit: Deferred.succeed(committing, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+        ),
+        loadInheritedBackgroundTurnItems: () =>
+          Effect.succeed([{ id: TurnItemId.make(`turn-item:${key}`), runId: priorRunId }]),
+      },
+    ).pipe(Effect.forkScoped);
+    yield* Deferred.await(committing);
+    yield* TestClock.adjust(0);
+    yield* Deferred.succeed(release, undefined);
+
+    assert.deepEqual(yield* Fiber.join(scenario), [
+      "turn_item:completed",
+      "turn_item:completed",
+      "root-finalized",
+    ]);
+  }),
+);
+
+it.effect.each([true, false])(
+  "subscribes with a snapshot filter only on a shared runtime (shared=%s)",
+  (shared) =>
+    Effect.gen(function* () {
+      const key = `snapshot-filter-${shared}`;
+      const relatedThreadId = ThreadId.make(`thread:${key}:related`);
+      const own = backgroundTurnItemEvent(
+        backgroundScenarioIds(key),
+        "command_execution",
+        "completed",
+        1,
+      );
+      if (own.type !== "turn_item.updated") throw new Error("Missing turn item");
+      const onThread = (threadId: ThreadId) => ({
+        ...own,
+        turnItem: { ...own.turnItem, threadId, runId: RunId.make(`run:${key}:other`) },
+      });
+      const unrelated = onThread(ThreadId.make(`thread:${key}:unrelated`));
+      let accept: ((event: ProviderAdapter.ProviderAdapterV2Event) => boolean) | undefined;
+      let atSubscribe: ReadonlyArray<boolean> | undefined;
+      yield* runBackgroundItemScenario(key, (ids) => [rootTerminalEvent(ids, "completed")], {
+        exclusiveSession: !shared,
+        relatedThreadIds: [relatedThreadId],
+        onSnapshotFilter: (filter) => {
+          accept = filter;
+          atSubscribe = filter && [own, onThread(relatedThreadId), unrelated].map(filter);
+        },
+      });
+      assert.deepEqual(atSubscribe, shared ? [true, true, false] : undefined);
+      // The attempt's own terminal opens the filter.
+      assert.equal(accept?.(unrelated), shared ? true : undefined);
+    }),
+);
+
 it.effect("refreshes inherited background items after event subscription", () =>
   Effect.gen(function* () {
     const key = "inherited-background-subscription-refresh";
@@ -4824,6 +4907,11 @@ function runBackgroundItemScenario(
       ReadonlyArray<{ readonly id: TurnItemId; readonly runId: RunId }>
     >;
     readonly onSubscribe?: Effect.Effect<void>;
+    readonly exclusiveSession?: boolean;
+    readonly relatedThreadIds?: ReadonlyArray<ThreadId>;
+    readonly onSnapshotFilter?: (
+      accept: ((event: ProviderAdapter.ProviderAdapterV2Event) => boolean) | undefined,
+    ) => void;
     readonly onEventsConsumed?: Effect.Effect<void>;
     // Owner-gated root snapshots store nothing, as after a newer run claims the thread.
     readonly providerThreadOwnerLost?: boolean;
@@ -4950,7 +5038,7 @@ function runBackgroundItemScenario(
           ...(options?.hasPendingBackgroundWorkForThread === undefined
             ? {}
             : { hasPendingBackgroundWorkForThread: options.hasPendingBackgroundWorkForThread }),
-          ...sharedSession,
+          ...(options?.exclusiveSession === true ? exclusiveSession : sharedSession),
           subscribeEvents: subscribeFiltered(
             Effect.gen(function* () {
               yield* options?.onSubscribe ?? Effect.void;
@@ -4973,6 +5061,7 @@ function runBackgroundItemScenario(
                 close: Deferred.succeed(ingestionDone, undefined),
               };
             }),
+            options?.onSnapshotFilter,
           ),
           startTurn: () => Effect.void,
         } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
@@ -4995,6 +5084,9 @@ function runBackgroundItemScenario(
           providerTurnId: ids.rootProviderTurnId,
         } as OrchestrationV2RunAttempt,
         attemptId: ids.attemptId,
+        ...(options?.relatedThreadIds === undefined
+          ? {}
+          : { relatedThreadIds: options.relatedThreadIds }),
         ...(options?.loadInheritedBackgroundTurnItems === undefined
           ? {}
           : {

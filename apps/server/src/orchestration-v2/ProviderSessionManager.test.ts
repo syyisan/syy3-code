@@ -3892,6 +3892,8 @@ it.effect("ProviderSessionManagerV2 drains subscribers when the provider stops",
       });
       const subscription = yield* runtime.subscribeEvents!();
       const collected = yield* subscription.events.pipe(Stream.runCollect, Effect.forkScoped);
+      const filtered = yield* runtime.subscribeEvents!((event) => event.type !== "turn.terminal");
+      const accepted = yield* filtered.events.pipe(Stream.runCollect, Effect.forkScoped);
       const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
       assert.isDefined(adapterQueue);
       const providerThreadId = idAllocator.derive.providerThread({
@@ -3927,6 +3929,10 @@ it.effect("ProviderSessionManagerV2 drains subscribers when the provider stops",
       assert.deepEqual(
         events.map((event) => event.type),
         ["turn.terminal", "provider_session.updated"],
+      );
+      assert.deepEqual(
+        Array.from(yield* Fiber.join(accepted), (event) => event.type),
+        ["provider_session.updated"],
       );
       assert.equal(yield* Queue.take(unloads), "close");
       assert.isTrue(Option.isNone(yield* manager.get(providerSessionId)));

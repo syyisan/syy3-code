@@ -308,7 +308,6 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
       for (const job of taken) job.queued = false;
       dequeued += take;
       units.push(...coalesce(taken));
-      stream.servedAt = ++servings;
       if (units.length >= MAX_EVENTS || bytes >= MAX_BYTES) break;
     }
     return { units, reason, dequeued };
@@ -374,6 +373,8 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
             (yield* Clock.currentTimeMillis) - Math.min(...jobs.map((job) => job.queuedAt)),
         });
         for (const { job, superseded } of committed) {
+          // Only written work spends a stream's turn, so repeated cuts cannot starve later streams.
+          job.stream.servedAt = ++servings;
           const outcome = outcomes.get(job) ?? Exit.void;
           const final = Exit.isSuccess(exit) ? outcome : exit;
           yield* job.settle(
