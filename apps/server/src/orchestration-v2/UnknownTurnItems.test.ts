@@ -216,6 +216,8 @@ const insertUnknownItem = Effect.fn("insertUnknownItem")(function* (
 const ROLLED_BACK = 5;
 /** Enough rows for a jump far back to load a page of its own. */
 const RUNS = 125;
+/** Enough rows for the fork to page through its own history before its source's. */
+const FORK_RUNS = 60;
 const QUEUED = RUNS + 1;
 
 const seed = Effect.fn("seed")(function* (withUnknown: boolean) {
@@ -252,8 +254,11 @@ const seed = Effect.fn("seed")(function* (withUnknown: boolean) {
       },
     }),
   );
-  yield* apply("run.created", forkId, run(forkId, 1));
-  for (const item of runItems(forkId, 1)) yield* apply("turn-item.updated", forkId, item);
+  for (let ordinal = 1; ordinal <= FORK_RUNS; ordinal += 1) {
+    const status = ordinal === ROLLED_BACK ? "rolled_back" : "completed";
+    yield* apply("run.created", forkId, run(forkId, ordinal, status));
+    for (const item of runItems(forkId, ordinal)) yield* apply("turn-item.updated", forkId, item);
+  }
   if (!withUnknown) return;
   yield* insertUnknownItem(sourceId, "unknown:runless", null, 1);
   for (let ordinal = 1; ordinal <= QUEUED; ordinal += 1) {
@@ -304,6 +309,10 @@ const readEverything = Effect.gen(function* () {
     // The list, the timeline and the projection must count the same rows.
     assert.equal(whole.totalItems, whole.items.length);
     assert.equal(shell?.visibleItemCount, whole.totalItems);
+    const wholeIds = whole.items.map((row) => row.sourceItemId);
+    assert.equal(new Set(wholeIds).size, wholeIds.length);
+    for (const source of [sourceId, forkId])
+      assert.notInclude(wholeIds, `item:${source}:${ROLLED_BACK}:reply`);
     for (const view of ["activity", "messages"] as const) {
       for (const limit of [7, 100]) {
         const pages = [];
@@ -314,6 +323,11 @@ const readEverything = Effect.gen(function* () {
           if (!page.hasMore) break;
           afterPosition = page.items.at(-1)!.position;
         }
+        if (view === "activity")
+          assert.deepEqual(
+            pages.flatMap((page) => page.items),
+            whole.items,
+          );
         read(`${view} pages of ${limit}`, pages);
         read(
           `${view} last ${limit}`,
@@ -364,7 +378,12 @@ const readEverything = Effect.gen(function* () {
         pages.push(page);
         cursor = page.nextCursor;
       }
-      if (threadId === sourceId) assert.isAbove(pages.length, 1);
+      assert.isAbove(pages.length, 1);
+      // Joined, the pages are everything before the cursor: nothing lost, repeated or moved.
+      assert.deepEqual(
+        pages.toReversed().flatMap((page) => page.items.map((row) => row.sourceItemId)),
+        wholeIds.slice(0, -1),
+      );
       read(`history ${mode}`, pages);
     }
   }
