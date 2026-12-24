@@ -13,7 +13,8 @@ import {
   type ThreadId,
   type ThreadPullRequestWatch,
 } from "@t3tools/contracts";
-import { commandIndicatesFailure } from "@t3tools/shared/toolOutput";
+import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+import { commandIndicatesFailure, compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import {
   changeRequestsClosedBy,
   isChangeRequestCloseCommand,
@@ -32,6 +33,7 @@ import * as Exit from "effect/Exit";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -56,6 +58,27 @@ import {
   pullRequestWatchEndMessage,
   pullRequestWatchMessage,
 } from "./pullRequestWatch.ts";
+
+/**
+ * The pull requests a `pull_request_merge` call merges, or undefined for any other tool or an
+ * `auto` merge, which the host makes later. Some providers nest the arguments under `args`.
+ */
+const changeRequestsMergedByTool = (
+  toolName: string | null,
+  input: unknown,
+): ReadonlySet<number> | "any" | undefined => {
+  if (resolveT3McpToolId(toolName) !== "pull_request_merge") return undefined;
+  const fields = Predicate.isObject(input)
+    ? Predicate.isObject(input.args)
+      ? input.args
+      : input
+    : undefined;
+  if (fields?.auto === true) return undefined;
+  // A stack merge also merges the layers below the one it names.
+  return typeof fields?.number === "number" && fields.stack !== true
+    ? new Set([fields.number])
+    : "any";
+};
 
 /** Full sweeps spend the account's shared host quota on reviews as well as CI. */
 const SWEEP_MINUTES = 2;
@@ -323,15 +346,16 @@ export const make = Effect.gen(function* () {
   const passes = Semaphore.makeUnsafe(1);
   const lastReads = new Map<string, LastRead>();
   /**
-   * Each thread's merge and close commands, by item, with the pull requests each names. One counts
+   * Each thread's merge and close commands, by item, with the pull requests each names. One stays
    * while it runs and, if it succeeded, until the read at its end is done.
    */
-  const agentEnds = new Map<ThreadId, Map<string, ReadonlySet<number> | "any">>();
-  // The agent needs no wake for a merge or close it made itself. Anything ending later, as a
-  // `--auto` merge does, is news.
-  const endedByAgent = (target: WatchTarget) =>
-    [...(agentEnds.get(target.thread.id)?.values() ?? [])].some(
-      (named) => named === "any" || named.has(target.link.number),
+  const agentEnds = new Map<
+    ThreadId,
+    Map<string, { readonly named: ReadonlySet<number> | "any"; readonly succeeded: boolean }>
+  >();
+  const agentEndsOf = (target: WatchTarget) =>
+    [...(agentEnds.get(target.thread.id)?.values() ?? [])].filter(
+      ({ named }) => named === "any" || named.has(target.link.number),
     );
   const threadTails = new Map<
     string,
@@ -581,7 +605,13 @@ export const make = Effect.gen(function* () {
     detail: Pick<PullRequestDetail, "state" | "baseBranch" | "mergeCommitSha" | "mergedBy">,
   ) => {
     const reason = detail.state === "merged" ? "merged" : "closed";
-    return endedByAgent(target)
+    const agentCommands = agentEndsOf(target);
+    // The agent needs no wake for a merge or close it made itself. Anything ending later, as a
+    // `--auto` merge does, is news.
+    const endedByAgent = agentCommands.some(({ succeeded }) => succeeded);
+    // A running command can still fail because someone else ended it first. Its end reads again.
+    if (!endedByAgent && agentCommands.length > 0) return Effect.void;
+    return endedByAgent
       ? record(target, null).pipe(Effect.tap(() => ended(target, reason)))
       : hold({
           groupKey,
@@ -1031,16 +1061,33 @@ export const make = Effect.gen(function* () {
         }
         if (event.type !== "turn-item.updated") return Effect.void;
         const item = event.payload;
-        if (
-          item.type !== "command_execution" ||
-          finished.has(item.id) ||
-          !isChangeRequestCloseCommand(item.input)
-        ) {
+        if (finished.has(item.id)) return Effect.void;
+        const closes =
+          item.type === "command_execution"
+            ? isChangeRequestCloseCommand(item.input)
+              ? changeRequestsClosedBy(item.input)
+              : undefined
+            : item.type === "dynamic_tool"
+              ? changeRequestsMergedByTool(item.toolName, item.input)
+              : undefined;
+        if (closes === undefined) {
+          // An update can reveal `auto` after an earlier one, without the input, counted it.
+          const commands = agentEnds.get(event.threadId);
+          if (commands?.delete(item.id) === true && commands.size === 0) {
+            agentEnds.delete(event.threadId);
+          }
           return Effect.void;
         }
         const commands = agentEnds.get(event.threadId) ?? new Map();
         agentEnds.set(event.threadId, commands);
-        commands.set(item.id, changeRequestsClosedBy(item.input));
+        // Some providers report a command that failed as completed.
+        const succeeded =
+          item.status === "completed" &&
+          !(item.type === "command_execution"
+            ? commandIndicatesFailure(item)
+            : item.type === "dynamic_tool" &&
+              compactDynamicToolOutput(item.output)?.isError === true);
+        commands.set(item.id, { named: closes, succeeded });
         if (isOrchestrationV2WorkActive(item.status)) return Effect.void;
         finished.add(item.id);
         const done = Effect.sync(() => {
@@ -1049,9 +1096,8 @@ export const make = Effect.gen(function* () {
             agentEnds.delete(event.threadId);
           }
         });
-        // Some providers report a command that failed as completed.
         return Effect.andThen(
-          item.status === "completed" && !commandIndicatesFailure(item) ? Effect.void : done,
+          succeeded ? Effect.void : done,
           FiberMap.run(
             agentReads,
             item.id,

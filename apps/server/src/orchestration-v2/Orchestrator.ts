@@ -1375,6 +1375,8 @@ function isStalePullRequestWatchStamp(
       candidate.source !== "stack-dismissed" && threadPullRequestKeysEqual(candidate, stamp),
   );
   if (link === undefined) return true;
+  // Unlinking keeps the ended watch, so only the new link date tells that its news was dropped.
+  if (link.linkedAt > stamp.watchStartedAt) return true;
   if (stamp.watchEnded === true) {
     // The final notice outlives its watch, but a replacement watch supersedes it.
     const latestWatch = link.watch ?? link.endedWatch;
@@ -6509,31 +6511,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ];
           } else if (command.type === "thread.pull-request.unlink") {
             if (!existing) return thread;
-            // Clients show the branch's pull request when nothing is linked, so it needs a
-            // tombstone too, or unlinking it brings it straight back.
-            const isBranchPullRequest =
-              thread.branchPullRequest != null &&
-              threadPullRequestKeysEqual(legacyThreadPullRequestKey(thread.branchPullRequest), key);
-            const keepsTombstone =
-              isBranchPullRequest ||
-              existing.source === "stack" ||
-              existing.stack !== null ||
-              links.some(
-                (link) =>
-                  link.host.toLowerCase() === key.host &&
-                  link.repository.toLowerCase() === key.repository &&
-                  link.stack?.layers.some((layer) => layer.number === key.number),
-              );
-            pullRequests = keepsTombstone
-              ? links.map((link) =>
-                  link === existing
-                    ? {
-                        ...withoutReviewTarget(withPullRequestWatch(link, undefined)),
-                        source: "stack-dismissed" as const,
-                      }
-                    : link,
-                )
-              : links.filter((link) => link !== existing);
+            // Every unlinked PR leaves a tombstone so stack sync, tracked-repository discovery,
+            // and the branch fallback do not bring it back. Snapshot and stack are cleared so
+            // dismissed entries stay small and never surface stale state.
+            pullRequests = links.map((link) =>
+              link === existing
+                ? {
+                    ...withoutReviewTarget(withPullRequestWatch(link, undefined)),
+                    source: "stack-dismissed" as const,
+                    snapshot: null,
+                    stack: null,
+                  }
+                : link,
+            );
           } else {
             if (!existing) return thread;
             pullRequests = links.map((link) =>

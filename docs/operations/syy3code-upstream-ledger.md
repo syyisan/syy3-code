@@ -66,6 +66,8 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#339 入力欄の編集・候補・貼り付けの不具合を直す（区切り 7）](upstream-ledger/syy3-339-7.md)
 - [#338 PR の紐付けと、GitHub・GitLab などのリンク解決を直す](upstream-ledger/syy3-338.md)
 - [#339 入力欄の編集・候補・貼り付けの不具合を直す（区切り 8）](upstream-ledger/syy3-339-8.md)
+- [#338 区切り 2: PR の作成・検出とスレッドへの紐付け](upstream-ledger/syy3-338-2.md)
+- [#339 入力欄の編集・候補・貼り付けの不具合を直す（残り）](upstream-ledger/syy3-339-9.md)
 - [#340 会話の表示・スクロール・質問カードの不具合を直す](upstream-ledger/syy3-340.md)
 - [#341 各プロバイダーの会話の状態と、モデルの選択・利用量の表示を直す](upstream-ledger/syy3-341.md)
 - [#341 新しい会話を、使えるプロバイダーのあるマシンで開く](upstream-ledger/syy3-341-10.md)
