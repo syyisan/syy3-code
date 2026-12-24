@@ -114,6 +114,14 @@ describe("collectWrappedTerminalLinkLine", () => {
     });
     expect(fromWrappedRow).toEqual(fromFirstRow);
   });
+
+  // Quadratic backtracking makes the first line take hours, past any test timeout.
+  it.each([`'${"/".repeat(2_000_000)}'a`, "/a=".repeat(100_000)])(
+    "finishes a long line of separators",
+    (line) => {
+      expect(extractTerminalLinks(line).filter((link) => link.text.includes("'"))).toEqual([]);
+    },
+  );
 });
 
 describe("resolvePathLinkTarget", () => {

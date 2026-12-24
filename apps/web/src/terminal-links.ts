@@ -49,13 +49,16 @@ const PATH_PATTERN = new RegExp(
   String.raw`${TOKEN_START}(${ROUTE_PART})?(?:(?:[A-Za-z]:|${FIRST_CHAR}+)?(?:[/\\]${PATH_CHAR}+)+(?:(?<!\.)|(?<=[/\\]\.{1,2}))|${FIRST_CHAR}*\.\p{L}[${WORD}]*(?=:\d|\(\d+[,:)]|[,:]?(?: on)? line \d))${LINE_AND_COLUMN}`,
   "gu",
 );
+// The lookahead decides once whether the quote holds a path; as part of the match it backtracks
+// over every separator on a long line.
 const QUOTED_PATTERN = new RegExp(
-  String.raw`(?<![${WORD}])(["'\x60])((?:(?!\1).)*?(?:[/\\](?:(?!\1).)*|\.\p{L}[${WORD}]*${LINE_AND_COLUMN}))\1(?![${WORD}])`,
+  String.raw`(?<![${WORD}])(["'\x60])(?=(?:(?!\1).)*?(?:[/\\]|\.\p{L}[${WORD}]*${LINE_AND_COLUMN}\1))((?:(?!\1).)*)\1(?![${WORD}])`,
   "gu",
 );
-// An unquoted path from a root may hold spaces, up to its file extension.
+// An unquoted path from a root may hold spaces, up to its file extension. The length limit keeps a
+// long line with many roots and no extension from scanning to its end once per root.
 const SPACED_PATTERN = new RegExp(
-  String.raw`${TOKEN_START}(?:[A-Za-z]:|~|\.{1,2})?[/\\](?:[^\s:"'\x60<>|]| (?=[\p{L}\p{N}([]))+?\.\p{L}[${WORD}]*(?=\.?(?:[\s:,;()\]]|$))${LINE_AND_COLUMN}`,
+  String.raw`${TOKEN_START}(?:[A-Za-z]:|~|\.{1,2})?[/\\](?:[^\s:"'\x60<>|]| (?=[\p{L}\p{N}([])){1,1024}?\.\p{L}[${WORD}]*(?=\.?(?:[\s:,;()\]]|$))${LINE_AND_COLUMN}`,
   "gu",
 );
 // `(3,7)`, `(3:7)` or `(3)`, or `, line 3`, ` on line 3` and `: line 3`, right after a path.
