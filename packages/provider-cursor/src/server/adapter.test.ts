@@ -899,6 +899,67 @@ describe("CursorAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerCursorTest)),
   );
 
+  it.effect("shows why a step failed instead of the error's JSON", () =>
+    Effect.gen(function* () {
+      const odd = { message: "failed", code: 7 };
+      const failed = (callId: string, type: string, args: object, error: unknown) =>
+        ({
+          type: "tool-call-completed",
+          callId,
+          modelCallId: "model-call",
+          toolCall: { type, args, result: { status: "error", error } },
+        }) as InteractionUpdate;
+      const { thread, turnItems } = yield* openCursorRunHarness({
+        onSend: Effect.fnUntraced(function* ({ emitDelta, agentId, runId }) {
+          for (const update of [
+            failed("edit", "edit", {}, { message: "path: Invalid input", path: "" }),
+            failed("lints", "readLints", { paths: ["a.ts"] }, { errorMessage: "lint failed" }),
+            failed("lints-odd", "readLints", { paths: ["b.ts"] }, odd),
+            failed(
+              "shell-denied",
+              "shell",
+              { command: "git log" },
+              { command: "git log", error: "Not allowed in readonly mode.", isReadonly: true },
+            ),
+            failed(
+              "shell-timeout",
+              "shell",
+              { command: "sleep 9" },
+              { message: "Command timed out", command: "sleep 9", workingDirectory: "/repo" },
+            ),
+          ]) {
+            yield* emitDelta(update);
+          }
+          return {
+            agentId,
+            runId,
+            wait: Effect.succeed(cursorRunResult("finished", { id: runId })),
+            cancel: Effect.void,
+          };
+        }),
+      });
+      yield* thread.turn("hi");
+      const shown = turnItems().flatMap((item) =>
+        item.status !== "failed"
+          ? []
+          : item.type === "file_change"
+            ? [[item.nativeItemRef?.nativeId, item.diffStr] as const]
+            : item.type === "file_search"
+              ? [[item.nativeItemRef?.nativeId, item.results?.[0]?.preview] as const]
+              : item.type === "command_execution"
+                ? [[item.nativeItemRef?.nativeId, item.output] as const]
+                : [],
+      );
+      assert.deepEqual(Object.fromEntries(shown), {
+        edit: "path: Invalid input",
+        lints: "lint failed",
+        "lints-odd": JSON.stringify(odd, null, 2),
+        "shell-denied": "Not allowed in readonly mode.",
+        "shell-timeout": "Command timed out",
+      });
+    }).pipe(Effect.scoped, Effect.provide(layerCursorTest)),
+  );
+
   it.effect("lets a run continue past its answer after turn-ended, a tool call or a steer", () =>
     Effect.gen(function* () {
       let cancelled = false;
