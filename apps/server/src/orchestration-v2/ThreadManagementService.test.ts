@@ -159,6 +159,39 @@ const layerDispatchChokepointTest =
       Layer.provideMerge(layerReceiptsTest),
     );
 
+it.effect("lists subagents but neither side chats nor workflow steps", () =>
+  Effect.gen(function* () {
+    const service = yield* ThreadManagementService.ThreadManagementService;
+    const listed = yield* service.listProjectThreads({ includeSubagents: true });
+    expect(listed.map((thread) => thread.id)).toEqual(["ordinary", "subagent"]);
+  }).pipe(
+    Effect.provide(
+      ThreadManagementService.layer.pipe(
+        Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            listActiveThreads: () =>
+              Effect.succeed(
+                Object.entries({
+                  ordinary: {},
+                  subagent: { relationshipToParent: "subagent" },
+                  "side-chat": { sideChat: true },
+                  "workflow-step": { workflowStep: true },
+                }).map(([id, lineage], index) => ({
+                  id: ThreadId.make(id),
+                  lineage,
+                  updatedAt: DateTime.makeUnsafe(10 - index),
+                })) as never,
+              ),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(layerReceiptsTest),
+      ),
+    ),
+  ),
+);
+
 it.effect(
   "the dispatch chokepoint refuses a continuation message.dispatch on a project-disabled instance before reaching the orchestrator",
   () => {
