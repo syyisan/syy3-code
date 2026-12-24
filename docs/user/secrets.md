@@ -59,11 +59,6 @@ instead of the value. Answering with a reference needs permission to manage prov
 reference in Settings does; a session without it sees only the value field. syy3code reads the secret once, when you answer. If 1Password is locked, the
 card says so and the request stays open: unlock it and try again, or enter the value.
 
-On web and desktop you can also paste into the composer while the card is open. When the paste is a
-single API key in a common format, on its own or as `NAME=value`, it goes into the card's empty hidden
-field instead of your message. You still choose whether to save it. Press **Ctrl+Shift+V**
-(**Cmd+Shift+V** on macOS) to paste into the message instead.
-
 The value never appears in the conversation. Most requests keep it from the agent too: syy3code
 passes it to the tool that needs it. When an agent has to run a command with the value, the card
 says so instead: the value goes into a private file that the agent's commands can read for about 24
@@ -71,10 +66,25 @@ hours.
 
 ## When you paste API keys
 
-On web and desktop, paste one key per line, on its own or as `NAME=value`. Recognized keys appear as chips. Other lines stay in the draft, so check them before sending. Detection covers common key formats, including OpenRouter, Anthropic, OpenAI and GitHub. It can miss unfamiliar formats and keys embedded in prose. Public variables such as `VITE_*` are skipped. Older servers paste everything as text.
+On web and desktop, paste one key per line, on its own or as `NAME=value`. Recognized keys appear as
+chips instead of text. Other lines stay in the draft, so check them before sending. Common key
+formats are recognized, including OpenRouter, Anthropic, OpenAI and GitHub. Unfamiliar formats and
+keys inside a sentence are not, and public variables such as `VITE_*` are skipped. Typed or dropped
+text is never checked, and older servers paste everything as text.
 
-- Select a chip to check the value, rename it or remove it. If two keys have the same name, rename one or choose **Replace existing** on the duplicate.
-- Choose **Secure key** or **Secure all** to save each key in a private file on the server. The agent can read the files for about 24 hours. Review your message before sending. It includes the names and file references. To switch machines, remove those references from the draft and secure the keys again on the new machine.
-- **Paste as is** puts the full key in your draft after confirmation. **Ctrl+Shift+V** (**Cmd+Shift+V** on macOS) skips detection entirely.
-- If the agent is asking for a secret, pasting a single key fills an empty hidden field on that request. You still choose whether to save it.
-- If a question requires a minimum number of selections, pasted keys stay in your thread draft. Review them after you answer the question.
+- **Secure key** or **Secure all** saves each key in a private file on the server. Your message then
+  carries only the name and the file's location. Agents can read the file for about 24 hours.
+- Select a chip to check the value, rename it or remove it. If two keys have the same name, rename
+  one or choose **Replace existing** on the duplicate.
+- **Paste as is** puts the full key in your draft after you confirm. **Ctrl+Shift+V**
+  (**Cmd+Shift+V** on macOS) skips detection entirely.
+- For a secret in any other format, type `/secret` or choose **Secret…** from the attach menu.
+- A secured key stays on its machine. To send the message from another machine, remove the key from
+  the draft and add it again there.
+
+If an agent is asking for a secret, pasting a single key fills the empty hidden field on its card
+instead. You still choose whether to save it.
+
+The file is private to the account that runs the server, not to one thread: any agent on that machine
+can read it if it has the location. Agents are told not to print the key, but nothing stops a command
+from doing so. Revoke a key you no longer trust.

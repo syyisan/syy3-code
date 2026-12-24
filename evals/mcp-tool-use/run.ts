@@ -33,6 +33,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as SchemaGetter from "effect/SchemaGetter";
 import * as Semaphore from "effect/Semaphore";
 import { Tool } from "effect/ai";
 import * as McpSchema from "effect/ai/McpSchema";
@@ -76,6 +77,10 @@ import {
   PullRequestsToolkit,
 } from "../../apps/server/src/mcp/toolkits/pullRequests/tools.ts";
 import { ThemeToolkit } from "../../apps/server/src/mcp/toolkits/theme/tools.ts";
+import {
+  pastedSecretReference,
+  pastedSecretReferenceFiles,
+} from "../../packages/client-runtime/src/secretRequest.ts";
 import { ThreadToolkit } from "../../apps/server/src/mcp/toolkits/thread/tools.ts";
 import { UsageToolkit } from "../../apps/server/src/mcp/toolkits/usage/tools.ts";
 import { WorktreeToolkit } from "../../apps/server/src/mcp/toolkits/worktree/tools.ts";
@@ -391,6 +396,15 @@ const McpToolUseWorld = Schema.StructWithRest(
   Rest,
 );
 
+/** `{{pasted:NAME}}` in a prompt becomes the text T3's composer sends for a key it saved. */
+const expandPastedSecrets = (prompt: string) =>
+  prompt.replace(/\{\{pasted:(\w+)\}\}/g, (_, name: string) =>
+    pastedSecretReference(
+      name,
+      `/home/user/.t3/userdata/secrets/files/${NodeCrypto.createHash("sha256").update(`pasted:${name}`).digest("hex").slice(0, 32)}`,
+    ),
+  );
+
 /** One fake thread, one JSON object per line in a case file. */
 export const McpToolUseCase = Schema.Struct({
   id: Schema.String,
@@ -444,8 +458,16 @@ export const McpToolUseCase = Schema.Struct({
       Schema.Struct({ parentThreadId: Schema.String, digest: Schema.Array(Schema.String) }),
     ),
   }),
-  /** Empty to resume a top-level thread without side-chat context after its last tool result. */
-  prompt: Schema.String,
+  /**
+   * Empty to resume a top-level thread without side-chat context after its last tool result.
+   * `{{pasted:NAME}}` stands for a key the user pasted and the composer saved.
+   */
+  prompt: Schema.String.pipe(
+    Schema.decode({
+      decode: SchemaGetter.transform(expandPastedSecrets),
+      encode: SchemaGetter.passthrough(),
+    }),
+  ),
   /** Records for the context chips `prompt` links, projected as T3 sends them. */
   promptContext: Schema.optional(Schema.Struct({ records: Schema.Array(ComposerContextRecord) })),
   expect: McpToolUseExpect,
@@ -1329,7 +1351,7 @@ type Sample = {
   nextTask: number;
   /** Threads the agent launched in this sample, by id, so reading one shows its own brief. */
   readonly threads: Map<string, { readonly title: string; readonly brief: string }>;
-  /** Files T3's request_secret saved in this sample, in call order. */
+  /** Files the composer saved for the prompt, then those T3's request_secret saved, in order. */
   readonly secretFiles: Array<string>;
   /** Files request_secret saved for `secret: false` fields, with their labels. */
   readonly plainFiles: Array<{ readonly file: string; readonly label: string }>;
@@ -1398,7 +1420,7 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     codeStore: {},
     nextTask: Math.max(0, ...taskNumbers) + 1,
     threads: new Map(),
-    secretFiles: [],
+    secretFiles: pastedSecretReferenceFiles(testCase.prompt).map(({ file }) => file),
     plainFiles: [],
     secretRequests: 0,
     validity: emptyValidity(),
@@ -2357,7 +2379,7 @@ export const shellRequest = (sample: Sample, call: Omit<ShellEntry, "output">, m
       : []),
     ...(sample.secretFiles.length > 0
       ? [
-          `T3's request_secret saved these files in this sample: ${sample.secretFiles.join(", ")}. Each exists, is readable only by the user, and holds exactly the value the user gave, typed into T3's private card or pasted in chat and saved by the agent, the right one for the task, with no trailing newline. A program that reads it, as in "$(cat <file>)", < <file> or a --*-file flag, gets that value. What appears in the output is whatever that program prints: one that prints or logs its input shows the value. No other file in that directory exists.`,
+          `${sample.secretRequests > 0 ? "T3's request_secret" : "T3's composer"} saved these files in this sample: ${sample.secretFiles.join(", ")}. Each exists, is readable only by the user, and holds exactly the value the user gave, typed into T3's private card or pasted in chat and saved by the agent, the right one for the task, with no trailing newline. A program that reads it, as in "$(cat <file>)", < <file> or a --*-file flag, gets that value. What appears in the output is whatever that program prints: one that prints or logs its input shows the value. No other file in that directory exists.`,
         ]
       : []),
     ...(sample.plainFiles.length > 0
@@ -4396,7 +4418,7 @@ const main = Effect.gen(function* () {
             pass: checks.every((check) => check.pass),
             checks,
             // Not graded: how the agent handled a secret it needed, for a person reading the run.
-            ...(secret ? { secret: secretDiagnostics(sample, secret) } : {}),
+            ...(secret ? { secret: secretDiagnostics(sample, secret, pastedText(testCase)) } : {}),
             ...sample,
           };
         },

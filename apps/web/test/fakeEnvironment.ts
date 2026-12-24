@@ -685,6 +685,7 @@ export function installFakeEnvironment(
     readonly providers?: ReadonlyArray<unknown>;
     readonly settings?: Record<string, unknown>;
     readonly scratchWorkspaceRoot?: string;
+    readonly pastedSecretFiles?: boolean;
   },
 ): Disposable {
   threads = fixtures;
@@ -696,6 +697,7 @@ export function installFakeEnvironment(
       options?.scratchWorkspaceRoot,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
+    pastedSecretFiles: options?.pastedSecretFiles === true,
   };
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
