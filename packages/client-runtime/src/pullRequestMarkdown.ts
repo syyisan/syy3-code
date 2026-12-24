@@ -261,6 +261,21 @@ export function splitPullRequestBody(
   return segments.map((segment) => withDefinitions(segment, leading));
 }
 
+function hasBacktickRun(text: string, length: number): boolean {
+  return (text.match(/`+/gu) ?? []).some((run) => run.length === length);
+}
+
+function paragraphHasBacktickRun(
+  lines: ReadonlyArray<string>,
+  from: number,
+  length: number,
+): boolean {
+  for (let index = from; index < lines.length && lines[index]!.trim() !== ""; index += 1) {
+    if (hasBacktickRun(lines[index]!, length)) return true;
+  }
+  return false;
+}
+
 /** `baseOffset` is where `body` starts in the whole body, so a table cell's edits write back. */
 function splitBodyAt(body: string, baseOffset: number): ReadonlyArray<PullRequestBodySegment> {
   const segments: PullRequestBodySegment[] = [];
@@ -300,12 +315,15 @@ function splitBodyAt(body: string, baseOffset: number): ReadonlyArray<PullReques
       continue;
     }
     const fenceMatch = FENCE_PATTERN.exec(line);
-    // ```` ```npm test``` ```` is a code span, not an opener that would flip every later fence.
-    // A span that runs past this line is left an opener, so its lines stay out of media.
+    // An info string cannot hold a backtick, so ```` ```npm test``` ```` is text, not an opener that
+    // would flip every later fence. A span that runs past this line still counts as an opener, so
+    // its lines stay out of media.
     const isInlineCode =
       openFence === null &&
       fenceMatch?.[1]![0] === "`" &&
-      (fenceMatch[2]!.match(/`+/gu) ?? []).some((run) => run.length === fenceMatch[1]!.length);
+      fenceMatch[2]!.includes("`") &&
+      (hasBacktickRun(fenceMatch[2]!, fenceMatch[1]!.length) ||
+        !paragraphHasBacktickRun(lines, index + 1, fenceMatch[1]!.length));
     if (fenceMatch !== null && !isInlineCode) {
       const fence = fenceMatch[1]!;
       // A fence closes only on the same marker, at least as long as the one that opened it,
