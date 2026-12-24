@@ -7689,14 +7689,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       // whole history back in when there are too few prompts to bound the read.
       yield* moveFirstItemToRun("run:bounded-sql-history:999");
       // Put more than a window of folded work after the short runs. Two windows of raw
-      // rows now contain less than one page of visible history.
+      // rows now contain less than one page of visible history. Tie the first command
+      // with the prompt, which must not be marked as folded work.
       yield* sql`
         INSERT INTO orchestration_v2_projection_turn_items (
           turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
         )
-        SELECT turn_item_id || ':work', thread_id, 'run:bounded-sql-history:1000', ordinal + 1000,
+        SELECT turn_item_id || ':work', thread_id, 'run:bounded-sql-history:1000', ordinal + 998,
           type, status, updated_at, json_set(payload_json, '$.id', turn_item_id || ':work',
-            '$.ordinal', ordinal + 1000, '$.runId', 'run:bounded-sql-history:1000')
+            '$.ordinal', ordinal + 998, '$.runId', 'run:bounded-sql-history:1000')
         FROM orchestration_v2_projection_turn_items
         WHERE thread_id = ${threadId} AND ordinal BETWEEN 2 AND 601
       `;
@@ -7705,7 +7706,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         [10, 999 - THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT],
       ] as const) {
         const windowStatements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
-        yield* projectionStore
+        const foldedWindow = yield* projectionStore
           .getThreadSnapshotWindow(threadId, {
             rowLimit: sqlPageLimit,
             userTurnLimit,
@@ -7749,9 +7750,20 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           )
           .run(discardThrough);
         assert.isAtMost(fullSteps, windowSteps() * 1.1);
+
+        assert.deepEqual(
+          foldedWindow.projection.turnItems
+            .filter((item) => item.ordinal >= 1000)
+            .map((item) => [item.type, item.ordinal, item.deferredWork?.itemCount]),
+          [
+            ["user_message", 1000, undefined],
+            ["command_execution", 1000, 600],
+            ["command_execution", 1599, undefined],
+          ],
+        );
       }
       yield* sql`DELETE FROM orchestration_v2_projection_turn_items
-        WHERE thread_id = ${threadId} AND ordinal > 1000`;
+        WHERE thread_id = ${threadId} AND turn_item_id LIKE '%:work'`;
       yield* moveFirstItemToRun(sharedRunId);
       yield* sql`
         UPDATE orchestration_v2_projection_turn_items
