@@ -6600,11 +6600,14 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           NodeCrypto.layer,
           Layer.mock(PullRequestService.PullRequestService)({
             detail: (input) =>
-              Effect.sync(() => states.get(input.number)!).pipe(
-                Effect.tap(() => Queue.offer(detailReads, input.number)),
+              Effect.sync(() => states.get(input.number)).pipe(
+                // Watches left by earlier tests are read too, and do not count here.
+                Effect.tap((state) =>
+                  state === undefined ? Effect.void : Queue.offer(detailReads, input.number),
+                ),
                 // Reads of an open pull request are slow, so the first sweep outlasts the merge.
                 Effect.tap((state) => (state === "open" ? Effect.sleep("1 second") : Effect.void)),
-                Effect.map((state) => ({
+                Effect.map((state = "open") => ({
                   ...watchedPullRequestDetail({
                     projectId,
                     number: input.number,
@@ -6624,8 +6627,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             // A fingerprint that never changes, so only a forced read sees an end.
             watchFingerprint: () => Effect.succeed({ status: "steady", remarks: "" }),
             invalidate: () => Effect.void,
-    changes: () => Effect.succeed(Stream.never),
-    withSharedProjectReads: (effect) => effect,
+            changes: () => Effect.succeed(Stream.never),
+            withSharedProjectReads: (effect) => effect,
           }),
           Layer.succeed(Orchestrator.OrchestratorV2, {
             ...orchestrator,
@@ -7793,10 +7796,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       yield* TestClock.adjust("10 minutes");
       yield* watch("again");
       yield* reactor.sweep;
-      assert.deepEqual(yield* summaries, [
-        "#13: new comments, stopped watching",
-        "#13: checks passed",
-      ]);
+      // The pass was told on this head before the rerun, so passing again is not news.
+      assert.deepEqual(yield* summaries, ["#13: new comments, stopped watching"]);
       yield* orchestrator.dispatch({
         type: "thread.pull-request.watch",
         commandId: CommandId.make("pr-watch-limit-end"),
@@ -9013,7 +9014,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         dispatchMode: { type: "start_immediately" },
       });
       const wakeMessageId = MessageId.make(`${threadId}-wake`);
-      const recordedWatch = { ...watch, headSha: "abc123", wakes: 1 };
+      const recordedWatch = { ...watch, headSha: "abc123", checksPending: false, wakes: 1 };
       yield* orchestrator.dispatch({
         type: "thread.pull-request-watch.sync",
         commandId: CommandId.make(`${threadId}-wake`),

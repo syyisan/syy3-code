@@ -269,7 +269,7 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
               .map((thread) => ({
                 id: thread.id,
                 projectId: thread.projectId,
-                lineage: {
+                lineage: thread.lineage ?? {
                   parentThreadId: null,
                   relationshipToParent: null,
                   rootThreadId: thread.id,
@@ -1565,7 +1565,7 @@ describe("PullRequestSyncReactor", () => {
       const parentId = ThreadId.make("parent");
       const inherited = makeLink(9, null, { linkedAt: "2026-08-10T00:00:00.000Z" });
       const fixture = yield* makeHarness({
-        threads: [
+        snapshot: makeSnapshot([
           makeThread("parent", {
             settledOverride: "settled",
             settledAt: "2026-08-21T00:00:00.000Z",
@@ -1581,7 +1581,7 @@ describe("PullRequestSyncReactor", () => {
             },
             pullRequests: [inherited],
           }),
-        ],
+        ]),
         summary: (input) =>
           Effect.fail(
             new PullRequestOperationError({
@@ -1616,7 +1616,7 @@ describe("PullRequestSyncReactor", () => {
         wakes: 0,
       };
       const fixture = yield* makeHarness({
-        threads: [
+        snapshot: makeSnapshot([
           makeThread("parent", {
             settledOverride: "settled",
             settledAt: "2026-08-21T00:00:00.000Z",
@@ -1636,7 +1636,7 @@ describe("PullRequestSyncReactor", () => {
               makeLink(11, null, { linkedAt: "2026-08-16T00:00:00.000Z" }),
             ],
           }),
-        ],
+        ]),
       });
 
       yield* Effect.gen(function* () {

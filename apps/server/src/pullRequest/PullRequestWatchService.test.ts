@@ -262,22 +262,16 @@ describe("PullRequestWatchService", () => {
   );
 
   it.effect("watches and unwatches a PR named by number alone in the project's repository", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const harness = yield* makeHarness();
-        expect(yield* harness.setWatching(true, { number: 9 })).toMatchObject({
-          host: "github.com",
-          repository: "t3tools/t3code",
-          number: 9,
-          watching: true,
-        });
-        expect(yield* harness.setWatching(false, { number: 9 })).toMatchObject({
-          repository: "t3tools/t3code",
-          number: 9,
-          wasWatching: true,
-        });
-      }),
-    ),
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      yield* harness.setWatching(true, { number: 9 });
+      yield* harness.setWatching(false, { number: 9 });
+      const key = { host: "github.com", repository: "t3tools/t3code", number: 9 };
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        { ...key, watching: true },
+        { ...key, watching: false },
+      ]);
+    }),
   );
 
   it.effect("reports merged PRs without watching and keeps an active watch usable offline", () =>

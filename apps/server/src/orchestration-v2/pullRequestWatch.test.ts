@@ -576,9 +576,10 @@ describe("evaluatePullRequestWatch", () => {
       noRemarks,
     );
     assert.isFalse(blocked.next.passed);
+    // The pass was already told on this head.
     assert.deepEqual(
       evaluatePullRequestWatch(blocked.next, detail({ checks: [bot] }), noRemarks).changes,
-      [{ kind: "checks-passed", count: 1, required: false }],
+      [],
     );
   });
 
