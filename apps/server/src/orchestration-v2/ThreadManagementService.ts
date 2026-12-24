@@ -1549,19 +1549,23 @@ const make = Effect.gen(function* () {
       ) {
         return { resultRun: latestRun(records), runs: records.runs };
       }
+      // A restart ends the run that asked, but its question still waits for an answer.
+      const questionRun =
+        progress.resultRun !== undefined &&
+        (yield* orchestrator
+          .recoveredQuestionPending(input.threadId, progress.resultRun, all.runtimeRequests)
+          .pipe(Effect.mapError(loadError)))
+          ? progress.resultRun
+          : undefined;
+      if (questionRun !== undefined) {
+        watchRunInterrupt(questionRun);
+        return { resultRun: undefined, runs: records.runs, questionRun };
+      }
       if (progress.state !== "result_available" || progress.resultRun === undefined)
         return { resultRun: undefined, runs: records.runs };
       // The thread-wide check would count the runs left out above, so check the kept runs from
       // the result on, as that check does.
       const resultRun = progress.resultRun;
-      if (
-        yield* orchestrator
-          .recoveredQuestionPending(input.threadId, resultRun, all.runtimeRequests)
-          .pipe(Effect.mapError(loadError))
-      ) {
-        watchRunInterrupt(resultRun);
-        return { resultRun: undefined, runs: records.runs };
-      }
       if (dropped.size === 0) {
         const pending = yield* orchestrator
           .delegatedTaskResultPending(input.threadId, undefined, watchContinuation)
@@ -1587,29 +1591,35 @@ const make = Effect.gen(function* () {
     });
     const blockingQuestions = Effect.fnUntraced(function* (
       runs: ReadonlyArray<OrchestrationV2Run>,
+      questionRun?: OrchestrationV2Run,
     ) {
       const active = runs.filter(
         (run) => !isTerminalRunStatus(run.status) && run.status !== "queued",
       );
-      if (active.length === 0) return [];
+      if (active.length === 0 && questionRun === undefined) return [];
       const { runtimeRequests } = yield* getProjectThreadRecords(input, ["runtimeRequests"], {
         runtimeRequestStatuses: ["pending"],
       });
       const questions = runtimeRequests.filter(
-        (request) => request.kind === "user_input" && request.responseCapability.type === "live",
+        (request) =>
+          request.kind === "user_input" &&
+          (request.responseCapability.type === "live" ||
+            (questionRun !== undefined && request.responseCapability.type === "message")),
       );
       const ids: RuntimeRequestId[] = [];
       if (questions.length > 0) {
         const { nodes } = yield* getProjectThreadRecords(input, ["nodes"], {
           nodeIds: questions.map((question) => question.nodeId),
         });
-        const activeNodes = new Set(
-          nodes
-            .filter((node) => active.some((run) => run.id === node.runId))
-            .map((node) => node.id),
-        );
+        const runByNode = new Map(nodes.map((node) => [node.id, node.runId]));
         for (const question of questions) {
-          if (activeNodes.has(question.nodeId)) ids.push(question.id);
+          const runId = runByNode.get(question.nodeId);
+          if (
+            question.responseCapability.type === "live"
+              ? active.some((run) => run.id === runId)
+              : questionRun?.id === runId
+          )
+            ids.push(question.id);
         }
       }
       return ids.toSorted();
@@ -1626,7 +1636,10 @@ const make = Effect.gen(function* () {
             ? yield* delegatedWorkResult(current.run)
             : undefined;
         if (input.questionCursor !== undefined && !current.held) {
-          const pendingQuestionRequestIds = yield* blockingQuestions(work?.runs ?? [current.run]);
+          const pendingQuestionRequestIds = yield* blockingQuestions(
+            work?.runs ?? [current.run],
+            work?.questionRun,
+          );
           if (canonicalJsonDigest(pendingQuestionRequestIds) !== input.questionCursor) {
             return { ...current, settled: true, resultRun: undefined, pendingQuestionRequestIds };
           }

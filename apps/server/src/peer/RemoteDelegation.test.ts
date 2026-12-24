@@ -3184,6 +3184,170 @@ it.effect("a linked question wakes its parent once and an answer withdraws the q
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("a linked question outlives a restart there, and its answer brings the result", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, started, remoteThreadId } = yield* followUpsBehindEachOther(false, true);
+      const run = (yield* a.orchestrator.getThreadProjection(remoteThreadId)).runs[0]!;
+      const nodeId = run.rootNodeId!;
+      const now = yield* DateTime.now;
+      const requestEvent = (
+        name: string,
+        capability: "live" | "message",
+        status: "pending" | "resolved" = "pending",
+      ) =>
+        ({
+          id: EventId.make(`event:${name}:${capability}:${status}`),
+          type: "runtime-request.updated",
+          threadId: remoteThreadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: {
+            id: RuntimeRequestId.make(`request:${name}`),
+            nodeId,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status,
+            responseCapability:
+              capability === "live"
+                ? { type: "live", providerSessionId: ProviderSessionId.make("session:box") }
+                : { type: "message" },
+            createdAt: now,
+            resolvedAt: status === "resolved" ? now : null,
+          },
+        }) as const;
+      const wakeFor = (name: string) =>
+        a.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "message.updated",
+          })
+          .pipe(
+            Stream.filterMap(({ event }) =>
+              event.type === "message.updated" && event.payload.text.includes(`request:${name}`)
+                ? Result.succeed(event.payload.id)
+                : Result.failVoid,
+            ),
+            Stream.runHead,
+            Effect.map(Option.getOrThrow),
+          );
+      const withdrawn = (messageId: MessageId) =>
+        a.orchestrator
+          .streamStoredEventsFrom({
+            threadId: parentThreadId,
+            afterSequence: 0,
+            eventType: "run.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.userMessageId === messageId &&
+                event.payload.status === "cancelled",
+            ),
+            Stream.runHead,
+          );
+      yield* a.sink.write({
+        events: [
+          {
+            id: EventId.make("event:question-item"),
+            type: "turn-item.updated",
+            threadId: remoteThreadId,
+            runId: run.id,
+            nodeId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("turn-item:question"),
+              type: "user_input_request",
+              threadId: remoteThreadId,
+              runId: run.id,
+              nodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "waiting",
+              title: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+              requestId: RuntimeRequestId.make("request:node-version"),
+              questions: [
+                {
+                  id: "version",
+                  header: "Version",
+                  question: "Which Node version?",
+                  options: [],
+                },
+              ],
+            },
+          },
+          requestEvent("node-version", "live"),
+        ],
+      });
+      const wake = yield* wakeFor("node-version");
+
+      // The restart there cuts the run. A second question shows when the parent has looked again.
+      yield* a.sink.write({
+        events: [
+          requestEvent("node-version", "message"),
+          requestEvent("package-manager", "message"),
+          {
+            id: EventId.make("event:cut-by-restart"),
+            type: "run.updated",
+            threadId: remoteThreadId,
+            runId: run.id,
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            payload: { ...run, status: "cancelled", startedAt: now, completedAt: now },
+          },
+        ],
+      });
+      const next = yield* Effect.raceFirst(
+        wakeFor("package-manager").pipe(Effect.as("second question")),
+        withdrawn(wake).pipe(Effect.as("first question withdrawn")),
+      );
+      expect(next).toBe("second question");
+      const asked = yield* a.orchestrator.getThreadProjection(parentThreadId);
+      expect(asked.runs.find((candidate) => candidate.userMessageId === wake)?.status).toBe(
+        "queued",
+      );
+      expect(asked.subagents.find((task) => task.id === started)?.result).toBeNull();
+
+      yield* a.sink.write({ events: [requestEvent("package-manager", "message", "resolved")] });
+      yield* a.orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("command:answer:node-version"),
+        threadId: remoteThreadId,
+        requestId: RuntimeRequestId.make("request:node-version"),
+        answers: { version: "24" },
+      });
+      yield* withdrawn(wake);
+      const answerRun = (yield* a.orchestrator.getThreadProjection(remoteThreadId)).runs.find(
+        (candidate) =>
+          candidate.userMessageId === MessageId.make("async-answer:request:node-version"),
+      )!;
+      yield* a.sink.write({
+        events: [
+          {
+            id: EventId.make("event:answer-run-ended"),
+            type: "run.updated",
+            threadId: remoteThreadId,
+            runId: answerRun.id,
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            payload: { ...answerRun, status: "completed", startedAt: now, completedAt: now },
+          },
+        ],
+      });
+      expect(yield* taskResult(a, started)).toMatchObject({ status: "completed" });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect(
   "cancelling a queued remote task leaves the rest of the queue unheld after a failed read",
   () =>

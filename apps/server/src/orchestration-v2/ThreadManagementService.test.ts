@@ -1,6 +1,7 @@
 import { expect, it, vi } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
+  canonicalJsonDigest,
   CommandId,
   EnvironmentId,
   EventId,
@@ -19,6 +20,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -2186,6 +2188,72 @@ it.effect("waitForThread keeps waiting on a recovered question until its run is 
     yield* Deferred.succeed(stopped, undefined);
     expect(yield* Fiber.join(fiber)).toMatchObject({ timedOut: false, resultRun: { id: runId } });
   }),
+);
+
+it.effect.each(["already known", "new to the caller"] as const)(
+  "waitForThread still lists the question of a run its server's restart cut (%s)",
+  (scenario) =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:thread-management:cut-question");
+      const threadId = ThreadId.make("thread:thread-management:cut-question");
+      const runId = RunId.make("run:thread-management:cut-question");
+      const requestId = RuntimeRequestId.make("request:cut-question");
+      const known = scenario === "already known";
+      const waiting = yield* Deferred.make<void>();
+      const layerTest = ThreadManagementService.layer.pipe(
+        Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            getThreadEventSequence: () => Effect.succeed(0),
+            restartContinuationPending: () => Effect.succeed(false),
+            recoveredQuestionPending: (_threadId, run) => Effect.succeed(run.id === runId),
+            awaitRunInterrupt: () =>
+              Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Effect.never)),
+            streamStoredEventsFrom: () => Stream.never,
+            getThreadRecords: () =>
+              Effect.succeed({
+                thread: { id: threadId, projectId, deletedAt: null },
+                runs: [{ id: runId, ordinal: 1, status: "cancelled", startedAt: "started" }],
+                messages: [],
+                subagents: [],
+                providerThreads: [],
+                runtimeRequests: [
+                  { id: requestId, nodeId: "node:cut" },
+                  { id: "request:earlier-run", nodeId: "node:earlier" },
+                ].map((request) => ({
+                  ...request,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: { type: "message" },
+                })),
+                nodes: [
+                  { id: "node:cut", runId },
+                  { id: "node:earlier", runId: "run:earlier" },
+                ],
+              } as unknown as OrchestrationV2ThreadProjection),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(layerReceiptsTest),
+      );
+      const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+        Effect.provide(layerTest),
+      );
+      const outcome = yield* Effect.raceFirst(
+        service
+          .waitForThread({
+            projectId,
+            threadId,
+            runId,
+            timeoutMs: 60 * 60 * 1_000,
+            untilDelegatedWorkSettled: true,
+            questionCursor: canonicalJsonDigest(known ? [requestId] : []),
+          })
+          .pipe(Effect.map((result) => result.pendingQuestionRequestIds)),
+        Deferred.await(waiting).pipe(Effect.as("still waiting" as const)),
+      );
+      expect(outcome).toEqual(known ? "still waiting" : [requestId]);
+    }),
 );
 
 it.effect("waitForThread on a cut run waits for the answer to its question", () =>
