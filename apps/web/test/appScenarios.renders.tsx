@@ -7,6 +7,7 @@ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environ
 import {
   CALM_HOST_PRESSURE,
   NodeId,
+  ProviderInstanceId,
   RuntimeRequestId,
   TurnItemId,
   type HostPressure,
@@ -335,6 +336,7 @@ it("app-stream-tool-calls", async () => {
         await act(() =>
           emitThreadEvent(TOOLS, { type: "turn-item.updated", payload: command(index, status) }),
         );
+        await eventSettled();
       }
     }
   });
@@ -450,11 +452,27 @@ it("app-type-in-composer", async () => {
     await userEvent.type(editor, TYPED_TEXT);
     await expect.element(editor).toHaveTextContent(TYPED_TEXT);
   });
-  // The footer controls re-render for the first character only, not per keystroke.
-  expect(counted.components.ComposerControlsBar).toBe(1);
+  // The footer controls show nothing of the prompt, so typing does not reach them.
+  expect(counted.components.ComposerControlsBar).toBeUndefined();
   // The open thread's row shows no draft mark, so its draft does not reach the row.
   expect(counted.components.SidebarThreadRow).toBeUndefined();
   await report("app-type-in-composer", [counted]);
+  // The draft fields they do show still reach them.
+  const pickModel = (model: string) =>
+    act(() =>
+      useComposerDraftStore
+        .getState()
+        .setModelSelection(
+          scopeThreadRef(ENVIRONMENT_ID, A),
+          { instanceId: ProviderInstanceId.make("codex"), model },
+          { explicit: true },
+        ),
+    );
+  await expect.element(page.getByRole("button", { name: /^GPT-5\.4/ })).toBeVisible();
+  await pickModel("gpt-5.5");
+  await expect.element(page.getByRole("button", { name: /^GPT-5\.5/ })).toBeVisible();
+  await pickModel("gpt-5.4");
+  await expect.element(page.getByRole("button", { name: /^GPT-5\.4/ })).toBeVisible();
   const draftMark = page.getByTestId(`sidebar-draft-indicator-${A}`);
   await expect.element(draftMark).not.toBeInTheDocument();
   await goToThread(router, B)();
