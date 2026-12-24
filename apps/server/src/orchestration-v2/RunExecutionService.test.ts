@@ -3833,7 +3833,10 @@ it.effect("does not interrupt a provider when ingestion fails before the root tu
   }),
 );
 
-it.effect("interrupts a provider turn that starts after Stop settled its attempt", () =>
+it.effect.each([
+  { by: "Stop", reason: "Stopped by the user", restart: true },
+  { by: "a steer", reason: undefined, restart: undefined },
+])("interrupts a provider turn that starts after $by settled its attempt", ({ reason, restart }) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
     const key = "turn-after-stop";
@@ -3844,6 +3847,8 @@ it.effect("interrupts a provider turn that starts after Stop settled its attempt
     yield* captureRootRunTermination({
       key,
       initialProviderTurnId: null,
+      closeSessionOnStop: true,
+      loadRunInterruptReason: () => Effect.succeed(reason),
       shouldFinalizeRun: () => Ref.get(stopped).pipe(Effect.map((value) => !value)),
       shouldStartProviderTurn: () => Ref.get(stopped).pipe(Effect.map((value) => !value)),
       // Stop commits while the provider accepts the prompt.
@@ -3884,6 +3889,7 @@ it.effect("interrupts a provider turn that starts after Stop settled its attempt
     const call = yield* Deferred.await(interrupted);
     assert.equal(call.providerTurnId, ids.rootProviderTurnId);
     assert.equal(call.providerThread.id, ids.providerThreadId);
+    assert.equal(call.requestRuntimeRestart, restart);
   }),
 );
 
@@ -4129,6 +4135,7 @@ function captureRootRunTermination(input: {
   >;
   readonly startTurn?: ProviderAdapter.ProviderAdapterV2SessionRuntime["startTurn"];
   readonly interruptTurn?: ProviderAdapter.ProviderAdapterV2SessionRuntime["interruptTurn"];
+  readonly closeSessionOnStop?: true;
   readonly messageText?: string;
   readonly initialProviderTurnId?: ProviderTurnId | null;
   readonly onStartFailure?: (
@@ -4321,6 +4328,7 @@ function captureRootRunTermination(input: {
           }),
           startTurn: input.startTurn ?? (() => Effect.void),
           interruptTurn: input.interruptTurn ?? (() => Effect.void),
+          ...(input.closeSessionOnStop ? { closeSessionOnStop: true as const } : {}),
           hasPendingBackgroundWorkForThread: input.hasPendingBackgroundWorkForThread,
         } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
         run: {
