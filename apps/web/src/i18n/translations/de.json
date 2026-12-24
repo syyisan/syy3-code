@@ -13982,7 +13982,7 @@
   "35dcb68ee66168d6": "Die Aufnahme wurde verworfen, weil ihr Textfeld geschlossen wurde oder nicht mehr verfügbar ist.",
   "903901dda10fc6a1": "Dieser Thread ist nicht mehr gelöscht.",
   "be209467688d5b3d": "Die ursprüngliche Unterhaltung wurde nicht gefunden.",
-  "026bba03f25664c4": "Das Löschen ist noch nicht abgeschlossen, oder ein Fork zeigt diesen Thread noch an.",
+  "cfd4a22dbcfe608e": "Das Löschen ist noch nicht abgeschlossen, ein Fork zeigt diesen Thread noch an, oder die Datei-Snapshots von vor dem Löschen konnten nicht entfernt werden.",
   "f330774faeacc532": "Ein anderer Thread setzt diese Unterhaltung bereits fort.",
   "e150050a05754fa7": "Gelöschte Threads in {project}",
   "b41134716c9fe257": "{title} wiederhergestellt",

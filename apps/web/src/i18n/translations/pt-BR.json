@@ -13983,7 +13983,7 @@
   "35dcb68ee66168d6": "A gravação foi descartada porque o campo de texto foi fechado ou ficou indisponível.",
   "903901dda10fc6a1": "Esta thread não está mais excluída.",
   "be209467688d5b3d": "A conversa original não foi encontrada.",
-  "026bba03f25664c4": "A exclusão não terminou ou um fork ainda mostra esta thread.",
+  "cfd4a22dbcfe608e": "A exclusão não terminou, um fork ainda mostra esta thread ou não foi possível remover os snapshots de arquivos anteriores à exclusão.",
   "f330774faeacc532": "Outra thread já dá continuidade a esta conversa.",
   "e150050a05754fa7": "Threads excluídas em {project}",
   "b41134716c9fe257": "{title} restaurada",

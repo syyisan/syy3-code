@@ -989,38 +989,45 @@ it.effect("restores after the thread's worktree is gone, clearing its repository
   }).pipe(Effect.scoped, Effect.provide(layerCheckpointWorkspace)),
 );
 
+/** A deleted import whose run left a record of the repository in its worktree. */
+const deletedWithRepository = Effect.fn(function* (sessionId: string) {
+  const test = yield* checkpointWorkspace(sessionId);
+  const { fs, path, nested, threadId } = test;
+  const sink = yield* EventSink.EventSinkV2;
+  const importer = yield* makeImporter(
+    [test.source],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { root: test.root, checkpoints: test.checkpoints },
+  );
+  yield* importer.run;
+  yield* fs.writeFileString(path.join(nested, "file.txt"), "uncommitted\n");
+  const { scope, thread } = yield* test.runOnce(test.worktree, Effect.void);
+  const [repository] = yield* test.checkpoints.repositoryScopes({ rootScope: scope, ...thread });
+  yield* sink.write({
+    events: [
+      {
+        id: EventId.make("repository-scope"),
+        type: "checkpoint-scope.created",
+        threadId,
+        nodeId: scope.nodeId!,
+        occurredAt: now,
+        payload: repository!,
+      },
+    ],
+  });
+  yield* deleteThread(threadId, "deletion");
+  return { ...test, importer };
+});
+
 it.effect("does not restore a thread while a repository's old snapshots cannot be cleared", () =>
   Effect.gen(function* () {
-    const test = yield* checkpointWorkspace("repository-unreadable");
-    const { fs, path, nested, threadId } = test;
+    const test = yield* deletedWithRepository("repository-unreadable");
+    const { fs, path, nested, threadId, importer } = test;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const sink = yield* EventSink.EventSinkV2;
-    const importer = yield* makeImporter(
-      [test.source],
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      { root: test.root, checkpoints: test.checkpoints },
-    );
-    yield* importer.run;
-    yield* fs.writeFileString(path.join(nested, "file.txt"), "uncommitted\n");
-    const { scope, thread } = yield* test.runOnce(test.worktree, Effect.void);
-    const [repository] = yield* test.checkpoints.repositoryScopes({ rootScope: scope, ...thread });
-    yield* sink.write({
-      events: [
-        {
-          id: EventId.make("repository-scope"),
-          type: "checkpoint-scope.created",
-          threadId,
-          nodeId: scope.nodeId!,
-          occurredAt: now,
-          payload: repository!,
-        },
-      ],
-    });
-    yield* deleteThread(threadId, "deletion");
     const rows = yield* test.checkpointRows;
 
     // As a deinitialized submodule: Git answers from the enclosing repository instead.
@@ -1035,6 +1042,22 @@ it.effect("does not restore a thread while a repository's old snapshots cannot b
     expect(yield* test.refs(nested)).toContain("ordinal/0");
     expect(yield* importer.restore(threadId)).toEqual({ threadId });
     expect(yield* test.refs(nested)).toBe("");
+  }).pipe(Effect.scoped, Effect.provide(layerCheckpointWorkspace)),
+);
+
+it.effect("restores a thread whose repository folder is gone, with its root scope cleaned", () =>
+  Effect.gen(function* () {
+    const { fs, nested, threadId, importer, checkpointRows } =
+      yield* deletedWithRepository("repository-removed");
+    const sql = yield* SqlClient.SqlClient;
+    // Storage cleanup drops the root scope once its refs are gone, and keeps this one for good.
+    yield* sql`
+      DELETE FROM orchestration_v2_projection_checkpoint_scopes
+      WHERE json_type(payload_json, '$.repositoryPath') IS NULL
+    `;
+    yield* fs.remove(nested, { recursive: true });
+    expect(yield* importer.restore(threadId)).toEqual({ threadId });
+    expect(yield* checkpointRows).toBe(0);
   }).pipe(Effect.scoped, Effect.provide(layerCheckpointWorkspace)),
 );
 

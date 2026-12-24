@@ -13995,7 +13995,7 @@
   "35dcb68ee66168d6": "The recording was discarded because its text field was closed or became unavailable.",
   "903901dda10fc6a1": "This thread is no longer deleted.",
   "be209467688d5b3d": "The original conversation was not found.",
-  "026bba03f25664c4": "The deletion has not finished, or a fork still shows this thread.",
+  "cfd4a22dbcfe608e": "The deletion has not finished, a fork still shows this thread, or the file snapshots from before the deletion could not be removed.",
   "f330774faeacc532": "Another thread already continues this conversation.",
   "e150050a05754fa7": "Deleted threads in {project}",
   "b41134716c9fe257": "Restored {title}",

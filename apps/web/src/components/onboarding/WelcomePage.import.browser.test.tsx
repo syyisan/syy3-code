@@ -707,7 +707,8 @@ it("restores one deleted thread, and says why another cannot come back", async (
   expect(addToast).toHaveBeenLastCalledWith(
     expect.objectContaining({
       type: "error",
-      description: "The deletion has not finished, or a fork still shows this thread.",
+      description:
+        "The deletion has not finished, a fork still shows this thread, or the file snapshots from before the deletion could not be removed.",
     }),
   );
   expect(pageText()).toContain("Add tests");

@@ -13979,7 +13979,7 @@
   "35dcb68ee66168d6": "La grabación se descartó porque su campo de texto se cerró o dejó de estar disponible.",
   "903901dda10fc6a1": "Este hilo ya no está eliminado.",
   "be209467688d5b3d": "No se encontró la conversación original.",
-  "026bba03f25664c4": "La eliminación no ha terminado o una bifurcación todavía muestra este hilo.",
+  "cfd4a22dbcfe608e": "La eliminación no ha terminado, una bifurcación todavía muestra este hilo o no se pudieron eliminar las instantáneas de archivos anteriores a la eliminación.",
   "f330774faeacc532": "Otro hilo ya continúa esta conversación.",
   "e150050a05754fa7": "Hilos eliminados en {project}",
   "b41134716c9fe257": "Se restauró {title}",

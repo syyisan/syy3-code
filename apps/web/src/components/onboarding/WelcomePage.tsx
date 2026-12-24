@@ -2018,7 +2018,9 @@ const RESTORE_FAILURE_MESSAGES: Record<AgentSessionRestoreError["reason"], strin
   "not-deleted": msg("This thread is no longer deleted."),
   "transcript-missing": msg("The original conversation was not found."),
   "worktree-missing": msg("The folder this thread worked in no longer exists."),
-  "still-deleting": msg("The deletion has not finished, or a fork still shows this thread."),
+  "still-deleting": msg(
+    "The deletion has not finished, a fork still shows this thread, or the file snapshots from before the deletion could not be removed.",
+  ),
   "in-use": msg("Another thread already continues this conversation."),
 };
 const isRestoreError = Schema.is(AgentSessionRestoreError);

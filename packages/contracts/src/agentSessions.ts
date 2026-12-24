@@ -118,7 +118,8 @@ const RESTORE_FAILURES = {
   "not-deleted": "is not a deleted import of this project",
   "transcript-missing": "has no recent transcript to restore from",
   "worktree-missing": "ran in a worktree that no longer exists",
-  "still-deleting": "is still being deleted, or a fork still shows it",
+  "still-deleting":
+    "is still being deleted, a fork still shows it, or its file snapshots from before the deletion could not be removed",
   "in-use": "belongs to a session another thread already uses",
 } as const;
 

@@ -13983,7 +13983,7 @@
   "35dcb68ee66168d6": "L’enregistrement a été abandonné car son champ de texte a été fermé ou n’est plus disponible.",
   "903901dda10fc6a1": "Ce fil n’est plus supprimé.",
   "be209467688d5b3d": "La conversation d’origine est introuvable.",
-  "026bba03f25664c4": "La suppression n’est pas terminée, ou un fork affiche encore ce fil.",
+  "cfd4a22dbcfe608e": "La suppression n’est pas terminée, un fork affiche encore ce fil, ou les instantanés de fichiers antérieurs à la suppression n’ont pas pu être supprimés.",
   "f330774faeacc532": "Un autre fil poursuit déjà cette conversation.",
   "e150050a05754fa7": "Fils supprimés dans {project}",
   "b41134716c9fe257": "{title} restauré",

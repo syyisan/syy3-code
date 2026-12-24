@@ -1349,12 +1349,12 @@ export const layer: Layer.Layer<
           if (repositoryPath === null) continue;
           if (yield* fileSystem.exists(path.join(cwd, ".git"))) {
             folders.add(cwd);
-          } else if (oldRoot === undefined || oldRootExists) {
+          } else if (yield* fileSystem.exists(cwd)) {
             // Git would answer from an enclosing repository, and a deinitialized submodule keeps
             // its refs for when it returns.
             return false;
           } else if (yield* fileSystem.exists(path.join(repositoryPath, ".git"))) {
-            // The worktree is gone; the repository it was a checkout of still has the refs.
+            // The checkout is gone; the repository it was made from still has the refs.
             folders.add(repositoryPath);
           }
         }

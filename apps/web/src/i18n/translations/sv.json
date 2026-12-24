@@ -13991,7 +13991,7 @@
   "35dcb68ee66168d6": "Inspelningen kasserades eftersom textfältet stängdes eller blev otillgängligt.",
   "903901dda10fc6a1": "Den här tråden är inte längre borttagen.",
   "be209467688d5b3d": "Den ursprungliga konversationen hittades inte.",
-  "026bba03f25664c4": "Borttagningen är inte klar, eller så visar en fork fortfarande tråden.",
+  "cfd4a22dbcfe608e": "Borttagningen är inte klar, en fork visar fortfarande tråden eller så gick det inte att ta bort filögonblicksbilderna från före borttagningen.",
   "f330774faeacc532": "En annan tråd fortsätter redan den här konversationen.",
   "e150050a05754fa7": "Borttagna trådar i {project}",
   "b41134716c9fe257": "{title} har återställts",

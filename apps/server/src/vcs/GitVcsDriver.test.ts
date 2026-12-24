@@ -4045,6 +4045,36 @@ it.effect("deletes checkpoint refs without walking submodules in a repository th
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect.each([false, true])(
+  "clears checkpoint refs beside a clone that .gitmodules does not name (submodule too: %s)",
+  (withSubmodule) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-gitlink-" });
+      const { git } = yield* makeCheckpointFixture(driver, cwd);
+      const clones = withSubmodule ? ["plain", "library"] : ["plain"];
+      yield* git(["clone", "--no-hardlinks", ".", "plain"]);
+      yield* git(["add", "plain"]);
+      if (withSubmodule) {
+        const url = path.join(cwd, "plain");
+        yield* git(["-c", "protocol.file.allow=always", "submodule", "add", url, "library"]);
+      }
+      const folders = [cwd, ...clones.map((clone) => path.join(cwd, clone))];
+      const prefix = "refs/t3/checkpoints/cleared";
+      const inFolder = (folder: string, args: ReadonlyArray<string>) =>
+        driver.execute({ operation: "test", cwd: folder, args });
+      for (const folder of folders) {
+        yield* inFolder(folder, ["update-ref", `${prefix}/ordinal/0`, "HEAD"]);
+      }
+      yield* driver.checkpoints.clearCheckpointRefs({ cwd, prefixes: [prefix] });
+      for (const folder of folders) {
+        assert.strictEqual((yield* inFolder(folder, ["for-each-ref", "refs/t3"])).stdout, "");
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("clears every checkpoint ref below a prefix, and fails when one stays", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
