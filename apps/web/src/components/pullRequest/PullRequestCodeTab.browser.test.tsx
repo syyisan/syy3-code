@@ -203,31 +203,36 @@ function setup({ paged }: { paged: boolean }) {
   mocks.diffCommits = [];
   mocks.viewedPaths = null;
   mocks.viewedListeners.clear();
+  // The tab remembers folds and scroll per pull request for the session; each test starts fresh.
+  const environmentId = EnvironmentId.make(expect.getState().currentTestName ?? "environment");
+  return { environmentId, tab: tabIn(environmentId) };
 }
 
-const tab = (
-  refreshToken: number,
-  revealRequest: { readonly path: string; readonly nonce: number } | null = null,
-  revealUrl?: string,
-  onRevealSettled?: (url: string) => void,
-) => (
-  <PullRequestCodeTab
-    scrollerRef={() => {}}
-    environmentId={EnvironmentId.make("environment")}
-    reference={detail}
-    detail={detail}
-    selectedCommitOid={null}
-    onSelectedCommitChange={() => {}}
-    onRefresh={() => {}}
-    refreshToken={refreshToken}
-    revealRequest={revealRequest}
-    revealUrl={revealUrl}
-    onRevealSettled={onRevealSettled}
-  />
-);
+const tabIn =
+  (environmentId: EnvironmentId) =>
+  (
+    refreshToken: number,
+    revealRequest: { readonly path: string; readonly nonce: number } | null = null,
+    revealUrl?: string,
+    onRevealSettled?: (url: string) => void,
+  ) => (
+    <PullRequestCodeTab
+      scrollerRef={() => {}}
+      environmentId={environmentId}
+      reference={detail}
+      detail={detail}
+      selectedCommitOid={null}
+      onSelectedCommitChange={() => {}}
+      onRefresh={() => {}}
+      refreshToken={refreshToken}
+      revealRequest={revealRequest}
+      revealUrl={revealUrl}
+      onRevealSettled={onRevealSettled}
+    />
+  );
 
 it("keeps the diff after a refresh that brings back the same page", async () => {
-  setup({ paged: false });
+  const { tab } = setup({ paged: false });
   const container = document.createElement("div");
   container.className = "flex h-[700px] w-[900px]";
   await using screen = await render(tab(0), { container });
@@ -242,7 +247,7 @@ it("keeps the diff after a refresh that brings back the same page", async () => 
 });
 
 it("restores saved Viewed folds, follows cleared marks, and allows explicit expansion", async () => {
-  setup({ paged: false });
+  const { tab } = setup({ paged: false });
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: false });
   using _preferences = {
     [Symbol.dispose]() {
@@ -280,16 +285,17 @@ it("restores saved Viewed folds, follows cleared marks, and allows explicit expa
   await screen.getByRole("button", { name: "Expand all files", exact: true }).click();
   await expect.element(screen.getByText("three()", { exact: true })).toBeVisible();
 
+  // A remount, as after a thread switch, keeps the folds the reader left.
   await screen.rerender(<div />);
   await screen.rerender(tab(1));
   await expect
-    .element(screen.getByRole("button", { name: "Expand diff", exact: true }))
-    .toHaveAttribute("aria-expanded", "false");
+    .element(screen.getByRole("button", { name: "Collapse diff", exact: true }))
+    .toHaveAttribute("aria-expanded", "true");
 });
 
 // regression: #13279 a Viewed answer that lands after a link reveals a file must not fold it
 it("keeps a revealed file open when its Viewed mark loads afterwards", async () => {
-  setup({ paged: false });
+  const { tab } = setup({ paged: false });
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: false });
   using _preferences = {
     [Symbol.dispose]() {
@@ -333,7 +339,7 @@ async function expectFileHeaderShown(
 }
 
 it("scrolls to a file asked for as the tab opens", async () => {
-  setup({ paged: true });
+  const { tab } = setup({ paged: true });
   const container = pagedContainer();
   await using screen = await render(tab(0, { path: "early-39.ts", nonce: 1 }), { container });
 
@@ -346,7 +352,7 @@ it("scrolls to a file asked for as the tab opens", async () => {
 });
 
 it("pages forward to a file asked for that is not loaded yet, then scrolls to it", async () => {
-  setup({ paged: true });
+  const { tab } = setup({ paged: true });
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: true });
   using _preferences = {
     [Symbol.dispose]() {
@@ -374,7 +380,7 @@ it("pages forward to a file asked for that is not loaded yet, then scrolls to it
 });
 
 it("keeps a linked test file expanded when a refresh changes the rest of the diff", async () => {
-  setup({ paged: false });
+  const { tab } = setup({ paged: false });
   mocks.withTestFile = true;
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: true });
   using _preferences = {
@@ -405,7 +411,7 @@ it("keeps a linked test file expanded when a refresh changes the rest of the dif
 
 // regression: #42199 an agent's push re-keyed every file and dropped the comment being typed
 it("keeps an unfinished inline comment when a background refresh changes another file", async () => {
-  setup({ paged: false });
+  const { environmentId } = setup({ paged: false });
   mocks.withTestFile = true;
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: false });
   using _preferences = {
@@ -424,7 +430,7 @@ it("keeps an unfinished inline comment when a background refresh changes another
   const reviewTab = (backgroundRefreshToken: number) => (
     <PullRequestCodeTab
       scrollerRef={() => {}}
-      environmentId={EnvironmentId.make("environment")}
+      environmentId={environmentId}
       reference={reviewable}
       detail={reviewable}
       selectedCommitOid={null}
@@ -493,7 +499,7 @@ it("keeps a source file expanded when a background refresh changes another file"
 
 // Two short pages of a source and a test file each; the next page loads only through the file tree.
 async function renderShortPages(stack: AsyncDisposableStack) {
-  setup({ paged: true });
+  const { tab } = setup({ paged: true });
   mocks.shortPages = true;
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: false });
   stack.defer(() => {
@@ -532,12 +538,12 @@ async function renderShortPages(stack: AsyncDisposableStack) {
     return page.elementLocator(host).getByRole("button", { name: /^(Expand|Collapse) diff$/ });
   };
   const filter = screen.getByRole("button", { name: "Hide test files" });
-  return { screen, loadNextPage, diffToggle, filter };
+  return { screen, tab, loadNextPage, diffToggle, filter };
 }
 
 it("keeps a later test file folded by hand through a refresh and bulk toggles while hidden", async () => {
   await using stack = new AsyncDisposableStack();
-  const { screen, loadNextPage, diffToggle, filter } = await renderShortPages(stack);
+  const { screen, tab, loadNextPage, diffToggle, filter } = await renderShortPages(stack);
   await loadNextPage();
   const lateTest = await diffToggle("late.test.ts");
   await lateTest.click();
@@ -840,7 +846,7 @@ it("hands panel focus from the loading diff to the diff once the diff workers st
 
 // An agent's push re-keys every file, which remounts the conversations drawn on their lines.
 it("keeps an unsent reply to a review conversation when a background refresh changes the diff", async () => {
-  setup({ paged: false });
+  const { environmentId } = setup({ paged: false });
   mocks.withTestFile = true;
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: false });
   using _preferences = {
@@ -878,7 +884,7 @@ it("keeps an unsent reply to a review conversation when a background refresh cha
   const reviewTab = (backgroundRefreshToken: number) => (
     <PullRequestCodeTab
       scrollerRef={() => {}}
-      environmentId={EnvironmentId.make("environment")}
+      environmentId={environmentId}
       reference={reviewable}
       detail={reviewable}
       selectedCommitOid={null}
@@ -907,4 +913,41 @@ it("keeps an unsent reply to a review conversation when a background refresh cha
   await expect.element(screen.getByText("3 files", { exact: true })).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Reply", exact: true })).toBeVisible();
   await expect.element(input()).not.toBeInTheDocument();
+});
+
+it("keeps an expanded file expanded when remounted, as after a thread switch", async () => {
+  const { tab } = setup({ paged: false });
+  {
+    const container = document.createElement("div");
+    container.className = "flex h-[700px] w-[900px]";
+    await using screen = await render(tab(0), { container });
+    const expand = screen.getByRole("button", { name: "Expand diff", exact: true });
+    await expect.element(expand).toHaveAttribute("aria-expanded", "false");
+    await expand.click();
+    await expect.element(screen.getByText("three()", { exact: true })).toBeVisible();
+  }
+
+  const container = document.createElement("div");
+  container.className = "flex h-[700px] w-[900px]";
+  await using screen = await render(tab(0), { container });
+  await expect.element(screen.getByText("1 file", { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Collapse diff", exact: true }))
+    .toHaveAttribute("aria-expanded", "true");
+});
+
+it("comes back at the diff scroll position it left when remounted", async () => {
+  const { tab } = setup({ paged: true });
+  const surface = () => document.querySelector<HTMLElement>(".diff-render-surface")!;
+  {
+    await using screen = await render(tab(0), { container: pagedContainer() });
+    await expect.element(screen.getByText("early-0.ts", { exact: true })).toBeVisible();
+    surface().scrollTop = 600;
+    surface().dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => expect(surface().scrollTop).toBe(600));
+  }
+
+  await using screen = await render(tab(0), { container: pagedContainer() });
+  await expect.element(screen.getByText(/\.ts$/).first()).toBeInTheDocument();
+  await vi.waitFor(() => expect(surface().scrollTop).toBe(600));
 });

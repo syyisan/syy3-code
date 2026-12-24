@@ -6812,8 +6812,20 @@
   "a5575aaa5aa20757": "Pull-Request-URL oder #42",
   "2f8c6c481472d521": "Wird verknüpft...",
   "2ca5970220a74140": "Verknüpfen",
+  "a50ef1a38b4f92e8": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " möchte mergen in ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
   "2fa87a620c5db1e0": "Pull Request verknüpfen",
-  "49c4ec00e1d9271b": "Hänge einen Pull Request über seine URL an diesen Thread an oder über seine Nummer im Repository dieses Threads.",
   "56ac2bb7a15e029f": "Maintainer-Zugriff konnte nicht gespeichert werden",
   "fd5a4c44472e53c7": "{term, select, mr {MR-Link konnte nicht kopiert werden} cr {Änderungsanfrage-Link konnte nicht kopiert werden} other {PR-Link konnte nicht kopiert werden}}",
   "3de814733baff799": "{term, select, mr {MR-Nummer konnte nicht kopiert werden} cr {Änderungsanfrage-Nummer konnte nicht kopiert werden} other {PR-Nummer konnte nicht kopiert werden}}",
@@ -7579,6 +7591,15 @@
   "b935e8d2dad4d8ba": "Verknüpfte Issues",
   "95a1e3c7a0fe0870": "{count, plural, one {{count} verknüpft} other {{count} verknüpft}}",
   "80ab154e532ca2a5": "{count, plural, one {{count} offen} other {{count} offen}}",
+  "d48283f6adc6df23": [
+    "verknüpft",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "106c1bf3308a8c33": "Beobachtet: Der Agent wird geweckt, wenn Checks fertig sind, jemand kommentiert oder der Branch Konflikte hat",
   "15a560968264b0ed": "Öffnen",
   "a4e0e1e0bad3dcd8": "Keine verknüpften Pull Requests",

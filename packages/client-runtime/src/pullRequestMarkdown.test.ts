@@ -172,6 +172,26 @@ describe("pull request body segmentation", () => {
     ]);
   });
 
+  it("does not open a backtick fence whose info string holds a backtick", () => {
+    const upload =
+      "https://github.com/user-attachments/assets/2f8c1a90-1b2c-4d5e-8f90-abcdef123456";
+    const prose = "``` and ` are handled differently now.";
+    const code = "```\nhttps://example.com/demo.mp4\n```";
+    expect(split(`${prose}\n\n${upload}\n\n${code}`)).toEqual([
+      { id: "markdown:0", kind: "markdown", text: prose, sourceOffset: 0 },
+      { id: "attachment:1", kind: "attachment", url: upload, media: "video" },
+      { id: "markdown:2", kind: "markdown", text: code, sourceOffset: 121 },
+    ]);
+    for (const literal of [
+      "```foo`\nhttps://example.com/demo.mp4\nbar```",
+      "~~~ `ts`\nhttps://example.com/demo.mp4\n~~~",
+    ]) {
+      expect(split(literal)).toEqual([
+        { id: "markdown:0", kind: "markdown", text: literal, sourceOffset: 0 },
+      ]);
+    }
+  });
+
   // GitHub keeps CRLF in a body written in its web editor.
   it("recognizes fences in a body with CRLF line endings", () => {
     const body = "```\r\nhttps://example.com/demo.mp4\r\n```";
@@ -565,5 +585,24 @@ describe("change request media urls", () => {
       url: "https://gitlab.example.com/group/Sub/app/-/merge_requests/7",
     };
     expect(resolveChangeRequestMediaUrl(url, changeRequest)).toBe(expected);
+  });
+
+  it.each([
+    [
+      "gitlab",
+      "https://gitlab.example.com/a/b/-/issues/12+",
+      "https://gitlab.example.com/a/b/-/issues/12",
+    ],
+    [
+      "gitlab",
+      "https://gitlab.example.com/a/b/-/merge_requests/3+s#note_1",
+      "https://gitlab.example.com/a/b/-/merge_requests/3#note_1",
+    ],
+    ["gitlab", "https://example.com/c++", "https://example.com/c++"],
+    ["github", "https://github.com/a/b/issues/12+", "https://github.com/a/b/issues/12+"],
+  ])("opens a %s link written as %s", (provider, url, expected) => {
+    expect(resolveChangeRequestMediaUrl(url, { provider, url: "https://host.test/a/b" })).toBe(
+      expected,
+    );
   });
 });

@@ -6813,8 +6813,20 @@
   "a5575aaa5aa20757": "URL do pull request ou #42",
   "2f8c6c481472d521": "Vinculando...",
   "2ca5970220a74140": "Vincular",
+  "a50ef1a38b4f92e8": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " quer mesclar em ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
   "2fa87a620c5db1e0": "Vincular pull request",
-  "49c4ec00e1d9271b": "Anexe um pull request a esta thread pela URL ou pelo número, no repositório desta thread.",
   "56ac2bb7a15e029f": "Não foi possível salvar o acesso dos mantenedores",
   "fd5a4c44472e53c7": "Falha ao copiar o link {term, select, mr {do MR} cr {da solicitação de alteração} other {do PR}}",
   "3de814733baff799": "Falha ao copiar o número {term, select, mr {do MR} cr {da solicitação de alteração} other {do PR}}",
@@ -7580,6 +7592,15 @@
   "b935e8d2dad4d8ba": "Issues vinculadas",
   "95a1e3c7a0fe0870": "{count, plural, one {{count} vinculado} other {{count} vinculados}}",
   "80ab154e532ca2a5": "{count, plural, one {{count} aberto} other {{count} abertos}}",
+  "d48283f6adc6df23": [
+    "vinculado",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "106c1bf3308a8c33": "Acompanhando: o agente é ativado quando as verificações terminam, alguém comenta ou o branch entra em conflito",
   "15a560968264b0ed": "Abrir",
   "a4e0e1e0bad3dcd8": "Nenhum pull request vinculado",

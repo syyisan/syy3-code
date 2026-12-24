@@ -287,6 +287,10 @@
       "types": "./src/clock.ts",
       "default": "./src/clock.ts"
     },
+    "./time-order": {
+      "types": "./src/timeOrder.ts",
+      "default": "./src/timeOrder.ts"
+    },
     "./delayed-status": {
       "types": "./src/delayedStatus.ts",
       "default": "./src/delayedStatus.ts"
@@ -686,6 +690,10 @@
     "./pull-request-checks": {
       "types": "./src/pullRequestChecks.ts",
       "default": "./src/pullRequestChecks.ts"
+    },
+    "./pull-request-actions": {
+      "types": "./src/pullRequestActions.ts",
+      "default": "./src/pullRequestActions.ts"
     },
     "./pull-request-editing": {
       "types": "./src/pullRequestEditing.ts",

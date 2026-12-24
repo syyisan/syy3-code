@@ -6815,8 +6815,20 @@
   "a5575aaa5aa20757": "Pull request-URL eller #42",
   "2f8c6c481472d521": "Länkar...",
   "2ca5970220a74140": "Länka",
+  "a50ef1a38b4f92e8": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " vill merga in i ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
   "2fa87a620c5db1e0": "Länka pull request",
-  "49c4ec00e1d9271b": "Koppla en pull request till den här tråden med dess URL, eller med dess nummer för trådens repo.",
   "56ac2bb7a15e029f": "Kunde inte spara underhållaråtkomst",
   "fd5a4c44472e53c7": "Kunde inte kopiera länken till {term, select, mr {MR:en} cr {ändringsbegäran} other {PR:en}}",
   "3de814733baff799": "Kunde inte kopiera numret på {term, select, mr {MR:en} cr {ändringsbegäran} other {PR:en}}",
@@ -7586,6 +7598,15 @@
   "b935e8d2dad4d8ba": "Länkade ärenden",
   "95a1e3c7a0fe0870": "{count, plural, one {{count} länkad} other {{count} länkade}}",
   "80ab154e532ca2a5": "{count, plural, one {{count} öppen} other {{count} öppna}}",
+  "d48283f6adc6df23": [
+    "länkad",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "106c1bf3308a8c33": "Bevakar: agenten vaknar när kontrollerna är klara, någon kommenterar eller grenen får konflikter",
   "15a560968264b0ed": "Öppna",
   "a4e0e1e0bad3dcd8": "Inga länkade pull requests",
