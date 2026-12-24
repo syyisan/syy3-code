@@ -1,6 +1,6 @@
 import {
   AuthPreviewOperateScope,
-  type BrowserLinkTarget,
+  type EnvironmentPreviewOpenTarget,
   EnvironmentPreviewOpenUrl,
   ThreadId,
 } from "@t3tools/contracts";
@@ -310,14 +310,14 @@ const OPEN_IN_THREAD_TIMEOUT = "30 seconds";
 /**
  * Opens `url` in the browser of the thread whose terminal runs this command. A page T3's browser
  * can't take, a server that answers `"system"`, or a failure to reach it goes to this host's
- * browser. No path can confirm a page is shown, so it always prints the URL and succeeds.
+ * browser. Past the tab limit it only prints the URL. No path can confirm a page is shown, so it always prints the URL and succeeds.
  */
 export const openBrowserUrl = Effect.fn("cli.browser.open")(function* <E1, R1, E2, R2>(input: {
   readonly url: string;
   readonly openInThread: (
     threadId: ThreadId,
     url: string,
-  ) => Effect.Effect<BrowserLinkTarget, E1, R1>;
+  ) => Effect.Effect<EnvironmentPreviewOpenTarget, E1, R1>;
   readonly openOnHost: (url: string) => Effect.Effect<void, E2, R2>;
 }) {
   const env = yield* HostProcess.Environment;
@@ -326,7 +326,12 @@ export const openBrowserUrl = Effect.fn("cli.browser.open")(function* <E1, R1, E
     const opened = yield* Effect.exit(input.openInThread(ThreadId.make(threadId), input.url));
     if (Exit.isSuccess(opened) && opened.value === "app") {
       return yield* Console.error(
-        `Opened in ${APP_NAME}'s browser. If the page does not load, use this URL: ${input.url}`,
+        `Asked ${APP_NAME}'s browser to open the page. If it does not load, use this URL: ${input.url}`,
+      );
+    }
+    if (Exit.isSuccess(opened) && opened.value === "limit") {
+      return yield* Console.error(
+        `Did not open the page: terminals already have too many tabs open in ${APP_NAME}'s browser. Close some, or use this URL: ${input.url}`,
       );
     }
   }

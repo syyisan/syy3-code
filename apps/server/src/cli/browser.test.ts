@@ -201,7 +201,9 @@ it.effect("selects the available library alias under a French apt locale", () =>
 
 const OAUTH_URL = "https://github.com/login/device?code=AB&next=/";
 const inThread = (url: string) =>
-  `Opened in syy3code's browser. If the page does not load, use this URL: ${url}`;
+  `Asked syy3code's browser to open the page. If it does not load, use this URL: ${url}`;
+const pastLimit = (url: string) =>
+  `Did not open the page: terminals already have too many tabs open in syy3code's browser. Close some, or use this URL: ${url}`;
 const onHost = (url: string) =>
   `Opened in this host's default browser. If no page opens, use this URL: ${url}`;
 const nowhere = (url: string) => `No browser could open the page. Use this URL: ${url}`;
@@ -222,6 +224,14 @@ it.effect.each([
     thread: "system" as const,
     hostFails: false,
     expected: { thread: [OAUTH_URL], host: [OAUTH_URL], printed: [onHost(OAUTH_URL)] },
+  },
+  {
+    label: "only prints the URL past the tab limit",
+    env: { T3CODE_THREAD_ID: "thread-1", BROWSER: "/t3/bin/t3-browser" },
+    url: OAUTH_URL,
+    thread: "limit" as const,
+    hostFails: false,
+    expected: { thread: [OAUTH_URL], host: [], printed: [pastLimit(OAUTH_URL)] },
   },
   {
     label: "opens on this host when T3 cannot",

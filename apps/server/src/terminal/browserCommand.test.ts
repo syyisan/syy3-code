@@ -43,7 +43,9 @@ it.effect("writes a BROWSER script that reaches this server's own state", () =>
     for (const platform of ["win32", "darwin"] as const) {
       expect(yield* write({ stateDir: "userdata", platform }), platform).toBeUndefined();
     }
-    expect(yield* write({ stateDir: "user data" })).toBeUndefined();
-    expect(yield* write({ stateDir: "o'connor" })).toBeUndefined();
+    for (const character of [" ", "'", ":", "%", ";", "&", "(", "*", "~", "#"]) {
+      expect(yield* write({ stateDir: `a${character}b` }), character).toBeUndefined();
+    }
+    expect(yield* write({ stateDir: "データ_1.x-y+z@w" })).toBeDefined();
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

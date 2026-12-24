@@ -3773,6 +3773,7 @@ it.layer(
       for (const [env, terminalEnv, providerUnset, expected] of [
         [{}, undefined, undefined, browserCommand],
         [parentEnv, undefined, undefined, "firefox"],
+        [{ BROWSER: "/srv/outer/dev/bin/t3-browser" }, undefined, undefined, browserCommand],
         [{}, { BROWSER: "" }, undefined, ""],
         [parentEnv, undefined, ["BROWSER"], undefined],
       ] as const) {

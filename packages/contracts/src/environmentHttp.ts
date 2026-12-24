@@ -904,8 +904,16 @@ export const EnvironmentPreviewOpenRequest = Schema.Struct({
 });
 export type EnvironmentPreviewOpenRequest = typeof EnvironmentPreviewOpenRequest.Type;
 
-/** `"app"`: the page opened as a tab in the thread. `"system"`: no tab, so open it on the host. */
-export const EnvironmentPreviewOpenResult = Schema.Struct({ target: BrowserLinkTarget });
+/**
+ * `"app"`: a tab in the thread was asked to show the page. `"system"`: no tab, so open it on the
+ * host. `"limit"`: terminals already hold as many tabs as they may, so nothing opens.
+ */
+export const EnvironmentPreviewOpenTarget = Schema.Literals([
+  ...BrowserLinkTarget.literals,
+  "limit",
+]);
+export type EnvironmentPreviewOpenTarget = typeof EnvironmentPreviewOpenTarget.Type;
+export const EnvironmentPreviewOpenResult = Schema.Struct({ target: EnvironmentPreviewOpenTarget });
 export type EnvironmentPreviewOpenResult = typeof EnvironmentPreviewOpenResult.Type;
 
 class EnvironmentPreviewHttpApi extends HttpApiGroup.make("preview").add(

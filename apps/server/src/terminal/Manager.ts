@@ -80,7 +80,7 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import { writeTerminalBrowserCommand } from "./browserCommand.ts";
+import { isTerminalBrowserCommand, writeTerminalBrowserCommand } from "./browserCommand.ts";
 import {
   codexHomeEnvironment,
   resolveCodexHomeLayout,
@@ -1947,6 +1947,8 @@ function createTerminalSpawnEnv(
     if (value === undefined) continue;
     if (shouldExcludeTerminalEnvKey(key)) continue;
     if (unset.has(envName(key))) continue;
+    // A server started from another server's terminal inherits that server's script.
+    if (key === "BROWSER" && isTerminalBrowserCommand(value)) continue;
     if (platform === "win32") {
       const normalizedKey = key.toUpperCase();
       if (normalizedKey === "TERM_PROGRAM" || normalizedKey === "TERM_PROGRAM_VERSION") continue;
