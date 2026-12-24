@@ -75,6 +75,7 @@ import {
   CornerLeftUpIcon,
   FileSearchIcon,
   FolderGit2Icon,
+  EyeOffIcon,
   FolderIcon,
   FolderPlusIcon,
   MessageSquareDashedIcon,
@@ -134,6 +135,8 @@ import {
   promptLinkRepositoryOf,
 } from "./promptLinks/copyPromptLink";
 import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
+import { useBroadcastModeShown } from "../hooks/useBroadcastMode";
+import { toggleBroadcastMode } from "../shortcuts/broadcastModeCommand";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
@@ -544,6 +547,7 @@ function OpenCommandPaletteDialog(props: {
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
   const addProjectAtPath = useAddProjectAtPath();
   const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
+  const broadcastMode = useBroadcastModeShown();
   const moveWorkspace = useAtomCommand(projectEnvironment.moveThreadWorkspace, {
     reportFailure: false,
   });
@@ -1945,6 +1949,20 @@ function OpenCommandPaletteDialog(props: {
     ],
     icon: <FolderIcon className={ITEM_ICON_CLASS} />,
     run: () => updateClientSettings({ boringSidebarEnabled: !boringSidebarEnabled }),
+  });
+
+  actionItems.push({
+    kind: "action",
+    value: "action:toggle-broadcast-mode",
+    title: broadcastMode ? gt("Turn off broadcast mode") : gt("Turn on broadcast mode"),
+    searchTerms: [
+      "toggle broadcast mode",
+      "streaming screen sharing privacy hide mask",
+      gt("Broadcast mode"),
+    ],
+    icon: <EyeOffIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "broadcastMode.toggle",
+    run: toggleBroadcastMode,
   });
 
   if (environments.some((environment) => environment.serverConfig !== null)) {

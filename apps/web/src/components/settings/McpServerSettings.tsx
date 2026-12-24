@@ -168,6 +168,7 @@ export function McpServerSettings({ environmentId }: { environmentId: Environmen
           <label className="grid gap-1">
             <T>Server configuration (JSON)</T>
             <Textarea
+              data-broadcast-field
               value={draft.json}
               disabled={saving}
               rows={10}

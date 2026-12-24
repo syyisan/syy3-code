@@ -383,7 +383,7 @@ export function ProviderAuthenticationSection({
             <p className="py-2 text-sm text-muted-foreground">
               <T>
                 Enter code{" "}
-                <code className="select-all font-mono text-foreground">
+                <code data-broadcast-private className="select-all font-mono text-foreground">
                   <Var>{interaction.userCode}</Var>
                 </code>{" "}
                 in your browser.
@@ -462,6 +462,7 @@ export function ProviderAuthenticationSection({
                   <Input
                     size="sm"
                     type={field.secret ? "password" : "text"}
+                    data-broadcast-field
                     autoComplete="off"
                     value={values[field.name] ?? ""}
                     disabled={disabled}
@@ -502,6 +503,7 @@ export function ProviderAuthenticationSection({
                 <Input
                   size="sm"
                   id={`provider-callback-${instanceId}`}
+                  data-broadcast-field
                   type="url"
                   autoComplete="off"
                   value={values.callback ?? ""}

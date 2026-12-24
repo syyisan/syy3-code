@@ -15,6 +15,8 @@ import {
   type GhosttySnapshot,
   type GhosttyTheme,
 } from "./core";
+import { isBroadcastMasking, subscribeBroadcastMask } from "../../broadcastMask";
+import { maskGhosttySnapshot } from "./broadcast";
 import {
   cssColor,
   measureGhosttyCell,
@@ -675,6 +677,7 @@ export class GhosttyTerminalSurface {
   private fontEpoch = 0;
   private pendingFontEpoch: number | null = null;
   private readonly stopObservingResize: () => void;
+  private readonly stopObservingBroadcast: () => void;
   private readonly scrollbarThumb: HTMLDivElement;
   private snapshot: GhosttySnapshot | null = null;
   // Scrollback search reads the entire terminal. Selection and scrolling do
@@ -826,6 +829,10 @@ export class GhosttyTerminalSurface {
     this.reducedMotionMedia?.addEventListener("change", this.onReducedMotionChange);
     mount.ownerDocument.fonts.addEventListener("loadingdone", this.onFontsLoaded);
     this.stopObservingResize = observeResize(mount, () => this.fit());
+    this.stopObservingBroadcast = subscribeBroadcastMask(() => {
+      this.forceFullRender = true;
+      this.requestRender();
+    });
   }
 
   static async create(
@@ -1355,6 +1362,7 @@ export class GhosttyTerminalSurface {
     this.disposed = true;
     this.clearHoveredLink();
     this.stopObservingResize();
+    this.stopObservingBroadcast();
     this.stopObservingI18n();
     this.mount.ownerDocument.fonts.removeEventListener("loadingdone", this.onFontsLoaded);
     this.dprMedia?.removeEventListener("change", this.onDevicePixelRatioChange);
@@ -2577,7 +2585,9 @@ export class GhosttyTerminalSurface {
     this.refreshHoveredLink();
     renderGhosttySnapshot({
       context: this.context,
-      snapshot: this.snapshot,
+      snapshot: isBroadcastMasking()
+        ? maskGhosttySnapshot(this.snapshot, this.core)
+        : this.snapshot,
       metrics: this.metrics,
       fontSize: this.fontSize,
       fontFamily: this.fontFamily,

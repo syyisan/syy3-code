@@ -25,6 +25,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 
+import { useBroadcastModeEnabled, useBroadcastModeShown } from "../../hooks/useBroadcastMode";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { cn } from "../../lib/utils";
 import { formatElapsedDurationLabel, formatExpiresInLabel } from "../../timestampFormat";
@@ -298,7 +299,9 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
               })}
               dotClassName="bg-warning"
             />
-            <h3 className="text-sm font-medium text-foreground">{primaryLabel}</h3>
+            <h3 data-broadcast-private className="text-sm font-medium text-foreground">
+              {primaryLabel}
+            </h3>
           </div>
           <p className="text-xs text-muted-foreground">
             <Tooltip>
@@ -380,6 +383,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
               </DialogHeader>
               <DialogPanel>
                 <Textarea
+                  data-broadcast-field
                   readOnly
                   value={revealValue}
                   rows={isRevealValueUrl ? 4 : 3}
@@ -472,12 +476,17 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
               <Tooltip>
                 <TooltipTrigger
                   render={
-                    <code className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">
+                    <code
+                      data-broadcast-private
+                      className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground"
+                    >
                       {qrPairingUrl}
                     </code>
                   }
                 />
-                <TooltipPopup side="top">{qrPairingUrl}</TooltipPopup>
+                <TooltipPopup data-broadcast-private side="top">
+                  {qrPairingUrl}
+                </TooltipPopup>
               </Tooltip>
               <Button
                 size="xs"
@@ -569,7 +578,7 @@ const ConnectedClientListRow = memo(function ConnectedClientListRow({
   return (
     <div className={ITEM_ROW_CLASSNAME}>
       <div className={ITEM_ROW_INNER_CLASSNAME}>
-        <div className="min-w-0 flex-1 space-y-1">
+        <div data-broadcast-private className="min-w-0 flex-1 space-y-1">
           <div className="flex min-h-5 items-center gap-1.5">
             <ConnectionStatusDot
               tooltipText={statusTooltip}
@@ -758,6 +767,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
                 <T>Client label (optional)</T>
               </span>
               <Input
+                data-broadcast-field
                 value={pairingLabel}
                 onChange={(event) => setPairingLabel(event.target.value)}
                 placeholder={gt("e.g. Living room iPad")}
@@ -908,8 +918,18 @@ export const PairingClientsList = memo(function PairingClientsList({
   canRevoke,
   serverIdentityKey,
 }: PairingClientsListProps) {
+  const broadcasting = useBroadcastModeEnabled();
+  const broadcastModeShown = useBroadcastModeShown();
+  const canRevokeRow = canRevoke && !broadcasting;
   return (
     <>
+      {broadcastModeShown && canRevoke && (pairingLinks.length > 0 || clientSessions.length > 0) ? (
+        <div className={ITEM_ROW_CLASSNAME}>
+          <p className="text-xs text-muted-foreground">
+            <T>Broadcast mode hides who these are. Turn it off to revoke access.</T>
+          </p>
+        </div>
+      ) : null}
       {pairingLinks.map((pairingLink) => (
         <PairingLinkListRow
           key={pairingLink.id}
@@ -922,7 +942,7 @@ export const PairingClientsList = memo(function PairingClientsList({
           defaultEndpointKey={defaultEndpointKey}
           revokingPairingLinkId={revokingPairingLinkId}
           onRevoke={onRevokePairingLink}
-          canRevoke={canRevoke}
+          canRevoke={canRevokeRow}
           serverIdentityKey={serverIdentityKey}
         />
       ))}
@@ -933,7 +953,7 @@ export const PairingClientsList = memo(function PairingClientsList({
           clientSession={clientSession}
           revokingClientSessionId={revokingClientSessionId}
           onRevokeSession={onRevokeClientSession}
-          canRevoke={canRevoke}
+          canRevoke={canRevokeRow}
         />
       ))}
 

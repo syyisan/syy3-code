@@ -3,6 +3,7 @@ import { EyeIcon, EyeOffIcon } from "lucide-react";
 import { useState } from "react";
 import { T, useGT, Var } from "gt-react";
 
+import { useBroadcastModeEnabled } from "../../hooks/useBroadcastMode";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -26,7 +27,8 @@ function RedactedLogin(props: {
   readonly label?: string;
 }) {
   const gt = useGT();
-  return props.revealed ? (
+  const broadcasting = useBroadcastModeEnabled();
+  return props.revealed && !broadcasting ? (
     <span className="min-w-0 truncate font-mono text-2xs">{props.account}</span>
   ) : (
     <span className="min-w-0 truncate font-mono text-2xs">

@@ -49,7 +49,7 @@ export function HighlightedTokens({
   return (
     <>
       {lines.map(({ key, tokens, ending }) => (
-        <span key={key}>
+        <span key={key} data-broadcast-line>
           {wordClassName
             ? wordsOf(tokens).map((part) =>
                 typeof part === "string" ? (

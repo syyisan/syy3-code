@@ -1060,6 +1060,91 @@ export class GhosttyTerminalCore {
     );
   }
 
+  /**
+   * The text a soft wrap continues outside the viewport: before its first row, or after its last.
+   * `complete` is false when more than about `maxCells` cells belong to it. Reads the grid alone:
+   * neither the selection nor what the next snapshot calls dirty changes.
+   */
+  wrappedTextBeyondViewport(
+    side: "above" | "below",
+    cols: number,
+    rows: number,
+    maxCells: number,
+  ): { readonly text: string; readonly complete: boolean } {
+    const step = side === "above" ? -1 : 1;
+    const edge = this.viewportPointToScreen(0, side === "above" ? 0 : rows - 1);
+    let text = "";
+    if (edge === null) return { text, complete: false };
+    let left = Math.max(1, Math.ceil(maxCells / cols));
+    for (let row = edge.y; ; row += step) {
+      if (!this.screenRowWraps(row, side)) return { text, complete: true };
+      if (left === 0) return { text, complete: false };
+      left -= 1;
+      const next = this.screenRowText(row + step, cols);
+      text = side === "above" ? next + text : text + next;
+    }
+  }
+
+  private screenRowWraps(row: number, side: "above" | "below"): boolean {
+    const ref = this.gridRef(0, row, 2);
+    try {
+      this.assertSuccess(
+        "ghostty_grid_ref_row",
+        this.runtime.call("ghostty_grid_ref_row", ref, this.scratch),
+      );
+      const rawRow = this.runtime.memoryDataView().getBigUint64(this.scratch, true);
+      this.runtime.memoryBytes()[this.scratch + 8] = 0;
+      this.assertSuccess(
+        "ghostty_row_get(wrap)",
+        this.runtime.call("ghostty_row_get", rawRow, side === "above" ? 2 : 1, this.scratch + 8),
+      );
+      return this.runtime.memoryBytes()[this.scratch + 8] !== 0;
+    } finally {
+      this.runtime.free(ref, this.runtime.layout("GhosttyGridRef").size);
+    }
+  }
+
+  private screenRowText(row: number, cols: number): string {
+    // Longer grapheme clusters are combining marks no value is made of.
+    const capacity = 8;
+    const codepoints = this.runtime.alloc(capacity * 4);
+    let text = "";
+    try {
+      for (let col = 0; col < cols; col += 1) {
+        const ref = this.gridRef(col, row, 2);
+        try {
+          this.assertSuccess(
+            "ghostty_grid_ref_cell",
+            this.runtime.call("ghostty_grid_ref_cell", ref, this.scratch),
+          );
+          const rawCell = this.runtime.memoryDataView().getBigUint64(this.scratch, true);
+          this.runtime.memoryDataView().setUint32(this.scratch + 8, 0, true);
+          this.runtime.call("ghostty_cell_get", rawCell, RAW_CELL_DATA.wide, this.scratch + 8);
+          const wide = this.runtime.memoryDataView().getUint32(this.scratch + 8, true);
+          if (wide === GHOSTTY_CELL_WIDE.spacerTail) continue;
+          const result = this.runtime.call(
+            "ghostty_grid_ref_graphemes",
+            ref,
+            codepoints,
+            capacity,
+            this.scratch,
+          );
+          const length =
+            result === GHOSTTY_SUCCESS ? this.runtime.view(this.scratch, 4).getUint32(0, true) : 0;
+          text +=
+            length === 0
+              ? " "
+              : ghosttyCellText(this.runtime.memoryDataView(), length, codepoints) || " ";
+        } finally {
+          this.runtime.free(ref, this.runtime.layout("GhosttyGridRef").size);
+        }
+      }
+    } finally {
+      this.runtime.free(codepoints, capacity * 4);
+    }
+    return text;
+  }
+
   hyperlinkAt(col: number, row: number): string | null {
     this.ensureActive();
     const ref = this.gridRef(col, row);

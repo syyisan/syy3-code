@@ -14008,5 +14008,17 @@
   "0c9ee4c6d003bc5f": "Nenhuma conversa original dos últimos 30 dias foi encontrada.",
   "4fc630d6b2bf647f": "Restaurar",
   "b0364137779aae82": "A pasta em que esta thread trabalhava não existe mais.",
-  "7628bfc4f4b45861": "Não podem ser restauradas porque a pasta não existe mais: {count}"
+  "7628bfc4f4b45861": "Não podem ser restauradas porque a pasta não existe mais: {count}",
+  "8317bfa7fb89b1fd": "Os dados privados estão ocultos na tela. Abrir a configuração.",
+  "016f231c5413a4e5": "Modo de transmissão ativado",
+  "cd03141b164164ee": "Desativar o modo de transmissão",
+  "cb25497699a78e69": "Modo de transmissão",
+  "d1a707ba51c656a3": "Modo de transmissão ativado",
+  "f8318b486d228066": "Modo de transmissão desativado",
+  "2f7254c76e87ea0b": "Modo de transmissão: Alternar",
+  "8a5b3b3f16cddfd0": "Ativar o modo de transmissão",
+  "5b413206473938d2": "streaming compartilhamento de tela privacidade segredos",
+  "763177f6c5ba29fc": "Oculta na tela e-mails, nomes de contas, máquinas e pastas pessoais, endereços IP, dados de pareamento, custos e chaves de API. Alguns detalhes podem continuar visíveis. O texto enviado e copiado permanece inalterado.",
+  "b80c7e9a50e2e5ab": "Oculto pelo modo de transmissão",
+  "4e1df6d9ca73d94f": "O modo de transmissão oculta de quem se trata. Desative-o para revogar o acesso."
 }

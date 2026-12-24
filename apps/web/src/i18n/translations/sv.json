@@ -14016,5 +14016,17 @@
   "0c9ee4c6d003bc5f": "Ingen ursprunglig konversation från de senaste 30 dagarna hittades.",
   "4fc630d6b2bf647f": "Återställ",
   "b0364137779aae82": "Mappen som tråden arbetade i finns inte längre.",
-  "7628bfc4f4b45861": "Kan inte återställas eftersom mappen inte längre finns: {count}"
+  "7628bfc4f4b45861": "Kan inte återställas eftersom mappen inte längre finns: {count}",
+  "8317bfa7fb89b1fd": "Privata uppgifter är dolda på skärmen. Öppna inställningen.",
+  "016f231c5413a4e5": "Sändningsläge på",
+  "cd03141b164164ee": "Stäng av sändningsläget",
+  "cb25497699a78e69": "Sändningsläge",
+  "d1a707ba51c656a3": "Sändningsläge på",
+  "f8318b486d228066": "Sändningsläge av",
+  "2f7254c76e87ea0b": "Sändningsläge: Växla",
+  "8a5b3b3f16cddfd0": "Slå på sändningsläget",
+  "5b413206473938d2": "strömning skärmdelning integritet hemligheter",
+  "763177f6c5ba29fc": "Dölj e-postadresser, namn på konton, datorer och hemmappar, IP-adresser, parkopplingsuppgifter, kostnader och API-nycklar på skärmen. Vissa uppgifter kan fortfarande synas. Text som skickas och kopieras förblir oförändrad.",
+  "b80c7e9a50e2e5ab": "Dolt av sändningsläget",
+  "4e1df6d9ca73d94f": "Sändningsläget döljer vilka dessa är. Stäng av det för att återkalla åtkomst."
 }

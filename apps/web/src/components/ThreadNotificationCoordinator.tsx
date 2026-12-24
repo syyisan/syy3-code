@@ -21,6 +21,7 @@ import {
   ShieldQuestionIcon,
 } from "lucide-react";
 
+import { isBroadcastMasking, subscribeBroadcastMask } from "../broadcastMask";
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
 import { environmentSummaries } from "../state/presentation";
@@ -291,7 +292,8 @@ export function startThreadNotifications(
     const tag = threadNotificationTag(environmentId, thread.id);
     try {
       const notification = new Notification(title, {
-        body: thread.title,
+        // It shows over whatever is being shared, so it says no more than the window title does.
+        ...(isBroadcastMasking() ? {} : { body: thread.title }),
         // Windows closes a toast that reuses a tag as soon as it shows, so its click never fires.
         // On macOS, closing the previous banner would withdraw a replacement with the same tag.
         tag: windows || macDesktop ? `${tag}-${(notificationSequence += 1)}` : tag,
@@ -524,6 +526,13 @@ export function startThreadNotifications(
     registry.subscribe(environmentThreadShells.anyEnvironmentHidingAtom, closeHiddenPending),
     registry.subscribe(environmentThreadShells.threadRefsAtom, closeHiddenPending),
   ];
+  // Banners already in the notification center name their threads.
+  let masked = isBroadcastMasking();
+  const unsubscribeBroadcast = subscribeBroadcastMask(() => {
+    if (masked === isBroadcastMasking()) return;
+    masked = isBroadcastMasking();
+    if (masked) clearPending();
+  });
   const unsubscribeRoute = router.subscribe("onResolved", closeOpenedThreadNotifications);
   onSettings();
 
@@ -532,6 +541,7 @@ export function startThreadNotifications(
     unsubscribeEnvironmentIds();
     for (const unsubscribe of unsubscribeHidden) unsubscribe();
     unsubscribeRoute();
+    unsubscribeBroadcast();
     for (const entry of watched.values()) entry.unsubscribe();
     watched.clear();
     stopModeListeners();

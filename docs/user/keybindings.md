@@ -184,6 +184,7 @@ a shortcut.
 `thread.stop` interrupts the running turn in the focused thread. It has no default
 shortcut; assign one in **Settings → Keybindings**.
 
+- `broadcastMode.toggle` turns [broadcast mode](./broadcast-mode.md) on or off. It has no default shortcut, and works while the terminal is focused.
 - `thread.popout` (desktop only) opens the thread in its own window or returns it to the main window. Enable **Settings → Labs → Thread pop-out windows** and assign a shortcut to use it.
 
 `thread.previousTurn` and `thread.nextTurn` jump between prompts in the open
