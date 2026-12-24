@@ -49,7 +49,9 @@ export function markdownImageCopy(alt: string, src: string, title: string | unde
     .replace(DRIVE_COLON, "$1$2\\:");
   const titleSuffix =
     title === undefined ? "" : ` "${title.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
-  return `![${escapedAlt}](${markdownDestination(src)}${titleSuffix})`;
+  // A title needs a destination before it, and an empty one is only written as `<>`.
+  const destination = src === "" && titleSuffix ? "<>" : markdownDestination(src);
+  return `![${escapedAlt}](${destination}${titleSuffix})`;
 }
 
 // Raw HTML sources keep spaces and parentheses that a bare Markdown destination cannot hold.

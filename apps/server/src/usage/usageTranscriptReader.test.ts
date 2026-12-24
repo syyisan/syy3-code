@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - resume coverage writes, appends
 // to, and truncates real transcript files byte-exactly, mirroring the reader's
 // own deliberate node:fs usage.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -92,13 +93,63 @@ describe("compressed transcripts", () => {
     await NodeFSP.writeFile(NodePath.join(nested, "partial.jsonl.zst.tmp"), "ignored");
     await NodeFSP.utimes(old, 1, 1);
 
-    const listed = await listTranscriptFiles(dir, Date.parse("2026-01-01T00:00:00Z"));
+    const listed = await listTranscriptFiles([dir], Date.parse("2026-01-01T00:00:00Z"));
     assert.deepStrictEqual(
       listed.files.map((file) => file.path).sort(),
       [plain, compressed].sort(),
     );
     assert.strictEqual(listed.failedPaths, 0);
     assert.isAbove(listed.files.find((file) => file.path === compressed)?.size ?? 0, 0);
+  });
+
+  it("discovers transcripts inside a symlinked project directory", async () => {
+    const root = NodePath.join(dir, "projects");
+    const moved = NodePath.join(dir, "elsewhere", "-moved-project");
+    await NodeFSP.mkdir(NodePath.join(root, "-real-project"), { recursive: true });
+    await NodeFSP.mkdir(moved, { recursive: true });
+    const real = NodePath.join(root, "-real-project", "a.jsonl");
+    await NodeFSP.writeFile(real, claudeLine(1, 5));
+    await NodeFSP.writeFile(NodePath.join(moved, "b.jsonl"), claudeLine(2, 7));
+    await NodeFSP.symlink(moved, NodePath.join(root, "-moved-project"), "dir");
+
+    const listed = await listTranscriptFiles([root], 0);
+    assert.deepStrictEqual(listed.files.map((file) => NodePath.relative(root, file.path)).sort(), [
+      NodePath.join("-moved-project", "b.jsonl"),
+      NodePath.join("-real-project", "a.jsonl"),
+    ]);
+  });
+
+  it("lists each linked directory once through aliases and loops", async () => {
+    const root = NodePath.join(dir, "projects");
+    const moved = NodePath.join(dir, "elsewhere", "-moved-project");
+    await NodeFSP.mkdir(root, { recursive: true });
+    await NodeFSP.mkdir(moved, { recursive: true });
+    await NodeFSP.writeFile(NodePath.join(moved, "b.jsonl"), claudeLine(2, 7));
+    await NodeFSP.symlink(moved, NodePath.join(root, "-a"), "dir");
+    await NodeFSP.symlink(moved, NodePath.join(root, "-b"), "dir");
+    await NodeFSP.symlink(root, NodePath.join(moved, "loop"), "dir");
+
+    const listed = await listTranscriptFiles([root], 0);
+    assert.deepStrictEqual(
+      listed.files.map((file) => NodePath.basename(file.path)),
+      ["b.jsonl"],
+    );
+    assert.strictEqual(listed.failedPaths, 0);
+  });
+
+  it("reads a root linked from another root once, under its own path", async () => {
+    const sessions = NodePath.join(dir, "sessions");
+    const archived = NodePath.join(dir, "archived_sessions");
+    await NodeFSP.mkdir(sessions, { recursive: true });
+    await NodeFSP.mkdir(archived, { recursive: true });
+    await NodeFSP.writeFile(NodePath.join(archived, "one.jsonl"), claudeLine(1, 5));
+    await NodeFSP.symlink(archived, NodePath.join(sessions, "archive"), "dir");
+
+    const listed = await listTranscriptFiles([sessions, archived], 0);
+    assert.deepStrictEqual(
+      listed.files.map((file) => file.path),
+      [NodePath.join(archived, "one.jsonl")],
+    );
   });
 
   it("lists files in directory order when more directories wait than it reads at once", async () => {
@@ -118,7 +169,7 @@ describe("compressed transcripts", () => {
       }
       return paths;
     };
-    const listed = await listTranscriptFiles(dir, 0);
+    const listed = await listTranscriptFiles([dir], 0);
     assert.deepStrictEqual(
       listed.files.map((file) => file.path),
       await inOrder(dir),
@@ -145,7 +196,17 @@ describe("compressed transcripts", () => {
         codexUsageLine(13, 6).replace('"output_tokens":13', '"output_tokens":"invalid"') +
         codexUsageLine(21, 8).trimEnd();
       await NodeFSP.writeFile(plain, content);
-      await NodeFSP.writeFile(compressed, NodeZlib.zstdCompressSync(content));
+      // Two data frames around a skippable one, as an appending writer leaves them.
+      const split = content.indexOf(large) + 1024;
+      const skippable = Buffer.from([0x50, 0x2a, 0x4d, 0x18, 3, 0, 0, 0, 1, 2, 3]);
+      await NodeFSP.writeFile(
+        compressed,
+        Buffer.concat([
+          NodeZlib.zstdCompressSync(content.slice(0, split)),
+          skippable,
+          NodeZlib.zstdCompressSync(content.slice(split)),
+        ]),
+      );
 
       const options =
         streamingThresholdBytes === undefined ? undefined : { streamingThresholdBytes };
@@ -196,6 +257,44 @@ describe("compressed transcripts", () => {
     const path = NodePath.join(dir, "corrupt.jsonl.zst");
     await NodeFSP.writeFile(path, "not a zstd frame");
     assert.isNull(await readTranscriptRecords(path, TEST_FORMATS.claude));
+  });
+});
+
+describe("incomplete compressed transcripts", () => {
+  const first = NodeZlib.zstdCompressSync(claudeLine(1, 5));
+  // Random padding keeps the frame large enough to decode output before a late cut.
+  const second = NodeZlib.zstdCompressSync(
+    JSON.stringify({ padding: NodeCrypto.randomBytes(256 * 1024).toString("base64") }) +
+      "\n" +
+      claudeLine(2, 7),
+  );
+  const archive = Buffer.concat([first, second]);
+
+  it.each([
+    { name: "an empty file", bytes: Buffer.alloc(0) },
+    { name: "a cut frame header", bytes: archive.subarray(0, 5) },
+    { name: "a cut first block", bytes: archive.subarray(0, first.length - 6) },
+    { name: "a cut later frame magic", bytes: archive.subarray(0, first.length + 2) },
+    {
+      name: "a cut later block",
+      bytes: archive.subarray(0, archive.length - (second.length >> 1)),
+    },
+    { name: "a cut last byte", bytes: archive.subarray(0, archive.length - 1) },
+    { name: "bytes after the last frame", bytes: Buffer.concat([archive, Buffer.from("tail")]) },
+  ])("reports a failed read for $name", async ({ bytes }) => {
+    const filePath = NodePath.join(dir, "archived.jsonl.zst");
+    await NodeFSP.writeFile(filePath, bytes);
+
+    assert.isNull(await readTranscriptRecords(filePath, TEST_FORMATS.claude));
+  });
+
+  it("reads a complete frame of empty content as no usage", async () => {
+    const filePath = NodePath.join(dir, "archived.jsonl.zst");
+    await NodeFSP.writeFile(filePath, NodeZlib.zstdCompressSync(Buffer.alloc(0)));
+
+    const result = await readTranscriptRecords(filePath, TEST_FORMATS.claude);
+    assert.deepStrictEqual(result?.records, []);
+    assert.deepStrictEqual(result?.tailRecords, []);
   });
 });
 

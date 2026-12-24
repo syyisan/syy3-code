@@ -55,6 +55,24 @@ describe("restoring pasted Markdown links", () => {
       html: '<pre><code>pub fn new(v: <a href="https://doc.rust-lang.org/std/vec/struct.Vec.html">Vec</a>&lt;<a href="https://doc.rust-lang.org/std/primitive.u8.html">u8</a>&gt;) -&gt; Self</code></pre>',
       expected: "pub fn new(v: Vec<u8>) -> Self",
     },
+    {
+      case: "mailto links whose address has spaces",
+      plain: "Email Jane today",
+      html: '<p><a href="mailto:Jane Doe &lt;jane@example.com&gt;">Email Jane</a> today</p>',
+      expected: "[Email Jane](mailto:Jane%20Doe%20<jane@example.com>) today",
+    },
+    {
+      case: "links inside a numbered list whose plain text writes the numbers",
+      plain: "1. Docs\n2. Site",
+      html: '<ol><li><a href="https://example.com/docs">Docs</a></li><li><a href="https://example.com/site">Site</a></li></ol>',
+      expected: "1. [Docs](https://example.com/docs)\n2. [Site](https://example.com/site)",
+    },
+    {
+      case: "links inside a bulleted list whose plain text writes the bullets",
+      plain: "• Docs\n• Site",
+      html: '<ul><li><a href="https://example.com/docs">Docs</a></li><li><a href="https://example.com/site">Site</a></li></ul>',
+      expected: "• [Docs](https://example.com/docs)\n• [Site](https://example.com/site)",
+    },
   ])("keeps $case", ({ plain, html, expected }) => {
     expect(restorePastedMarkdownLinks(plain, html)).toBe(expected);
   });

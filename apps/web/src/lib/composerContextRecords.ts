@@ -3,9 +3,13 @@ import {
   sourceControlClients,
 } from "@t3tools/client-runtime/source-control-clients";
 import {
+  COMPOSER_CONTEXT_ELEMENT_STYLES_MAX_CHARS,
   COMPOSER_CONTEXT_PREVIEW_COMMENT_MAX_CHARS,
+  COMPOSER_CONTEXT_PREVIEW_ELEMENTS_MAX,
+  COMPOSER_CONTEXT_PREVIEW_STYLE_CHANGES_MAX,
   COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS,
   COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS,
+  COMPOSER_CONTEXT_SHORT_STRING_MAX_CHARS,
   COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS,
 } from "@t3tools/contracts";
 import type {
@@ -44,7 +48,13 @@ import {
 } from "./composerContextReferences";
 import type { ComposerFileAttachment, ComposerImageAttachment } from "~/composerDraftStore";
 import type { AttachmentUploadState } from "./attachmentUploadState";
-import { normalizeElementContextSelection } from "./elementContext";
+import {
+  clampOptionalShortString,
+  clampPageTitle,
+  clampPageUrl,
+  normalizeElementContextSelection,
+  truncateString,
+} from "./elementContext";
 import {
   formatTerminalContextLabel,
   normalizeTerminalContextText,
@@ -435,10 +445,14 @@ export function previewAnnotationContextRecord(
   annotation: PreviewAnnotationPayload,
   options?: { screenshotContextId?: string | undefined },
 ): PreviewAnnotationContextRecord {
-  const targets = annotation.elements.flatMap((target) => {
-    const element = normalizeElementContextSelection(target.element);
-    return element ? [{ id: target.id, element }] : [];
-  });
+  // The screenshot still shows every target; the record keeps as many as it can hold.
+  const targets = annotation.elements
+    .flatMap((target) => {
+      const element = normalizeElementContextSelection(target.element);
+      return element ? [{ id: target.id, element }] : [];
+    })
+    .slice(0, COMPOSER_CONTEXT_PREVIEW_ELEMENTS_MAX);
+  const styleChanges = annotation.styleChanges.slice(0, COMPOSER_CONTEXT_PREVIEW_STYLE_CHANGES_MAX);
   return {
     version: 1,
     contextId: previewAnnotationContextId(annotation.id),
@@ -448,15 +462,18 @@ export function previewAnnotationContextRecord(
       "preview-annotation",
     ),
     annotationId: annotation.id,
-    pageUrl: annotation.pageUrl,
-    pageTitle: annotation.pageTitle,
+    pageUrl: clampPageUrl(annotation.pageUrl),
+    pageTitle: clampPageTitle(annotation.pageTitle),
     comment: clampContextText(
       annotation.comment.trim(),
       COMPOSER_CONTEXT_PREVIEW_COMMENT_MAX_CHARS,
     ),
     targetSummary: previewAnnotationTargetSummary(annotation),
-    styleChanges: annotation.styleChanges.map(
-      (change) => `${change.property}: ${change.previousValue || "(unset)"} → ${change.value}`,
+    styleChanges: styleChanges.map((change) =>
+      truncateString(
+        `${change.property}: ${change.previousValue || "(unset)"} → ${change.value}`,
+        COMPOSER_CONTEXT_SHORT_STRING_MAX_CHARS,
+      ),
     ),
     ...(targets.length > 0
       ? {
@@ -464,7 +481,15 @@ export function previewAnnotationContextRecord(
           elementIds: targets.map((target) => target.id),
         }
       : {}),
-    styleChangeDetails: annotation.styleChanges.map((change) => ({ ...change })),
+    styleChangeDetails: styleChanges.map((change) => ({
+      ...change,
+      selector: clampOptionalShortString(change.selector),
+      previousValue: truncateString(
+        change.previousValue,
+        COMPOSER_CONTEXT_ELEMENT_STYLES_MAX_CHARS,
+      ),
+      value: truncateString(change.value, COMPOSER_CONTEXT_ELEMENT_STYLES_MAX_CHARS),
+    })),
     ...(annotation.regions.length > 0 ? { regionCount: annotation.regions.length } : {}),
     ...(annotation.strokes.length > 0 ? { strokeCount: annotation.strokes.length } : {}),
     ...(options?.screenshotContextId !== undefined

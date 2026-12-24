@@ -390,7 +390,9 @@ describe("AcpRegistrySupport", () => {
         },
       });
       const homeSettings = decodeAcpRegistrySettings({ source: "local", commandPath: "~/dsh" });
-      expect((yield* resolver.resolve(homeSettings, "/workspace")).spawn.command).toBe(commandPath);
+      // Windows takes the extension's case from PATHEXT.
+      const homeCommand = (yield* resolver.resolve(homeSettings, "/workspace")).spawn.command;
+      expect(homeCommand.replace(/\.EXE$/, ".exe")).toBe(commandPath);
       expect(requests).toEqual([]);
       expect(yield* fileSystem.exists(`${cacheDir}/tools`)).toBe(false);
     }).pipe(

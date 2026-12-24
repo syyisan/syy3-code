@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./list-format": {
+      "types": "./src/listFormat.ts",
+      "default": "./src/listFormat.ts"
+    },
     "./navigation-entries": {
       "types": "./src/navigationEntries.ts",
       "default": "./src/navigationEntries.ts"
@@ -562,6 +566,10 @@
     "./work-log/embedded-scripts": {
       "types": "./src/work-log/embeddedScripts.ts",
       "default": "./src/work-log/embeddedScripts.ts"
+    },
+    "./work-log/run-folds": {
+      "types": "./src/work-log/runFolds.ts",
+      "default": "./src/work-log/runFolds.ts"
     },
     "./work-log/scroll-anchor": {
       "types": "./src/work-log/scrollAnchor.ts",

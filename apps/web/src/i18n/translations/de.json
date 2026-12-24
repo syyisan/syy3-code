@@ -3145,7 +3145,6 @@
   "5dc9ac6d5a1f2424": "Einstellung nicht gespeichert",
   "db9304276e633ced": "Konnte nicht auf {label} gespeichert werden: {error}",
   "fbbd80725285025d": "Das Speichern ist fehlgeschlagen. Verbinde dich neu und speichere erneut.",
-  "276c7fa42a15a542": "Aktualisiere ältere Server, um diese Einstellung zu speichern.",
   "52163ddccc1eb594": "Einstellung in einigen Umgebungen gespeichert",
   "fee07035b4a2a1c3": "Gespeichert auf {environments}.",
   "2a1ecf7863e204aa": "In Seitenleiste öffnen",
@@ -4037,7 +4036,6 @@
   "dcc71c1354be55b3": "Datei kann nicht im Browser geöffnet werden",
   "43fd98c90903aa3d": "Relativer Pfad konnte nicht kopiert werden",
   "a1ca50dcda1f7421": "Vollständiger Pfad konnte nicht kopiert werden",
-  "690690bf818d6f66": "Zwischenablage-API nicht verfügbar.",
   "4967584e8d0fb1c2": "Medienvorschau",
   "5807c08e225c6b3d": "Herunterladen",
   "a3c98d4c4b24cecb": "Dateioptionen für {label}",
@@ -4595,6 +4593,7 @@
   "393308c663f983cb": "Rechnerauslastung",
   "9429f8ff8866edac": "CPU",
   "42a02a4b27828027": "Nicht verfügbar",
+  "7a4d9975f30cad56": "{amount} (teilweise)",
   "09d64bd5fdc06a60": "{count, plural, one {{count} CPU} other {{count} CPUs}}",
   "79a21371b8db96da": "Die Arbeit wartet auf eine freie CPU oder auf die Festplatte, daher laufen Agents langsam.",
   "c51c980459a069c6": "Arbeitsspeicher",
@@ -13188,9 +13187,8 @@
   "31fd849033990734": "Keine Anbieter",
   "0d4d01729dabc81e": "{count, plural, one {{count} Anbieter} other {{count} Anbieter}}",
   "19ace67a44293eba": "Nutzung",
-  "26f2732fd6317056": [
-    "Die API-Schätzung schließt",
-    " ",
+  "dc3338a346b7a2c4": [
+    "Die API-Schätzung schließt ",
     {
       "i": 1,
       "k": "_gt_value_1",
@@ -13260,11 +13258,13 @@
       "v": "v"
     }
   ],
-  "218d7bca77da345b": "{target} ordnet dieses Modell zu. Entferne es aus „Anwenden auf“ oder lösche zuerst seine Zuordnung.",
   "60ccdf9bdb7c3149": "Einem anderen Modell zuordnen.",
   "3155a2bd93dd97d9": "{field} ist auf {target} erforderlich.",
+  "b593badc69eec512": "Modellzuordnungen dürfen keinen Zyklus bilden.",
   "757c752842c88658": "Verwende nicht negative Zahlen für Preise.",
+  "fa7e310b41b066d1": "{field} ist erforderlich.",
   "a308e844f2e82778": "Modellzuordnungen dürfen auf {target} keinen Zyklus bilden.",
+  "916626c26e96e80c": "{count, plural, =1 {{target} ordnet dieses Modell zu. Entferne es aus „Anwenden auf“ oder lösche zuerst seine Zuordnung.} other {{target} ordnen dieses Modell zu. Entferne sie aus „Anwenden auf“ oder lösche zuerst ihre Zuordnungen.}}",
   "b6be43c36bab124c": "Server aktualisieren, um Modelle zuzuordnen",
   "1eee306da7eb0382": "Speichern fehlgeschlagen. Versuch es erneut.",
   "435dd01dc4455e95": "Verarbeitete Tokens pro Stunde nach Anbieter",
@@ -13857,5 +13857,9 @@
   "1ff41c0f37644b86": "Im Nebenchat fragen",
   "015a485547489ae6": "Noch keine Nachrichten",
   "e521f1f15ac6c263": "Abgebrochen",
-  "3327191bffdb36d5": "Gestoppt, bevor der Agent das Lesen bestätigt hat. Die Nachricht wurde möglicherweise nicht zugestellt."
+  "3327191bffdb36d5": "Gestoppt, bevor der Agent das Lesen bestätigt hat. Die Nachricht wurde möglicherweise nicht zugestellt.",
+  "391827e2ecaa3170": "Die Skill-Anweisungen konnten nicht eingefügt werden. Wähle eine vollständige, lesbare lokale Skill-Datei.",
+  "4c9831cf4c1c7b39": "Die Skill-Anweisungen werden noch in diese Nachricht eingefügt.",
+  "8f9a7ffd7b224c5c": "Sende erneut, sobald sie im Entwurf erscheinen.",
+  "7a3e1434021a96ad": "Besitzer"
 }

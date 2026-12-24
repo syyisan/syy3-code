@@ -294,3 +294,21 @@ it.each(["user", "assistant"] as const)(
     );
   },
 );
+
+it("searches skill chip labels inside table cells as the chat renders them", () => {
+  const text = "| $design |\n| --- |\n| Use $design |";
+  expect(
+    searchableMessageSegments({ role: "assistant", text, streaming: false }, undefined, [
+      { name: "design", displayName: "Design" },
+    ]),
+  ).toEqual(["Design", "Use Design"]);
+});
+it("preserves leading spaces on quoted alert markers with inline content on the same line", () => {
+  expect(
+    searchableMessageSegments({
+      role: "user",
+      text: ">   [!TIP]*not alert*\n>   line 2",
+      streaming: false,
+    }),
+  ).toEqual(["  [!TIP]not alert", "   line 2"]);
+});

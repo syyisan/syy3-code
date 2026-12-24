@@ -302,56 +302,88 @@ it("opens Edit on the first destination prompt and only offers a conversation re
 });
 
 describe("MessagesTimeline work rows", () => {
-  it("stays at the end when a shorter question reveals an unmeasured earlier reply", async () => {
-    setup();
-    const props = baseProps();
-    const runId = RunId.make("active");
-    const entries = [
-      message("Run the checks.", {}, "earlier-prompt"),
-      message("Previous result.\n\n".repeat(36), { role: "assistant" }, "earlier-reply"),
-      message("Start another run.", { runId }, "prompt"),
-      ...Array.from({ length: 12 }, (_, i) =>
-        message(`Checking ${i}.`, { role: "assistant", runId }, `check-${i}`),
-      ),
-      work("question", {
-        runId,
-        label: "Input requested",
-        itemType: "user_input_request",
-        tone: "tool",
-      }),
-      message("Still working.", { role: "assistant", runId }, "last"),
-    ];
-    const timeline = (inset: number) => (
-      <div style={{ height: 748, width: 900, display: "flex", flexDirection: "column" }}>
-        <MessagesTimeline
-          {...props}
-          timelineEntries={entries}
-          isWorking
-          runningRunId={runId}
-          awaitingUser="input"
-          contentInsetEndAdjustment={inset}
-        />
-      </div>
-    );
-    await using screen = await render(timeline(500));
-    const viewport = props.listRef.current!.getScrollableNode()!;
-    const distance = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
-    await vi.waitFor(() => {
-      expect(screen.container.textContent).toContain("Still working.");
-      expect(viewport.scrollTop).toBeGreaterThan(0);
-      expect(distance()).toBeLessThanOrEqual(1);
-    });
-    const shortfalls: number[] = [];
-    viewport.addEventListener("scroll", () => shortfalls.push(distance()));
+  it.each([
+    { during: "at rest", streaming: false },
+    { during: "during a smooth follow", streaming: true },
+  ])(
+    "stays at the end when a shorter question reveals an unmeasured earlier reply $during",
+    async ({ streaming }) => {
+      setup();
+      const props = baseProps();
+      const runId = RunId.make("active");
+      const entries = [
+        message("Run the checks.", {}, "earlier-prompt"),
+        message("Previous result.\n\n".repeat(36), { role: "assistant" }, "earlier-reply"),
+        message("Start another run.", { runId }, "prompt"),
+        ...Array.from({ length: 12 }, (_, i) =>
+          message(`Checking ${i}.`, { role: "assistant", runId }, `check-${i}`),
+        ),
+        work("question", {
+          runId,
+          label: "Input requested",
+          itemType: "user_input_request",
+          tone: "tool",
+        }),
+        message("Still working.", { role: "assistant", runId }, "last"),
+      ];
+      const timeline = (inset: number, timelineEntries = entries) => (
+        <div style={{ height: 748, width: 900, display: "flex", flexDirection: "column" }}>
+          <MessagesTimeline
+            {...props}
+            timelineEntries={timelineEntries}
+            isWorking
+            runningRunId={runId}
+            awaitingUser="input"
+            contentInsetEndAdjustment={inset}
+          />
+        </div>
+      );
+      await using screen = await render(timeline(500));
+      const viewport = props.listRef.current!.getScrollableNode()!;
+      const distance = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+      await vi.waitFor(() => {
+        expect(screen.container.textContent).toContain("Still working.");
+        expect(viewport.scrollTop).toBeGreaterThan(0);
+        expect(distance()).toBeLessThanOrEqual(1);
+      });
+      let shown = entries;
+      if (streaming) {
+        using scrollTo = vi.spyOn(viewport, "scrollTo");
+        shown = [
+          ...entries,
+          message("Next line.\n\n".repeat(3), { role: "assistant", runId }, "next"),
+        ];
+        await screen.rerender(timeline(500, shown));
+        await vi.waitFor(
+          () =>
+            expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" })),
+          { interval: 1 },
+        );
+      }
 
-    await screen.rerender(timeline(275));
-    await vi.waitFor(() => {
-      expect(viewport.textContent).toContain("Previous result.");
-      expect(shortfalls.length).toBeGreaterThan(0);
-      expect(distance()).toBeLessThanOrEqual(1);
-    });
-    expect(Math.max(...shortfalls)).toBeLessThanOrEqual(1);
-  });
+      // Scroll events run before the frame's layout and end pin, so they also see positions that
+      // never paint. A probe that resizes every frame reads after Legend's resize observers instead.
+      const shortfalls: number[] = [];
+      const probe = document.body.appendChild(document.createElement("div"));
+      probe.style.cssText = "position: fixed; height: 1px;";
+      probe.animate([{ width: "1px" }, { width: "1000px" }], { duration: 5_000 });
+      const painted = new ResizeObserver(() => {
+        if (viewport.textContent.includes("Previous result.")) shortfalls.push(distance());
+      });
+      onTestFinished(() => {
+        painted.disconnect();
+        probe.remove();
+      });
+      painted.observe(probe);
+
+      await screen.rerender(timeline(275, shown));
+      await vi.waitFor(() => {
+        expect(shortfalls.length).toBeGreaterThan(2);
+        expect(distance()).toBeLessThanOrEqual(1);
+      });
+      expect(Math.max(...shortfalls)).toBeLessThanOrEqual(1);
+    },
+  );
 
   it("settles an expanded group whose scrollHeight rounds 1px above its clientHeight", async () => {
     // Under 105% page zoom the rows' fractional height made Chromium report 313/312 for a
@@ -536,6 +568,46 @@ describe("MessagesTimeline work rows", () => {
       />,
     );
     await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
+  });
+
+  it("keeps a turn the reader expanded open when the next run starts", async () => {
+    const readRunId = RunId.make("read-run");
+    const nextRunId = RunId.make("next-run");
+    const settled = { startedAt: CREATED_AT, completedAt: CREATED_AT };
+    const entries = [
+      message("Check the services", { runId: readRunId }, "prompt"),
+      message("Interim findings", { role: "assistant", runId: readRunId }, "interim"),
+      work("work-step", { runId: readRunId, label: "Ran check", tone: "tool" }),
+      work("work-test", { runId: readRunId, label: "Ran tests", tone: "tool" }),
+      message("Done", { role: "assistant", runId: readRunId }, "final"),
+    ];
+    const props = {
+      ...baseProps(),
+      latestRun: { runId: readRunId, status: "completed" as const, ...settled },
+    };
+    await using screen = await renderElement(
+      <MessagesTimeline {...props} timelineEntries={entries} />,
+    );
+    await click(screen.button(/^Worked for/));
+    expect(screen.text()).toContain("Interim findings");
+
+    await screen.rerender(
+      <MessagesTimeline
+        {...props}
+        isWorking
+        runningRunId={nextRunId}
+        latestRun={{
+          runId: nextRunId,
+          status: "running",
+          startedAt: CREATED_AT,
+          completedAt: null,
+        }}
+        timelineEntries={[...entries, message("Follow-up", { runId: nextRunId }, "follow-up")]}
+      />,
+    );
+
+    expect(screen.text()).toContain("Follow-up");
+    expect(screen.text()).toContain("Interim findings");
   });
 
   it("pins the live end immediately when the timeline narrows or shrinks during a turn", async () => {

@@ -257,6 +257,8 @@ function escapeProse(text: string): string {
   });
 }
 
+const LIST_MARKER = /(?:\d{1,9}[.)]|[•◦▪‣·*+-])(?=\s)/y;
+
 /** Restores link destinations only when the HTML and plain clipboard describe the same text. */
 export function restorePastedMarkdownLinks(plain: string, html: string): string {
   if (!plain || !/<a[\s>]/i.test(html)) return plain;
@@ -310,14 +312,25 @@ export function restorePastedMarkdownLinks(plain: string, html: string): string 
 
   // Match visible characters in order. The plain rendition owns line breaks and spacing.
   const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
-  const characters = plain.matchAll(/\S/g);
+  const characters = /\S/g;
+  const markedItems = new Set<Element>();
   const parts: string[] = [];
   let resultEnd = 0;
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     let start: number | undefined;
     let end = 0;
     for (const character of (node.textContent ?? "").matchAll(/\S/g)) {
-      const match = characters.next().value;
+      let match = characters.exec(plain);
+      // List markers are not HTML text, but some apps write them into the plain text.
+      const item = node.parentElement?.closest("li");
+      if (match && match[0] !== character[0] && item && !markedItems.has(item)) {
+        LIST_MARKER.lastIndex = match.index;
+        if (LIST_MARKER.test(plain)) {
+          characters.lastIndex = LIST_MARKER.lastIndex;
+          match = characters.exec(plain);
+        }
+      }
+      if (item) markedItems.add(item);
       if (match?.[0] !== character[0]) return plain;
       start ??= match.index;
       end = match.index + 1;
@@ -336,12 +349,19 @@ export function restorePastedMarkdownLinks(plain: string, html: string): string 
     );
     resultEnd = end;
   }
-  if (!characters.next().done || parts.length === 0) return plain;
+  if (characters.exec(plain) || parts.length === 0) return plain;
   return parts.join("") + plain.slice(resultEnd);
 }
 
+function encodeBareDestination(href: string): string {
+  return href.replace(/[ \p{Cc}]/gu, (char) => encodeURIComponent(char));
+}
+
 function markdownAnchor(label: string, href: string, inTableCell: boolean): string {
-  const destination = escapeTablePipes(href.replace(/[\\()]/g, "\\$&"), inTableCell);
+  const destination = escapeTablePipes(
+    encodeBareDestination(href).replace(/[\\()]/g, "\\$&"),
+    inTableCell,
+  );
   return `[${label}](${destination})`;
 }
 
@@ -410,7 +430,12 @@ function serializeNode(node: Node, inTableCell = false): string {
 
   const headingLevel = /^H([1-6])$/.exec(element.tagName)?.[1];
   if (headingLevel) {
-    return `${"#".repeat(Number(headingLevel))} ${serializeChildren(element, inTableCell).trim()}\n\n`;
+    // An ATX heading is one line. Setext would keep the breaks, but the composer
+    // reads a `---` underline as a rule, and the underline would absorb list text above it.
+    const content = serializeChildren(element, inTableCell)
+      .trim()
+      .replace(/[ \t]*\n[ \t]*/g, " ");
+    return `${"#".repeat(Number(headingLevel))} ${content}\n\n`;
   }
 
   switch (element.tagName) {
@@ -425,6 +450,19 @@ function serializeNode(node: Node, inTableCell = false): string {
     case "CODE": {
       const content = escapeTablePipes(element.textContent ?? "", inTableCell);
       return isBlockCodeElement(element, content) ? content : wrapInlineCode(content);
+    }
+    case "SUP":
+    case "SUB": {
+      const content = serializeChildren(element, inTableCell);
+      // User messages show raw HTML literally. Keep 10<sup>9</sup> distinct from 109
+      // without changing linked footnotes or other markup.
+      if (element.children.length || !/^[+−-]?\d+$/.test(content)) return content;
+      const [digits, plus, minus] =
+        element.tagName === "SUP" ? ["⁰¹²³⁴⁵⁶⁷⁸⁹", "⁺", "⁻"] : ["₀₁₂₃₄₅₆₇₈₉", "₊", "₋"];
+      return content
+        .replace("+", plus)
+        .replace(/[−-]/, minus)
+        .replace(/\d/g, (digit) => digits[Number(digit)]!);
     }
     case "STRONG":
     case "B":

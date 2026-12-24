@@ -4,6 +4,9 @@ import { githubHeadingSlug } from "./markdownFragments";
 const DOCUMENT_WIDE_SYNTAX = /^ {0,3}(?:\[[^\]\n]+\]:|<[A-Za-z!?/]|:::|\$\$|\\\[)|\[\^/m;
 // A backtick fence's info string cannot contain a backtick, so "```a``` is inline" is a code span.
 const FENCE_PATTERN = /^ {0,3}(`{3,}(?![^`\n]*`)|~{3,})/;
+// Raw HTML that closes or scopes a paragraph in wordsHast can stay open past the next blank line.
+const UNCLOSED_HTML_PATTERN =
+  /<(?:address|applet|article|aside|blockquote|button|caption|center|d[dlt]|details|dialog|dir|div|fieldset|fig(?:caption|ure)|footer|form|h[1-6]|header|hgroup|hr|li|listing|main|marquee|menu|nav|object|ol|p|plaintext|pre|search|section|summary|t[dh]|table|template|ul|xmp)(?![\w:-])/i;
 // After a blank line these still continue the previous block: a list item or indented content.
 const CONTINUATION_PATTERN = /^(?:[ \t]|(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$))/;
 // Claude insight fences render as one callout, so they stay in one block until the closing rule.
@@ -15,6 +18,28 @@ const ATX_HEADING_PATTERN =
 // Setext headings may span a paragraph and containers, so leave their parsing to the renderer.
 const SETEXT_UNDERLINE_PATTERN =
   /^(?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*(?:=+|-+)[ \t]*$/;
+
+// An odd run of backslashes escapes one backtick of an opening run; a closing run is never escaped.
+function stripCodeSpans(line: string): string {
+  const runEndByLength = new Map<number, number>();
+  const spanEndByOpen = new Map<number, number>();
+  for (const { 0: ticks, index } of Array.from(line.matchAll(/`+/g)).reverse()) {
+    let slashes = 0;
+    while (line[index - slashes - 1] === "\\") slashes++;
+    const open = index + (slashes % 2);
+    const spanEnd = runEndByLength.get(index + ticks.length - open);
+    if (spanEnd !== undefined) spanEndByOpen.set(open, spanEnd);
+    runEndByLength.set(ticks.length, index + ticks.length);
+  }
+  let kept = "";
+  let from = 0;
+  for (const [open, spanEnd] of Array.from(spanEndByOpen).reverse()) {
+    if (open < from) continue;
+    kept += line.slice(from, open);
+    from = spanEnd;
+  }
+  return kept + line.slice(from);
+}
 
 /**
  * Cuts Markdown at blank lines that close every open block, so each piece renders exactly as it
@@ -49,6 +74,9 @@ export function splitMarkdownBlocks(text: string): string[] | null {
   // Only a line right after paragraph text can underline it; elsewhere "---" is a thematic break.
   let afterContentLine = false;
   let previousLine = "";
+  // A code span can wrap lines, so raw HTML a line's spans seem to hide is rechecked per paragraph.
+  let paragraphStart = 0;
+  let paragraphHasHtml = false;
   for (const line of text.split("\n")) {
     const opener = FENCE_PATTERN.exec(line)?.[1];
     const mayUnderline = afterContentLine;
@@ -84,6 +112,10 @@ export function splitMarkdownBlocks(text: string): string[] | null {
         /^-[ \t]*$/.test(line) &&
         /^-(?:[ \t]|$)/.test(previousLine);
       if (headingNeedsWholeDocument(line, mayUnderline && !opensEmptyItem)) return null;
+      if (UNCLOSED_HTML_PATTERN.test(line)) {
+        if (UNCLOSED_HTML_PATTERN.test(stripCodeSpans(line))) return null;
+        paragraphHasHtml = true;
+      }
       afterContentLine = opener === undefined;
       if (
         afterBlankLine &&
@@ -95,9 +127,21 @@ export function splitMarkdownBlocks(text: string): string[] | null {
         blockStart = lineStart;
       }
       afterBlankLine = false;
-      if (insightIndent === null) insightIndent = INSIGHT_OPEN_PATTERN.exec(line)?.[1] ?? null;
+      const insightOpener = INSIGHT_OPEN_PATTERN.exec(line)?.[1];
+      if (insightIndent === null) insightIndent = insightOpener ?? null;
+      // The renderer skips an opener that isn't a quote's first line and may open this one instead.
+      else if (insightOpener !== undefined && insightOpener !== insightIndent) return null;
       fence = opener ?? null;
       if (opener) fenceIndent = line.indexOf(opener);
+    }
+    if (!afterContentLine) {
+      if (
+        paragraphHasHtml &&
+        UNCLOSED_HTML_PATTERN.test(stripCodeSpans(text.slice(paragraphStart, lineStart)))
+      )
+        return null;
+      paragraphHasHtml = false;
+      paragraphStart = lineStart + line.length + 1;
     }
     lineStart += line.length + 1;
     previousLine = line;

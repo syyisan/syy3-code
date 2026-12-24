@@ -1,5 +1,5 @@
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
-import { expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { composerTargetKey, DraftId } from "../../composerDraftStore";
 import { composerCommandKeyHandler } from "./composerCommandKey";
@@ -98,4 +98,68 @@ it("keeps ArrowUp in the editor after a recalled prompt changes outside the edit
 
   expect(load).not.toHaveBeenCalled();
   expect(handled).toBe(false);
+});
+
+describe("composer menu arrows", () => {
+  function setupOpenMenu() {
+    const { input } = setup("/\nSecond paragraph");
+    const nudgeComposerMenuHighlight = vi.fn();
+    const onKey = composerCommandKeyHandler({
+      ...input,
+      composerMenuItemsRef: {
+        current: [
+          {
+            id: "model",
+            type: "slash-command",
+            command: "model",
+            label: "/model",
+            description: "",
+          },
+        ],
+      },
+      resolveActiveComposerTrigger: () => ({
+        trigger: { kind: "slash-command", query: "", rangeStart: 0, rangeEnd: 1 },
+      }),
+      nudgeComposerMenuHighlight,
+    });
+    return {
+      onKey,
+      nudgeComposerMenuHighlight,
+      onSelectComposerItem: input.onSelectComposerItem,
+    };
+  }
+
+  it.each(["ctrlKey", "metaKey", "altKey"] as const)(
+    "leaves %s Tab shortcuts out of menu selection and list indentation",
+    (modifier) => {
+      const { onKey, onSelectComposerItem } = setupOpenMenu();
+      for (const shift of [false, true]) {
+        const event = { ...keyEvent("Tab", shift), [modifier]: true };
+        expect(onKey("Tab", event)).toBe(false);
+        const list = setup("  - item");
+        expect(list.onKey("Tab", event)).toBe(false);
+        expect(list.applyPromptReplacement).not.toHaveBeenCalled();
+      }
+      expect(onSelectComposerItem).not.toHaveBeenCalled();
+      expect(onKey("Tab", keyEvent("Tab", false))).toBe(true);
+      expect(onSelectComposerItem).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("moves the highlight on a plain arrow", () => {
+    const { onKey, nudgeComposerMenuHighlight } = setupOpenMenu();
+    expect(onKey("ArrowDown", keyEvent("ArrowDown", false))).toBe(true);
+    expect(nudgeComposerMenuHighlight).toHaveBeenCalledWith("ArrowDown");
+  });
+
+  it.each(["ctrlKey", "altKey", "metaKey"] as const)(
+    "leaves a %s arrow to the editor",
+    (modifier) => {
+      const { onKey, nudgeComposerMenuHighlight } = setupOpenMenu();
+      for (const key of ["ArrowDown", "ArrowUp"]) {
+        expect(onKey(key, { ...keyEvent(key, false), [modifier]: true })).toBe(false);
+      }
+      expect(nudgeComposerMenuHighlight).not.toHaveBeenCalled();
+    },
+  );
 });
