@@ -500,8 +500,8 @@ describe("server browser element refs", () => {
     await expect(
       ServerBrowserPage.type(page, { locator: "text=Title", clear: true, text: "draft" }),
     ).rejects.toMatchObject({
-      tag: "PreviewAutomationExecutionError",
-      message: expect.stringContaining("0 of 5"),
+      tag: "PreviewAutomationTargetNotEditableError",
+      message: "The target is not an enabled text field, so no text was typed.",
     });
     expect(await page.locator("#b").inputValue()).toBe("keep");
 
@@ -509,7 +509,8 @@ describe("server browser element refs", () => {
     await page.locator("#a").focus();
     await expect(ServerBrowserPage.type(page, { text: "draft" })).rejects.toMatchObject({
       tag: "PreviewAutomationExecutionError",
-      message: expect.stringContaining("1 of 5"),
+      message:
+        "Typing stopped after 1 of 5 characters, which the field now holds. Type the rest in another call or raise timeoutMs.",
     });
     expect(await page.locator("#a").inputValue()).toBe("d");
     expect(await page.locator("#b").inputValue()).toBe("keep");
@@ -517,7 +518,7 @@ describe("server browser element refs", () => {
     // Focus can move during the last keydown, before the browser inserts the character.
     await page.setContent(`<input id=a onkeydown="b.focus()"><input id=b value=keep>`);
     await expect(ServerBrowserPage.type(page, { locator: "#a", text: "x" })).rejects.toMatchObject({
-      tag: "PreviewAutomationExecutionError",
+      tag: "PreviewAutomationTargetNotEditableError",
     });
     expect(await page.locator("#b").inputValue()).toBe("keep");
     await ServerBrowserPage.type(page, { text: "!" });
@@ -528,11 +529,105 @@ describe("server browser element refs", () => {
       `<input id=a onkeydown="this.remove()"><script>keys="";onkeypress=e=>keys+=e.key</script>`,
     );
     await expect(ServerBrowserPage.type(page, { locator: "#a", text: "x" })).rejects.toMatchObject({
-      tag: "PreviewAutomationExecutionError",
+      tag: "PreviewAutomationTargetNotEditableError",
     });
     expect(await page.evaluate("keys")).toBe("");
     await page.setContent(`<input id=a oninput="if(this.value==='xy')this.remove()">`);
     await ServerBrowserPage.type(page, { locator: "#a", text: "xy" });
+
+    // The count leaves out a character that focus moved away from before it arrived.
+    await page.setContent(
+      `<input id=a onkeydown="if(event.key==='3')b.focus()"><input id=b value=keep>`,
+    );
+    await expect(
+      ServerBrowserPage.type(page, { locator: "#a", text: "1234" }),
+    ).rejects.toMatchObject({ message: expect.stringContaining("after 2 of 4 characters") });
+    expect(await page.locator("#a").inputValue()).toBe("12");
+    expect(await page.locator("#b").inputValue()).toBe("keep");
+  });
+
+  it("reports text as typed when its last character navigates, not when an earlier one does", async () => {
+    await page.route("http://code.test/**", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<input oninput="if(this.value.length===4)location.href='/done'">`,
+      }),
+    );
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await page.goto("http://code.test/");
+      await ServerBrowserPage.type(page, { locator: "input", text: "1234" });
+      await page.waitForURL("**/done");
+    }
+
+    await page.goto("http://code.test/");
+    const failure = await ServerBrowserPage.type(page, {
+      locator: "input",
+      text: "1234".repeat(200),
+    }).then(() => expect.unreachable(), ServerBrowserPage.toOperationError);
+    expect(failure.message).toMatch(/^Typing stopped after \d+ of 800 characters/);
+  });
+
+  it("types into a document in design mode and an editable page body", async () => {
+    await page.setContent("<p>old</p>");
+    await page.evaluate(`document.designMode = "on"`);
+    await page.locator("p").click();
+    await page.keyboard.press("End");
+    await ServerBrowserPage.type(page, { text: " a" });
+    await ServerBrowserPage.type(page, { locator: "p", text: "b" });
+    expect(await page.locator("p").textContent()).toBe("old ab");
+  });
+
+  it("types into a frame whose body is the editor only while it has focus", async () => {
+    await page.setContent(
+      `<input><iframe srcdoc="<body contenteditable>one</body>"></iframe><iframe srcdoc="<body contenteditable>two</body>"></iframe>`,
+    );
+    const body = (index: number) => page.frameLocator("iframe").nth(index).locator("body");
+    await body(1).click();
+    await page.keyboard.press("End");
+    await ServerBrowserPage.type(page, { text: "!" });
+    expect(await body(1).textContent()).toBe("two!");
+    expect(await body(0).textContent()).toBe("one");
+
+    await page.locator("input").focus();
+    await page.locator("input").blur();
+    await expect(ServerBrowserPage.type(page, { text: "?" })).rejects.toThrow(
+      "not an enabled text field",
+    );
+    expect(await body(1).textContent()).toBe("two!");
+  });
+
+  const codeBoxes = (script: string, last = "<input maxlength=1>") =>
+    `${"<input maxlength=1>".repeat(3)}${last}<script>
+      const boxes = () => [...document.querySelectorAll("input")];
+      document.addEventListener("input", ({ target }) => { const at = boxes().indexOf(target); ${script} });
+    </script>`;
+  const values = () =>
+    page
+      .locator("input")
+      .evaluateAll((all) => all.map((box) => (box as unknown as { value: string }).value));
+
+  it.each([
+    ["moves focus at once", "boxes()[at + 1]?.focus()"],
+    ["moves focus in a later task", "setTimeout(() => boxes()[at + 1]?.focus(), 20)"],
+    [
+      "replaces the boxes",
+      `const kept = boxes().map((box) => box.value);
+       for (const box of boxes()) box.replaceWith(box.cloneNode());
+       boxes().forEach((box, index) => { box.value = kept[index]; });
+       boxes()[Math.min(at + 1, 3)].focus()`,
+    ],
+  ])("fills a one-character-per-box code when the page %s", async (_name, script) => {
+    await page.setContent(codeBoxes(script));
+    await ServerBrowserPage.type(page, { locator: "input >> nth=0", text: "1234" });
+    expect(await values()).toEqual(["1", "2", "3", "4"]);
+  });
+
+  it("stops when a code box hands focus to another kind of field", async () => {
+    await page.setContent(codeBoxes("boxes()[at + 1]?.focus()", "<input value=keep>"));
+    await expect(
+      ServerBrowserPage.type(page, { locator: "input >> nth=0", text: "12345" }),
+    ).rejects.toMatchObject({ message: expect.stringContaining("after 3 of 5 characters") });
+    expect(await values()).toEqual(["1", "2", "3", "keep"]);
   });
 
   it("shows dotted fields as dots wherever their value appears, keeping text values and refs", async () => {
@@ -1103,7 +1198,7 @@ describe("server browser type", () => {
     }) as unknown as Page;
 
   const focusedField = () => {
-    const guard = { lost: new Promise(() => {}), ready: () => true, stop: () => false };
+    const guard = { lost: new Promise(() => {}), ready: () => "once", stop: () => 0 };
     const field = {
       asElement: (): unknown => field,
       evaluateHandle: async () => ({
