@@ -424,20 +424,22 @@ describe("merge request reads", () => {
     );
   const mergeSettings = { merge: true, squash: true, rebase: false };
 
-  it.effect("puts a merge request on the merge train once, however often it is merged", () =>
-    Effect.gen(function* () {
-      const merges: Array<boolean | undefined> = [];
-      const provider = yield* trainProvider(merges, () =>
-        Effect.succeed({ ...mergeSettings, mergeTrainsEnabled: true }),
-      );
+  it.effect.each(["merge", "enable-auto-merge"] as const)(
+    "puts a merge request on the merge train once, however often it is asked to %s",
+    (action) =>
+      Effect.gen(function* () {
+        const merges: Array<boolean | undefined> = [];
+        const provider = yield* trainProvider(merges, () =>
+          Effect.succeed({ ...mergeSettings, mergeTrainsEnabled: true }),
+        );
 
-      const first = yield* provider.runAction({ ...reference, action: "merge" });
-      const second = yield* provider.runAction({ ...reference, action: "merge" });
+        const first = yield* provider.runAction({ ...reference, action });
+        const second = yield* provider.runAction({ ...reference, action });
 
-      expect(first).toMatchObject({ state: "open", autoMergeEnabled: true });
-      expect(second).toMatchObject({ state: "open", autoMergeEnabled: true });
-      expect(merges).toEqual([true]);
-    }),
+        expect(first).toMatchObject({ state: "open", autoMergeEnabled: true });
+        expect(second).toMatchObject({ state: "open", autoMergeEnabled: true });
+        expect(merges).toEqual([true]);
+      }),
   );
 
   it.effect("merges at once where the project has no merge trains", () =>

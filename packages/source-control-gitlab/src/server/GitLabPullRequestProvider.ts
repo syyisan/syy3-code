@@ -630,7 +630,7 @@ export const make = Effect.gen(function* () {
     runAction: writing((input) =>
       Effect.gen(function* () {
         const mergeTrainsEnabled =
-          input.action === "merge"
+          input.action === "merge" || input.action === "enable-auto-merge"
             ? yield* Cache.invalidate(projectMergeCapabilities, projectMergeKey(input)).pipe(
                 Effect.andThen(projectMerge(input)),
                 Effect.map((caps) => caps.mergeTrainsEnabled === true),

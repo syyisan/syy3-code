@@ -1546,19 +1546,70 @@ layer("GitLabPullRequestCli.layer", (it) => {
     }),
   );
 
+  const refusal = (failureKind: "command-failed" | "not-found") =>
+    Effect.fail(
+      new GitLabCli.GitLabCliCommandError({
+        operation: "execute",
+        command: "glab",
+        cwd: "/w",
+        cause: new VcsProcessExitError({
+          operation: "GitLabCli.execute",
+          command: "glab",
+          cwd: "/w",
+          exitCode: 1,
+          detail: "Process exited with a non-zero status.",
+          failureKind,
+        }),
+      }),
+    );
+  const trainMergeRequest = mergeRequestJson({
+    diff_refs: { base_sha: "base", head_sha: "head", start_sha: "start" },
+  });
+  const mutations = () =>
+    mockedExecute.mock.calls
+      .map(([input]) => input)
+      .filter(({ args }) => args[0] === "mr" || (args.includes("POST") && args[1] !== "graphql"))
+      .map(({ args, stdin }) => [args[0], args[1], stdin && JSON.parse(stdin)]);
+  const trainPath = "projects/acme%2Fweb/merge_trains/merge_requests/7";
+  const waiting = { auto_merge: true, when_pipeline_succeeds: true };
+
   it.effect.each([
-    [undefined, "--auto-merge=false"],
-    [true, "--auto-merge=true"],
-  ] as const)("merges with mergeTrainsEnabled %s as %s, pinned to the head", ([trains, flag]) =>
+    ["merge", "squash", { squash: true }],
+    ["merge", "merge", {}],
+    ["enable-auto-merge", "merge", {}],
+  ] as const)(
+    "puts a %s with %s on the merge train, pinned to the head",
+    ([action, mergeMethod, extra]) =>
+      Effect.gen(function* () {
+        mockedExecute.mockImplementation(({ args }) =>
+          Effect.succeed(output(args.includes("POST") ? "[]" : trainMergeRequest)),
+        );
+        const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+
+        yield* cli.runMergeRequestAction({
+          cwd: "/w",
+          repository: "acme/web",
+          number: 7,
+          action,
+          mergeMethod,
+          expectedHeadSha: "reviewed-head",
+          mergeTrainsEnabled: true,
+        });
+
+        expect(mutations()).toEqual([
+          ["api", trainPath, { sha: "reviewed-head", ...extra, ...waiting }],
+        ]);
+      }),
+  );
+
+  it.effect("joins the train directly where GitLab will not wait for a finished pipeline", () =>
     Effect.gen(function* () {
-      mockedExecute.mockReturnValue(
-        Effect.succeed(
-          output(
-            JSON.stringify({
-              diff_refs: { base_sha: "base", head_sha: "reviewed-head", start_sha: "start" },
-            }),
-          ),
-        ),
+      mockedExecute.mockImplementation(({ args, stdin }) =>
+        !args.includes("POST")
+          ? Effect.succeed(output(trainMergeRequest))
+          : stdin?.includes("auto_merge")
+            ? refusal("command-failed")
+            : Effect.succeed(output("[]")),
       );
       const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
 
@@ -1567,16 +1618,128 @@ layer("GitLabPullRequestCli.layer", (it) => {
         repository: "acme/web",
         number: 7,
         action: "merge",
-        expectedHeadSha: "reviewed-head",
-        ...(trains === undefined ? {} : { mergeTrainsEnabled: trains }),
+        mergeTrainsEnabled: true,
       });
 
-      const merges = mockedExecute.mock.calls.filter(([{ args }]) => args[0] === "mr");
-      expect(merges).toHaveLength(1);
-      expect(merges[0]?.[0].args).toEqual(
-        expect.arrayContaining(["merge", flag, "--sha", "reviewed-head"]),
-      );
+      expect(mutations()).toEqual([
+        ["api", trainPath, { sha: "head", ...waiting }],
+        ["api", trainPath, { sha: "head" }],
+      ]);
     }),
+  );
+
+  it.effect.each(["command-failed", "not-found"] as const)(
+    "never merges directly when the train refuses it (%s)",
+    (failureKind) =>
+      Effect.gen(function* () {
+        mockedExecute.mockImplementation(({ args }) =>
+          args.includes("POST") ? refusal(failureKind) : Effect.succeed(output(trainMergeRequest)),
+        );
+        const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+
+        const error = yield* Effect.flip(
+          cli.runMergeRequestAction({
+            cwd: "/w",
+            repository: "acme/web",
+            number: 7,
+            action: "merge",
+            mergeTrainsEnabled: true,
+          }),
+        );
+
+        expect(error).toMatchObject({
+          _tag: "GitLabMutationRefusedError",
+          detail: "GitLab refused it: it could not join the merge train, so it was not merged",
+        });
+        expect(mutations().map(([command, path]) => [command, path])).toEqual([
+          ["api", trainPath],
+          ["api", trainPath],
+        ]);
+      }),
+  );
+
+  it.effect("does not send a train request again when it timed out", () =>
+    Effect.gen(function* () {
+      mockedExecute.mockImplementation(({ args }) =>
+        args.includes("POST")
+          ? Effect.fail(
+              new GitLabCli.GitLabCliCommandError({
+                operation: "execute",
+                command: "glab",
+                cwd: "/w",
+                cause: new Error("timed out"),
+              }),
+            )
+          : Effect.succeed(output(trainMergeRequest)),
+      );
+      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+
+      yield* Effect.flip(
+        cli.runMergeRequestAction({
+          cwd: "/w",
+          repository: "acme/web",
+          number: 7,
+          action: "merge",
+          mergeTrainsEnabled: true,
+        }),
+      );
+
+      expect(mutations()).toHaveLength(1);
+    }),
+  );
+
+  it.effect.each([
+    ["squash", true],
+    ["rebase", true],
+    ["squash", false],
+  ] as const)(
+    "joins the train with %s only when no agent credits need removing (credits: %s)",
+    ([mergeMethod, credited]) =>
+      Effect.gen(function* () {
+        const message = credited
+          ? "Add thing\n\nCo-authored-by: Codex <noreply@openai.com>"
+          : "Add thing";
+        mockedExecute.mockImplementation(({ args }) =>
+          Effect.succeed(
+            output(
+              args[1] === "graphql"
+                ? JSON.stringify({
+                    data: {
+                      project: {
+                        mergeRequest: {
+                          title: "Add thing",
+                          defaultMergeCommitMessage: message,
+                          defaultSquashCommitMessage: message,
+                        },
+                      },
+                    },
+                  })
+                : args.includes("POST")
+                  ? "[]"
+                  : trainMergeRequest,
+            ),
+          ),
+        );
+        const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+
+        const result = yield* Effect.result(
+          cli.runMergeRequestAction({
+            cwd: "/w",
+            repository: "acme/web",
+            number: 7,
+            action: "merge",
+            mergeMethod,
+            mergeTrainsEnabled: true,
+            removeAgentCreditsOnMerge: true,
+          }),
+        );
+
+        expect(result._tag).toBe(credited ? "Failure" : "Success");
+        expect(mutations()).toHaveLength(credited ? 0 : 1);
+        if (result._tag === "Failure") {
+          expect(result.failure._tag).toBe("GitLabMutationRefusedError");
+        }
+      }),
   );
 
   it.effect("rereads a merge request until GitLab has worked out its conflicts", () =>
