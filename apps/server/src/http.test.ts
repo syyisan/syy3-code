@@ -205,7 +205,7 @@ describe("fullscreen HTML render responses", () => {
       for (const method of ["GET", "HEAD"] as const) {
         const response = HttpServerResponse.toWeb(
           yield* assetFileResponse(
-            { path: page, mimeType: "text/html", forwardHtmlEscape: true },
+            { path: page, mimeType: "text/html", htmlRenderScript: HTML_RENDER_ESCAPE_SCRIPT },
             undefined,
             undefined,
             method,
@@ -219,7 +219,7 @@ describe("fullscreen HTML render responses", () => {
       }
       yield* fs.writeFileString(page, "");
       const empty = HttpServerResponse.toWeb(
-        yield* assetFileResponse({ path: page, forwardHtmlEscape: true }),
+        yield* assetFileResponse({ path: page, htmlRenderScript: HTML_RENDER_ESCAPE_SCRIPT }),
       );
       expect(yield* Effect.promise(() => empty.text())).toBe(HTML_RENDER_ESCAPE_SCRIPT);
     }).pipe(Effect.provide(layerFileResponse)),
@@ -230,7 +230,11 @@ describe("fullscreen HTML render responses", () => {
       const { page } = yield* setup;
       for (const extra of [{ download: true }, { renderIntent: "mcp-app" as const }]) {
         const response = HttpServerResponse.toWeb(
-          yield* assetFileResponse({ path: page, forwardHtmlEscape: true, ...extra }),
+          yield* assetFileResponse({
+            path: page,
+            htmlRenderScript: HTML_RENDER_ESCAPE_SCRIPT,
+            ...extra,
+          }),
         );
         expect(yield* Effect.promise(() => response.text())).not.toContain(
           HTML_RENDER_ESCAPE_SCRIPT,
@@ -249,7 +253,7 @@ describe("fullscreen HTML render responses", () => {
       yield* fs.remove(page);
       yield* fs.symlink(other, page);
       const response = HttpServerResponse.toWeb(
-        yield* assetFileResponse({ path: page, file, forwardHtmlEscape: true }),
+        yield* assetFileResponse({ path: page, file, htmlRenderScript: HTML_RENDER_ESCAPE_SCRIPT }),
       );
       expect(response.headers.get("content-length")).toBe(length);
       expect(yield* Effect.promise(() => response.text())).toBe(expected);
@@ -262,7 +266,12 @@ describe("fullscreen HTML render responses", () => {
       yield* fs.remove(page);
       for (const method of ["GET", "HEAD"] as const) {
         const exit = yield* Effect.exit(
-          assetFileResponse({ path: page, forwardHtmlEscape: true }, undefined, undefined, method),
+          assetFileResponse(
+            { path: page, htmlRenderScript: HTML_RENDER_ESCAPE_SCRIPT },
+            undefined,
+            undefined,
+            method,
+          ),
         );
         expect(exit._tag, method).toBe("Failure");
       }

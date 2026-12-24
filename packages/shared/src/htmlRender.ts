@@ -12,6 +12,7 @@ import {
   SHORTCUTS_METHOD,
   KEY_DOWN_METHOD,
   OPEN_IMAGE_METHOD,
+  SELECTION_METHOD,
   THEME_FRAGMENT_KEY,
   CONTAIN_SCROLL_FRAGMENT_KEY,
   INERT_LINKS_FRAGMENT_KEY,
@@ -24,6 +25,7 @@ import {
   bootstrap,
   escape,
   filePreviewScroll,
+  selection,
 } from "./htmlRender/assets.generated.ts";
 
 export const HTML_RENDER_TOOL_NAME = "html_render";
@@ -617,4 +619,27 @@ export function filePreviewRestoreScrollMessage(scroll: FilePreviewScroll) {
     method: FILE_PREVIEW_RESTORE_SCROLL_METHOD,
     params: { x: scroll.x, y: scroll.y },
   } as const;
+}
+
+export const HTML_RENDER_SELECTION_PARAM = "t3-selection";
+export const HTML_RENDER_SELECTION_SCRIPT = `<script>${selection}</script>`;
+
+export function readHtmlRenderSelection(data: unknown) {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { jsonrpc, method, params } = data as Record<string, unknown>;
+  if (jsonrpc !== "2.0" || method !== SELECTION_METHOD) return undefined;
+  if (typeof params !== "object" || params === null) return undefined;
+  const { text, left, top, bottom } = params as Record<string, unknown>;
+  if (
+    typeof text !== "string" ||
+    text.length > 8001 ||
+    typeof left !== "number" ||
+    !Number.isFinite(left) ||
+    typeof top !== "number" ||
+    !Number.isFinite(top) ||
+    typeof bottom !== "number" ||
+    !Number.isFinite(bottom)
+  )
+    return undefined;
+  return text.trim() ? { text, left, top, bottom } : null;
 }

@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   type KeybindingCommand,
   type KeybindingShortcut,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
@@ -23,6 +24,7 @@ import {
   readHtmlRenderImageRequest,
   readHtmlRenderKeyDown,
   readHtmlRenderLinkRequest,
+  readHtmlRenderSelection,
 } from "@t3tools/shared/htmlRender";
 import {
   isMacPlatform,
@@ -46,11 +48,17 @@ import { createPositionMemory, PreviewPositionKey } from "./previewPosition";
 import type { PdfViewState } from "./PdfViewer";
 
 import { useOpenLink } from "~/browser/useOpenLink";
+import { AssistantSelectionMenu } from "~/components/chat/AssistantSelectionMenu";
 import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
 import type { ExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
 import { useHtmlRenderReveal } from "~/hooks/useHtmlRenderReveal";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
 import { shortcutConflictKey } from "~/keybindings";
+import {
+  intersectSelectionRects,
+  resolveSelectionToolbarPosition,
+  selectionClipRects,
+} from "~/lib/selectionActions";
 import { useOpenIssueLink } from "~/lib/openIssueLink";
 import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
 import { useOwnerWindow } from "~/lib/ownerWindow";
@@ -353,6 +361,10 @@ function FileDocument(props: {
 
 /** Keep the initial URL while mounted; re-signing must not reload the page. */
 export function HtmlRenderDocument(props: {
+  /** The selected text was cited or taken to a side chat. */
+  readonly onSelectionHandled?: () => void;
+  readonly onAskInSideChat?: ((text: string) => boolean) | undefined;
+  readonly onCite?: ((text: string) => boolean) | undefined;
   readonly src: string;
   readonly title: string;
   readonly frameRef?: React.RefObject<HTMLIFrameElement | null>;
@@ -373,6 +385,15 @@ export function HtmlRenderDocument(props: {
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
 }) {
   const theme = useHtmlRenderTheme();
+  const [selection, setSelection] = useState<ReturnType<typeof readHtmlRenderSelection>>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const selectionAction = (action: ((text: string) => boolean) | undefined) =>
+    action &&
+    (() => {
+      if (!selection || !action(selection.text)) return;
+      setSelection(null);
+      props.onSelectionHandled?.();
+    });
   const internalFrameRef = useRef<HTMLIFrameElement>(null);
   const frameRef = props.frameRef ?? internalFrameRef;
   const [src] = useState(
@@ -492,7 +513,17 @@ export function HtmlRenderDocument(props: {
       return;
     }
     const view = frame.ownerDocument.defaultView ?? window;
-    if (frame.ownerDocument.activeElement !== frame) return;
+    const active = frame.ownerDocument.activeElement;
+    if (props.onCite || props.onAskInSideChat) {
+      const selected = readHtmlRenderSelection(event.data);
+      if (selected !== undefined) {
+        if (active === frame || (selected === null && !menuRef.current?.contains(active))) {
+          setSelection(selected);
+        }
+        return;
+      }
+    }
+    if (active !== frame) return;
     const key = readHtmlRenderKeyDown(event.data);
     // Escape does not grant transient user activation.
     if (key?.key === "Escape") {
@@ -545,6 +576,7 @@ export function HtmlRenderDocument(props: {
         loading={props.onUnhandledEscape === undefined ? "lazy" : "eager"}
         onLoad={(event) => {
           setLoaded(true);
+          setSelection(null);
           report("hasLoaded");
           const frame = event.currentTarget;
           // A navigation can leave the frame element focused while keys still go to the old document.
@@ -562,6 +594,43 @@ export function HtmlRenderDocument(props: {
         className={cn("border-0 scheme-light", reveal, props.className)}
         style={loaded ? { colorScheme: theme.appearance } : undefined}
       />
+      {(props.onCite || props.onAskInSideChat) && selection ? (
+        <AssistantSelectionMenu
+          ref={(menu) => {
+            menuRef.current = menu;
+            const frame = frameRef.current;
+            if (!menu || !frame) return;
+            const view = frame.ownerDocument.defaultView ?? window;
+            const box = frame.getBoundingClientRect();
+            // The expanded preview is zoomed; the page reports its own unzoomed pixels.
+            const zoom = box.width / frame.offsetWidth || 1;
+            const position = resolveSelectionToolbarPosition({
+              bounds: intersectSelectionRects(box, selectionClipRects(frame.parentElement)),
+              viewport: { width: view.innerWidth, height: view.innerHeight },
+              selection: {
+                top: box.top + selection.top * zoom,
+                bottom: box.top + selection.bottom * zoom,
+              },
+              anchorLeft: box.left + selection.left * zoom,
+              size: menu.getBoundingClientRect(),
+            });
+            menu.style.left = `${(position.x - box.left) / zoom}px`;
+            menu.style.top = `${(position.y - box.top) / zoom}px`;
+          }}
+          className="absolute w-max max-w-full"
+          onBlur={(event) => {
+            if (
+              event.relatedTarget !== frameRef.current &&
+              !event.currentTarget.contains(event.relatedTarget)
+            )
+              setSelection(null);
+          }}
+          tooLong={selection.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH}
+          onCite={selectionAction(props.onCite)}
+          onAskInSideChat={selectionAction(props.onAskInSideChat)}
+          dismiss={() => setSelection(null)}
+        />
+      ) : null}
       {expandedImage !== null ? (
         <ExpandedImageDialog preview={expandedImage} onClose={() => setExpandedImage(null)} />
       ) : null}
