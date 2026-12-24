@@ -1,13 +1,19 @@
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
-import { EnvironmentId, ProjectId, ServerConfig, ServerProvider } from "@t3tools/contracts";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  ServerConfig,
+  ServerProvider,
+} from "@t3tools/contracts";
+import { type ClientSettings, DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
 import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
 import "../../index.css";
 import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
@@ -58,10 +64,17 @@ const deskId = EnvironmentId.make("desk");
 const labId = EnvironmentId.make("lab");
 const quietId = EnvironmentId.make("quiet");
 const awayId = EnvironmentId.make("away");
+const codexInstanceId = ProviderInstanceId.make("codex");
 const makeEnvironment = (
   environmentId: EnvironmentId,
   label: string,
-  options: { settings?: object; connected?: boolean; capabilities?: object } = {},
+  options: {
+    settings?: object;
+    connected?: boolean;
+    capabilities?: object;
+    /** Keeps the last config of a disconnected environment, as the app does. */
+    cachedConfig?: boolean;
+  } = {},
 ): EnvironmentPresentation => ({
   environmentId,
   label,
@@ -85,7 +98,7 @@ const makeEnvironment = (
   },
   refusedRouteIds: [],
   serverConfig:
-    options.connected === false
+    options.connected === false && !options.cachedConfig
       ? null
       : makeConfig(environmentId, label, options.settings, options.capabilities),
 });
@@ -145,6 +158,9 @@ const saved = vi.hoisted(() => ({
   requests: [] as Array<{ environmentId: string; patch: object }>,
 }));
 
+/** Names this computer's environment. */
+const local = vi.hoisted(() => ({ set: (_environmentId: EnvironmentId | null) => {} }));
+
 // Only the RPC edge is replaced, so the scope picker, rows and write planning are real.
 vi.mock(import("../../env"), async (original) => ({ ...(await original()), isElectron: true }));
 vi.mock(import("../../state/use-atom-command"), () => ({
@@ -163,7 +179,8 @@ vi.mock(import("../../state/environments"), async (original) => ({
   useEnvironments: () => ({
     isReady: true,
     networkStatus: "online" as const,
-    environments,
+    // A new list each time, as the app gives when a connection changes.
+    environments: [...environments],
     presentationById: new Map(),
   }),
   useEnvironmentProviders: () => providersByEnvironment,
@@ -172,6 +189,16 @@ vi.mock(import("../../state/environments"), async (original) => ({
   readEnvironment: (environmentId: EnvironmentId) =>
     environments.find((candidate) => candidate.environmentId === environmentId) ?? null,
 }));
+vi.mock(import("../../state/primaryEnvironment"), async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...(await original()),
+    localEnvironmentIdAtom: Atom.make<EnvironmentId | null>((get) => {
+      local.set = (environmentId) => get.setSelf(environmentId);
+      return null;
+    }),
+  };
+});
 vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
   useEnvironmentScope: () => true,
@@ -202,17 +229,18 @@ const group = groups.find((candidate) => candidate.displayName === "Shared proje
 const quietGroup = groups.find((candidate) => candidate.displayName === "Quiet project");
 const isInert = (element: Element) => element.closest("[inert]") !== null;
 
-const renderPanel = (search: { project?: string; machine?: string; checkout?: string }) => {
+type PanelSearch = { project?: string; machine?: string; checkout?: string };
+const panel = (search: PanelSearch) => (
+  <SettingsScopeProvider search={search} onChange={() => {}}>
+    <SettingsScopeSentence />
+    <SettingsScopeBoundary pathname="/settings/syy3code">
+      <Syy3codeSettingsPanel />
+    </SettingsScopeBoundary>
+  </SettingsScopeProvider>
+);
+const renderPanel = (search: PanelSearch) => {
   saved.requests.length = 0;
-  return render(
-    <SettingsScopeProvider search={search} onChange={() => {}}>
-      <SettingsScopeSentence />
-      <SettingsScopeBoundary pathname="/settings/syy3code">
-        <Syy3codeSettingsPanel />
-      </SettingsScopeBoundary>
-    </SettingsScopeProvider>,
-    { router: "/settings/syy3code" },
-  );
+  return render(panel(search), { router: "/settings/syy3code" });
 };
 
 it("offers the scope picker on the syy3code tab", async () => {
@@ -337,6 +365,98 @@ it.each([
   );
   await userEvent.click(screen.getByRole("button", { name: "Reset side chat model" }));
   await vi.waitFor(() => expect(getClientSettings().sideChatDefaultModelSelection).toBeNull());
+});
+
+const customModels = (...slugs: string[]) => ({
+  providerInstances: { codex: { driver: "codex", config: { customModels: slugs } } },
+});
+function setEnvironments(...next: EnvironmentPresentation[]) {
+  const previous = environments.splice(0, environments.length, ...next);
+  return { [Symbol.dispose]: () => void environments.splice(0, environments.length, ...previous) };
+}
+function setSideChatModel(selection: ClientSettings["sideChatDefaultModelSelection"]) {
+  const previous = getClientSettings();
+  __setClientSettingsForTests({ ...previous, sideChatDefaultModelSelection: selection });
+  return { [Symbol.dispose]: () => __setClientSettingsForTests(previous) };
+}
+const offeredModels = () =>
+  page
+    .getByRole("option")
+    .elements()
+    .map((option) => option.textContent);
+
+it("switches the side chat models, custom ones included, when the selected environment disconnects", async () => {
+  const lab = { settings: customModels("lab-custom") };
+  const desk = makeEnvironment(deskId, "Desk", { settings: customModels("desk-custom") });
+  using _models = setSideChatModel({ instanceId: codexInstanceId, model: "lab-custom" });
+  using _environments = setEnvironments(desk, makeEnvironment(labId, "Lab", lab));
+  await using screen = await renderPanel({ machine: labId });
+
+  await userEvent.click(screen.getByRole("button", { name: "lab-custom", exact: true }));
+  await vi.waitFor(() =>
+    expect(offeredModels()).toEqual([
+      expect.stringContaining("Lab Model"),
+      expect.stringContaining("lab-custom"),
+    ]),
+  );
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => expect(offeredModels()).toEqual([]));
+
+  environments.splice(1, 1, makeEnvironment(labId, "Lab", { ...lab, connected: false }));
+  await screen.rerender(panel({ machine: labId }));
+
+  // The saved choice stays, though the environment standing in does not offer it.
+  await userEvent.click(screen.getByRole("button", { name: "lab-custom (Unavailable)" }));
+  await vi.waitFor(() =>
+    expect(offeredModels()).toEqual([
+      expect.stringContaining("Desk Model"),
+      expect.stringContaining("desk-custom"),
+    ]),
+  );
+  expect(getClientSettings().sideChatDefaultModelSelection).toEqual({
+    instanceId: "codex",
+    model: "lab-custom",
+  });
+});
+
+it("offers a connected environment's side chat models before a disconnected one's last known", async () => {
+  using _models = setSideChatModel(null);
+  using _environments = setEnvironments(
+    makeEnvironment(deskId, "Desk", { connected: false, cachedConfig: true }),
+    makeEnvironment(labId, "Lab"),
+    makeEnvironment(awayId, "Away", { connected: false }),
+  );
+  await using screen = await renderPanel({ machine: awayId });
+
+  await userEvent.click(screen.getByRole("button", { name: /Inherit parent model/ }));
+  await vi.waitFor(() => expect(offeredModels()).toEqual([expect.stringContaining("Lab Model")]));
+});
+
+it("offers this computer's side chat models first while the selected environment is offline", async () => {
+  using _models = setSideChatModel(null);
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => local.set(null));
+  await using screen = await renderPanel({ machine: awayId });
+  await act(() => local.set(labId));
+
+  await userEvent.click(screen.getByRole("button", { name: /Inherit parent model/ }));
+  await vi.waitFor(() => expect(offeredModels()).toEqual([expect.stringContaining("Lab Model")]));
+});
+
+it("offers no side chat model when the selected environment turned its provider off", async () => {
+  using _models = setSideChatModel(null);
+  using _environments = setEnvironments(
+    makeEnvironment(deskId, "Desk"),
+    makeEnvironment(labId, "Lab", {
+      settings: { providerInstances: { codex: { driver: "codex", enabled: false } } },
+    }),
+  );
+  await using screen = await renderPanel({ machine: labId });
+
+  await expect.element(screen.getByText("Inherit parent model", { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: /Inherit parent model/ }))
+    .not.toBeInTheDocument();
 });
 
 it("shows a desktop notice instead of controls on web", async () => {

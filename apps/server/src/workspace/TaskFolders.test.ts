@@ -2853,7 +2853,10 @@ it.live.each([{ keepLocalWork: false }, { keepLocalWork: true }])(
         const drive = path.join(tmp, "drive");
         const moved = path.join(drive, "moved");
         yield* fileSystem.makeDirectory(drive);
-        yield* run(api, "worktree", "move", path.join(taskFolder.root, "api"), moved);
+        // Windows refuses to move a folder while a virus scan still holds one of its new files.
+        yield* run(api, "worktree", "move", path.join(taskFolder.root, "api"), moved).pipe(
+          Effect.retry({ times: 20 }),
+        );
         yield* fileSystem.writeFileString(path.join(moved, "staged.txt"), "staged");
         yield* run(moved, "add", "staged.txt");
         yield* fileSystem.rename(drive, `${drive}-away`);
