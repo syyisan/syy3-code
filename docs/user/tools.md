@@ -8,6 +8,7 @@ until the file is fixed. The server log says where in the file the problem is, w
 Changes to these settings apply from a thread's next message, and the conversation continues. A
 thread whose agent still has background work running, such as a dev server, keeps the old settings
 until that work ends. **Restart agent session** in the command palette applies them without waiting.
+An agent that can't resume a conversation keeps the old settings until its session is reopened.
 
 ## MCP servers
 
