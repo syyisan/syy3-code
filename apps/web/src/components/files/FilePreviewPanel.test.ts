@@ -743,6 +743,114 @@ Third}`;
       `<text:${name}><text:${name}-source><text:index-title-template>Index</text:index-title-template><text:${name}-entry-template><text:index-entry-text/><text:index-entry-span>: </text:index-entry-span><text:index-entry-page-number/></text:${name}-entry-template></text:${name}-source><text:index-body><text:index-title><text:p>Index</text:p></text:index-title><text:p>Field notes: 1</text:p></text:index-body></text:${name}>`,
   );
 
+  const odfNamespaces =
+    'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"';
+  const odfStyle = (family: string, name: string, properties: string, parent = "") =>
+    `<style:style style:family="${family}" style:name="${name}"${parent && ` style:parent-style-name="${parent}"`}><style:text-properties ${properties}/></style:style>`;
+  const odtHtml = async (body: string, automatic = "", named?: string) => {
+    const archive = new JSZip().file(
+      "content.xml",
+      `<office:document-content ${odfNamespaces}><office:automatic-styles>${automatic}</office:automatic-styles><office:body><office:text>${body}</office:text></office:body></office:document-content>`,
+    );
+    if (named !== undefined) archive.file("styles.xml", named);
+    const result = await openDocument(archive, "odt");
+    if (result.type !== "document") throw new Error("Expected document");
+    return result.pages[0]!.html;
+  };
+  const span = (style: string, inner: string) =>
+    `<text:span text:style-name="${style}">${inner}</text:span>`;
+  const characterStyles = [
+    odfStyle("text", "B", 'fo:font-weight="bold"'),
+    odfStyle("text", "Regular", 'fo:font-weight="normal" fo:font-style="normal"'),
+    odfStyle("text", "I", 'fo:font-style="italic"'),
+    odfStyle(
+      "text",
+      "Lines",
+      'style:text-underline-style="solid" style:text-line-through-style="solid"',
+    ),
+    odfStyle("text", "NoLine", 'style:text-underline-style="none"'),
+    odfStyle("text", "Up", 'style:text-position="33% 80%"'),
+    odfStyle("text", "Down", 'style:text-position="sub 58%"'),
+    odfStyle("text", "Base", 'style:text-position="0% 100%"'),
+    odfStyle("paragraph", "Line", 'style:text-underline-style="solid"'),
+    odfStyle("paragraph", "Light", 'fo:font-weight="400"'),
+    odfStyle("paragraph", "Loop", 'fo:font-style="italic"', "Loop"),
+  ].join("");
+
+  it.each([
+    [
+      "bold and italic, and a span that turns them off",
+      `<text:p>${span("B", `Bold ${span("I", "both")}${span("Regular", "plain")}`)}</text:p>`,
+      "<p><span><strong>Bold </strong><span><strong><em>both</em></strong></span><span>plain</span></span></p>",
+    ],
+    [
+      "underline and strikethrough, also on spaces and until a span turns them off",
+      `<text:p>${span("Lines", `a<text:s/>${span("NoLine", "b")}`)}</text:p>`,
+      "<p><span><u><s>a</s></u><u><s><span data-odf-whitespace> </span></s></u><span><s>b</s></span></span></p>",
+    ],
+    [
+      "raised and lowered text, and the baseline inside it",
+      `<text:p>x${span("Up", `2${span("Base", "y")}`)}${span("Down", "3")}</text:p>`,
+      "<p>x<span><sup>2</sup><span>y</span></span><span><sub>3</sub></span></p>",
+    ],
+    [
+      "marks of a paragraph style, but not on a text box anchored in the paragraph",
+      `<text:p text:style-name="Line">Line<draw:frame><draw:text-box><text:p>Box</text:p></draw:text-box></draw:frame></text:p>`,
+      "<p><u>Line</u><p>Box</p></p>",
+    ],
+    [
+      "a heading's own weight, without making a bold one heavier",
+      `<text:h text:style-name="Line">${span("B", "Title")}</text:h><text:h text:style-name="Light">Thin</text:h>`,
+      "<h2><span><u>Title</u></span></h2><h2><span data-odf-normal-weight>Thin</span></h2>",
+    ],
+    [
+      "text whose style is its own parent or does not exist",
+      `<text:p text:style-name="Loop">Loop</text:p><text:p text:style-name="Gone">Gone</text:p>`,
+      "<p><em>Loop</em></p><p>Gone</p>",
+    ],
+  ])("keeps ODT %s", async (_name, body, html) => {
+    expect(await odtHtml(body, characterStyles)).toBe(html);
+  });
+
+  it("reads ODT styles that inherit from styles.xml, and opens without that part when it is broken", async () => {
+    const body = `<text:p text:style-name="Title">Named</text:p><text:p text:style-name="P1">Both</text:p>`;
+    const automatic = odfStyle("paragraph", "P1", 'fo:font-style="italic"', "Title");
+    const named = `<office:document-styles ${odfNamespaces}><office:styles>${odfStyle("paragraph", "Title", 'fo:font-weight="bold"')}</office:styles></office:document-styles>`;
+    expect(await odtHtml(body, automatic, named)).toBe(
+      "<p><strong>Named</strong></p><p><strong><em>Both</em></strong></p>",
+    );
+    expect(await odtHtml(body, automatic, named.slice(0, -20))).toBe(
+      "<p>Named</p><p><em>Both</em></p>",
+    );
+  });
+
+  it("stops following an ODT style's parents after a bounded number", async () => {
+    const chain = Array.from({ length: 200 }, (_, i) =>
+      odfStyle("paragraph", `S${i}`, i === 199 ? 'fo:font-style="italic"' : "", `S${i + 1}`),
+    ).join("");
+    const named = `<office:document-styles ${odfNamespaces}><office:styles>${chain}</office:styles></office:document-styles>`;
+    const paragraph = (style: string) => `<text:p text:style-name="${style}">x</text:p>`;
+    expect(await odtHtml(paragraph("S0") + paragraph("S190"), "", named)).toBe(
+      "<p>x</p><p><em>x</em></p>",
+    );
+  });
+
+  it("shows the checkboxes of an ODT task list, also on nested and separately ticked items", async () => {
+    const listStyle = (name: string, ...bullets: string[]) =>
+      `<text:list-style style:name="${name}">${bullets.map((bullet, index) => `<text:list-level-style-bullet text:level="${index + 1}" text:bullet-char="${bullet}"/>`).join("")}</text:list-style>`;
+    const item = (inner: string, style = "") =>
+      `<text:list-item${style && ` text:style-override="${style}"`}>${inner}</text:list-item>`;
+    const html = await odtHtml(
+      `<text:list text:style-name="Tasks">${item(`<text:p>Open</text:p><text:list>${item("<text:p>Dropped</text:p>")}</text:list>`)}${item("<text:p>Ticked</text:p>", "Done")}${item("<text:p>Bullet</text:p>", "Plain")}${item(`<text:list>${item("<text:p>Only nested</text:p>")}</text:list>`)}</text:list>`,
+      listStyle("Tasks", "☐", "☒") + listStyle("Done", "☑") + listStyle("Plain", "•"),
+    );
+    expect(html).toBe(
+      '<ul><li data-odf-bullet="☐"><p>Open</p><ul><li data-odf-bullet="☒"><p>Dropped</p></li></ul></li>' +
+        '<li data-odf-bullet="☑"><p>Ticked</p></li><li><p>Bullet</p></li>' +
+        '<li><ul><li data-odf-bullet="☒"><p>Only nested</p></li></ul></li></ul>',
+    );
+  });
+
   it("leaves out ODP objects on a layer hidden on screen", async () => {
     const ns =
       'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"';
