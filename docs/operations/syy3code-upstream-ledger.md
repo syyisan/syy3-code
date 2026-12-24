@@ -240,6 +240,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#840 操作できない不具合の前半（区切り 2）](upstream-ledger/syy3-840-2.md)
 - [#840 操作できない不具合の後半（区切り 3）](upstream-ledger/syy3-840-3.md)
 - [#840 差分のコピー（区切り 4）](upstream-ledger/syy3-840-4.md)
+- [#841 CI を短くする変更](upstream-ledger/syy3-841-ci.md)
 - [#841 性能の改善: 会話の操作のときの読み取り](upstream-ledger/syy3-841-p1.md)
 - [#841 プロバイダーと CLI の修正（区切り 1）](upstream-ledger/syy3-841.md)
 - [#841 F1 の区切り 1: プロバイダー・PR 一覧・CLI の修正](upstream-ledger/syy3-841-f1.md)
