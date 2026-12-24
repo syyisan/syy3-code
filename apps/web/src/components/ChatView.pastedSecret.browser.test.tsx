@@ -5,7 +5,7 @@ import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
@@ -248,4 +248,123 @@ it("a secret in any format can be added with /secret, where the caret was", asyn
   await expect.poll(() => editor.element().textContent).toContain("VAULT_PASS");
   expect(stored).toEqual([{ threadId: thread.id, value }]);
   expect(kept()).not.toContain(value);
+});
+
+async function openAddSecret() {
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await userEvent.keyboard("/secret");
+  await expect.element(page.getByText("/secret", { exact: true }).last()).toBeVisible();
+  await userEvent.keyboard("{Enter}");
+  return {
+    editor,
+    value: page.getByLabelText("Value", { exact: true }),
+    name: page.getByLabelText("Name", { exact: true }),
+    add: page.getByRole("button", { name: "Add to message" }),
+  };
+}
+
+it("a multi-line secret is saved unchanged, and one over the limit is refused", async () => {
+  const thread = threadWithHistory("pem-secret", 1);
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    pastedSecretFiles: true,
+  });
+  const stored: Array<unknown> = [];
+  using _store = answerRpc(WS_METHODS.secretsStorePasted, (input) => {
+    stored.push(input);
+    return Effect.succeed({ file: FILE });
+  });
+  onboarded();
+  await using _app = await openThread(thread);
+  const dialog = await openAddSecret();
+  await userEvent.fill(dialog.name, "TLS_KEY");
+
+  await userEvent.fill(dialog.value, "x".repeat(4097));
+  await expect
+    .element(page.getByText("This secret has 4097 characters. The limit is 4096."))
+    .toBeVisible();
+  await expect.element(dialog.add).toBeDisabled();
+
+  const pem = "-----BEGIN FIXTURE-----\nZml4dHVyZQ==\n-----END FIXTURE-----\n";
+  await userEvent.fill(dialog.value, pem);
+  await userEvent.click(dialog.name);
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => stored).toEqual([{ threadId: thread.id, value: pem }]);
+});
+
+it("shows which part of NAME=value is saved, and hides all of a short secret", async () => {
+  const thread = threadWithHistory("assigned-secret", 1);
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    pastedSecretFiles: true,
+  });
+  const stored: Array<unknown> = [];
+  using _store = answerRpc(WS_METHODS.secretsStorePasted, (input) => {
+    stored.push(input);
+    return Effect.fail(new SecretRequestError({ reason: "store_failed" }));
+  });
+  onboarded();
+  await using _app = await openThread(thread);
+  const dialog = await openAddSecret();
+  await userEvent.fill(dialog.value, "OTHER_TOKEN=4829");
+  await expect.element(dialog.name).toHaveValue("OTHER_TOKEN");
+  await expect
+    .element(page.getByRole("checkbox", { name: "Save only the part after OTHER_TOKEN=" }))
+    .toBeChecked();
+  await userEvent.click(dialog.name);
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => stored).toEqual([{ threadId: thread.id, value: "4829" }]);
+
+  const chip = page.getByRole("button", { name: "OTHER_TOKEN" });
+  await expect.element(chip).toBeEnabled();
+  await userEvent.click(chip);
+  await expect.element(page.getByText("•••• ••••", { exact: true })).toBeVisible();
+  expect(document.body.textContent).not.toContain("4829");
+});
+
+it("waits for an input method to finish composing before it inserts a saved key", async () => {
+  const thread = threadWithHistory("composing", 1);
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    pastedSecretFiles: true,
+  });
+  const saved = Promise.withResolvers<{ file: string }>();
+  using _store = answerRpc(WS_METHODS.secretsStorePasted, () =>
+    Effect.promise(() => saved.promise),
+  );
+  onboarded();
+  await using _app = await openThread(thread);
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  paste(editor.element(), KEY);
+  await userEvent.click(page.getByRole("button", { name: "Secure key" }));
+  await userEvent.click(editor);
+  let textWhenEnded: string | null = null;
+  editor.element().addEventListener("compositionend", () => {
+    textWhenEnded = editor.element().textContent;
+  });
+  await cdp().send("Input.imeSetComposition", {
+    text: "にほん",
+    selectionStart: 3,
+    selectionEnd: 3,
+  });
+  await expect.poll(() => editor.element().textContent).toContain("にほん");
+
+  saved.resolve({ file: FILE });
+  // Composing on gives the save time to finish while the composition is still open.
+  for (const text of ["にほんご", "にほんごの", "にほんごのぶ"]) {
+    await cdp().send("Input.imeSetComposition", {
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+    });
+    await expect.poll(() => editor.element().textContent).toContain(text);
+  }
+  expect(textWhenEnded).toBeNull();
+
+  await cdp().send("Input.insertText", { text: "日本" });
+  await expect.poll(() => editor.element().textContent).toContain("GITHUB_TOKEN");
+  expect(editor.element().textContent).toContain("日本");
+  expect(textWhenEnded).not.toContain("GITHUB_TOKEN");
 });

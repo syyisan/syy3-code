@@ -79,6 +79,8 @@ text is never checked, and older servers paste everything as text.
 - **Paste as is** puts the full key in your draft after you confirm. **Ctrl+Shift+V**
   (**Cmd+Shift+V** on macOS) skips detection entirely.
 - For a secret in any other format, type `/secret` or choose **Secret…** from the attach menu.
+  It takes several lines, such as a PEM key, up to 4096 characters. For a `NAME=value` line, a
+  checkbox shows whether only the part after `NAME=` is saved.
 - A secured key stays on its machine. To send the message from another machine, remove the key from
   the draft and add it again there.
 

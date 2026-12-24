@@ -1,6 +1,8 @@
+import * as Exit from "effect/Exit";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { secretRequestPageUrl } from "./secretRequest.ts";
+import { SecretStorePastedInput, secretRequestPageUrl } from "./secretRequest.ts";
 
 describe("secretRequestPageUrl", () => {
   it("opens only http and https pages", () => {
@@ -11,4 +13,14 @@ describe("secretRequestPageUrl", () => {
     expect(secretRequestPageUrl("https://?state=x")).toBeNull();
     expect(secretRequestPageUrl("not a url")).toBeNull();
   });
+});
+
+it("keeps a pasted key's edges on the wire and refuses blank or oversized ones", () => {
+  const decode = Schema.decodeUnknownExit(SecretStorePastedInput);
+  const value = "-----BEGIN FIXTURE-----\nZml4\n-----END FIXTURE-----\n";
+  expect(decode({ threadId: "thread", value })).toEqual(
+    Exit.succeed({ threadId: "thread", value }),
+  );
+  for (const refused of [" \n", "x".repeat(4097)])
+    expect(Exit.isFailure(decode({ threadId: "thread", value: refused }))).toBe(true);
 });

@@ -1,6 +1,7 @@
 import {
   configuredSecretSources,
   detectPastedSecret,
+  pastedSecretAssignment,
   pastedSecretNameProblem,
   secretRequestPrivacyNote,
   secretRequestReference,
@@ -10,6 +11,7 @@ import {
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
 import {
   AuthProvidersManageScope,
+  SECRET_VALUE_MAX_LENGTH,
   type EnvironmentId,
   type SecretProviderId,
   type ServerSettings,
@@ -20,6 +22,7 @@ import { useId, useState } from "react";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 import {
   Dialog,
   DialogDescription,
@@ -31,8 +34,9 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
-import { SecretInput } from "../settings/SecretInput";
+import { Textarea } from "../ui/textarea";
 import { SecretSourceSelect } from "../settings/SecretSourceInput";
+import { SecretDestination } from "./PastedSecretChips";
 
 const EXAMPLE_KEY_NAME = "API_KEY";
 const NO_SOURCES: ReadonlyArray<SecretRequestSource> = [];
@@ -75,19 +79,27 @@ export function AddSecretDialog(props: {
   const [referenceError, setReferenceError] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [nameEdited, setNameEdited] = useState(false);
-  const trimmedValue = value.trim();
+  const assignment = pastedSecretAssignment(value);
+  const [valueOnly, setValueOnly] = useState<boolean | null>(null);
+  const savesValueOnly = assignment !== null && (valueOnly ?? assignment.likely);
+  // A value of several lines, such as a PEM key, keeps its edges.
+  const savedValue = savesValueOnly
+    ? assignment.value
+    : /[\r\n]/.test(value.trim())
+      ? value
+      : value.trim();
+  const tooLong = savedValue.length > SECRET_VALUE_MAX_LENGTH;
   const trimmedName = name.trim();
   const problem =
     trimmedName === "" ? null : pastedSecretNameProblem(trimmedName, props.takenNames);
   const canAdd =
-    (source === null ? trimmedValue !== "" : reference.trim() !== "") &&
+    (source === null ? savedValue.trim() !== "" && !tooLong : reference.trim() !== "") &&
     trimmedName !== "" &&
     problem === null;
   const submit = () => {
     if (!canAdd) return;
     if (source === null) {
-      // A pasted `NAME=value` line saves only the key.
-      props.onAdd(trimmedName, { value: detectPastedSecret(trimmedValue)?.value ?? trimmedValue });
+      props.onAdd(trimmedName, { value: savedValue });
     } else {
       const parsed = secretRequestReference(source, reference);
       if (parsed === undefined) {
@@ -136,16 +148,30 @@ export function AddSecretDialog(props: {
                 ) : null}
                 <div className="min-w-0 flex-1">
                   {source === null ? (
-                    <SecretInput
+                    <Textarea
                       id={`${formId}-value`}
                       autoFocus
+                      masked
+                      rows={1}
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      data-1p-ignore
+                      data-lpignore="true"
+                      data-bwignore
                       placeholder={gt("Paste the secret")}
-                      maxLength={4096}
                       value={value}
+                      aria-invalid={tooLong || undefined}
                       onChange={(event) => {
                         const next = event.currentTarget.value;
                         setValue(next);
-                        if (!nameEdited) setName(detectPastedSecret(next)?.name ?? "");
+                        setValueOnly(null);
+                        const typed = pastedSecretAssignment(next);
+                        if (!nameEdited)
+                          setName(
+                            detectPastedSecret(next)?.name ?? (typed?.likely ? typed.name : ""),
+                          );
                       }}
                     />
                   ) : (
@@ -169,6 +195,23 @@ export function AddSecretDialog(props: {
                   )}
                 </div>
               </div>
+              {source === null && tooLong ? (
+                <p role="alert" className="text-sm text-destructive">
+                  {gt("This secret has {length} characters. The limit is {limit}.", {
+                    length: savedValue.length,
+                    limit: SECRET_VALUE_MAX_LENGTH,
+                  })}
+                </p>
+              ) : null}
+              {source === null && assignment !== null ? (
+                <Label>
+                  <Checkbox
+                    checked={savesValueOnly}
+                    onCheckedChange={(checked) => setValueOnly(checked === true)}
+                  />
+                  {gt("Save only the part after {name}=", { name: assignment.name })}
+                </Label>
+              ) : null}
               {referenceError !== null ? (
                 <p role="alert" className="text-sm text-destructive">
                   {referenceError}
@@ -201,6 +244,7 @@ export function AddSecretDialog(props: {
                 </p>
               ) : null}
             </div>
+            <SecretDestination environmentId={props.environmentId} />
           </form>
         </DialogPanel>
         <DialogFooter>

@@ -11,6 +11,7 @@ import {
   detectPastedSecret,
   detectPastedSecrets,
   linkPastedSecretReferences,
+  pastedSecretAssignment,
   pastedSecretNameProblem,
   pastedSecretReference,
   pastedSecretReferenceFiles,
@@ -399,5 +400,18 @@ describe("pastedSecretReference", () => {
     expect(pastedSecretNameProblem("API_KEY", ["API_KEY"])).toBe("taken");
     for (const name of ["2FA", "MY KEY", "A)`$(id)", "é"])
       expect(pastedSecretNameProblem(name, []), name).toBe("invalid");
+  });
+});
+
+describe("pastedSecretAssignment", () => {
+  it.each([
+    ["OTHER_TOKEN=abc123", { name: "OTHER_TOKEN", value: "abc123", likely: true }],
+    [`export DB_PASS = "two words"`, { name: "DB_PASS", value: "two words", likely: true }],
+    ["correct=horse", { name: "correct", value: "horse", likely: false }],
+    ["QWxhZGRpbg==", null],
+    ["plain value", null],
+    ["-----BEGIN KEY-----\nA=b\n-----END KEY-----\n", null],
+  ])("reads %j", (text, expected) => {
+    expect(pastedSecretAssignment(text)).toEqual(expected);
   });
 });
