@@ -238,8 +238,8 @@ export function inlineCodeFilePathCandidate(codeText: string): string | null {
   const position = INLINE_CODE_POSITION_PATTERN.exec(candidate)?.[0];
   const hasPosition = position !== undefined;
   const withoutPosition = candidate.replace(INLINE_CODE_POSITION_PATTERN, "");
-  // Resolvers split at the first `#`, so a `#L` anchor only works on a path without another `#`.
-  if (position?.startsWith("#") && withoutPosition.includes("#")) return null;
+  // Resolvers cut a path at its first `#` or `?`, so a name holding one would open a cut-off file.
+  if (/[#?]/.test(withoutPosition)) return null;
   if (!hasPosition && !PATH_SEPARATOR_PATTERN.test(candidate)) return null;
   if (ELIDED_PATH_SEGMENT_PATTERN.test(withoutPosition)) return null;
   if (ROOT_ONLY_PATH_PATTERN.test(withoutPosition)) return null;
