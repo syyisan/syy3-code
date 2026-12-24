@@ -6906,9 +6906,7 @@ it.effect.each([
       yield* Fiber.join(settled);
       yield* worker.drain();
       // The retry starts its delays after an async reaction, so keep the clock moving for it.
-      const untilRetried = (
-        done: Fiber.Fiber<void, Orchestrator.OrchestratorDomainEventStreamError>,
-      ) =>
+      const untilRetried = <E>(done: Fiber.Fiber<void, E>) =>
         Effect.raceFirst(
           Fiber.join(done),
           TestClock.adjust("10 seconds").pipe(Effect.andThen(Effect.yieldNow), Effect.forever),
