@@ -7827,6 +7827,10 @@
   "b35256ca61016104": "Añadir origen",
   "52814dd6f7d0a15c": "Añadir hub",
   "27b770d3402abfa2": "Avanzado",
+  "888db94c8845961f": "Escritorio",
+  "07406a282e49fb3d": "Móvil",
+  "f3bed4f3b3dde0e6": "Tableta",
+  "5c1e3f59808d828a": "Bot",
   "584595dfcadab699": "Ilustración",
   "7df1a31c9019f5ff": "Ilustración de Nightly",
   "2f265d02c8753150": "Ilustración de Dev",
@@ -8737,6 +8741,7 @@
   "672cd60933977c0f": "Probando conexión",
   "2e10c5faf3870279": "No se puede conectar",
   "e5624bd8af85b53d": "Orígenes de dispositivos",
+  "613ad09677b05c45": "Ajuste de todo el entorno. Selecciona Todos los proyectos para cambiarlo.",
   "344668144ff90eb3": "Disponible",
   "4f58bcacf894c5bc": "No disponible",
   "bc311f08f44d2e5c": "{source}: {platform} disponible",
@@ -13871,5 +13876,7 @@
   "53ea14bd731b00dd": "Esto sacará estos hilos de tu sección de fijados.",
   "caaba3154aaea948": "Issue",
   "caaba3154aaea948": "Issue",
-  "cf3b3edcc97810fb": "El nombre de esta carpeta termina con un espacio en blanco, que las rutas de proyecto no pueden conservar. Cambia el nombre de la carpeta y vuelve a seleccionarla."
+  "cf3b3edcc97810fb": "El nombre de esta carpeta termina con un espacio en blanco, que las rutas de proyecto no pueden conservar. Cambia el nombre de la carpeta y vuelve a seleccionarla.",
+  "8e88c79246f9b4a5": "Este dispositivo ya no está disponible. Ábrelo de nuevo para continuar.",
+  "7f8fa1b8224f635f": "Siguiendo las solicitudes de incorporación {references}"
 }
