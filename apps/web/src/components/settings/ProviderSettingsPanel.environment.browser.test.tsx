@@ -17,6 +17,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, render } from "../../../test/render";
+import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
 
 const state = vi.hoisted(() => ({
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
@@ -515,6 +516,8 @@ describe("EnvironmentProviderSettings provider list", () => {
 describe("EnvironmentProviderSettings account email", () => {
   it("keeps the real email until the hide blur finishes", async () => {
     await setup();
+    // Emails stay hidden until the saved broadcast mode is known.
+    __setClientSettingsForTests(getClientSettings());
     const email = "developer@example.com";
     await setProviders([{ ...provider(), auth: { status: "authenticated", email } }]);
     await using _screen = await render(panel({ targetInstanceId: codexId }));

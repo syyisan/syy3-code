@@ -484,7 +484,9 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
                     </code>
                   }
                 />
-                <TooltipPopup data-broadcast-private side="top">{qrPairingUrl}</TooltipPopup>
+                <TooltipPopup data-broadcast-private side="top">
+                  {qrPairingUrl}
+                </TooltipPopup>
               </Tooltip>
               <Button
                 size="xs"
