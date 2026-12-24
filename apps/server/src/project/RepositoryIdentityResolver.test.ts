@@ -267,6 +267,24 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
+  it.effect("skips a remote whose name is only whitespace", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-repository-identity-blank-remote-test-",
+      });
+
+      yield* git(cwd, ["init"]);
+      yield* git(cwd, ["remote", "add", "\u00a0", "https://github.com/T3Tools/blank.git"]);
+      const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+      expect(yield* resolver.resolve(cwd)).toBeNull();
+
+      yield* git(cwd, ["remote", "add", "team", "https://github.com/T3Tools/t3code.git"]);
+      const identity = yield* resolver.resolve(cwd, { refresh: true });
+      expect(identity?.locator.remoteName).toBe("team");
+    }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
+
   it.effect("resolves a remote whose URL contains a space", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

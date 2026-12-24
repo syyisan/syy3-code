@@ -134,7 +134,8 @@ function parseRemoteFetchUrls(
         : fetchUrl;
     if (
       direction !== "fetch" ||
-      remoteName.length === 0 ||
+      // The wire contract trims the name, so a blank one could not name its remote.
+      remoteName.trim().length === 0 ||
       remoteUrl.length === 0 ||
       isLocalRemoteUrl(remoteUrl)
     ) {
