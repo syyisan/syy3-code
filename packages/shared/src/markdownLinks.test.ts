@@ -86,6 +86,8 @@ describe("inlineCodeFilePathCandidate", () => {
       "/Users/me/Library/CloudStorage/OneDrive-Org/Alex/Partners/Acme/Finance Use Cases/working/2026-11-16 message - draft.md",
     ],
     ["cd /tmp && ls", null],
+    ["./src/**/*.ts", null],
+    ["/tmp/*.log", null],
     ["/usr/bin/python3 -m venv .venv", null],
     ["/usr/local/bin/node server.js", null],
     ["/usr/bin/env python3 foo.py", null],
@@ -505,6 +507,9 @@ describe("absoluteFilePathMatches", () => {
     ["See /repo/scripts/deploy#L42 now", ["/repo/scripts/deploy#L42"]],
     ["see /api/doc.html?tab=1:2 now", []],
     ["see /tmp/a?b.ts now", []],
+    ["see /tmp/*.log now", []],
+    ["see /tmp/a.md—*.log now", []],
+    ["see /tmp/a.md—*b.md* now", ["/tmp/a.md"]],
   ])("takes a line anchor as a file position outside known roots in %s", (text, paths) => {
     expect(absoluteFilePathMatches(text).map((match) => match.path)).toEqual(paths);
   });
