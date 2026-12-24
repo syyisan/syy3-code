@@ -382,6 +382,19 @@ export const DesktopCliCommandStateSchema = Schema.Struct({
 });
 export type DesktopCliCommandState = typeof DesktopCliCommandStateSchema.Type;
 
+/** The entry this app adds to the Linux app launcher for an AppImage. */
+export const DesktopLauncherEntryStateSchema = Schema.Struct({
+  /** A Linux package installs its own entry, and Windows and macOS have none. */
+  availability: Schema.Literals(["available", "not-appimage", "not-linux"]),
+  /** Our entry, while it is as this app wrote it. */
+  entryPath: Schema.NullOr(Schema.String),
+  /** The other AppImage our entry opens, when it is not this one. */
+  opensOtherApp: Schema.NullOr(Schema.String),
+  /** An entry for the app that this app did not write, made by hand or by another tool. */
+  otherEntryPath: Schema.NullOr(Schema.String),
+});
+export type DesktopLauncherEntryState = typeof DesktopLauncherEntryStateSchema.Type;
+
 export const DesktopUninstallPlanSchema = Schema.Struct({
   supported: Schema.Boolean,
   isPackaged: Schema.Boolean,
@@ -1298,6 +1311,11 @@ export interface DesktopBridge {
     install: () => Promise<DesktopCliCommandState>;
     uninstall: () => Promise<DesktopCliCommandState>;
     addToPath: () => Promise<DesktopCliCommandState>;
+  };
+  launcherEntry?: {
+    getState: () => Promise<DesktopLauncherEntryState>;
+    add: () => Promise<DesktopLauncherEntryState>;
+    remove: () => Promise<DesktopLauncherEntryState>;
   };
   uninstall?: {
     getPlan: () => Promise<DesktopUninstallPlan>;
