@@ -1106,4 +1106,16 @@ describe("chunked Markdown footnotes", () => {
     expect(footnotes?.chunkRefs).toEqual([["a\\\\"], []]);
     expect(footnotes?.definitions).toBe("[^a\\\\]: Slash note");
   });
+
+  it("stops sharing footnotes once repeating their references would cost too much", () => {
+    const cited = (count: number) => {
+      const line = "word[^1] ".repeat(20).trimEnd();
+      const body = Array.from({ length: count / 20 }, () => line).join("\n\n");
+      return splitMarkdown(`${body}\n\n[^1]: Note`);
+    };
+    expect(cited(2_000).footnotes?.chunkRefs.flat()).toHaveLength(2_000);
+    const { chunks, footnotes } = cited(20_000);
+    expect(footnotes).toBeUndefined();
+    expect(joinMarkdownChunks(chunks)).toContain("[^1]: Note");
+  });
 });

@@ -1991,6 +1991,7 @@ function splitMarkdownBlocks(
       if (line >= clearedThrough) clearedThrough = clearQuotedFences(sourceLines, line, isBodyLine);
     }
     let anyRef = false;
+    let refChars = 0;
     const chunkRefs: string[][] = chunkLineRanges.map(([start, end], index) => {
       // Oversized chunks display as source, so their references have no anchors.
       if (chunks[index]!.text.length > LARGE_MARKDOWN_CHUNK_MAX_CHARS) return [];
@@ -2042,9 +2043,11 @@ function splitMarkdownBlocks(
       }
       flushBlock();
       if (refs.length > 0) anyRef = true;
+      for (const label of refs) refChars += label.length + 4;
       return refs;
     });
-    if (anyRef) {
+    // Every later chunk repeats the references before it, so very many of them parse slowly.
+    if (anyRef && refChars < SHARED_FOOTNOTES_MAX_CHARS) {
       footnotes = {
         stubs: capturedFootnoteLabels.map((label) => `[^${label}]: .`).join("\n"),
         definitions: footnoteDefs.join("\n\n"),
