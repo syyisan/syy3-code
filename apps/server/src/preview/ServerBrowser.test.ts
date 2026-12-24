@@ -1846,7 +1846,7 @@ it.effect("stops typing long text at the request's deadline and says how far it 
       const page = contexts[0]!.page;
       const guard = { lost: new Promise(() => {}), ready: () => true, stop: () => false };
       const field = {
-        asElement: () => field,
+        asElement: (): unknown => field,
         evaluateHandle: async () => ({
           evaluate: async (read: (value: typeof guard) => unknown) => read(guard),
           [Symbol.asyncDispose]: async () => {},

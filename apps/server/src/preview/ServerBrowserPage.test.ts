@@ -1105,7 +1105,7 @@ describe("server browser type", () => {
   const focusedField = () => {
     const guard = { lost: new Promise(() => {}), ready: () => true, stop: () => false };
     const field = {
-      asElement: () => field,
+      asElement: (): unknown => field,
       evaluateHandle: async () => ({
         evaluate: async (read: (value: typeof guard) => unknown) => read(guard),
         [Symbol.asyncDispose]: async () => {},
