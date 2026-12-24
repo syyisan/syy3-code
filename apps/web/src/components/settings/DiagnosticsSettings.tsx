@@ -13,6 +13,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { useRef, useState, type ReactNode } from "react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
 import type { MessageResolver } from "../../i18n/messages";
 import type {
   ServerProcessDiagnosticsEntry,
@@ -33,19 +34,17 @@ import { ScrollArea } from "../ui/scroll-area";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { toastManager } from "../ui/toast";
-import { formatDiagnosticsDuration } from "./DiagnosticsSettings.logic";
+import {
+  formatDiagnosticsDuration,
+  formatProcessName,
+  formatShortProcessName,
+} from "./DiagnosticsSettings.logic";
 import { ResourceMonitorDiagnostics } from "./ResourceMonitorDiagnostics";
 import { formatCpuTime } from "./ResourceMonitorDiagnostics.logic";
 import { SettingsLoadingNotice, SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { APP_BASE_NAME } from "~/branding";
-
-const NUMBER_FORMAT = new Intl.NumberFormat();
-
-function formatCount(value: number): string {
-  return NUMBER_FORMAT.format(value);
-}
 
 function isStaleProcessSignalMessage(message: string | undefined): boolean {
   return message?.includes("not a live descendant") ?? false;
@@ -120,14 +119,6 @@ function StatsGrid({ children }: { children: ReactNode }) {
   );
 }
 
-function formatProcessName(command: string): string {
-  const firstToken = command.trim().split(/\s+/)[0];
-  if (!firstToken) return command;
-  const normalized = firstToken.replace(/^['"]|['"]$/g, "");
-  const segments = normalized.split(/[\\/]/).filter(Boolean);
-  return segments.at(-1) ?? normalized;
-}
-
 function formatProcessType(
   process: ServerProcessDiagnosticsEntry,
   resolve: MessageResolver,
@@ -148,7 +139,7 @@ function ProcessNameCell({
   onToggle: (pid: number) => void;
 }) {
   const gt = useGT();
-  const name = formatProcessName(process.command);
+  const name = formatProcessName(process);
   const hasChildren = process.childPids.length > 0;
 
   return (
@@ -342,11 +333,6 @@ const RESOURCE_HISTORY_WINDOWS = [
   { label: "1h", windowMs: 60 * 60_000, bucketMs: 5 * 60_000 },
 ] as const;
 
-function formatShortProcessName(command: string): string {
-  const name = formatProcessName(command);
-  return name.length > 42 ? `${name.slice(0, 39)}...` : name;
-}
-
 function ResourceHistoryProcessNameCell({
   process,
   visualDepth,
@@ -355,7 +341,7 @@ function ResourceHistoryProcessNameCell({
   visualDepth: number;
 }) {
   const gt = useGT();
-  const name = formatShortProcessName(process.command);
+  const name = formatShortProcessName(process);
 
   return (
     <div
@@ -663,6 +649,7 @@ export function DiagnosticsSettingsPanel() {
 function DiagnosticsSettingsBody() {
   const gt = useGT();
   const m = useMessages();
+  const countFormat = new Intl.NumberFormat(useFormattingLocale());
   const { environment, configPending } = useSettingsScope();
   const environmentId = environment?.environmentId ?? null;
   const canMaintainEnvironment = useEnvironmentScope(environmentId, AuthEnvironmentMaintainScope);
@@ -855,7 +842,7 @@ function DiagnosticsSettingsBody() {
         <StatsGrid>
           <StatBlock
             label={gt("Child Processes")}
-            value={processData ? formatCount(processData.processCount) : "..."}
+            value={processData ? countFormat.format(processData.processCount) : "..."}
           />
           <StatBlock
             label={gt("CPU")}
@@ -933,7 +920,7 @@ function DiagnosticsSettingsBody() {
           />
           <StatBlock
             label={gt("Samples")}
-            value={resourceData ? formatCount(resourceData.retainedSampleCount) : "..."}
+            value={resourceData ? countFormat.format(resourceData.retainedSampleCount) : "..."}
             tooltip={gt(
               "In-memory process samples retained by the server. The server samples only while diagnostics is open, and this resets when the server restarts.",
             )}
@@ -950,7 +937,7 @@ function DiagnosticsSettingsBody() {
           />
           <StatBlock
             label={gt("Processes")}
-            value={resourceData ? formatCount(resourceData.topProcesses.length) : "..."}
+            value={resourceData ? countFormat.format(resourceData.topProcesses.length) : "..."}
           />
         </StatsGrid>
         {processResourceError || resourceError ? (

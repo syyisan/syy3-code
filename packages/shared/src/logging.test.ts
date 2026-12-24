@@ -122,7 +122,10 @@ describe("RotatingFileSink", () => {
   it("never reports a rotation failure after successfully appending a chunk", () => {
     const directory = makeTempDirectory();
     const filePath = NodePath.join(directory, "log.ndjson");
-    NodeFS.mkdirSync(`${filePath}.1`);
+    // The oldest backup cannot move into the slot it is parked in during rotation.
+    NodeFS.mkdirSync(`${filePath}.rotating.oldest`);
+    NodeFS.writeFileSync(`${filePath}.rotating.oldest/blocked`, "blocks rotation");
+    NodeFS.writeFileSync(`${filePath}.1`, "oldest backup");
     const sink = new RotatingFileSink({
       filePath,
       maxBytes: 1,
