@@ -118,7 +118,8 @@ import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { useDesktopLocalBootstraps } from "../connection/useDesktopLocalBootstraps";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useActiveCopyReferenceTarget } from "../hooks/useActiveCopyReferenceTarget";
-import { copyActiveReference } from "../lib/copyThreadReference";
+import { configuredHostedAppUrl } from "../hostedPairing";
+import { copyActiveReference, copyThreadReference } from "../lib/copyThreadReference";
 import {
   queueWorkspaceFocusFromPalette,
   restoreWorkspaceFocusFromPalette,
@@ -1689,7 +1690,7 @@ function OpenCommandPaletteDialog(props: {
       title: gt("Copy thread"),
       description: target.description,
       icon: <LinkIcon className={ITEM_ICON_CLASS} />,
-      run: () => copyThreadReference(target),
+      run: () => copyThreadReference(target, { notifySuccess: true }),
     });
   }
 
