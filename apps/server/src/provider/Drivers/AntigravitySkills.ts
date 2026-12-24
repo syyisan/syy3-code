@@ -8,10 +8,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { parse as parseYamlDocument } from "yaml";
 
-import {
-  makeProjectShareCheck,
-  type ProjectShareCheck,
-} from "../../workspace/foreignShareLinks.ts";
+import { makeProjectLinkCheck } from "../../workspace/foreignShareLinks.ts";
 import { quoteColonPlainScalars } from "./skillFrontmatter.ts";
 
 /** Match Python os.path.expanduser: USERPROFILE, then HOMEDRIVE+HOMEPATH on Windows; HOME elsewhere. */
@@ -330,12 +327,18 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
   };
   const skillsByName = new Map<string, ServerProviderSkill>();
   // Links in the home folder, and paths the user's own config names, are the user's choice.
-  const projectLeadsToShare: ProjectShareCheck =
-    path.relative(input.userHome, input.cwd) === ""
-      ? () => Effect.succeed(false)
-      : yield* makeProjectShareCheck(input.cwd, { namedShares: "refuse" });
+  const projectIsHome = path.relative(input.userHome, input.cwd) === "";
+  const projectLeadsToShare = yield* makeProjectLinkCheck(input.cwd, { namedShares: "refuse" });
   const leadsToShare = (target: string, scope: string) =>
-    scope === "project" ? projectLeadsToShare(target) : Effect.succeed(false);
+    scope !== "project" || projectIsHome
+      ? Effect.succeed(false)
+      : projectLeadsToShare(target).pipe(
+          // Reported like any other read error, so a partial list is not cached.
+          Effect.mapError(
+            (cause) =>
+              new AntigravitySkillsProbeError({ reason: "filesystem-error", path: target, cause }),
+          ),
+        );
 
   const addSkillFile = Effect.fn("addAntigravitySkillFile")(function* (
     skillPath: string,

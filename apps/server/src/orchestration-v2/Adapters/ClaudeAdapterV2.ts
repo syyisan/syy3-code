@@ -94,7 +94,6 @@ import type {
   SDKResultMessage,
   SDKUserMessage,
   SessionCronSummary,
-  SettingSource,
 } from "@anthropic-ai/claude-agent-sdk";
 import { loadClaudeAgentSdk } from "../../provider/providerSdkImports.ts";
 import type {
@@ -233,7 +232,10 @@ import {
   type CompiledClaudeModelSelection,
 } from "../../claudeModelOptions.ts";
 import * as ServerConfig from "../../config.ts";
-import { settingsPathLeadsToForeignShare } from "../../workspace/foreignShareLinks.ts";
+import {
+  claudeProjectSettingsWithheld,
+  claudeSettingSourcesFor,
+} from "../../provider/claudeProjectSettings.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -4353,11 +4355,18 @@ export const resolveClaudeModeAvailability = Effect.fn("ClaudeAdapterV2.resolveM
     // Keep the payload intact so the SDK also honors managedSourcesBehavior.
     const remote = yield* readBypassSettings(path.join(homePath, "remote-settings.json"));
     const home = customHome ? yield* readBypassSettings(path.join(homePath, "settings.json")) : {};
+    const { settingSources, withheld } = yield* claudeSettingSourcesFor(
+      customHome ? ["project", "local"] : ["user", "project", "local"],
+      cwd,
+    ).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
     const resolved = yield* Effect.tryPromise({
       try: async () =>
         (await loadClaudeAgentSdk()).resolveSettings({
           ...(cwd === null ? {} : { cwd }),
-          settingSources: customHome ? ["project", "local"] : ["user", "project", "local"],
+          settingSources,
           serverManagedSettings: claudeSdkBypassSettings(remote),
         }),
       catch: (cause) => queryRunnerError(cause, "resolveSettings"),
@@ -4388,9 +4397,11 @@ export const resolveClaudeModeAvailability = Effect.fn("ClaudeAdapterV2.resolveM
               : "settings",
       );
     }
-    const autoDisabled = sources.some((source) => source.autoDisabled);
+    // A project file left unread may turn either mode off, so neither counts as available.
+    if (withheld) autoDisabledBy.add("project-settings");
+    const autoDisabled = withheld || sources.some((source) => source.autoDisabled);
     return {
-      bypassDisabled: sources.some((source) => source.bypassDisabled),
+      bypassDisabled: withheld || sources.some((source) => source.bypassDisabled),
       autoDisabled,
       ...(autoDisabled
         ? {
@@ -6836,7 +6847,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
   const projectSettingsFile = Effect.fnUntraced(
     function* (folder: string, name: "settings.json" | "settings.local.json") {
-      return (yield* settingsPathLeadsToForeignShare(folder, ".claude", name))
+      return (yield* claudeProjectSettingsWithheld(folder, name))
         ? []
         : [path.join(folder, ".claude", name)];
     },
@@ -6852,20 +6863,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         adapterOptions.environment.CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL,
       );
       if (Option.isSome(fromEnvironment)) return fromEnvironment.value;
-      const readable = (name: "settings.json" | "settings.local.json") =>
-        cwd === null
-          ? Effect.succeed(true)
-          : Effect.map(projectSettingsFile(cwd, name), (files) => files.length > 0);
-      const settingSources: ReadonlyArray<SettingSource> = [
-        ...(customHome ? [] : (["user"] as const)),
-        ...((yield* readable("settings.json")) ? (["project"] as const) : []),
-        ...((yield* readable("settings.local.json")) ? (["local"] as const) : []),
-      ];
+      const { settingSources } = yield* claudeSettingSourcesFor(
+        customHome ? ["project", "local"] : ["user", "project", "local"],
+        cwd,
+      ).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
       const resolved = yield* Effect.tryPromise({
         try: async () =>
           (await loadClaudeAgentSdk()).resolveSettings({
             ...(cwd === null ? {} : { cwd }),
-            settingSources: [...settingSources],
+            settingSources,
           }),
         catch: (cause) => queryRunnerError(cause, "resolveSettings"),
       }).pipe(Effect.orElseSucceed(() => undefined));

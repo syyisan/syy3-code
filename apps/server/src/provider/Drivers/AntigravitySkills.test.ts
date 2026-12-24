@@ -812,4 +812,29 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
         );
       }),
   );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "reports a project path it cannot check instead of leaving its skills out",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const input = yield* makeWorkspace();
+        yield* writeSkill(
+          path.join(input.cwd, ".agents", "skills", "own"),
+          "---\nname: own\n---\n",
+        );
+        yield* fileSystem.writeFileString(
+          path.join(input.cwd, ".agents", "skills.json"),
+          JSON.stringify({ entries: [{ path: "x".repeat(400) }] }),
+        );
+        for (const platform of ["win32", "linux"] as const) {
+          const error = yield* discoverAntigravitySkills(input).pipe(
+            Effect.provideService(HostProcess.Platform, platform),
+            Effect.flip,
+          );
+          assert.equal(error.reason, "filesystem-error", platform);
+        }
+      }),
+  );
 });

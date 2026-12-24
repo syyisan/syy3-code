@@ -15,8 +15,8 @@ import { parse as parseYamlDocument } from "yaml";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
 import {
+  agentPathLeadsToForeignShare,
   entryLeadsToForeignShare,
-  makeProjectShareCheck,
   settingsPathLeadsToForeignShare,
 } from "../../workspace/foreignShareLinks.ts";
 import { claudeAccountConfigPath, readClaudeOauthAccount } from "../claudeResetCredits.ts";
@@ -196,7 +196,11 @@ const findRepositoryRoot = Effect.fnUntraced(function* (
   }
 });
 
-const findPluginRepositoryRoot = Effect.fnUntraced(function* (cwd: string) {
+/** `userProjects` are folders the user registered: a repository on a share one of them is on may be read. */
+const findPluginRepositoryRoot = Effect.fnUntraced(function* (
+  cwd: string,
+  userProjects: ReadonlyArray<string>,
+) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const root = yield* findRepositoryRoot(cwd);
@@ -206,7 +210,8 @@ const findPluginRepositoryRoot = Effect.fnUntraced(function* (cwd: string) {
     .pipe(Effect.orElseSucceed(() => ""));
   if (!gitFile.trim().startsWith("gitdir:")) return root;
   const gitDirectory = path.resolve(root, gitFile.trim().slice(7).trim());
-  const leadsToShare = yield* makeProjectShareCheck(root);
+  const leadsToShare = (target: string) =>
+    agentPathLeadsToForeignShare({ target, folders: [root, ...userProjects] });
   for (const name of ["commondir", "gitdir"]) {
     if (yield* leadsToShare(path.join(gitDirectory, name))) return root;
   }
@@ -718,8 +723,16 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
       : yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => path.resolve(cwd)));
   // Install records repeat project paths, often hundreds of times per discovery.
   const projectRepositoryRoots = new Map<string, string | undefined>();
+  const userProjects = [
+    ...new Set(
+      Object.values(installed?.plugins ?? {})
+        .flat()
+        .flatMap((entry) => Option.toArray(decodeInstalledPlugin(entry)))
+        .flatMap(({ projectPath }) => (projectPath === undefined ? [] : [projectPath])),
+    ),
+  ];
   const repositoryRoot =
-    workspace === undefined ? undefined : yield* findPluginRepositoryRoot(workspace);
+    workspace === undefined ? undefined : yield* findPluginRepositoryRoot(workspace, userProjects);
   const knownMarketplaces = yield* fileSystem
     .readFileString(path.join(pluginsPath, "known_marketplaces.json"))
     .pipe(
@@ -803,7 +816,10 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
           if (projectPath === workspace) return true;
           if (repositoryRoot === undefined) return false;
           if (!projectRepositoryRoots.has(projectPath)) {
-            projectRepositoryRoots.set(projectPath, yield* findPluginRepositoryRoot(projectPath));
+            projectRepositoryRoots.set(
+              projectPath,
+              yield* findPluginRepositoryRoot(projectPath, userProjects),
+            );
           }
           return projectRepositoryRoots.get(projectPath) === repositoryRoot;
         }),
