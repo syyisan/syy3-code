@@ -272,6 +272,11 @@ Press **Escape** before releasing to cancel. Failed closes stay in the list so y
 
 GitHub, GitLab, and Azure DevOps support auto-merge while checks are outstanding. GitHub also
 supports approving waiting fork workflows and opening a revert pull request for a merged change.
+In a GitLab project with merge trains, merging or turning on auto-merge puts the merge request on
+the train instead of merging it at once. Merging is refused while the merge request is not ready for
+the train; turn on auto-merge to have it join when it is. Turn off auto-merge to take it off again.
+Joining a train needs GitLab 15.6 or later. If agent credits would have to be removed from the
+commit message, the merge is refused, because a merge train cannot change it.
 
 Pull request sharing is off by default. In Settings → Environments → Pull request sharing (Pull
 request routing under Environments on mobile), choose **Read PRs** or **Read and act** for each

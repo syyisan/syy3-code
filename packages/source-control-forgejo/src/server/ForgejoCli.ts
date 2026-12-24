@@ -472,7 +472,7 @@ export const make = Effect.gen(function* () {
       return {
         exitCode: ChildProcessSpawner.ExitCode(0),
         stdout: body.text,
-        stderr: `HTTP/1.1 ${status}\n${response.headers.link ? `link: ${response.headers.link}\n` : ""}`,
+        stderr: `HTTP/1.1 ${status}\n${response.headers.link ? `link: ${response.headers.link}\n` : ""}${response.headers["x-total-count"] ? `x-total-count: ${response.headers["x-total-count"]}\n` : ""}`,
         stdoutTruncated: false,
         stderrTruncated: false,
       };
@@ -589,8 +589,8 @@ export const make = Effect.gen(function* () {
           ...new Set(
             result.stdout.split("\n").flatMap((line) => {
               // Partial clones append the promisor filter, e.g. `(fetch) [blob:none]`.
-              const url = /^\S+\s+(https?:\/\/\S+)\s+\(fetch\)(?:\s+\[[^\]]+\])?$/.exec(
-                line.trim(),
+              const url = /^[^\t]+\t(https?:\/\/\S+)\s+\(fetch\)(?:\s+\[[^\]]+\])?$/.exec(
+                line.trimEnd(),
               )?.[1];
               return url && parseForgejoRemote(url)?.host === input.host?.toLowerCase()
                 ? [url]

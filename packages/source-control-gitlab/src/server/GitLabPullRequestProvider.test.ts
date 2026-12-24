@@ -115,7 +115,7 @@ it.effect.each(["merge", "disable-auto-merge"] as const)(
       yield* provider.searchRepositoryAuthors(reference);
       yield* provider.runAction({ ...reference, action });
 
-      expect(readHosts).toEqual(Array(action === "merge" ? 14 : 13).fill(selectedHost));
+      expect(readHosts).toEqual(Array(action === "merge" ? 15 : 13).fill(selectedHost));
       expect({ url: detail.url, mutatedHosts: mergedHosts }).toEqual({
         url: `https://${selectedHost}/acme/web/-/merge_requests/7`,
         mutatedHosts: [selectedHost],
@@ -399,6 +399,97 @@ describe("merge request reads", () => {
       yield* provider.getChangeRequest({ ...reference, number: 8 });
 
       expect(calls.mergeCapabilities).toBe(1);
+    }),
+  );
+
+  const trainProvider = (
+    merges: Array<boolean | undefined>,
+    settings: () => Effect.Effect<
+      { merge: boolean; squash: boolean; rebase: boolean; mergeTrainsEnabled?: boolean },
+      GitLabPullRequestCli.GitLabPullRequestCliError
+    >,
+  ) =>
+    make.pipe(
+      Effect.provide(
+        Layer.mock(GitLabPullRequestCli.GitLabPullRequestCli)({
+          getMergeRequestDetail: () =>
+            Effect.sync(() => ({
+              ...detail,
+              headSha: "queued-head",
+              autoMergeEnabled: merges.length > 0,
+            })),
+          getProjectMergeCapabilities: settings,
+          runMergeRequestAction: (input) =>
+            Effect.sync(() => {
+              merges.push(input.mergeTrainsEnabled);
+            }),
+        }),
+      ),
+    );
+  const mergeSettings = { merge: true, squash: true, rebase: false };
+
+  it.effect.each(["merge", "enable-auto-merge"] as const)(
+    "puts a merge request on the merge train once, however often it is asked to %s",
+    (action) =>
+      Effect.gen(function* () {
+        const merges: Array<boolean | undefined> = [];
+        const provider = yield* trainProvider(merges, () =>
+          Effect.succeed({ ...mergeSettings, mergeTrainsEnabled: true }),
+        );
+
+        const first = yield* provider.runAction({ ...reference, action });
+        const second = yield* provider.runAction({ ...reference, action });
+
+        expect(first).toMatchObject({ state: "open", autoMergeEnabled: true });
+        expect(second).toMatchObject({ state: "open", autoMergeEnabled: true });
+        expect(merges).toEqual([true]);
+      }),
+  );
+
+  it.effect("refuses a merge request on the train whose head is not the reviewed one", () =>
+    Effect.gen(function* () {
+      const merges: Array<boolean | undefined> = [];
+      const provider = yield* trainProvider(merges, () =>
+        Effect.succeed({ ...mergeSettings, mergeTrainsEnabled: true }),
+      );
+      const merge = (expectedHeadSha: string) =>
+        provider.runAction({ ...reference, action: "merge", expectedHeadSha });
+
+      yield* merge("queued-head");
+      expect(yield* merge("queued-head")).toMatchObject({ autoMergeEnabled: true });
+      const error = yield* Effect.flip(merge("newer-head"));
+
+      expect(error.detail).toBe("GitLab refused it: the head is now queued-head, not newer-head");
+      expect(merges).toEqual([true]);
+    }),
+  );
+
+  it.effect("merges at once where the project has no merge trains", () =>
+    Effect.gen(function* () {
+      const merges: Array<boolean | undefined> = [];
+      const provider = yield* trainProvider(merges, () => Effect.succeed(mergeSettings));
+
+      expect(yield* provider.runAction({ ...reference, action: "merge" })).toBeUndefined();
+      expect(merges).toEqual([undefined]);
+    }),
+  );
+
+  it.effect("merges nothing when it cannot tell whether the project has merge trains", () =>
+    Effect.gen(function* () {
+      const merges: Array<boolean | undefined> = [];
+      const provider = yield* trainProvider(merges, () =>
+        Effect.fail(
+          new GitLabCli.GitLabCliCommandError({
+            operation: "execute",
+            command: "glab",
+            cwd: reference.cwd,
+            cause: null,
+          }),
+        ),
+      );
+
+      yield* Effect.flip(provider.runAction({ ...reference, action: "merge" }));
+      expect(merges).toEqual([]);
     }),
   );
 
