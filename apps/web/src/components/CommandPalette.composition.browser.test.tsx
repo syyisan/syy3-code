@@ -27,6 +27,7 @@ const scopes = vi.hoisted(() => ({
   denied: undefined as string | undefined,
   sourceControl: undefined as unknown,
   hasRemote: false,
+  localTarget: { _tag: "PrimaryConnectionTarget" } as unknown,
   projects: [] as EnvironmentProject[],
   browse: vi.fn().mockResolvedValue({ _tag: "Success", value: { entries: [], folders: [] } }),
   moveWorkspace: vi.fn().mockResolvedValue({ _tag: "Success" }),
@@ -38,6 +39,7 @@ const setup = (deniedScope?: string, sourceControl?: unknown) => {
   scopes.denied = deniedScope;
   scopes.sourceControl = sourceControl;
   scopes.hasRemote = false;
+  scopes.localTarget = { _tag: "PrimaryConnectionTarget" };
   scopes.projects = [];
   scopes.browse.mockClear();
   scopes.moveWorkspace.mockClear();
@@ -125,7 +127,7 @@ vi.mock("../state/environments", async (original) => ({
         environmentId: "local",
         label: "Local",
         connection: { phase: "connected" },
-        entry: { target: { _tag: "PrimaryConnectionTarget" } },
+        entry: { target: scopes.localTarget },
         serverConfig: {
           environment: { platform: { os: "linux" }, capabilities: { projectCloneTracking: true } },
           settings: { addProjectBaseDirectory: "/workspace/" },
@@ -226,6 +228,33 @@ it("browses and updates the project on the thread's remote machine", async () =>
   });
   expect(scopes.addProject).not.toHaveBeenCalled();
 });
+
+it.each([
+  { host: "Linux", picked: "/workspace/demo " },
+  { host: "WSL", picked: "\\\\wsl.localhost\\Ubuntu\\workspace\\demo " },
+])(
+  "does not move a thread to the sibling of a picked $host folder whose name ends in a space",
+  async ({ picked }) => {
+    setup();
+    scopes.localTarget = {
+      _tag: "BearerConnectionTarget",
+      connectionId: "local:wsl:Ubuntu",
+    };
+    using _bridge = stubGlobal("desktopBridge", {
+      getWslState: async () => null,
+      getLocalEnvironmentBootstraps: () => [{ id: "primary", runningDistro: "Ubuntu" }],
+      pickFolder: async () => picked,
+    });
+    const thread = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("thread-to-move"));
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    await act(() => openThreadWorkspaceDialog(thread, "project-directory"));
+    await act(() =>
+      (page.getByRole("button", { name: /Open in/ }).element() as HTMLButtonElement).click(),
+    );
+    await expect.element(page.getByText(/This folder's name ends in whitespace/)).toBeVisible();
+    expect(scopes.moveWorkspace).not.toHaveBeenCalled();
+  },
+);
 
 // The real palette and Base UI input must agree that confirming composition is typing.
 describe.each(["repository", "folder", "destination"] as const)("add-project %s", (step) => {
