@@ -19,9 +19,10 @@ import {
 } from "@t3tools/shared/cliRelease";
 import { APP_CLI_COMMAND } from "@t3tools/shared/appIdentity";
 import { compareSemverVersions } from "@t3tools/shared/semver";
+import { formatConjunctionList } from "@t3tools/client-runtime/list-format";
 import { msg } from "gt-react";
 
-import { m, type MessageResolver } from "~/i18n/messages";
+import { getActiveLocale, m, type MessageResolver } from "~/i18n/messages";
 import {
   resolveServerSelfUpdateCapability,
   resolveVersionMismatch,
@@ -846,7 +847,10 @@ export function getUpdateEverythingToastView(
           m(
             msg(
               "{count, plural, one {{machines} is still restarting.} other {{machines} are still restarting.}}",
-              { count: result.restarting.length, machines: joinList(result.restarting, m) },
+              {
+                count: result.restarting.length,
+                machines: formatConjunctionList(result.restarting, getActiveLocale(), m),
+              },
             ),
           ),
         ];
@@ -1003,16 +1007,6 @@ function updateTargetsSentence(
         );
   }
   return null;
-}
-
-function joinList(parts: ReadonlyArray<string>, resolve: MessageResolver): string {
-  if (parts.length <= 1) return parts.join("");
-  if (parts.length === 2) {
-    return resolve(msg("{first} and {second}", { first: parts[0], second: parts[1] }));
-  }
-  return resolve(
-    msg("{items}, and {last}", { items: parts.slice(0, -1).join(", "), last: parts.at(-1) }),
-  );
 }
 
 /** One row per machine: this app's machines first, then servers, provider-only, and skipped. */

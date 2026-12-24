@@ -2001,6 +2001,7 @@ it.effect("prefers fj for HTTP and ported SSH aliases on root servers", () => {
       path: "user",
     });
     assert.strictEqual(upstreamViewer.stdout, '{"login":"maria"}');
+    assert.include(upstreamViewer.stderr, "x-total-count: 12\n");
     assert.strictEqual(requests.at(-1), "http://forgejo.local:3000/api/v1/user");
     const upstreamRepository = yield* cli.resolveRepository({
       cwd: "/upstream-only",
@@ -2037,7 +2038,10 @@ it.effect("prefers fj for HTTP and ported SSH aliases on root servers", () => {
           assert.strictEqual(request.method, "GET");
           assert.strictEqual(request.headers.authorization, "token test-token");
           return Effect.succeed(
-            HttpClientResponse.fromWeb(request, new Response('{"login":"maria"}')),
+            HttpClientResponse.fromWeb(
+              request,
+              new Response('{"login":"maria"}', { headers: { "x-total-count": "12" } }),
+            ),
           );
         }
         assert.strictEqual(request.method, "POST");
@@ -2060,7 +2064,7 @@ it.effect("prefers fj for HTTP and ported SSH aliases on root servers", () => {
                   ? processOutput("", { exitCode: ChildProcessSpawner.ExitCode(2) })
                   : processOutput(
                       input.cwd === "/upstream-only"
-                        ? "upstream\thttp://forgejo.local:3000/maria/project.git (fetch) [blob:none]\nother\thttp://forgejo.local:3000/maria/other.git (fetch) [blob:none]\nunrelated\thttp://other.local:3000/maria/project.git (fetch) [blob:none]"
+                        ? "up\u00a0stream\thttp://forgejo.local:3000/maria/project.git (fetch) [blob:none]\noth\u00a0er\thttp://forgejo.local:3000/maria/other.git (fetch) [blob:none]\nunrelated\thttp://other.local:3000/maria/project.git (fetch) [blob:none]"
                         : "origin\thttp://forgejo.local:3000/maria/project.git (fetch)\nother\thttp://forgejo.local:3000/maria/other.git (fetch)\nunrelated\thttp://other.local:3000/maria/project.git (fetch)",
                     ),
               );

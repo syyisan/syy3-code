@@ -1042,7 +1042,6 @@
   "caf1f6469208ea0d": "{count, plural, one {Used {count} tool} other {Used {count} tools}}",
   "8607edc6cc0ea393": "{count, plural, one {Received {count} update} other {Received {count} updates}}",
   "0435b01700ac8046": "{first} and {second}",
-  "fbf1dd24dd681515": "{items}, and {last}",
   "219a211a44b89d07": "Thought",
   "de377e9ebfd7e1f2": "Thought (×{count})",
   "eb3de8871016043c": "{count, plural, =1 {Used {names} integration} other {Used {names} integrations}}",
@@ -4398,7 +4397,7 @@
   "a60a31ebd016880d": "Or, if the host runs the open source tailscaled, turn on Tailscale SSH. The Tailscale app from the App Store or the standalone download cannot serve SSH.",
   "bbf900acda29ff35": "Or, if the host is on your tailnet, turn on Tailscale SSH instead:",
   "767ee404e18c27cf": "With an SSH server (not Tailscale SSH), add the public key of the computer that runs your editor to {file} on the host.",
-  "a53e02fa03ecae81": "No SSH server is listening on port 22.",
+  "41370dc3adaf8287": "No SSH server is listening on port 22 at an address other computers can reach.",
   "0b68788e32ce25e9": "Tailscale is not running, so the host has no tailnet name to offer.",
   "e110d5eec08b747e": "Tailscale SSH is turned off.",
   "7521ddc18dc16159": "Tailscale SSH cannot run on a Windows host, so it needs OpenSSH Server.",
@@ -6243,6 +6242,8 @@
   "844f6c8d82ecce5d": "Recently updated",
   "f77af0fd4c6acea1": "Newest",
   "fc18975e50af8dca": "The next page failed.",
+  "0623476df5302d11": "Loading issues",
+  "6c9ddaddd15094b9": "Could not load issues",
   "283ada62d3847554": "{count, plural, one {{count} project} other {{count} projects}}",
   "7cae1b414ae74c6b": "This tracker cannot be read right now.",
   "beea95f3311c84c0": "Issues breadcrumb",
@@ -7318,6 +7319,7 @@
   "e0aad7464221ee8b": "Add a reaction",
   "592fc2a3701afa9d": "Unresolve",
   "ccab0165663bc6dc": "Resolve",
+  "3f03008ac1e0f0b5": "Comments must be anchored to a line within the diff.",
   "bca1cd3b358dcf2c": "Discard this comment",
   "c0257180840458bc": "{count, plural, =1 {Resolved conversation} other {{count} resolved conversations}}",
   "9e65f6bc12538296": "Resolved",
@@ -13961,5 +13963,23 @@
   "8e88c79246f9b4a5": "This device is no longer available. Open it again to continue.",
   "6fa081a65a3eed5a": "Copy other",
   "bb2392ace5755e54": "The connection dropped before this finished.",
-  "4a0fe8fbac74b25f": "Could not mark thread unread"
+  "4a0fe8fbac74b25f": "Could not mark thread unread",
+  "ab8db0a9891286d5": "Checking access on {target}…",
+  "c3d18bfa6be7085f": "{target} is turned off in this app.",
+  "9e6d1e8da566a787": "Turn it on to link without a pairing code.",
+  "d4bcddd147d9eaf3": "Connecting to {target}…",
+  "400de52f3af3ca41": "{target} has not approved this device yet.",
+  "a446062e59b24a42": "Could not connect to {target}.",
+  "5cbbf1af619699a5": "{target} is not online in {appName}.",
+  "bef6283314b0121e": "Start {appName} there, then reconnect to link without a pairing code.",
+  "4168173e027a261c": [
+    "Your session on ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " cannot create pairing codes."
+  ],
+  "906ff163a619191c": "Use a pairing code instead"
 }

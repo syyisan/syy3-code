@@ -1042,7 +1042,6 @@
   "caf1f6469208ea0d": "{count, plural, one {{count} outil utilisé} other {{count} outils utilisés}}",
   "8607edc6cc0ea393": "{count, plural, one {{count} mise à jour reçue} other {{count} mises à jour reçues}}",
   "0435b01700ac8046": "{first} et {second}",
-  "fbf1dd24dd681515": "{items} et {last}",
   "219a211a44b89d07": "Réflexion",
   "de377e9ebfd7e1f2": "Réflexion (×{count})",
   "eb3de8871016043c": "{count, plural, =1 {Intégration {names} utilisée} other {Intégrations {names} utilisées}}",
@@ -4397,7 +4396,7 @@
   "a60a31ebd016880d": "Ou, si l’hôte exécute la version open source de tailscaled, activez Tailscale SSH. L’app Tailscale de l’App Store ou en téléchargement autonome ne peut pas servir SSH.",
   "bbf900acda29ff35": "Ou, si l’hôte fait partie de votre tailnet, activez plutôt Tailscale SSH :",
   "767ee404e18c27cf": "Avec un serveur SSH (et non Tailscale SSH), ajoutez la clé publique de l’ordinateur qui exécute votre éditeur au fichier {file} sur l’hôte.",
-  "a53e02fa03ecae81": "Aucun serveur SSH n’écoute sur le port 22.",
+  "41370dc3adaf8287": "Aucun serveur SSH n’écoute sur le port 22 à une adresse accessible depuis d’autres ordinateurs.",
   "0b68788e32ce25e9": "Tailscale n’est pas en cours d’exécution, l’hôte n’a donc aucun nom de tailnet à proposer.",
   "e110d5eec08b747e": "Tailscale SSH est désactivé.",
   "7521ddc18dc16159": "Tailscale SSH ne peut pas fonctionner sur un hôte Windows ; il faut donc OpenSSH Server.",
@@ -6242,6 +6241,8 @@
   "844f6c8d82ecce5d": "Mises à jour récemment",
   "f77af0fd4c6acea1": "Plus récents",
   "fc18975e50af8dca": "Le chargement de la page suivante a échoué.",
+  "0623476df5302d11": "Chargement des tickets",
+  "6c9ddaddd15094b9": "Impossible de charger les tickets",
   "283ada62d3847554": "{count, plural, one {{count} projet} other {{count} projets}}",
   "7cae1b414ae74c6b": "Ce gestionnaire de tickets ne peut pas être lu pour le moment.",
   "beea95f3311c84c0": "Fil d’Ariane des tickets",
@@ -7311,6 +7312,7 @@
   "e0aad7464221ee8b": "Ajouter une réaction",
   "592fc2a3701afa9d": "Rouvrir",
   "ccab0165663bc6dc": "Résoudre",
+  "3f03008ac1e0f0b5": "Les commentaires doivent être rattachés à une ligne du diff.",
   "bca1cd3b358dcf2c": "Abandonner ce commentaire",
   "c0257180840458bc": "{count, plural, =1 {Conversation résolue} other {{count} conversations résolues}}",
   "9e65f6bc12538296": "Résolue",
@@ -13949,5 +13951,23 @@
   "8e88c79246f9b4a5": "Cet appareil n’est plus disponible. Rouvrez-le pour continuer.",
   "6fa081a65a3eed5a": "Copier autre chose",
   "bb2392ace5755e54": "La connexion a été interrompue avant la fin.",
-  "4a0fe8fbac74b25f": "Impossible de marquer le fil comme non lu"
+  "4a0fe8fbac74b25f": "Impossible de marquer le fil comme non lu",
+  "ab8db0a9891286d5": "Vérification de l’accès sur {target}…",
+  "c3d18bfa6be7085f": "{target} est désactivé dans cette app.",
+  "9e6d1e8da566a787": "Activez-le pour associer sans code d’appairage.",
+  "d4bcddd147d9eaf3": "Connexion à {target}…",
+  "400de52f3af3ca41": "{target} n’a pas encore approuvé cet appareil.",
+  "a446062e59b24a42": "Impossible de se connecter à {target}.",
+  "5cbbf1af619699a5": "{target} n’est pas en ligne dans {appName}.",
+  "bef6283314b0121e": "Lancez {appName} dessus, puis reconnectez-vous pour associer sans code d’appairage.",
+  "4168173e027a261c": [
+    "Votre session sur ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ne peut pas créer de codes d’appairage."
+  ],
+  "906ff163a619191c": "Utiliser plutôt un code d’appairage"
 }

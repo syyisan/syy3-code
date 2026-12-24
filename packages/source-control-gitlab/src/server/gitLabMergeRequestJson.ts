@@ -207,6 +207,7 @@ const RawViewerSchema = Schema.Struct({
 const RawProjectMergeSettingsSchema = Schema.Struct({
   merge_method: Schema.optional(Schema.NullOr(Schema.String)),
   squash_option: Schema.optional(Schema.NullOr(Schema.String)),
+  merge_trains_enabled: Schema.optional(Schema.NullOr(Schema.Boolean)),
 });
 
 export interface GitLabMergeRequestListItem {
@@ -236,6 +237,8 @@ export interface GitLabMergeRequestDetail extends GitLabMergeRequestListItem {
   readonly reviewers: ReadonlyArray<PullRequestActor>;
   readonly checks: ReadonlyArray<PullRequestCheck>;
   readonly viewerCanMerge: boolean;
+  /** GitLab is still working out whether this conflicts, so a later read can answer it. */
+  readonly mergeabilityPending?: boolean;
   /** Read only for a closed or merged merge request; absent on an open one. */
   readonly viewerCanDeleteBranch?: boolean;
   /** Set by the detail read, which asks GraphQL; REST carries no label permission. */
@@ -277,6 +280,13 @@ function toState(
       return "open";
   }
 }
+
+const PENDING_MERGE_STATUSES: ReadonlySet<string> = new Set([
+  "unchecked",
+  "checking",
+  "cannot_be_merged_recheck",
+  "cannot_be_merged_rechecking",
+]);
 
 function toMergeability(
   raw: Pick<Schema.Schema.Type<typeof RawMergeRequestSchema>, "has_conflicts" | "merge_status">,
@@ -557,6 +567,11 @@ function toDetail(raw: Schema.Schema.Type<typeof RawMergeRequestSchema>): GitLab
     }),
     checks: toChecks(raw),
     viewerCanMerge: raw.user?.can_merge !== false,
+    ...(listItem.state === "open" &&
+    listItem.mergeability === "unknown" &&
+    PENDING_MERGE_STATUSES.has(raw.merge_status?.trim().toLowerCase() ?? "")
+      ? { mergeabilityPending: true }
+      : {}),
     reviewerIds: (raw.reviewers ?? []).flatMap((reviewer) =>
       reviewer.id === undefined ? [] : [reviewer.id],
     ),
@@ -793,9 +808,13 @@ export function decodeProjectLabelsJson(
   return Result.succeed({ labels, rawCount: decoded.success.length });
 }
 
+export interface GitLabProjectMergeCapabilities extends PullRequestMergeCapabilities {
+  readonly mergeTrainsEnabled?: boolean;
+}
+
 export function decodeProjectMergeCapabilitiesJson(
   raw: string,
-): Result.Result<PullRequestMergeCapabilities, DecodeFailure> {
+): Result.Result<GitLabProjectMergeCapabilities, DecodeFailure> {
   const decoded = decodeProjectMergeSettings(raw);
   if (!Result.isSuccess(decoded)) {
     return Result.fail(decoded.failure);
@@ -807,6 +826,7 @@ export function decodeProjectMergeCapabilitiesJson(
     rebase: mergeMethod === "rebase_merge" || mergeMethod === "ff",
     squash:
       squashOption === "always" || squashOption === "default_on" || squashOption === "default_off",
+    ...(decoded.success.merge_trains_enabled === true ? { mergeTrainsEnabled: true } : {}),
   });
 }
 
@@ -1034,25 +1054,30 @@ export interface GitLabMergeRequestPatch {
   readonly rawCount: number;
   /** Files GitLab sent without their diff because they are too large or collapsed. */
   readonly withheldPaths: ReadonlyArray<string>;
+  /** Files with no diff that GitLab before 18.4 may have withheld; only their line counts tell. */
+  readonly unclearPaths: ReadonlyArray<string>;
 }
 
 export function decodeMergeRequestDiffsJson(
   raw: string,
+  /** Paths known to have changed lines. */
+  changedPaths?: ReadonlySet<string>,
 ): Result.Result<GitLabMergeRequestPatch, DecodeFailure> {
   const decoded = decodeUnknownList(raw);
   if (!Result.isSuccess(decoded)) {
     return Result.fail(decoded.failure);
   }
-  return Result.succeed(mergeRequestPatch(decoded.success));
+  return Result.succeed(mergeRequestPatch(decoded.success, changedPaths));
 }
 
 /** Older GitLab instances return all files in a non-paginated merge request wrapper. */
 export function decodeMergeRequestChangesJson(
   raw: string,
+  changedPaths?: ReadonlySet<string>,
 ): Result.Result<GitLabMergeRequestPatch, DecodeFailure> {
   const decoded = decodeMergeRequestChanges(raw);
   if (!Result.isSuccess(decoded)) return Result.fail(decoded.failure);
-  const patch = mergeRequestPatch(decoded.success.changes);
+  const patch = mergeRequestPatch(decoded.success.changes, changedPaths);
   return Result.succeed({
     ...patch,
     truncated:
@@ -1062,9 +1087,13 @@ export function decodeMergeRequestChangesJson(
   });
 }
 
-function mergeRequestPatch(entries: ReadonlyArray<unknown>): GitLabMergeRequestPatch {
+function mergeRequestPatch(
+  entries: ReadonlyArray<unknown>,
+  changedPaths: ReadonlySet<string> = new Set(),
+): GitLabMergeRequestPatch {
   const sections: string[] = [];
   const withheldPaths: string[] = [];
+  const unclearPaths: string[] = [];
   let truncated = false;
   for (const entry of entries) {
     const file = decodeDiffEntry(entry);
@@ -1074,19 +1103,41 @@ function mergeRequestPatch(entries: ReadonlyArray<unknown>): GitLabMergeRequestP
     }
     const value = file.value;
     const hunks = value.diff ?? "";
-    if (hunks.length === 0 && (value.too_large === true || value.collapsed === true)) {
+    // An empty file added or removed, a pure rename and a mode change have no diff either.
+    const explainsEmptyDiff =
+      value.new_file === true ||
+      value.deleted_file === true ||
+      value.renamed_file === true ||
+      (value.a_mode && value.b_mode && value.a_mode !== value.b_mode);
+    // GitLab before 18.4 does not say that it withheld a diff.
+    const unflagged = value.too_large == null && value.collapsed == null;
+    const withheld =
+      hunks.length === 0 &&
+      (value.too_large === true ||
+        value.collapsed === true ||
+        (unflagged && (!explainsEmptyDiff || changedPaths.has(value.new_path))));
+    if (withheld) {
       truncated = true;
       withheldPaths.push(value.new_path);
+    } else if (hunks.length === 0 && unflagged) {
+      unclearPaths.push(value.new_path);
     }
     const { from, to } = diffHeaderPaths(value);
     const header = [
       `diff --git ${quoteGitPatchPath(`a/${value.old_path}`)} ${quoteGitPatchPath(`b/${value.new_path}`)}`,
       ...(value.new_file === true ? [`new file mode ${value.b_mode ?? "100644"}`] : []),
       ...(value.deleted_file === true ? [`deleted file mode ${value.a_mode ?? "100644"}`] : []),
+      ...(value.new_file !== true &&
+      value.deleted_file !== true &&
+      value.a_mode &&
+      value.b_mode &&
+      value.a_mode !== value.b_mode
+        ? [`old mode ${value.a_mode}`, `new mode ${value.b_mode}`]
+        : []),
       ...(value.renamed_file === true
         ? [
             // GitLab has no similarity score; Pierre needs this header to keep the rename.
-            `similarity index ${hunks.length > 0 || value.too_large === true || value.collapsed === true ? 0 : 100}%`,
+            `similarity index ${hunks.length > 0 || withheld ? 0 : 100}%`,
             `rename from ${quoteGitPatchPath(value.old_path)}`,
             `rename to ${quoteGitPatchPath(value.new_path)}`,
           ]
@@ -1101,6 +1152,7 @@ function mergeRequestPatch(entries: ReadonlyArray<unknown>): GitLabMergeRequestP
     truncated,
     rawCount: entries.length,
     withheldPaths,
+    unclearPaths,
   };
 }
 
@@ -1571,6 +1623,21 @@ export function decodeMergeMessagesJson(
       squashOnMerge: mergeRequest?.squashOnMerge === true,
     };
   });
+}
+
+const decodeCancelAnswer = decodeJsonResult(
+  Schema.Struct({
+    status: Schema.Literal("error"),
+    message: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
+);
+
+/** Why GitLab left auto-merge on, or null when the answer reports no error. */
+export function decodeCancelRefusalJson(raw: string): string | null {
+  const decoded = decodeCancelAnswer(raw);
+  return Result.isSuccess(decoded)
+    ? (trimmed(decoded.success.message) ?? "auto-merge was not turned off")
+    : null;
 }
 
 /** What a listed merge request needs beyond REST: its approval, reviewer and pipeline state. */

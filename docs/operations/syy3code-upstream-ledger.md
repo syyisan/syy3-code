@@ -9,6 +9,9 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#102 デスクトップのポップアウトウィンドウ](upstream-ledger/102.md)
 - [#105 プロバイダー利用量と上限表示](upstream-ledger/105.md)
 - [#110 委譲・サブエージェント・バックグラウンド待機](upstream-ledger/110.md)
+- [#112 デスクトップの SSH 接続の再接続を安定させる（区切り 1）](upstream-ledger/syy3-112-1.md)
+- [#112 経路が切れたときに、直接接続を別の経路へ移す（区切り 2）](upstream-ledger/syy3-112-2.md)
+- [#112 SSH の経路の探し方、クローン先の URL、リンク画面の再接続（区切り 3）](upstream-ledger/syy3-112-3.md)
 - [#253 #246 で見送った修正と前提機能](upstream-ledger/253.md)
 - [#267 再開したサブエージェントの作業中表示と、利用上限からの再開](upstream-ledger/267.md)
 - [#268 Claude の裏の子スレッド](upstream-ledger/268.md)
@@ -61,6 +64,8 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#337 PR と Issue の一覧・詳細・レビューの不具合を直す（区切り 2）](upstream-ledger/syy3-337-2.md)
 - [#337 PR と Issue の一覧・詳細・レビューの不具合を直す（区切り 3）](upstream-ledger/syy3-337-3.md)
 - [#337 PR と Issue の一覧・詳細・レビューの不具合を直す（区切り 4）](upstream-ledger/syy3-337-4.md)
+- [#337 PR と Issue の一覧・詳細・レビューの不具合を直す（区切り 5）](upstream-ledger/syy3-337-5.md)
+- [#337 PR と Issue の一覧・詳細・レビューの不具合を直す（区切り 6）](upstream-ledger/syy3-337-6.md)
 - [#338 PR の紐付けと、GitHub・GitLab などのリンク解決を直す](upstream-ledger/syy3-338.md)
 - [#338 区切り 2: PR の作成・検出とスレッドへの紐付け](upstream-ledger/syy3-338-2.md)
 - [#338 区切り 3: GitHub のリンク解決・記法・エラー表示](upstream-ledger/syy3-338-3.md)
@@ -110,6 +115,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#349 の区切り 1: コピーした Markdown の画像と代替テキストを保つ](upstream-ledger/syy3-349-1.md)
 - [#349 の区切り 2: クリップボードへコピーした Markdown の構造を保つ](upstream-ledger/syy3-349-2.md)
 - [#349 の区切り 3: Markdown のリンクとコードをクリックして開けるようにする](upstream-ledger/syy3-349-3.md)
+- [#349 の区切り 4: チャットとファイルの Markdown を正しく表示する](upstream-ledger/syy3-349-4.md)
 - [#349 の区切り 5: 引用から元の行を開いてコメントできるようにする](upstream-ledger/syy3-349-5.md)
 - [#350 作業ログとコマンド出力の表示を直す（区切り A）](upstream-ledger/syy3-350.md)
 - [#350 作業ログとコマンド出力の表示を直す（区切り C）](upstream-ledger/syy3-350-3.md)
@@ -169,6 +175,8 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#552 ワークツリーの準備中の再起動と、OpenCode のコマンド中の追加の指示](upstream-ledger/syy3-552.md)
 - [#557 終わったワークフローが、期限切れの合図や残った待ちで動かないようにする](upstream-ledger/syy3-557.md)
 - [#569 停止と合図が重なったときの再実行と、無限の ttl・timeout・sleep](upstream-ledger/syy3-569.md)
+- [#726 一覧から漏れていた GitLab・Forgejo・Git リモートの修正](upstream-ledger/syy3-726.md)
+- [#727 取りこぼしていたプロバイダーの修正 8 件](upstream-ledger/syy3-727.md)
 
 ## 台帳の書き方
 

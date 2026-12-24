@@ -97,6 +97,7 @@ interface CapturedTurn {
   readonly nativeThreadId?: string | null;
   readonly providerTurnOrdinal?: number;
   readonly nativeThreadHasTurns?: boolean;
+  readonly latestStoredTurnOrdinal?: number;
 }
 
 function unimplemented(driver: ProviderDriverKind, detail: string) {
@@ -366,10 +367,17 @@ function makeTestAdapter(input: {
               if (stoppedStart !== "unsent") yield* turnInput.onPromptOffer ?? Effect.void;
               if (stoppedStart === "unknown")
                 yield* turnInput.onPromptOutcomeUnknown ?? Effect.void;
+              const latestStoredTurnOrdinal = yield* (
+                turnInput.readLatestProviderTurnOrdinal?.({
+                  threadId: turnInput.threadId,
+                  providerThreadId: turnInput.providerThread.id,
+                }) ?? Effect.void
+              );
               yield* Ref.update(input.capturedTurns, (turns) => [
                 ...turns,
                 {
                   driver: input.driver,
+                  ...(latestStoredTurnOrdinal === undefined ? {} : { latestStoredTurnOrdinal }),
                   threadId: turnInput.threadId,
                   providerThreadId: turnInput.providerThread.id,
                   text: turnInput.message.text,
@@ -2521,6 +2529,11 @@ describe("orchestration v2 provider switching", () => {
           assert.isFalse(turns[1]?.nativeThreadHasTurns);
           assert.equal(turns[2]?.nativeThreadId, turns[1]?.nativeThreadId);
           assert.isTrue(turns[2]?.nativeThreadHasTurns);
+          // Adapters number a resumed child's turns from this read, so it must see stored turns.
+          assert.deepEqual(
+            turns.map((turn) => turn.latestStoredTurnOrdinal),
+            [0, turns[0]?.providerTurnOrdinal, turns[1]?.providerTurnOrdinal],
+          );
 
           const projection = yield* orchestrator.getThreadProjection(threadId);
           const run2 = projection.runs[1]!;

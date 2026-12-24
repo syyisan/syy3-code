@@ -1512,6 +1512,8 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         const partial = yield* blobless(root, origin);
 
         // Only the remote's past commits show that it has this file.
+        // Git for Windows fails a checkout that has to download the file itself.
+        yield* sh(partial, ["cat-file", "-e", "HEAD~2:asset.bin"]);
         yield* sh(partial, ["checkout", "--quiet", "HEAD~2", "--", "asset.bin"]);
         yield* sh(partial, ["commit", "--quiet", "-m", "bring the asset back"]);
         const lacking = yield* missingObjects(partial);
@@ -1644,7 +1646,8 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         yield* sh(assets, ["config", "uploadpack.allowFilter", "true"]);
         yield* sh(assets, ["config", "uploadpack.allowAnySHA1InWant", "true"]);
         yield* commitPointer(assets, "art/asset.bin", "a");
-        const url = `file://${assets}`;
+        // A backslash in a Windows path is an escape in .gitmodules.
+        const url = `file://${assets.replaceAll("\\", "/")}`;
         yield* sh(laptop, ["clone", "--quiet", "--filter=blob:none", "--sparse", url, "assets"]);
         yield* fileSystem.writeFileString(
           path.join(laptop, ".gitmodules"),

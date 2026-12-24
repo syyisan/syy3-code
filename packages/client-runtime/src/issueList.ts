@@ -20,6 +20,8 @@ export interface EnvironmentIssueEntry extends IssueListEntry {
 
 /** Rows from every environment that answered, with any continuation pages laid over them. */
 export interface HeldIssuePage {
+  /** Which listing (its filters) the pages belong to; another listing starts over. */
+  readonly list: string;
   readonly answer: IssueListResult;
   readonly entries: ReadonlyArray<IssueListEntry>;
   readonly errors: ReadonlyArray<IssueListProjectError>;
@@ -31,40 +33,169 @@ export interface HeldIssuePage {
   readonly nextCursors: IssueListCursors;
   /** Why the last "Load more" failed, until a retry succeeds or a new first page arrives. */
   readonly moreFailure: string | null;
+  /** Why "Load more" last failed for each cursor it asked for, so only that tracker says so. */
+  readonly moreFailures: Readonly<Record<string, string>>;
+  /** How many pages "Load more" laid over the first page, per cursor. */
+  readonly depth: Readonly<Record<string, number>>;
+  /** A newer first page these rows are being read again under. */
+  readonly rereading: IssueListResult | null;
 }
 
 export function issueTrackerKey(tracker: Pick<IssueTrackerSummary, "tracker" | "host">): string {
   return `${tracker.tracker} ${tracker.host.toLowerCase()}`;
 }
 
-/** Continuations are laid over the first page they continue; a new first page forgets them. */
+function freshIssuePage(answer: IssueListResult, list: string): HeldIssuePage {
+  return {
+    list,
+    answer,
+    entries: answer.entries,
+    errors: answer.errors,
+    moreErrors: [],
+    nextCursors: answer.nextCursors,
+    moreFailure: null,
+    moreFailures: {},
+    depth: {},
+    rereading: null,
+  };
+}
+
+/**
+ * Continuations are laid over the first page they continue. A new first page of the same list
+ * (`list` names its filters) keeps showing the pages held, marked `rereading`, until
+ * `rereadIssuePage` has read as deep again under it; another list starts over.
+ */
 export function holdIssuePages(
   answers: ReadonlyArray<readonly [EnvironmentId, IssueListResult]>,
   pages: ReadonlyMap<EnvironmentId, HeldIssuePage>,
+  list = "",
 ): ReadonlyMap<EnvironmentId, HeldIssuePage> {
   const next = new Map<EnvironmentId, HeldIssuePage>();
   for (const [environmentId, answer] of answers) {
     const previous = pages.get(environmentId);
     next.set(
       environmentId,
-      previous?.answer === answer
-        ? previous
-        : {
-            answer,
-            entries: answer.entries,
-            errors: answer.errors,
-            moreErrors: [],
-            nextCursors: answer.nextCursors,
-            moreFailure: null,
-          },
+      previous?.list !== list
+        ? freshIssuePage(answer, list)
+        : previous.answer === answer
+          ? previous
+          : Object.keys(previous.depth).length > 0
+            ? { ...previous, rereading: answer }
+            : freshIssuePage(answer, list),
     );
   }
   return next;
 }
 
+/** Applies settled continuations against the first pages available at the time of the write. */
+export function applyIssueContinuations(
+  pages: ReadonlyMap<EnvironmentId, HeldIssuePage>,
+  answers: ReadonlyArray<readonly [EnvironmentId, IssueListResult]>,
+  list: string,
+  continuations: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly page: HeldIssuePage;
+    readonly result: IssueListResult | { readonly failure: string };
+    readonly cursors?: IssueListCursors;
+  }>,
+): ReadonlyMap<EnvironmentId, HeldIssuePage> {
+  const held = holdIssuePages(answers, pages, list);
+  let updated: Map<EnvironmentId, HeldIssuePage> | undefined;
+  for (const { environmentId, page, result, cursors } of continuations) {
+    const current = held.get(environmentId);
+    if (
+      current?.list === page.list &&
+      current.answer === page.answer &&
+      (current.rereading === null || !("failure" in result)) &&
+      current.nextCursors === page.nextCursors
+    ) {
+      updated ??= new Map(pages);
+      updated.set(environmentId, continueIssuePage(current, result, cursors));
+    } else if (
+      current?.list === page.list &&
+      current.answer !== page.answer &&
+      !("failure" in result)
+    ) {
+      // A refresh replaced the first page before "Load more" answered: keep the page under the
+      // first page it continued, so `holdIssuePages` reads as deep again under the new one.
+      updated ??= new Map(pages);
+      updated.set(environmentId, continueIssuePage(page, result, cursors));
+    }
+  }
+  return updated ?? pages;
+}
+
+/**
+ * Reads the pages "Load more" had reached again under the newer first page, so they show what
+ * changed. A page that fails leaves the rows and depth held, for the next refresh to read again.
+ */
+export async function rereadIssuePage(
+  page: HeldIssuePage & { readonly rereading: IssueListResult },
+  load: (cursors: IssueListCursors) => Promise<IssueListResult | { readonly failure: string }>,
+): Promise<HeldIssuePage> {
+  let next = freshIssuePage(page.rereading, page.list);
+  for (;;) {
+    const asked = Object.fromEntries(
+      Object.entries(next.nextCursors).filter(
+        ([key]) => (next.depth[key] ?? 0) < (page.depth[key] ?? 0),
+      ),
+    );
+    if (Object.keys(asked).length === 0) return next;
+    next = continueIssuePage(next, await load(asked), asked);
+    if (next.moreFailure !== null) {
+      return {
+        ...page,
+        answer: next.answer,
+        entries: mergeIssueListPage(page.entries, next.entries),
+        errors: [...next.answer.errors, ...page.moreErrors.flatMap((more) => more.errors)],
+        // A tracker read to its end has no cursor left, and only a cursor offers the retry.
+        nextCursors: { ...asked, ...page.nextCursors },
+        moreFailure: next.moreFailure,
+        moreFailures: next.moreFailures,
+        rereading: null,
+      };
+    }
+  }
+}
+
+/**
+ * Starts one reread per newer first page an environment shows, and another when "Load more"
+ * reaches deeper meanwhile. Only the last one started is committed, so an older one that answers
+ * later cannot overwrite it.
+ */
+export function createIssuePageRereader() {
+  const latest = new Map<EnvironmentId, Pick<HeldIssuePage, "rereading" | "depth">>();
+  return (
+    held: ReadonlyMap<EnvironmentId, HeldIssuePage>,
+    load: (
+      environmentId: EnvironmentId,
+      cursors: IssueListCursors,
+    ) => Promise<IssueListResult | { readonly failure: string }>,
+    commit: (environmentId: EnvironmentId, page: HeldIssuePage) => void,
+  ) => {
+    for (const [environmentId, page] of held) {
+      const rereading = page.rereading;
+      if (rereading === null) latest.delete(environmentId);
+      const started = latest.get(environmentId);
+      if (rereading === null || (started?.rereading === rereading && started.depth === page.depth))
+        continue;
+      latest.set(environmentId, page);
+      void rereadIssuePage({ ...page, rereading }, (cursors) => load(environmentId, cursors)).then(
+        (next) => {
+          if (latest.get(environmentId) === page) commit(environmentId, next);
+        },
+      );
+    }
+  };
+}
+
 /** The cursors of one tracker host, so its "Load more" leaves the other trackers where they are. */
 export function issueCursorsForHost(cursors: IssueListCursors, host: string): IssueListCursors {
   return Object.fromEntries(Object.entries(cursors).filter(([key]) => key.startsWith(`${host} `)));
+}
+
+export function issueMoreFailureForHost(page: HeldIssuePage, host: string): string | null {
+  return Object.entries(issueCursorsForHost(page.moreFailures, host))[0]?.[1] ?? null;
 }
 
 /**
@@ -77,10 +208,15 @@ export function continueIssuePage(
   next: IssueListResult | { readonly failure: string },
   asked: IssueListCursors = page.nextCursors,
 ): HeldIssuePage {
-  if ("failure" in next) return { ...page, moreFailure: next.failure };
+  if ("failure" in next) {
+    const failed = Object.fromEntries(Object.keys(asked).map((key) => [key, next.failure]));
+    const moreFailures = { ...page.moreFailures, ...failed };
+    return { ...page, moreFailure: next.failure, moreFailures };
+  }
   const moreErrors = page.moreErrors.filter((more) => !more.asked.some((key) => key in asked));
   if (next.errors.length > 0) moreErrors.push({ asked: Object.keys(asked), errors: next.errors });
   return {
+    list: page.list,
     answer: page.answer,
     entries: mergeIssueListPage(page.entries, next.entries),
     errors: [...page.answer.errors, ...moreErrors.flatMap((more) => more.errors)],
@@ -90,6 +226,14 @@ export function continueIssuePage(
       ...next.nextCursors,
     },
     moreFailure: null,
+    moreFailures: Object.fromEntries(
+      Object.entries(page.moreFailures).filter(([key]) => !(key in asked)),
+    ),
+    depth: {
+      ...page.depth,
+      ...Object.fromEntries(Object.keys(asked).map((key) => [key, (page.depth[key] ?? 0) + 1])),
+    },
+    rereading: page.rereading,
   };
 }
 
@@ -125,6 +269,7 @@ export function groupIssues(
       "saved" in answer ? [] : (answer.scopes ?? answer.entries).map(issueScopeKey),
     ),
   );
+  const reported = new Map<string, EnvironmentId>();
   const needle = query.toLowerCase();
   for (const [environmentId, page] of held) {
     for (const tracker of page.answer.trackers) {
@@ -163,7 +308,13 @@ export function groupIssues(
       const group =
         (host ? byTracker.get(`${kind} ${host.toLowerCase()}`) : undefined) ??
         [...byTracker.values()][0];
-      group?.errors.push({ ...error, environmentId });
+      const repository = project?.repositoryIdentity?.canonicalKey ?? error.projectTitle;
+      const reportedKey = `${repository}\n${error.message}`;
+      const reportedBy = reported.get(reportedKey) ?? environmentId;
+      // One environment can fail a repository's scopes separately (a fork and its upstream).
+      if (!group || reportedBy !== environmentId) continue;
+      reported.set(reportedKey, environmentId);
+      group.errors.push({ ...error, environmentId });
     }
   }
   for (const group of byTracker.values()) group.rows.sort(issueOrder(sort));
