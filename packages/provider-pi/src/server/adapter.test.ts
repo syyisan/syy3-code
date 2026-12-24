@@ -2738,7 +2738,7 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("adopts the run's provider thread identity instead of minting a second row", () =>
+  it.effect("adopts the run's provider thread identity even when Pi starts slowly", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
       const { runtime, takeEvent } = yield* openRuntime(fake);
@@ -2760,12 +2760,21 @@ describe("PiAdapterV2", () => {
         createdAt: now,
         updatedAt: now,
       };
-      const providerThread = yield* runtime.ensureThread({
-        threadId: THREAD_ID,
-        modelSelection: modelSelection("default"),
-        runtimePolicy,
-        existingProviderThread: placeholder,
-      });
+      // Startup extensions can hold Pi's first reply past the ordinary request deadline.
+      const reading = yield* Deferred.make<void>();
+      fake.deferNextState(reading);
+      const registering = yield* runtime
+        .ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+          existingProviderThread: placeholder,
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(reading);
+      yield* TestClock.adjust(Duration.seconds(20));
+      yield* fake.resolveDeferredState(recordedIdleState(FAKE_SESSION_FILE));
+      const providerThread = yield* Fiber.join(registering);
       assert.equal(providerThread.id, placeholder.id);
       assert.equal(providerThread.nativeThreadRef?.nativeId, FAKE_SESSION_FILE);
       assert.isFalse(fake.allRequests().some((request) => request.type === "new_session"));

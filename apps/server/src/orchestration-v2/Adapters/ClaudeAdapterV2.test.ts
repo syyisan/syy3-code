@@ -11687,6 +11687,150 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect.each(["before", "after", "result-only reply"] as const)(
+    "checks the provider wake fork boundary (%s)",
+    (scenario) =>
+      Effect.gen(function* () {
+        const forkCalls: Array<ClaudeAdapterV2.ClaudeAgentSdkSessionForkInput> = [];
+        const harness = yield* makeWakeHarnessWithOptions();
+        // A side chat forks from its own session while the source keeps running.
+        const side = yield* makeWakeHarnessWithOptions({
+          forkSession: (input) =>
+            Effect.sync(() => {
+              forkCalls.push(input);
+              return { sessionId: "forked-before-wake" };
+            }),
+        });
+        const cursor = "00000000-0000-4000-8000-000000000647";
+        const start = Effect.fnUntraced(function* (
+          name: string,
+          ordinal: number,
+          source: "user" | "provider" = "user",
+        ) {
+          const input = makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`attempt-wake-fork-${name}`),
+            text: name,
+            attachments: [],
+            providerTurnOrdinal: ordinal,
+            nativeThreadHasTurns: ordinal > 1,
+            ...(source === "provider"
+              ? { messageCreatedBy: "agent" as const, messageCreationSource: "provider" as const }
+              : {}),
+          });
+          yield* harness.runtime.startTurn(input);
+          return input;
+        });
+
+        yield* start("Run the build in the background.", 1);
+        yield* Queue.offerAll(harness.sdkMessages, [wakeTaskStarted, turnOneResult]);
+        yield* harness.awaitTerminal(1);
+        yield* Queue.offerAll(harness.sdkMessages, [
+          claudeSdkFrame({
+            type: "system",
+            subtype: "task_notification",
+            task_id: WAKE_TASK_ID,
+            tool_use_id: WAKE_TOOL_USE_ID,
+            status: "stopped",
+            output_file: "",
+            summary: "",
+            uuid: "00000000-0000-4000-8000-000000000649",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+          wakeTurnInit,
+        ]);
+        yield* harness.awaitContinuation(1);
+
+        if (scenario === "after") yield* start("Resume after restart.", 2);
+        yield* harness.offerAndWait(
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000650",
+            result: scenario === "result-only reply" ? "Build succeeded." : "",
+            numTurns: scenario === "result-only reply" ? 1 : 0,
+            usage: {
+              input_tokens: 0,
+              output_tokens: 0,
+              cache_creation_input_tokens: 0,
+              cache_read_input_tokens: 0,
+            },
+            origin: { kind: "task-notification" },
+            terminalReason: null,
+          }),
+        );
+        if (scenario !== "after") yield* start("Resume after restart.", 2);
+        yield* harness.offerAndWait(makeAssistantTextFrame({ uuid: cursor, text: "Resumed." }));
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000651", result: "Resumed." }),
+        );
+        yield* harness.awaitTerminal(2);
+        const previous = lastProviderTurn(harness.events);
+        assert.equal(previous.nativeTurnRef?.nativeId, cursor);
+
+        const wake = yield* start("Background task stopped.", 3, "provider");
+        yield* harness.awaitTerminal(3);
+        assert.equal(harness.terminalEvents()[2]?.status, "completed");
+        const boundary = lastProviderTurn(harness.events);
+        assert.equal(boundary.nativeTurnRef?.nativeId, `turn:${wake.attemptId}`);
+        assert.equal(
+          boundary.turnTokenUsage?.usageStatus,
+          scenario === "after" ? "unavailable" : "complete",
+        );
+        yield* start("Continue.", 4);
+        yield* harness.until(() => lastProviderTurn(harness.events).ordinal === 4);
+        const active = lastProviderTurn(harness.events);
+
+        const reply = harness.events.find(
+          (event) =>
+            event.type === "message.updated" &&
+            event.message.runId === wake.runId &&
+            event.message.role === "assistant",
+        );
+        assert.equal(
+          reply?.type === "message.updated" ? reply.message.text : undefined,
+          scenario === "result-only reply" ? "Build succeeded." : undefined,
+        );
+        const message = { ...wake.message, role: "user" as const };
+        const fork = (overrides: Partial<ProviderAdapter.ProviderAdapterV2ForkThreadInput> = {}) =>
+          side.runtime.forkThread({
+            sourceRunHasAssistantMessage: Effect.succeed(reply !== undefined),
+            sourceProviderThread: harness.providerThread,
+            sourceProviderTurns: [previous, boundary, active],
+            providerTurnId: boundary.id,
+            targetThreadId: ThreadId.make("thread-claude-fork-before-wake"),
+            message,
+            ...overrides,
+          });
+        // Skipping any of these would drop a prompt or a reply from the fork.
+        for (const overrides of [
+          { message: { ...message, createdBy: "user" as const, creationSource: "web" as const } },
+          { message: { ...message, creationSource: "server" as const } },
+          { sourceRunHasAssistantMessage: Effect.succeed(true) },
+        ]) {
+          const error = yield* fork(overrides).pipe(Effect.flip);
+          assert.instanceOf(error, ProviderAdapter.ProviderAdapterForkThreadError);
+        }
+        if (scenario === "result-only reply") {
+          const error = yield* fork().pipe(Effect.flip);
+          assert.instanceOf(error, ProviderAdapter.ProviderAdapterForkThreadError);
+          assert.isEmpty(forkCalls);
+          return;
+        }
+        yield* fork();
+        assert.equal(forkCalls[0]?.options.upToMessageId, cursor);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   it.effect("never records a subagent uuid for a turn with no main-thread assistant message", () =>
     Effect.gen(function* () {
       const forkCalls: Array<ClaudeAdapterV2.ClaudeAgentSdkSessionForkInput> = [];
