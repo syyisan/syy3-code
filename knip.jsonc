@@ -156,7 +156,9 @@
     "apps/web": {
       // Worktree setup (scripts/setup-worktree.ts) runs this directly, and evidence
       // fixtures run under node. scripts/generate-html-render.ts bundles epubFrame.ts.
+      // ci.yml runs verify-built-boot.ts behind `timeout`, where knip does not see it.
       "entry": [
+        "scripts/verify-built-boot.ts",
         "scripts/warm-dep-cache.ts",
         "test/fixtures/**/*.mjs",
         "src/components/files/epubFrame.ts!",
