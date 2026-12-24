@@ -37,9 +37,14 @@ import type {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { PROJECT_FAVICON_EXTENSIONS, isProjectFaviconPath } from "@t3tools/shared/projectFavicon";
-import { scoreSubsequenceMatch } from "@t3tools/shared/searchRanking";
+import {
+  insertRankedSearchResult,
+  scoreQueryMatch,
+  scoreSubsequenceMatch,
+} from "@t3tools/shared/searchRanking";
 
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { isFilesystemRoot } from "../worktreesDirectory.ts";
 import { type IgnoreDecision, type IgnoreFile, parseIgnoreFile } from "./IgnorePatterns.ts";
 
 // fff-node's native library stays external; single-executables require disk packages instead of importing them.
@@ -90,6 +95,22 @@ const UNWATCHED_SYMLINK_SCAN_TTL_MS = 2_000;
 const SYMLINK_RESCAN_WAIT = "5 millis";
 // Each page is a synchronous native call; small pages let searches run between them.
 const SYMLINK_DIRECTORY_PAGE_SIZE = 1_000;
+
+const ROOT_SCAN_TIME_LIMIT_MS = 5_000;
+// No watcher covers a root, so a search this long after the last scan starts the next one.
+const ROOT_SCAN_TTL_MS = 30_000;
+// A folder on an unresponsive share holds a libuv worker (4 by default), so leave most of them.
+const ROOT_SCAN_CONCURRENCY = 2;
+// System folders that hold no project files, list endlessly, or can block.
+const ROOT_SCAN_SKIPPED_FOLDERS: ReadonlySet<string> = new Set([
+  "proc",
+  "sys",
+  "dev",
+  "run",
+  "system/volumes",
+  "$recycle.bin",
+  "system volume information",
+]);
 
 export class WorkspaceSearchIndexCreateFailed extends Schema.TaggedError<WorkspaceSearchIndexCreateFailed>()(
   "WorkspaceSearchIndexCreateFailed",
@@ -1578,6 +1599,21 @@ function mergeSymlinkMatches(
   };
 }
 
+/**
+ * fff parses any word containing "[" or "{" as a glob and has no escape for them; fuzzy
+ * matching is subsequence-based, so dropping them still matches "[id]" and "a{b}" paths.
+ * "{" is dropped only when the query finds nothing as a glob, so "*.{ts,tsx}" keeps working.
+ */
+const searchWithPlainBrackets = Effect.fnUntraced(function* <E>(
+  rawQuery: string,
+  search: (query: string) => Effect.Effect<ProjectSearchEntriesResult, E>,
+) {
+  const query = lowercasePlainWords(rawQuery.replaceAll("[", ""));
+  const result = yield* search(query);
+  if (result.entries.length > 0 || !query.includes("{")) return result;
+  return yield* search(lowercasePlainWords(query.replaceAll("{", "")));
+});
+
 /** `relativePath` as an ignore pattern matching only itself. */
 const escapeGitIgnorePattern = (relativePath: string) => relativePath.replace(/[\\*?[\]]/g, "\\$&");
 
@@ -1664,6 +1700,187 @@ function isIgnoredPath(
   return false;
 }
 
+interface RootScan {
+  readonly entries: ReadonlyArray<ProjectEntry>;
+  readonly truncated: boolean;
+}
+
+/** Lists a root breadth-first, so the limits cut off the deepest folders first. */
+const scanFilesystemRoot = Effect.fn("WorkspaceSearchIndex.scanFilesystemRoot")(function* (
+  cwd: string,
+  path: Path.Path,
+  ignoredPaths: ReadonlySet<string>,
+  hostIsWindows: boolean,
+): Effect.fn.Return<RootScan> {
+  const entries: ProjectEntry[] = [];
+  let truncated = false;
+  const readFolder = async (folder: string, subfolders: string[]) => {
+    try {
+      // Streamed, so a folder with millions of files stops at the limit too.
+      for await (const child of await NodeFSP.opendir(path.join(cwd, folder))) {
+        if (truncated) return;
+        const kind = child.isDirectory() ? "directory" : child.isFile() ? "file" : undefined;
+        if (kind === undefined) continue;
+        const entryPath = joinEntryPath(folder, child.name);
+        if (
+          isIgnoredPath(ignoredPaths, entryPath, hostIsWindows) ||
+          (kind === "directory" &&
+            (child.name === "node_modules" ||
+              ROOT_SCAN_SKIPPED_FOLDERS.has(entryPath.toLowerCase())))
+        ) {
+          continue;
+        }
+        if (entries.length >= WORKSPACE_INDEX_MAX_ENTRIES) {
+          truncated = true;
+          return;
+        }
+        entries.push({ path: entryPath, kind });
+        if (kind === "directory") subfolders.push(entryPath);
+      }
+    } catch {
+      // Drives hold folders this account cannot read.
+    }
+  };
+  const scan = Effect.gen(function* () {
+    let folders = [""];
+    while (folders.length > 0 && !truncated) {
+      const subfolders: string[] = [];
+      yield* Effect.forEach(
+        folders,
+        (folder) =>
+          truncated ? Effect.void : Effect.promise(() => readFolder(folder, subfolders)),
+        { concurrency: ROOT_SCAN_CONCURRENCY, discard: true },
+      );
+      folders = subfolders;
+    }
+  });
+  const finished = yield* scan.pipe(Effect.timeoutOption(ROOT_SCAN_TIME_LIMIT_MS));
+  // Also stops a read that is still under way.
+  if (Option.isNone(finished)) truncated = true;
+  return { entries: entries.slice(), truncated };
+});
+
+/** Best name matches first, then paths; equal ones keep to their alphabetical order. */
+function rankEntries(
+  entries: ReadonlyArray<ProjectEntry>,
+  query: string,
+  limit: number,
+): ProjectSearchEntriesResult {
+  const { fuzzy, matches } = parseGlobQuery(query);
+  const ranked: Array<{ item: ProjectEntry; score: number; tieBreaker: string }> = [];
+  let matched = 0;
+  next: for (const entry of entries) {
+    if (!matches(entry.path)) continue;
+    const entryPath = `/${entry.path.toLowerCase()}${entry.kind === "directory" ? "/" : ""}`;
+    const name = entry.path.slice(entry.path.lastIndexOf("/") + 1).toLowerCase();
+    let score = 0;
+    for (const word of fuzzy) {
+      const wordScore =
+        scoreQueryMatch({
+          value: name,
+          query: word,
+          exactBase: 0,
+          prefixBase: 1_000,
+          boundaryBase: 2_000,
+          includesBase: 3_000,
+        }) ??
+        scoreQueryMatch({
+          value: entryPath,
+          query: word,
+          exactBase: 4_000,
+          includesBase: 5_000,
+          fuzzyBase: 20_000,
+        });
+      if (wordScore === null) continue next;
+      score += wordScore;
+    }
+    matched += 1;
+    insertRankedSearchResult(ranked, { item: entry, score, tieBreaker: entry.path }, limit);
+  }
+  return { entries: ranked.map(({ item }) => item), truncated: matched > limit };
+}
+
+/**
+ * Name search for a drive, share or `/`. fff refuses to index those, and its override has no
+ * limit on what it reads and watches.
+ */
+const makeForFilesystemRoot = Effect.fn("WorkspaceSearchIndex.makeForFilesystemRoot")(function* (
+  cwd: string,
+) {
+  const hostIsWindows = yield* HostProcess.isWindows;
+  const path = yield* Path.Path;
+  const vcsProcess = yield* VcsProcess.VcsProcess;
+  const scope = yield* Effect.scope;
+  const scanPermit = yield* Semaphore.make(1);
+
+  let expiresAt = 0;
+  const scan = Effect.gen(function* () {
+    const ignored = yield* listGitIgnoredPaths(vcsProcess, cwd, hostIsWindows);
+    const result = yield* scanFilesystemRoot(
+      cwd,
+      path,
+      new Set(Option.getOrElse(ignored, () => []).map(trimDirectorySeparator)),
+      hostIsWindows,
+    );
+    expiresAt = (yield* Clock.currentTimeMillis) + ROOT_SCAN_TTL_MS;
+    return result;
+  });
+  let current = yield* scan;
+  const rescan = scan.pipe(
+    Effect.map((result) => {
+      current = result;
+    }),
+  );
+  const read = Effect.gen(function* () {
+    if ((yield* Clock.currentTimeMillis) >= expiresAt) {
+      yield* scanPermit.withPermitsIfAvailable(1)(rescan).pipe(Effect.forkIn(scope));
+    }
+    return current;
+  });
+
+  const list: WorkspaceSearchIndex["Service"]["list"] = Effect.fn(
+    "WorkspaceSearchIndex.listFilesystemRoot",
+  )(function* () {
+    const { entries, truncated } = yield* read;
+    return {
+      entries: entries.toSorted((left, right) => left.path.localeCompare(right.path)),
+      truncated,
+    };
+  });
+  const search: WorkspaceSearchIndex["Service"]["search"] = Effect.fn(
+    "WorkspaceSearchIndex.searchFilesystemRoot",
+  )(function* (rawQuery, limit, kind, imageOnly) {
+    const { entries, truncated } = yield* read;
+    const candidates = entries.filter((entry) =>
+      imageOnly
+        ? entry.kind === "file" && isProjectFaviconPath(entry.path)
+        : kind === undefined || entry.kind === kind,
+    );
+    const result = yield* searchWithPlainBrackets(
+      hostIsWindows ? rawQuery.replaceAll("\\", "/") : rawQuery,
+      (query) => Effect.sync(() => rankEntries(candidates, query, limit)),
+    );
+    return { ...result, truncated: truncated || result.truncated };
+  });
+  const searchContents: WorkspaceSearchIndex["Service"]["searchContents"] = Effect.fn(
+    "WorkspaceSearchIndex.searchFilesystemRootContents",
+  )(function* (input) {
+    return yield* new WorkspaceSearchIndexSearchFailed({
+      cwd,
+      queryLength: input.query.length,
+      pageSize: input.limit,
+      reason: "The path index does not search file contents.",
+    });
+  });
+  const refresh: WorkspaceSearchIndex["Service"]["refresh"] = Effect.fn(
+    "WorkspaceSearchIndex.refreshFilesystemRoot",
+  )(function* (mode) {
+    if (mode === "passive") expiresAt = 0;
+    else yield* scanPermit.withPermit(rescan);
+  });
+  return WorkspaceSearchIndex.of({ list, search, searchContents, refresh });
+});
+
 const createFinder = Effect.fn("WorkspaceSearchIndex.createFinder")(function* (
   cwd: string,
   variant: WorkspaceSearchIndexVariant,
@@ -1723,6 +1940,8 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   const hostIsWindows = yield* HostProcess.isWindows;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  // Content searches still fail there: reading every file of a drive has no useful limit.
+  if (variant === "paths" && isFilesystemRoot(cwd, path)) return yield* makeForFilesystemRoot(cwd);
   const finder = yield* Effect.acquireRelease(createFinder(cwd, variant), (finder) =>
     Effect.try({
       try: () => finder.destroy(),
@@ -2847,16 +3066,10 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   const search: WorkspaceSearchIndex["Service"]["search"] = Effect.fn(
     "WorkspaceSearchIndex.search",
   )(function* (rawQuery, limit, kind, imageOnly) {
-    // fff parses any word containing "[" or "{" as a glob and has no escape for them; fuzzy
-    // matching is subsequence-based, so dropping them still matches "[id]" and "a{b}" paths.
-    // "{" is dropped only when the query finds nothing as a glob, so "*.{ts,tsx}" keeps working.
-    const query = lowercasePlainWords(rawQuery.replaceAll("[", ""));
     const incompleteBeforeQuery = yield* hasIncompleteInitialScan();
-    let mapped = yield* searchNames(query, limit, kind, imageOnly);
-    if (mapped.entries.length === 0 && query.includes("{")) {
-      const fuzzyQuery = lowercasePlainWords(query.replaceAll("{", ""));
-      mapped = yield* searchNames(fuzzyQuery, limit, kind, imageOnly);
-    }
+    const mapped = yield* searchWithPlainBrackets(rawQuery, (query) =>
+      searchNames(query, limit, kind, imageOnly),
+    );
     return { ...mapped, truncated: incompleteBeforeQuery || mapped.truncated };
   });
 

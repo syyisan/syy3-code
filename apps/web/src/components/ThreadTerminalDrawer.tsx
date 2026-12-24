@@ -1135,6 +1135,11 @@ function TerminalSessionViewport({
         );
       };
 
+      const sendShortcutInput = (data: string, fallbackError: string) => {
+        if (hasTerminalWriteAccess()) terminalRef.current?.scrollToBottom();
+        return sendTerminalInput(data, fallbackError);
+      };
+
       function handleBeforeKey(event: KeyboardEvent): boolean {
         const currentKeybindings = readKeybindings();
         const options = { context: { ...readThreadShortcutContext(), terminalFocus: true } };
@@ -1167,7 +1172,7 @@ function TerminalSessionViewport({
         if (navigationData !== null) {
           event.preventDefault();
           event.stopPropagation();
-          void sendTerminalInput(navigationData, m(msg("Failed to move cursor")));
+          void sendShortcutInput(navigationData, m(msg("Failed to move cursor")));
           return false;
         }
 
@@ -1175,14 +1180,14 @@ function TerminalSessionViewport({
         if (deleteData !== null) {
           event.preventDefault();
           event.stopPropagation();
-          void sendTerminalInput(deleteData, m(msg("Failed to delete terminal input")));
+          void sendShortcutInput(deleteData, m(msg("Failed to delete terminal input")));
           return false;
         }
 
         if (!isTerminalClearShortcut(event)) return true;
         event.preventDefault();
         event.stopPropagation();
-        void sendTerminalInput("\u000c", m(msg("Failed to clear terminal")));
+        void sendShortcutInput("\u000c", m(msg("Failed to clear terminal")));
         return false;
       }
 

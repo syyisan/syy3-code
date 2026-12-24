@@ -90,6 +90,7 @@ import {
   PinOffIcon,
   HistoryIcon,
   PlugIcon,
+  PuzzleIcon,
   SquareArrowOutUpRightIcon,
   SquarePenIcon,
   TextSearchIcon,
@@ -303,6 +304,7 @@ import { openLinkPullRequestDialog } from "./pullRequest/LinkPullRequestDialog";
 import { openAddProjectDialog } from "./AddProjectDialog";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
+import { openPluginManager, usePluginManagerStore } from "./m3PluginManagerStore";
 import { openThreadToolsDialog } from "./chat/threadToolsDialogState";
 import { openUseInAnotherApp } from "./mcp/UseInAnotherAppDialog";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
@@ -678,6 +680,7 @@ function OpenCommandPaletteDialog(props: {
   const [isRemoteProjectCloning, setIsRemoteProjectCloning] = useState(false);
   const { environmentLabelById, projectEnvironmentLocationById } = useEnvironmentLookups();
   const projectGroups = useSortedProjectGroups(environmentLabelById);
+  const pluginManagerHosted = usePluginManagerStore((state) => state.hosted);
   const contextualProjectRef = resolveThreadActionProjectRef({
     activeDraftThread,
     activeThread: activeThread ?? undefined,
@@ -2136,6 +2139,19 @@ function OpenCommandPaletteDialog(props: {
       await navigate({ to: "/settings/inference", search: { setup: "local" } });
     },
   });
+
+  if (pluginManagerHosted) {
+    actionItems.push({
+      kind: "action",
+      value: "action:plugins",
+      searchTerms: ["plugins", "plugin manager", "install plugin", "extensions", "add-ons"],
+      title: gt("Plugins"),
+      icon: <PuzzleIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openPluginManager();
+      },
+    });
+  }
 
   actionItems.push({
     kind: "action",

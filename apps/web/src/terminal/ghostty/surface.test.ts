@@ -479,6 +479,77 @@ describe("GhosttyTerminalSurface visibility", () => {
     expect(surface.hasSelection()).toBe(false);
   });
 
+  describe("scrolled up", () => {
+    async function scrolledUp(options: { modes?: string } = {}) {
+      vi.stubGlobal("navigator", { platform: "Linux x86_64" });
+      const harness = createHarness();
+      const surface = await harness.create({ beforeKey: () => true });
+      surface.write(`${"line\r\n".repeat(100)}$ ${options.modes ?? ""}`);
+      harness.flushFrame();
+      key(surface, "PageUp", "PageUp", { shiftKey: true });
+      expect(surface.isAtBottom()).toBe(false);
+      harness.onData.mockClear();
+      return { harness, surface };
+    }
+
+    const paste = (surface: GhosttyTerminalSurface) =>
+      surface.input.dispatchEvent(
+        Object.assign(new Event("paste", { cancelable: true }), {
+          clipboardData: { getData: () => "pasted" },
+        }),
+      );
+    const input = (surface: GhosttyTerminalSurface) => {
+      surface.input.value = "typed";
+      surface.input.dispatchEvent(new Event("input"));
+    };
+
+    it.each<[string, (surface: GhosttyTerminalSurface) => unknown]>([
+      ["a letter", (surface) => key(surface, "a", "KeyA")],
+      ["Enter", (surface) => key(surface, "Enter", "Enter")],
+      ["a paste", paste],
+      ["the menu's Paste", (surface) => surface.pasteFromClipboard(async () => "pasted")],
+      ["text from an on-screen keyboard", input],
+    ])("returns to the prompt for %s", async (_name, act) => {
+      const { harness, surface } = await scrolledUp();
+      await act(surface);
+      expect(harness.onData).toHaveBeenCalledOnce();
+      expect(surface.isAtBottom()).toBe(true);
+    });
+
+    it("returns to the prompt before an IME draws its text there", async () => {
+      const { harness, surface } = await scrolledUp();
+      surface.input.dispatchEvent(new Event("compositionstart"));
+      expect(surface.isAtBottom()).toBe(true);
+      expect(harness.onData).not.toHaveBeenCalled();
+    });
+
+    it("stays for scroll keys, copies, modifiers, reports and replies", async () => {
+      // Kitty reports of every key and its release, mouse and focus reports.
+      const { harness, surface } = await scrolledUp({ modes: "\x1b[>31u\x1b[?1000h\x1b[?1004h" });
+      key(surface, "PageUp", "PageUp", { shiftKey: true });
+      key(surface, "Shift", "ShiftLeft", { shiftKey: true });
+      key(surface, "Shift", "ShiftLeft", {}, "keyup");
+      key(surface, "Control", "ControlLeft", { ctrlKey: true });
+      key(surface, "C", "KeyC", { ctrlKey: true, shiftKey: true });
+      expect(harness.onData).toHaveBeenCalledTimes(3);
+      surface.focus();
+      harness.pointer("pointerdown", 5, 1);
+      harness.pointer("pointerup", 5, 0);
+      expect(harness.onData).toHaveBeenCalledTimes(6);
+      // A program asks for the cursor position.
+      surface.write("\x1b[6n");
+      expect(harness.onData).toHaveBeenCalledTimes(7);
+      expect(surface.isAtBottom()).toBe(false);
+    });
+
+    it("stays when a read-only viewer presses a key", async () => {
+      const { surface } = await scrolledUp();
+      surface.input.readOnly = true;
+      key(surface, "a", "KeyA");
+      expect(surface.isAtBottom()).toBe(false);
+    });
+  });
+
   it("shows IME preedit at the cursor and sends only the committed text", async () => {
     vi.stubGlobal("navigator", { platform: "Linux x86_64" });
     const harness = createHarness();

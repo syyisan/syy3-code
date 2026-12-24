@@ -21,6 +21,7 @@ import { projectEnvironment } from "../state/projects";
 import { openThreadWorkspaceDialog } from "../state/threadWorkspace";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { makeThreadFixture } from "../test-fixtures";
+import { usePluginManagerStore } from "./m3PluginManagerStore";
 import { threadToolsDialog } from "./chat/threadToolsDialogState";
 
 const scopes = vi.hoisted(() => ({
@@ -416,6 +417,21 @@ it("tells screen readers whether a new project will be published", async () => {
   await expect.element(option).toHaveAttribute("aria-checked", "false");
   await option.click();
   await expect.element(option).toHaveAttribute("aria-checked", "true");
+});
+
+it("offers the plugin manager on the pages that can show it", async () => {
+  setup();
+  using _store = {
+    [Symbol.dispose]: () => usePluginManagerStore.setState({ hosted: false, managerOpen: false }),
+  };
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() => openCommandPalette());
+  await page.getByRole("combobox").fill("plugins");
+  const row = page.getByRole("option", { name: "Plugins", exact: true });
+  await expect.element(row).not.toBeInTheDocument();
+  await act(() => usePluginManagerStore.setState({ hosted: true }));
+  await row.click();
+  expect(usePluginManagerStore.getState().managerOpen).toBe(true);
 });
 
 describe("thread tools", () => {
