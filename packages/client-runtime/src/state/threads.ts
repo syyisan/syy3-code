@@ -818,6 +818,19 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     workAnchorId?: string,
     range?: ThreadHistoryController.ThreadHistoryRangeRequest,
   ): Effect.fn.Return<ThreadHistoryController.ThreadHistoryLoadEarlierResult> {
+    if (workAnchorId === undefined && range?.singlePage !== true) {
+      // A prefetch can hold the timeline when the user asks for more. Home still goes all the way;
+      // the cursors of other requests may be gone by now, so their callers read the state again.
+      let waited = false;
+      while ((yield* SubscriptionRef.get(state)).history.loading) {
+        waited = true;
+        yield* SubscriptionRef.changes(state).pipe(
+          Stream.filter((latest) => !latest.history.loading),
+          Stream.runHead,
+        );
+      }
+      if (waited && range?.throughStart !== true) return { _tag: "busy" };
+    }
     const workCursor = (latest: EnvironmentThreadState) =>
       Option.getOrNull(latest.data)?.visibleTurnItems.find(
         (row) => row.sourceItemId === workAnchorId,
@@ -928,7 +941,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               row.item.type !== "run_interrupt_request" && row.item.ordinal <= gap.afterOrdinal,
           );
         const nextBudget =
-          workAnchorId !== undefined || jumping || throughStart || closesGap
+          workAnchorId !== undefined ||
+          jumping ||
+          throughStart ||
+          closesGap ||
+          range?.singlePage === true
             ? null
             : nextEarlierHistoryContinuationBudget(page, continuationBudget);
         const keepPaging =
@@ -1111,15 +1128,26 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     yield* Effect.addFinalizer(() => historyController.value.unregister(registration));
   }
 
+  let connectionPhase: ReturnType<typeof connectionProjectionPhase> | null = null;
   yield* SubscriptionRef.changes(supervisor.state).pipe(
     Stream.runForEach((connectionState) => {
-      switch (connectionProjectionPhase(connectionState)) {
+      const previousPhase = connectionPhase;
+      connectionPhase = connectionProjectionPhase(connectionState);
+      switch (connectionPhase) {
         case "synchronizing":
           return setConnecting;
         case "disconnected":
           return setDisconnected;
         case "ready":
-          return setReady;
+          // A load that failed while disconnected would otherwise keep prefetching stopped.
+          return previousPhase === "ready"
+            ? setReady
+            : Effect.andThen(
+                setReady,
+                patchHistoryMeta((history) =>
+                  history.error === null ? history : { ...history, error: null },
+                ),
+              );
       }
     }),
     Effect.forkScoped,

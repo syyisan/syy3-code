@@ -751,20 +751,21 @@ export default function ChatView(props: ChatViewProps) {
       loading: serverThreadHistory.loading,
       error: serverThreadHistory.error,
       gaps: historyGaps,
-      onLoadEarlier: (throughEntryId) => {
+      onLoadEarlier: (throughEntryId, options) => {
         void loadEarlierThreadHistory({
           environmentId: routeThreadDetailRef.environmentId,
           input: {
             threadId: routeThreadDetailRef.threadId,
             // This timeline draws gaps, so a target far back loads as the page around it.
             ...(throughEntryId === undefined ? {} : { throughEntryId, detach: true }),
+            ...options,
           },
         });
       },
-      onLoadGap: (gapSeamItemId) =>
+      onLoadGap: (gapSeamItemId, options) =>
         loadEarlierThreadHistory({
           environmentId: routeThreadDetailRef.environmentId,
-          input: { threadId: routeThreadDetailRef.threadId, gapSeamItemId },
+          input: { threadId: routeThreadDetailRef.threadId, gapSeamItemId, ...options },
         }),
     };
   })() as MessagesTimelineHistoryControls | undefined;

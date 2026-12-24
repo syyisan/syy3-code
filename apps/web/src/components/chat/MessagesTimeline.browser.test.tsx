@@ -3570,7 +3570,7 @@ describe("MessagesTimeline thread find", () => {
       scroller.dispatchEvent(new Event("scroll"));
     });
     await vi.waitFor(() => {
-      expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+      expect(onLoadEarlier.mock.calls).toEqual([[undefined, { singlePage: true }]]);
     });
     expect(scroller.scrollTop).toBeGreaterThan(0);
   });
@@ -3731,7 +3731,7 @@ describe("MessagesTimeline thread find", () => {
       scroller.dispatchEvent(new Event("scroll"));
     });
     await vi.waitFor(() => {
-      expect(onLoadGap).toHaveBeenCalledWith("gap-scroll-12");
+      expect(onLoadGap).toHaveBeenCalledWith("gap-scroll-12", { singlePage: true });
     });
   });
   it("reveals find's match, not the remembered row, on a thread it switches to", async () => {

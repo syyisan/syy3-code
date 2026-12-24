@@ -243,13 +243,18 @@ const TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH = {
 
 const CITED_HISTORY_LOADING: CitedHistory = { _tag: "loading" };
 
+/** A prefetch asks for one page at a time; a click reads on to the preceding user message. */
+interface HistoryLoadOptions {
+  readonly singlePage?: boolean;
+}
+
 export interface MessagesTimelineHistoryControls {
   readonly hasMoreHistory: boolean;
   readonly loading: boolean;
   readonly error: string | null;
-  readonly onLoadEarlier: (throughEntryId?: string) => void;
+  readonly onLoadEarlier: (throughEntryId?: string, options?: HistoryLoadOptions) => void;
   readonly gaps?: ReadonlyArray<ThreadHistoryGapSeam>;
-  readonly onLoadGap?: (seamItemId: string) => Promise<unknown>;
+  readonly onLoadGap?: (seamItemId: string, options?: HistoryLoadOptions) => Promise<unknown>;
 }
 
 interface MessagesTimelineProps {
@@ -1168,9 +1173,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     historyAutoLoadRef.current = next.state;
     if (next.effect?.type === "load" && historyControls) {
       if (next.effect.target.kind === "top") {
-        historyControls.onLoadEarlier();
+        historyControls.onLoadEarlier(undefined, { singlePage: true });
       } else {
-        void historyControls.onLoadGap?.(next.effect.target.seamItemId);
+        void historyControls.onLoadGap?.(next.effect.target.seamItemId, { singlePage: true });
       }
     }
   };

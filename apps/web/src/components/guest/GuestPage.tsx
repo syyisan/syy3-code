@@ -278,7 +278,7 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
   const currentLoad = historyLoad?.cursor === historyCursor ? historyLoad : null;
   const loadingHistory = currentLoad !== null && currentLoad.error === null;
   const historyError = currentLoad?.error ?? null;
-  const loadEarlier = async () => {
+  const loadEarlier = async (singlePage: boolean) => {
     if (historyCursor === null || loadingHistory) return;
     const startGen = snapshotGenRef.current;
     let cursor = historyCursor;
@@ -300,7 +300,9 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
         return;
       }
       dispatch({ type: "history-page", cursor, page: result });
-      const nextBudget = nextEarlierHistoryContinuationBudget(result, continuationBudget);
+      const nextBudget = singlePage
+        ? null
+        : nextEarlierHistoryContinuationBudget(result, continuationBudget);
       if (nextBudget === null || result.nextCursor === null) {
         setHistoryLoad((current) => (current === request ? null : current));
         return;
@@ -309,7 +311,10 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
       cursor = result.nextCursor;
     }
   };
-  const onLoadEarlier = useStableCallback(() => void loadEarlier());
+  const onLoadEarlier = useStableCallback(
+    (_throughEntryId?: string, options?: { readonly singlePage?: boolean }) =>
+      void loadEarlier(options?.singlePage === true),
+  );
   const historyControls: MessagesTimelineHistoryControls | undefined =
     historyCursor === null
       ? undefined

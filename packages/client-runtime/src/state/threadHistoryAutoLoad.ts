@@ -36,7 +36,7 @@ export interface ThreadHistoryScrollSample {
   readonly velocityPxPerSec: number;
 }
 
-export type ThreadHistoryAutoLoadState =
+type AutoLoadStep =
   | {
       readonly phase: "idle";
       readonly lastScroll: ThreadHistoryScrollSample | null;
@@ -74,6 +74,14 @@ export type ThreadHistoryAutoLoadState =
       readonly lastScroll: ThreadHistoryScrollSample | null;
     };
 
+/** Automatic loads since the user last paused; a pause starts a new count. */
+interface AutoLoadBurst {
+  readonly loads: number;
+  readonly lastMoveMs: number | null;
+}
+
+export type ThreadHistoryAutoLoadState = AutoLoadStep & { readonly burst: AutoLoadBurst };
+
 export type ThreadHistoryAutoLoadEvent =
   | { readonly type: "reset" }
   | {
@@ -102,6 +110,11 @@ export type ThreadHistoryAutoLoadEffect = {
   readonly target: ThreadHistoryAutoLoadTarget;
 };
 
+interface AutoLoadStepTransition {
+  readonly state: AutoLoadStep;
+  readonly effect: ThreadHistoryAutoLoadEffect | null;
+}
+
 export interface ThreadHistoryAutoLoadTransition {
   readonly state: ThreadHistoryAutoLoadState;
   readonly effect: ThreadHistoryAutoLoadEffect | null;
@@ -117,6 +130,9 @@ export const THREAD_HISTORY_MAX_CONSECUTIVE_AUTO_LOADS = 4;
 export const THREAD_HISTORY_LOAD_START_TIMEOUT_MS = 1_500;
 export const THREAD_HISTORY_SETTLE_TIMEOUT_MS = 500;
 
+/** Longer than the gaps between wheel notches or repeated swipes. */
+export const THREAD_HISTORY_BURST_PAUSE_MS = 800;
+
 const MAX_TRACKED_VELOCITY_PX_PER_SEC = 8_000;
 const VELOCITY_RESET_GAP_MS = 400;
 const MIN_VELOCITY_SAMPLE_DT_MS = 8;
@@ -129,6 +145,7 @@ const CONTINUATION_MIN_TOP_PX = 500;
 export const INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE: ThreadHistoryAutoLoadState = {
   phase: "idle",
   lastScroll: null,
+  burst: { loads: 0, lastMoveMs: null },
 };
 
 function threadHistoryAutoLoadSignature(boundary: ThreadHistoryAutoLoadBoundary): string {
@@ -221,7 +238,7 @@ function advanceScrollSample(
 }
 
 function nextContinuationDirection(
-  state: Extract<ThreadHistoryAutoLoadState, { phase: "requesting" | "loading" | "settling" }>,
+  state: Extract<AutoLoadStep, { phase: "requesting" | "loading" | "settling" }>,
   event: Exclude<ThreadHistoryAutoLoadEvent, { type: "reset" }>,
   scrollDirection: ThreadHistoryAutoLoadDirection | null,
 ): ThreadHistoryAutoLoadDirection | null {
@@ -288,7 +305,7 @@ function startRequesting(input: {
   readonly boundary: ThreadHistoryAutoLoadBoundary;
   readonly viewport: ThreadHistoryAutoLoadViewport;
   readonly lastScroll: ThreadHistoryScrollSample | null;
-}): ThreadHistoryAutoLoadTransition {
+}): AutoLoadStepTransition {
   return {
     state: {
       phase: "requesting",
@@ -304,14 +321,10 @@ function startRequesting(input: {
   };
 }
 
-export function transitionThreadHistoryAutoLoad(
-  state: ThreadHistoryAutoLoadState,
-  event: ThreadHistoryAutoLoadEvent,
-): ThreadHistoryAutoLoadTransition {
-  if (event.type === "reset") {
-    return { state: INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE, effect: null };
-  }
-
+function stepThreadHistoryAutoLoad(
+  state: AutoLoadStep,
+  event: Exclude<ThreadHistoryAutoLoadEvent, { type: "reset" }>,
+): AutoLoadStepTransition {
   const { viewport, boundary } = event;
   if (viewport.viewportSize <= 0) {
     return { state, effect: null };
@@ -382,12 +395,12 @@ export function transitionThreadHistoryAutoLoad(
       };
     }
     if (viewport.timestampMs - state.startedAtMs >= THREAD_HISTORY_LOAD_START_TIMEOUT_MS) {
-      const recovered: ThreadHistoryAutoLoadState = {
+      const recovered: AutoLoadStep = {
         phase: "idle",
         lastScroll: viewport.suppressed ? null : state.lastScroll,
       };
       return event.type === "scroll" || event.type === "intent-up"
-        ? transitionThreadHistoryAutoLoad(recovered, event)
+        ? stepThreadHistoryAutoLoad(recovered, event)
         : { state: recovered, effect: null };
     }
     return { state: { ...state, continueDirection, lastScroll: nextScroll }, effect: null };
@@ -436,12 +449,12 @@ export function transitionThreadHistoryAutoLoad(
       event.type !== "layout-settled" &&
       viewport.timestampMs - state.startedAtMs >= THREAD_HISTORY_SETTLE_TIMEOUT_MS
     ) {
-      const recovered: ThreadHistoryAutoLoadState = {
+      const recovered: AutoLoadStep = {
         phase: "idle",
         lastScroll: viewport.suppressed ? null : state.lastScroll,
       };
       return event.type === "scroll" || event.type === "intent-up"
-        ? transitionThreadHistoryAutoLoad(recovered, event)
+        ? stepThreadHistoryAutoLoad(recovered, event)
         : { state: recovered, effect: null };
     }
     if (event.type === "scroll") {
@@ -592,4 +605,42 @@ export function transitionThreadHistoryAutoLoad(
     viewport,
     lastScroll: sample,
   });
+}
+
+function advanceBurst(
+  state: ThreadHistoryAutoLoadState,
+  event: Exclude<ThreadHistoryAutoLoadEvent, { type: "reset" }>,
+): AutoLoadBurst {
+  const { viewport } = event;
+  // Streamed rows and prepended pages also report scrolls; only movement is the user's.
+  const moved =
+    !viewport.suppressed &&
+    (event.type === "intent-up" ||
+      (event.type === "scroll" &&
+        advanceScrollSample(state.lastScroll, viewport).direction !== null));
+  if (!moved) return state.burst;
+  const { loads, lastMoveMs } = state.burst;
+  const paused =
+    lastMoveMs !== null && viewport.timestampMs - lastMoveMs >= THREAD_HISTORY_BURST_PAUSE_MS;
+  return { loads: paused ? 0 : loads, lastMoveMs: viewport.timestampMs };
+}
+
+export function transitionThreadHistoryAutoLoad(
+  state: ThreadHistoryAutoLoadState,
+  event: ThreadHistoryAutoLoadEvent,
+): ThreadHistoryAutoLoadTransition {
+  if (event.type === "reset") {
+    return { state: INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE, effect: null };
+  }
+  const burst = advanceBurst(state, event);
+  const next = stepThreadHistoryAutoLoad(state, event);
+  if (next.effect === null) return { state: { ...next.state, burst }, effect: null };
+  // A page can add only a few pixels, so one long swipe could otherwise walk the whole thread.
+  if (burst.loads >= THREAD_HISTORY_MAX_CONSECUTIVE_AUTO_LOADS) {
+    return { state: { phase: "idle", lastScroll: next.state.lastScroll, burst }, effect: null };
+  }
+  return {
+    state: { ...next.state, burst: { ...burst, loads: burst.loads + 1 } },
+    effect: next.effect,
+  };
 }

@@ -11,6 +11,7 @@ import {
   INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE,
   resolveThreadHistoryPrefetchDistance,
   THREAD_HISTORY_LOAD_START_TIMEOUT_MS,
+  THREAD_HISTORY_BURST_PAUSE_MS,
   THREAD_HISTORY_MAX_CONSECUTIVE_AUTO_LOADS,
   THREAD_HISTORY_SETTLE_TIMEOUT_MS,
   transitionThreadHistoryAutoLoad,
@@ -1464,7 +1465,7 @@ describe("threadHistoryAutoLoad", () => {
       boundary: boundary({ leadingItemId: "item-80" }),
     });
     expect(suppressedSettled.effect).toBeNull();
-    expect(suppressedSettled.state).toEqual({ phase: "idle", lastScroll: null });
+    expect(suppressedSettled.state).toMatchObject({ phase: "idle", lastScroll: null });
   });
 
   it("pauses on error, clears when error resolves, and recovers if a load never starts", () => {
@@ -1529,6 +1530,52 @@ describe("threadHistoryAutoLoad", () => {
     );
   });
 
+  it("limits one long upward scroll to four loads when pages barely grow the thread", () => {
+    let state: ThreadHistoryAutoLoadState = INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE;
+    let contentSize = 3_200;
+    let page = 100;
+    let loads = 0;
+    let offset = 600;
+    const scroll = (timestampMs: number) => {
+      const at = () => viewport({ scrollOffset: offset, contentSize, timestampMs });
+      const here = (loading = false) => boundary({ leadingItemId: `item-${page}`, loading });
+      const next = transitionThreadHistoryAutoLoad(state, {
+        type: "scroll",
+        viewport: at(),
+        boundary: here(),
+      });
+      state = next.state;
+      for (let effect = next.effect; effect !== null;) {
+        loads += 1;
+        const send = (type: "sync" | "layout-settled", loading: boolean) =>
+          transitionThreadHistoryAutoLoad(state, {
+            type,
+            viewport: at(),
+            boundary: here(loading),
+          });
+        state = send("sync", true).state;
+        page -= 1;
+        contentSize += 40;
+        offset += 40;
+        state = send("sync", false).state;
+        const settled = send("layout-settled", false);
+        state = settled.state;
+        effect = settled.effect;
+      }
+    };
+    const swipe = (startMs: number) => {
+      for (let elapsed = 0; elapsed < 2_000; elapsed += 16) {
+        offset = Math.max(0, offset - 4);
+        scroll(startMs + elapsed);
+      }
+    };
+    swipe(1_000);
+    expect(loads).toBe(THREAD_HISTORY_MAX_CONSECUTIVE_AUTO_LOADS);
+    offset = 600;
+    swipe(1_000 + 2_000 + THREAD_HISTORY_BURST_PAUSE_MS);
+    expect(loads).toBe(2 * THREAD_HISTORY_MAX_CONSECUTIVE_AUTO_LOADS);
+  });
+
   it("drops stale scroll baseline across suppressed restores and manual content resizes", () => {
     const preRestore = transitionThreadHistoryAutoLoad(INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE, {
       type: "scroll",
@@ -1545,7 +1592,7 @@ describe("threadHistoryAutoLoad", () => {
       }),
       boundary: boundary(),
     }).state;
-    expect(suppressed).toEqual({ phase: "idle", lastScroll: null });
+    expect(suppressed).toMatchObject({ phase: "idle", lastScroll: null });
     // After restore lands near top without emitting a scroll event, scrolling down must not
     // compare against the pre-restore 2400px offset and trigger a top load.
     const postRestore = transitionThreadHistoryAutoLoad(suppressed, {
@@ -1576,7 +1623,7 @@ describe("threadHistoryAutoLoad", () => {
       viewport: viewport({ scrollOffset: 1_000, contentSize: 10_000, timestampMs: 2_050 }),
       boundary: boundary({ hasMoreHistory: false, leadingItemId: "item-40", gaps }),
     }).state;
-    expect(afterManualSync).toEqual({ phase: "idle", lastScroll: null });
+    expect(afterManualSync).toMatchObject({ phase: "idle", lastScroll: null });
     const anchoredScroll = transitionThreadHistoryAutoLoad(afterManualSync, {
       type: "scroll",
       viewport: viewport({ scrollOffset: 7_000, contentSize: 10_000, timestampMs: 2_100 }),
