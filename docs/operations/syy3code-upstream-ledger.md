@@ -84,6 +84,8 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#341 区切り 8: プロバイダーの一覧・設定・認証を直す](upstream-ledger/syy3-341-8.md)
 - [#341 区切り 9: ほかのプロバイダーからの取り込みと、残りの修正](upstream-ledger/syy3-341-9.md)
 - [#344 ワークフローの一覧のプレビューと質問待ちを軽く読む](upstream-ledger/syy3-344.md)
+- [#349 の区切り 1: コピーした Markdown の画像と代替テキストを保つ](upstream-ledger/syy3-349-1.md)
+- [#349 の区切り 2: クリップボードへコピーした Markdown の構造を保つ](upstream-ledger/syy3-349-2.md)
 - [#348 差分とソースの表示、ファイルを開く操作を直す](upstream-ledger/syy3-348.md)
 - [#349 の区切り 1: コピーした Markdown の画像と代替テキストを保つ](upstream-ledger/syy3-349-1.md)
 - [#350 作業ログとコマンド出力の表示を直す（区切り A）](upstream-ledger/syy3-350.md)

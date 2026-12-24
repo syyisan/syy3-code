@@ -663,6 +663,14 @@
       "types": "./src/markdownMath.ts",
       "import": "./src/markdownMath.ts"
     },
+    "./markdownClipboard": {
+      "types": "./src/markdownClipboard.ts",
+      "import": "./src/markdownClipboard.ts"
+    },
+    "./scriptNumber": {
+      "types": "./src/scriptNumber.ts",
+      "import": "./src/scriptNumber.ts"
+    },
     "./url": {
       "types": "./src/url.ts",
       "import": "./src/url.ts"
