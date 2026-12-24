@@ -1309,6 +1309,9 @@ export const make = Effect.gen(function* () {
     window.on("restore", sendHiddenState);
     window.on("hide", sendHiddenState);
     window.on("show", sendHiddenState);
+    // Windows restores a minimized full-screen window with `enter-full-screen` and no `restore`.
+    window.on("enter-full-screen", sendHiddenState);
+    window.on("focus", sendHiddenState);
 
     if (environment.platform === "darwin") {
       // Mouse drivers can deliver Back/Forward as macOS swipe gestures instead of buttons.

@@ -63,6 +63,7 @@ import {
   QUIT_SHORTCUT_CHANNEL,
   SNAP_SHOT_EVENT_CHANNEL,
   SYSTEM_RESUME_CHANNEL,
+  WINDOW_HIDDEN_STATE_CHANNEL,
 } from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopActiveWork from "./DesktopActiveWork.ts";
@@ -1374,6 +1375,33 @@ describe("DesktopWindow", () => {
         assert.deepEqual(mainWindowBoundsUpdates, [{ x: 80, y: 60, width: 1280, height: 840 }]);
       }).pipe(Effect.provide(layer));
     }),
+  );
+
+  it.effect.each(["enter-full-screen", "focus"])(
+    "tells the page its window is visible again when only %s reports the return",
+    (event) =>
+      Effect.gen(function* () {
+        const fakeWindow = makeFakeBrowserWindow();
+        const layer = layerTest({
+          window: fakeWindow.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+        });
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+          const sent = () =>
+            fakeWindow.send.mock.calls.filter(
+              ([channel]) => channel === WINDOW_HIDDEN_STATE_CHANNEL,
+            );
+          fakeWindow.isMinimized.mockReturnValue(true);
+          fakeWindow.windowListeners.get("minimize")?.();
+          assert.deepEqual(sent().at(-1), [WINDOW_HIDDEN_STATE_CHANNEL, true]);
+          fakeWindow.isMinimized.mockReturnValue(false);
+          fakeWindow.windowListeners.get(event)?.();
+          assert.deepEqual(sent().at(-1), [WINDOW_HIDDEN_STATE_CHANNEL, false]);
+        }).pipe(Effect.provide(layer));
+      }),
   );
 
   it.effect("flushes normal bounds when minimized before the debounce completes", () =>
