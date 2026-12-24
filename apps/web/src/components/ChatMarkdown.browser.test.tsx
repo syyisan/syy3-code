@@ -291,6 +291,47 @@ it("loads a host image through the page's own route when there is no environment
   );
 });
 
+it("opens a file URL and a Codex citation to an extensionless file outside known roots as files", async () => {
+  setup();
+  await using screen = await render(
+    <ChatMarkdown
+      cwd="/project"
+      text={
+        '[tool](file:///nix/store/test/bin/tool) and :codex-file-citation{path="/project/config"} and [page](/project/config)'
+      }
+    />,
+  );
+  await expect.element(screen.getByText("page")).toBeVisible();
+  expect(
+    [...screen.container.querySelectorAll(".chat-markdown-file-link")].map(
+      (chip) => chip.textContent,
+    ),
+  ).toEqual(["tool", "config"]);
+});
+
+it("treats a thread link on the app's own origin as a thread, not a web page", async () => {
+  setup();
+  const origin = window.location.origin;
+  const otherPort = new URL(origin);
+  otherPort.port = String(Number(otherPort.port || 80) + 1);
+  await using screen = await render(
+    <ChatMarkdown
+      cwd={undefined}
+      text={[
+        "- [Hosted](https://app.t3.codes/threads/env-1/thread-1)",
+        `- [Short](${origin}/env-1/thread-1)`,
+        `- [Canonical](${origin}/threads/env-1/thread-1)`,
+        `- [Elsewhere](${otherPort.origin}/threads/env-1/thread-1)`,
+      ].join("\n")}
+    />,
+  );
+  await expect.element(screen.getByText("Elsewhere")).toBeVisible();
+  const webLinks = [...screen.container.querySelectorAll("a[target=_blank]")].map(
+    (anchor) => anchor.textContent,
+  );
+  expect(webLinks).toEqual(["Elsewhere"]);
+});
+
 it("loads the <picture> source for the current theme through the image route", async () => {
   setup();
   const pixel =

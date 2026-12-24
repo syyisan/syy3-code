@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { codexFileCitationMarkdown, resolveCodexFileCitationLink } from "./codexFileCitations.ts";
+import { renderCodexInlineDirectivesAsMarkdown } from "./codexMarkdownDirectives.ts";
+import { sanitizeChatHast } from "./markdownHast.ts";
 import {
   extractMarkdownLinkHrefs,
   isMarkdownFileLinkLabel,
   parseMarkdownFileLink,
   resolveMarkdownFileLink,
 } from "./markdownLinks.ts";
+import { parseMarkdownWithMath } from "./markdownMath.ts";
 
 describe("resolveCodexFileCitationLink", () => {
   it("resolves the attributes emitted by Codex", () => {
@@ -117,6 +120,83 @@ describe("resolveCodexFileCitationLink", () => {
       lineRangeStart: 7,
     });
   });
+
+  it.each([
+    [
+      "notes:final.txt",
+      "7",
+      "./notes:final.txt#L7",
+      { path: "/workspace/notes:final.txt", line: 7 },
+    ],
+    ["a:b/c.txt", undefined, "./a:b/c.txt", { path: "/workspace/a:b/c.txt" }],
+    ["file:notes.txt", undefined, "./file:notes.txt", { path: "/workspace/file:notes.txt" }],
+  ])(
+    "disambiguates relative colon-bearing paths: %s (line %s)",
+    (path, lineRangeStart, expectedHref, expectedPosition) => {
+      const citation = resolveCodexFileCitationLink({
+        path,
+        ...(lineRangeStart === undefined ? {} : { line_range_start: lineRangeStart }),
+      });
+      expect(citation?.href).toBe(expectedHref);
+      const sanitized = sanitizeChatHast({
+        type: "root",
+        children: [
+          {
+            type: "element",
+            tagName: "a",
+            properties: { href: citation?.href },
+            children: [{ type: "text", value: citation?.label ?? "" }],
+          },
+        ],
+      });
+      const sanitizedHref =
+        sanitized.children[0]?.type === "element"
+          ? sanitized.children[0].properties.href
+          : undefined;
+      expect(sanitizedHref).toBe(expectedHref);
+      expect(resolveMarkdownFileLink(String(sanitizedHref), "/workspace")?.position).toEqual(
+        expectedPosition,
+      );
+    },
+  );
+
+  it.each([
+    "https://example.com/report.pdf",
+    "file:/workspace/notes.txt",
+    "sandbox:/mnt/data/report.pdf",
+    "/workspace/notes:final.txt",
+    "C:\\Users\\test\\report.md",
+    "C:/Users/test/report.md",
+  ])("preserves supported URIs, absolute paths, and Windows drive paths: %s", (path) => {
+    expect(resolveCodexFileCitationLink({ path })?.href).toBe(path);
+  });
+
+  it.each(["sandbox:%2Ftmp%2Freport.md", "sandbox:%2ftmp%2freport.md"])(
+    "preserves encoded POSIX sandbox citations and resolves their target: %s",
+    (path) => {
+      const citation = resolveCodexFileCitationLink({ path, line_range_start: "7" });
+      expect(citation).toEqual({
+        path,
+        href: `${path}#L7`,
+        label: "report.md",
+        lineRangeStart: 7,
+      });
+      expect(resolveMarkdownFileLink(citation?.href, "/workspace")).toMatchObject({
+        targetPath: "/tmp/report.md:7",
+        position: { path: "/tmp/report.md", line: 7 },
+      });
+    },
+  );
+
+  it.each([
+    ["sandbox:%5Ctmp%5Creport.md", "./sandbox:%255Ctmp%255Creport.md"],
+    [
+      "sandbox:%2F%2Fserver%2Fshare%2Fnotes.txt",
+      "./sandbox:%252F%252Fserver%252Fshare%252Fnotes.txt",
+    ],
+  ])("keeps rejected encoded sandbox citations escaped as relative paths: %s", (path, href) => {
+    expect(resolveCodexFileCitationLink({ path })?.href).toBe(href);
+  });
 });
 
 describe("codexFileCitationMarkdown", () => {
@@ -128,4 +208,35 @@ describe("codexFileCitationMarkdown", () => {
       "[\\*draft\\*\\_\\[copy\\]\\`\\<\\&.txt](<./reports/*draft*_[copy]`%3C%26.txt>)",
     );
   });
+
+  it.each(["/project/config", "file:///project/config", "/project/a b#1"])(
+    "opens an extensionless absolute citation without a line: %s",
+    (path) => {
+      expect(
+        resolveMarkdownFileLink(resolveCodexFileCitationLink({ path })?.href, "/project")?.position,
+      ).toEqual({ path: path.replace(/^file:\/\//, "") });
+    },
+  );
+
+  it.each(["/project/config", "file:///project/config", "/project/a b#1"])(
+    "opens extensionless absolute citations outside known roots: %s",
+    (path) => {
+      const source = `:codex-file-citation{path="${path}" line_range_start="7"}`;
+      const citation = resolveCodexFileCitationLink({ path, line_range_start: "7" });
+      const filePath = path.replace(/^file:\/\//, "");
+      for (const markdown of [
+        renderCodexInlineDirectivesAsMarkdown(source),
+        citation ? codexFileCitationMarkdown(citation) : "",
+      ]) {
+        const tree = parseMarkdownWithMath(markdown);
+        const link =
+          tree.children[0]?.type === "paragraph" ? tree.children[0].children[0] : undefined;
+        const url = link?.type === "link" ? link.url : undefined;
+        expect(resolveMarkdownFileLink(url, "/project")).toMatchObject({
+          targetPath: `${filePath}:7`,
+          position: { path: filePath, line: 7 },
+        });
+      }
+    },
+  );
 });
