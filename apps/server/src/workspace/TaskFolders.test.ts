@@ -2839,6 +2839,34 @@ it.live("keeps the branch of a checkout whose folder is gone while only it holds
   ),
 );
 
+it.live("lets go of a deleted folder's branch when its checkout had been moved", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository, worktreeCount } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api);
+      const { taskFolder } = yield* create("feature");
+      const moved = path.join(tmp, "moved");
+      yield* run(api, "worktree", "move", path.join(taskFolder.root, "api"), moved);
+      yield* fileSystem.remove(moved, { recursive: true });
+      assert.equal(yield* worktreeCount(api), 2);
+
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      yield* taskFolders.remove({
+        root: taskFolder.root,
+        force: true,
+        forget: true,
+        deleteBranch: "feature",
+        projectCommands: "permitted",
+      });
+
+      assert.equal(yield* worktreeCount(api), 1);
+    }),
+  ),
+);
+
 it.live("does not take a checkout it cannot look at for one that is gone", () =>
   withState(() =>
     Effect.gen(function* () {
