@@ -2068,6 +2068,91 @@ it.layer(layerTest)("ThreadSearch.searchThreads", (it) => {
     }),
   );
 
+  it.effect("finds full-width letters and Roman numerals beside a two-character CJK word", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const { search } = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:cjk-width");
+      yield* createProject(project);
+      const texts = {
+        chapter: "第ⅰ章 帆船",
+        docker: "Docker 帆船",
+        wide: "ｄｏｃｋｅｒ 帆船",
+        abc: "ABC 帆船",
+        wideAbc: "ａｂｃ 帆船",
+      };
+      for (const [name, text] of Object.entries(texts)) {
+        const id = ThreadId.make(name);
+        yield* projections.apply(thread(id, project));
+        yield* projections.apply(message(id, `cjk-width-${name}`, "user", text));
+      }
+      const run = (query: string) =>
+        Effect.gen(function* () {
+          const statements: string[] = [];
+          const tracer = Tracer.make({
+            span(options) {
+              const span = new Tracer.NativeSpan(options);
+              const end = span.end.bind(span);
+              span.end = (endTime, exit) => {
+                end(endTime, exit);
+                statements.push(String(span.attributes.get("db.query.text")));
+              };
+              return span;
+            },
+          });
+          const { matches } = yield* search({ query }).pipe(Effect.withTracer(tracer));
+          return {
+            threads: matches.map((match) => String(match.threadId)).toSorted(),
+            merged: statements.some((statement) => statement.includes("INTERSECT")),
+          };
+        });
+      assert.deepEqual(yield* run("第ⅰ章 帆船"), { threads: ["chapter"], merged: true });
+      assert.deepEqual(yield* run("Ｄｏｃｋｅｒ 帆船"), {
+        threads: ["docker", "wide"],
+        merged: true,
+      });
+      assert.deepEqual(yield* run("ＡＢＣ 帆船"), { threads: ["abc", "wideAbc"], merged: true });
+    }),
+  );
+
+  it.effect("an exact phrase beside a CJK word reads a bounded number of small pages", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const { search } = yield* ThreadSearch.ThreadSearch;
+      const sql = yield* SqlClient.SqlClient;
+      const project = ProjectId.make("project:cjk-bounded");
+      const crowd = ThreadId.make("thread:cjk-bounded");
+      yield* createProject(project);
+      yield* projections.apply(thread(crowd, project));
+      yield* sql`
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 21000)
+        INSERT INTO orchestration_v2_projection_messages (
+          message_id, thread_id, role, streaming, created_at, updated_at, payload_json, cjk_bigrams
+        )
+        SELECT 'cjk-bounded-' || i, ${crowd}, 'user', 0,
+          '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+          '{"text":"gopher 帆桁"}', '帆桁'
+        FROM n
+      `;
+      let pages = 0;
+      const tracer = Tracer.make({
+        span(options) {
+          const span = new Tracer.NativeSpan(options);
+          const end = span.end.bind(span);
+          span.end = (endTime, exit) => {
+            end(endTime, exit);
+            if (String(span.attributes.get("db.query.text")).includes("fts_hits")) pages++;
+          };
+          return span;
+        },
+      });
+      const { matches } = yield* search({ query: '"帆桁 gopher"' }).pipe(Effect.withTracer(tracer));
+      assert.deepEqual(matches, []);
+      // 20,000 messages, 500 at a time.
+      assert.equal(pages, 40);
+    }),
+  );
+
   it.effect("finds every accented spelling of a rare word beside a two-character CJK word", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;

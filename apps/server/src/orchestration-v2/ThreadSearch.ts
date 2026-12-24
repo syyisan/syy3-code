@@ -151,6 +151,12 @@ const MESSAGE_HIT_LIMIT = 2000;
 // How many of the newest index hits the filters may pass over to fill that
 // limit: a rare short word or hidden threads would otherwise read every hit.
 const MESSAGE_CANDIDATE_LIMIT = 10_000;
+// An exact query beside a CJK pair reads its hits in pages this small, up to as many as a search
+// without the index scans: each message is matched here, and a full read of a long history would
+// hold the event loop and its text for seconds.
+const EXACT_PAGE_SIZE = 500;
+// How many messages to match before letting other work run.
+const MATCH_BATCH_SIZE = 50;
 // Up to this many index hits, visibility is checked only on the threads they belong to.
 const HIT_THREAD_PROBE_LIMIT = 200;
 // Without the index, how many of the newest messages a search scans.
@@ -235,7 +241,10 @@ function narrowingMatch(tokens: ReadonlyArray<string>): string | null {
   const parts = tokens.flatMap((token) => {
     const letters = Array.from(token, (char) => {
       const letter = foldSearchQuery(char);
-      return Array.from(TRIGRAM_VARIANTS[letter] ?? char);
+      if (!/^[a-z]$/.test(letter)) return [char];
+      const variants = Array.from(TRIGRAM_VARIANTS[letter] ?? letter);
+      // The index keeps full-width letters and Roman numerals apart from the letters they fold to.
+      return isLatinSubstringToken(char) ? variants : [...variants, char];
     });
     if (letters.length < 3 || decomposedToken(token) !== undefined) return [];
     return letters.slice(2, 2 + NARROWING_TRIGRAMS).map((last, index) => {
@@ -333,7 +342,12 @@ function buildMessageSearch(
     refreshThrough,
     // The matcher drops most hits that hold a phrase's words but not together, so a
     // phrase reads every candidate: the newest ones would otherwise hide an older match.
-    hitLimit: exact && words.length > 1 ? MESSAGE_CANDIDATE_LIMIT : MESSAGE_HIT_LIMIT,
+    hitLimit:
+      exact && words.length > 1
+        ? cjkPairs.length > 0
+          ? EXACT_PAGE_SIZE
+          : MESSAGE_CANDIDATE_LIMIT
+        : MESSAGE_HIT_LIMIT,
     substrings: (indexed
       ? narrowing
       : [
@@ -1206,19 +1220,27 @@ export const make = Effect.gen(function* () {
         }
       }
     };
+    const addPage = Effect.fnUntraced(function* (page: ReadonlyArray<typeof SearchRow.Type>) {
+      for (const [index, row] of page.entries()) {
+        if (index > 0 && index % MATCH_BATCH_SIZE === 0) yield* Effect.yieldNow;
+        addMatches(row);
+      }
+    });
     let rows = first?.rows ?? [];
-    rows.forEach(addMatches);
+    let scanned = rows.length;
+    yield* addPage(rows);
     // Newer messages can hold an exact query's words apart, and only the matcher sees that, so
-    // the pair index's hits are read until enough match or none are left.
+    // the pair index's hits are read until enough match, none are left, or the limit is reached.
     while (
       first !== null &&
-      first.request.cjkMatch !== null &&
-      rows.length === first.request.hitLimit &&
+      first.request.hitLimit === EXACT_PAGE_SIZE &&
+      rows.length === EXACT_PAGE_SIZE &&
       matched < MESSAGE_HIT_LIMIT &&
-      first.request.hitLimit > MESSAGE_HIT_LIMIT
+      scanned < MESSAGE_SCAN_LIMIT
     ) {
       rows = yield* read(searchRows({ ...first.request, beforeRowid: rows.at(-1)!.rowid }));
-      rows.forEach(addMatches);
+      scanned += rows.length;
+      yield* addPage(rows);
     }
     // Ranked as clients rank them, with picks and use, before the limit cuts:
     // a thread picked for this query must come back even when it only
