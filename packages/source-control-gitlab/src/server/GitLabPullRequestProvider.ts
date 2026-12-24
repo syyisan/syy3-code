@@ -644,7 +644,19 @@ export const make = Effect.gen(function* () {
         if (mergeTrainsEnabled) {
           // Already on the train, or set to join it once its pipeline passes.
           const current = yield* readMergeRequest;
-          if (current.state === "open" && current.autoMergeEnabled === true) return current;
+          if (current.state === "open" && current.autoMergeEnabled === true) {
+            if (input.expectedHeadSha !== undefined && current.headSha !== input.expectedHeadSha) {
+              return yield* new GitLabPullRequestCli.GitLabMutationRefusedError({
+                command: "glab",
+                cwd: input.cwd,
+                operation: "runMergeRequestAction",
+                reasons: [
+                  `the head is now ${current.headSha ?? "unknown"}, not ${input.expectedHeadSha}`,
+                ],
+              });
+            }
+            return current;
+          }
         }
         const summary = yield* cli.runMergeRequestAction({
           cwd: input.cwd,

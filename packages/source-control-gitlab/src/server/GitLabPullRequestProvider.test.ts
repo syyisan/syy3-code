@@ -413,7 +413,11 @@ describe("merge request reads", () => {
       Effect.provide(
         Layer.mock(GitLabPullRequestCli.GitLabPullRequestCli)({
           getMergeRequestDetail: () =>
-            Effect.sync(() => ({ ...detail, autoMergeEnabled: merges.length > 0 })),
+            Effect.sync(() => ({
+              ...detail,
+              headSha: "queued-head",
+              autoMergeEnabled: merges.length > 0,
+            })),
           getProjectMergeCapabilities: settings,
           runMergeRequestAction: (input) =>
             Effect.sync(() => {
@@ -440,6 +444,24 @@ describe("merge request reads", () => {
         expect(second).toMatchObject({ state: "open", autoMergeEnabled: true });
         expect(merges).toEqual([true]);
       }),
+  );
+
+  it.effect("refuses a merge request on the train whose head is not the reviewed one", () =>
+    Effect.gen(function* () {
+      const merges: Array<boolean | undefined> = [];
+      const provider = yield* trainProvider(merges, () =>
+        Effect.succeed({ ...mergeSettings, mergeTrainsEnabled: true }),
+      );
+      const merge = (expectedHeadSha: string) =>
+        provider.runAction({ ...reference, action: "merge", expectedHeadSha });
+
+      yield* merge("queued-head");
+      expect(yield* merge("queued-head")).toMatchObject({ autoMergeEnabled: true });
+      const error = yield* Effect.flip(merge("newer-head"));
+
+      expect(error.detail).toBe("GitLab refused it: the head is now queued-head, not newer-head");
+      expect(merges).toEqual([true]);
+    }),
   );
 
   it.effect("merges at once where the project has no merge trains", () =>
