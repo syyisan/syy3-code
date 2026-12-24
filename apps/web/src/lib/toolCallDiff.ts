@@ -6,11 +6,40 @@ import { getRenderablePatch, resolveFileDiffPath } from "./diffRendering";
 
 type FileChange = Extract<OrchestrationV2TurnItem, { type: "file_change" }>;
 
-function toolCallPatch(item: Pick<FileChange, "diffStr" | "fileName" | "changes">) {
+function toolCallPatch(
+  item: Pick<FileChange, "diffStr" | "fileName" | "changes"> &
+    Partial<Pick<FileChange, "operation">>,
+) {
   let patch = item.diffStr;
   if (!patch) return patch;
   const change = item.changes?.[0];
-  const rawFileOperation = change?.operation === "add" || change?.operation === "delete";
+  // Multi-file `Index:` (OpenCode) and `diff --git` (Codex) patches are never raw file contents.
+  const multiFilePatch =
+    (item.changes?.length ?? 0) > 1 &&
+    (patch.startsWith("Index: ") || patch.startsWith("diff --git "));
+  const rawFileOperation =
+    !multiFilePatch && (change?.operation === "add" || change?.operation === "delete");
+  // OpenCode 1 omits lone add/delete changes; OpenCode 2 keeps one `added`/`deleted` entry.
+  const added = item.operation === "create";
+  const op = added ? "added" : item.operation === "delete" ? "deleted" : "";
+  const loneChange = !change || (item.changes?.length === 1 && change.operation === op);
+  const header =
+    op && loneChange && !patch.includes("\ndiff --git ")
+      ? /^Index: [^\r\n]+\r?\n=+\r?\n--- ([^\r\n]+)\r?\n\+\+\+ ([^\r\n]+)(\r?\n|$)/.exec(patch)
+      : null;
+  if (header) {
+    const body = patch.slice(header[0].length);
+    const side = header[added ? 2 : 1]!.split("\t")[0]!.trim();
+    const isNull = ["/dev/null", '"/dev/null"', "'/dev/null'"].includes(side);
+    if (isNull || /^(?:Binary files .+ differ|GIT binary patch)\r?$/m.test(body)) return patch;
+    const parsed = getRenderablePatch(patch, "tool-call-format");
+    const file = parsed?.kind === "files" && parsed.files.length === 1 ? parsed.files[0] : null;
+    const oppositeLines = added ? file?.deletionLines.length : file?.additionLines.length;
+    if (file?.type !== "change" || oppositeLines) return patch;
+    const eol = header[3] || "\n";
+    const [a, b] = [JSON.stringify(`a/${file.name}`), JSON.stringify(`b/${file.name}`)];
+    return `diff --git ${a} ${b}${eol}${added ? "new" : "deleted"} file mode 100644${eol}--- ${added ? "/dev/null" : a}${eol}+++ ${added ? b : "/dev/null"}${eol}${body}`;
+  }
   if (patch.startsWith("diff --git ") || patch.startsWith("--- ")) {
     if (!rawFileOperation) return patch;
     const parsed = getRenderablePatch(patch, "tool-call-format");
@@ -61,7 +90,7 @@ function toolCallPatch(item: Pick<FileChange, "diffStr" | "fileName" | "changes"
 }
 
 // Claude records absolute paths; name files under the workspace relative to it, as other diffs do.
-// Only header lines, from the start or a `diff --git` line up to the first hunk, are rewritten.
+// Only header lines, from the start, `diff --git`, or `Index:` up to the first hunk, are rewritten.
 function relativeHeaderPaths(patch: string | undefined, workspaceRoot: string | undefined) {
   const windows = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(workspaceRoot ?? "");
   const segments = workspaceRoot?.split(windows ? /[\\/]+/ : /\/+/);
@@ -93,6 +122,10 @@ function relativeHeaderPaths(patch: string | undefined, workspaceRoot: string | 
           );
         return names ? `diff --git ${relative(names[1]!)} ${relative(names[2]!)}${names[3]}` : line;
       }
+      if (line.startsWith("Index: ")) {
+        inHeader = true;
+        return "Index: " + relative(line.slice("Index: ".length));
+      }
       if (line.startsWith("@@")) inHeader = false;
       const name = inHeader ? /^(---|\+\+\+)(\s+)(.*)$/s.exec(line) : null;
       return name ? `${name[1]}${name[2]}${relative(name[3]!)}` : line;
@@ -107,7 +140,8 @@ function recordedText(value: string | undefined) {
 }
 
 export function toolCallDiff(
-  item: Pick<FileChange, "diffStr" | "fileName" | "changes" | "oldStr" | "newStr">,
+  item: Pick<FileChange, "diffStr" | "fileName" | "changes" | "oldStr" | "newStr"> &
+    Partial<Pick<FileChange, "operation">>,
   workspaceRoot?: string,
   resolve: MessageResolver = m,
 ) {
@@ -116,9 +150,21 @@ export function toolCallDiff(
   const emptyContent = diff.text === "" ? "" : undefined;
   const before = recordedText(item.oldStr ?? (operation === "delete" ? emptyContent : undefined));
   const after = recordedText(item.newStr ?? (operation === "add" ? emptyContent : undefined));
+  // A cut inside a later file's header leaves a section without a hunk, which parses as a nameless file.
+  const lastHeader = Math.max(
+    diff.text?.lastIndexOf("\ndiff --git ") ?? -1,
+    diff.text?.lastIndexOf("\nIndex: ") ?? -1,
+  );
+  const diffText =
+    diff.truncated &&
+    (item.changes?.length ?? 0) > 1 &&
+    lastHeader >= 0 &&
+    !diff.text?.includes("\n@@", lastHeader)
+      ? diff.text?.slice(0, lastHeader + 1)
+      : diff.text;
   return {
     patch: relativeHeaderPaths(
-      toolCallPatch({ ...item, ...(diff.text === undefined ? {} : { diffStr: diff.text }) }),
+      toolCallPatch({ ...item, ...(diffText === undefined ? {} : { diffStr: diffText }) }),
       workspaceRoot,
     ),
     content: diff.text?.trim()
