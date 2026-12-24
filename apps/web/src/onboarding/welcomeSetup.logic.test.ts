@@ -14,7 +14,7 @@ import {
   installOutcome,
   NO_SETUP_MARKS,
   openSetupAgent,
-  setUpInstance,
+  usesChatGptAccount,
   welcomeSetupStep,
   type AgentSetupMarks,
   type WelcomeSetupStep,
@@ -81,12 +81,8 @@ function settingsWith(
 }
 
 describe("welcomeSetupStep", () => {
-  const step = (overrides: Partial<ServerProvider>, settings?: unknown, locked = false) =>
-    welcomeSetupStep(
-      codex(overrides),
-      settings === undefined ? undefined : settingsWith(settings),
-      locked,
-    );
+  const step = (overrides: Partial<ServerProvider>, settings?: unknown) =>
+    welcomeSetupStep(codex(overrides), settings === undefined ? undefined : settingsWith(settings));
 
   it("installs and signs in in the app when the agent can, and in a terminal when it cannot", () => {
     expect(step({ ...notInstalled, setup: CAN_SET_UP })).toBe("install");
@@ -133,38 +129,22 @@ describe("welcomeSetupStep", () => {
     ).toBe("done");
   });
 
-  it("moves a signed-out ChatGPT account instance to the CLI unless policy holds its mode", () => {
+  it("leaves a ChatGPT account instance to Settings, whatever it needs", () => {
     const managed = { setupMode: "managed" };
-    expect(step({ ...signedOut, setup: CAN_SET_UP }, managed)).toBe("turnOn");
-    // Policy holds the mode: Settings signs in the ChatGPT account, never Welcome.
-    expect(step({ ...signedOut, setup: CAN_SET_UP }, managed, true)).toBe("done");
-    // A ChatGPT account that is signed in stays as it is, even when its check failed.
+    expect(step({ ...signedOut, setup: CAN_SET_UP }, managed)).toBe("done");
+    // Never the vendor's CLI: this instance runs the app's own runtime.
+    expect(step({ ...notInstalled, setup: CAN_SET_UP }, managed)).toBe("done");
+    expect(step(notInstalled, managed)).toBe("done");
     expect(step({}, managed)).toBe("done");
     expect(step({ status: "warning", setup: CAN_SET_UP }, managed)).toBe("done");
-    // One that could not load says nothing about its account.
-    expect(
-      step({ status: "error", auth: { status: "unknown" }, availability: "unavailable" }, managed),
-    ).toBe("done");
-    // Still being checked: it can turn out signed in, so nothing moves it yet.
     expect(
       step({ installed: false, status: "warning", auth: { status: "unknown" } }, managed),
     ).toBe("wait");
     expect(step({ enabled: false, status: "disabled" }, { ...managed, enabled: false })).toBe(
       "turnOn",
     );
-  });
-});
-
-describe("setUpInstance", () => {
-  it("turns the agent on and out of ChatGPT account mode unless policy holds the mode", () => {
-    const driver = ProviderDriverKind.make("codex");
-    const managed = { driver, enabled: false, config: { setupMode: "managed", homePath: "~/x" } };
-    expect(setUpInstance(managed, false)).toEqual({
-      driver,
-      enabled: true,
-      config: { setupMode: "existing", homePath: "~/x" },
-    });
-    expect(setUpInstance(managed, true).config).toEqual(managed.config);
+    expect(usesChatGptAccount(codex(), settingsWith(managed))).toBe(true);
+    expect(usesChatGptAccount(codex(), settingsWith({ setupMode: "existing" }))).toBe(false);
   });
 });
 
@@ -272,6 +252,15 @@ describe("agentSetupSteps", () => {
     expect(steps("signIn", null)).toEqual({ kinds: ["install", "signIn"], current: 1 });
     expect(steps("signIn", auth({ phase: "failed", message: "Expired." })).current).toBe(1);
     expect(steps("done", null).current).toBe(2);
+    // The sign-in reported success, but the agent's status does not show it yet.
+    expect(
+      agentSetupSteps({
+        phase: "signIn",
+        auth: auth({ phase: "succeeded" }),
+        marks: NO_SETUP_MARKS,
+        canAuthenticate: true,
+      }).steps[1],
+    ).toMatchObject({ kind: "signIn", status: "verifying" });
   });
 
   it("falls back to a terminal for what an older server cannot do", () => {

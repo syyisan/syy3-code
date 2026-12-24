@@ -3,13 +3,12 @@ import {
   type ProviderAuthInteraction,
   type ProviderAuthState,
   type ProviderInstallState,
-  type ProviderInstanceConfig,
   type ServerProvider,
   type ServerSettings,
 } from "@t3tools/contracts";
 
 import { readCodexSetupMode } from "../components/settings/CodexSetupSection.logic";
-import { isBrokenVersion, turnedOnInstance, welcomeAgentState } from "./welcomePage.logic";
+import { isBrokenVersion, welcomeAgentState } from "./welcomePage.logic";
 
 type ComputerSettings = Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">;
 
@@ -44,20 +43,13 @@ export type WelcomeSetupStep =
 export function welcomeSetupStep(
   provider: ServerProvider,
   settings: ComputerSettings | null | undefined,
-  setupModeLocked: boolean,
 ): WelcomeSetupStep {
   const state = welcomeAgentState(provider, settings);
   if (state === "disabled") return "turnOn";
   if (state === "checking") return "wait";
-  // A ChatGPT account instance that is not ready and not signed in moves to the CLI unless policy
-  // holds its mode. A signed-in one whose check failed, or one that could not load, keeps its
-  // mode for Settings to fix.
-  const managed =
-    state !== "ready" &&
-    isProviderAvailable(provider) &&
-    provider.auth.status !== "authenticated" &&
-    readCodexSetupMode(settings?.providerInstances[provider.instanceId]?.config) === "managed";
-  if (managed && !setupModeLocked) return "turnOn";
+  // The user chose the ChatGPT account, so Set up never moves the instance to the CLI. Settings
+  // has that account's runtime and sign-in.
+  if (usesChatGptAccount(provider, settings)) return "done";
   if (isBrokenVersion(provider)) return "done";
   if (state === "install") {
     // An older server sends no `setup`. One that cannot install this instance, such as one with a
@@ -74,22 +66,15 @@ export function welcomeSetupStep(
       isProviderAvailable(provider) &&
       provider.auth.status !== "authenticated" &&
       !REPORTS_SIGNED_OUT.has(provider.driver));
-  // Welcome never offers the ChatGPT account sign-in; Settings has it.
-  if (needsSignIn && managed) return "done";
   if (needsSignIn) return provider.setup?.canAuthenticate ? "signIn" : "terminalSignIn";
   return "done";
 }
 
-/** The instance Set up saves: turned on, and out of ChatGPT account mode unless policy holds it. */
-export function setUpInstance(
-  instance: ProviderInstanceConfig,
-  setupModeLocked: boolean,
-): ProviderInstanceConfig {
-  const on = turnedOnInstance(instance);
-  if (setupModeLocked || readCodexSetupMode(on.config) !== "managed") return on;
-  const config = typeof on.config === "object" && on.config !== null ? on.config : {};
-  return { ...on, config: { ...config, setupMode: "existing" } };
-}
+/** Whether this is a Codex on a ChatGPT account connection, which runs the app's own runtime. */
+export const usesChatGptAccount = (
+  provider: Pick<ServerProvider, "instanceId">,
+  settings: ComputerSettings | null | undefined,
+) => readCodexSetupMode(settings?.providerInstances[provider.instanceId]?.config) === "managed";
 
 /**
  * The install a row shows: the one this page's latest start began. Every instance of a driver
@@ -204,7 +189,12 @@ function signInSteps(auth: ProviderAuthState | null): ReadonlyArray<AgentSetupSt
         ? { kind: "signIn", status: "failed", message: auth.message }
         : {
             kind: "signIn",
-            status: auth?.phase === "cancelled" ? "stopped" : "idle",
+            status:
+              auth?.phase === "cancelled"
+                ? "stopped"
+                : auth?.phase === "succeeded"
+                  ? "verifying"
+                  : "idle",
             message: null,
           },
     ];

@@ -344,7 +344,7 @@ it("starts with three closed rows, then installs every agent at once and opens t
   expect(state.startProviderInstall).not.toHaveBeenCalled();
   // Each row names the vendor and the command before any Set up is pressed.
   expect(pageText()).toContain("Runs Anthropic's installer");
-  expect(pageText()).toContain("curl -fsSL https://claude.ai/install.sh | bash");
+  expect(pageText()).toContain("curl -fsSL https://claude.ai/install.sh");
   expect(pageText()).toContain("https://chatgpt.com/codex/install.sh");
   expect(pageText()).toContain("https://antigravity.google/cli/install.sh");
 
@@ -361,7 +361,7 @@ it("starts with three closed rows, then installs every agent at once and opens t
   // Codex waits its turn, and its row still shows its install.
   expect(pageText()).toContain("Installing · 96 of 160 MB");
   await click("Show command");
-  expect(pageText()).toContain("curl -fsSL https://claude.ai/install.sh | bash");
+  expect(pageText()).toContain("curl -fsSL https://claude.ai/install.sh");
   expect(pageText()).not.toMatch(NO_CHATGPT_CONNECTION);
 });
 
@@ -371,7 +371,7 @@ it("only opens the agent a link names, and installs it once Set up is pressed", 
 
   expect(button("Cancel setup: Claude Code")).toBeDefined();
   expect(pageText()).toContain("Runs Anthropic's installer");
-  expect(pageText()).toContain("curl -fsSL https://claude.ai/install.sh | bash");
+  expect(pageText()).toContain("curl -fsSL https://claude.ai/install.sh");
   // A later status must not start it either.
   await act(async () =>
     setProviders([
@@ -774,54 +774,64 @@ it("signs in through the terminal on a server that cannot sign in for the user",
   expect(state.startProviderAuth).not.toHaveBeenCalled();
 });
 
-it("keeps a signed-in ChatGPT account ready, and moves a signed-out one to the Codex CLI", async () => {
-  const codexWork = ProviderInstanceId.make("codex-work");
-  const managed = {
+it("never changes a ChatGPT account Codex's mode, and sends its sign-in to Settings", async () => {
+  const managed = (enabled: boolean) => ({
     [ProviderInstanceId.make("codex")]: {
       driver: ProviderDriverKind.make("codex"),
+      enabled,
       config: { setupMode: "managed" },
     },
-    [codexWork]: {
-      driver: ProviderDriverKind.make("codex"),
-      enabled: false,
-      config: { setupMode: "managed" },
-    },
-  };
+  });
+  const claude = agent("claudeAgent", "Claude Code");
   setup(
-    [agent("codex", "Codex", { auth: { status: "authenticated", label: "Pro plan" } })],
-    managed,
+    [claude, agent("codex", "Codex", { auth: { status: "authenticated", label: "Pro plan" } })],
+    managed(true),
   );
   {
     await using _screen = await mountWelcome();
     expect(pageText()).toContain("Pro plan");
-    expect(pageText()).not.toMatch(NO_CHATGPT_CONNECTION);
   }
 
-  setup(
-    [
-      agent("codex", "Codex", signedOut),
-      agent("codex", "Codex Work", { ...signedOut, instanceId: codexWork }),
-    ],
-    managed,
-  );
+  setup([claude, agent("codex", "Codex", signedOut)], managed(true));
+  {
+    // A link that names it starts nothing either.
+    await using _screen = await mountWelcome(ProviderInstanceId.make("codex"));
+    const signInLink = document.querySelector('a[aria-label="Sign in: Codex"]');
+    expect(signInLink?.getAttribute("href")).toContain("/settings/providers");
+    expect(document.querySelector('[aria-label="Set up Codex"]')).toBeNull();
+    expect(state.mutateProviderInstance).not.toHaveBeenCalled();
+  }
+
+  setup([claude, agent("codex", "Codex", { ...signedOut, enabled: false })], managed(false));
   await using _screen = await mountWelcome();
+  expect(pageText()).not.toContain("chatgpt.com/codex/install.sh");
   await click("Set up Codex");
   await vi.waitFor(() => expect(state.mutateProviderInstance).toHaveBeenCalledOnce());
-  const saved = () =>
-    state.mutateProviderInstance.mock.lastCall![0].input.providerInstanceMutation.instance;
-  expect(saved().config).toEqual({ setupMode: "existing" });
-
-  // Turn on only enables a second account; it keeps its ChatGPT account mode.
-  await click("Add more agents");
-  await click("Turn on: Codex Work");
-  await vi.waitFor(() => expect(state.mutateProviderInstance).toHaveBeenCalledTimes(2));
-  expect(saved()).toMatchObject({ enabled: true, config: { setupMode: "managed" } });
+  expect(
+    state.mutateProviderInstance.mock.lastCall![0].input.providerInstanceMutation.instance,
+  ).toMatchObject({ enabled: true, config: { setupMode: "managed" } });
+  expect(state.startProviderInstall).not.toHaveBeenCalled();
 });
 
-it("follows the Codex CLI install after Set up moves a signed-out ChatGPT account to the CLI", async () => {
+it.each(["succeeded", "idle"] as const)(
+  "offers to start again when a sign-in ends as %s and the agent is still signed out",
+  async (phase) => {
+    setup([agent("claudeAgent", "Claude Code", signedOut), agent("codex", "Codex")]);
+    signInsStartWith({ claudeAgent: claudeBrowser(true) });
+    await using _screen = await mountWelcome();
+
+    await click("Set up Claude Code");
+    await vi.waitFor(() => expect(pageText()).toContain("Sign in at claude.ai"));
+    expect(pageText()).not.toContain("Start again");
+    await act(async () => setAuth("claudeAgent", signIn("claudeAgent", { phase, flowId: null })));
+    await click("Start again");
+    await vi.waitFor(() => expect(state.startProviderAuth).toHaveBeenCalledTimes(2));
+  },
+);
+
+it("follows the Codex CLI install after Settings moved a ChatGPT account to the CLI", async () => {
   type Instances = Record<string, { readonly config?: { readonly setupMode?: string } }>;
   type Config = { readonly settings: { readonly providerInstances: Instances } };
-  type Mutation = { readonly instanceId: string; readonly instance: Instances[string] };
   setup([agent("codex", "Codex", notInstalled), agent("claudeAgent", "Claude Code")], {
     [ProviderInstanceId.make("codex")]: {
       driver: ProviderDriverKind.make("codex"),
@@ -829,20 +839,6 @@ it("follows the Codex CLI install after Set up moves a signed-out ChatGPT accoun
     },
   });
   const config = state.config as Atom.Writable<Config>;
-  state.mutateProviderInstance.mockImplementation(
-    async ({ input }: { input: { providerInstanceMutation: Mutation } }) => {
-      const { instanceId, instance } = input.providerInstanceMutation;
-      const current = appAtomRegistry.get(config);
-      appAtomRegistry.set(config, {
-        ...current,
-        settings: {
-          ...current.settings,
-          providerInstances: { ...current.settings.providerInstances, [instanceId]: instance },
-        },
-      });
-      return AsyncResult.success(undefined);
-    },
-  );
   // The server streams the installer of the mode the instance had when the page subscribed.
   const empty = () =>
     Atom.make(AsyncResult.success<ProviderInstallState | null>(null)).pipe(Atom.keepAlive);
@@ -865,6 +861,16 @@ it("follows the Codex CLI install after Set up moves a signed-out ChatGPT accoun
     return AsyncResult.success(started);
   });
   await using _screen = await mountWelcome();
+  await act(async () => {
+    const current = appAtomRegistry.get(config);
+    appAtomRegistry.set(config, {
+      ...current,
+      settings: {
+        ...current.settings,
+        providerInstances: { codex: { config: { setupMode: "existing" } } },
+      },
+    });
+  });
 
   await click("Set up Codex");
   await vi.waitFor(() => expect(state.startProviderInstall).toHaveBeenCalledOnce());

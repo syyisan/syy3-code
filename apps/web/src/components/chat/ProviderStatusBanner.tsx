@@ -15,6 +15,7 @@ import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button, InlineButton } from "../ui/button";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { welcomeGuidesInstance } from "../../onboarding/welcomePage.logic";
+import { usesChatGptAccount } from "../../onboarding/welcomeSetup.logic";
 import { formatProviderDriverKindLabel } from "../../providerModels";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -198,16 +199,19 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
 
   const providerName = status.displayName?.trim() || formatProviderDriverKindLabel(status.driver);
   const setup = canManageProviders ? welcomeSetupFor(status) : null;
-  // Welcome sets up only its first-class rows; another instance opens its own provider settings.
+  // Welcome sets up only its first-class rows; another instance, or a Codex on a ChatGPT account,
+  // opens its own provider settings.
   const openSetup = () => {
-    const policy = appAtomRegistry.get(
-      serverEnvironment.configValueAtom(environmentId),
-    )?.managedPolicy;
+    const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
+    const policy = config?.managedPolicy;
     const allowed = (
       appAtomRegistry.get(serverEnvironment.providersValueAtom(environmentId)) ?? []
     ).filter((provider) => isManagedDriverAllowed(policy, provider.driver));
     const instanceId = status.instanceId;
-    if (welcomeGuidesInstance(allowed, instanceId)) {
+    if (
+      welcomeGuidesInstance(allowed, instanceId) &&
+      !usesChatGptAccount(status, config?.settings)
+    ) {
       void navigate({
         to: "/welcome",
         search: { setup: instanceId },

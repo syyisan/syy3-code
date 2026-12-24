@@ -76,11 +76,7 @@ import {
   welcomeAgentState,
   welcomeOffersPhone,
 } from "../../onboarding/welcomePage.logic";
-import {
-  openSetupAgent,
-  setUpInstance,
-  welcomeSetupStep,
-} from "../../onboarding/welcomeSetup.logic";
+import { openSetupAgent, welcomeSetupStep } from "../../onboarding/welcomeSetup.logic";
 import {
   StoredWelcomeImportSelection,
   type WelcomeImportSelection,
@@ -94,7 +90,7 @@ import {
 } from "../../state/agentSessions";
 import { readProjects, useProjects, waitForProject } from "../../state/entities";
 import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../../state/environments";
-import { managedInstanceLocks, useManagedPolicy } from "../../state/managedPolicy";
+import { useManagedPolicy } from "../../state/managedPolicy";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useProjectScans } from "../../onboarding/useProjectScans";
 import { projectEnvironment } from "../../state/projects";
@@ -529,8 +525,6 @@ function AgentsSection({
   const { serverConfig, checking, readyCount, firstClass, found, available } =
     useWelcomeAgents(environmentId);
   const gt = useGT();
-  const m = useMessages();
-  const managedPolicy = useManagedPolicy(environmentId);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
@@ -559,10 +553,8 @@ function AgentsSection({
   const acpAllowed = isManagedDriverAllowed(serverConfig?.managedPolicy, ACP_REGISTRY_DRIVER_KIND);
   const settings = serverConfig?.settings;
   const stateOf = (provider: ServerProvider) => welcomeAgentState(provider, settings);
-  const setupModeLocked = (provider: ServerProvider) =>
-    managedInstanceLocks(managedPolicy, provider.driver, m)?.configKeys.has("setupMode") ?? false;
   const stepOf = (provider: ServerProvider) => {
-    const step = welcomeSetupStep(provider, settings, setupModeLocked(provider));
+    const step = welcomeSetupStep(provider, settings);
     // With no sign-in command to type, such as Antigravity on an older server, Settings signs in.
     return step === "terminalSignIn" &&
       serverConfig !== null &&
@@ -570,9 +562,8 @@ function AgentsSection({
       ? "done"
       : step;
   };
-  // Other rows keep their instance's mode; only a first-class row's Set up changes it.
   const terminalStepOf = (provider: ServerProvider) => {
-    const step = welcomeSetupStep(provider, settings, true);
+    const step = welcomeSetupStep(provider, settings);
     return (step === "terminalInstall" || step === "terminalSignIn") &&
       terminalCommandFor(provider, serverConfig) !== null
       ? step
@@ -601,8 +592,7 @@ function AgentsSection({
     });
   };
 
-  // Turn on only enables the agent; Set up also moves a ChatGPT account instance to the CLI.
-  const turnOn = async (provider: ServerProvider, setUp: boolean) => {
+  const turnOn = async (provider: ServerProvider) => {
     const config = readConfig();
     if (config === null) return false;
     const instance = config.settings.providerInstances[provider.instanceId] ?? {
@@ -611,9 +601,7 @@ function AgentsSection({
     const result = await persistProviderInstance({
       operation: "upsert",
       instanceId: provider.instanceId,
-      instance: setUp
-        ? setUpInstance(instance, setupModeLocked(provider))
-        : turnedOnInstance(instance),
+      instance: turnedOnInstance(instance),
     });
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
@@ -640,8 +628,7 @@ function AgentsSection({
 
   const setup = useWelcomeSetup({
     environmentId,
-    setupModeLocked,
-    turnOn: (provider) => turnOn(provider, true),
+    turnOn,
     finished: (instanceId) =>
       firstClass.some(
         (provider) => provider.instanceId === instanceId && stepOf(provider) === "done",
@@ -699,7 +686,7 @@ function AgentsSection({
           variant="outline"
           aria-label={gt("Turn on: {agent}", { agent: name })}
           disabled={!canManageProviders || serverConfig === null}
-          onClick={() => void turnOn(provider, false)}
+          onClick={() => void turnOn(provider)}
         >
           <T>Turn on</T>
         </Button>

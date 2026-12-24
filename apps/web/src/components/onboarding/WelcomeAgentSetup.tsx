@@ -40,6 +40,7 @@ import {
   type AgentSetupMarks,
   type AgentSetupStep,
   type WelcomeSetupStep,
+  usesChatGptAccount,
 } from "../../onboarding/welcomeSetup.logic";
 import { isFirstClassAgentDriver, welcomeAgentState } from "../../onboarding/welcomePage.logic";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -149,13 +150,11 @@ function commandFailureMessage(result: AtomCommandResult<unknown, unknown>) {
  */
 export function useWelcomeSetup({
   environmentId,
-  setupModeLocked,
   turnOn,
   finished,
   onCancel,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly setupModeLocked: (provider: ServerProvider) => boolean;
   readonly turnOn: (provider: ServerProvider) => Promise<boolean>;
   // Whether the agent's setup is done, which drops it from the queue.
   readonly finished: (instanceId: ProviderInstanceId) => boolean;
@@ -172,6 +171,10 @@ export function useWelcomeSetup({
   if (queue.some(finished)) setQueue(queue.filter((id) => !finished(id)));
   const [preparing, setPreparing] = useState<ReadonlySet<ProviderInstanceId>>(() => new Set());
   const [startingSignIn, setStartingSignIn] = useState<ReadonlySet<ProviderInstanceId>>(
+    () => new Set(),
+  );
+  // Sign-ins that ran for this Set up. One that is over while the agent still needs it is offered again.
+  const [signInsStarted, setSignInsStarted] = useState<ReadonlySet<ProviderInstanceId>>(
     () => new Set(),
   );
   const [signInErrors, setSignInErrors] = useState<ReadonlyMap<ProviderInstanceId, string>>(
@@ -245,7 +248,7 @@ export function useWelcomeSetup({
     const settings = appAtomRegistry.get(
       serverEnvironment.configValueAtom(environmentId),
     )?.settings;
-    return { provider, step: welcomeSetupStep(provider, settings, setupModeLocked(provider)) };
+    return { provider, step: welcomeSetupStep(provider, settings) };
   };
 
   // Resolves with the agent's status once `done` holds, or null when the wait is stopped.
@@ -330,7 +333,7 @@ export function useWelcomeSetup({
       if (step === "turnOn") {
         if (!(await turnOn(provider))) return;
       } else if (step === "install") {
-        // The server picks an install stream when it is subscribed, and Set up can have moved
+        // The server picks an install stream when it is subscribed, and Settings can have moved
         // Codex from its ChatGPT account installer to the CLI's since then.
         appAtomRegistry.refresh(installAtom(instanceId));
         if (!(await install(provider, signal))) return;
@@ -367,7 +370,9 @@ export function useWelcomeSetup({
   /** Queues agents in the order given and starts their installs at once. */
   const start = (instanceIds: ReadonlyArray<ProviderInstanceId>) => {
     // An agent already queued keeps its Set up, including a sign-in handed to a terminal.
-    for (const id of instanceIds) if (!queue.includes(id)) signInBegunRef.current.delete(id);
+    const added = instanceIds.filter((id) => !queue.includes(id));
+    for (const id of added) signInBegunRef.current.delete(id);
+    setSignInsStarted((current) => new Set([...current].filter((id) => !added.includes(id))));
     setQueue((current) => enqueueSetup(current, instanceIds));
     for (const id of instanceIds) runPrepare(id);
   };
@@ -378,6 +383,7 @@ export function useWelcomeSetup({
   const startSignIn = async (provider: ServerProvider, methodId: string | undefined) => {
     const instanceId = provider.instanceId;
     setStartingSignIn((current) => withId(current, instanceId, true));
+    setSignInsStarted((current) => withId(current, instanceId, true));
     setSignInErrors((current) => withEntry(current, instanceId, undefined));
     const attempt = attemptOf(instanceId);
     const request = startAuth({
@@ -488,6 +494,7 @@ export function useWelcomeSetup({
     queue,
     preparing,
     startingSignIn,
+    signInsStarted,
     signInErrors,
     installs,
     installErrors,
@@ -586,7 +593,9 @@ export function SetupAgentRow({
   // What Set up would run, said before it is pressed.
   const installerNote =
     phase === "turnOn"
-      ? possibleVendorInstallerNote(provider.driver)
+      ? usesChatGptAccount(provider, settings)
+        ? null
+        : possibleVendorInstallerNote(provider.driver)
       : phase === "install"
         ? vendorInstallerNote(provider, installQuery.data)
         : null;
@@ -662,7 +671,9 @@ export function SetupAgentRow({
         settingsLink(
           provider.installed && provider.compatibilityAdvisory?.status === "broken"
             ? gt("Update", { $context: "verb, updates an agent CLI" })
-            : gt("Details"),
+            : state === "signIn"
+              ? gt("Sign in")
+              : gt("Details"),
         )
       ) : phase === "wait" ? null : (
         <Button
@@ -1104,8 +1115,10 @@ function StepBody({
       const startError = setup.signInErrors.get(instanceId) ?? null;
       const starting = setup.startingSignIn.has(instanceId);
       const failed = startError !== null || step.status === "failed";
-      // An idle sign-in is about to start by itself; only a failed or cancelled one needs a click.
-      const canRestart = !starting && (failed || step.status === "stopped");
+      // An idle sign-in that never ran is about to start by itself. One that is over without the
+      // agent signed in needs a click, whatever state it ended in.
+      const ended = !starting && setup.signInsStarted.has(instanceId) && !isAuthRunning(auth);
+      const canRestart = !starting && (failed || step.status === "stopped" || ended);
       if (authError !== null) {
         return (
           <>
@@ -1134,7 +1147,7 @@ function StepBody({
               {step.message ??
                 (step.status === "verifying"
                   ? gt("Checking your sign-in…")
-                  : step.status === "stopped" && !starting
+                  : (step.status === "stopped" && !starting) || ended
                     ? gt("Sign-in stopped.")
                     : gt("Getting the sign-in page ready…"))}
             </StepText>
