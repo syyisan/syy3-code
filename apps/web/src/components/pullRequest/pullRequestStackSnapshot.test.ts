@@ -39,6 +39,18 @@ const link: ThreadPullRequestLink = {
 };
 
 describe("saved stack navigation", () => {
+  it("ignores dismissed tombstones so they neither revive a stack nor shadow a live link", () => {
+    const dismissed: ThreadPullRequestLink = { ...link, source: "stack-dismissed" };
+    expect(savedPullRequestStack([dismissed], reference)).toBeNull();
+    const newer: ThreadPullRequestLink = {
+      ...dismissed,
+      linkedAt: "2026-10-08T12:00:00Z",
+      snapshot: null,
+      stack: null,
+    };
+    expect(savedPullRequestStack([link, newer], reference)?.id).toBe("stack");
+  });
+
   it("preserves all native layers even when only one has a linked snapshot, without action SHAs", () => {
     const saved = savedPullRequestStack([link], reference);
     expect(saved?.layers).toEqual([

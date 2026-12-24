@@ -409,3 +409,33 @@ describe("withEmbeddedScripts", () => {
     expect(characterColors([{ ...script!, language: "unknown" }])).toEqual(characterColors([]));
   });
 });
+
+describe("embeddedScripts behind wrappers and options", () => {
+  it.each([
+    [`arch -arch x86_64 node -e 'console.log(1)'`, "javascript", "console.log(1)"],
+    [`arch -d DEBUG -e FOO=1 -arm64 ruby -e 'puts 1'`, "ruby", "puts 1"],
+    [`pwsh -NoP -exec bypass -c "Get-Date"`, "powershell", "Get-Date"],
+    [`pwsh -SettingsFile s.json -c "Get-Date"`, "powershell", "Get-Date"],
+    [`powershell.exe -NoProfile -Comm "Get-Date"`, "powershell", "Get-Date"],
+    [`bun --cwd dir -e 'console.log(1)'`, "typescript", "console.log(1)"],
+    [`bun -d FOO:3 -l .js:jsx -e 'console.log(FOO)'`, "typescript", "console.log(FOO)"],
+    [`zsh +bc 'echo hi'`, "shellscript", "echo hi"],
+    [`FOO=$(python3 -c 'print(1)')`, "python", "print(1)"],
+    [`export FOO=$(node -e 'console.log(1)')`, "javascript", "console.log(1)"],
+    [`ARR=($(python3 -c 'print(1)'))`, "python", "print(1)"],
+    [`a[$(python3 -c 'print(1)')]=2`, "python", "print(1)"],
+    [`(( x = $(python3 -c 'print(1)') ))`, "python", "print(1)"],
+    [`for (( i = $(python3 -c 'print(0)'); i < 1; i++ )); do :; done`, "python", "print(0)"],
+  ])("finds the script in %s", (command, language, script) => {
+    expect(scriptsOf(command)).toEqual([[language, script, script]]);
+  });
+
+  it.each([
+    ["arguments after a bun script", `bun run dev -p 3000`],
+    ["arguments after a PowerShell script file", `pwsh ./build.ps1 -c Release`],
+    ["a zsh script file after `-b` ends options", `zsh -b -c 'echo hi'`],
+    ["an unparsable arithmetic substitution", `echo $(( $(python3 -c 'print(1)' | ) ))`],
+  ])("leaves out %s", (_name, command) => {
+    expect(embeddedScripts(command)).toEqual([]);
+  });
+});

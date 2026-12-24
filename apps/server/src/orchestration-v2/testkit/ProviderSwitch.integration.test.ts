@@ -37,6 +37,7 @@ import * as Fiber from "effect/Fiber";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
@@ -136,6 +137,11 @@ function makeTestAdapter(input: {
   readonly brokenRunOrdinals?: ReadonlySet<number>;
   readonly interruptedRunOrdinals?: ReadonlySet<number>;
   readonly cancelledRunOrdinals?: ReadonlySet<number>;
+  /** Starts that wait on something slow before the prompt can go out. */
+  readonly holdBeforePrompt?: {
+    readonly runOrdinals: ReadonlySet<number>;
+    readonly reached: Queue.Queue<number>;
+  };
   readonly holdRunOrdinal?: number;
   readonly pendingBackgroundWork?: Ref.Ref<boolean>;
   readonly subagentOnlyBackgroundWork?: boolean;
@@ -350,6 +356,11 @@ function makeTestAdapter(input: {
                     input.refusalCause ?? new ClaudeBackgroundWorkBlocksQueryReplacementError(),
                 });
               yield* Effect.yieldNow;
+              if (input.holdBeforePrompt?.runOrdinals.has(turnInput.runOrdinal)) {
+                yield* Queue.offer(input.holdBeforePrompt.reached, turnInput.runOrdinal);
+                return yield* Effect.never;
+              }
+              yield* turnInput.onPromptOffer ?? Effect.void;
               yield* Ref.update(input.capturedTurns, (turns) => [
                 ...turns,
                 {
@@ -2165,10 +2176,13 @@ describe("orchestration v2 provider switching", () => {
     "live",
     "legacy",
     "raw-error",
+    "audio-too-long",
+    "audio-url-too-long",
+    "audio-unsupported",
     "other-error",
     "repaired-native",
     "background",
-  ] as const)("recovers invalid encrypted Codex history on the next prompt: %s", (scenario) =>
+  ] as const)("recovers a Codex history that Codex rejects on the next prompt: %s", (scenario) =>
     Effect.scoped(
       Effect.gen(function* () {
         const cwd = yield* checkpointWorkspace("codex-rejected-history");
@@ -2177,12 +2191,33 @@ describe("orchestration v2 provider switching", () => {
         const generation = yield* Ref.make(0);
         const rejectedNativeThreads = yield* Ref.make<ReadonlySet<string>>(new Set());
         const pendingBackgroundWork = yield* Ref.make(false);
+        const rejectedAudio =
+          scenario === "audio-too-long"
+            ? {
+                code: "badRequest",
+                message:
+                  "The audio input is too long. Please remove or replace the affected audio attachment and try again.",
+              }
+            : scenario === "audio-url-too-long"
+              ? {
+                  code: "other",
+                  message:
+                    '{"type":"error","status":400,"error":{"message":"Invalid \'input[6].content[2].audio_url\': string too long. Expected a string with maximum length 52428800, but got a string with length 52437814 instead.","type":"invalid_request_error","param":"input[6].content[2].audio_url","code":"string_above_max_length"}}',
+                }
+              : scenario === "audio-unsupported"
+                ? {
+                    code: "other",
+                    message:
+                      '{"error":{"code":"invalid_value","message":"Audio input is not supported by this model.","param":"input","type":"invalid_request_error"}}',
+                  }
+                : undefined;
         const code =
-          scenario === "raw-error"
+          rejectedAudio?.code ??
+          (scenario === "raw-error"
             ? "other"
             : scenario === "other-error"
               ? "serverOverloaded"
-              : "invalid_encrypted_content";
+              : "invalid_encrypted_content");
         const registry = ProviderAdapterRegistry.layerFromAdapters([
           makeTestAdapter({
             instanceId: CODEX_MODEL_SELECTION.instanceId,
@@ -2199,14 +2234,15 @@ describe("orchestration v2 provider switching", () => {
             failure: makeProviderFailure({
               code,
               message:
-                scenario === "raw-error"
+                rejectedAudio?.message ??
+                (scenario === "raw-error"
                   ? JSON.stringify({
                       error: {
                         code: "invalid_encrypted_content",
                         message: "Encrypted content could not be verified",
                       },
                     })
-                  : "Encrypted content could not be verified",
+                  : "Encrypted content could not be verified"),
               class: "provider_error",
             }),
             responseByRunOrdinal: { 1: "BASELINE_OK", 3: "RECOVERY_OK", 4: "FOLLOWUP_OK" },
@@ -3065,6 +3101,63 @@ describe("orchestration v2 provider switching", () => {
             assert.equal(turns.length, 2);
             assert.equal(turns[1]?.nativeThreadId, original.nativeThreadRef?.nativeId);
             assert.include(turns[1]!.text, "Request 3");
+          }),
+      );
+    }),
+  );
+
+  it.live("two Stops during the start keep the native session", () =>
+    Effect.gen(function* () {
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const reached = yield* Queue.unbounded<number>();
+      yield* unverifiedReplacementHarness(
+        "stopped-twice-during-start",
+        [
+          makeTestAdapter({
+            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+            driver: CLAUDE_DRIVER,
+            capabilities: ClaudeProviderCapabilitiesV2,
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            responseByRunOrdinal: {},
+            capturedTurns,
+            nativeThreadGeneration: yield* Ref.make(0),
+            holdBeforePrompt: { runOrdinals: new Set([2, 3]), reached },
+          }),
+        ],
+        ({ orchestrator, worker, dispatchRequest, awaitSettled }) =>
+          Effect.gen(function* () {
+            yield* dispatchRequest(1, CLAUDE_MODEL_SELECTION);
+            yield* awaitSettled(1);
+            const original = (yield* orchestrator.getThreadProjection(threadId))
+              .providerThreads[0]!;
+            for (const ordinal of [2, 3]) {
+              yield* dispatchRequest(ordinal, CLAUDE_MODEL_SELECTION);
+              assert.equal(yield* Queue.take(reached), ordinal);
+              const run = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+              yield* orchestrator.dispatch({
+                type: "run.interrupt",
+                commandId: CommandId.make(`stopped-twice:${ordinal}`),
+                threadId,
+                runId: run.id,
+              });
+              yield* awaitSettled(ordinal);
+            }
+            yield* dispatchRequest(4, CLAUDE_MODEL_SELECTION);
+            yield* awaitSettled(4);
+            yield* worker.drain();
+
+            const final = yield* orchestrator.getThreadProjection(threadId);
+            assert.deepEqual(
+              final.runs.map((run) => run.status),
+              ["completed", "interrupted", "interrupted", "completed"],
+            );
+            const turns = yield* Ref.get(capturedTurns);
+            assert.lengthOf(turns, 2);
+            assert.equal(turns[1]?.nativeThreadId, original.nativeThreadRef?.nativeId);
+            // The stopped requests reach the kept session once each.
+            for (const text of ["Request 2", "Request 3", "Request 4"])
+              assert.lengthOf(turns[1]!.text.split(text), 2, text);
+            assert.notInclude(turns[1]!.text, "Request 1");
           }),
       );
     }),

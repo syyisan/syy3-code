@@ -39,6 +39,7 @@ import {
 import { resolveFilterOptions } from "./pullRequestListOptions";
 
 import { changeRequestTermKind } from "./changeRequestTerm";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 
 export function GhostBar({ className }: { className?: string | undefined }) {
   return <span aria-hidden className={cn("block h-3 rounded bg-muted-foreground/15", className)} />;
@@ -107,6 +108,7 @@ export function PullRequestDetailGhost({
   onCheckoutError?: ((error: Error) => void) | undefined;
   threadRef?: ScopedThreadRef | null | undefined;
 }) {
+  const formatCount = new Intl.NumberFormat(useFormattingLocale()).format;
   const gt = useGT();
   const resolve = useMessages();
   const openLink = useOpenLink(threadRef);
@@ -322,7 +324,7 @@ export function PullRequestDetailGhost({
                 ) : (
                   gt("{count, plural, one {{formatted} file} other {{formatted} files}}", {
                     count: changedFiles,
-                    formatted: changedFiles.toLocaleString(),
+                    formatted: formatCount(changedFiles),
                   })
                 )
               }

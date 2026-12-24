@@ -12,6 +12,7 @@ import {
   type SideThreadOpenIntent,
 } from "@t3tools/client-runtime/side-thread";
 import {
+  compactBackgroundWorkLabels,
   presentPendingBackgroundWork,
   presentProviderGoal,
   providerGoalControls,
@@ -295,6 +296,8 @@ function backgroundWorkNowItem(
     const subagent = item?.type === "subagent" ? item : undefined;
     return {
       task,
+      taskId: task.taskId,
+      kind: task.kind,
       label:
         item?.type === "command_execution" && commandDisplayText(item.input) === task.label ? (
           <span className="font-mono in-data-[slot=popover-popup]:whitespace-pre-wrap">
@@ -350,8 +353,8 @@ function backgroundWorkNowItem(
           {newest.label}: {newest.activity}
         </>
       ) : (
-        rows.map((row, index) => (
-          <Fragment key={row.task.taskId}>
+        compactBackgroundWorkLabels(rows, resolve).map((row, index) => (
+          <Fragment key={row.taskId}>
             {index > 0 ? ", " : null}
             {row.label}
           </Fragment>
@@ -368,6 +371,7 @@ function backgroundWorkNowItem(
           tasks={input.tasks}
           turnItems={input.turnItems}
           onOpenThread={onOpenThread}
+          lineLabel={only?.task.label}
         />
         {input.showStop ? (
           <InlineButton disabled={input.stopDisabled} onClick={() => void input.onStop()}>

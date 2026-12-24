@@ -1,4 +1,3 @@
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -12,7 +11,9 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
@@ -24,11 +25,19 @@ import { holdWindowsSleepInhibitorNative } from "./windowsKeepAwake.ts";
 // Bridges gaps between back-to-back runs, so a long-idle machine does not sleep mid-queue.
 const RELEASE_GRACE = Duration.seconds(60);
 
-// Events that can change whether any run or background task is holding work.
+// Events that can change whether any run, background task, or checks-pending watch is holding work.
 const workEvents: ReadonlySet<OrchestrationV2DomainEvent["type"]> = new Set([
   "run.created",
   "run.updated",
   "provider-thread.updated",
+  "thread.pull-request-synced",
+  "thread.pull-request-link-updated",
+  // Carries a pull request unlink made through `thread.metadata.update`.
+  "thread.metadata-updated",
+  "thread.archived",
+  "thread.unarchived",
+  "thread.settled",
+  "thread.deleted",
 ]);
 
 // ES_CONTINUOUS | ES_SYSTEM_REQUIRED, held by the calling thread until the script ends.
@@ -148,9 +157,10 @@ class KeepAwakeInhibitorExited extends Schema.TaggedError<KeepAwakeInhibitorExit
   }
 }
 
-// An active run, or background work `backgroundWorkHoldsCompletion` holds a thread for. The payload
-// filter matches its partial index; json_each throws on a payload that is not JSON, which would
-// stop run detection too.
+// An active run, background work `backgroundWorkHoldsCompletion` holds a thread for, or a pull
+// request watch with checks running (or unanswered after a push), which resumes its thread with no
+// run in between. A watch waiting on a person must not hold: it can stay open for days. The payload
+// filters match partial indexes; json_each throws on a payload that is not JSON.
 export const hasActiveWork = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql<{ readonly active: number }>`
@@ -183,8 +193,25 @@ export const hasActiveWork = Effect.gen(function* () {
               OR json_extract(task.value, '$.kind') IN ('subagent', 'background_task')
           )
       )
+      OR EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_threads AS thread
+        WHERE thread.deleted_at IS NULL
+          AND thread.archived_at IS NULL
+          AND (CASE WHEN json_valid(thread.payload_json)
+               THEN json_type(thread.payload_json, '$.pullRequests[0]')
+               END) IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM json_each(
+              CASE WHEN json_valid(thread.payload_json) THEN thread.payload_json ELSE '{}' END,
+              '$.pullRequests'
+            ) AS link
+            WHERE json_type(link.value, '$.watch') = 'object'
+              AND json_extract(link.value, '$.source') IS NOT 'stack-dismissed'
+              AND IFNULL(json_extract(link.value, '$.watch.checksPending'), 1) = 1
+          )
+      )
     ) AS active
-  `;
+  `.pipe(NodeSqliteClient.readOnly);
   return rows[0]?.active === 1;
 });
 
