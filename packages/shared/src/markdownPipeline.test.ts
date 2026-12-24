@@ -973,6 +973,24 @@ it("links complete absolute paths in prose and skips shortened ones", () => {
       '<a title="</a>" href="https://example.com">/tmp/notes.md</a> and **<a href="x">/tmp/a.md</a>**',
     ),
   ).toEqual([]);
+  expect(links("Use <a> for links.\n\nSee /Users/me/app.ts:42")).toEqual(["/Users/me/app.ts:42"]);
+  expect(
+    links(
+      'Use <a> for /Users/me/a.ts and <a href="https://example.com">/Users/me/b.ts</a> then /Users/me/c.ts',
+    ),
+  ).toEqual(["/Users/me/a.ts", "/Users/me/c.ts"]);
+  expect(
+    links("<a>/Users/me/closed.ts</a> <a/>/Users/me/also-closed.ts</a> /Users/me/after.ts"),
+  ).toEqual(["/Users/me/after.ts"]);
+  expect(links("<a x>one<a y>two</a> /tmp/a.ts <a x><a></a> /tmp/b.ts")).toEqual([
+    "/tmp/a.ts",
+    "/tmp/b.ts",
+  ]);
+  expect(links("<a x>see <a> /tmp/a.ts")).toEqual([]);
+  expect(links('<a href="x">outer [inner](https://other.com) /Users/me/app.ts:42')).toEqual([
+    "https://other.com",
+    "/Users/me/app.ts:42",
+  ]);
   expect(
     links("Config lives in /Users/me/Library/Application Support/syy3code Beta/settings.json now."),
   ).toEqual([]);

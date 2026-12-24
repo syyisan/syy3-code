@@ -789,6 +789,28 @@ describe("ChatMarkdown streaming", () => {
     expect(checkboxes()[1]!.checked).toBe(false);
   });
 
+  it("toggles a task only from its own checkbox, not a raw HTML one in the same item", async () => {
+    setup();
+    const text = "★ Insight ─────\n- [ ] Ship <input type=checkbox> QA\n─────\n\n1. [x] Done";
+    const edits: string[] = [];
+    await using screen = await render(
+      <ChatMarkdown
+        cwd="/tmp/project"
+        text={text}
+        onTaskListChange={({ markerOffset, checked }) => {
+          edits.push(setMarkdownTaskChecked(text, markerOffset, checked));
+        }}
+      />,
+    );
+    const [ship, raw, done] =
+      screen.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    await act(async () => raw!.click());
+    expect(edits).toEqual([]);
+    await act(async () => ship!.click());
+    await act(async () => done!.click());
+    expect(edits).toEqual([text.replace("[ ]", "[x]"), text.replace("[x]", "[ ]")]);
+  });
+
   it.each([
     ["read-only", undefined],
     ["editable", () => {}],

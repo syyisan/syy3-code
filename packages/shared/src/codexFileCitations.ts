@@ -24,6 +24,7 @@ const FILE_URL_PATTERN = /^file:\//i;
 const ABSOLUTE_OR_URI_PATH_PATTERN =
   /^(?:[a-z]:[\\/]|[\\/]|[a-z][a-z\d+.-]*:\/\/|(?:file|sandbox):\/)/i;
 const COLON_BEFORE_SLASH_PATTERN = /^[^/]*:/;
+const WEB_URL_PATTERN = /^https?:\/\//i;
 
 // File and sandbox URIs are already percent-encoded; every other citation path is literal.
 function decodeUriPath(path: string): string | null {
@@ -36,6 +37,7 @@ function decodeUriPath(path: string): string | null {
 }
 
 function markdownDestinationPath(path: string, isEncoded: boolean): string {
+  if (WEB_URL_PATTERN.test(path)) return path;
   // An encoded URI's `%` escapes are part of its spelling; escaping them again names a different file.
   const destination = (isEncoded ? path : path.replaceAll("%", "%25"))
     .replaceAll("#", "%23")
@@ -66,7 +68,10 @@ export function resolveCodexFileCitationLink(
   const destinationPath = markdownDestinationPath(path, decodedUriPath !== null);
   return {
     path,
-    href: lineRangeStart === undefined ? destinationPath : `${destinationPath}#L${lineRangeStart}`,
+    href:
+      lineRangeStart === undefined || destinationPath.includes("#")
+        ? destinationPath
+        : `${destinationPath}#L${lineRangeStart}`,
     label: citationLabel(decodedUriPath ?? path),
     ...(lineRangeStart === undefined ? {} : { lineRangeStart }),
   };
@@ -79,7 +84,7 @@ function markdownLabel(value: string): string {
 function markdownDestination(value: string): string {
   return value
     .replaceAll("\\", "%5C")
-    .replaceAll("&", "%26")
+    .replace(WEB_URL_PATTERN.test(value) ? /&(?=#?[a-z\d]+;)/gi : /&/g, "%26")
     .replaceAll("<", "%3C")
     .replaceAll(">", "%3E")
     .replaceAll("\r", "%0D")
