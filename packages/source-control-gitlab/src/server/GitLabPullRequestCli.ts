@@ -1248,46 +1248,54 @@ export const make = Effect.gen(function* () {
           }).pipe(Effect.map((result) => ({ result, legacy: true })));
         },
       }),
-      Effect.flatMap(({ result, legacy }) => {
-        // Returning no cursor for byte-truncated JSON would lose subsequent pages.
-        if (result.stdoutTruncated) {
-          return Effect.fail(
-            new GitLabMergeRequestReadError({
+      Effect.flatMap(
+        Effect.fnUntraced(function* ({ result, legacy }) {
+          // Returning no cursor for byte-truncated JSON would lose subsequent pages.
+          if (result.stdoutTruncated) {
+            return yield* new GitLabMergeRequestReadError({
               command: "glab",
               cwd: input.cwd,
               operation: "getMergeRequestDiff",
               cause: new Error(
                 `Page ${input.page} of the merge request diff was too large to read.`,
               ),
-            }),
-          );
-        }
-        const decoded = (legacy ? decodeMergeRequestChangesJson : decodeMergeRequestDiffsJson)(
-          result.stdout.trim(),
-        );
-        if (!Result.isSuccess(decoded)) {
-          return Effect.fail(
-            new GitLabMergeRequestReadError({
+            });
+          }
+          const decode = legacy ? decodeMergeRequestChangesJson : decodeMergeRequestDiffsJson;
+          const raw = result.stdout.trim();
+          let decoded = decode(raw);
+          if (!Result.isSuccess(decoded)) {
+            return yield* new GitLabMergeRequestReadError({
               command: "glab",
               cwd: input.cwd,
               operation: "getMergeRequestDiff",
               cause: decoded.failure,
-            }),
-          );
-        }
-        const patch = decoded.success.patch;
-        // Counted before decoding, so a page whose files all failed to decode still moves on
-        // rather than pointing the reader back at the page it just read.
-        const morePages = !legacy && decoded.success.rawCount >= diffPageSize(input.commit);
-        return Effect.succeed({
-          // Terminate slices so a hunkless header cannot run into the next slice.
-          patch: patch.length === 0 ? patch : patch.replace(/\n?$/, "\n"),
-          truncated: decoded.success.truncated,
-          nextCursor: morePages ? String(input.page + 1) : null,
-          withheldPaths: decoded.success.withheldPaths,
-          legacy,
-        });
-      }),
+            });
+          }
+          // A commit's diff has no per-file counts to compare with.
+          if (decoded.success.unclearPaths.length > 0 && input.commit === undefined) {
+            const stats = yield* orWhenUnanswered(mergeRequestFileStats(input), {
+              files: [],
+              truncated: true,
+            });
+            const changed = stats.files.filter((file) => file.additions + file.deletions > 0);
+            const rechecked = decode(raw, new Set(changed.map((file) => file.path)));
+            if (Result.isSuccess(rechecked)) decoded = rechecked;
+          }
+          const patch = decoded.success.patch;
+          // Counted before decoding, so a page whose files all failed to decode still moves on
+          // rather than pointing the reader back at the page it just read.
+          const morePages = !legacy && decoded.success.rawCount >= diffPageSize(input.commit);
+          return {
+            // Terminate slices so a hunkless header cannot run into the next slice.
+            patch: patch.length === 0 ? patch : patch.replace(/\n?$/, "\n"),
+            truncated: decoded.success.truncated,
+            nextCursor: morePages ? String(input.page + 1) : null,
+            withheldPaths: decoded.success.withheldPaths,
+            legacy,
+          };
+        }),
+      ),
     );
 
   /** Reads diff pages only until every header is found, for the files ranged comments sit on. */

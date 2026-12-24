@@ -1054,25 +1054,30 @@ export interface GitLabMergeRequestPatch {
   readonly rawCount: number;
   /** Files GitLab sent without their diff because they are too large or collapsed. */
   readonly withheldPaths: ReadonlyArray<string>;
+  /** Files with no diff that GitLab before 18.4 may have withheld; only their line counts tell. */
+  readonly unclearPaths: ReadonlyArray<string>;
 }
 
 export function decodeMergeRequestDiffsJson(
   raw: string,
+  /** Paths known to have changed lines. */
+  changedPaths?: ReadonlySet<string>,
 ): Result.Result<GitLabMergeRequestPatch, DecodeFailure> {
   const decoded = decodeUnknownList(raw);
   if (!Result.isSuccess(decoded)) {
     return Result.fail(decoded.failure);
   }
-  return Result.succeed(mergeRequestPatch(decoded.success));
+  return Result.succeed(mergeRequestPatch(decoded.success, changedPaths));
 }
 
 /** Older GitLab instances return all files in a non-paginated merge request wrapper. */
 export function decodeMergeRequestChangesJson(
   raw: string,
+  changedPaths?: ReadonlySet<string>,
 ): Result.Result<GitLabMergeRequestPatch, DecodeFailure> {
   const decoded = decodeMergeRequestChanges(raw);
   if (!Result.isSuccess(decoded)) return Result.fail(decoded.failure);
-  const patch = mergeRequestPatch(decoded.success.changes);
+  const patch = mergeRequestPatch(decoded.success.changes, changedPaths);
   return Result.succeed({
     ...patch,
     truncated:
@@ -1082,9 +1087,13 @@ export function decodeMergeRequestChangesJson(
   });
 }
 
-function mergeRequestPatch(entries: ReadonlyArray<unknown>): GitLabMergeRequestPatch {
+function mergeRequestPatch(
+  entries: ReadonlyArray<unknown>,
+  changedPaths: ReadonlySet<string> = new Set(),
+): GitLabMergeRequestPatch {
   const sections: string[] = [];
   const withheldPaths: string[] = [];
+  const unclearPaths: string[] = [];
   let truncated = false;
   for (const entry of entries) {
     const file = decodeDiffEntry(entry);
@@ -1094,9 +1103,24 @@ function mergeRequestPatch(entries: ReadonlyArray<unknown>): GitLabMergeRequestP
     }
     const value = file.value;
     const hunks = value.diff ?? "";
-    if (hunks.length === 0 && (value.too_large === true || value.collapsed === true)) {
+    // An empty file added or removed, a pure rename and a mode change have no diff either.
+    const explainsEmptyDiff =
+      value.new_file === true ||
+      value.deleted_file === true ||
+      value.renamed_file === true ||
+      (value.a_mode && value.b_mode && value.a_mode !== value.b_mode);
+    // GitLab before 18.4 does not say that it withheld a diff.
+    const unflagged = value.too_large == null && value.collapsed == null;
+    const withheld =
+      hunks.length === 0 &&
+      (value.too_large === true ||
+        value.collapsed === true ||
+        (unflagged && (!explainsEmptyDiff || changedPaths.has(value.new_path))));
+    if (withheld) {
       truncated = true;
       withheldPaths.push(value.new_path);
+    } else if (hunks.length === 0 && unflagged) {
+      unclearPaths.push(value.new_path);
     }
     const { from, to } = diffHeaderPaths(value);
     const header = [
@@ -1113,7 +1137,7 @@ function mergeRequestPatch(entries: ReadonlyArray<unknown>): GitLabMergeRequestP
       ...(value.renamed_file === true
         ? [
             // GitLab has no similarity score; Pierre needs this header to keep the rename.
-            `similarity index ${hunks.length > 0 || value.too_large === true || value.collapsed === true ? 0 : 100}%`,
+            `similarity index ${hunks.length > 0 || withheld ? 0 : 100}%`,
             `rename from ${quoteGitPatchPath(value.old_path)}`,
             `rename to ${quoteGitPatchPath(value.new_path)}`,
           ]
@@ -1128,6 +1152,7 @@ function mergeRequestPatch(entries: ReadonlyArray<unknown>): GitLabMergeRequestP
     truncated,
     rawCount: entries.length,
     withheldPaths,
+    unclearPaths,
   };
 }
 
