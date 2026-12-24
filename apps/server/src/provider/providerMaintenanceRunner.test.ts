@@ -42,6 +42,7 @@ import * as ProviderAutoUpdate from "./ProviderAutoUpdate.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
+import * as InstallerProcess from "./installerProcess.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import { machineHasWork, workLease } from "./providerMaintenanceCommandCoordinator.ts";
 import * as ProviderMaintenanceRunner from "./providerMaintenanceRunner.ts";
@@ -285,7 +286,34 @@ const makeTestRunner = (
   },
   latestVersions: Layer.Layer<ProviderLatestVersions.ProviderLatestVersions> = ProviderLatestVersions.layer,
   providerSessions: Layer.Layer<ProviderSessionManager.ProviderSessionManagerV2> = layerNoOpenSessions,
+  installer: typeof InstallerProcess.spawnInstaller | null = null,
 ) => {
+  // Tests describe the installer through Effect's spawner; installerProcess.test.ts runs real ones.
+  const layerInstallerSpawner = Layer.effect(
+    InstallerProcess.InstallerSpawner,
+    Effect.gen(function* () {
+      if (installer !== null) return installer;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      return (input: InstallerProcess.InstallerCommand) =>
+        spawner
+          .spawn(
+            ChildProcess.make(input.command, input.args, {
+              shell: input.shell,
+              env: input.env,
+              extendEnv: true,
+            }),
+          )
+          .pipe(
+            Effect.map((handle) => ({
+              pid: Number(handle.pid),
+              stdout: handle.stdout,
+              stderr: handle.stderr,
+              exitCode: Effect.map(handle.exitCode, Number),
+              cleanUp: handle.kill().pipe(Effect.ignore),
+            })),
+          );
+    }),
+  );
   const readManifest = Effect.sync(() => (typeof manifest === "function" ? manifest() : manifest));
   return Layer.build(
     ProviderMaintenanceRunner.layer.pipe(
@@ -301,6 +329,7 @@ const makeTestRunner = (
           }),
           latestVersions,
           providerSessions,
+          layerInstallerSpawner,
           NodeFileSystem.layer,
           // Layers memoize by reference, so a test that provides the gate shares it.
           ProviderInstallationGate.layer,
@@ -1277,20 +1306,29 @@ describe("providerMaintenanceRunner", () => {
     () =>
       Effect.gen(function* () {
         const { registry } = yield* makeRegistry(baseProvider);
-        const updater = yield* makeTestRunner({
-          ...registry,
-          getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
-            Effect.succeed({
-              ...lifecycleFor(provider),
-              update: {
-                command: "codex update",
-                executable: "/bin/sh",
-                // An open pipe here would block a CLI that reads stdin until the update times out.
-                args: ["-c", "[ -c /dev/stdin ] || { echo 'stdin is an open pipe' >&2; exit 1; }"],
-                lockKey: "codex-native",
-              },
-            }),
-        });
+        const updater = yield* makeTestRunner(
+          {
+            ...registry,
+            getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
+              Effect.succeed({
+                ...lifecycleFor(provider),
+                update: {
+                  command: "codex update",
+                  executable: "/bin/sh",
+                  // An open pipe here would block a CLI that reads stdin until the update times out.
+                  args: [
+                    "-c",
+                    "[ -c /dev/stdin ] || { echo 'stdin is an open pipe' >&2; exit 1; }",
+                  ],
+                  lockKey: "codex-native",
+                },
+              }),
+          },
+          undefined,
+          undefined,
+          undefined,
+          InstallerProcess.spawnInstaller,
+        );
 
         const result = yield* updater.updateProvider(CODEX_DRIVER);
         // The registry reports no new version, so a command that exits 0 ends as "unchanged".

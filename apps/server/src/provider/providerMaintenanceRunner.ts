@@ -23,10 +23,10 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { HttpClient } from "effect/http";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as NodeUtil from "node:util";
 
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as InstallerProcess from "./installerProcess.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
@@ -128,7 +128,7 @@ const needsOpenCodeServerRestart = (providers: ReadonlyArray<ServerProvider>) =>
 
 const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceRunner.runCommand")(
   function* (input: {
-    readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
+    readonly spawn: Context.Service.Shape<typeof InstallerProcess.InstallerSpawner>;
     readonly fileSystem: FileSystem.FileSystem;
     readonly command: string;
     readonly args: ReadonlyArray<string>;
@@ -168,15 +168,13 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
         const env = { env: environment, extendEnv: true };
         // Windows batch shims require shell dispatch through resolveSpawnCommand.
         const resolved = yield* resolveSpawnCommand(input.command, input.args, env);
-        const child = yield* input.spawner
-          .spawn(
-            ChildProcess.make(resolved.command, resolved.args, {
-              shell: resolved.shell,
-              // Nothing answers an update command, so one that reads stdin must see EOF, not wait.
-              stdin: "ignore",
-              ...env,
-            }),
-          )
+        const child = yield* input
+          .spawn({
+            command: resolved.command,
+            args: resolved.args,
+            shell: resolved.shell,
+            env: environment,
+          })
           .pipe(
             Effect.mapError(
               (cause) =>
@@ -186,7 +184,7 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
                 }),
             ),
           );
-        yield* Effect.addFinalizer(() => child.kill().pipe(Effect.ignore));
+        yield* Effect.addFinalizer(() => child.cleanUp);
 
         const pendingProgress = yield* Ref.make<string | null>(null);
         const onProgress = input.onProgress;
@@ -241,7 +239,7 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
         return {
           stdout: stdout.text,
           stderr: stderr.text,
-          exitCode: Number(exitCode),
+          exitCode,
           stdoutTruncated: stdout.truncated,
           stderrTruncated: stderr.truncated,
         } satisfies ProviderMaintenanceCommandResult;
@@ -409,7 +407,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const fileSystem = yield* FileSystem.FileSystem;
   const manifestService = yield* ModelManifest.ModelManifest;
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const spawn = yield* InstallerProcess.InstallerSpawner;
   const httpClient = yield* HttpClient.HttpClient;
   const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
   const serviceScope = yield* Effect.scope;
@@ -420,7 +418,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
     onProgress: (line: string) => Effect.Effect<void>,
   ) =>
     runProviderMaintenanceCommandWithSpawner({
-      spawner,
+      spawn,
       fileSystem,
       command: update.executable,
       args: update.args,
