@@ -2,6 +2,7 @@
 
 T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り込んだ変更を [upstream-ledger/](upstream-ledger/) に記録する。取り込みとマイグレーションの基本ルールは [CONTRIBUTING.md](../../CONTRIBUTING.md#3-コミットと本家からの取り込み) を参照。
 
+- [#5・#64 OMP のサブエージェントの表示と、残っていた確認](upstream-ledger/syy3-5.md)
 - [#40 送信ショートカットと添付のパス挿入、他ホストの新規スレッドリンク](upstream-ledger/40.md)
 - [#41 オフラインになりやすいマシンを待たない同期](upstream-ledger/41.md)
 - [#44 最近のスレッド検索履歴と未使用ナビ項目の非表示](upstream-ledger/44.md)
