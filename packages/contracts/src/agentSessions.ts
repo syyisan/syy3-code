@@ -1,5 +1,11 @@
 import * as Schema from "effect/Schema";
-import { IsoDateTime, NonNegativeInt, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  IsoDateTime,
+  NonNegativeInt,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
 export const AgentSessionSource = Schema.Literals(["claudeAgent", "codex", "pi"]);
@@ -37,6 +43,8 @@ export const AgentSessionProjectCandidate = Schema.Struct({
   threadCount: NonNegativeInt,
   lastActiveAt: Schema.NullOr(IsoDateTime),
   alreadyImported: Schema.Boolean,
+  // Imported threads the user deleted. Absent on servers that cannot restore them.
+  deletedThreadCount: Schema.optionalKey(NonNegativeInt),
   git: Schema.optionalKey(Schema.NullOr(AgentSessionProjectGit)),
 });
 export type AgentSessionProjectCandidate = typeof AgentSessionProjectCandidate.Type;
@@ -77,6 +85,51 @@ export const AgentSessionImportResult = Schema.Struct({
   skippedCount: NonNegativeInt,
 });
 export type AgentSessionImportResult = typeof AgentSessionImportResult.Type;
+
+export const AgentSessionListDeletedInput = Schema.Struct({ projectId: ProjectId });
+export type AgentSessionListDeletedInput = typeof AgentSessionListDeletedInput.Type;
+
+/** A deleted import whose transcript is still there; the title is read from that transcript. */
+export const AgentSessionDeletedThread = Schema.Struct({
+  threadId: ThreadId,
+  provider: AgentSessionSource,
+  title: Schema.String,
+  updatedAt: IsoDateTime,
+});
+export type AgentSessionDeletedThread = typeof AgentSessionDeletedThread.Type;
+
+export const AgentSessionListDeletedResult = Schema.Struct({
+  threads: Schema.Array(AgentSessionDeletedThread),
+});
+export type AgentSessionListDeletedResult = typeof AgentSessionListDeletedResult.Type;
+
+export const AgentSessionRestoreInput = Schema.Struct({
+  projectId: ProjectId,
+  threadId: ThreadId,
+});
+export type AgentSessionRestoreInput = typeof AgentSessionRestoreInput.Type;
+
+export const AgentSessionRestoreResult = Schema.Struct({ threadId: ThreadId });
+export type AgentSessionRestoreResult = typeof AgentSessionRestoreResult.Type;
+
+const RESTORE_FAILURES = {
+  "not-deleted": "is not a deleted import of this project",
+  "transcript-missing": "has no recent transcript to restore from",
+  "still-deleting": "is still being deleted, or a fork still shows it",
+  "in-use": "belongs to a session another thread already uses",
+} as const;
+
+export class AgentSessionRestoreError extends Schema.TaggedError<AgentSessionRestoreError>()(
+  "AgentSessionRestoreError",
+  {
+    threadId: ThreadId,
+    reason: Schema.Literals(["not-deleted", "transcript-missing", "still-deleting", "in-use"]),
+  },
+) {
+  override get message(): string {
+    return `Thread '${this.threadId}' ${RESTORE_FAILURES[this.reason]}.`;
+  }
+}
 
 export class AgentSessionScanError extends Schema.TaggedError<AgentSessionScanError>()(
   "AgentSessionScanError",

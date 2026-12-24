@@ -3346,7 +3346,12 @@ export const layerWsRpc = (
           ).pipe(Effect.andThen(taskFolders.layoutCommands(input.projectId))),
         [WS_METHODS.attachmentsCreateUploadUrl]: (input) => issueAttachmentUploadUrl(input),
         [WS_METHODS.attachmentsDelete]: (input) => deletePendingAttachment(input.attachmentId),
-        [WS_METHODS.agentSessionsScan]: () => agentSessionScanner.scan,
+        [WS_METHODS.agentSessionsScan]: () =>
+          agentSessionScanner.scan.pipe(Effect.flatMap(agentSessionImporter.countDeletedThreads)),
+        [WS_METHODS.agentSessionsListDeleted]: (input) =>
+          agentSessionImporter.listDeletedThreads(input.projectId),
+        [WS_METHODS.agentSessionsRestore]: (input) =>
+          agentSessionImporter.restoreDeletedThread(input),
         [WS_METHODS.agentSessionsImport]: (input) =>
           agentSessionImporter.importRecentAgentThreads(input),
         [WS_METHODS.assetsCreateUrl]:
