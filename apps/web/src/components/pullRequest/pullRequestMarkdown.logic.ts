@@ -9,6 +9,7 @@ import {
 } from "@t3tools/client-runtime/pull-request-markdown";
 import {
   markdownReferenceDefinitions,
+  markdownTree,
   wordsHast,
   type MarkdownExtensions,
 } from "~/markdown/wordsHast";
@@ -89,35 +90,75 @@ export const PREVIEW_BLOCK_TAGS = new Set([
   "ul",
 ]);
 
-function commentPreviewText(node: Nodes): string {
-  if (node.type === "text") return node.value;
-  if (node.type === "element" && node.tagName === "img") {
-    // An inline image separates the words around it.
-    return typeof node.properties.alt === "string" ? ` ${node.properties.alt} ` : " ";
+function commentPreviewText(tree: Nodes): string {
+  const words: string[] = [];
+  // A loop, not recursion: raw HTML can nest deeper than the call stack. A string is a separator.
+  const pending: Array<Nodes | string> = [tree];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (typeof node === "string") {
+      words.push(node);
+      continue;
+    }
+    if (node.type === "text") {
+      words.push(node.value);
+      continue;
+    }
+    if (node.type === "element" && node.tagName === "img") {
+      // An inline image separates the words around it.
+      words.push(typeof node.properties.alt === "string" ? ` ${node.properties.alt} ` : " ");
+      continue;
+    }
+    // A task list item keeps whether it is done, as the expanded comment shows.
+    if (
+      node.type === "element" &&
+      node.tagName === "input" &&
+      node.properties.type === "checkbox"
+    ) {
+      words.push(node.properties.checked ? "[x]" : "[ ]");
+      continue;
+    }
+    if (!("children" in node)) continue;
+    // Footnote markers and the footnote list are not part of the comment's prose.
+    if (
+      node.type === "element" &&
+      (node.properties.dataFootnotes !== undefined || node.properties.dataFootnoteRef !== undefined)
+    )
+      continue;
+    // Like copied text: 10<sup>6</sup> is not 106, and a linked footnote inside stays as it is.
+    if (node.type === "element" && node.children.every((child) => child.type === "text")) {
+      const scripted = scriptNumber(
+        node.tagName,
+        node.children.map((child) => child.value).join(""),
+      );
+      if (scripted !== null) {
+        words.push(scripted);
+        continue;
+      }
+    }
+    if (node.type === "element" && PREVIEW_BLOCK_TAGS.has(node.tagName)) {
+      words.push(" ");
+      pending.push(" ");
+    }
+    for (let index = node.children.length - 1; index >= 0; index--) {
+      pending.push(node.children[index]!);
+    }
   }
-  // A task list item keeps whether it is done, as the expanded comment shows.
-  if (node.type === "element" && node.tagName === "input" && node.properties.type === "checkbox") {
-    return node.properties.checked ? "[x]" : "[ ]";
+  return words.join("");
+}
+
+function previewTree(body: string, options: typeof PREVIEW_MARKDOWN): Nodes {
+  try {
+    return wordsHast(body, options);
+  } catch (error) {
+    // The chat's own passes recurse, so HTML nested past the call stack is read without them.
+    if (error instanceof RangeError) return markdownTree(body);
+    throw error;
   }
-  if (!("children" in node)) return "";
-  // Footnote markers and the footnote list are not part of the comment's prose.
-  if (
-    node.type === "element" &&
-    (node.properties.dataFootnotes !== undefined || node.properties.dataFootnoteRef !== undefined)
-  )
-    return "";
-  const text = node.children.map(commentPreviewText).join("");
-  // Like copied text: 10<sup>6</sup> is not 106, and a linked footnote inside stays as it is.
-  if (node.type === "element" && node.children.every((child) => child.type === "text")) {
-    const scripted = scriptNumber(node.tagName, text);
-    if (scripted !== null) return scripted;
-  }
-  return node.type === "element" && PREVIEW_BLOCK_TAGS.has(node.tagName) ? ` ${text} ` : text;
 }
 
 export function pullRequestCommentPreview(body: string, provider: string): string {
   const options = sourceControlClients.get(provider).githubEmoji
     ? EMOJI_PREVIEW_MARKDOWN
     : PREVIEW_MARKDOWN;
-  return commentPreviewText(wordsHast(body, options)).replace(/\s+/gu, " ").trim();
+  return commentPreviewText(previewTree(body, options)).replace(/\s+/gu, " ").trim();
 }
