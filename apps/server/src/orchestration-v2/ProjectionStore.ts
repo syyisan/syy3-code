@@ -5579,7 +5579,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 -- Megabytes on a long thread, and projectContextHandoffForWire drops them.
                 SELECT json_replace(
                   json_remove(payload_json, '$.history', '$.delivery.omittedItemIds', '$.delivery.runId'),
-                  '$.delivery.itemIds', json('[]')
+                  '$.summaryText', '', '$.delivery.itemIds', json('[]')
                 ) AS payload_json
                 FROM orchestration_v2_projection_context_handoffs AS handoff
                 WHERE handoff.thread_id = ${threadId}
