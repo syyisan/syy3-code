@@ -18,7 +18,7 @@ const layer = Layer.fresh(
 
 const found = Effect.fn("found")(function* (query: string) {
   const { search } = yield* ThreadSearch.ThreadSearch;
-  return (yield* search({ query })).matches.map((match) => match.messageId);
+  return (yield* search({ query })).matches.map((match) => String(match.messageId));
 });
 
 const stored = Effect.gen(function* () {
