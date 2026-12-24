@@ -210,6 +210,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#92 スレッドの移動と履歴ナビゲーション](upstream-ledger/syy3-92.md)
 - [#791 引用へ移動した後の「最後へ移動」](upstream-ledger/syy3-791.md)
 - [#104 バックグラウンドのコンテキスト圧縮](upstream-ledger/syy3-104.md)
+- [#46 ACP v1 の型を schema-v1.35.0 へ更新](upstream-ledger/syy3-46.md)
 
 ## 台帳の書き方
 
