@@ -302,51 +302,51 @@ describe("buildThreadActionItems", () => {
   });
 
   it.each([
-    { query: "schema check", whole: "Schema check", partial: "Schema for the check run" },
-    { query: "検索の一致", whole: "検索の一致", partial: "検索の一致と順位の表示" },
+    { query: "schema check", partial: "Schema for the check run" },
+    { query: "検索 一致", partial: "検索の順位と一致の表示" },
   ])(
-    "lists an exact message phrase below a whole name and above weaker matches for $query",
-    ({ query, whole, partial }) => {
-      const items = buildThreadActionItems({
+    "keeps every row in place when a late message match holds $query as typed",
+    ({ query, partial }) => {
+      const action = {
+        kind: "action" as const,
+        value: "action:schema",
+        searchTerms: [`Open ${query} settings`],
+        title: `Open ${query} settings`,
+        icon: null,
+        run: async () => undefined,
+      };
+      const [listed, open, phrase] = buildThreadActionItems({
         threads: [
-          makeThread({ id: ThreadId.make("partial"), title: partial }),
-          makeThread({ id: ThreadId.make("whole"), title: whole }),
+          makeThread({ id: ThreadId.make("listed"), title: partial }),
+          makeThread({ id: ThreadId.make("open"), title: query }),
           makeThread({ id: ThreadId.make("phrase"), title: "Other work" }),
-          makeThread({ id: ThreadId.make("words"), title: "More work" }),
         ],
         projectByKey: new Map(),
         icon: null,
         runThread: async () => undefined,
       });
-      const matched = (index: number, quality: number, matchedQuery = query) => ({
-        ...items[index]!,
-        threadContentMatch: {
-          source: "user" as const,
-          snippet: query,
-          query: matchedQuery,
-          quality,
-        },
-      });
-      const filter = (threadMessageItems: typeof items) =>
+      // The open thread's row: Enter on it goes nowhere.
+      const threadSearchItems = [listed!, { ...open!, secondary: true }];
+      const values = (threadMessageItems: ReadonlyArray<typeof phrase & {}>) =>
         filterCommandPaletteGroups({
-          activeGroups: [],
-          query: `${query} `,
+          activeGroups: [{ value: "actions", label: "Actions", items: [action] }],
+          query,
           isInSubmenu: false,
           projectSearchItems: [],
-          threadSearchItems: items,
+          threadSearchItems,
           threadMessageItems,
-        }).map((group) => [group.label, group.items.map((item) => item.value.split(":").at(-1))]);
+        }).flatMap((group) => group.items.map((item) => item.value));
 
-      expect(filter([matched(2, 1.5), matched(3, 1)])).toEqual([
-        ["Threads", ["whole"]],
-        ["In messages", ["phrase"]],
-        ["Threads", ["partial"]],
-        ["In messages", ["words"]],
-      ]);
-      // A phrase found for an earlier query says nothing about this one.
-      expect(filter([matched(2, 1.5, "older"), matched(3, 1)])).toEqual([
-        ["Threads", ["whole", "partial"]],
-        ["In messages", ["phrase", "words"]],
+      const before = values([]);
+      expect(before).toHaveLength(3);
+      expect(before[0]).not.toBe(open!.value);
+      const heldAsTyped = (item: typeof phrase & {}) => ({
+        ...item,
+        threadContentMatch: { source: "user" as const, snippet: query, query, quality: 1.25 },
+      });
+      expect(values([heldAsTyped(phrase!), heldAsTyped(listed!)])).toEqual([
+        ...before,
+        phrase!.value,
       ]);
     },
   );

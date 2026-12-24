@@ -637,7 +637,8 @@ describe("rankMessageMatches", () => {
     const titled = new Map([...subjects, ["c-titled", thread("Needle cleanup")]]);
     expect(
       rankMessageMatches(
-        [{ key: "c-titled", quality: 1 }, ...matches],
+        // A phrase written as typed (1.25) takes no row either.
+        [{ key: "c-titled", quality: 1.25 }, ...matches],
         (match) => titled.get(match.key),
         "needle",
         NOW,
