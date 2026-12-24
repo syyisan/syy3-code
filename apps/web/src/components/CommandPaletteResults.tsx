@@ -117,6 +117,7 @@ function commandPaletteRowsAreEqual(previous: CommandPaletteRow, next: CommandPa
 interface CommandPaletteVirtualizedResultsProps extends Omit<CommandPaletteResultsProps, "groups"> {
   rows: ReadonlyArray<CommandPaletteRow>;
   listRef: RefObject<LegendListRef | null>;
+  onHoverItem?: (value: string) => void;
 }
 
 /** Pass flat items with virtualized to Command, scroll highlights via listRef, and handle Enter for
@@ -125,6 +126,7 @@ export function CommandPaletteVirtualizedResults(props: CommandPaletteVirtualize
   const { listRef } = props;
   // The palette rebuilds its handler every render; a stable one keeps rows from re-rendering.
   const onExecuteItem = useStableCallback(props.onExecuteItem);
+  const onHoverItem = useStableCallback((value: string) => props.onHoverItem?.(value));
   const [scrollFade, setScrollFade] = useState({ top: false, bottom: false });
   const updateScrollFade = () => {
     const metrics = listRef.current?.getState();
@@ -172,6 +174,7 @@ export function CommandPaletteVirtualizedResults(props: CommandPaletteVirtualize
               isActive={props.highlightedItemValue === row.item.value}
               isPending={props.pendingItemValue === row.item.value}
               onExecuteItem={onExecuteItem}
+              onHoverItem={onHoverItem}
             />
           )
         }
@@ -230,35 +233,51 @@ function ThreadRowContext({
   ) : null;
 }
 
+function CommandPaletteResultContent({
+  item,
+  descriptionBelow = item.descriptionBelow,
+}: {
+  item: CommandPaletteActionItem | CommandPaletteSubmenuItem;
+  descriptionBelow?: boolean | undefined;
+}) {
+  const inlineDescription =
+    item.description && !item.threadContentMatch && !item.matchHint && !descriptionBelow
+      ? item.description
+      : null;
+  const secondLine = inlineDescription ? null : item.threadContentMatch ? (
+    <ThreadSearchMatchExcerpt match={item.threadContentMatch} />
+  ) : !item.description ? null : item.matchHint ? (
+    <SearchMatchHintLine hint={item.matchHint} />
+  ) : (
+    <span className="min-w-0 text-muted-foreground/70 text-xs">{item.description}</span>
+  );
+  return (
+    <>
+      <CommandPaletteTitleIcon>{item.icon}</CommandPaletteTitleIcon>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex min-w-0 items-center gap-1.5 text-sm text-foreground">
+          {item.titleLeadingContent}
+          <CommandPaletteTitle item={item} />
+          {inlineDescription ? (
+            <span className="min-w-0 max-w-[45%] shrink-0 truncate text-muted-foreground/70 text-xs">
+              {inlineDescription}
+            </span>
+          ) : null}
+          {secondLine ? <ThreadRowContext item={item} /> : null}
+        </span>
+        {secondLine}
+      </span>
+    </>
+  );
+}
+
 function DisabledCommandPaletteResultRow(props: {
   item: CommandPaletteActionItem | CommandPaletteSubmenuItem;
 }) {
   return (
     <div className="flex min-h-8 select-none items-center gap-2 rounded-sm px-2 py-1.5 text-base opacity-64 sm:min-h-7 sm:text-sm">
-      <CommandPaletteTitleIcon>{props.item.icon}</CommandPaletteTitleIcon>
-      {props.item.description || props.item.threadContentMatch ? (
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="flex min-w-0 items-center gap-1.5 text-sm text-foreground">
-            {props.item.titleLeadingContent}
-            <CommandPaletteTitle item={props.item} />
-            <ThreadRowContext item={props.item} />
-          </span>
-          {props.item.threadContentMatch ? (
-            <ThreadSearchMatchExcerpt match={props.item.threadContentMatch} />
-          ) : props.item.matchHint ? (
-            <SearchMatchHintLine hint={props.item.matchHint} />
-          ) : props.item.description ? (
-            <span className="min-w-0 text-muted-foreground/70 text-xs">
-              {props.item.description}
-            </span>
-          ) : null}
-        </span>
-      ) : (
-        <span className="flex min-w-0 flex-1 items-center gap-1.5 text-sm text-foreground">
-          {props.item.titleLeadingContent}
-          <CommandPaletteTitle item={props.item} />
-        </span>
-      )}
+      {/* A disabled row's description says why; keep all of it. */}
+      <CommandPaletteResultContent item={props.item} descriptionBelow />
       {props.item.titleTrailingContent}
     </div>
   );
@@ -271,9 +290,14 @@ const CommandPaletteResultRow = memo(function CommandPaletteResultRow(props: {
   isPending?: boolean;
   keybindings: ResolvedKeybindingsConfig;
   onExecuteItem: (item: CommandPaletteActionItem | CommandPaletteSubmenuItem) => void;
+  onHoverItem?: (value: string) => void;
 }) {
   const shortcutLabel = props.item.shortcutCommand
-    ? shortcutLabelForCommand(props.keybindings, props.item.shortcutCommand)
+    ? shortcutLabelForCommand(
+        props.keybindings,
+        props.item.shortcutCommand,
+        props.item.shortcutContext && { context: props.item.shortcutContext },
+      )
     : null;
 
   return (
@@ -295,6 +319,10 @@ const CommandPaletteResultRow = memo(function CommandPaletteResultRow(props: {
           );
         }
       }}
+      // Base UI reports no hover on the row it already highlights, which can differ from the active row.
+      onMouseMove={() => {
+        if (!props.isActive) props.onHoverItem?.(props.item.value);
+      }}
       onMouseDown={(event) => {
         event.preventDefault();
       }}
@@ -302,30 +330,7 @@ const CommandPaletteResultRow = memo(function CommandPaletteResultRow(props: {
         props.onExecuteItem(props.item);
       }}
     >
-      <CommandPaletteTitleIcon>{props.item.icon}</CommandPaletteTitleIcon>
-      {props.item.description || props.item.threadContentMatch ? (
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="flex min-w-0 items-center gap-1.5 text-sm text-foreground">
-            {props.item.titleLeadingContent}
-            <CommandPaletteTitle item={props.item} />
-            <ThreadRowContext item={props.item} />
-          </span>
-          {props.item.threadContentMatch ? (
-            <ThreadSearchMatchExcerpt match={props.item.threadContentMatch} />
-          ) : props.item.matchHint ? (
-            <SearchMatchHintLine hint={props.item.matchHint} />
-          ) : props.item.description ? (
-            <span className="min-w-0 text-muted-foreground/70 text-xs">
-              {props.item.description}
-            </span>
-          ) : null}
-        </span>
-      ) : (
-        <span className="flex min-w-0 flex-1 items-center gap-1.5 text-sm text-foreground">
-          {props.item.titleLeadingContent}
-          <CommandPaletteTitle item={props.item} />
-        </span>
-      )}
+      <CommandPaletteResultContent item={props.item} />
       {props.item.titleTrailingContent}
       {props.isPending ? (
         <span className="inline-flex shrink-0">
@@ -338,6 +343,7 @@ const CommandPaletteResultRow = memo(function CommandPaletteResultRow(props: {
           pinned={props.item.pin.pinned}
           onToggle={props.item.pin.toggle}
           shortcutLabel={shortcutLabelForCommand(props.keybindings, "thread.pin")}
+          active={props.isActive}
         />
       ) : null}
       {props.item.timestamp ? (

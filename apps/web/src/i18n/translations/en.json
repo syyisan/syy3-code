@@ -2925,7 +2925,6 @@
   "fcf482cda9bf739f": "Auto-settle behavior",
   "39eb35d54cacd314": "Follow settings",
   "65e3725b1c46b314": "Never",
-  "4bbe9b821de91d9d": "Thread",
   "f053d7461b8ecce5": "Thread ID",
   "70399412ec5a7026": "Archive thread",
   "95184480a503090c": "Delete",
@@ -13875,5 +13874,6 @@
   "8f9a7ffd7b224c5c": "Send again once they appear in the draft.",
   "7a3e1434021a96ad": "Owner",
   "caaba3154aaea948": "Issue",
-  "49bebc42afdc9546": "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again."
+  "cf3b3edcc97810fb": "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
+  "6fa081a65a3eed5a": "Copy other"
 }

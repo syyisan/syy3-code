@@ -76,7 +76,11 @@ function CommandDialogPopup({
   onBackdropPointerDown?: React.PointerEventHandler<HTMLDivElement>;
 }) {
   const popupRef = useRef<HTMLDivElement>(null);
-  const searchInput = () => popupRef.current?.querySelector("input");
+  // Skip disabled inputs and Autocomplete's hidden sync input so Base UI focuses the popup.
+  const searchInput = () =>
+    popupRef.current?.querySelector<HTMLInputElement>(
+      'input:not(:disabled):not([aria-hidden="true"])',
+    );
   return (
     <CommandDialogPortal>
       <CloseOpenPopups />
@@ -228,7 +232,7 @@ function CommandItem({
         active &&
           (activeTone === "muted"
             ? "bg-foreground/[0.09]! text-foreground!"
-            : "bg-accent! text-accent-foreground!"),
+            : "bg-accent! text-accent-foreground! dark:not-forced-colors:bg-foreground/8! dark:not-forced-colors:text-foreground!"),
         className,
       )}
       data-active={active || undefined}

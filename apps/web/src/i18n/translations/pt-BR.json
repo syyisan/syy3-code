@@ -2925,7 +2925,6 @@
   "fcf482cda9bf739f": "Comportamento da conclusão automática",
   "39eb35d54cacd314": "Seguir as configurações",
   "65e3725b1c46b314": "Nunca",
-  "4bbe9b821de91d9d": "Thread",
   "f053d7461b8ecce5": "ID da thread",
   "70399412ec5a7026": "Arquivar thread",
   "95184480a503090c": "Excluir",
@@ -13864,5 +13863,6 @@
   "8f9a7ffd7b224c5c": "Envie novamente quando elas aparecerem no rascunho.",
   "7a3e1434021a96ad": "Proprietário",
   "caaba3154aaea948": "Issue",
-  "49bebc42afdc9546": "O nome desta pasta termina com um caractere em branco que os caminhos de projeto não podem manter. Renomeie a pasta e selecione-a novamente."
+  "cf3b3edcc97810fb": "O nome desta pasta termina com um caractere em branco que os caminhos de projeto não podem manter. Renomeie a pasta e selecione-a novamente.",
+  "6fa081a65a3eed5a": "Copiar outros"
 }
