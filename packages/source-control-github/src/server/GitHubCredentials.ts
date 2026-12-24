@@ -1,4 +1,3 @@
-import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { normalizeHost } from "@t3tools/source-control-core/server/pullRequestUtils";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
@@ -42,39 +41,7 @@ export interface GitHubCredential {
   readonly host: string;
   readonly token: Redacted.Redacted<string>;
   readonly source: GitHubCredentialSource;
-  /** The gh login the token belongs to, when gh named it. */
-  readonly account?: string;
   readonly fingerprint: string;
-}
-
-const SETTINGS = "Settings → Source control & issues";
-
-/** A GitHub login, with the underscore enterprise-managed ones carry. Tokens are longer. */
-const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
-
-/**
- * Which credential a refused request carried and how to change it, for errors an agent or user
- * reads. Built from the source and login only, never from the token.
- */
-export function credentialAccessHint(input: {
-  readonly host: string;
-  readonly source?: GitHubCredentialSource | undefined;
-  readonly account?: string | undefined;
-}): string {
-  const { host, source, account } = input;
-  const as = account === undefined ? "" : ` (account ${account})`;
-  switch (source) {
-    case "gh":
-      return `${APP_NAME} used ${account === undefined ? "the active gh account" : `the gh account ${account}`} for ${host}. If another account can see it, pick that account in ${SETTINGS}.`;
-    case "settings":
-      return `${APP_NAME} used the token saved in Settings for ${host}${as}. If another account can see it, replace the token in ${SETTINGS}.`;
-    case "env":
-      return `${APP_NAME} used the server's environment token for ${host}${as}, which outranks the account picked in ${SETTINGS}. If another account can see it, change or unset that token.`;
-    case "app":
-      return `${APP_NAME} used its ${GitHubClient.APP_SIGN_IN.appName} sign-in for ${host}${as}, which reaches only repositories where the app is installed. Change how ${APP_NAME} signs in under ${SETTINGS}.`;
-    case undefined:
-      return `If another GitHub account can see it, pick that account in ${SETTINGS}.`;
-  }
 }
 
 export class GitHubCliMissingError extends Schema.TaggedError<GitHubCliMissingError>()(
@@ -238,36 +205,6 @@ export const make = Effect.gen(function* () {
         ),
       );
 
-  /** The login gh uses for `host` when none is asked for, read from its config without a request. */
-  const activeAccount = (host: string) =>
-    process
-      .run({
-        operation: "GitHubCredentials.activeAccount",
-        command: "gh",
-        args: ["config", "get", "user", "--host", host],
-        cwd: workingDirectory,
-        env: { GH_DEBUG: "", GH_PROMPT_DISABLED: "1" },
-        timeoutMs: 3_000,
-        concurrency: GH_PROCESS_CONCURRENCY,
-      })
-      .pipe(
-        Effect.map((output) => output.stdout.trim()),
-        // Only an error names it, so a gh that cannot say leaves the credential usable.
-        Effect.orElseSucceed(() => ""),
-      );
-
-  // A named lookup can stall on a locked keyring. Let gh check its config first and
-  // drop the account label if the active login changes during the lookup.
-  const fromActive = Effect.fn("GitHubCredentials.fromActive")(function* (host: string) {
-    const login = yield* activeAccount(host);
-    const token = yield* fromGh(host, undefined);
-    const account =
-      LOGIN.test(login) && login !== token && (yield* activeAccount(host)) === login
-        ? login
-        : undefined;
-    return { token, account };
-  });
-
   const readSettings = (settings: ServerSettings) =>
     readSourceControlHostSettings(
       GitHubClient.settings,
@@ -299,20 +236,18 @@ export const make = Effect.gen(function* () {
   const lookup = Effect.fn("GitHubCredentials.lookup")(function* (key: string) {
     const [host = key, choice] = key.split("\u0000");
     const fromEnv = environmentToken(host, environment);
-    const { token, account } =
-      fromEnv !== null
-        ? { token: fromEnv, account: undefined }
-        : choice === undefined
-          ? yield* fromActive(host)
-          : yield* fromGh(host, choice).pipe(
-              Effect.map((token) => ({ token, account: choice as string | undefined })),
-              Effect.catchTags({ GitHubNotSignedInError: () => fromActive(host) }),
-            );
+    const token =
+      fromEnv ??
+      (yield* fromGh(host, choice).pipe(
+        Effect.catchTags({
+          GitHubNotSignedInError: (error) =>
+            choice === undefined ? Effect.fail(error) : fromGh(host, undefined),
+        }),
+      ));
     return {
       host,
       token: Redacted.make(token),
       source: fromEnv !== null ? "env" : "gh",
-      ...(account === undefined ? {} : { account }),
       fingerprint: yield* fingerprintOf(host, token),
     } satisfies GitHubCredential;
   });
