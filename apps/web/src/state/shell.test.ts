@@ -13,12 +13,13 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   allEnvironmentShellsBootstrappedAtom,
+  allReachableShellsLiveAtom,
   createAllEnvironmentProjectSnapshotsReadyAtom,
   expectsPrimaryEnvironment,
   environmentShell,
 } from "./shell";
 import { environmentCatalog } from "../connection/catalog";
-import { environmentUnreachableAtom } from "./presentation";
+import { environmentSummaries, environmentUnreachableAtom } from "./presentation";
 import { defaultProjectFallbackReadyAtom } from "./projects";
 
 const LOCAL = EnvironmentId.make("local");
@@ -266,5 +267,72 @@ describe("all environment shells bootstrapped", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("startup beside a machine that is often offline", () => {
+  const LAPTOP = REMOTE;
+
+  /** Startup readiness with the local machine live and the laptop as given. */
+  function startup(input: {
+    readonly phase: SupervisorConnectionState["phase"];
+    readonly shell: EnvironmentShellState;
+    readonly leftOut: boolean;
+  }) {
+    const registry = AtomRegistry.make({
+      initialValues: [
+        [environmentCatalog.catalogAtom, AsyncResult.success(catalogState([LOCAL, LAPTOP]))],
+        [
+          environmentCatalog.stateAtom(LOCAL),
+          AsyncResult.success({ ...AVAILABLE_CONNECTION_STATE, phase: "connected" }),
+        ],
+        [
+          environmentCatalog.stateAtom(LAPTOP),
+          AsyncResult.success({
+            ...AVAILABLE_CONNECTION_STATE,
+            desired: true,
+            phase: input.phase,
+            attempt: 1,
+          }),
+        ],
+        [environmentShell.stateValueAtom(LOCAL), shellState("live")],
+        [environmentShell.stateValueAtom(LAPTOP), input.shell],
+        [environmentSummaries.leftOutEnvironmentIdsAtom, new Set(input.leftOut ? [LAPTOP] : [])],
+      ],
+    });
+    try {
+      return {
+        bootstrapped: registry.get(allEnvironmentShellsBootstrappedAtom),
+        settled: registry.get(allReachableShellsLiveAtom),
+      };
+    } finally {
+      registry.dispose();
+    }
+  }
+
+  it.each(["connecting", "backoff"] as const)("goes on without it while %s", (phase) => {
+    for (const shell of [shellState("empty"), shellState("cached"), shellState("synchronizing")]) {
+      expect(startup({ phase, shell, leftOut: true })).toEqual({
+        bootstrapped: true,
+        settled: true,
+      });
+    }
+    expect(startup({ phase, shell: shellState("empty"), leftOut: false })).toEqual({
+      bootstrapped: false,
+      settled: false,
+    });
+  });
+
+  it("reads its cached rows before going on", () => {
+    expect(startup({ phase: "connecting", shell: EMPTY_SHELL_STATE, leftOut: true })).toEqual({
+      bootstrapped: false,
+      settled: false,
+    });
+  });
+
+  it("waits for its fresh rows once it is back", () => {
+    const back = { phase: "connected", leftOut: false } as const;
+    expect(startup({ ...back, shell: shellState("synchronizing") }).settled).toBe(false);
+    expect(startup({ ...back, shell: shellState("live") }).settled).toBe(true);
   });
 });

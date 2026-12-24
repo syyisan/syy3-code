@@ -3,6 +3,7 @@ import {
   connectionProjectionPhase,
 } from "@t3tools/client-runtime/connection";
 import {
+  EMPTY_SHELL_STATE,
   createEnvironmentShellAtoms,
   createEnvironmentSnapshotAtom,
   createShellEnvironmentAtoms,
@@ -22,6 +23,7 @@ import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { isHostedStaticApp } from "../hostedPairing";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
+import { environmentSummaries } from "./presentation";
 
 export const shellEnvironment = createShellEnvironmentAtoms(connectionAtomRuntime);
 export const environmentShell = createEnvironmentShellAtoms(connectionAtomRuntime);
@@ -67,6 +69,17 @@ export const liveShellEnvironmentIdsAtom = Atom.make((get) => {
   return next;
 }).pipe(Atom.withLabel("web-live-shell-environment-ids"));
 
+/**
+ * Whether startup goes on without this machine: it is often offline, does not answer, and another
+ * machine can take its place. Its cached rows count, so the device cache is still read first.
+ */
+function isLeftOut(get: Atom.AtomContext, environmentId: EnvironmentId): boolean {
+  return (
+    get(environmentSummaries.leftOutEnvironmentIdsAtom).has(environmentId) &&
+    get(environmentShell.stateValueAtom(environmentId)) !== EMPTY_SHELL_STATE
+  );
+}
+
 export const allEnvironmentShellsBootstrappedAtom = Atom.make((get) => {
   const catalog = get(environmentCatalog.catalogValueAtom);
   if (!catalog.isReady || !catalogHasExpectedPrimary(catalog, expectsPrimaryEnvironment())) {
@@ -76,6 +89,7 @@ export const allEnvironmentShellsBootstrappedAtom = Atom.make((get) => {
     if (Option.isSome(get(environmentShell.stateValueAtom(environmentId)).snapshot)) {
       continue;
     }
+    if (isLeftOut(get, environmentId)) continue;
     const connection = AsyncResult.getOrElse(
       get(environmentCatalog.stateAtom(environmentId)),
       () => AVAILABLE_CONNECTION_STATE,
@@ -149,6 +163,7 @@ export const allReachableShellsLiveAtom = Atom.make((get) => {
   for (const environmentId of enabledEnvironmentIds(catalog)) {
     const shell = get(environmentShell.stateValueAtom(environmentId));
     if (shell.status === "live" && Option.isSome(shell.snapshot)) continue;
+    if (isLeftOut(get, environmentId)) continue;
     const state = AsyncResult.value(get(environmentCatalog.stateAtom(environmentId)));
     if (Option.isNone(state)) return false;
     const connection = state.value;
