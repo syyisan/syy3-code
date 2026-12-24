@@ -133,6 +133,8 @@ import {
   isPullRequestWatchTask,
   pendingBackgroundTurnItems,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - A sync hash of a short id needs no Crypto service.
+import * as NodeCrypto from "node:crypto";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -12485,12 +12487,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       owner.id,
       owner.rootNodeId,
     );
-    const adapter = yield* providerAdapters.get(run.providerInstanceId);
+    // A removed provider must not keep the caller from closing the task this one leaves.
+    const driver = yield* providerAdapters.get(run.providerInstanceId).pipe(
+      Effect.map((adapter) => adapter.driver),
+      Effect.catchIf(
+        (error) => !isStorageFailure(error),
+        () => Effect.succeed(template.driver),
+      ),
+    );
     const taskId = idAllocator.derive.delegatedTaskNode({ commandId: input.commandId });
     const task: OrchestrationV2Subagent = {
       ...template,
       createdBy: input.createdBy,
-      driver: adapter.driver,
+      driver,
       id: taskId,
       runId: owner.id,
       parentNodeId: owner.rootNodeId,
@@ -18433,6 +18442,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     const steerMessages = heldMessages.filter((message) => steers.has(message.id));
     if (steerMessages.length === 0) return true;
+    // Task ids embed the command id they came from, so repeated moves would grow it.
+    const taskDigest = NodeCrypto.createHash("sha256").update(task.id).digest("hex").slice(0, 16);
     return yield* threadDispatch.withLock(
       thread.id,
       Effect.gen(function* () {
@@ -18453,7 +18464,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             template: task,
             child: thread,
             run,
-            commandId: CommandId.make(`command:system:held-steer-task:${run.id}`),
+            // One steer can move again when a wake joins and then ends the task it moved to.
+            commandId: CommandId.make(`command:system:held-steer-task:${taskDigest}:${run.id}`),
             createdBy: message.createdBy,
             prompt: message.text,
             now: yield* DateTime.now,
