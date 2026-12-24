@@ -2081,6 +2081,10 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         const path = yield* Path.Path;
         const handoff = yield* HandoffGit.HandoffGit;
         const { laptop, box, outDir, root } = yield* repos;
+        // Git for Windows checks out links as files unless a config says otherwise.
+        for (const checkout of [laptop, box]) {
+          yield* sh(checkout, ["config", "core.symlinks", "true"]);
+        }
         yield* sh(laptop, ["checkout", "--quiet", "-b", "fix/force-added-links"]);
         yield* fileSystem.writeFileString(
           path.join(laptop, ".gitignore"),
