@@ -80,6 +80,13 @@ match in a folded file opens it. Escape closes the search. This shortcut is not
 configurable. A very large uncommitted diff loads its files as you scroll, and
 find only searches the files loaded so far.
 
+## Find in a rendered Markdown file
+
+With focus in the right panel or the file dialog that shows the file, press the `preview.find`
+shortcut (`mod+f` by default). Find searches the text as it is shown, including parts you have not
+scrolled to. Enter and `Shift+Enter` move between matches, and Escape closes the search. The
+composer, the file tree and other previews keep the shortcut for themselves.
+
 ## iPad
 
 With a hardware keyboard, use `Cmd+1` through `Cmd+9` to open the first nine
@@ -171,7 +178,8 @@ update an older server to enable it. Select **Retry** if a search fails. It defa
 `preview.find` (`mod+f` while a browser has focus) searches the open page in the desktop app. It
 is also in the browser's **⋮** menu and the command palette. A page that handles `mod+f` itself,
 such as a code editor, keeps its own find. Use the **⋮** menu to reach the browser's find there.
-Streamed browser tabs and syy3code in a web browser do not support it.
+Streamed browser tabs and syy3code in a web browser do not support it. The same command also
+searches [a rendered Markdown file](#find-in-a-rendered-markdown-file), on every client.
 
 ## Precedence
 

@@ -1,5 +1,6 @@
 import { type Canvas2D, createCanvas } from "~/lib/imageCanvas";
 import { encodeCanvas } from "~/lib/imageCompression";
+import { textDirection } from "~/textDirection";
 
 /*
  * Paints a rendered table onto a canvas from the layout the browser has already computed: one
@@ -64,9 +65,64 @@ interface Scope {
   /** Decorations propagate to descendant text without being inherited in computed style. */
   readonly decorations: readonly CSSStyleDeclaration[];
   readonly ellipsis: Ellipsis | null;
+  /** The numbers of the nearest list's items. */
+  readonly itemNumbers: ReadonlyMap<Element, number> | null;
+}
+
+const ROMAN_DIGITS = Object.entries({
+  m: 1000,
+  cm: 900,
+  d: 500,
+  cd: 400,
+  c: 100,
+  xc: 90,
+  l: 50,
+  xl: 40,
+  x: 10,
+  ix: 9,
+  v: 5,
+  iv: 4,
+  i: 1,
+});
+
+/** A list number as browsers read it: one that does not fit 32 bits is ignored. */
+function listNumber(attribute: string | null): number | null {
+  const number = Number.parseInt(attribute ?? "", 10);
+  return (number | 0) === number ? number : null;
+}
+
+function listItemNumbers(list: Element): ReadonlyMap<Element, number> {
+  const numbers = new Map<Element, number>();
+  let next = listNumber(list.getAttribute("start")) ?? 1;
+  for (const item of list.children) {
+    if (item.tagName !== "LI") continue;
+    next = listNumber(item.getAttribute("value")) ?? next;
+    numbers.set(item, next++);
+  }
+  return numbers;
+}
+
+/** The text of an ordered marker, for the list styles chat Markdown uses. */
+function orderedMarkerText(type: string, number: number): string | null {
+  if (type !== "decimal" && type !== "lower-alpha" && type !== "lower-roman") return null;
+  let text = "";
+  let rest = number;
+  if (type === "lower-alpha") {
+    for (; rest > 0; rest = Math.floor((rest - 1) / 26))
+      text = String.fromCharCode(97 + ((rest - 1) % 26)) + text;
+  } else if (type === "lower-roman" && number < 4000) {
+    for (const [digit, value] of ROMAN_DIGITS) for (; rest >= value; rest -= value) text += digit;
+  }
+  // Browsers also fall back to decimal outside a style's range.
+  return `${text || number}.`;
 }
 
 const PRESERVED_SPACES = /^(?:pre|pre-wrap|break-spaces)$/;
+// Arabic letters (plus tatweel) that join across soft line breaks, excluding right-joining-only and non-joining letters.
+const ARABIC_JOINS_LEFT =
+  /(?:(?![\u0621-\u0625\u0627\u0629\u062F-\u0632\u0648\u0671-\u0677\u0688-\u0699\u06C0\u06C3-\u06CB\u06CD\u06CF\u06D2\u06D3\u06D5\u06E5\u06E6\u06EE\u06EF])(?=\p{Script=Arabic})\p{L}|\u0640)\p{Mn}*$/u;
+const ARABIC_JOINS_RIGHT =
+  /^\p{Mn}*(?:(?![\u0621\u0674\u06E5\u06E6])(?=\p{Script=Arabic})\p{L}|\u0640)/u;
 
 function isTransparent(color: string): boolean {
   return color === "transparent" || /^rgba\(.*,\s*0\)$/.test(color);
@@ -330,7 +386,7 @@ export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
     }
   };
 
-  const pushText = (text: string, rect: DOMRect, scope: Scope) => {
+  const pushText = (text: string, rect: DOMRect, scope: Scope, direction?: CanvasDirection) => {
     const { style } = scope;
     const font = canvasFont(style);
     contentOps.push({
@@ -340,30 +396,46 @@ export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
       y: baselineIn(rect, font),
       font,
       color: style.color,
-      direction: style.direction === "rtl" ? "rtl" : "ltr",
+      direction: direction ?? (style.direction === "rtl" ? "rtl" : "ltr"),
       letterSpacing: style.letterSpacing === "normal" ? "0px" : style.letterSpacing,
       alpha: scope.alpha,
     });
   };
 
-  /** A word broken across lines is drawn one line at a time. */
+  /** A word broken across lines or bidi runs is drawn one contiguous run at a time. */
   const pushBrokenWord = (node: Text, offset: number, word: string, scope: Scope) => {
     graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
     let run = "";
+    let runStart = offset;
     let runRect: DOMRect | null = null;
+    let runDir: CanvasDirection | undefined;
     for (const { segment, index } of graphemes.segment(word)) {
       range.setStart(node, offset + index);
       range.setEnd(node, offset + index + segment.length);
       const rect = range.getBoundingClientRect();
-      if (runRect && Math.abs(rect.top - runRect.top) < 1) {
-        run += segment;
-        continue;
+      let joined = false;
+      if (runRect) {
+        range.setStart(node, runStart);
+        const rects = range.getClientRects();
+        if (rects.length === 1 && rects[0]) {
+          if (rects[0].left < runRect.left - 0.1) runDir ??= "rtl";
+          else if (rects[0].right > runRect.right + 0.1) runDir ??= "ltr";
+          run += segment;
+          runRect = rects[0];
+          continue;
+        }
+        joined =
+          Math.abs(rect.top - runRect.top) >= 1 &&
+          ARABIC_JOINS_LEFT.test(run) &&
+          ARABIC_JOINS_RIGHT.test(segment);
+        pushText(joined ? `${run}\u200D` : run, runRect, scope, joined ? "rtl" : runDir);
       }
-      if (runRect && run) pushText(run, runRect, scope);
-      run = segment;
+      run = joined ? `\u200D${segment}` : segment;
+      runStart = offset + index;
       runRect = rect;
+      runDir = joined ? "rtl" : undefined;
     }
-    if (runRect && run) pushText(run, runRect, scope);
+    if (runRect && run) pushText(run, runRect, scope, runDir);
   };
 
   /** Draws the longest prefix that fits before the ellipsis, as `text-overflow` does. */
@@ -465,7 +537,8 @@ export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
       ellipsis.done = true;
       pushTruncated(node, start, end, scope, ellipsis.right);
     } else if (rects.length === 1 && !/[\t\n\r\f]/.test(text)) {
-      pushText(text, firstRect, scope);
+      // One rect is one bidi level, so its letters give the direction layout used for it.
+      pushText(text, firstRect, scope, textDirection(text));
     } else {
       // Wrapped lines, bidi runs, and tabs: place each word where layout put it.
       for (const match of slice.matchAll(/\S+/g)) {
@@ -475,7 +548,7 @@ export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
         const wordRects = range.getClientRects();
         const [wordRect] = wordRects;
         if (!wordRect) continue;
-        if (wordRects.length === 1) pushText(match[0], wordRect, scope);
+        if (wordRects.length === 1) pushText(match[0], wordRect, scope, textDirection(match[0]));
         else pushBrokenWord(node, wordStart, match[0], scope);
       }
     }
@@ -577,6 +650,82 @@ export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
     });
   };
 
+  /** The first line of an item's own content, and the font that placed it. */
+  const firstLineOf = (item: Element, style: CSSStyleDeclaration) => {
+    const walker = document.createTreeWalker(
+      item,
+      NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+      (node) =>
+        /^[OU]L$/.test(node.nodeName) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+    );
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      let rect: DOMRect | undefined;
+      if (node instanceof HTMLBRElement) {
+        rect = node.getClientRects()[0];
+      } else if (node instanceof Text) {
+        const start = node.data.search(/\S/);
+        if (start < 0) continue;
+        range.setStart(node, start);
+        range.setEnd(node, start + 1);
+        rect = range.getClientRects()[0];
+      }
+      if (rect?.height && node.parentElement) {
+        return { rect, font: canvasFont(getComputedStyle(node.parentElement)) };
+      }
+    }
+    const { left, top, width: itemWidth } = item.getBoundingClientRect();
+    const lineHeight =
+      Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.2;
+    return { rect: new DOMRect(left, top, itemWidth, lineHeight), font: canvasFont(style) };
+  };
+
+  /** A `::marker` has no node or rect to read, so its place comes from the item's first line. */
+  const pushListMarker = (item: Element, number: number, scope: Scope) => {
+    const { style, alpha } = scope;
+    const type = style.listStyleType;
+    if (type === "none") return;
+    const { color } = style;
+    const rtl = style.direction === "rtl";
+    const itemRect = item.getBoundingClientRect();
+    const edge = (rtl ? itemRect.right : itemRect.left) - originX;
+    const line = firstLineOf(item, style);
+    const baseline = baselineIn(line.rect, line.font);
+    if (type === "disc" || type === "circle" || type === "square") {
+      const fontSize = Number.parseFloat(style.fontSize);
+      const size = Math.max(4, fontSize * 0.35);
+      const gap = fontSize * 0.55;
+      const box = {
+        x: rtl ? edge + gap : edge - gap - size,
+        y: baseline - fontSize * 0.3 - size / 2,
+        width: size,
+        height: size,
+      };
+      const radius = type === "square" ? 0 : size / 2;
+      contentOps.push(
+        type === "circle"
+          ? { kind: "stroke", box, color, width: 1, radius, alpha }
+          : { kind: "fill", box, color, radius, alpha },
+      );
+      return;
+    }
+    const text = orderedMarkerText(type, number);
+    if (!text) return;
+    const font = canvasFont(style);
+    context.font = font;
+    const gap = context.measureText(" ").width;
+    contentOps.push({
+      kind: "text",
+      text,
+      x: rtl ? edge + gap : edge - gap - context.measureText(text).width,
+      y: baseline,
+      font,
+      color,
+      direction: rtl ? "rtl" : "ltr",
+      letterSpacing: "0px",
+      alpha,
+    });
+  };
+
   const visitElement = (element: Element, parent: Scope | null) => {
     const style = getComputedStyle(element);
     // Clipping hides visually hidden labels; other clip shapes are skipped too.
@@ -658,7 +807,14 @@ export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
           ? (parent?.decorations ?? [])
           : [...(parent?.decorations ?? []), style],
       ellipsis,
+      itemNumbers: /^[OU]L$/.test(element.tagName)
+        ? listItemNumbers(element)
+        : (parent?.itemNumbers ?? null),
     };
+    const itemNumber = parent?.itemNumbers?.get(element);
+    if (visible && itemNumber !== undefined && style.display === "list-item") {
+      pushListMarker(element, itemNumber, scope);
+    }
     for (const child of element.childNodes) {
       if (child instanceof Element) visitElement(child, scope);
       else if (child instanceof Text) visitText(child, scope);

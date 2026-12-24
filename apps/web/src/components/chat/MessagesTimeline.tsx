@@ -1181,17 +1181,35 @@ const ConversationTimeline = memo(function ConversationTimeline({
   };
   const dispatchHistoryAutoLoadStable = useStableCallback(dispatchHistoryAutoLoad);
 
-  const handleScroll = () => {
-    if (restoringThreadPosition || listRef.current?.getState?.().data !== rows) return;
+  const canReadPosition = () =>
+    !restoringThreadPosition && listRef.current?.getState?.().data === rows;
+  const reportIsAtEnd = () => {
     const isAtEnd = rememberPosition(liveFollowEnabled && !anchoredEndSpace);
-    if (isAtEnd !== undefined && !citationPositioning) {
-      onIsAtEndChange(isAtEnd);
-    }
+    if (isAtEnd !== undefined && !citationPositioning) onIsAtEndChange(isAtEnd);
+  };
+  const handleScroll = () => {
+    if (!canReadPosition()) return;
+    reportIsAtEnd();
     scheduleMinimapRefresh();
     if (historyControls !== undefined || historyAutoLoadRef.current.phase !== "idle") {
       dispatchHistoryAutoLoad("scroll");
     }
   };
+  // Not handleScroll: the reader did not scroll, so landing must not load older history.
+  const reportCitationLanded = useStableCallback(() => {
+    if (canReadPosition()) reportIsAtEnd();
+  });
+  const citationPositioningIdentityRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- citation positioning suppresses onIsAtEndChange during scroll, and settling emits no further scroll event
+  useLayoutEffect(() => {
+    if (citationPositioning) {
+      citationPositioningIdentityRef.current = listIdentityKey;
+      return;
+    }
+    const settledSameThread = citationPositioningIdentityRef.current === listIdentityKey;
+    citationPositioningIdentityRef.current = null;
+    if (settledSameThread) reportCitationLanded();
+  }, [citationPositioning, listIdentityKey, reportCitationLanded]);
   const historyHasMore = historyControls?.hasMoreHistory ?? false;
   const historyLoading = historyControls?.loading ?? false;
   const historyError = historyControls?.error ?? null;

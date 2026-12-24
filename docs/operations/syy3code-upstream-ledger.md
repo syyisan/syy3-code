@@ -124,6 +124,10 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#349 の区切り 6: 数式・引用・HTML の前後で脚注を保つ](upstream-ledger/syy3-349-6.md)
 - [#349 の区切り 7: `$` を含むファイルのリンクと `@pierre/words` の更新](upstream-ledger/syy3-349-7.md)
 - [#349 の区切り 8: 画像の大きさの記録と、レビューの軽い直し](upstream-ledger/syy3-349-8.md)
+- [#349 の区切り 9: 長い Markdown の見出しリンクと、残りの機能の抜け](upstream-ledger/syy3-349-9.md)
+- [#349 の区切り 10: 一部だけ入れていたものの残りと、開く位置の設定の判断](upstream-ledger/syy3-349-10.md)
+- [#349 の区切り 11: 右から左に書く文字を含む表の Copy as PNG](upstream-ledger/syy3-349-11.md)
+- [#349 の区切り 12: 描画した Markdown の中の検索](upstream-ledger/syy3-349-12.md)
 - [#350 作業ログとコマンド出力の表示を直す（区切り A）](upstream-ledger/syy3-350.md)
 - [#350 作業ログとコマンド出力の表示を直す（区切り C）](upstream-ledger/syy3-350-3.md)
 - [#350 作業ログの状態と展開した行の表示を直す（区切り B）](upstream-ledger/syy3-350-2.md)
@@ -195,6 +199,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#432 貼り付けた API キーと秘密の値を会話に残さない](upstream-ledger/432.md)
 - [#744 検索の索引の作り直しが要る上流の修正](upstream-ledger/syy3-744.md)
 - [#92 スレッドの移動と履歴ナビゲーション](upstream-ledger/syy3-92.md)
+- [#791 引用へ移動した後の「最後へ移動」](upstream-ledger/syy3-791.md)
 
 ## 台帳の書き方
 
