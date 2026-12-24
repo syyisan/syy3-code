@@ -199,6 +199,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#113 プロバイダーの修正 129 件](upstream-ledger/113.md)
 - [#432 貼り付けた API キーと秘密の値を会話に残さない](upstream-ledger/432.md)
 - [#744 検索の索引の作り直しが要る上流の修正](upstream-ledger/syy3-744.md)
+- [#43 複数の環境の検索から、サブエージェントと委譲されたスレッドを外す](upstream-ledger/syy3-43.md)
 - [#92 スレッドの移動と履歴ナビゲーション](upstream-ledger/syy3-92.md)
 - [#791 引用へ移動した後の「最後へ移動」](upstream-ledger/syy3-791.md)
 
