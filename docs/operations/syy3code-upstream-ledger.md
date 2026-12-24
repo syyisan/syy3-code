@@ -90,6 +90,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#341 区切り 8: プロバイダーの一覧・設定・認証を直す](upstream-ledger/syy3-341-8.md)
 - [#341 区切り 9: ほかのプロバイダーからの取り込みと、残りの修正](upstream-ledger/syy3-341-9.md)
 - [#343 の区切り 1: ワークフローの一覧と定義の編集を直す](upstream-ledger/syy3-343-1.md)
+- [#343 の区切り 2: ワークフローの実行の状態と、ステップの概要を直す](upstream-ledger/syy3-343-2.md)
 - [#344 ワークフローの一覧のプレビューと質問待ちを軽く読む](upstream-ledger/syy3-344.md)
 - [#346 の区切り 1: 組み込みブラウザーで入力したアドレスを正しい接続先で開く](upstream-ledger/syy3-346-1.md)
 - [#346 の区切り 2: 組み込みブラウザーのタブと操作結果を保つ](upstream-ledger/syy3-346-2.md)
