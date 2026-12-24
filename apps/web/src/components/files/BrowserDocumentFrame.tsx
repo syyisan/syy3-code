@@ -604,6 +604,7 @@ export function HtmlRenderDocument(props: {
             const box = frame.getBoundingClientRect();
             // The expanded preview is zoomed; the page reports its own unzoomed pixels.
             const zoom = box.width / frame.offsetWidth || 1;
+            const size = menu.getBoundingClientRect();
             const position = resolveSelectionToolbarPosition({
               bounds: intersectSelectionRects(box, selectionClipRects(frame.parentElement)),
               viewport: { width: view.innerWidth, height: view.innerHeight },
@@ -612,10 +613,13 @@ export function HtmlRenderDocument(props: {
                 bottom: box.top + selection.bottom * zoom,
               },
               anchorLeft: box.left + selection.left * zoom,
-              size: menu.getBoundingClientRect(),
+              size,
             });
-            menu.style.left = `${(position.x - box.left) / zoom}px`;
-            menu.style.top = `${(position.y - box.top) / zoom}px`;
+            // The page can report any place, and the visible bounds can lie outside a scrolled frame.
+            const inside = (offset: number, space: number) =>
+              Math.max(0, Math.min(offset, space)) / zoom;
+            menu.style.left = `${inside(position.x - box.left, box.width - size.width)}px`;
+            menu.style.top = `${inside(position.y - box.top, box.height - size.height)}px`;
           }}
           className="absolute w-max max-w-full"
           onBlur={(event) => {

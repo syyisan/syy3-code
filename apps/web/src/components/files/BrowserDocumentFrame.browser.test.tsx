@@ -91,6 +91,104 @@ describe("HtmlRenderDocument", () => {
     await expect.element(cite).not.toBeInTheDocument();
   });
 
+  it("keeps the selection toolbar inside the frame wherever the page says the selection is", async () => {
+    const places: Array<[left: number, top: number, bottom: number]> = [
+      [1e308, 1e308, 1e308],
+      [-1e308, -1e308, -1e308],
+      [-1e308, -1e308, 1e308],
+      [1e308, 1e308, -1e308],
+      [10, 290, 1e308],
+    ];
+    const invalid = [NaN, Infinity, -Infinity];
+    // Each press reports the next place; the selected text names it.
+    const html = `<!doctype html><button style="position:absolute;top:0;left:0">Report</button><script>
+      const places = [${[...places, ...invalid.map((value) => [value, value, value])].map((place) => `[${place.join()}]`).join()}];
+      let next = 0;
+      document.querySelector("button").onclick = () => {
+        const [left, top, bottom] = places[next];
+        const params = { text: "place " + next++, left, top, bottom };
+        parent.postMessage({ jsonrpc: "2.0", method: "t3/notifications/selection", params }, "*");
+        parent.postMessage("reported " + next, "*");
+      };
+    </script>`;
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const reported = vi.fn();
+    const listener = new AbortController();
+    using _listener = { [Symbol.dispose]: () => listener.abort() };
+    window.addEventListener("message", (event) => reported(event.data), {
+      signal: listener.signal,
+    });
+    const onCite = vi.fn((_text: string) => true);
+    await using screen = await render(
+      <div data-testid="scrollport" style={{ height: 300, overflowY: "auto" }}>
+        <div className="relative" style={{ height: 600 }}>
+          <HtmlRenderDocument
+            src={src}
+            title="Chart"
+            className="block size-full"
+            onCite={onCite}
+            onAskInSideChat={() => true}
+          />
+        </div>
+      </div>,
+    );
+    const frame = screen.getByTitle("Chart");
+    const report = page.frameLocator(frame).getByRole("button", { name: "Report" });
+    const scrollport = screen.getByTestId("scrollport").element();
+    const menu = screen.getByRole("toolbar", { name: "Selection actions" });
+
+    for (const index of places.keys()) {
+      await report.click();
+      await expect.element(menu).toBeVisible();
+      const outer = frame.element().getBoundingClientRect();
+      const inner = menu.element().getBoundingClientRect();
+      expect(inner.top).toBeGreaterThanOrEqual(outer.top);
+      expect(inner.left).toBeGreaterThanOrEqual(outer.left);
+      expect(inner.bottom).toBeLessThanOrEqual(outer.bottom);
+      expect(inner.right).toBeLessThanOrEqual(outer.right);
+      expect(scrollport.scrollHeight).toBe(600);
+      expect(scrollport.scrollWidth).toBe(scrollport.clientWidth);
+      // Citing closes the toolbar, so the next place opens a new one.
+      await menu.getByRole("button", { name: "Cite selection in composer" }).click();
+      expect(onCite).toHaveBeenLastCalledWith(`place ${index}`);
+      await expect.element(menu).not.toBeInTheDocument();
+    }
+    for (const index of invalid.keys()) {
+      await report.click();
+      await vi.waitFor(() =>
+        expect(reported).toHaveBeenCalledWith(`reported ${places.length + index + 1}`),
+      );
+      await expect.element(menu).not.toBeInTheDocument();
+    }
+  });
+
+  // A drag gives no user activation after its press, so Chromium ends it 5 s into a slow one.
+  it("follows a selection that is still growing after user activation has ended", async () => {
+    const html = "<!doctype html><p>Revenue grew</p>";
+    const src = URL.createObjectURL(
+      new Blob([html, HTML_RENDER_SELECTION_SCRIPT], { type: "text/html" }),
+    );
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const onCite = vi.fn(() => true);
+    await using screen = await render(
+      <div className="relative" style={{ height: 300 }}>
+        <HtmlRenderDocument src={src} title="Chart" className="block size-full" onCite={onCite} />
+      </div>,
+    );
+    await page.frameLocator(screen.getByTitle("Chart")).getByText("Revenue grew").click();
+    Object.defineProperty(navigator, "userActivation", {
+      configurable: true,
+      value: { isActive: false, hasBeenActive: true },
+    });
+    using _activation = {
+      [Symbol.dispose]: () => void Reflect.deleteProperty(navigator, "userActivation"),
+    };
+    await userEvent.keyboard("{Control>}a{/Control}");
+    await screen.getByRole("button", { name: "Cite selection in composer" }).click();
+    expect(onCite).toHaveBeenCalledWith("Revenue grew");
+  });
+
   it("focuses the fullscreen document and closes on an unhandled Escape", async () => {
     const reported = vi.fn();
     const listener = new AbortController();

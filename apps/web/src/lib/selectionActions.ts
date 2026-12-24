@@ -56,7 +56,10 @@ export function resolveSelectionToolbarPosition(
   return {
     x,
     // A selection that fills the viewport leaves room on neither side, so the toolbar pins to its top.
-    y: above >= minTop ? above : below <= maxTop ? below : minTop,
+    y: Math.max(
+      minTop,
+      Math.min(above >= minTop ? above : below <= maxTop ? below : minTop, maxTop),
+    ),
   };
 }
 
