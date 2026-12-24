@@ -17,6 +17,7 @@ const makeProviderRegistryMock = (
   rebuildMissingAndRefresh: Effect.succeed(providers),
   applySecretAndRefresh: () => Effect.succeed(providers),
   prepareUpdate: () => Effect.void,
+  finishUpdate: () => Effect.void,
   refreshAfterUpdate: () => Effect.succeed(providers),
   refreshWorkspaceSnapshot: () => Effect.succeed(providers),
   rescanWorkspace,

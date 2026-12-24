@@ -16,6 +16,7 @@ import {
   deriveLogicalProjectKeyFromSettings,
   pickableProjectGroups,
   derivePhysicalProjectKey,
+  isRepositoryRootProject,
   resolveGroupDefaultProject,
   resolveScratchProjectScopeKey,
   sortProjectsByGroupOrder,
@@ -356,6 +357,16 @@ describe("buildProjectGroups", () => {
     );
     expect(representativeOf([archivedTool, app])).toBe("old-tool");
 
+    const archivedRoot = { ...root, archivedAt: "2026-04-01T00:00:00.000Z" };
+    expect(representativeOf([archivedRoot, app, remoteRoot])).toBe("remote-root");
+    expect(representativeOf([archivedRoot, remoteApp], environmentId)).toBe("remote-app");
+    expect(
+      representativeOf(
+        [archivedRoot, { ...remoteApp, archivedAt: "2026-04-01T00:00:00.000Z" }],
+        environmentId,
+      ),
+    ).toBe("workspace");
+
     // A new thread with no current or last-used project starts from the first project's group.
     const all = [archivedTool, app, remoteApp, remoteRoot, root];
     expect(resolveGroupDefaultProject(archivedTool, all, settings("repository")).id).toBe(
@@ -365,6 +376,56 @@ describe("buildProjectGroups", () => {
       "remote-root",
     );
     expect(resolveGroupDefaultProject(archivedTool, all, settings("separate")).id).toBe("old-tool");
+  });
+
+  it("groups UNC checkouts against git's forward-slash UNC repository root", () => {
+    const uncIdentity = {
+      ...repositoryIdentity,
+      rootPath: "//localhost/C$/work/workspace",
+    };
+    const root = makeProject("workspace", "\\\\localhost\\C$\\work\\workspace", {
+      repositoryIdentity: uncIdentity,
+    });
+    const web = makeProject("web", "\\\\LOCALHOST\\C$\\WORK\\WORKSPACE\\apps\\web", {
+      repositoryIdentity: uncIdentity,
+    });
+    const api = makeProject("api", "\\\\localhost\\C$\\work\\workspace\\apps\\api", {
+      repositoryIdentity: uncIdentity,
+    });
+
+    const groups = buildProjectGroups({
+      projects: [root, web, api],
+      settings: settings("repository_path"),
+    });
+    expect(groups.map((group) => group.key)).toEqual([
+      "github.com/t3tools/t3code",
+      "github.com/t3tools/t3code::apps/web",
+      "github.com/t3tools/t3code::apps/api",
+    ]);
+    expect(isRepositoryRootProject(root)).toBe(true);
+    expect(isRepositoryRootProject(web)).toBe(false);
+  });
+
+  it("does not treat other shares, sibling folders or POSIX `//` roots as UNC repository members", () => {
+    const uncIdentity = { ...repositoryIdentity, rootPath: "//localhost/C$/work/workspace" };
+    const cases = [
+      makeProject("other-share", "\\\\localhost\\D$\\work\\workspace\\apps\\web", {
+        repositoryIdentity: uncIdentity,
+      }),
+      makeProject("sibling-prefix", "\\\\localhost\\C$\\work\\workspace-extra\\apps\\web", {
+        repositoryIdentity: uncIdentity,
+      }),
+      makeProject("posix-double-slash", "/work/workspace/apps/web", {
+        repositoryIdentity: { ...repositoryIdentity, rootPath: "//work/workspace" },
+      }),
+    ];
+    for (const project of cases) {
+      const [group] = buildProjectGroups({
+        projects: [project],
+        settings: settings("repository_path"),
+      });
+      expect(group?.key).not.toBe("github.com/t3tools/t3code::apps/web");
+    }
   });
 
   it("keeps a fork apart from its upstream checkout and labels it by its own remote", () => {

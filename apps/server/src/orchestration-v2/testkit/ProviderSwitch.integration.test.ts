@@ -142,6 +142,8 @@ function makeTestAdapter(input: {
     readonly runOrdinals: ReadonlySet<number>;
     readonly reached: Queue.Queue<number>;
   };
+  /** Stopped starts that return normally: before the prompt went out, or while it was being sent. */
+  readonly stoppedStarts?: Readonly<Record<number, "unsent" | "unknown">>;
   readonly holdRunOrdinal?: number;
   readonly pendingBackgroundWork?: Ref.Ref<boolean>;
   readonly subagentOnlyBackgroundWork?: boolean;
@@ -360,7 +362,10 @@ function makeTestAdapter(input: {
                 yield* Queue.offer(input.holdBeforePrompt.reached, turnInput.runOrdinal);
                 return yield* Effect.never;
               }
-              yield* turnInput.onPromptOffer ?? Effect.void;
+              const stoppedStart = input.stoppedStarts?.[turnInput.runOrdinal];
+              if (stoppedStart !== "unsent") yield* turnInput.onPromptOffer ?? Effect.void;
+              if (stoppedStart === "unknown")
+                yield* turnInput.onPromptOutcomeUnknown ?? Effect.void;
               yield* Ref.update(input.capturedTurns, (turns) => [
                 ...turns,
                 {
@@ -3104,6 +3109,60 @@ describe("orchestration v2 provider switching", () => {
           }),
       );
     }),
+  );
+
+  it.live.each(["unsent", "unsent, dropped", "unknown"] as const)(
+    "a start stopped with its prompt %s does not count the handoff as delivered",
+    (outcome) =>
+      Effect.gen(function* () {
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const shared = { responseByRunOrdinal: { 1: "Codex answer 1" }, capturedTurns };
+        yield* unverifiedReplacementHarness(
+          `stopped-start-${outcome.replace(", ", "-")}`,
+          [
+            makeTestAdapter({
+              ...shared,
+              instanceId: CODEX_MODEL_SELECTION.instanceId,
+              driver: CODEX_DRIVER,
+              capabilities: CodexProviderCapabilitiesV2,
+              modelSelection: CODEX_MODEL_SELECTION,
+            }),
+            makeTestAdapter({
+              ...shared,
+              instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+              driver: CLAUDE_DRIVER,
+              capabilities: ClaudeProviderCapabilitiesV2,
+              modelSelection: CLAUDE_MODEL_SELECTION,
+              nativeThreadGeneration: yield* Ref.make(0),
+              interruptedRunOrdinals: new Set([2]),
+              stoppedStarts: { 2: outcome === "unknown" ? "unknown" : "unsent" },
+              ...(outcome === "unsent, dropped" ? { promptDroppedRunOrdinals: new Set([2]) } : {}),
+            }),
+          ],
+          ({ orchestrator, dispatchRequest, awaitSettled }) =>
+            Effect.gen(function* () {
+              yield* dispatchRequest(1, CODEX_MODEL_SELECTION);
+              yield* awaitSettled(1);
+              yield* dispatchRequest(2, CLAUDE_MODEL_SELECTION);
+              yield* awaitSettled(2);
+              const stopped = yield* orchestrator.getThreadProjection(threadId);
+              const handoff = stopped.contextHandoffs.find(
+                (candidate) => candidate.targetRunId === stopped.runs[1]!.id,
+              );
+              assert.isDefined(handoff);
+              assert.equal(
+                handoff?.delivery?.status,
+                outcome === "unknown" ? "pending" : undefined,
+              );
+              yield* dispatchRequest(3, CLAUDE_MODEL_SELECTION);
+              yield* awaitSettled(3);
+              const next = (yield* Ref.get(capturedTurns)).at(-1)!.text;
+              assert.lengthOf(next.split("Codex answer 1"), 2, next);
+              assert.lengthOf(next.split("Request 3"), 2, next);
+              if (outcome === "unsent, dropped") assert.lengthOf(next.split("Request 2"), 2, next);
+            }),
+        );
+      }),
   );
 
   it.live("two Stops during the start keep the native session", () =>

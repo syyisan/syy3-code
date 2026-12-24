@@ -610,6 +610,8 @@ export interface ProviderAdapterV2TurnInput {
    * fails, fail the start without sending the prompt.
    */
   readonly onPromptOffer?: Effect.Effect<void, ProviderAdapterTurnStartError>;
+  /** Run before a start stopped mid-send returns without knowing whether the provider took the prompt. */
+  readonly onPromptOutcomeUnknown?: Effect.Effect<void>;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
   readonly appContext?: ReadonlyArray<{

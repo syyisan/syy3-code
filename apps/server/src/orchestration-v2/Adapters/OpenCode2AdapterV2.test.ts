@@ -916,6 +916,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       const resolving = yield* Deferred.make<void>();
       const release = yield* Deferred.make<void>();
       const prompts: Array<unknown> = [];
+      let offers = 0;
       const { runtime, thread } = yield* resumed(
         [
           out("session.instructions.entry.put", {
@@ -938,10 +939,15 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             }),
         },
       );
-      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      const received = yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
       const started = yield* runtime
         .startTurn({
           ...turnInput(thread),
+          onPromptOffer: Effect.sync(() => void offers++),
           message: {
             ...turnInput(thread).message,
             attachments: [
@@ -965,7 +971,13 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       });
       yield* Deferred.succeed(release, undefined);
       yield* Fiber.join(started);
-      assert.equal((yield* Fiber.join(terminal))?.status, "interrupted");
+      const events = yield* Fiber.join(received);
+      const turn = events.findLast((event) => event.type === "provider_turn.updated");
+      const terminal = events.at(-1);
+      assert.equal(turn?.providerTurn.status, "interrupted");
+      assert.isTrue(turn?.providerTurn.promptDropped);
+      assert.isTrue(terminal?.type === "turn.terminal" && terminal.promptDropped === true);
+      assert.equal(offers, 0);
       assert.lengthOf(prompts, 0);
     }),
   );

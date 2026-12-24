@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { FileFinder } from "@ff-labs/fff-node";
 import { it, afterEach, describe, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -18,6 +19,7 @@ import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
+import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -111,6 +113,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         yield* writeTextFile(cwd, ".env", "secret=value");
         if (platform !== "win32") yield* writeTextFile(cwd, ":(draft).md");
         yield* writeTextFile(cwd, "node_modules/pkg/index.js");
+        // Git labels only the ignored ancestor of a path it reads literally.
+        yield* writeTextFile(cwd, "node_modules/pkg/[id].js");
         yield* writeTextFile(cwd, "src/index.ts");
         yield* fileSystem.makeDirectory(path.join(cwd, "empty"));
         yield* git(cwd, ["init", "sub"]);
@@ -138,7 +142,10 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         expect(root.entries.some((entry) => entry.path === ".git")).toBe(false);
         expect(root.truncated).toBe(false);
         expect(yield* workspaceEntries.list({ cwd, directoryPath: "node_modules/pkg" })).toEqual({
-          entries: [{ path: "node_modules/pkg/index.js", kind: "file", ignored: true }],
+          entries: expect.arrayContaining([
+            { path: "node_modules/pkg/index.js", kind: "file", ignored: true },
+            { path: "node_modules/pkg/[id].js", kind: "file", ignored: true },
+          ]),
           truncated: false,
         });
         // Git refuses pathspecs inside a submodule from the outer repository.
@@ -396,11 +403,24 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           "dist/vendored/index.js",
           "i/page.tsx",
           "[id]/page.tsx",
+          "[id]/kept.tsx",
+          "[id]/vendored/index.js",
           "src/bundle.map",
         ]) {
           yield* writeTextFile(cwd, relativePath);
         }
-        yield* git(cwd, ["add", "-f", "dist/kept.js", "dist/vendored/index.js", "i/page.tsx"]);
+        yield* git(cwd, [
+          "--literal-pathspecs",
+          "add",
+          "-f",
+          "dist/kept.js",
+          "dist/vendored/index.js",
+          "i/page.tsx",
+          "[id]/kept.tsx",
+          "[id]/vendored/index.js",
+        ]);
+        // Labels must not depend on how the user's git config shows untracked files.
+        yield* git(cwd, ["config", "status.showUntrackedFiles", "no"]);
         if (platform !== "win32") {
           yield* fileSystem.symlink(path.join(cwd, "src"), path.join(cwd, "node_modules/link"));
         }
@@ -409,8 +429,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         for (const { directoryPath, ignored, except } of [
           { directoryPath: "node_modules", ignored: true, except: [] },
           { directoryPath: "dist", ignored: true, except: ["dist/kept.js", "dist/vendored"] },
-          // git reads `[id]/page.tsx` as a pathspec, which matches the tracked `i/page.tsx`.
-          { directoryPath: "[id]", ignored: true, except: ["[id]/page.tsx"] },
+          // `[id]/page.tsx` stays ignored though, as a glob, it would match the tracked `i/page.tsx`.
+          { directoryPath: "[id]", ignored: true, except: ["[id]/kept.tsx", "[id]/vendored"] },
           { directoryPath: "src", ignored: false, except: ["src/bundle.map"] },
           ...(platform !== "win32"
             ? [
@@ -545,13 +565,19 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
       Effect.gen(function* () {
         const cwd = yield* makeTempDir({ git: true });
         yield* writeTextFile(cwd, ".gitignore", "*.secret\n");
-        for (let index = 1; index <= 205; index += 1) {
+        for (let index = 1; index <= 801; index += 1) {
           yield* writeTextFile(cwd, `file-${String(index).padStart(3, "0")}.secret`, "s");
         }
 
         const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
         const listed = yield* workspaceEntries.listIgnoredFiles({ cwd, query: "file-205" });
         expect(listed.files).toContainEqual({ path: "file-205.secret", byteLength: 1 });
+
+        const all = yield* workspaceEntries.listIgnoredFiles({ cwd });
+        expect(all.files).toHaveLength(200);
+        expect(all.files[0]).toEqual({ path: "file-001.secret", byteLength: 1 });
+        expect(all.files.at(-1)).toEqual({ path: "file-200.secret", byteLength: 1 });
+        expect(all.truncated).toBe(true);
       }),
     );
   });
@@ -914,8 +940,231 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           yield* workspaceEntries.refresh(cwd, "passive");
         }
 
-        expect({ rescans, destroyed }).toEqual({ rescans: 2, destroyed: 1 });
+        expect({ rescans, destroyed }).toEqual({ rescans: 0, destroyed: 1 });
       }).pipe(Effect.provide(TestClock.layer())),
+    );
+
+    it.effect("asks Git for nested worktrees only when the checkout may have some", () =>
+      Effect.gen(function* () {
+        const vcsProcess = yield* VcsProcess.VcsProcess;
+        const listedIn: Array<string> = [];
+        const wrappedVcsProcess = Layer.succeed(
+          VcsProcess.VcsProcess,
+          VcsProcess.VcsProcess.of({
+            run: (input) => {
+              // Count only the first `-z` call; pre-2.36 Git retries without it.
+              if (
+                input.operation === "WorkspaceEntries.listWorktrees" &&
+                input.args.includes("-z")
+              ) {
+                listedIn.push(input.cwd);
+              }
+              return vcsProcess.run(input);
+            },
+          }),
+        );
+        const workspaceEntriesLayer = Layer.effect(
+          WorkspaceEntries.WorkspaceEntries,
+          WorkspaceEntries.make,
+        ).pipe(
+          Layer.provide(Layer.fresh(WorkspaceSearchIndex.WorkspaceSearchIndexMap.layer)),
+          Layer.provide(wrappedVcsProcess),
+        );
+        const search = (cwd: string) =>
+          searchWorkspaceEntries({ cwd, query: "src/only.ts", limit: 10 }).pipe(
+            Effect.map((result) => result.entries),
+            Effect.provide(workspaceEntriesLayer),
+          );
+        const cwd = yield* makeTempDir({ git: true });
+        yield* writeTextFile(cwd, ".gitignore", ".worktrees/\nwt/\n");
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "init"]);
+
+        expect(yield* search(cwd)).toEqual([]);
+        expect(listedIn).toEqual([]);
+
+        yield* git(cwd, ["worktree", "add", ".worktrees/x"]);
+        yield* writeTextFile(cwd, ".worktrees/x/src/only.ts");
+        expect(yield* search(cwd)).toEqual([{ path: ".worktrees/x/src/only.ts", kind: "file" }]);
+        expect(listedIn).toEqual([cwd]);
+
+        // Git skips an inner `.git` without HEAD and objects and finds the parent repository.
+        const inner = (yield* Path.Path).join(cwd, "sub");
+        yield* writeTextFile(inner, ".gitignore", "wt/\n");
+        yield* writeTextFile(inner, ".git/refs/heads/main");
+        yield* git(cwd, ["worktree", "add", "sub/wt"]);
+        yield* writeTextFile(inner, "wt/src/only.ts");
+        expect(yield* search(inner)).toEqual([{ path: "wt/src/only.ts", kind: "file" }]);
+        expect(listedIn).toEqual([cwd, inner]);
+      }),
+    );
+
+    it.effect("filters symlinked files by glob, exclusion, and multi-word queries like fff", () =>
+      Effect.gen(function* () {
+        if ((yield* HostProcess.Platform) === "win32") return;
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-symlink-globs-" });
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* writeTextFile(cwd, "src/index.ts", "export {};");
+        yield* fileSystem.symlink("src/index.ts", path.join(cwd, "index-link.ts"));
+        yield* fileSystem.symlink("index.ts", path.join(cwd, "src/nested-link.ts"));
+        const longLink = `${"a".repeat(200)}.md`;
+        yield* fileSystem.symlink("src/index.ts", path.join(cwd, longLink));
+        yield* writeTextFile(cwd, "keep.txt", "");
+        const search = (query: string) =>
+          searchWorkspaceEntries({ cwd, query, limit: 100, kind: "file" }).pipe(
+            Effect.map((result) => result.entries.map((entry) => entry.path).toSorted()),
+          );
+
+        expect(yield* search("*.ts")).toEqual([
+          "index-link.ts",
+          "src/index.ts",
+          "src/nested-link.ts",
+        ]);
+        expect(yield* search("**/nested-link.ts")).toEqual(["src/nested-link.ts"]);
+        expect(yield* search("*.ts !/src/")).toEqual(["index-link.ts"]);
+        expect(yield* search("*.{ts}")).toContain("index-link.ts");
+        expect(yield* search("*.ts !src/nested-link.ts")).toEqual([
+          "index-link.ts",
+          "src/index.ts",
+        ]);
+        expect(yield* search("*.ts !{i,q}{n,q}{d,q}{e,q}{x,q}{-,q}{l,q}*")).toEqual([
+          "src/index.ts",
+          "src/nested-link.ts",
+        ]);
+        expect(yield* search("!*.{ts}")).toEqual([longLink, "keep.txt"].toSorted());
+        expect(yield* search("!*.{ts,md}")).toEqual(["keep.txt"]);
+        expect(yield* search("link index")).toContain("index-link.ts");
+        expect(yield* search("*.ts link nested")).toEqual(["src/nested-link.ts"]);
+        // A backtracking regex would stall the server on this pattern against the long link.
+        expect(yield* search(`${"*a".repeat(12)}*b`)).toEqual([]);
+        expect(yield* search(`*${"{".repeat(20_000)}a${"}".repeat(20_000)}`)).toEqual([]);
+      }),
+    );
+
+    it.effect("keeps a short bang word as text for symlinked files like fff", () =>
+      Effect.gen(function* () {
+        if ((yield* HostProcess.Platform) === "win32") return;
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-symlink-bang-" });
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* writeTextFile(cwd, "src/index.ts", "export {};");
+        yield* fileSystem.symlink("src/index.ts", path.join(cwd, "wow!!.ts"));
+
+        const result = yield* searchWorkspaceEntries({
+          cwd,
+          query: "!!",
+          limit: 100,
+          kind: "file",
+        });
+        expect(result.entries.map((entry) => entry.path)).toContain("wow!!.ts");
+      }),
+    );
+
+    it.effect("keeps the case of glob words, which fff matches case-sensitively", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-glob-case-" });
+        yield* writeTextFile(cwd, "README.md");
+        yield* writeTextFile(cwd, "src/Components/Button.tsx");
+        yield* writeTextFile(cwd, "src/Components/Modal.tsx");
+        yield* writeTextFile(cwd, "src/index.ts");
+
+        const search = (query: string) =>
+          searchWorkspaceEntries({ cwd, query, limit: 10, kind: "file" }).pipe(
+            Effect.map((result) => result.entries.map((entry) => entry.path).toSorted()),
+          );
+
+        expect(yield* search("*README*")).toEqual(["README.md"]);
+        expect(yield* search("src/Components/*.tsx")).toEqual([
+          "src/Components/Button.tsx",
+          "src/Components/Modal.tsx",
+        ]);
+        expect(yield* search("*.TS")).toEqual(["src/index.ts"]);
+        expect(yield* search("Readme")).toEqual(["README.md"]);
+      }),
+    );
+
+    it.effect("lists worktrees once outside a Git repository", () =>
+      Effect.gen(function* () {
+        const vcsProcess = yield* VcsProcess.VcsProcess;
+        const listings: Array<VcsProcess.VcsProcessInput> = [];
+        const wrappedVcsProcess = Layer.succeed(
+          VcsProcess.VcsProcess,
+          VcsProcess.VcsProcess.of({
+            run: (input) => {
+              if (input.operation === "WorkspaceEntries.listWorktrees") {
+                listings.push(input);
+              }
+              return vcsProcess.run(input);
+            },
+          }),
+        );
+        const workspaceEntriesLayer = Layer.effect(
+          WorkspaceEntries.WorkspaceEntries,
+          WorkspaceEntries.make,
+        ).pipe(
+          Layer.provide(Layer.fresh(WorkspaceSearchIndex.WorkspaceSearchIndexMap.layer)),
+          Layer.provide(wrappedVcsProcess),
+        );
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-no-repo-" });
+
+        yield* searchWorkspaceEntries({ cwd, query: "src/only.ts", limit: 10 }).pipe(
+          Effect.provide(workspaceEntriesLayer),
+        );
+
+        expect(listings).toHaveLength(1);
+      }),
+    );
+
+    it.effect("retries the worktree listing without -z only on a Git usage error", () =>
+      Effect.gen(function* () {
+        const vcsProcess = yield* VcsProcess.VcsProcess;
+        const listings: Array<ReadonlyArray<string>> = [];
+        const wrappedVcsProcess = Layer.succeed(
+          VcsProcess.VcsProcess,
+          VcsProcess.VcsProcess.of({
+            run: (input) => {
+              if (input.operation !== "WorkspaceEntries.listWorktrees") {
+                return vcsProcess.run(input);
+              }
+              listings.push(input.args);
+              return input.args.includes("-z")
+                ? Effect.succeed({
+                    exitCode: ChildProcessSpawner.ExitCode(129),
+                    stdout: "",
+                    stderr: "",
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                  })
+                : vcsProcess.run(input);
+            },
+          }),
+        );
+        const workspaceEntriesLayer = Layer.effect(
+          WorkspaceEntries.WorkspaceEntries,
+          WorkspaceEntries.make,
+        ).pipe(
+          Layer.provide(Layer.fresh(WorkspaceSearchIndex.WorkspaceSearchIndexMap.layer)),
+          Layer.provide(wrappedVcsProcess),
+        );
+
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-nested-wt-", git: true });
+        yield* writeTextFile(cwd, ".gitignore", ".worktrees/\n");
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "init"]);
+        yield* git(cwd, ["worktree", "add", ".worktrees/x"]);
+        yield* writeTextFile(cwd, ".worktrees/x/src/only.ts");
+
+        const result = yield* searchWorkspaceEntries({ cwd, query: "src/only.ts", limit: 10 }).pipe(
+          Effect.provide(workspaceEntriesLayer),
+        );
+
+        expect(result.entries).toContainEqual({ path: ".worktrees/x/src/only.ts", kind: "file" });
+        expect(listings).toEqual([
+          ["worktree", "list", "--porcelain", "-z"],
+          ["worktree", "list", "--porcelain"],
+        ]);
+      }),
     );
   });
 
@@ -1233,7 +1482,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         yield* workspaceEntries.refresh(cwd, "passive");
         finishWait.resolve();
         yield* Fiber.join(refresh);
-        yield* TestClock.adjust("2 minutes");
+        // Within the window in which a passive refresh still rescans a searched index.
+        yield* TestClock.adjust("1 minute");
         yield* workspaceEntries.refresh(cwd, "passive");
         scansOutlastWait = false;
         const result = yield* searchNeedle;
@@ -1252,51 +1502,64 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         let scanning = true;
         let finders = 0;
         let settle = (): Promise<unknown> => Promise.resolve();
-        const createFinder = FileFinder.create.bind(FileFinder);
-        vi.spyOn(FileFinder, "create").mockImplementation((options) => {
-          const created = createFinder(options);
-          if (!created.ok) return created;
-          const finder = created.value;
-          finders += 1;
-          const waitForIndexReady = finder.waitForIndexReady.bind(finder);
-          settle = () => waitForIndexReady(15_000);
-          finder.waitForIndexReady = (timeoutMs) =>
-            scanning ? Promise.resolve({ ok: true, value: false }) : waitForIndexReady(timeoutMs);
-          const getScanProgress = finder.getScanProgressAsync.bind(finder);
-          finder.getScanProgressAsync = async () => {
-            const progress = await getScanProgress();
-            return scanning && progress.ok
-              ? {
-                  ok: true,
-                  value: { ...progress.value, isScanning: true, isWarmupComplete: false },
-                }
-              : progress;
-          };
-          return created;
-        });
-        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
-        const searchNeedle = workspaceEntries
-          .searchContents({
-            cwd,
-            query: "needle",
-            limit: 100,
-            caseSensitive: true,
-            wholeWord: false,
-            useRegex: false,
-          })
-          .pipe(
-            Effect.map((result): unknown => result.matches.map((match) => match.path)),
-            Effect.catchTags({
-              WorkspaceSearchIndexScanTimedOut: (error) => Effect.succeed<unknown>(error._tag),
+        const workspaceEntriesLayer = Layer.effect(
+          WorkspaceEntries.WorkspaceEntries,
+          WorkspaceEntries.make,
+        ).pipe(
+          Layer.provide(Layer.fresh(WorkspaceSearchIndex.WorkspaceSearchIndexMap.layer)),
+          Layer.provide(
+            Layer.succeed(WorkspaceSearchIndex.FileFinderCreate, (options) => {
+              const created = FileFinder.create(options);
+              if (!created.ok) return created;
+              const finder = created.value;
+              finders += 1;
+              const waitForIndexReady = finder.waitForIndexReady.bind(finder);
+              settle = () => waitForIndexReady(15_000);
+              finder.waitForIndexReady = (timeoutMs) =>
+                scanning
+                  ? Promise.resolve({ ok: true, value: false })
+                  : waitForIndexReady(timeoutMs);
+              const getScanProgress = finder.getScanProgressAsync.bind(finder);
+              finder.getScanProgressAsync = async () => {
+                const progress = await getScanProgress();
+                return scanning && progress.ok
+                  ? {
+                      ok: true,
+                      value: { ...progress.value, isScanning: true, isWarmupComplete: false },
+                    }
+                  : progress;
+              };
+              return created;
             }),
-          );
+          ),
+        );
 
-        const whileScanning = yield* Effect.all([searchNeedle, searchNeedle], {
-          concurrency: "unbounded",
-        });
-        scanning = false;
-        yield* Effect.promise(() => settle());
-        const afterScan = yield* searchNeedle;
+        const { whileScanning, afterScan } = yield* Effect.gen(function* () {
+          const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+          const searchNeedle = workspaceEntries
+            .searchContents({
+              cwd,
+              query: "needle",
+              limit: 100,
+              caseSensitive: true,
+              wholeWord: false,
+              useRegex: false,
+            })
+            .pipe(
+              Effect.map((result): unknown => result.matches.map((match) => match.path)),
+              Effect.catchTags({
+                WorkspaceSearchIndexScanTimedOut: (error) => Effect.succeed<unknown>(error._tag),
+              }),
+            );
+
+          const whileScanning = yield* Effect.all([searchNeedle, searchNeedle], {
+            concurrency: "unbounded",
+          });
+          scanning = false;
+          yield* Effect.promise(() => settle());
+          const afterScan = yield* searchNeedle;
+          return { whileScanning, afterScan };
+        }).pipe(Effect.provide(workspaceEntriesLayer));
 
         expect({ whileScanning, afterScan, finders }).toEqual({
           whileScanning: ["WorkspaceSearchIndexScanTimedOut", "WorkspaceSearchIndexScanTimedOut"],
@@ -1304,6 +1567,99 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           finders: 1,
         });
       }),
+    );
+
+    it.effect(
+      "retires inactive search variants on passive refresh while keeping active ones live",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTempDir({ prefix: "t3code-workspace-passive-retire-" });
+          yield* writeTextFile(cwd, "src/notes.ts", "const needle = 1;\n");
+          const rescans = { paths: 0, content: 0 };
+          const destroyed = { paths: 0, content: 0 };
+          const workspaceEntriesLayer = Layer.effect(
+            WorkspaceEntries.WorkspaceEntries,
+            WorkspaceEntries.make,
+          ).pipe(
+            Layer.provide(Layer.fresh(WorkspaceSearchIndex.WorkspaceSearchIndexMap.layer)),
+            Layer.provide(
+              Layer.succeed(WorkspaceSearchIndex.FileFinderCreate, (options) => {
+                const created = FileFinder.create(options);
+                if (!created.ok) return created;
+                const variant = options.disableContentIndexing ? "paths" : "content";
+                const finder = created.value;
+                const scanFilesAsync = finder.scanFilesAsync.bind(finder);
+                finder.scanFilesAsync = () => {
+                  rescans[variant] += 1;
+                  return scanFilesAsync();
+                };
+                const destroy = finder.destroy.bind(finder);
+                finder.destroy = () => {
+                  destroyed[variant] += 1;
+                  destroy();
+                };
+                return created;
+              }),
+            ),
+          );
+
+          const observed = yield* Effect.gen(function* () {
+            const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+            yield* TestClock.adjust("1 hour");
+            yield* workspaceEntries.search({ cwd, query: "notes", limit: 10 });
+            yield* workspaceEntries.searchContents({
+              cwd,
+              query: "needle",
+              limit: 10,
+              caseSensitive: true,
+              wholeWord: false,
+              useRegex: false,
+            });
+
+            // Both variants stay live inside the active window.
+            yield* TestClock.adjust("65 seconds");
+            yield* workspaceEntries.refresh(cwd, "passive");
+
+            // Keep `paths` active while `content` goes past the 2-minute passive window.
+            yield* workspaceEntries.search({ cwd, query: "notes", limit: 10 });
+            yield* TestClock.adjust("65 seconds");
+            yield* workspaceEntries.refresh(cwd, "passive");
+
+            // Explicit refresh still refreshes a live index past the 2-minute passive window.
+            yield* TestClock.adjust("3 minutes");
+            yield* workspaceEntries.refresh(cwd);
+
+            // A subsequent passive refresh retires `paths` once inactive, and later passive refreshes no-op.
+            yield* workspaceEntries.refresh(cwd, "passive");
+            yield* TestClock.adjust("65 seconds");
+            yield* workspaceEntries.refresh(cwd, "passive");
+            const beforeRebuild = {
+              rescans: { ...rescans },
+              destroyed: { ...destroyed },
+            };
+
+            // A retired variant rebuilds cleanly on the next search.
+            yield* writeTextFile(cwd, "src/later.ts", "const needle = 2;\n");
+            const rebuilt = yield* workspaceEntries.searchContents({
+              cwd,
+              query: "needle",
+              limit: 10,
+              caseSensitive: true,
+              wholeWord: false,
+              useRegex: false,
+            });
+            return {
+              ...beforeRebuild,
+              afterRebuild: rebuilt.matches.map((match) => match.path).toSorted(),
+            };
+          }).pipe(Effect.provide(Layer.provideMerge(workspaceEntriesLayer, TestClock.layer())));
+
+          expect(observed).toEqual({
+            rescans: { paths: 3, content: 1 },
+            destroyed: { paths: 1, content: 1 },
+            afterRebuild: ["src/later.ts", "src/notes.ts"],
+          });
+        }),
     );
   });
 
@@ -1357,22 +1713,6 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
       }),
     );
 
-    it.effect("orders directories like localeCompare, without numeric awareness", () =>
-      Effect.gen(function* () {
-        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
-        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-browse-order-" });
-        yield* writeTextFile(cwd, "item10/a.txt", "");
-        yield* writeTextFile(cwd, "item2/a.txt", "");
-        yield* writeTextFile(cwd, "item1/a.txt", "");
-
-        const result = yield* workspaceEntries.browse({
-          partialPath: yield* appendSeparator(cwd),
-        });
-
-        expect(result.entries.map((entry) => entry.name)).toEqual(["item1", "item10", "item2"]);
-      }),
-    );
-
     it.effect("lists symlinks to directories under their link path", () =>
       Effect.gen(function* () {
         if ((yield* HostProcess.Platform) === "win32") return;
@@ -1398,6 +1738,22 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           { name: "personal", fullPath: path.join(cwd, "personal") },
           { name: "real-dir", fullPath: path.join(cwd, "real-dir") },
         ]);
+      }),
+    );
+
+    it.effect("orders directories with numeric-aware names", () =>
+      Effect.gen(function* () {
+        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-browse-order-" });
+        yield* writeTextFile(cwd, "item10/a.txt", "");
+        yield* writeTextFile(cwd, "item2/a.txt", "");
+        yield* writeTextFile(cwd, "item1/a.txt", "");
+
+        const result = yield* workspaceEntries.browse({
+          partialPath: yield* appendSeparator(cwd),
+        });
+
+        expect(result.entries.map((entry) => entry.name)).toEqual(["item1", "item2", "item10"]);
       }),
     );
   });

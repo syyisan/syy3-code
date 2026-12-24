@@ -1486,7 +1486,9 @@ function makeLocalCommandHarness(input: {
       ),
     ensureThread: fallbackEnsureThread,
   };
-  const startTurn = vi.fn((_turn: ProviderAdapter.ProviderAdapterV2TurnInput) => Effect.void);
+  const startTurn = vi.fn(
+    (turn: ProviderAdapter.ProviderAdapterV2TurnInput) => turn.onPromptOffer ?? Effect.void,
+  );
   const sideChatThread = {
     ...providerThread,
     nativeThreadRef: {

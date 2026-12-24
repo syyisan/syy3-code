@@ -37,6 +37,7 @@ import * as ModelManifest from "./ModelManifest.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
 import * as ServerConfig from "../config.ts";
 import { refreshPathFromLoginShell, refreshWindowsPath } from "../os-jank.ts";
+import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import {
@@ -94,6 +95,12 @@ export class ProviderRegistry extends Context.Service<
 
     /** Runs each instance's `beforeUpdate` so nothing T3 keeps idle holds the binary being replaced. */
     readonly prepareUpdate: (instanceIds: ReadonlyArray<ProviderInstanceId>) => Effect.Effect<void>;
+
+    /**
+     * Runs the updated instance's `afterUpdate`. Call it before `refreshAfterUpdate`: instances can
+     * share the replaced service, so none may invalidate before it restarts.
+     */
+    readonly finishUpdate: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
 
     /** Only refreshed instances can verify an update; the published list still includes every row. */
     readonly refreshAfterUpdate: (
@@ -533,6 +540,7 @@ export const layer = Layer.effect(
   ProviderRegistry,
   Effect.gen(function* () {
     const instanceRegistry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+    const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
     const instanceRegistryMutator =
       yield* ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator;
     const manifestService = yield* ModelManifest.ModelManifest;
@@ -1009,6 +1017,22 @@ export const layer = Layer.effect(
       );
     });
 
+    const finishUpdate = Effect.fn("finishUpdate")(function* (instanceId: ProviderInstanceId) {
+      const instance = yield* instanceRegistry.getInstance(instanceId);
+      if (instance?.afterUpdate === undefined) return;
+      // The probe that follows reports what is running, so a failed hook needs no status of its own.
+      yield* instance.afterUpdate.pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logError("provider post-update hook failed", {
+                instanceId,
+                cause: Cause.pretty(cause),
+              }),
+        ),
+      );
+    });
+
     const refreshAfterUpdate = Effect.fn("refreshAfterUpdate")(function* (
       provider: ProviderDriverKind,
       selectedInstanceId: ProviderInstanceId,
@@ -1041,23 +1065,6 @@ export const layer = Layer.effect(
           ),
         );
       });
-      // Instances can share the replaced service, so none may invalidate before it restarts.
-      const selectedInstance = instances.find(
-        (instance) => instance.instanceId === selectedInstanceId,
-      );
-      if (selectedInstance?.afterUpdate !== undefined) {
-        // The probe below reports what is running, so a failed hook needs no status of its own.
-        yield* selectedInstance.afterUpdate.pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.interrupt
-              : Effect.logError("provider post-update hook failed", {
-                  instanceId: selectedInstance.instanceId,
-                  cause: Cause.pretty(cause),
-                }),
-          ),
-        );
-      }
       // Accounts can share an installation, but discovery must use each
       // instance's own executable, environment, and credentials.
       yield* Effect.forEach(
@@ -1395,10 +1402,14 @@ export const layer = Layer.effect(
         : Effect.succeed(scannedFrom);
       const runScan = refreshMachineSnapshot.pipe(
         Effect.flatMap((scanBase) =>
-          Effect.map(snapshotForCwd(scanCwd), (scopedSnapshot) => ({
-            scanBase,
-            scopedSnapshot,
-          })),
+          // An installer must not start while a scan holds the provider's executable, nor the reverse.
+          Effect.map(
+            installationGate.execute(input.instanceId, snapshotForCwd(scanCwd)),
+            (scopedSnapshot) => ({
+              scanBase,
+              scopedSnapshot,
+            }),
+          ),
         ),
         // Scans fail on error; returned inventory remains valid even when provider health reports an error.
         Effect.flatMap(({ scanBase, scopedSnapshot }) =>
@@ -1670,6 +1681,7 @@ export const layer = Layer.effect(
         refreshWorkspaceSnapshot(input).pipe(Effect.catchCause(recoverRefreshFailure)),
       rescanWorkspace,
       prepareUpdate,
+      finishUpdate,
       refreshAfterUpdate,
       runtimeModeLimits,
       invalidateModelCaches,
@@ -1689,4 +1701,5 @@ export const layer = Layer.effect(
       },
     } satisfies ProviderRegistry["Service"];
   }),
-);
+  // Layers memoize by reference, so this is the gate that updates and sessions share.
+).pipe(Layer.provide(ProviderInstallationGate.layer));

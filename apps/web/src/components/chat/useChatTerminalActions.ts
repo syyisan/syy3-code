@@ -233,8 +233,8 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
       !readEnvironmentScope(environmentId, AuthTerminalReadScope)
         ? null
         : findReusableProjectScriptTerminal({
-            // Server sessions cover drawer terminals this client has not opened yet, such as a
-            // worktree setup shell; the helper drops the panel-owned ones.
+            // Server sessions cover drawer terminals this client has not opened yet, such as one
+            // another window started; the helper drops panel-owned and setup-script shells.
             drawerTerminalIds: [
               ...new Set([...terminalUiState.terminalIds, ...activeServerOrderedTerminalIds]),
             ],
@@ -271,16 +271,16 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     if (!launched) return;
     const targetTerminalId = launched.terminalId;
     focusTerminal(activeThreadRef, targetTerminalId);
+    const reportFailure = (error?: unknown) =>
+      setThreadError(
+        activeThreadId,
+        thrownErrorMessage(error, m) ??
+          m(msg('Failed to run script "{name}".', { name: script.name })),
+      );
     const openResult = await launched.result;
     if (openResult._tag === "Failure") {
-      if (!isAtomCommandInterrupted(openResult)) {
-        const error = squashAtomCommandFailure(openResult);
-        setThreadError(
-          activeThreadId,
-          thrownErrorMessage(error, m) ??
-            m(msg('Failed to run script "{name}".', { name: script.name })),
-        );
-      }
+      if (!isAtomCommandInterrupted(openResult))
+        reportFailure(squashAtomCommandFailure(openResult));
       return;
     }
 
@@ -289,17 +289,12 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
       projectScriptTerminalInput(script.command, {
         preserveHistory: options?.shellHistory === "preserve",
       }),
+      reportFailure,
     );
     if (!writeResult) return;
     if (writeResult._tag === "Failure") {
-      if (!isAtomCommandInterrupted(writeResult)) {
-        const error = squashAtomCommandFailure(writeResult);
-        setThreadError(
-          activeThreadId,
-          thrownErrorMessage(error, m) ??
-            m(msg('Failed to run script "{name}".', { name: script.name })),
-        );
-      }
+      if (!isAtomCommandInterrupted(writeResult))
+        reportFailure(squashAtomCommandFailure(writeResult));
       return;
     }
     if (

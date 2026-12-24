@@ -14,6 +14,7 @@ import type {
 import {
   isListedThreadLineage,
   isLiveSubagentShell,
+  isMovedThreadId,
   isOlderSettledThreadShell,
   OrchestrationProjectShell as ProjectShellSchema,
   OrchestrationV2ThreadShell as ThreadShellSchema,
@@ -287,6 +288,8 @@ function omitOlderSettledShellsWith(
     (thread) =>
       !isOlderSettledThreadShell(thread, beforeMs) ||
       thread.pinnedAt != null ||
+      // Clients hide the copy a move left in the linked environment only while they hold this row.
+      isMovedThreadId(thread.id) ||
       (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs) ||
       isLiveSubagentShell(thread) ||
       ancestorIds.has(thread.id) ||
@@ -412,6 +415,7 @@ function shellSubscriberThreadIds(
       : !options.omitOlderSettled ||
           !isOlderSettled(entry) ||
           entry.pinnedAt != null ||
+          isMovedThreadId(entry.id) ||
           entry.snoozedUntil != null ||
           entry.mayBeLive ||
           entry.hasRemoteTasks ||
