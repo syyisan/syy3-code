@@ -1,6 +1,6 @@
 import JSZip from "jszip";
 import { checkZipDirectory } from "@t3tools/client-runtime/zip/directory";
-import { SaxesParser } from "saxes";
+import { SaxesParser, type SaxesTagNS } from "saxes";
 import { externalUrl } from "./office/links";
 
 import {
@@ -247,26 +247,76 @@ const isSpreadsheetTag = (uri: string) =>
   uri === "http://schemas.openxmlformats.org/spreadsheetml/2006/main" ||
   uri === "http://purl.oclc.org/ooxml/spreadsheetml/main";
 
-function omitPhoneticRuns(xml: string, maxDepth = Infinity) {
-  if (!xml.includes("rPh")) return xml;
+/** Drops the elements `omit` picks, with all they hold. `ancestors` are local names, from the root. */
+function omitElements(
+  xml: string,
+  maxDepth: number,
+  omit: (tag: SaxesTagNS, ancestors: readonly string[]) => boolean,
+) {
   const parser = xmlParser();
+  const names: string[] = [];
   let kept = "";
   let offset = 0;
-  let depth = 0;
-  let runDepth = 0;
+  let omittedDepth = 0;
   parser.on("opentag", (tag) => {
-    if (++depth > maxDepth) throw new PreviewError({ code: "workbook-xml-nesting" });
-    if (runDepth || tag.local !== "rPh" || !isSpreadsheetTag(tag.uri)) return;
-    runDepth = depth;
+    if (names.length >= maxDepth) throw new PreviewError({ code: "workbook-xml-nesting" });
+    const starts = !omittedDepth && omit(tag, names);
+    names.push(tag.local);
+    if (!starts) return;
+    omittedDepth = names.length;
     kept += xml.slice(offset, xml.lastIndexOf("<", parser.position - 1));
   });
   parser.on("closetag", () => {
-    if (depth-- !== runDepth) return;
-    runDepth = 0;
+    const depth = names.length;
+    names.pop();
+    if (depth !== omittedDepth) return;
+    omittedDepth = 0;
     offset = parser.position;
   });
   parser.write(xml).close();
   return kept + xml.slice(offset);
+}
+
+const isPhoneticRun = (tag: SaxesTagNS) => tag.local === "rPh" && isSpreadsheetTag(tag.uri);
+
+const omitPhoneticRuns = (xml: string) =>
+  xml.includes("rPh") ? omitElements(xml, Infinity, isPhoneticRun) : xml;
+
+/** The names boundedWorksheet reads outside a cell. */
+const WORKSHEET_GRID = new Set([
+  "sheetData",
+  "row",
+  "c",
+  "dimension",
+  "mergeCells",
+  "mergeCell",
+  "cols",
+  "col",
+  "sheetViews",
+  "sheetView",
+  "sheetFormatPr",
+]);
+
+const mayHoldOtherNamespaces = (xml: string) =>
+  /<[^\s<>/!?:]+:/.test(xml) ||
+  [...xml.matchAll(/\sxmlns\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].some(
+    (match) => !isSpreadsheetTag(match[1] ?? match[2] ?? ""),
+  );
+
+/**
+ * The worksheet without what Excel does not show. The engine matches names without their namespace and wherever they
+ * stand, so another namespace's `row` in a form control's anchor would count as a row of the sheet.
+ */
+function worksheetMarkup(xml: string) {
+  if (!xml.includes("rPh") && !mayHoldOtherNamespaces(xml)) return xml;
+  return omitElements(
+    xml,
+    64,
+    (tag, ancestors) =>
+      isPhoneticRun(tag) ||
+      (!isSpreadsheetTag(tag.uri) &&
+        (WORKSHEET_GRID.has(tag.local) || ancestors.includes("sheetData"))),
+  );
 }
 
 const cellGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -276,7 +326,7 @@ function boundedWorksheet(
   strings: readonly string[],
   budget: { remaining: number; cells: number },
 ) {
-  xml = omitPhoneticRuns(xml, 64);
+  xml = worksheetMarkup(xml);
   const parser = xmlParser();
   const rows = new Map<number, Map<number, string>>();
   const rowTags = new Map<number, string>();
@@ -298,6 +348,7 @@ function boundedWorksheet(
   let gridlines: boolean | undefined;
   const sizedColumns: { min: number; max: number }[] = [];
   let emptyData = false;
+  let inData = false;
   let depth = 0;
   let row = 0;
   let explicitRow = false;
@@ -330,11 +381,11 @@ function boundedWorksheet(
   parser.on("opentag", (tag) => {
     depth++;
     if (depth > 64) throw new PreviewError({ code: "workbook-xml-nesting" });
-    if (!isSpreadsheetTag(tag.uri)) return;
     if (
-      (tag.local === "row" && depth !== 3) ||
-      (tag.local === "c" && depth !== 4) ||
-      ((tag.local === "dimension" || tag.local === "sheetData") && depth !== 2)
+      (tag.local === "row" && (depth !== 3 || !inData)) ||
+      (tag.local === "c" && (depth !== 4 || !inData)) ||
+      ((tag.local === "dimension" || tag.local === "sheetData") && depth !== 2) ||
+      (tag.local === "sheetData" && dataStart > 0)
     )
       throw new PreviewError({ code: "workbook-structure" });
     const attribute = (name: string) => tag.attributes[name]?.value;
@@ -377,6 +428,7 @@ function boundedWorksheet(
         .replaceAll('"', "&quot;")
         .replaceAll("<", "&lt;");
       emptyData = tag.isSelfClosing;
+      inData = true;
     }
     // A dimension past the limits loses nothing by itself; the cells past them say whether content is lost.
     if (depth === 2 && tag.local === "dimension") {
@@ -438,10 +490,6 @@ function boundedWorksheet(
   parser.on("text", readCellText);
   parser.on("cdata", readCellText);
   parser.on("closetag", (tag) => {
-    if (!isSpreadsheetTag(tag.uri)) {
-      depth--;
-      return;
-    }
     if (depth === 4 && tag.local === "c" && cell) {
       const end = cell.selfClosing ? cell.start : xml.lastIndexOf("<", parser.position - 1);
       const raw = cell.opening + xml.slice(cell.start, end) + `</${cell.name}>`;
@@ -471,8 +519,10 @@ function boundedWorksheet(
       rows.set(row, cells);
       rowTags.set(row, rowTag);
     }
-    if (depth === 2 && tag.local === "sheetData")
+    if (depth === 2 && tag.local === "sheetData") {
       dataEnd = emptyData ? parser.position : xml.lastIndexOf("<", parser.position - 1);
+      inData = false;
+    }
     if (cell?.reading === tag.local) cell.reading = "";
     depth--;
   });
@@ -494,7 +544,7 @@ function boundedWorksheet(
   };
   const metadata = (part: string) =>
     part.replace(
-      /(<((?:\w+:)?(?:dimension|mergeCell|col))\b(?:[^"'<>]|"[^"]*"|'[^']*')*>)(?:\s*<\/\2\s*>)?/g,
+      /(<((?:[^\s<>/:]+:)?(?:dimension|mergeCell|col))\b(?:[^"'<>]|"[^"]*"|'[^']*')*>)(?:\s*<\/\2\s*>)?/g,
       (tag: string, opening: string) => {
         const attributes = metadataAttributes.get(opening);
         if (!attributes) return tag;
@@ -509,7 +559,7 @@ function boundedWorksheet(
           if (!bounded) return "";
           replace("ref", bounded);
         }
-        if (/<(?:\w+:)?col\b/.test(opening)) {
+        if (/<(?:[^\s<>/:]+:)?col\b/.test(opening)) {
           const min = Math.max(1, Number(attributes.min ?? 1));
           // Hidden columns keep their full span, or the columns past the limit would show again.
           const hidden = attributes.hidden === "1" || attributes.hidden === "true";

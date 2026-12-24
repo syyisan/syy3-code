@@ -242,7 +242,8 @@ describe("Worksheet bounding", () => {
     const run = `<${p}rPh sb="0"\r\n eb="2"><${p}t>カンジ🐈</${p}t></${p}rPh>`;
     const emptyRun = `<${p}rPh sb="0" eb="2"/>`;
     const markup = `<${p}t xml:space="preserve"> 漢😀 </${p}t><!-- <rPh/> --><${p}t><![CDATA[<rPh><t>literal</t></rPh>]]>&lt;rPh&gt;字</${p}t>`;
-    const controls = `<other:rPh><other:t>foreign</other:t></other:rPh><${p}phoneticPr fontId="0"/>`;
+    const foreign = `<other:rPh><other:t>foreign</other:t></other:rPh>`;
+    const controls = `${foreign}<${p}phoneticPr fontId="0"/>`;
     const strings = (content: string) =>
       `<${p}sst${namespace} xmlns:other="urn:other"><${p}si>${content}</${p}si><${p}si><${p}t>次</${p}t></${p}si></${p}sst>`;
     const sheet = (content: string) =>
@@ -259,7 +260,9 @@ describe("Worksheet bounding", () => {
     expect(await zip.file("xl/sharedStrings.xml")?.async("string")).toBe(
       strings(markup + controls),
     );
-    expect(await zip.file(path)?.async("string")).toBe(sheet(markup + controls));
+    expect(await zip.file(path)?.async("string")).toBe(
+      sheet(markup + controls.replace(foreign, "")),
+    );
   });
 
   it("counts displayed text against the shared and inline string limits", async () => {
@@ -285,7 +288,7 @@ describe("Worksheet bounding", () => {
     );
   });
 
-  it("preserves form control and OLE anchors when bounding a worksheet", async () => {
+  it("opens a worksheet with form control and OLE anchors, without their rows and columns", async () => {
     const transitional = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     const strict = "http://purl.oclc.org/ooxml/spreadsheetml/main";
     const anchor = `<anchor moveWithCells="1"><from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></from><to><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></to></anchor>`;
@@ -300,7 +303,9 @@ describe("Worksheet bounding", () => {
     const result = await prepareOffice(await file(worksheet), "xlsx");
     const zip = await JSZip.loadAsync(result.bytes);
     expect(result.truncated).toBe(false);
-    expect(await zip.file(sheetPath)?.async("string")).toBe(worksheet);
+    expect(await zip.file(sheetPath)?.async("string")).toBe(
+      worksheet.replaceAll(/<xdr:(col|row)>\d<\/xdr:\1>/g, ""),
+    );
 
     for (const namespace of [transitional, strict, ""]) {
       const xmlns = namespace ? ` xmlns="${namespace}"` : "";
@@ -309,6 +314,85 @@ describe("Worksheet bounding", () => {
         code: "workbook-structure",
       });
     }
+  });
+
+  // The engine matches element names without their namespace, wherever they stand.
+  describe("rows and cells the engine reads but Excel does not", () => {
+    const main = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
+    const open = async (content: string) => {
+      const target = "worksheets/sheet1.xml";
+      const result = await prepareOffice(
+        await workbookFile(
+          target,
+          `xl/${target}`,
+          "",
+          "Internal",
+          `<worksheet ${main} xmlns:x="urn:other" xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing">${content}</worksheet>`,
+        ),
+        "xlsx",
+      );
+      const zip = await JSZip.loadAsync(result.bytes);
+      return (await zip.file(`xl/${target}`)?.async("string")) ?? "";
+    };
+    const real = '<row r="1"><c r="A1"><v>42</v></c></row>';
+
+    it("drops more cells than the limit in another namespace", async () => {
+      const cells = "<x:c><x:v>1</x:v></x:c>".repeat(1_000);
+      const xml = await open(
+        `<x:sheetData>${`<x:row>${cells}</x:row>`.repeat(2_100)}</x:sheetData><sheetData>${real}</sheetData>`,
+      );
+      expect(xml).not.toContain("x:c");
+      expect(xml).toContain(`<sheetData>${real}</sheetData>`);
+    });
+
+    it.each([
+      [
+        "row in the data",
+        `<sheetData>${real}<x:row r="1000000"><x:c r="A1000000"/></x:row></sheetData>`,
+      ],
+      [
+        "cell in a row",
+        `<sheetData><row r="1"><c r="A1"><v>42</v></c><x:c r="XFD1"/></row></sheetData>`,
+      ],
+      ["row in an anchor", `<sheetData>${real}</sheetData><from><xdr:row r="1000000"/></from>`],
+      [
+        "column",
+        `<cols><x:col min="1" max="16384" width="50"/></cols><sheetData>${real}</sheetData>`,
+      ],
+      [
+        "merge",
+        `<sheetData>${real}</sheetData><mergeCells><x:mergeCell ref="A1:A1000000"/></mergeCells>`,
+      ],
+      ["dimension", `<x:dimension ref="A1:A1000000"/><sheetData>${real}</sheetData>`],
+    ])("drops a far %s in another namespace", async (_, content) => {
+      const xml = await open(content);
+      expect(xml).toContain(real);
+      expect(xml).not.toMatch(/<(?:x|xdr):/);
+    });
+
+    it("bounds a merge whose prefix has a hyphen", async () => {
+      const xml = await open(
+        `<sheetData>${real}</sheetData><a-b:mergeCells xmlns:a-b="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><a-b:mergeCell ref="A1:A1000000"/></a-b:mergeCells>`,
+      );
+      expect(xml).not.toContain("A1000000");
+    });
+
+    it("drops long cell text in another namespace", async () => {
+      const long = "a".repeat(3_000_000);
+      const xml = await open(
+        `<sheetData><row r="1"><c r="A1" t="inlineStr"><is><x:t>${long}</x:t><t>kept</t></is></c></row></sheetData>`,
+      );
+      expect(xml).toContain("<is><t>kept</t></is>");
+      expect(xml.length).toBeLessThan(1_000);
+    });
+
+    it.each([
+      ["outside the data", `<sheetData>${real}</sheetData><other>${real}</other>`],
+      ["without a row outside the data", `<sheetData>${real}</sheetData><a><b><c r="A1"/></b></a>`],
+      ["in a second data element", `<sheetData>${real}</sheetData><sheetData>${real}</sheetData>`],
+    ])("refuses rows %s", async (_, content) => {
+      await expect(open(content)).rejects.toMatchObject({ code: "workbook-structure" });
+    });
   });
 
   it("cuts a long cell before an emoji it cannot hold whole", async () => {
