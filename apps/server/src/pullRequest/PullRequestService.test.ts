@@ -236,6 +236,75 @@ it.effect("shows a listed pull request's preview without asking the host again",
   }),
 );
 
+it.effect("replies to and resolves a thread on one permission read made for that thread", () =>
+  Effect.gen(function* () {
+    const github = SourceControlProviderKind.make("github");
+    const calls: Array<string> = [];
+    let viewer = { comment: true, resolve: true };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(github, {
+          getViewerPermissions: ({ threadId }) =>
+            Effect.sync(() => {
+              calls.push(`permissions ${threadId}`);
+              return {
+                ...viewer,
+                verdicts: [],
+                requestReviewers: false,
+                actions: [],
+                threadVerified: threadId === "PRRT_1",
+              };
+            }),
+          replyToThread: ({ threadVerified }) =>
+            Effect.suspend(() => {
+              calls.push(`reply ${threadVerified}`);
+              return threadVerified === true
+                ? Effect.void
+                : Effect.fail(
+                    new PullRequestProviderError({
+                      provider: github,
+                      operation: "replyToThread",
+                      reason: "failed",
+                      detail: "On another pull request.",
+                    }),
+                  );
+            }),
+          setThreadResolution: ({ threadVerified }) =>
+            Effect.sync(() => void calls.push(`resolve ${threadVerified}`)),
+        }),
+      ],
+    });
+    const ref = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const respond = (threadId: string) => {
+      calls.length = 0;
+      return service.respondToThread({ ...ref, threadId, body: "Fixed", resolved: true });
+    };
+
+    assert.deepStrictEqual(yield* respond("PRRT_1"), {});
+    assert.deepStrictEqual(calls, ["permissions PRRT_1", "reply true", "resolve true"]);
+
+    // A reply that failed resolves nothing.
+    assert.include((yield* Effect.flip(respond("PRRT_other"))).message, "On another pull request.");
+    assert.deepStrictEqual(calls, ["permissions PRRT_other", "reply false"]);
+
+    viewer = { comment: true, resolve: false };
+    const { resolutionError } = yield* respond("PRRT_1");
+    assert.include(resolutionError?.message, "to resolve a review conversation");
+    assert.deepStrictEqual(calls, ["permissions PRRT_1", "reply true"]);
+
+    // The screen's own two writes keep their checks.
+    calls.length = 0;
+    const thread = { ...ref, threadId: "PRRT_1" };
+    const refused = yield* Effect.flip(service.setThreadResolution({ ...thread, resolved: true }));
+    assert.include(refused.message, "to resolve a review conversation");
+    viewer = { comment: false, resolve: true };
+    const silent = yield* Effect.flip(service.replyToThread({ ...thread, body: "Fixed" }));
+    assert.include(silent.message, "to reply to a review conversation");
+    assert.deepStrictEqual(calls, ["permissions PRRT_1", "permissions PRRT_1"]);
+  }),
+);
+
 it.effect("a brief list never answers for the screen's own list", () =>
   Effect.gen(function* () {
     const asked: Array<boolean | undefined> = [];

@@ -4228,6 +4228,64 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect("reads the viewer's access and whether a thread is on the pull request together", () =>
+    Effect.gen(function* () {
+      const answer = (threadPullRequest: string) => ({
+        data: {
+          repository: {
+            mergeCommitAllowed: true,
+            squashMergeAllowed: true,
+            rebaseMergeAllowed: true,
+            autoMergeAllowed: true,
+            viewerPermission: "WRITE",
+            pullRequest: {
+              id: "PR_thisOne",
+              headRefOid: "abc123",
+              viewerCanUpdate: true,
+              viewerDidAuthor: true,
+              headRepository: null,
+            },
+          },
+          node: {
+            __typename: "PullRequestReviewThread",
+            id: "PRRT_1",
+            threadPullRequest: { id: threadPullRequest },
+          },
+        },
+      });
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const target = {
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+        threadId: "PRRT_1",
+      };
+      route(["query SubjectPermissions", answer("PR_thisOne")]);
+      const access = yield* cli.getViewerAccess(target);
+      expect(access).toMatchObject({ canWrite: true, threadVerified: true });
+      expect(mockedExecute).toHaveBeenCalledOnce();
+      route(["query SubjectPermissions", answer("PR_someOtherOne")]);
+      expect((yield* cli.getViewerAccess(target)).threadVerified).toBe(false);
+
+      // A thread GitHub cannot show leaves the access readable, and the thread unverified.
+      route(
+        [
+          "query SubjectPermissions",
+          {
+            data: { ...answer("").data, node: null },
+            errors: [
+              { type: "NOT_FOUND", path: ["node"], message: "Could not resolve to a node." },
+            ],
+          },
+        ],
+        ["query ViewerPermissions", answer("")],
+      );
+      const { threadVerified: _, ...rest } = access;
+      expect(yield* cli.getViewerAccess(target)).toEqual(rest);
+    }),
+  );
+
   // regression: #19564 only a refused reviewer path is retried; other failures surface as-is
   it.effect.each([
     {
