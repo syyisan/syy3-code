@@ -381,35 +381,27 @@ describe("runProcess", () => {
   // macOS `U` and Linux `D` states survive SIGKILL, so the spawner's release never sees an exit.
   it.effect("times out on time even when the child never exits after being killed", () =>
     Effect.gen(function* () {
-      const finish = yield* Deferred.make<void>();
-      let spawns = 0;
-      const spawner = makeSpawner(() =>
-        Effect.sync(() => {
-          spawns += 1;
-          return spawns === 1
-            ? makeHandle({
-                stdout: "idle",
-                exitCode: Deferred.await(finish).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
-              })
-            : makeHandle({ stdout: "active" });
-        }),
+      const spawner = ChildProcessSpawner.make(() =>
+        Effect.acquireRelease(
+          Effect.succeed(makeHandle({ exitCode: Effect.never })),
+          () => Effect.never,
+        ),
       );
-      const run = runWith(spawner);
-      const input = { command: "ps", args: [], pollSemaphore: yield* Semaphore.make(1) };
-      const poll = yield* run(input).pipe(Effect.forkChild);
-      yield* TestClock.adjust(0);
-      const check = yield* run({ ...input, timeout: "1 second" }).pipe(
-        Effect.forkChild({ startImmediately: true }),
-      );
-      yield* TestClock.adjust(0);
-      expect(check.pollUnsafe()).toBeUndefined();
-      expect(spawns).toBe(1);
-      yield* Deferred.succeed(finish, undefined);
-      expect((yield* Fiber.join(poll)).stdout).toBe("idle");
-      expect((yield* Fiber.join(check)).stdout).toBe("active");
-    }),
+
+      const fiber = yield* runWith(spawner)({
+        command: "lsof",
+        args: [],
+        timeout: "1 second",
+      }).pipe(Effect.flip, Effect.forkDetach);
+      yield* TestClock.adjust("30 seconds");
+
+      const exit = fiber.pollUnsafe();
+      expect(exit, "run returned within its timeout").toBeDefined();
+      expect(exit && Exit.isSuccess(exit) ? exit.value._tag : exit).toBe("ProcessTimeoutError");
+    }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 
+  // Windows command lookup reads the real disk, which TestClock does not wait for.
   it.effect("waits for a healthy process-table poll before taking a fresh snapshot", () =>
     Effect.gen(function* () {
       const finish = yield* Deferred.make<void>();
@@ -438,7 +430,7 @@ describe("runProcess", () => {
       yield* Deferred.succeed(finish, undefined);
       expect((yield* Fiber.join(poll)).stdout).toBe("idle");
       expect((yield* Fiber.join(check)).stdout).toBe("active");
-    }),
+    }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 
   // macOS `U` and Linux `D` states survive SIGKILL, so the spawner's release never sees an exit.
@@ -481,7 +473,7 @@ describe("runProcess", () => {
       yield* TestClock.adjust(0);
       expect((yield* run(poll)).timedOut).toBe(false);
       expect(spawns).toBe(3);
-    }),
+    }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 });
 
