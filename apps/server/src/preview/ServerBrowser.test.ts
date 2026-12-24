@@ -103,6 +103,12 @@ const PNG_HEADER = (() => {
   return header.toString("base64");
 })();
 
+/** A tab with a page to go back to. */
+const VISITED_HISTORY = {
+  currentIndex: 1,
+  entries: [{ url: "http://localhost:5173/start" }, { url: "http://localhost:5173/" }],
+};
+
 function makeSession(
   frame: ReturnType<typeof makeFrame> | undefined,
   viewport: { width: number; height: number },
@@ -907,6 +913,7 @@ it.effect.each([
           }
           if (method === "Runtime.terminateExecution") stopped = true;
           if (method === "Page.reload") navigatedAfterStop.push(stopped);
+          if (method === "Page.getNavigationHistory") return Promise.resolve(VISITED_HISTORY);
           return send(method, input);
         });
       }
@@ -1256,6 +1263,12 @@ it.effect.each([
       const started = Promise.withResolvers<void>();
       const committed = Promise.withResolvers<void>();
       const page = contexts[0]!.page;
+      for (const session of contexts[0]!.sessions) {
+        const send = session.send.getMockImplementation()!;
+        session.send.mockImplementation(async (operation, input) =>
+          operation === "Page.getNavigationHistory" ? VISITED_HISTORY : send(operation, input),
+        );
+      }
       page[method].mockImplementationOnce(() => {
         started.resolve();
         return committed.promise;

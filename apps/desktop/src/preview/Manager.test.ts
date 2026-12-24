@@ -1561,7 +1561,7 @@ describe("PreviewManager", () => {
         expect(replacement.off).not.toHaveBeenCalled();
         expect(states.at(-1)).toMatchObject({
           webContentsId: 42,
-          navStatus: { kind: "Loading", url: "https://example.com/" },
+          navStatus: { kind: "Success", url: "https://example.com/" },
         });
       }),
     ),

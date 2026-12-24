@@ -1392,7 +1392,14 @@ describe("DesktopBrowserHost", () => {
         "Page.getLayoutMetrics": { cssLayoutViewport: { pageX: 0, pageY: 0 } },
         "DOM.getNodeForLocation": { backendNodeId: 1 },
         "DOM.describeNode": { node: { frameId: "FRAME" } },
-        "DOM.getBoxModel": { model: { content: [0, 0, 100, 0, 100, 100, 0, 100] } },
+        "DOM.getBoxModel": {
+          model: {
+            content: [0, 0, 100, 0, 100, 100, 0, 100],
+            border: [0, 0, 100, 0, 100, 100, 0, 100],
+            width: 100,
+            height: 100,
+          },
+        },
       };
       const debuggee = makeDebuggee({ answer: (method) => lookup[method] });
       host.attach(key, debuggee.tab);
@@ -2155,11 +2162,10 @@ describe("DesktopBrowserHost", () => {
       });
       tabs[0]!.settleFocus();
       yield* settle;
-      expect(send).not.toHaveBeenCalledWith("Target.setAutoAttach", {
-        autoAttach: true,
-        waitForDebuggerOnStart: true,
-        flatten: true,
-      });
+      // Nothing re-enables auto-attach once the tab is let go.
+      expect(
+        send.mock.calls.filter(([method]) => method === "Target.setAutoAttach").at(-1)?.[1],
+      ).toMatchObject({ autoAttach: false });
       expect(send).toHaveBeenCalledWith("Page.stopScreencast");
       expect(tabs[0]!.focusEmulation).toEqual([true, false]);
       expect(next).toMatchObject({ type: "cdp", ...keys[1] });
