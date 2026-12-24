@@ -1,19 +1,21 @@
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
-import { EnvironmentId, ProjectId, ServerConfig } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ServerConfig, ServerProvider } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
+import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
 import "../../index.css";
 import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
 import type { EnvironmentPresentation } from "../../state/environments";
 import type { Project } from "../../types";
 
 const decodeServerConfig = Schema.decodeSync(ServerConfig);
+const decodeServerProvider = Schema.decodeUnknownSync(ServerProvider);
 const makeConfig = (
   environmentId: EnvironmentId,
   label: string,
@@ -96,6 +98,24 @@ const environments = [
   }),
   makeEnvironment(awayId, "Away", { connected: false }),
 ];
+const codexProvider = (slug: string, name: string) =>
+  decodeServerProvider({
+    instanceId: "codex",
+    driver: "codex",
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    models: [{ slug, name, isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+  });
+const providersByEnvironment = new Map([
+  [deskId, [codexProvider("desk-model", "Desk Model")]],
+  [labId, [codexProvider("lab-model", "Lab Model")]],
+]);
 const projects: Project[] = [
   {
     id: ProjectId.make("shared-project"),
@@ -146,6 +166,7 @@ vi.mock(import("../../state/environments"), async (original) => ({
     environments,
     presentationById: new Map(),
   }),
+  useEnvironmentProviders: () => providersByEnvironment,
   usePrimaryEnvironmentId: () => deskId,
   usePrimaryEnvironment: () => environments[0]!,
   readEnvironment: (environmentId: EnvironmentId) =>
@@ -288,6 +309,34 @@ it("keeps the window close behavior editable under all projects", async () => {
   expect(isInert(screen.getByRole("combobox", { name: "When closing the window" }).element())).toBe(
     false,
   );
+});
+
+it.each([
+  { chosen: "the selected environment", search: { machine: labId }, model: "Lab Model" },
+  { chosen: "the first environment under all", search: {}, model: "Desk Model" },
+  // The choice belongs to this device, so a disconnected environment does not take it away.
+  { chosen: "a connected one while offline", search: { machine: awayId }, model: "Desk Model" },
+])("offers the side chat models of $chosen", async ({ search, model }) => {
+  const previous = getClientSettings();
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => __setClientSettingsForTests(previous));
+  __setClientSettingsForTests({ ...previous, sideChatDefaultModelSelection: null });
+  await using screen = await renderPanel(search);
+
+  await userEvent.click(screen.getByRole("button", { name: /Inherit parent model/ }));
+  const options = page.getByRole("option");
+  await expect.element(options.filter({ hasText: model })).toBeVisible();
+  expect(options.elements()).toHaveLength(1);
+  await userEvent.click(options.first());
+
+  await vi.waitFor(() =>
+    expect(getClientSettings().sideChatDefaultModelSelection).toMatchObject({
+      instanceId: "codex",
+      model: model.toLowerCase().replaceAll(" ", "-"),
+    }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Reset side chat model" }));
+  await vi.waitFor(() => expect(getClientSettings().sideChatDefaultModelSelection).toBeNull());
 });
 
 it("shows a desktop notice instead of controls on web", async () => {

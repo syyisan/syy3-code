@@ -19,11 +19,13 @@ import {
   type IssueDetail,
   type IssueRef,
   type OrchestrationV2Subagent,
+  type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
   type ThreadIssueLink,
   type VcsListRefsResult,
 } from "@t3tools/contracts";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
@@ -32,7 +34,7 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
-import { cdp, page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent, type Locator } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
 import { openCommandPalette } from "~/commandPaletteBus";
@@ -2019,12 +2021,15 @@ async function withSideChatComposer(
   options: {
     readonly providers?: ReadonlyArray<unknown>;
     readonly settings?: Record<string, unknown>;
+    readonly keybindings?: ResolvedKeybindingsConfig;
     readonly defaultModel: { readonly instanceId: string; readonly model: string };
   },
   run: (side: {
     readonly send: (text: string) => Promise<void>;
     readonly messages: () => ReadonlyArray<Record<string, unknown>>;
     readonly lastFork: () => Record<string, unknown>;
+    readonly editor: Locator;
+    readonly openTabs: () => number;
   }) => Promise<void>,
 ) {
   await page.viewport(1400, 900);
@@ -2033,6 +2038,7 @@ async function withSideChatComposer(
     acceptCommands: true,
     ...(options.providers ? { providers: options.providers } : {}),
     ...(options.settings ? { settings: options.settings } : {}),
+    ...(options.keybindings ? { keybindings: options.keybindings } : {}),
   });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -2067,6 +2073,8 @@ async function withSideChatComposer(
     },
     messages,
     lastFork: () => forks().at(-1)!,
+    editor,
+    openTabs: sideChatTabs,
   });
 }
 
@@ -2106,6 +2114,53 @@ it("/side takes its model from a typed @ name and leaves the text alone when the
           }),
         }),
       ]);
+    },
+  );
+});
+
+it("/side takes its model from a pick in the @ menu", async () => {
+  await withSideChatComposer(
+    { defaultModel: { instanceId: CODEX_PROVIDER.instanceId, model: "gpt-5.5" } },
+    async (side) => {
+      await userEvent.click(side.editor);
+      await insertText("/side @gpt-5.4");
+      await userEvent.click(page.getByRole("option", { name: /gpt-5\.4/i }).first());
+      await insertText("verify this");
+      await userEvent.keyboard("{Enter}");
+      await vi.waitFor(() => expect(side.openTabs()).toBe(1));
+      expect(side.messages()).toEqual([
+        expect.objectContaining({
+          text: "verify this",
+          modelSelection: expect.objectContaining(PARENT_MODEL),
+        }),
+      ]);
+    },
+  );
+});
+
+it("opens an empty side chat from the command palette and from its shortcut", async () => {
+  await withSideChatComposer(
+    {
+      defaultModel: { instanceId: CODEX_PROVIDER.instanceId, model: "gpt-5.5" },
+      keybindings: compileResolvedKeybindingsConfig([
+        { key: "ctrl+alt+u", command: "thread.sideChat" },
+      ]),
+    },
+    async (side) => {
+      await act(() => openCommandPalette({ query: "New side chat" }));
+      await userEvent.click(page.getByRole("option", { name: /New side chat/ }).first());
+      await vi.waitFor(() => expect(side.openTabs()).toBe(1));
+
+      await userEvent.click(side.editor);
+      await userEvent.keyboard("{Control>}{Alt>}u{/Alt}{/Control}");
+      await vi.waitFor(() => expect(side.openTabs()).toBe(2));
+
+      // The palette holds focus, so it handles the shortcut itself.
+      await act(() => openCommandPalette());
+      await expect.element(page.getByRole("combobox").last()).toHaveFocus();
+      await userEvent.keyboard("{Control>}{Alt>}u{/Alt}{/Control}");
+      await vi.waitFor(() => expect(side.openTabs()).toBe(3));
+      expect(side.messages()).toEqual([]);
     },
   );
 });
