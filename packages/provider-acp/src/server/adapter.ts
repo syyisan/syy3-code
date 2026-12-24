@@ -3054,6 +3054,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const providerThreadByNativeSessionId = yield* Ref.make(
           new Map<string, OrchestrationV2ProviderThread>(),
         );
+        // Sessions this process still knows but whose conversation was replaced, with their children.
+        // Their late traffic must not bring the discarded conversation back.
+        const retiredSessionIds = new Set<string>();
         const nativeBuildConfigurationBySessionId = new Map<string, AcpNativeBuildConfiguration>();
         const skippedHttpMcpBySessionId = new Map<string, string>();
         const plansBySessionId = new Map<string, ActiveAcpTurn["plans"]>();
@@ -3600,6 +3603,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               ? notePromptProgress()
               : Effect.void,
           );
+        const hasRunningDetachedCommand = Ref.get(detachedBackgroundCommands).pipe(
+          Effect.map((turns) =>
+            [...turns].some(([taskId, turn]) => {
+              const toolCallId = turn.toolCallIdsByBackgroundTaskId.get(taskId);
+              const tool = toolCallId === undefined ? undefined : turn.tools.get(toolCallId);
+              const status = tool === undefined ? "completed" : toolStatus(tool.status);
+              return status === "pending" || status === "running";
+            }),
+          ),
+        );
         // Released commands die with their agent; nothing else ends their rows.
         const endReleasedTools = Effect.fnUntraced(function* (
           terminalStatus: "failed" | "interrupted",
@@ -8772,6 +8785,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           Effect.fnUntraced(
             function* (rawNotification: EffectAcpSchema.SessionNotification) {
               if (flavor.ignoreSessionUpdate?.(rawNotification) === true) return;
+              if (retiredSessionIds.has(rawNotification.sessionId)) return;
               // Replayed history feeds snapshots only; it must not drive live turn or wake state.
               if (sessionUpdateIsReplay(rawNotification)) {
                 yield* recordLoadedHistory(
@@ -9042,9 +9056,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           yield* targetRuntime.handleRequestPermission((nativeParams, requestContext) =>
             Effect.gen(function* () {
               if (
-                postSettleContinuationEnabled &&
-                flavor.wakeOnDetachedRequest &&
-                nativeParams.sessionId !== (yield* Ref.get(activeSessionId))
+                retiredSessionIds.has(nativeParams.sessionId) ||
+                (postSettleContinuationEnabled &&
+                  flavor.wakeOnDetachedRequest &&
+                  nativeParams.sessionId !== (yield* Ref.get(activeSessionId)))
               ) {
                 return { outcome: { outcome: "cancelled" } } as const;
               }
@@ -9321,6 +9336,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           );
           yield* targetRuntime.handleElicitation((params, requestContext) =>
             Effect.gen(function* () {
+              if (
+                "sessionId" in params &&
+                typeof params.sessionId === "string" &&
+                retiredSessionIds.has(params.sessionId)
+              ) {
+                return { action: "cancel" } as const;
+              }
               const transportRequestId = requestContext.requestId;
               if (
                 params.mode === "form" &&
@@ -9829,22 +9851,56 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
 
         // A new process is only needed when this one is gone or belongs to another thread:
         // replacing it ends the agent's terminals, and with them any dev server it started.
-        // An open prompt also needs one, or its late settle counts as the new session's.
-        const startFreshSession = Effect.fnUntraced(function* (threadId: ThreadId | null) {
+        // An open prompt also needs one, or its late settle counts as the new session's. So does
+        // background work: the new session forgets it, so it would run on unseen and unstoppable.
+        const startFreshSession = Effect.fnUntraced(function* (
+          threadId: ThreadId | null,
+          replacedSessionId?: string,
+        ) {
+          const replaced = new Set(
+            [yield* Ref.get(activeSessionId), replacedSessionId ?? null].filter(
+              (sessionId) => sessionId !== null,
+            ),
+          );
+          const forgetReplaced = (current: string) =>
+            Ref.update(providerThreadByNativeSessionId, (threads) => {
+              const kept = new Map(threads);
+              for (const sessionId of replaced) if (sessionId !== current) kept.delete(sessionId);
+              return kept;
+            });
           if (
             threadId !== runtimeThreadId ||
             pendingWirePrompts.size > 0 ||
-            (yield* Ref.get(runtimeRestartRequired))
+            (yield* Ref.get(runtimeRestartRequired)) ||
+            (yield* sessionHasPendingBackgroundWork) ||
+            (yield* hasRunningDetachedCommand)
           ) {
-            return yield* startReplacementAcpRuntime(threadId, (candidate) =>
+            const replacement = yield* startReplacementAcpRuntime(threadId, (candidate) =>
               commitReplacementSession(threadId, candidate),
             );
+            // A new process never knew the earlier sessions, and may reuse their ids.
+            retiredSessionIds.clear();
+            yield* forgetReplaced(replacement.sessionId);
+            return replacement;
           }
-          const started = yield* runtime.newSession(
-            acpMcpActivation(yield* readMcpContext(threadId)),
+          // Retired before the request, so nothing queued behind it can outlive the replacement.
+          const retiring = [...replaced, ...nativeChildren.keys()].filter(
+            (sessionId) => !retiredSessionIds.has(sessionId),
           );
+          for (const sessionId of retiring) retiredSessionIds.add(sessionId);
+          const started = yield* runtime
+            .newSession(acpMcpActivation(yield* readMcpContext(threadId)))
+            .pipe(
+              Effect.onError(() =>
+                Effect.sync(() => {
+                  for (const sessionId of retiring) retiredSessionIds.delete(sessionId);
+                }),
+              ),
+            );
+          retiredSessionIds.delete(started.sessionId);
           yield* cancelPendingRuntimeRequests();
           yield* commitReplacementSession(threadId, started);
+          yield* forgetReplaced(started.sessionId);
           return started;
         });
 
@@ -9907,6 +9963,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
           const mcpContext = yield* readMcpContext(threadId);
           const activationOptions = acpMcpActivation(mcpContext);
+          retiredSessionIds.delete(sessionId);
           prepareTerminalEnvironment(mcpContext, sessionId);
           yield* Ref.set(loadingSessionId, sessionId);
           const activated = yield* Effect.gen(function* () {
@@ -12964,6 +13021,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       });
                     }
                     yield* Ref.set(snapshot, emptySnapshotState());
+                    retiredSessionIds.delete(sessionId);
                     const mcpContext = yield* readMcpContext(
                       snapshotInput.providerThread.appThreadId,
                     );
@@ -13045,6 +13103,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   );
                   const replacement = yield* startFreshSession(
                     rollbackInput.providerThread.appThreadId,
+                    rollbackInput.providerThread.nativeThreadRef?.nativeId ?? undefined,
                   ).pipe(Effect.retry({ times: 1 }));
                   const now = yield* DateTime.now;
                   return {
