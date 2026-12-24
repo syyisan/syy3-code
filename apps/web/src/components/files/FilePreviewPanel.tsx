@@ -97,7 +97,7 @@ import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import {
   buildFileReviewComment,
-  fileReviewCommentMatches,
+  fileLineRange,
   isCutFileReviewComment,
   type ReviewCommentContext,
 } from "~/reviewCommentContext";
@@ -1162,11 +1162,18 @@ function EditableFileSurface({
     // A reload from disk can remove the line a comment draft sits on; the draft would stay
     // hidden yet keep line selection and the comment button off for the whole file.
     const lineCount = fileLineCount(contents);
-    // The view can open on cached contents, so restored comments are checked again here.
+    const lastLine = Math.max(0, ...lineAnnotations.map((annotation) => annotation.lineNumber));
+    const linesBefore = fileLineRange(editedContents ?? externalFile.contents, 1, lastLine);
+    const linesAfter = fileLineRange(contents, 1, lastLine);
+    // The next edit requotes a comment from its lines, so one whose lines the reload changed is
+    // dropped. The composer is no guide here: it lacks the comment while a send is in flight.
     const isStale = (entry: FileCommentAnnotationEntry) => {
-      if (!entry.restored) return false;
-      const comment = reviewComments.find((candidate) => candidate.id === entry.id);
-      return !comment || !fileReviewCommentMatches(comment, contents);
+      if (entry.kind === "draft") return false;
+      if (entry.endLine > linesAfter.length) return true;
+      const start = entry.startLine - 1;
+      return linesBefore
+        .slice(start, entry.endLine)
+        .some((line, index) => line !== linesAfter[start + index]);
     };
     if (
       lineAnnotations.some(

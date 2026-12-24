@@ -103,7 +103,7 @@ export function isCutFileReviewComment(comment: ReviewCommentContext): boolean {
 }
 
 /** Lines break where the editor breaks them: at `\n`, `\r\n` and a lone `\r`. */
-function fileLineRange(contents: string, startLine: number, endLine: number): string[] {
+export function fileLineRange(contents: string, startLine: number, endLine: number): string[] {
   return contents.split(/\r\n|\r|\n/, Math.min(endLine, 0xffffffff)).slice(startLine - 1);
 }
 
