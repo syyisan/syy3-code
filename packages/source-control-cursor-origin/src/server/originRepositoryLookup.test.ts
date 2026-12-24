@@ -78,143 +78,42 @@ describe("OriginSourceControlProvider.getRepositoryCloneUrls", () => {
     }),
   );
 
-  it.effect("rejects malformed or foreign repository inputs with user-facing guidance", () =>
-    Effect.gen(function* () {
-      let apiCalls = 0;
-      const provider = yield* makeProvider(() => {
-        apiCalls += 1;
-        return Effect.die("api should not be called for invalid repository input");
-      });
-
-      const invalidInputs = [
-        "",
-        "mic-mute-tray",
-        "bedair81/mic-mute-tray/tree/main",
-        "https://origin.cursor.com/bedair81/mic-mute-tray/tree/main",
-        "https://cursor.com/codebase/bedair81",
-        "https://cursor.com/settings/billing",
-        "https://github.com/bedair81/mic-mute-tray",
-        "git@github.com:bedair81/mic-mute-tray.git",
-        "bedair81/.git",
-        "../secret",
-      ];
-
-      for (const repository of invalidInputs) {
-        const error = yield* Effect.flip(
-          provider.getRepositoryCloneUrls({ cwd: "/repo", repository }),
-        );
-        assert.strictEqual(
-          SourceControlProvider.userFacingSourceControlDetail(error.cause),
-          "Specify an Origin repository as owner/name or a Cursor Origin URL.",
-          repository,
-        );
-      }
-
-      assert.strictEqual(apiCalls, 0);
-    }),
-  );
-
-  it.effect("surfaces not-found and no-access details without exposing raw upstream errors", () =>
-    Effect.gen(function* () {
-      const notFoundProvider = yield* makeProvider(() =>
-        Effect.fail(
-          new OriginCli.OriginCliError({
-            operation: "getRepositoryCloneUrls",
-            cwd: "/repo",
-            reason: "not-found",
-            httpStatus: 404,
-            detail: "repository not found",
-          }),
-        ),
-      );
-
-      const notFound = yield* Effect.flip(
-        notFoundProvider.getRepositoryCloneUrls({
-          cwd: "/repo",
-          repository: "https://origin.cursor.com/bedair81/missing.git",
-        }),
-      );
-      assert.strictEqual(
-        SourceControlProvider.userFacingSourceControlDetail(notFound.cause),
-        SourceControlProvider.repositoryNotFoundDetail("bedair81/missing"),
-      );
-
-      const forbiddenProvider = yield* makeProvider(() =>
-        Effect.fail(
-          new OriginCli.OriginCliError({
-            operation: "getRepositoryCloneUrls",
-            cwd: "/repo",
-            reason: "failed",
-            httpStatus: 403,
-            detail: "You do not have access to bedair81/mic-mute-tray on Origin.",
-          }),
-        ),
-      );
-
-      const forbidden = yield* Effect.flip(
-        forbiddenProvider.getRepositoryCloneUrls({
-          cwd: "/repo",
-          repository: "https://cursor.com/codebase/bedair81/mic-mute-tray/tree/main",
-        }),
-      );
-      assert.strictEqual(
-        SourceControlProvider.userFacingSourceControlDetail(forbidden.cause),
-        "Your Cursor account does not have access to bedair81/mic-mute-tray on Origin. Ask the repository owner for access and try again.",
-      );
-
-      const serverErrorProvider = yield* makeProvider(() =>
-        Effect.fail(
-          new OriginCli.OriginCliError({
-            operation: "getRepositoryCloneUrls",
-            cwd: "/repo",
-            reason: "failed",
-            httpStatus: 500,
-            detail: "upstream internal details",
-          }),
-        ),
-      );
-
-      const serverError = yield* Effect.flip(
-        serverErrorProvider.getRepositoryCloneUrls({
-          cwd: "/repo",
-          repository: "bedair81/mic-mute-tray",
-        }),
-      );
-      assert.strictEqual(
-        SourceControlProvider.userFacingSourceControlDetail(serverError.cause),
-        undefined,
-      );
-    }),
-  );
-
-  it.effect("rejects unsupported Cursor Origin paths without querying the API", () =>
+  it.effect("asks for any other input as it is written and passes the answer on unchanged", () =>
     Effect.gen(function* () {
       const requestedPaths: Array<string> = [];
-      const provider = yield* makeProvider((input, schema) => {
-        requestedPaths.push(input.path);
-        return Schema.decodeEffect(schema)({ name: "mic-mute-tray" }).pipe(Effect.orDie);
+      const refused = new OriginCli.OriginCliError({
+        operation: "getRepositoryCloneUrls",
+        cwd: "/repo",
+        reason: "not-found",
+        httpStatus: 404,
+        detail: "repository not found",
       });
-
-      const invalidInputs = [
+      const provider = yield* makeProvider((input) => {
+        requestedPaths.push(input.path);
+        return Effect.fail(refused);
+      });
+      for (const repository of [
         "https://cursor.com/codebase/bedair81/mic-mute-tray/issues",
-        "https://cursor.com/codebase/bedair81/mic-mute-tray/pullish",
-        "https://cursor.com/codebase/bedair81/mic-mute-tray/trees/main",
-        "https://cursor.com/codebase/bedair81/mic-mute-tray//pull/42",
         "https://github.com/bedair81/mic-mute-tray/pull/42",
-      ];
-
-      for (const repository of invalidInputs) {
+        "bedair81/missing",
+      ]) {
         const error = yield* Effect.flip(
           provider.getRepositoryCloneUrls({ cwd: "/repo", repository }),
         );
+        assert.strictEqual(error.detail, refused.detail);
         assert.strictEqual(
-          error.detail,
-          "Specify an Origin repository as owner/name or a Cursor Origin URL.",
-          repository,
+          SourceControlProvider.userFacingSourceControlDetail(error.cause),
+          undefined,
         );
       }
-
-      assert.deepStrictEqual(requestedPaths, []);
+      assert.deepStrictEqual(
+        requestedPaths,
+        [
+          "https://cursor.com/codebase/bedair81/mic-mute-tray/issues",
+          "https://github.com/bedair81/mic-mute-tray/pull/42",
+          "bedair81/missing",
+        ].map(OriginCli.originRepositoryPath),
+      );
     }),
   );
 });

@@ -1662,8 +1662,9 @@ describe("source control tools", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("names the repositories when a project folder that is not one holds several", () =>
+  it.effect("does not pick a repository when a project folder that is not one holds several", () =>
     Effect.gen(function* () {
+      const opened: Array<string> = [];
       const harness = yield* makeHarness({
         project: {
           ...makeProject(null),
@@ -1672,12 +1673,22 @@ describe("source control tools", () => {
             { path: "/workspace/project/api", name: "api", discovered: true },
           ],
         },
-        git: { createPullRequest: () => Effect.die("must not push") },
+        git: {
+          createPullRequest: (input) =>
+            Effect.sync(() => opened.push(input.cwd)).pipe(
+              Effect.as({
+                status: "created" as const,
+                url: "https://github.com/t3tools/t3code/pull/43",
+                number: 43,
+                baseBranch: "main",
+                headBranch: "tools",
+                title: input.title,
+              }),
+            ),
+        },
       });
-      const error = yield* Effect.flip(
-        harness.call("pull_request_create", { title: "Add tools", body: "Adds tools." }),
-      );
-      expect(error.message).toContain("(site, api)");
+      yield* harness.call("pull_request_create", { title: "Add tools", body: "Adds tools." });
+      expect(opened).toEqual([makeProject(null).workspaceRoot]);
     }),
   );
 

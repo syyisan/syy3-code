@@ -414,16 +414,14 @@ const make = Effect.gen(function* () {
       .exists(path.join(own, ".git"))
       .pipe(Effect.orElseSucceed(() => false));
     if (ownIsRepository) return own;
-    const { folders } = yield* workspaceFolders
+    const repositories = yield* workspaceFolders
       .forThread({ projectId: thread.projectId, worktreePath: thread.worktreePath })
-      .pipe(Effect.mapError(forgeFailure));
-    const repositories = folders.filter((folder) => folder.isGitRepository);
-    if (repositories.length <= 1) return repositories[0]?.path ?? own;
-    return yield* new PullRequestForgeError({
-      detail: `This project's folder is not a repository and holds several (${repositories
-        .map((folder) => folder.name)
-        .join(", ")}), so pull_request_create cannot tell which one to open a PR from.`,
-    });
+      .pipe(
+        Effect.map(({ folders }) => folders.filter((folder) => folder.isGitRepository)),
+        Effect.orElseSucceed(() => []),
+      );
+    // With several, Git's own error for the folder answers: nothing says which one was meant.
+    return repositories.length === 1 ? repositories[0]!.path : own;
   });
 
   const dispatchFailure =

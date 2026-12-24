@@ -39,7 +39,6 @@ export class OriginCliError extends Schema.TaggedError<OriginCliError>()("Origin
   operation: Schema.String,
   cwd: Schema.String,
   detail: Schema.String,
-  userFacingDetail: Schema.optional(Schema.String),
   reason: Schema.Literals([
     "missing-tool",
     "unauthenticated",
