@@ -764,7 +764,9 @@ const make = Effect.gen(function* () {
       named === undefined
         ? (supported.find((candidate) => prefix?.startsWith(`${candidate.scope.toLowerCase()}-`)) ??
           (prefixed
-            ? supported.find((candidate) => registry.standaloneKinds.includes(candidate.tracker))
+            ? supported.find((candidate) =>
+                registry.standalone.some((tracker) => tracker.kind === candidate.tracker),
+              )
             : supported[0]))
         : supported.find((candidate) => candidate.scope.toLowerCase() === named);
     if (own === undefined && named === undefined) {
