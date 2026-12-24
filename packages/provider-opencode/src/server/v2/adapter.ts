@@ -2583,10 +2583,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       );
       const window = windowOf(turn.input.runtimePolicy.cwd, turn.input.modelSelection.model);
       const lastStep = turn.lastStep;
+      const promptDropped =
+        turn.unsent && terminal.status !== "completed" ? { promptDropped: true as const } : {};
       yield* emitProviderTurn(turn, {
         ...turn.providerTurn,
         status: terminal.status,
         completedAt,
+        ...promptDropped,
         turnTokenUsage: turnTokenUsage(turn, terminal.status),
         ...(lastStep === undefined
           ? {}
@@ -2640,6 +2643,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         providerTurnId: turn.providerTurn.id,
         runOrdinal: turn.input.runOrdinal,
         threadDisposition,
+        ...promptDropped,
         ...retainedRequestsOf(turn),
       };
       yield* emit(
@@ -5078,8 +5082,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       turn: ActiveTurn,
     ) {
       const sessionID = Session.ID.make(sessionId);
+      const stopped = () => state.active !== turn || turn.interrupted;
       const sending = () => {
-        if (state.active !== turn || turn.interrupted) return false;
+        if (stopped()) return false;
         turn.unsent = false;
         return true;
       };
@@ -5194,6 +5199,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const skills = yield* skillsMentioned(location, text);
       const files = yield* promptFiles(turnInput.message.attachments);
       const messageText = turnInput.resume ? "" : yield* promptText(turnInput);
+      if (stopped()) return;
       yield* turnInput.onPromptOffer ?? Effect.void;
       if (!sending()) return;
       return yield* client.session
@@ -5419,7 +5425,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               }
               const begin = beginTurn(state, turnInput, afterUnsettled);
               if (stillStopping) {
-                yield* begin;
+                (yield* begin).unsent = true;
                 return yield* finishTurn(state, {
                   status: "failed",
                   failure: makeProviderFailure({
@@ -5430,7 +5436,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               }
               const model = listedModelRef(turnInput.modelSelection, turnInput.runtimePolicy.cwd);
               if (model === undefined) {
-                yield* begin;
+                (yield* begin).unsent = true;
                 return yield* finishTurn(state, {
                   status: "failed",
                   failure: makeProviderFailure({

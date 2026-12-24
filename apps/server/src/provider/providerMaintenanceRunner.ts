@@ -404,7 +404,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
     instanceId: ProviderInstanceId,
     provider: ProviderDriverKind,
     matches: (capabilities: ProviderMaintenanceCapabilities) => boolean,
-    options?: { readonly enabledOnly?: boolean },
+    options?: { readonly enabledOnly?: boolean; readonly fresh?: boolean },
   ) {
     const providers = yield* providerRegistry.getProviders;
     const shared = yield* Effect.forEach(
@@ -416,7 +416,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
       ),
       (candidate) =>
         providerRegistry
-          .getProviderMaintenanceCapabilitiesForInstance(candidate.instanceId, candidate.driver)
+          .getProviderMaintenanceCapabilitiesForInstance(candidate.instanceId, candidate.driver, {
+            fresh: options?.fresh === true,
+          })
           .pipe(
             Effect.map((capabilities) => (matches(capabilities) ? [candidate.instanceId] : [])),
           ),
@@ -426,16 +428,28 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
   });
   // Instances with other homes or accounts can still run the binary this update replaces. The
   // lock key names the package manager location, so other drivers there keep their own package.
+  // Homebrew's names no location, so its prefix and package have to match too.
   const instancesSharingInstallation = (
     instanceId: ProviderInstanceId,
     provider: ProviderDriverKind,
     lockKey: string,
-  ) =>
-    siblingInstances(
+    capabilities: ProviderMaintenanceCapabilities,
+  ) => {
+    if (lockKey !== HOMEBREW_UPDATE_LOCK_KEY) {
+      return siblingInstances(
+        instanceId,
+        provider,
+        (sibling) => sibling.update?.lockKey === lockKey,
+      );
+    }
+    const targetKey = installationTargetKey(provider, capabilities);
+    return siblingInstances(
       instanceId,
       provider,
-      (capabilities) => capabilities.update?.lockKey === lockKey,
+      (sibling) => installationTargetKey(provider, sibling) === targetKey,
+      { fresh: true },
     );
+  };
   const commandCoordinator = yield* makeProviderMaintenanceCommandCoordinator({
     makeAlreadyRunningError: () =>
       new ServerProviderUpdateError({
@@ -705,7 +719,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
             let sessionsStillOpen = 0;
             const result = yield* command
               ? setRunningMessage("Waiting for running provider work to finish.").pipe(
-                  Effect.andThen(instancesSharingInstallation(instanceId, provider, lockKey)),
+                  Effect.andThen(
+                    instancesSharingInstallation(instanceId, provider, lockKey, fresh),
+                  ),
                   Effect.flatMap((sharingInstances) =>
                     installationGate.update(
                       sharingInstances,
@@ -750,7 +766,15 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                           yield* providerSessions.releaseIdleInstances(sharingInstances);
                         yield* providerRegistry.prepareUpdate(sharingInstances);
                         yield* setRunningMessage(`Running ${describeCommand(command)}`);
-                        return yield* runMaintenanceCommand(command, setRunningMessage);
+                        const commandResult = yield* runMaintenanceCommand(
+                          command,
+                          setRunningMessage,
+                        );
+                        // Still inside the gate, so no session opens on a service about to restart.
+                        if (commandResult.exitCode === 0) {
+                          yield* providerRegistry.finishUpdate(instanceId);
+                        }
+                        return commandResult;
                       }),
                       {
                         drainTimeout: UPDATE_DRAIN_TIMEOUT,

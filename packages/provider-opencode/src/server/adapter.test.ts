@@ -634,6 +634,23 @@ describe("OpenCodeAdapterV2", () => {
       assert.isTrue(Exit.isFailure(yield* Fiber.join(firstSteer)));
       assert.isTrue(Exit.isFailure(yield* Fiber.join(secondSteer)));
       assert.deepEqual(calls, ["catalog", "catalog-aborted", "abort"]);
+      const received = yield* harness.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* Effect.promise(() =>
+        nativeEvents.push({
+          type: "session.status",
+          properties: { sessionID: sessionId, status: { type: "idle" } },
+        }),
+      );
+      const settled = yield* Fiber.join(received);
+      const stoppedTurn = settled.findLast((event) => event.type === "provider_turn.updated");
+      const terminal = settled.at(-1);
+      assert.equal(stoppedTurn?.providerTurn.status, "interrupted");
+      assert.isTrue(stoppedTurn?.providerTurn.promptDropped);
+      assert.isTrue(terminal?.type === "turn.terminal" && terminal.promptDropped === true);
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
   );
 
@@ -1910,6 +1927,7 @@ describe("OpenCodeAdapterV2", () => {
     { state: "settled", end: "stop-before-error" },
     { state: "settled", end: "foreground-error" },
     { state: "settled", end: "foreground-overflow" },
+    { state: "settled", end: "foreground-retry" },
     { state: "settled", end: "catalog-live" },
     { state: "settled", end: "catalog-replay" },
     { state: "settled", end: "retry-registration" },
@@ -2260,6 +2278,33 @@ describe("OpenCodeAdapterV2", () => {
           yield* Fiber.join(starting);
           assert.equal(promptIds.length, 1, "failed waiting foreground cannot submit");
           yield* harness.awaitLatestTurn((turn) => turn.status === "failed");
+          return;
+        }
+        if (end === "foreground-retry") {
+          const retry = (message: string) => ({
+            type: "session.status",
+            properties: {
+              sessionID: root,
+              status: { type: "retry", attempt: 1, message, next: 100 },
+            },
+          });
+          const starting = yield* harness.startTurn("follow up").pipe(Effect.forkScoped);
+          yield* TestClock.adjust(0);
+          yield* push(retry("background rate limit"));
+          yield* push(status("idle"));
+          yield* Fiber.join(starting);
+          assert.equal(promptIds.length, 2);
+          yield* push(user(promptIds[1]!));
+          yield* push(status("busy"));
+          yield* push(retry("foreground rate limit"));
+          yield* push(status("idle"));
+          const events = yield* harness.events.pipe(
+            Stream.takeUntil((event) => event.type === "turn.terminal"),
+            Stream.runCollect,
+          );
+          const messages = JSON.stringify(events);
+          assert.notInclude(messages, "background rate limit");
+          assert.include(messages, "foreground rate limit");
           return;
         }
         if (end === "catalog-live" || end === "catalog-replay") {
@@ -4750,6 +4795,7 @@ describe("OpenCodeAdapterV2", () => {
       const nativeEvents = asyncEventStream();
       const promptStarted = promiseGate<void>();
       const abortCalled = promiseGate<void>();
+      const sends: Array<string> = [];
       let abortCalls = 0;
       const client = {
         event: {
@@ -4873,6 +4919,8 @@ describe("OpenCodeAdapterV2", () => {
           },
           modelSelection,
           runtimePolicy: policy,
+          onPromptOffer: Effect.sync(() => void sends.push("offered")),
+          onPromptOutcomeUnknown: Effect.sync(() => void sends.push("unknown")),
         })
         .pipe(Effect.forkScoped);
 
@@ -4900,6 +4948,8 @@ describe("OpenCodeAdapterV2", () => {
       assert.equal(abortCalls, 1);
       assert.lengthOf(terminals, 1);
       assert.equal(terminals[0]?.status, "interrupted");
+      assert.deepEqual(sends, ["offered", "unknown"]);
+      assert.isUndefined(terminals[0]?.promptDropped);
       assert.isNull(terminals[0]?.failure ?? null);
       assert.isFalse(
         events.some(

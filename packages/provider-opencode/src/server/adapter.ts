@@ -377,6 +377,8 @@ interface ActiveOpenCodeTurn {
   readonly priorWakePromptIds: Set<string>;
   priorWakeSettled: Deferred.Deferred<void> | null;
   interrupted: boolean;
+  /** The turn's own prompt has not been handed to OpenCode yet. */
+  unsent: boolean;
   finalized: boolean;
   contextOverflow: OrchestrationV2ProviderFailure | null;
   planId: PlanId | null;
@@ -1440,6 +1442,14 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           return ordinal;
         };
 
+        const promptDroppedOf = (
+          turn: ActiveOpenCodeTurn,
+          status: OrchestrationV2ProviderTurn["status"],
+        ) =>
+          turn.unsent && status !== "running" && status !== "completed"
+            ? { promptDropped: true as const }
+            : {};
+
         const emitProviderTurn = (
           state: OpenCodeThreadState,
           turn: ActiveOpenCodeTurn,
@@ -1454,6 +1464,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 : providerRef(turn.nativeUserMessageId, "weak"),
             status,
             completedAt,
+            ...promptDroppedOf(turn, status),
             ...(completedAt === null
               ? {}
               : {
@@ -2627,6 +2638,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                         ? {}
                         : { retry: turn.retry.retry, retryStartedAt: turn.retry.startedAt }),
                       threadDisposition,
+                      ...promptDroppedOf(turn, status),
                     }
                   : {
                       type: "turn.terminal",
@@ -2637,6 +2649,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                       status,
                       failure: null,
                       threadDisposition,
+                      ...promptDroppedOf(turn, status),
                     },
               );
             }),
@@ -2785,6 +2798,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             priorWakePromptIds: new Set(),
             priorWakeSettled: null,
             interrupted: false,
+            unsent: false,
             finalized: false,
             contextOverflow: null,
             planId: null,
@@ -3383,7 +3397,10 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               if (event.properties.status.type === "retry") {
                 if (state.activeTurn !== null) {
                   yield* updateProviderThread(state, { status: "active" });
-                  yield* updateRetry(state, state.activeTurn, event.properties.status);
+                  // Until the earlier background run settles, this retry is its, not this turn's.
+                  if (state.activeTurn.priorWakeSettled === null) {
+                    yield* updateRetry(state, state.activeTurn, event.properties.status);
+                  }
                 }
                 return;
               }
@@ -3828,7 +3845,12 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 Effect.orElseSucceed(() => []),
               )).find((entry) => entry.name === match[1])
             : undefined;
-          yield* onPromptOffer;
+          if (turn.unsent) {
+            if (!turnIsLive(state, turn)) return;
+            yield* onPromptOffer;
+            if (!turnIsLive(state, turn)) return;
+            turn.unsent = false;
+          }
           if (!command) {
             return yield* sdkCall("session.promptAsync", payload, (signal) =>
               client.session.promptAsync(payload, {
@@ -4082,6 +4104,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 priorWakePromptIds: new Set(),
                 priorWakeSettled: null,
                 interrupted: false,
+                unsent: !isCompaction && !continuation,
                 finalized: false,
                 contextOverflow: null,
                 planId: null,
@@ -4250,9 +4273,12 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                         failure: makeProviderFailure({ cause, class: "provider_error" }),
                       }),
                 ),
-                Effect.catch((cause) =>
-                  admissionAbortController!.signal.aborted ? Effect.void : Effect.fail(cause),
-                ),
+                Effect.catch((cause) => {
+                  if (!admissionAbortController!.signal.aborted) return Effect.fail(cause);
+                  return turn.unsent || turn.admissionMessageObserved
+                    ? Effect.void
+                    : (turnInput.onPromptOutcomeUnknown ?? Effect.void);
+                }),
                 Effect.ensuring(
                   Effect.all([
                     Deferred.succeed(admissionSettled, undefined).pipe(Effect.ignore),
