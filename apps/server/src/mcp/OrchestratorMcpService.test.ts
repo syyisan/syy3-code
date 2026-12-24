@@ -6056,7 +6056,6 @@ describe("OrchestratorMcpService thread lookup", () => {
               Effect.fail(
                 new ThreadManagementService.ThreadManagementNoSteerableRunError({
                   threadId: input.threadId,
-                  mode: input.mode === "restart" ? "restart" : "steer",
                 }),
               ),
           }),
