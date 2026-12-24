@@ -36,6 +36,7 @@ import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks"
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
+import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -2619,7 +2620,8 @@ describe("OrchestratorMcpService provider resolution", () => {
               provider(availability === "already advertised" ? model : "muse-spark-1.3"),
             ]),
             refreshInstance: (instanceId) =>
-              Effect.sync(() => {
+              Effect.map(AutomaticCheck, (automatic) => {
+                assert.equal(automatic, true);
                 refreshedInstances.push(instanceId);
                 return [provider(availability === "still unavailable" ? "muse-spark-1.3" : model)];
               }),
@@ -2691,7 +2693,8 @@ describe("OrchestratorMcpService provider resolution", () => {
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.sync(() => providers),
           refreshInstance: (instanceId) =>
-            Effect.sync(() => {
+            Effect.map(AutomaticCheck, (automatic) => {
+              assert.equal(automatic, true);
               refreshedInstances.push(instanceId);
               providers = [codex, pi];
               return providers;

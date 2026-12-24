@@ -4,6 +4,7 @@ import {
   type OrchestrationV2ProviderCapabilities,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -100,7 +101,12 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
                   if (!adapter.checksVersionAtHandshake) {
                     let refused = yield* refuseBroken(yield* instance.snapshot.getSnapshot);
                     // The last probe may predate an update, so look again before refusing.
-                    if (refused) refused = yield* refuseBroken(yield* instance.snapshot.refresh);
+                    if (refused)
+                      refused = yield* refuseBroken(
+                        yield* instance.snapshot.refresh.pipe(
+                          Effect.provideService(AutomaticCheck, true),
+                        ),
+                      );
                     if (refused) return yield* refused;
                   }
                   if (!auth) return yield* adapter.openSession(input);

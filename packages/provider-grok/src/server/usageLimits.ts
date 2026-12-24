@@ -202,3 +202,22 @@ export const readGrokAccount = Effect.fn("readGrokAccount")(function* (
   );
   return { email, usageLimits };
 });
+
+/** Names the saved login without a request. Limits are given only for one known to have none. */
+export const readGrokLogin = Effect.fn("readGrokLogin")(function* (
+  environment: NodeJS.ProcessEnv = process.env,
+) {
+  const credential = yield* Effect.option(
+    readGrokCredential(environment).pipe(Effect.timeout("10 seconds")),
+  );
+  if (Option.isNone(credential)) return { email: undefined, usageLimits: undefined };
+  return {
+    email: credential.value?.email?.trim() || undefined,
+    usageLimits: credential.value?.key?.trim()
+      ? undefined
+      : makeUnavailableUsageLimits({
+          checkedAt: DateTime.formatIso(yield* DateTime.now),
+          reason: "unsupported",
+        }),
+  };
+});

@@ -20,7 +20,12 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderHost from "./ProviderHost.ts";
-import { makeManagedServerProvider, SkipUsageRead, UsagePollError } from "./managedProvider.ts";
+import {
+  AutomaticCheck,
+  makeManagedServerProvider,
+  SkipUsageRead,
+  UsagePollError,
+} from "./managedProvider.ts";
 
 const emptyCapabilities = createModelCapabilities({ optionDescriptors: [] });
 const fastModeCapabilities = createModelCapabilities({
@@ -767,6 +772,169 @@ describe("makeManagedServerProvider", () => {
       ),
     );
   });
+
+  it.effect("a turn's reports of one window do not put off an agent's read", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        let reads = 0;
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          ...noFullCheckWhenReady,
+          checkProvider: Effect.succeed({ ...refreshedSnapshot, usageLimits: weekly(0, 10) }),
+          checkUsageLimits: Effect.map(minuteNow, (minute) => {
+            reads += 1;
+            return weekly(minute, 80);
+          }),
+        });
+        yield* provider.refresh;
+        for (let minute = 4; minute <= 12; minute += 4) {
+          yield* TestClock.adjust("4 minutes");
+          yield* provider.applyUsageLimits({
+            checkedAt: at(minute),
+            windows: [{ id: "session", kind: "session", label: "Session", usedPercent: minute }],
+          });
+        }
+        assert.strictEqual((yield* provider.getSnapshot).usageLimits?.checkedAt, at(12));
+        yield* provider.refreshStaleUsage!("read");
+        assert.strictEqual(reads, 1);
+        assert.strictEqual(
+          (yield* provider.getSnapshot).usageLimits?.windows.find(({ id }) => id === "weekly")
+            ?.usedPercent,
+          80,
+        );
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
+  );
+
+  it.effect("reads once for an agent after the clock goes back", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        let reads = 0;
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          ...noFullCheckWhenReady,
+          checkProvider: Effect.succeed({ ...refreshedSnapshot, usageLimits: weekly(0, 10) }),
+          checkUsageLimits: Effect.map(minuteNow, (minute) => {
+            reads += 1;
+            return weekly(minute, 20);
+          }),
+        });
+        const read = provider.refreshStaleUsage!("read");
+        yield* provider.refresh;
+        yield* TestClock.adjust("2 hours");
+        yield* read;
+        assert.strictEqual(reads, 1);
+        yield* TestClock.setTime(60 * 60_000);
+        yield* read;
+        yield* read;
+        assert.strictEqual(reads, 2);
+        yield* TestClock.adjust("10 minutes");
+        yield* read;
+        assert.strictEqual(reads, 3);
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
+  );
+
+  it.effect("an automatic check that finds another account drops the old one's usage", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        let auth: ServerProvider["auth"] = {
+          status: "authenticated",
+          email: "first@example.test",
+          workspaceId: "first",
+        };
+        let reads = 0;
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          ...noFullCheckWhenReady,
+          checkProvider: Effect.map(SkipUsageRead, (skip) => ({
+            ...refreshedSnapshot,
+            auth,
+            ...(skip ? {} : { usageLimits: weekly(60, 10) }),
+          })),
+          checkUsageLimits: Effect.sync(() => weekly(61, ++reads)),
+        });
+        yield* TestClock.adjust("1 hour");
+        yield* provider.refresh;
+        const check = provider.refresh.pipe(Effect.provideService(AutomaticCheck, true));
+        yield* check;
+        assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits, weekly(60, 10));
+
+        auth = { status: "authenticated", workspaceId: "second" };
+        yield* TestClock.adjust("1 minute");
+        yield* check;
+        const switched = yield* provider.getSnapshot;
+        assert.strictEqual(switched.usageLimits, undefined);
+        assert.strictEqual(switched.auth.email, undefined);
+        // The new account does not wait out the interval counted for the old one.
+        yield* provider.refreshStaleUsage!("read");
+        assert.strictEqual(reads, 1);
+        assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits, weekly(61, 1));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
+  );
+
+  it.effect.each([false, true])(
+    "an automatic check reads usage only with periodic reads (on: %s)",
+    (on) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const skipped: Array<boolean> = [];
+          // An automatic check can also build the instance, whose first check reads.
+          const provider = yield* makeManagedServerProvider<TestSettings>({
+            ...noFullCheckWhenReady,
+            checkProvider: Effect.map(SkipUsageRead, (skip) => {
+              skipped.push(skip);
+              return refreshedSnapshot;
+            }),
+          }).pipe(Effect.provideService(AutomaticCheck, true));
+          yield* Effect.yieldNow;
+          assert.deepStrictEqual(skipped, [false]);
+          yield* provider.refresh.pipe(Effect.provideService(AutomaticCheck, true));
+          yield* provider.refresh;
+          assert.deepStrictEqual(skipped, [false, !on, false]);
+        }),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(on ? layerPeriodicUsageTest : layerAlwaysRunTest, TestClock.layer()),
+        ),
+      ),
+  );
+
+  it.effect("a turn that waited on an agent's failed read does not ask again", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const reading = yield* Deferred.make<void>();
+        const answer = yield* Deferred.make<void>();
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          ...noFullCheckWhenReady,
+          checkProvider: Effect.succeed({ ...refreshedSnapshot, usageLimits: weekly(0, 10) }),
+          checkUsageLimits: Deferred.succeed(reading, undefined).pipe(
+            Effect.andThen(Deferred.await(answer)),
+            Effect.as({
+              checkedAt: at(60),
+              windows: [],
+              unavailable: { reason: "probeFailed" as const },
+            }),
+          ),
+          pollUsage: () => Effect.die("must not poll"),
+        });
+        yield* provider.refresh;
+        yield* TestClock.adjust("1 hour");
+        const start = Effect.forkScoped({ startImmediately: true });
+        const agent = yield* provider.refreshStaleUsage!("read").pipe(start);
+        yield* Deferred.await(reading);
+        const turn = yield* provider.refreshStaleUsage!("activity").pipe(start);
+        yield* Deferred.succeed(answer, undefined);
+        yield* Fiber.joinAll([agent, turn]);
+        assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits, weekly(0, 10));
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerProviderHost({ runBackgroundWork: false, settings: periodicUsage }),
+          TestClock.layer(),
+        ),
+      ),
+    ),
+  );
 
   it.effect("joins agents and a user who ask during one read", () =>
     Effect.scoped(

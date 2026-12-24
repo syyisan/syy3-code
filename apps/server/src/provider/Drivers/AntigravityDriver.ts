@@ -108,7 +108,10 @@ import {
   mergeProviderInstanceEnvironment,
   withVendorCliInstallPath,
 } from "@t3tools/provider-core/server/instanceEnvironment";
-import { DeferringFailedCheck } from "@t3tools/provider-core/server/managedProvider";
+import {
+  AutomaticCheck,
+  DeferringFailedCheck,
+} from "@t3tools/provider-core/server/managedProvider";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
 import { readProviderStatusCache, resolveProviderStatusCachePath } from "../providerStatusCache.ts";
 import { discoverAntigravitySkills, resolveAntigravityUserHome } from "./AntigravitySkills.ts";
@@ -1260,7 +1263,7 @@ export const AntigravityDriver: ProviderDriver<
           ? provider.onAuthRequired
           : // The health check reports setup failures too, so re-run it to put this one on the card.
             cause._tag === "ProviderSetupError"
-            ? provider.snapshot.refresh
+            ? provider.snapshot.refresh.pipe(Effect.provideService(AutomaticCheck, true))
             : Effect.void,
       ),
       Effect.mapError((cause) =>

@@ -91,7 +91,7 @@ import * as ProviderRegistry from "./ProviderRegistry.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
-import { SkipUsageRead } from "@t3tools/provider-core/server/managedProvider";
+import { AutomaticCheck, SkipUsageRead } from "@t3tools/provider-core/server/managedProvider";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ProviderHostPathWatcher from "./ProviderHostPathWatcher.ts";
 import * as DesktopHostChannel from "../resourceMonitor/DesktopHostChannel.ts";
@@ -3841,9 +3841,9 @@ it.layer(
           skills: [],
         } as const satisfies ServerProvider;
         const refreshCalls = yield* Ref.make(0);
-        const skippedUsage: Array<boolean> = [];
-        const probeStarted = yield* Deferred.make<void>();
-        const releaseProbe = yield* Deferred.make<void>();
+        const automaticChecks: Array<boolean> = [];
+        let probeStarted = yield* Deferred.make<void>();
+        let releaseProbe = yield* Deferred.make<void>();
         const instances = [
           {
             instanceId,
@@ -3862,7 +3862,7 @@ it.layer(
               getSnapshot: Effect.succeed(provider),
               refresh: Effect.gen(function* () {
                 yield* Ref.update(refreshCalls, (count) => count + 1);
-                skippedUsage.push(yield* SkipUsageRead);
+                automaticChecks.push(yield* AutomaticCheck);
                 yield* Deferred.succeed(probeStarted, undefined);
                 yield* Deferred.await(releaseProbe);
                 return provider;
@@ -3914,9 +3914,21 @@ it.layer(
 
           yield* registry.refresh();
           assert.strictEqual(yield* Ref.get(refreshCalls), 2);
-          assert.deepStrictEqual(skippedUsage, [false, false]);
-          yield* registry.refreshWithoutUsage;
-          assert.deepStrictEqual(skippedUsage, [false, false, true]);
+          assert.deepStrictEqual(automaticChecks, [false, false]);
+
+          // An automatic pass may leave usage out, so users who refresh during it share a new one.
+          const automatic = Effect.provideService(registry.refresh(), AutomaticCheck, true);
+          probeStarted = yield* Deferred.make<void>();
+          releaseProbe = yield* Deferred.make<void>();
+          const timer = yield* automatic.pipe(Effect.forkChild);
+          yield* Deferred.await(probeStarted);
+          const joined = yield* Effect.forEach(
+            [automatic, registry.refresh(), registry.refresh()],
+            (request) => request.pipe(Effect.forkChild({ startImmediately: true })),
+          );
+          yield* Deferred.succeed(releaseProbe, undefined);
+          yield* Fiber.joinAll([timer, ...joined]);
+          assert.deepStrictEqual(automaticChecks, [false, false, true, false]);
         }).pipe(Effect.provide(runtimeServices));
       }),
     );

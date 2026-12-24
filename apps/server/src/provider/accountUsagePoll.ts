@@ -33,6 +33,7 @@ import {
 
 const CodexAuthFile = Schema.fromJsonString(
   Schema.Struct({
+    OPENAI_API_KEY: Schema.optional(Schema.Unknown),
     tokens: Schema.optional(
       Schema.NullOr(
         Schema.Struct({
@@ -105,6 +106,24 @@ const readCodexAuth = Effect.fn("accountUsagePoll.readCodexAuth")(function* (cod
   );
 });
 
+const codexAuthEmail = (auth: typeof CodexAuthFile.Type | undefined) => {
+  const claims = tokenClaims(auth?.tokens?.id_token);
+  return claims?.email ?? claims?.["https://api.openai.com/profile"]?.email;
+};
+
+/** Names the login Codex saved: renewed tokens keep it, another account or a sign-out does not. */
+export const readCodexLoginIdentity = Effect.fn("accountUsagePoll.readCodexLoginIdentity")(
+  function* (codexHome: string) {
+    const auth = yield* readCodexAuth(codexHome);
+    if (!auth) return undefined;
+    return [
+      auth.tokens?.account_id?.trim() ?? "",
+      codexAuthEmail(auth)?.toLowerCase() ?? "",
+      auth.OPENAI_API_KEY ? "key" : "",
+    ].join("\n");
+  },
+);
+
 const pollCodexUsage = Effect.fn("pollCodexUsage")(function* (input: {
   readonly codexHome: string;
   readonly environment: NodeJS.ProcessEnv;
@@ -123,8 +142,7 @@ const pollCodexUsage = Effect.fn("pollCodexUsage")(function* (input: {
   const expiresAt = tokenClaims(token)?.exp;
   if (expiresAt !== undefined && expiresAt * 1000 <= now) return undefined;
   // Codex can keep its login in the system keyring and leave another account's file behind.
-  const claims = tokenClaims(auth?.tokens?.id_token);
-  const email = claims?.email ?? claims?.["https://api.openai.com/profile"]?.email;
+  const email = codexAuthEmail(auth);
   if (snapshot.auth.email && email?.toLowerCase() !== snapshot.auth.email.toLowerCase()) {
     return undefined;
   }

@@ -20,7 +20,7 @@ import {
   enrichGrokSnapshot,
 } from "./status.ts";
 import { grokUsageReader } from "./usage.ts";
-import { readGrokAccount } from "./usageLimits.ts";
+import { readGrokAccount, readGrokLogin } from "./usageLimits.ts";
 import {
   makeManagedServerProvider,
   SkipUsageRead,
@@ -221,12 +221,14 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv, Path.Path> 
             snapshot.auth.status === "authenticated"
           ),
         Effect.fnUntraced(function* (snapshot) {
-          if (yield* SkipUsageRead) return snapshot;
-          const { email, usageLimits } = yield* readGrokAccount(processEnv);
+          // Only the saved login names the account, so a check without usage still reads that file.
+          const { email, usageLimits } = yield* (yield* SkipUsageRead)
+            ? readGrokLogin(processEnv)
+            : readGrokAccount(processEnv);
           return {
             ...snapshot,
             auth: email ? { ...snapshot.auth, email } : snapshot.auth,
-            usageLimits,
+            ...(usageLimits ? { usageLimits } : {}),
           };
         }),
       ),

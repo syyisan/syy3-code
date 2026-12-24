@@ -1157,6 +1157,24 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
     }),
   );
 
+  it.effect("an agent's interval may be shorter than Antigravity's own", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({ agentUsageRefreshMinutes: 1 });
+      const reads = yield* Ref.make(0);
+      const harness = yield* makeHarness({
+        probeUsage: Ref.update(reads, (count) => count + 1).pipe(Effect.as(initialLimits)),
+      });
+      const initial = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+      yield* harness.initialize;
+      yield* initial;
+      const before = yield* Ref.get(reads);
+      yield* TestClock.adjust("2 minutes");
+      yield* harness.provider.snapshot.refreshStaleUsage!("read");
+      expect(yield* Ref.get(reads)).toBe(before + 1);
+    }),
+  );
+
   it.effect("a check on a timer keeps the limits it may not read again", () =>
     Effect.gen(function* () {
       const reads = yield* Ref.make(0);
