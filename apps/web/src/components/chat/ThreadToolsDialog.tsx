@@ -11,6 +11,7 @@ import {
   type ScopedThreadRef,
   type ThreadToolOverrides,
 } from "@t3tools/contracts";
+import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { T, msg, useGT } from "gt-react";
 import { WrenchIcon } from "lucide-react";
 import { useState } from "react";
@@ -136,6 +137,11 @@ function ThreadToolRows({
   const gt = useGT();
   const shell = useQuietThreadShell(threadRef);
   const [saving, setSaving] = useState(false);
+  // The last save and what it replaced, until the shell stream shows a change.
+  const [sent, setSent] = useState<{
+    readonly from: ThreadToolOverrides | undefined;
+    readonly to: ThreadToolOverrides;
+  } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const setOverrides = useOrchestrationCommand(threadEnvironment.setToolOverrides, {
     reportFailure: false,
@@ -158,7 +164,10 @@ function ThreadToolRows({
         data.provider?.skills === false ? gt("This thread's agent can't turn skills off.") : null,
     },
   ] as const;
-  const overrides = shell?.toolOverrides;
+  // A save replaces every switch, so one built on the shell before it catches up would undo the last.
+  const awaitingShell = sent !== null && threadToolOverridesEqual(shell?.toolOverrides, sent.from);
+  if (sent !== null && !awaitingShell) setSent(null);
+  const overrides = awaitingShell ? sent.to : shell?.toolOverrides;
   function setTool(kind: ToolKind, name: string, value: ToolSwitch) {
     const matches = (key: string) =>
       kind === "skills" ? key.toLowerCase() === name.toLowerCase() : key === name;
@@ -166,14 +175,19 @@ function ThreadToolRows({
       Object.entries(overrides?.[kind] ?? {}).filter(([key]) => !matches(key)),
     );
     if (value !== "inherit") switches[name] = value === "on";
+    const toolOverrides = { ...overrides, [kind]: switches };
+    if (threadToolOverridesEqual(overrides, toolOverrides)) return;
     setSaving(true);
+    setSent({ from: overrides, to: toolOverrides });
     setProblem(null);
     return setOverrides({
       environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId, toolOverrides: { ...overrides, [kind]: switches } },
+      input: { threadId: threadRef.threadId, toolOverrides },
     })
       .then((result) => {
-        if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+        if (result._tag !== "Failure") return;
+        setSent(null);
+        if (isAtomCommandInterrupted(result)) return;
         setProblem(thrownErrorMessage(squashAtomCommandFailure(result), m) ?? m(msg("Try again.")));
       })
       .finally(() => setSaving(false));
@@ -224,7 +238,13 @@ function ThreadToolRows({
                     <Select<ToolSwitch>
                       items={items}
                       value={selected}
-                      disabled={!mayOperate || shell === null || saving || unsupported !== null}
+                      disabled={
+                        !mayOperate ||
+                        shell === null ||
+                        saving ||
+                        awaitingShell ||
+                        unsupported !== null
+                      }
                       onValueChange={(value) => {
                         if (value !== null) void setTool(kind, name, value);
                       }}
