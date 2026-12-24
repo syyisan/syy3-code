@@ -282,7 +282,8 @@ export default function PdfViewer(props: {
   // Sent while the document was loading again; the reload uses it when it asks.
   const earlyPassword = useRef<string | null>(null);
   const [revision, setRevision] = useState(0);
-  // Signed URL renewals do not reload the document; one that had not loaded follows a reconnect.
+  // Signed URL renewals do not reload the document; one that had not loaded follows a reconnect,
+  // and a retry follows them until its fetch succeeds.
   const [src, setSrc] = useState(props.src);
   const [reconnects, setReconnects] = useState(props.reconnects);
   if (reconnects !== props.reconnects) {
@@ -292,6 +293,12 @@ export default function PdfViewer(props: {
       setError(null);
       setRevision(revision + 1);
     }
+  }
+  const [retrying, setRetrying] = useState(false);
+  if (retrying && src !== props.src) {
+    setSrc(props.src);
+    setError(null);
+    setPdf(null);
   }
   const [ratios, setRatios] = useState<readonly number[]>([]);
   const [zoom, setZoom] = useState(initialView.zoom);
@@ -347,6 +354,7 @@ export default function PdfViewer(props: {
     )
       .then(async (bytes) => {
         controller.signal.throwIfAborted();
+        setRetrying(false);
         task = openPdf(bytes);
         task.onPassword = (updatePassword: (password: string) => void, reason: number) => {
           if (controller.signal.aborted) return;
@@ -785,6 +793,7 @@ export default function PdfViewer(props: {
               scroll.current?.focus({ preventScroll: true });
               setError(null);
               setPdf(null);
+              setRetrying(true);
               setRevision((value) => value + 1);
             }}
           />
