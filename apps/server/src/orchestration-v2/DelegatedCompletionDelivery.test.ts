@@ -8,6 +8,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it, vi } from "@effect/vitest";
 import {
   CheckpointId,
+  CheckpointScopeId,
   CommandId,
   EventId,
   MessageId,
@@ -4968,6 +4969,331 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         const followupA = childTasks.find((task) => task.id === runA.delegatedTaskId);
         assert.equal(followupA?.result, "FINAL REPORT: BUILD-DONE");
       }),
+    );
+
+    // Ends a delegated child's run with an answer and a steer the provider never read.
+    const endWithUnreadSteer = (
+      run: OrchestrationV2Run,
+      options: { readonly live: boolean; readonly capturing?: boolean; readonly stopped?: boolean },
+    ) =>
+      Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const { threadId } = run;
+        const steerId = MessageId.make(`message:${run.id}:steer`);
+        const item = {
+          threadId,
+          runId: run.id,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          title: null,
+          startedAt: now,
+          updatedAt: now,
+        };
+        const commandId = options.live
+          ? CommandId.make(`command:${run.id}:ended`)
+          : reconcileCommandId(`${run.id}:ended`);
+        const message = {
+          threadId,
+          runId: run.id,
+          nodeId: null,
+          attachments: [],
+          streaming: false,
+          createdBy: "agent" as const,
+          createdAt: now,
+          updatedAt: now,
+        };
+        yield* eventSink.writeWithEffects({
+          commandId,
+          effects:
+            options.capturing === true
+              ? [
+                  {
+                    id: `effect:checkpoint.capture:${run.id}`,
+                    commandId,
+                    threadId,
+                    request: {
+                      type: "checkpoint.capture",
+                      runId: run.id,
+                      scopeId: CheckpointScopeId.make(`scope:${run.id}`),
+                    },
+                  },
+                ]
+              : [],
+          events: [
+            {
+              id: EventId.make(`event:${run.id}:steer`),
+              type: "message.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: {
+                ...message,
+                id: steerId,
+                role: "user",
+                text: "Also check the tests.",
+                creationSource: "mcp",
+              },
+            },
+            {
+              id: EventId.make(`event:${run.id}:steer-item`),
+              type: "turn-item.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: {
+                ...item,
+                id: IdAllocator.derive.userTurnItem({ messageId: steerId }),
+                ordinal: 1,
+                status: "pending",
+                completedAt: null,
+                type: "user_message",
+                createdBy: "agent",
+                creationSource: "mcp",
+                messageId: steerId,
+                inputIntent: "steer",
+                text: "Also check the tests.",
+                attachments: [],
+              },
+            },
+            ...(options.stopped === true
+              ? [
+                  {
+                    id: EventId.make(`event:${run.id}:stop`),
+                    type: "turn-item.updated" as const,
+                    threadId,
+                    runId: run.id,
+                    occurredAt: now,
+                    payload: {
+                      ...item,
+                      id: IdAllocator.derive.runSignalTurnItem({
+                        runId: run.id,
+                        signal: "interrupt-request",
+                      }),
+                      ordinal: 2,
+                      status: "completed" as const,
+                      completedAt: now,
+                      type: "run_interrupt_request" as const,
+                      message: "Stopped",
+                    },
+                  },
+                ]
+              : []),
+            {
+              id: EventId.make(`event:${run.id}:answer`),
+              type: "message.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: {
+                ...message,
+                id: MessageId.make(`message:${run.id}:answer`),
+                role: "assistant",
+                text: "BEFORE THE STEER",
+                creationSource: "server",
+              },
+            },
+            {
+              id: EventId.make(`event:${run.id}:ended`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: {
+                ...run,
+                status: options.stopped === true ? "interrupted" : "completed",
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+          ],
+        });
+        return steerId;
+      });
+
+    const awaitSteerRun = (threadId: ThreadId, steerId: MessageId, afterSequence: number) =>
+      Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        yield* eventSink.stream({ afterSequence }).pipe(
+          Stream.filter(
+            ({ event }) =>
+              (event.type === "run.created" || event.type === "run.updated") &&
+              event.threadId === threadId &&
+              event.payload.userMessageId === steerId,
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        return (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+          (run) => run.userMessageId === steerId,
+        )!;
+      });
+
+    // A follow-up task whose child run is running, with nothing queued behind it.
+    const startFollowup = (name: string) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const followup = yield* startSelfQueuedFollowup(name);
+        yield* followup.removeSelfQueuedRun;
+        const readTask = Effect.map(
+          orchestrator.getThreadProjection(followup.parentThreadId),
+          (parent) =>
+            parent.subagents.find((task) => task.id === followup.followupRun.delegatedTaskId)!,
+        );
+        return { ...followup, readTask };
+      });
+
+    it.effect("keeps a follow-up task open for the steer its turn did not read", () =>
+      Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const followup = yield* startFollowup("unread-steer-followup");
+        const afterSequence = yield* eventSink.latestSequence();
+        const steerId = yield* endWithUnreadSteer(followup.followupRun, { live: true });
+        const steerRun = yield* awaitSteerRun(followup.childThreadId, steerId, afterSequence);
+        assert.equal(steerRun.delegatedTaskId, followup.followupRun.delegatedTaskId);
+        assert.isNull((yield* followup.readFollowup).result);
+
+        yield* followup.finishRun("steer", steerRun, "AFTER THE STEER");
+        const finished = yield* followup.readFollowup;
+        assert.equal(finished.status, "completed");
+        assert.equal(finished.result, "AFTER THE STEER");
+      }),
+    );
+
+    it.effect("does not report a result while the turn's capture still holds an unread steer", () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const followup = yield* startFollowup("unread-steer-capture");
+        const afterSequence = yield* eventSink.latestSequence();
+        const steerId = yield* endWithUnreadSteer(followup.followupRun, {
+          live: true,
+          capturing: true,
+        });
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.isNull(
+          (yield* followup.readTask).result,
+          "the parent heard a result before the steer ran",
+        );
+
+        yield* outbox.cancelUnsettled({
+          threadId: followup.childThreadId,
+          effectTypes: ["checkpoint.capture"],
+          reason: "The capture committed.",
+        });
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("event:unread-steer-capture:captured"),
+              type: "run.updated",
+              threadId: followup.childThreadId,
+              runId: followup.followupRun.id,
+              occurredAt: now,
+              payload: {
+                ...followup.followupRun,
+                status: "completed",
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+          ],
+        });
+        yield* awaitSteerRun(followup.childThreadId, steerId, afterSequence);
+        assert.isNull((yield* followup.readTask).result);
+      }),
+    );
+
+    it.effect("a child's queue keeps moving while its parent is busy", () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const threadLocks = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+        const { childThreadId, followupRun, selfQueuedRun, parentThreadId } =
+          yield* startSelfQueuedFollowup("busy-parent");
+        const lastMessageId = MessageId.make("message:busy-parent-last");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("command:busy-parent-last"),
+          threadId: childThreadId,
+          messageId: lastMessageId,
+          text: "One more thing.",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const held = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const busy = yield* threadLocks
+          .withLock(
+            parentThreadId,
+            Deferred.succeed(held, undefined).pipe(Effect.andThen(Deferred.await(release))),
+          )
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(held);
+        const endAndAwaitNext = (run: OrchestrationV2Run, nextMessageId: MessageId) =>
+          Effect.gen(function* () {
+            const now = yield* DateTime.now;
+            const afterSequence = yield* eventSink.latestSequence();
+            yield* eventSink.write({
+              events: [
+                {
+                  id: EventId.make(`event:busy-parent:${run.id}:ended`),
+                  type: "run.updated",
+                  threadId: childThreadId,
+                  runId: run.id,
+                  occurredAt: now,
+                  payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+                },
+              ],
+            });
+            yield* eventSink.stream({ afterSequence, eventType: "run.updated" }).pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "run.updated" &&
+                  event.payload.userMessageId === nextMessageId &&
+                  event.payload.status === "starting",
+              ),
+              Stream.take(1),
+              Stream.runDrain,
+            );
+          });
+        yield* endAndAwaitNext(followupRun, selfQueuedRun.userMessageId);
+        yield* endAndAwaitNext(selfQueuedRun, lastMessageId);
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(busy);
+      }),
+    );
+
+    it.effect.each(["unread", "dropped by Stop"] as const)(
+      "a restart settles the steer before the task when the steer was %s",
+      (steer) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const stopped = steer !== "unread";
+          const followup = yield* startFollowup(`steer-restart-${stopped ? "stopped" : "unread"}`);
+          const steerId = yield* endWithUnreadSteer(followup.followupRun, { live: false, stopped });
+          yield* orchestrator.recoverDelegatedTasks;
+          const steerRun = (yield* orchestrator.getThreadProjection(
+            followup.childThreadId,
+          )).runs.find(
+            (run) => run.userMessageId === steerId && run.id !== followup.followupRun.id,
+          );
+          const task = yield* followup.readTask;
+          if (stopped) {
+            assert.isUndefined(steerRun);
+            assert.equal(task.status, "interrupted");
+            return;
+          }
+          assert.isDefined(steerRun);
+          assert.isNull(task.result, "the parent heard a result before the steer ran");
+        }),
     );
 
     it.effect("waits for a run the follow-up's child queued on its own thread", () =>
