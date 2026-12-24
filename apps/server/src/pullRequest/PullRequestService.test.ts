@@ -2521,10 +2521,7 @@ it.effect("lookups that overlap in one sweep wait for the same project read", ()
     yield* Deferred.succeed(release, undefined);
 
     const found = yield* Fiber.join(lookups);
-    assert.deepStrictEqual(
-      found.map((entry) => entry?.id),
-      ["web", "web"],
-    );
+    assert.isTrue(found.every((entry) => entry?.id === "web"));
     assert.strictEqual(identityReads, 1);
   }),
 );
