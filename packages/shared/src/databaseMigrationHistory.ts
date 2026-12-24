@@ -165,6 +165,7 @@ export const migrationManifest = [
   [189, "RunUpdatedEventIndex"],
   [190, "ScheduledTaskSendMode"],
   [191, "WorkflowStepMessage"],
+  [192, "TurnItemFoldPlanningIndexes"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -188,7 +189,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   // Stored search_text with more of a link label's escapes undone, which migration 178 has the
   // refresh check in every database.
   [134, "RefreshLinkLabelSearchText"],
-  [139, "TurnItemFoldPlanningIndexes"],
   [140, "LimitRecoveryWakeIndex"],
   [141, "PendingHandoffIndex"],
   [142, "ThreadWorktreeLookupIndex"],
