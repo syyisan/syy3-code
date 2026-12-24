@@ -1,8 +1,8 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { createElement } from "react";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import { render } from "../test/render";
+import { fakeTimers, render } from "../test/render";
 import {
   dismissContextMenu,
   isContextMenuOpen,
@@ -177,4 +177,180 @@ it("closes an open menu and submenu on Escape before a Base UI dialog beneath it
 
   await userEvent.keyboard("{Escape}");
   await expect.element(dialog).not.toBeInTheDocument();
+});
+
+it("keeps focus on the parent menu when leaving a submenu onto a non-action area", async () => {
+  using fixture = setup();
+  const result = showContextMenuFallback(items);
+  const parentMenu = document.querySelector<HTMLElement>(
+    '[data-context-menu="true"][data-level="0"]',
+  )!;
+  const copyTrigger = [...parentMenu.querySelectorAll("button")].find(
+    (button) => button.textContent === "Copy",
+  )!;
+  await userEvent.hover(copyTrigger);
+
+  const submenu = document.querySelector<HTMLElement>(
+    '[data-context-menu="true"][data-level="1"]',
+  )!;
+  const pathButton = [...submenu.querySelectorAll("button")].find(
+    (button) => button.textContent === "Path",
+  )!;
+  await userEvent.hover(pathButton);
+  expect(label()).toBe("Path");
+
+  const separator = parentMenu.querySelector<HTMLElement>('[data-context-menu-separator="true"]')!;
+  await userEvent.hover(separator);
+
+  expect(document.querySelector('[data-context-menu="true"][data-level="1"]')).toBeNull();
+  expect(isContextMenuOpen()).toBe(true);
+  expect(document.activeElement).toBe(parentMenu);
+
+  press("ArrowDown");
+  expect(label()).toBe("Rename");
+  press("Escape");
+  expect(document.activeElement).toBe(fixture.origin);
+  await expect(result).resolves.toBeNull();
+});
+
+it("keeps a fallback context submenu open while moving diagonally across a lower sibling", async () => {
+  using _fixture = setup();
+  const menuItems = [
+    {
+      id: "snooze",
+      label: "Snooze",
+      children: [
+        { id: "snooze:1h", label: "In 1 hour" },
+        { id: "snooze:tomorrow", label: "Tomorrow" },
+        { id: "snooze:week", label: "Next week" },
+        { id: "snooze:forever", label: "Until I reopen" },
+      ],
+    },
+    { id: "rename", label: "Rename" },
+    { id: "delete", label: "Delete", destructive: true },
+  ];
+  const result = showContextMenuFallback(menuItems, { x: 40, y: 40 });
+  const parentMenu = document.querySelector<HTMLElement>(
+    '[data-context-menu="true"][data-level="0"]',
+  )!;
+  const snoozeTrigger = [...parentMenu.querySelectorAll("button")].find(
+    (button) => button.textContent === "Snooze",
+  )!;
+  const deleteButton = [...parentMenu.querySelectorAll("button")].find(
+    (button) => button.textContent === "Delete",
+  )!;
+
+  await userEvent.hover(snoozeTrigger);
+  const submenu = document.querySelector<HTMLElement>(
+    '[data-context-menu="true"][data-level="1"]',
+  )!;
+  const bottomOption = [...submenu.querySelectorAll("button")].find(
+    (button) => button.textContent === "Until I reopen",
+  )!;
+
+  const triggerRect = snoozeTrigger.getBoundingClientRect();
+  const deleteRect = deleteButton.getBoundingClientRect();
+  const bottomRect = bottomOption.getBoundingClientRect();
+  const startX = triggerRect.left + triggerRect.width * 0.6;
+  const startY = triggerRect.bottom + 1;
+  const midX = triggerRect.right - 6;
+  const midY = deleteRect.top + deleteRect.height / 2;
+
+  {
+    using _timers = fakeTimers();
+    snoozeTrigger.dispatchEvent(
+      new MouseEvent("mouseleave", {
+        bubbles: false,
+        clientX: startX,
+        clientY: startY,
+        relatedTarget: deleteButton,
+      }),
+    );
+    vi.advanceTimersByTime(15);
+    deleteButton.dispatchEvent(
+      new MouseEvent("mouseenter", {
+        bubbles: false,
+        clientX: midX,
+        clientY: midY,
+        relatedTarget: snoozeTrigger,
+      }),
+    );
+    document.dispatchEvent(
+      new MouseEvent("mousemove", {
+        bubbles: true,
+        clientX: midX,
+        clientY: midY,
+      }),
+    );
+
+    expect(document.querySelector('[data-context-menu="true"][data-level="1"]')).toBe(submenu);
+    expect(document.activeElement).not.toBe(deleteButton);
+
+    vi.advanceTimersByTime(15);
+    submenu.dispatchEvent(
+      new MouseEvent("mouseenter", {
+        bubbles: false,
+        clientX: bottomRect.left + 8,
+        clientY: bottomRect.top + 8,
+        relatedTarget: deleteButton,
+      }),
+    );
+  }
+
+  await userEvent.click(bottomOption);
+  await expect(result).resolves.toBe("snooze:forever");
+});
+
+it("cancels a pending submenu safe-polygon hover when keyboard navigation preserves the submenu", async () => {
+  using _fixture = setup();
+  const menuItems = [
+    {
+      id: "snooze",
+      label: "Snooze",
+      children: [
+        { id: "snooze:1h", label: "In 1 hour" },
+        { id: "snooze:week", label: "Next week" },
+      ],
+    },
+    { id: "delete", label: "Delete", destructive: true },
+  ];
+  void showContextMenuFallback(menuItems, { x: 40, y: 40 });
+  const parentMenu = document.querySelector<HTMLElement>(
+    '[data-context-menu="true"][data-level="0"]',
+  )!;
+  const snoozeTrigger = [...parentMenu.querySelectorAll("button")].find(
+    (button) => button.textContent === "Snooze",
+  )!;
+  const deleteButton = [...parentMenu.querySelectorAll("button")].find(
+    (button) => button.textContent === "Delete",
+  )!;
+
+  await userEvent.hover(snoozeTrigger);
+  const triggerRect = snoozeTrigger.getBoundingClientRect();
+  const deleteRect = deleteButton.getBoundingClientRect();
+
+  {
+    using _timers = fakeTimers();
+    snoozeTrigger.dispatchEvent(
+      new MouseEvent("mouseleave", {
+        bubbles: false,
+        clientX: triggerRect.left + triggerRect.width * 0.6,
+        clientY: triggerRect.bottom + 1,
+        relatedTarget: deleteButton,
+      }),
+    );
+    deleteButton.dispatchEvent(
+      new MouseEvent("mouseenter", {
+        bubbles: false,
+        clientX: triggerRect.right - 6,
+        clientY: deleteRect.top + deleteRect.height / 2,
+        relatedTarget: snoozeTrigger,
+      }),
+    );
+    press("Home");
+    vi.advanceTimersByTime(60);
+  }
+
+  expect(document.querySelector('[data-context-menu="true"][data-level="1"]')).not.toBeNull();
+  expect(document.activeElement).toBe(snoozeTrigger);
 });
