@@ -153,17 +153,14 @@ export const make = Effect.gen(function* () {
     if (targets.length > 0) return { targets, unavailableReasons: [] };
 
     const unavailableReasons: Array<RemoteOpenUnavailableReason> = [];
-    const isNamelessTailnet = magicDnsName === null && tailscaleStatus?.running === true;
-    // Peers reach this sshd already; only the name to dial is missing.
-    if (isNamelessTailnet && (yield* sshdListensOnAny(tailnetAddresses))) {
-      return { targets, unavailableReasons: ["tailscale-magicdns-off"] };
+    if (magicDnsName === null && tailscaleStatus?.running === true) {
+      unavailableReasons.push("tailscale-magicdns-off");
+      // Peers reach this sshd already; only the name to dial is missing.
+      if (yield* sshdListensOnAny(tailnetAddresses)) return { targets, unavailableReasons };
+    } else if (magicDnsName === null) {
+      unavailableReasons.push("tailscale-not-running");
     }
-    unavailableReasons.push("sshd-not-listening");
-    if (magicDnsName === null) {
-      unavailableReasons.push(
-        isNamelessTailnet ? "tailscale-magicdns-off" : "tailscale-not-running",
-      );
-    }
+    unavailableReasons.unshift("sshd-not-listening");
     if (isWindows) unavailableReasons.push("tailscale-ssh-unsupported-on-windows");
     else if (magicDnsName !== null) unavailableReasons.push("tailscale-ssh-disabled");
     return { targets, unavailableReasons };
