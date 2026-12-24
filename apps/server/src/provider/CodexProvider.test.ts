@@ -48,6 +48,7 @@ function makeFakeCodexAppServers() {
         return ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(1),
           exitCode: Effect.succeed(code),
+          exitStatus: Effect.succeed({ _tag: "Exited", code }),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),

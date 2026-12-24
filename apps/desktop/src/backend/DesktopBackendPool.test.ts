@@ -518,6 +518,10 @@ describe("DesktopBackendPool", () => {
                   exitCode: Effect.succeed(
                     ChildProcessSpawner.ExitCode(SERVER_EXIT_CODE_STATE_DIR_OWNED),
                   ),
+                  exitStatus: Effect.succeed({
+                    _tag: "Exited",
+                    code: ChildProcessSpawner.ExitCode(SERVER_EXIT_CODE_STATE_DIR_OWNED),
+                  }),
                   isRunning: Effect.succeed(false),
                   kill: () => Effect.void,
                   stdin: Sink.drain,

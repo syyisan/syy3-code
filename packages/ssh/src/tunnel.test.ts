@@ -1149,6 +1149,7 @@ describe("ssh tunnel scripts", () => {
             stderr: Stream.empty,
             all: Stream.empty,
             exitCode: Effect.never,
+            exitStatus: Effect.never,
             isRunning: Effect.sync(() => !first || firstForwardAlive),
             kill: () => Effect.void,
             stdin: Sink.drain,
