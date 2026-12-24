@@ -173,8 +173,10 @@ async function quiet(interval = 100) {
   );
 }
 
-// Events that share a frame also share the minimap's scroll follow-ups, and how many share one
-// varies from run to run, so a scenario that streams events lets each one settle.
+// While a reply grows, frame timing decides whether the minimap sees the list before or after it
+// follows to the end, so its renders vary from run to run. Events that share a frame share the
+// list's layout renders too, so each one settles before the next.
+const FRAME_TIMED = "TimelineMinimap";
 const eventSettled = () => quiet(50);
 
 // Relative times and durations re-render on minute and second ticks of the wall clock, so a
@@ -213,9 +215,9 @@ const goToThread = (router: AppRouter, threadId: ThreadId) => async () => {
   await expect.element(lastAnswer(threadId)).toBeVisible();
 };
 
-async function measure(action: () => Promise<void>): Promise<RenderReport> {
+async function measure(action: () => Promise<void>, skip?: string): Promise<RenderReport> {
   await quiet();
-  startCounting();
+  startCounting(skip);
   await action();
   await quiet();
   return stopCounting();
@@ -305,7 +307,7 @@ it("app-stream-assistant-turn", async () => {
     await expect
       .element(page.getByText(`word${STREAM_DELTAS - 1}`, { exact: false }))
       .toBeVisible();
-  });
+  }, FRAME_TIMED);
   // Only the streaming row changes. The timeline renders for the new item and its layout, not
   // per delta, and history rows not at all.
   expect(counted.components.ConversationTimeline).toBeLessThanOrEqual(3);
@@ -344,7 +346,7 @@ it("app-stream-tool-calls", async () => {
         await eventSettled();
       }
     }
-  });
+  }, FRAME_TIMED);
   // The commands fold into one summary row, which keeps its icon while they come and go.
   expect(counted.components.ToolActivityIconView).toBe(1);
   await report("app-stream-tool-calls", [counted], { commits: false });
