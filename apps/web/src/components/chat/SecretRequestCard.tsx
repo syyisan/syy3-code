@@ -37,7 +37,7 @@ import {
   MinusIcon,
   ShieldCheckIcon,
 } from "lucide-react";
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 
 import { serverEnvironment } from "../../state/server";
@@ -78,6 +78,21 @@ export function SecretRequestCard(props: {
     );
   }
   return <PendingSecretRequestForm environmentId={props.environmentId} item={item} />;
+}
+
+type FillSecret = (value: string) => boolean;
+const pendingRequests = new Map<string, Set<FillSecret>>();
+const pendingRequestKey = (environmentId: EnvironmentId, threadId: string) =>
+  `${environmentId}\u0000${threadId}`;
+
+/** Puts a pasted key in the newest open request's empty hidden field; false when there is none. */
+export function fillPendingSecretRequest(
+  environmentId: EnvironmentId,
+  threadId: string,
+  value: string,
+) {
+  const requests = pendingRequests.get(pendingRequestKey(environmentId, threadId));
+  return requests ? [...requests].reverse().some((fill) => fill(value)) : false;
 }
 
 const NO_SOURCES: ReadonlyArray<SecretRequestSource> = [];
@@ -136,6 +151,33 @@ function PendingSecretRequestForm(props: {
     source === null
       ? secretRequestAnswerInput(item, { type: "save", values }) !== null
       : reference.trim().length > 0;
+
+  const formRef = useRef<HTMLFormElement>(null);
+  const fill = useEffectEvent((value: string) => {
+    if (inFlight.current || source !== null) return false;
+    const index = inputs.findIndex(
+      (input) => input.secret && !secretRequestValue(values, input.key).trim(),
+    );
+    const input = inputs[index];
+    if (!input) return false;
+    flushSync(() => {
+      setError(null);
+      setValues((current) => ({ ...current, [input.key]: value }));
+    });
+    formRef.current?.ownerDocument.getElementById(inputId(index))?.focus();
+    return true;
+  });
+  const requestKey = pendingRequestKey(props.environmentId, item.threadId);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- register the mounted request as a paste target for this thread
+  useEffect(() => {
+    const requests = pendingRequests.get(requestKey) ?? new Set<FillSecret>();
+    const take = (value: string) => fill(value);
+    pendingRequests.set(requestKey, requests.add(take));
+    return () => {
+      requests.delete(take);
+      if (!requests.size) pendingRequests.delete(requestKey);
+    };
+  }, [requestKey]);
 
   const send = async (reply: SecretRequestReply) => {
     const input = secretRequestAnswerInput(item, reply);
@@ -199,6 +241,7 @@ function PendingSecretRequestForm(props: {
 
   return (
     <form
+      ref={formRef}
       data-v2-item-type={item.type}
       className="flex min-w-0 flex-col gap-3 rounded-xl border border-border/60 bg-card p-4"
       onSubmit={onSubmit}

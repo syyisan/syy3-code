@@ -78,6 +78,7 @@ import {
   formatComposerModelMention,
 } from "@t3tools/client-runtime/composer-model-mentions";
 import { isProviderInstancePickerReady } from "../../providerInstances";
+import { detectPastedSecret } from "@t3tools/client-runtime/secret-request";
 import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isTriggerAtPromptStart, serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
@@ -371,6 +372,7 @@ import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
+import { fillPendingSecretRequest } from "./SecretRequestCard";
 
 function consumePasteAsTextShortcut(deadline: { current: number }): boolean {
   const armed = Date.now() <= deadline.current;
@@ -3655,6 +3657,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       .finally(() => pendingDraftWork.end(draftKey));
   };
 
+  /** A paste that is one API key goes to the open secret request instead of the draft. */
+  const fillSecretRequestFromPaste = (text: string) => {
+    if (!canOperateThread) return false;
+    const secret = detectPastedSecret(text);
+    return (
+      secret !== null &&
+      fillPendingSecretRequest(
+        environmentId,
+        activeThreadId ?? routeThreadRef.threadId,
+        secret.value,
+      )
+    );
+  };
+
   /** Attaches what a paste carries as files; `handled` means nothing is left to insert as text. */
   const routeClipboardFiles = (
     clipboardData: DataTransfer,
@@ -3708,6 +3724,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           if (sameDraft) focusComposer();
         });
       }
+      return { handled: true };
+    }
+    if (!bypassAutoAttachment && files.length === 0 && fillSecretRequestFromPaste(plainText)) {
       return { handled: true };
     }
     if (!pastedContext) {
