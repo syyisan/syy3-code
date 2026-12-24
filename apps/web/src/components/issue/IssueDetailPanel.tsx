@@ -36,7 +36,8 @@ import {
   UsersIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { useContext, useState, type ReactNode } from "react";
+import { useContext, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { m } from "~/i18n/messages";
@@ -447,6 +448,9 @@ export function IssueDetailPanel({
   const [titleDraft, setTitleDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [changingState, setChangingState] = useState(false);
+  const editTitleButtonRef = useRef<HTMLButtonElement>(null);
+  const titleFormRef = useRef<HTMLFormElement>(null);
+  const editDescriptionButtonRef = useRef<HTMLButtonElement>(null);
 
   if (detail === null) {
     if (detailQuery.error !== null && !detailQuery.isPending) {
@@ -510,6 +514,15 @@ export function IssueDetailPanel({
     }
   };
 
+  const cancelEditing = (target: "title" | "body") => {
+    flushSync(() => setEditing(null));
+    if (target === "title") {
+      editTitleButtonRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    editDescriptionButtonRef.current?.focus({ preventScroll: true });
+  };
+
   const save = async (patch: { title?: string; body?: string }) => {
     setSaving(true);
     const result = await update({ environmentId, input: { ...reference, ...patch } });
@@ -526,7 +539,11 @@ export function IssueDetailPanel({
       return;
     }
     refreshIssueLists(environmentId);
-    setEditing(null);
+    // The disabled input drops focus to body while saving; don't steal it if the user moved on.
+    const active = document.activeElement;
+    const focusHeld = active === document.body || titleFormRef.current?.contains(active) === true;
+    if (patch.title !== undefined && focusHeld) cancelEditing("title");
+    else setEditing(null);
   };
 
   const moveTo = async (state: string) => {
@@ -657,12 +674,13 @@ export function IssueDetailPanel({
 
           {editing === "title" ? (
             <form
+              ref={titleFormRef}
               className="mt-1 flex items-center gap-2"
               onSubmit={(event) => {
                 event.preventDefault();
                 const next = titleDraft.trim();
                 if (next.length > 0 && next !== detail.title) void save({ title: next });
-                else setEditing(null);
+                else cancelEditing("title");
               }}
             >
               <Input
@@ -672,7 +690,10 @@ export function IssueDetailPanel({
                 disabled={saving}
                 onChange={(event) => setTitleDraft(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === "Escape") setEditing(null);
+                  if (event.key !== "Escape") return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  cancelEditing("title");
                 }}
               />
               <Button type="submit" size="sm" disabled={saving}>
@@ -683,7 +704,7 @@ export function IssueDetailPanel({
                 size="sm"
                 variant="outline"
                 disabled={saving}
-                onClick={() => setEditing(null)}
+                onClick={() => cancelEditing("title")}
               >
                 <T>Cancel</T>
               </Button>
@@ -695,6 +716,7 @@ export function IssueDetailPanel({
               </h2>
               {canEdit ? (
                 <PullRequestEditButton
+                  ref={editTitleButtonRef}
                   aria-label={gt("Edit title")}
                   onClick={() => {
                     setTitleDraft(detail.title);
@@ -790,6 +812,7 @@ export function IssueDetailPanel({
           actions={
             canEdit && editing !== "body" ? (
               <PullRequestEditButton
+                ref={editDescriptionButtonRef}
                 aria-label={gt("Edit description")}
                 onClick={() => setEditing("body")}
               />
@@ -808,7 +831,7 @@ export function IssueDetailPanel({
                 saving={saving}
                 allowEmpty
                 onSave={(next) => void save({ body: next })}
-                onCancel={() => setEditing(null)}
+                onCancel={() => cancelEditing("body")}
               />
             ) : (
               <PullRequestMarkdown

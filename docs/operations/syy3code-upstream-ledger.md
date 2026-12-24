@@ -117,6 +117,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#353 の区切り 4: 起動直後の画面とフォルダーの選び方を直す](upstream-ledger/syy3-353-4.md)
 - [#354 ショートカット・右クリック・支援技術での操作を直す（区切り 1）](upstream-ledger/syy3-354-1.md)
 - [#354 ショートカット・右クリック・支援技術での操作を直す（区切り 2）](upstream-ledger/syy3-354-2.md)
+- [#354 ショートカット・右クリック・支援技術での操作を直す（区切り 3）](upstream-ledger/syy3-354-3.md)
 - [#355 設定の検索・保存・対象の選択とテーマを直す（区切り 1）](upstream-ledger/syy3-355-1.md)
 - [#362 レビュー専用のスレッドを PR のマージ後に片付ける](upstream-ledger/362.md)
 - [#369 T3 Code v0.1.17 までの DB の引き取り](upstream-ledger/syy3-369.md)

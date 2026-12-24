@@ -2105,6 +2105,7 @@
   "e74139c17fab1fa1": "Bekräfta",
   "78da54214f570092": "{label}. Visa detaljer",
   "b4daab4983e50891": "Öppna {kind} {label}: {title}",
+  "7612a6dc242f0355": "Bildbilaga, {name}, {size}, {status}",
   "c5d4a1b01d27c81d": "Bildbilaga, {name}, {size}",
   "baa023ab89b1e31f": "Otillgänglig kontext, {label}",
   "913fc23f62321556": "Välj ett giltigt datum och en giltig tid i framtiden.",
