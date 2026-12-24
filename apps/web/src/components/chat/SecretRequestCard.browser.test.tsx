@@ -82,7 +82,8 @@ it("shows the reason's line breaks, its link once, and the variable name before 
   const links = document.querySelectorAll<HTMLAnchorElement>("a[href]");
   expect([...links].map((link) => [link.textContent, link.href])).toEqual([["dash.example", url]]);
   const reason = links[0]!.closest("p")!;
-  expect(reason.innerText).toBe("Needed to deploy.\nCreate one at dash.example.");
+  expect(reason.textContent).toBe("Needed to deploy.\nCreate one at dash.example.");
+  expect(getComputedStyle(reason).whiteSpace).toBe("pre-line");
   const group = document.querySelector("input")!.closest('[data-slot="input-group"]');
   expect(group?.textContent).toBe("DEPLOY_TOKEN");
 });
