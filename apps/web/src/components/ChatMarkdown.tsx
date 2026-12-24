@@ -155,13 +155,21 @@ import {
 import { isElectron } from "../env";
 import { readLocalApi } from "../localApi";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { hostEnvironmentIdAtom, readLocalEnvironmentId } from "../state/primaryEnvironment";
+import {
+  hostEnvironmentIdAtom,
+  primaryEnvironmentIdAtom,
+  readLocalEnvironmentId,
+} from "../state/primaryEnvironment";
 import { cn } from "../lib/utils";
 import { resolveRemoteOpenState, useRemoteOpenResolution } from "../remoteOpen";
 import { rightPanelHostRef, useRightPanelStore } from "../rightPanelStore";
 import { useDiffPanelStore } from "../diffPanelStore";
 import { findLatestTurnChangingFile } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { useOpenIssueLink } from "../lib/openIssueLink";
+import {
+  preloadIssueDetailPanel,
+  preloadPullRequestDetailPanel,
+} from "./chat/rightPanelSurfacePreload";
 import { issueTrackerEnvironment } from "../state/issueTrackers";
 import { useEnvironmentQuery } from "../state/query";
 import { readThreadCheckpointSummaries, readThreadShell, useProjects } from "../state/entities";
@@ -195,6 +203,7 @@ import {
 } from "@t3tools/client-runtime/issue-links";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
+  pullRequestLinkPanelTarget,
   startDeferredChangeRequestLinkOpen,
   useOpenChangeRequestLink,
 } from "~/lib/openPullRequestLink";
@@ -237,6 +246,8 @@ import {
   ChatMarkdownVideo,
   MarkdownLinkContext,
   markdownImageCopy,
+  resolvePanelFilePath,
+  threadPanelRoot,
 } from "./chat/ChatMarkdownMedia";
 import { MarkdownExternalLinkContent } from "./chat/MarkdownExternalLink";
 import { MarkdownFileLink } from "./chat/MarkdownFileLink";
@@ -274,7 +285,7 @@ interface ChatMarkdownProps {
   environmentId?: EnvironmentId | undefined;
   onTaskListChange?: ((input: { markerOffset: number; checked: boolean }) => void) | undefined;
   isStreaming?: boolean;
-  /** Identifies a streaming reply across remounts, so text already shown does not fade in again. */
+  /** Identifies a reply to keep its blocks on completion and avoid replaying the fade on remount. */
   streamingId?: string | undefined;
   skills?: ReadonlyArray<ServerProviderSkill>;
   className?: string;
@@ -715,24 +726,29 @@ function useChatMarkdownState(
     canUseMarkdownFileShellActions(environmentId, remoteOpen.state.mode, remoteOpen.isResolved);
   const openMarkdownMedia = (
     source: string,
-    resolvedFilePath?: string,
+    resolveFilePath?: () => Promise<string>,
     clickedImage?: HTMLImageElement | null,
   ) => {
     const requestId = ++mediaRequestId.current;
-    void resolveMarkdownMediaPreview({
-      source,
-      resolvedFilePath,
-      cwd,
-      threadRef,
-      // Read the connection on click; reconnect replaces it, and subscriptions would refresh every markdown
-      // context.
-      httpBaseUrl:
-        environmentId === null ? undefined : readPreparedConnection(environmentId)?.httpBaseUrl,
-      createAssetUrl,
-      onOpenFile: threadRef
-        ? (path) => useRightPanelStore.getState().openFile(threadRef, path)
-        : undefined,
-    }).then(
+    const resolvePreview = async () =>
+      resolveMarkdownMediaPreview({
+        source,
+        resolvedFilePath: await resolveFilePath?.(),
+        cwd,
+        threadRef,
+        // Read the connection on click; reconnect replaces it, and subscriptions would refresh every markdown
+        // context.
+        httpBaseUrl:
+          environmentId === null ? undefined : readPreparedConnection(environmentId)?.httpBaseUrl,
+        createAssetUrl,
+        onOpenFile: threadRef
+          ? (path) =>
+              useRightPanelStore
+                .getState()
+                .openFile(threadRef, resolvePanelFilePath(threadRef, path, cwd))
+          : undefined,
+      });
+    void resolvePreview().then(
       (preview) => {
         if (preview && mediaRequestId.current === requestId) {
           const selected = preview.images[preview.index];
@@ -875,7 +891,7 @@ function useChatMarkdownState(
   // Keyed by the file links found, not the text, so streamed text that adds none keeps the
   // renderer context, and every block reading it, unchanged.
   // A template literal marks the key as a string, so the compiler memoizes the maps on its value.
-  const fileLinksKey = `${fileLinkSourcesKey(text, cwd, imageBaseDir, isStreaming ? (streamingBlocks ?? splitMarkdownBlocks(text) ?? [text]) : null)}`;
+  const fileLinksKey = `${fileLinkSourcesKey(text, cwd, imageBaseDir, streamingBlocks ?? (isStreaming ? (splitMarkdownBlocks(text) ?? [text]) : null))}`;
   const { markdownFileLinkMetaByHref, inlineCodeFileLinkMetaByText, fileLinkParentSuffixByPath } =
     resolveFileLinkSources(fileLinksKey, cwd, imageBaseDir, windowsDrivePaths);
   const resolveThreadPullRequest = (
@@ -1039,30 +1055,12 @@ function useChatMarkdownState(
       caseInsensitiveMatch()
     );
   };
-  const threadPanelRoot = (ref: ScopedThreadRef) => {
-    const shell = readThreadShell(ref);
-    return (
-      shell?.worktreePath ??
-      projects.find(
-        (project) => project.environmentId === environmentId && project.id === shell?.projectId,
-      )?.workspaceRoot
-    );
-  };
   const openFileInPanel = (fileLinkMeta: MarkdownFileLinkMeta, panelPath: string) => {
     if (!threadRef) return;
-    // The panel reads relative paths from its host thread's folder. A pull request body's `cwd` is
-    // the checkout of its repository, and a side chat's can be its own folder.
-    const panelRoot = threadPanelRoot(rightPanelHostRef(threadRef));
     const openAt = (path: string) =>
       useRightPanelStore
         .getState()
-        .openFile(
-          threadRef,
-          cwd && panelRoot !== undefined && cwd !== panelRoot
-            ? resolveWorkspaceFilePath(path, cwd)
-            : path,
-          fileLinkMeta.line,
-        );
+        .openFile(threadRef, resolvePanelFilePath(threadRef, path, cwd), fileLinkMeta.line);
     if (
       fileLinkMeta.workspaceLookupPath === null ||
       !cwd ||
@@ -1196,7 +1194,7 @@ function useChatMarkdownState(
         resolveOpenInDiff={() => resolveOpenInDiff(fileLinkMeta)}
         onOpenMedia={
           threadRef && canPreviewMedia
-            ? () => openMarkdownMedia(mediaPath, fileLinkMeta.filePath)
+            ? () => openMarkdownMedia(mediaPath, async () => (await resolveHostPath()).absolutePath)
             : undefined
         }
         openInEditorMenuLabel={canOpenApp ? gt("Open app") : preferredEditorMenuLabel}
@@ -1593,6 +1591,24 @@ const CHAT_MARKDOWN_COMPONENTS = {
           : { environmentId, input: issueTarget.ref };
       const isSameDocumentLink = href?.startsWith("#") ?? false;
       const onClick = props.onClick;
+      const onPointerEnter = props.onPointerEnter;
+      const onFocus = props.onFocus;
+      const preloadLinkedPanel =
+        pullRequestPreviewTarget !== null
+          ? preloadPullRequestDetailPanel
+          : issuePreviewTarget !== null
+            ? preloadIssueDetailPanel
+            : !isSameDocumentLink && pullRequestCandidateUrl
+              ? () => {
+                  const target = pullRequestLinkPanelTarget({
+                    url: pullRequestCandidateUrl,
+                    environmentId: environmentId ?? undefined,
+                    primaryEnvironmentId: appAtomRegistry.get(primaryEnvironmentIdAtom),
+                    lendHostProject: threadRef !== undefined,
+                  });
+                  if (target !== null) preloadPullRequestDetailPanel();
+                }
+              : undefined;
       const canOpenInPreview =
         canOperatePreview && Boolean(threadRef && isPreviewAvailableFor(threadRef.environmentId));
       const linkChildren = <MarkdownLinkContext value>{children}</MarkdownLinkContext>;
@@ -1605,6 +1621,22 @@ const CHAT_MARKDOWN_COMPONENTS = {
           href={href}
           target={isSameDocumentLink ? undefined : "_blank"}
           rel={isSameDocumentLink ? undefined : "noopener noreferrer"}
+          onPointerEnter={
+            preloadLinkedPanel
+              ? (event) => {
+                  onPointerEnter?.(event);
+                  preloadLinkedPanel();
+                }
+              : onPointerEnter
+          }
+          onFocus={
+            preloadLinkedPanel
+              ? (event) => {
+                  onFocus?.(event);
+                  preloadLinkedPanel();
+                }
+              : onFocus
+          }
           onClick={(event) => {
             onClick?.(event);
             if (isSameDocumentLink && href) {
@@ -1887,6 +1919,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
                   path: filePath,
                 },
                 onOpen: () => useRightPanelStore.getState().openFile(threadRef, filePath),
+                workspaceMutationId,
               }
             : imageSource._tag === "Direct"
               ? { src: resolveProtocolRelativeMediaUrl(imageSource.uri) }
@@ -2370,6 +2403,11 @@ function ChatMarkdown({
   ...props
 }: ChatMarkdownProps) {
   const { isStreaming, streamingId } = props;
+  // Merging the blocks at completion would clear the reader's selection and reset code wrapping.
+  const [streamedId, setStreamedId] = useState(isStreaming ? streamingId : undefined);
+  const keepBlocks = isStreaming || (streamingId !== undefined && streamedId === streamingId);
+  const nextId = keepBlocks ? streamingId : undefined;
+  if (streamedId !== nextId) setStreamedId(nextId);
   const [textAtMount] = useState(text);
   const [remounted] = useState(
     () => streamingId !== undefined && shownStreamingIds.has(streamingId),
@@ -2381,7 +2419,7 @@ function ChatMarkdown({
   // Streaming re-renders only the last block; offsets for task edits, and extensions that read
   // the whole message, need the whole text.
   const streamingBlocks =
-    props.isStreaming === true && !inline && extensions === NO_EXTENSIONS && !props.onTaskListChange
+    keepBlocks && !inline && extensions === NO_EXTENSIONS && !props.onTaskListChange
       ? (splitMarkdownBlocks(text) ?? [text])
       : null;
   const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =

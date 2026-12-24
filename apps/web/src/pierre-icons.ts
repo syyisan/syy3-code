@@ -286,5 +286,5 @@ export function ensurePierreIconSprite(
   container.style.overflow = "hidden";
   container.style.pointerEvents = "none";
   container.innerHTML = `${getBuiltInSpriteSheet("complete")}${T3_FILE_ICON_SPRITE}`;
-  target.body.prepend(container);
+  target.body.append(container);
 }

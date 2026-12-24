@@ -655,6 +655,11 @@ export interface ProviderAdapterV2SteerInput {
   readonly modelSelection?: ModelSelection;
   /** The thread's MCP app notes; the adapter sends those the agent has not seen yet. */
   readonly appContext?: ProviderAdapterV2TurnInput["appContext"];
+  /**
+   * The orchestrator sends this steer again as a turn if the provider never reads it. Report it
+   * `completed` only once it was read, and tell nobody to resend one dropped unread.
+   */
+  readonly requeuedIfUnread?: boolean;
 }
 
 export interface ProviderAdapterV2InterruptInput {
@@ -797,6 +802,8 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly programReplaced?: Effect.Effect<boolean>;
   /** False keeps conversations alive when the provider cannot restore them after a restart. */
   readonly canResumeAfterRestart?: boolean;
+  /** Reports `steer.updated` as `completed` once the agent reads a steer sent with `requeuedIfUnread`. */
+  readonly reportsSteerAcceptance?: boolean;
   /** Overrides how long this session may sit idle before its process is released. */
   readonly idleTimeoutMs?: number;
   readonly events: Stream.Stream<ProviderAdapterV2Event, ProviderAdapterV2Error>;

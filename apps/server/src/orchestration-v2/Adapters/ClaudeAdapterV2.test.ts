@@ -6903,12 +6903,19 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       title: "does not warn about a steer on a CLI that never echoes prompt uuids",
     },
     {
+      readBy: "none",
+      echoes: true,
+      requeuedIfUnread: true,
+      title: "asks nobody to resend an unread steer the orchestrator requeues",
+    },
+    {
       readBy: "assistant",
       echoes: true,
       title: "does not warn about a steer Claude read before Stop",
     },
-  ] as const)("$title", ({ readBy, echoes }) =>
+  ] as const)("$title", ({ readBy, echoes, ...row }) =>
     Effect.gen(function* () {
+      const requeued = "requeuedIfUnread" in row;
       const harness = yield* makeWakeHarnessWithOptions({
         close: (sdkMessages) => Queue.shutdown(sdkMessages),
         freshQueueOnReopen: true,
@@ -6970,6 +6977,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         runId: firstInput.runId,
         providerThread: harness.providerThread,
         providerTurnId,
+        ...(requeued ? { requeuedIfUnread: true } : {}),
         message: {
           createdBy: "user",
           creationSource: "web",
@@ -7015,8 +7023,17 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const undelivered = notices.find((message) =>
         /not (have )?(been )?delivered|never (reached|delivered)/i.test(message ?? ""),
       );
-      if (readBy !== "none" || !echoes) {
+      if (readBy !== "none" || !echoes || requeued) {
         assert.isUndefined(undelivered);
+        if (requeued) {
+          // Any "completed" here would tell the orchestrator Claude read it.
+          assert.deepEqual(
+            harness.events.flatMap((event) =>
+              event.type === "steer.updated" ? [event.status] : [],
+            ),
+            ["pending", "cancelled"],
+          );
+        }
         return;
       }
       assert.isDefined(
@@ -7285,6 +7302,111 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ["message-steer-started", "pending", false],
           ["message-steer-dropped", "pending", false],
           ["message-steer-started", "completed", true],
+        ],
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("continues when Claude aborts for a steer that waited behind a held result", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const attemptId = RunAttemptId.make("attempt-steer-held-abort");
+      const input = makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId,
+        text: "Run the slow build.",
+        attachments: [],
+      });
+      yield* harness.runtime.startTurn(input);
+      for (const id of ["message-first", "message-second"]) {
+        yield* harness.runtime.steerTurn({
+          threadId: harness.threadId,
+          runId: input.runId,
+          providerThread: harness.providerThread,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            nativeTurnId: `turn:${attemptId}`,
+          }),
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make(id),
+            text: `Steer ${id}`,
+            attachments: [],
+          },
+        });
+      }
+      const started = (index: number, uuid: string) =>
+        harness.offerAndWait(
+          claudeSdkFrame({
+            type: "command_lifecycle",
+            command_uuid: harness.promptUuid(index),
+            state: "started",
+            uuid,
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          ...makeResultFrame({ uuid: "00000000-0000-4000-8000-000000002520", result: "Built." }),
+          user_message_uuid: harness.promptUuid(0),
+        }),
+      );
+      yield* started(1, "00000000-0000-4000-8000-000000002521");
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          ...makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000002522",
+            result: "",
+            terminalReason: "aborted_streaming",
+          }),
+          user_message_uuid: harness.promptUuid(1),
+        }),
+      );
+      yield* started(2, "00000000-0000-4000-8000-000000002523");
+      yield* harness.offerAndWait(
+        makeAssistantTextFrame({
+          uuid: "00000000-0000-4000-8000-000000002524",
+          text: "Second steer reply.",
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          ...makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000002525",
+            result: "Second steer reply.",
+          }),
+          user_message_uuid: harness.promptUuid(2),
+        }),
+      );
+      yield* harness.awaitTerminal(1);
+      assert.equal(harness.terminalEvents()[0]?.status, "completed");
+      const reply = harness.events.find(
+        (event) => event.type === "message.updated" && event.message.text === "Second steer reply.",
+      );
+      assert.equal(reply?.type === "message.updated" ? reply.message.runId : null, input.runId);
+      assert.deepEqual(
+        harness.events.flatMap((event) =>
+          event.type === "steer.updated" ? [[event.messageId, event.status]] : [],
+        ),
+        [
+          ["message-first", "pending"],
+          ["message-second", "pending"],
+          ["message-first", "completed"],
+          ["message-second", "completed"],
         ],
       );
     }).pipe(
@@ -9741,9 +9863,93 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           },
         })
         .pipe(Effect.result);
-      assert.equal(steer._tag, "Failure");
+      assert.equal(
+        steer._tag === "Failure" ? steer.failure._tag : steer._tag,
+        "ProviderAdapterSteerDeclinedError",
+      );
       assert.lengthOf(harness.offeredMessages, 1);
     }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("declines a steer whose process ends while a subagent moves to the background", () =>
+    Effect.gen(function* () {
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const backgrounding = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const harness = yield* makeWakeHarnessWithOptions({
+        backgroundTasks: () =>
+          Deferred.succeed(backgrounding, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as(true),
+          ),
+        close: (queue) =>
+          Queue.shutdown(queue).pipe(Effect.andThen(Deferred.succeed(release, undefined))),
+      });
+      const input = makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("attempt-steer-process-ended"),
+        text: "Audit with a subagent.",
+        attachments: [],
+      });
+      yield* harness.runtime.startTurn(input);
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "task_started",
+          task_id: "process-ended-task",
+          tool_use_id: "process-ended-tool",
+          description: "Audit",
+          subagent_type: "general-purpose",
+          is_backgrounded: false,
+          task_type: "local_agent",
+          prompt: "Audit.",
+          uuid: "00000000-0000-4000-8000-000000063850",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      const providerTurnId = idAllocator.derive.providerTurn({
+        driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+        nativeTurnId: `turn:${input.attemptId}`,
+      });
+      const pending = yield* harness.runtime
+        .steerTurn({
+          threadId: harness.threadId,
+          runId: input.runId,
+          providerThread: harness.providerThread,
+          providerTurnId,
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make("steer-process-ended"),
+            text: "How is it going?",
+            attachments: [],
+          },
+        })
+        .pipe(Effect.result, Effect.forkScoped);
+      yield* Deferred.await(backgrounding);
+      yield* harness.runtime.interruptTurn({
+        providerThread: harness.providerThread,
+        providerTurnId,
+      });
+      const steer = yield* Fiber.join(pending);
+      assert.equal(
+        steer._tag === "Failure" ? steer.failure._tag : steer._tag,
+        "ProviderAdapterSteerDeclinedError",
+      );
+      assert.lengthOf(harness.offeredMessages, 1);
+    }).pipe(
+      Effect.scoped,
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,

@@ -434,8 +434,9 @@ choose **Link**, and pick the other machine or enter its address. The list
 holds the machines this app knows. If this
 app has an address for that machine and is connected to it with a session that
 manages access there, it makes the pairing code itself; otherwise paste one
-from that machine's **Settings → Sharing & access**. An address you type always
-needs a pasted code. From a terminal, use
+from that machine's **Settings → Sharing & access**. If the machine is saved here
+but offline, choose **Reconnect** first, or paste a code instead. An address you
+type always needs a pasted code. From a terminal, use
 `syy3code environment link <address> --pairing-code <code> --access <mode>`.
 
 To link many machines at once, choose **Link several…** (it appears once this
