@@ -1451,7 +1451,10 @@ it("requestSecret returns the unsaved note for a declined, cancelled or timed-ou
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             getThreadRecords: (_threadId, fields, filter) =>
               Effect.sync(() => {
-                if (fields.includes("runs") && filter?.turnItemTypes?.includes("secret_request")) {
+                if (
+                  fields.some((field) => field === "runs") &&
+                  filter?.turnItemTypes?.includes("secret_request")
+                ) {
                   waitReads.push(filter.runIds);
                 }
                 return projection();
