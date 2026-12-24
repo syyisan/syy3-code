@@ -5159,7 +5159,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         return steerId;
       });
 
-    const awaitSteerRun = (threadId: ThreadId, steerId: MessageId, afterSequence: number) =>
+    // A queued run is promoted after its dispatch, so a result written before that is overwritten.
+    const awaitStartedRun = (threadId: ThreadId, messageId: MessageId, afterSequence: number) =>
       Effect.gen(function* () {
         const eventSink = yield* EventSink.EventSinkV2;
         yield* eventSink.stream({ afterSequence }).pipe(
@@ -5167,14 +5168,15 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             ({ event }) =>
               (event.type === "run.created" || event.type === "run.updated") &&
               event.threadId === threadId &&
-              event.payload.userMessageId === steerId,
+              event.payload.userMessageId === messageId &&
+              (event.payload.status !== "queued" || event.payload.queueHeld !== undefined),
           ),
           Stream.take(1),
           Stream.runDrain,
         );
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         return (yield* orchestrator.getThreadProjection(threadId)).runs.find(
-          (run) => run.userMessageId === steerId,
+          (run) => run.userMessageId === messageId,
         )!;
       });
 
@@ -5198,7 +5200,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         const followup = yield* startFollowup("unread-steer-followup");
         const afterSequence = yield* eventSink.latestSequence();
         const steerId = yield* endWithUnreadSteer(followup.followupRun, { live: true });
-        const steerRun = yield* awaitSteerRun(followup.childThreadId, steerId, afterSequence);
+        const steerRun = yield* awaitStartedRun(followup.childThreadId, steerId, afterSequence);
         assert.equal(steerRun.delegatedTaskId, followup.followupRun.delegatedTaskId);
         assert.isNull((yield* followup.readFollowup).result);
 
@@ -5249,7 +5251,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             },
           ],
         });
-        yield* awaitSteerRun(followup.childThreadId, steerId, afterSequence);
+        yield* awaitStartedRun(followup.childThreadId, steerId, afterSequence);
         assert.isNull((yield* followup.readTask).result);
       }),
     );
@@ -5623,7 +5625,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             live: true,
             ...(ending === "failed" ? { failure: "provider" as const } : {}),
           });
-          const steerRun = yield* awaitSteerRun(childThreadId, steerId, afterSequence);
+          const steerRun = yield* awaitStartedRun(childThreadId, steerId, afterSequence);
           if (ending === "failed") yield* awaitTaskResult(parentThreadId, task.id, afterSequence);
           yield* eventSink.write({
             commandId: reconcileCommandId(`${name}-steer`),
@@ -5672,7 +5674,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         });
         const afterSequence = yield* eventSink.latestSequence();
         const steerId = yield* endWithUnreadSteer(followupRun, { live: true });
-        const steerRun = yield* awaitSteerRun(childThreadId, steerId, afterSequence);
+        const steerRun = yield* awaitStartedRun(childThreadId, steerId, afterSequence);
         yield* followup.finishRun("steer", steerRun, "AFTER THE STEER");
         yield* orchestrator.recoverDelegatedTasks;
         assert.isNull((yield* readTask).result, "the child's own subagent still runs");
@@ -5692,6 +5694,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         let wake = (yield* requests.take).request;
         while (wake.threadId !== childThreadId) wake = (yield* requests.take).request;
         const delivery = wake.delegatedCompletion!;
+        const beforeWake = yield* eventSink.latestSequence();
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           commandId: CommandId.make("command:steer-with-grandchild:wake"),
@@ -5708,9 +5711,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             taskIds: [grandchild.task.id],
           },
         });
-        const wakeRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs.find(
-          (run) => run.userMessageId === delivery.messageId,
-        )!;
+        const wakeRun = yield* awaitStartedRun(childThreadId, delivery.messageId, beforeWake);
         yield* orchestrator.recoverDelegatedTasks;
         assert.isNull((yield* readTask).result);
         yield* followup.finishRun("wake", wakeRun, "ALL DONE");
