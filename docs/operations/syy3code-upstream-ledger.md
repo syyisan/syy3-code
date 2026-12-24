@@ -221,6 +221,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#92 スレッドの移動と履歴ナビゲーション](upstream-ledger/syy3-92.md)
 - [#791 引用へ移動した後の「最後へ移動」](upstream-ledger/syy3-791.md)
 - [#840 入力の消失と、固まる・止まる不具合（区切り 1）](upstream-ledger/syy3-840-1.md)
+- [#840 操作できない不具合の前半（区切り 2）](upstream-ledger/syy3-840-2.md)
 - [#104 バックグラウンドのコンテキスト圧縮](upstream-ledger/syy3-104.md)
 - [#93 定期タスクのゲートスクリプトと送信方式](upstream-ledger/syy3-93.md)
 
