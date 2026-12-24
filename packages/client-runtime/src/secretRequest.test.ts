@@ -9,6 +9,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   detectPastedSecret,
+  detectPastedSecrets,
+  linkPastedSecretReferences,
+  pastedSecretNameProblem,
+  pastedSecretReference,
+  pastedSecretReferenceFiles,
   secretRequestAnswerInput,
   secretRequestDisplay,
   secretRequestFailureMessage,
@@ -315,6 +320,22 @@ describe("detectPastedSecret", () => {
     expect(detectPastedSecret(`GOOGLE_API_KEY=${aiza}`)?.name).toBe("GOOGLE_API_KEY");
   });
 
+  it("keeps duplicate keys in order and removes only detected lines from a mixed paste", () => {
+    const key = `ghp_${base62(36)}`;
+    const assignment = `export GITHUB_TOKEN = "${key}" # primary`;
+    const second = `ghp_9${base62(35)}`;
+    const publicLine = `VITE_KEY=${aiza}`;
+    expect(
+      detectPastedSecrets(`# config\r\n${assignment}\r\n${publicLine}\r\n${second}\r\nPORT=3000`),
+    ).toEqual({
+      secrets: [
+        { name: "GITHUB_TOKEN", value: key, text: assignment },
+        { name: "GITHUB_TOKEN", value: second, text: second },
+      ],
+      text: `# config\r\n${publicLine}\r\nPORT=3000`,
+    });
+  });
+
   it("leaves a NAME=value line alone when a build tool publishes that name", () => {
     for (const name of [
       "NEXT_PUBLIC_FIREBASE_API_KEY",
@@ -349,5 +370,34 @@ describe("detectPastedSecret", () => {
   it("skips a paste too long to be one key", () => {
     expect(detectPastedSecret(`ghp_${base62(36)}`.padEnd(5_000_000, "a"))).toBeNull();
     expect(detectPastedSecret(`NAME${" ".repeat(200)}=${" ".repeat(200)}x y`)).toBeNull();
+  });
+});
+
+describe("pastedSecretReference", () => {
+  const file = "/home/me/.syy3code/userdata/secrets/files/0439a05833b753350439a05833b75335";
+
+  it("is found again in a message, and shows as a chip only outside code", () => {
+    const reference = pastedSecretReference("GITHUB_TOKEN", file);
+    const text = `Use ${reference} now.\n\n\`\`\`\n${reference}\n\`\`\``;
+    expect(pastedSecretReferenceFiles(text)).toMatchObject([
+      { name: "GITHUB_TOKEN", file },
+      { name: "GITHUB_TOKEN", file },
+    ]);
+    const linked = linkPastedSecretReferences(text).text;
+    expect(linked).toMatch(/^Use \[GITHUB_TOKEN\]\(\S+\) now\./);
+    expect(linked).toContain(`\`\`\`\n${reference}\n\`\`\``);
+  });
+
+  it("ignores a reference to a file outside the secrets directory", () => {
+    const text = pastedSecretReference("GITHUB_TOKEN", "/home/me/.ssh/id_ed25519");
+    expect(pastedSecretReferenceFiles(text)).toEqual([]);
+    expect(linkPastedSecretReferences(text).text).toBe(text);
+  });
+
+  it("takes only unused names that a shell can assign", () => {
+    expect(pastedSecretNameProblem("API_KEY", [])).toBeNull();
+    expect(pastedSecretNameProblem("API_KEY", ["API_KEY"])).toBe("taken");
+    for (const name of ["2FA", "MY KEY", "A)`$(id)", "é"])
+      expect(pastedSecretNameProblem(name, []), name).toBe("invalid");
   });
 });
