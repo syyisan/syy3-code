@@ -128,6 +128,28 @@ describe("173 to 177, the workflow read indexes", () => {
     }).pipe(Effect.provide(database)),
   );
 
+  it.effect("keep the parent index when replacing it fails, and finish on the next start", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 172 });
+      const parentIndexes = Effect.map(definitions, (rows) =>
+        rows
+          .map((row) => String(row.name))
+          .filter((name) => name.startsWith("workflow_runs_parent")),
+      );
+      // An index cannot take the name of a table, so 177 fails after its DROP INDEX.
+      yield* sql`CREATE TABLE workflow_runs_parent_wait (id TEXT)`;
+      yield* Effect.flip(runMigrations({ toMigrationInclusive: 177 }));
+      assert.deepEqual(yield* parentIndexes, ["workflow_runs_parent"]);
+
+      yield* sql`DROP TABLE workflow_runs_parent_wait`;
+      assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 177 }), [
+        [177, "WorkflowRunsParentWaitIndex"],
+      ]);
+      assert.deepEqual(yield* parentIndexes, ["workflow_runs_parent_wait"]);
+    }).pipe(Effect.provide(database)),
+  );
+
   // Earlier builds adopted upstream databases with these and forgot the rows that added them.
   it.effect("change nothing in a database that already has them", () =>
     Effect.gen(function* () {
