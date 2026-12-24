@@ -8,7 +8,11 @@ import { stripInlineContextReferences } from "~/lib/composerContextReferences";
 import type { Nodes } from "hast";
 
 import { expandGithubEmojiAliases } from "@t3tools/client-runtime/pull-request-markdown";
-import { markdownHtmlComments, markdownTree } from "~/markdown/wordsHast";
+import { isMarkdownHardBreak, markdownHtmlComments, markdownTree } from "~/markdown/wordsHast";
+import { GITHUB_ALERT_MARKER } from "@t3tools/shared/markdownGithubAlerts";
+import { scriptNumber } from "@t3tools/shared/scriptNumber";
+import { graphemeCutIndex, trimCutPrefix } from "@t3tools/shared/String";
+import { PREVIEW_BLOCK_TAGS } from "./pullRequestMarkdown.logic";
 import {
   sourceControlClients,
   type ChangeRequestTerminology,
@@ -735,31 +739,89 @@ export type PullRequestLinkSubject =
 
 const LINK_EXCERPT_LENGTH = 280;
 
-/** The words of a markdown body, without markup, HTML or images, for a short preview. */
+/** The words of a markdown body, without markup, HTML tags or images, for a short preview. */
 function markdownExcerpt(body: string, githubEmoji: boolean): string | null {
   const words: string[] = [];
-  const visit = (node: Nodes, inCode = false) => {
+  // Raw HTML stays in the tree, so a `<br>`, `<img>` or block tag between words still parts them.
+  // A loop, not recursion: raw HTML can nest deeper than the call stack. A string is a separator.
+  const pending: Array<{ node: Nodes; inCode: boolean } | string> = [
+    { node: markdownTree(body), inCode: false },
+  ];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    if (typeof next === "string") {
+      words.push(next);
+      continue;
+    }
+    const { node, inCode } = next;
     if (node.type === "text") {
       words.push(githubEmoji && !inCode ? expandGithubEmojiAliases(node.value) : node.value);
     }
-    if (node.type === "element" && node.tagName === "pre") return;
+    if (
+      node.type === "element" &&
+      node.tagName === "input" &&
+      node.properties.type === "checkbox"
+    ) {
+      words.push(node.properties.checked ? "[x]" : "[ ]");
+    }
+    const block = node.type === "element" && PREVIEW_BLOCK_TAGS.has(node.tagName);
+    if (block || (node.type === "element" && node.tagName === "img")) words.push(" ");
+    if (node.type === "element" && node.tagName === "pre") continue;
+    // Footnote markers and the footnote list are not part of the comment's prose.
+    if (
+      node.type === "element" &&
+      (node.properties.dataFootnotes !== undefined || node.properties.dataFootnoteRef !== undefined)
+    )
+      continue;
+    // Like collapsed previews: 10<sup>6</sup> is not 106, and a linked footnote inside stays as it is.
+    if (
+      node.type === "element" &&
+      (node.tagName === "sup" || node.tagName === "sub") &&
+      node.children.every((child) => child.type === "text")
+    ) {
+      const scripted = scriptNumber(
+        node.tagName,
+        node.children.map((child) => child.value).join(""),
+      );
+      if (scripted !== null) {
+        words.push(scripted);
+        continue;
+      }
+    }
+    if (node.type === "element" && node.tagName === "blockquote") {
+      const paragraph = node.children.find((child) => child.type === "element");
+      const first = paragraph?.tagName === "p" ? paragraph.children[0] : undefined;
+      if (first?.type === "text") {
+        const marker = GITHUB_ALERT_MARKER.exec(first.value);
+        if (
+          marker &&
+          (/[\r\n]$/.test(marker[0]) ||
+            paragraph?.children.length === 1 ||
+            isMarkdownHardBreak(paragraph?.children[1]))
+        ) {
+          first.value = first.value.slice(marker[0].length);
+        }
+      }
+    }
     const code = inCode || (node.type === "element" && node.tagName === "code");
-    if ("children" in node) for (const child of node.children) visit(child, code);
-  };
-  visit(markdownTree(body, { skipHtml: true }));
-  // GitHub's alert marker (`> [!NOTE]`) parses as text but reads as markup.
-  const text = words
-    .join(" ")
-    .replace(/\[!(?:note|tip|important|warning|caution)\]/giu, "")
-    .replace(/\s+/gu, " ")
-    .trim();
+    if (block) pending.push(" ");
+    if ("children" in node) {
+      for (let index = node.children.length - 1; index >= 0; index--) {
+        pending.push({ node: node.children[index]!, inCode: code });
+      }
+    }
+  }
+  const text = words.join("").replace(/\s+/gu, " ").trim();
   if (text === "") return null;
   if (text.length <= LINK_EXCERPT_LENGTH) return text;
-  let end = LINK_EXCERPT_LENGTH - 1;
-  // Never end on a lone high surrogate.
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  return `${text.slice(0, end)}…`;
+  // Cut on a whole grapheme, so a flag or joined emoji at the cut is not left in half.
+  const characters = Array.from(text);
+  let end = 0;
+  for (let units = 0; end < characters.length; end++) {
+    units += characters[end]!.length;
+    if (units > LINK_EXCERPT_LENGTH - 1) break;
+  }
+  end = graphemeCutIndex(characters, end);
+  return `${trimCutPrefix(characters.slice(0, end).join(""), characters[end] ?? "")}…`;
 }
 
 /** The comment or commit a pull request link names, for its hover card; null for the PR itself. */

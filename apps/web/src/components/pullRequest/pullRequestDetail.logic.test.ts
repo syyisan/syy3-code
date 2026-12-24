@@ -2151,4 +2151,41 @@ describe("pullRequestLinkSubject", () => {
       excerpt: "Looks good 🎉 but keep :tada: in code.",
     });
   });
+
+  it.each([
+    ["Keep `[!NOTE]` in the file.", "Keep [!NOTE] in the file."],
+    ["> [!NOTE]\n> Real alert.", "Real alert."],
+    ["Keep [!WARNING] in prose.", "Keep [!WARNING] in prose."],
+    ["The cache[^1] was stale.\n\n[^1]: Redis TTL is 60s.", "The cache was stale."],
+    ["Please re**start** the job.", "Please restart the job."],
+    ["Run `make`.\n\nThen check CI.", "Run make. Then check CI."],
+    ["# Plan\n- **one**\n- two  \nthree\n\n| a | b |\n|---|---|", "Plan one two three a b"],
+    ["Patch looks fine.<br>Needs a rebase.", "Patch looks fine. Needs a rebase."],
+    ['Linux<img src="https://example.com/linux.svg">Windows', "Linux Windows"],
+    ["<details><summary>Logs</summary>Build failed</details>", "Logs Build failed"],
+    ["Cache holds 10<sup>6</sup> entries.", "Cache holds 10⁶ entries."],
+    ["- [x] Ran the tests\n- [ ] Update the docs", "[x] Ran the tests [ ] Update the docs"],
+    [`${"<div>".repeat(10_000)}deep`, "deep"],
+    // The cut falls inside the flag, which is dropped whole.
+    [`${"i ".repeat(138)}i🇯🇵bb`, `${"i ".repeat(138)}i…`],
+  ])("shows %s as a linked comment's excerpt", (body, excerpt) => {
+    const url = "https://github.com/acme/app/pull/7#issuecomment-5";
+    const subject = pullRequestLinkSubject(url, {
+      comments: [
+        {
+          id: "c5",
+          kind: "issue-comment",
+          author: null,
+          body,
+          createdAt: "2026-12-01T00:00:00Z",
+          url,
+          path: null,
+          reviewState: null,
+        },
+      ],
+      reviewThreads: [],
+      commits: [],
+    });
+    expect(subject).toMatchObject({ kind: "comment", excerpt });
+  });
 });

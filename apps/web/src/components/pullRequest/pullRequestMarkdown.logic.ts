@@ -62,7 +62,7 @@ const GITHUB_PREVIEW_MARKDOWN = {
 };
 
 /** Tags whose text a one-line preview keeps apart from its neighbours. */
-const PREVIEW_BLOCK_TAGS = new Set([
+export const PREVIEW_BLOCK_TAGS = new Set([
   "blockquote",
   "br",
   "dd",
