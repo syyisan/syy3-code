@@ -3684,6 +3684,109 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 
+  it.live("carries an unanswered voice note to the new provider after a usage limit", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("limited-voice-note");
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const recording: ChatAttachment = {
+        type: "file",
+        id: "limited-voice-note",
+        name: "recording.wav",
+        mimeType: "audio/wav",
+        sizeBytes: 1,
+      };
+      const adapters = [
+        makeTestAdapter({
+          instanceId: CODEX_MODEL_SELECTION.instanceId,
+          driver: CODEX_DRIVER,
+          capabilities: CodexProviderCapabilitiesV2,
+          modelSelection: CODEX_MODEL_SELECTION,
+          responseByRunOrdinal: {},
+          capturedTurns,
+          failedRunOrdinals: new Set([1]),
+          failure: makeProviderFailure({
+            message: "429 Too Many Requests",
+            class: "usage_limit",
+            code: "usage_limit",
+          }),
+        }),
+        makeTestAdapter({
+          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          responseByRunOrdinal: {},
+          capturedTurns,
+        }),
+      ];
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const run = Effect.fn("run")(function* (
+          ordinal: number,
+          modelSelection: ModelSelection,
+          attachments: ReadonlyArray<ChatAttachment>,
+        ) {
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`limited-voice-note:${ordinal}`),
+            threadId,
+            messageId: MessageId.make(`limited-voice-note:${ordinal}`),
+            createdBy: "user",
+            creationSource: "web",
+            text: ordinal === 1 ? "" : `Request ${ordinal}`,
+            attachments,
+            modelSelection,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* orchestrator.streamStoredEvents.pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.ordinal === ordinal &&
+                (event.payload.status === "completed" || event.payload.status === "failed"),
+            ),
+            Stream.runHead,
+          );
+          yield* worker.drain();
+          return (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)?.status;
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("limited-voice-note:create"),
+          threadId,
+          projectId,
+          createdBy: "user",
+          creationSource: "web",
+          title: "Limited voice note",
+          modelSelection: CODEX_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+        });
+        assert.equal(yield* run(1, CODEX_MODEL_SELECTION, [recording]), "failed");
+        assert.equal(yield* run(2, CLAUDE_MODEL_SELECTION, []), "completed");
+        assert.equal(yield* run(3, CLAUDE_MODEL_SELECTION, []), "completed");
+
+        const claudeTurns = (yield* Ref.get(capturedTurns)).filter(
+          (turn) => turn.driver === CLAUDE_DRIVER,
+        );
+        assert.deepEqual(
+          claudeTurns.map((turn) => turn.attachments),
+          [[recording], []],
+        );
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "limited-voice-note", runtimePolicyOverride: { cwd } },
+            ProviderAdapterRegistry.layerFromAdapters(adapters),
+          ),
+        ),
+      );
+    }),
+  );
+
   it.live("sends a refused delegated completion wake to the provider exactly once", () =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("refused-wake");

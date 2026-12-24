@@ -72,6 +72,7 @@ import { toastManager } from "../ui/toast";
 
 import type { ChatComposerHandle } from "./ChatComposer";
 import { returnPreparingComposerImagesFromThread } from "./preparingComposerImages";
+import { notifyIfDraftWorkPending } from "./pendingDraftWork";
 
 const EMPTY_PENDING_USER_INPUT_ANSWERS: Record<string, PendingUserInputDraftAnswer> = {};
 const NO_PENDING_REQUESTS = { approvals: [], userInputs: [] } as const;
@@ -726,6 +727,21 @@ export function usePendingThreadRequests(input: {
       activePendingResolvedFreeformAnswers,
     } = readPendingUserInputDraft(draftScope);
     if (!activePendingProgress) return;
+    if (
+      activeThreadId &&
+      activePendingProgress.activeQuestion &&
+      notifyIfDraftWorkPending(
+        questionAttachmentDraftId(
+          environmentId,
+          activeThreadId,
+          activePendingUserInput.requestId,
+          activePendingProgress.activeQuestion.id,
+        ),
+        m,
+      )
+    ) {
+      return;
+    }
     if (activePendingProgress.isLastQuestion) {
       if (activePendingResolvedAnswers) {
         void onRespondToUserInput(

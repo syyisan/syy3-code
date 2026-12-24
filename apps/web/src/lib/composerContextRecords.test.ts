@@ -273,6 +273,89 @@ describe("composerContextRecords", () => {
     expect(decodeMessageContext({ version: 1, records: [record] }).records).toEqual([record]);
   });
 
+  it("keeps an annotation and its target from a page with a long URL", () => {
+    const pageUrl = `http://localhost:3000/?state=${"x".repeat(2_100)}`;
+    const record = previewAnnotationContextRecord({
+      ...annotation,
+      pageUrl,
+      elements: annotation.elements.map((target) => ({
+        ...target,
+        element: { ...target.element, pageUrl },
+      })),
+    });
+    const [decoded] = decodeMessageContext({ version: 1, records: [record] }).records;
+    expect(decoded).toEqual(record);
+    expect(record.elementIds).toEqual(["el_1"]);
+    expect(record.pageUrl).toBe(`${pageUrl.slice(0, 2_047)}…`);
+  });
+
+  it("keeps an annotation and its target from a page with a long title", () => {
+    const pageTitle = "x".repeat(2_100);
+    const record = previewAnnotationContextRecord({
+      ...annotation,
+      pageTitle,
+      elements: annotation.elements.map((target) => ({
+        ...target,
+        element: { ...target.element, pageTitle },
+      })),
+    });
+    const [decoded] = decodeMessageContext({ version: 1, records: [record] }).records;
+    expect(decoded).toEqual(record);
+    expect(record.pageTitle).toBe(`${pageTitle.slice(0, 2_047)}…`);
+    expect(record.elements?.[0]?.pageTitle).toBe(`${pageTitle.slice(0, 2_047)}…`);
+  });
+
+  it("keeps an annotation whose element metadata exceeds the contract limits", () => {
+    const longSelector = `body > ${"div:nth-child(1) > ".repeat(120)}button`;
+    const longTagName = `custom-${"x".repeat(260)}`;
+    const longFileName = `/repo/${"f".repeat(2_100)}.tsx`;
+    const longStyleValue = "8px ".repeat(2_100);
+    const record = previewAnnotationContextRecord({
+      ...annotation,
+      elements: annotation.elements.map((target) => ({
+        ...target,
+        element: {
+          ...target.element,
+          tagName: longTagName,
+          selector: longSelector,
+          componentName: longSelector,
+          source: {
+            functionName: "Button",
+            fileName: longFileName,
+            lineNumber: -1,
+            columnNumber: 1.5,
+          },
+        },
+      })),
+      styleChanges: annotation.styleChanges.map((change) => ({
+        ...change,
+        selector: longSelector,
+        previousValue: longStyleValue,
+        value: longStyleValue,
+      })),
+    });
+
+    expect(decodeMessageContext({ version: 1, records: [record] }).records).toEqual([record]);
+    expect(record.elements?.[0]).toMatchObject({
+      tagName: `${longTagName.slice(0, 254)}…`,
+      selector: `${longSelector.slice(0, 2_047)}…`,
+      componentName: `${longSelector.slice(0, 2_047)}…`,
+      source: {
+        functionName: "Button",
+        fileName: `${longFileName.slice(0, 2_047)}…`,
+        lineNumber: null,
+        columnNumber: null,
+      },
+    });
+    expect(record.styleChangeDetails?.[0]?.selector).toBe(`${longSelector.slice(0, 2_047)}…`);
+    const clampedStyleValue = `${longStyleValue.slice(0, 7_999)}…`;
+    expect(record.styleChangeDetails?.[0]).toMatchObject({
+      previousValue: clampedStyleValue,
+      value: clampedStyleValue,
+    });
+    expect(record.styleChanges[0]).toBe(`font-size: ${longStyleValue.slice(0, 2_036)}…`);
+  });
+
   it("removes an expired terminal chip by its kind-scoped id, not the producer id", () => {
     const context = {
       id: "term-1",
@@ -290,6 +373,28 @@ describe("composerContextRecords", () => {
     const prompt = `prose ${formatInlineContextReference(reference)} tail`;
     expect(removeInlineContextReference(prompt, context.id).prompt).toBe(prompt);
     expect(removeInlineContextReference(prompt, reference.contextId).prompt).toBe("prose tail");
+  });
+
+  it("keeps an annotation with more selected elements and style changes than a record holds", () => {
+    // Each Region drag adds up to 20 elements to the selection, so three drags pass 50.
+    const elements = Array.from({ length: 60 }, (_, index) => ({
+      ...annotation.elements[0]!,
+      id: `el_${index}`,
+    }));
+    const styleChanges = elements.flatMap((target) =>
+      ["font-size", "color", "padding", "margin"].map((property) => ({
+        targetId: target.id,
+        selector: "#pay",
+        property,
+        previousValue: "",
+        value: "1px",
+      })),
+    );
+    const record = previewAnnotationContextRecord({ ...annotation, elements, styleChanges });
+
+    expect(decodeMessageContext({ version: 1, records: [record] }).records).toEqual([record]);
+    expect(record.elementIds).toHaveLength(50);
+    expect(record.elementIds?.[49]).toBe("el_49");
   });
 
   it("clamps oversized review and terminal selections so the records still encode", () => {

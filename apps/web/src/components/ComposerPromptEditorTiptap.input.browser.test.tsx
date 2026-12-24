@@ -534,6 +534,43 @@ it.each([
   expect(textWithMark(editor, "bold")).toEqual(row.bold);
 });
 
+it.each(["Check why __init__ is called twice", "a _note_ here"])(
+  "restores the typed underscores of the draft %j",
+  async (value) => {
+    await using screen = await mountEditor(value);
+    expect(screen.editor.state.doc.textContent).toBe(value);
+  },
+);
+
+it("italicizes a selection beside a restored double-underscore identifier", async () => {
+  await using screen = await mountEditor("why __init__");
+  const { editor } = screen;
+  await act(async () => {
+    editor.commands.setTextSelection({ from: 1, to: 4 });
+    typeText(editor, 1, 4, "*");
+  });
+  await act(async () => {
+    editor.commands.focus("end");
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe("*why* __init__");
+  expect(textWithMark(editor, "italic")).toEqual(["why"]);
+});
+
+it("shows and parses back the markers of a restored styled identifier", async () => {
+  const value = "*__init__* after";
+  await using screen = await mountEditor(value);
+  const { editor } = screen;
+  await act(async () => {
+    editor.commands.focus(3);
+  });
+  expect(textWithMark(editor, "markdownSource")).toEqual([value.slice(0, 10)]);
+  await act(async () => {
+    editor.commands.focus("end");
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(value);
+  expect(textWithMark(editor, "italic")).toEqual(["__init__"]);
+});
+
 it("keeps unknown dollar names editable when restoring and pasting a draft", async () => {
   const value = "echo $HOME $PATH $anything $notaskill $20 $20k $babysit ";
   await using screen = await mountEditor(value, true, [babysit]);
@@ -598,8 +635,7 @@ it.each([
 
 // regression: #31079 paste rules restyled dropped text, and dropped Markdown skipped the composer's parser
 it.each([
-  // Shown bold like the same paste; the sent text stays verbatim.
-  ["signal = (7 * 2**3 * 5)**4", "signal = (7 * 23 * 5)4"],
+  ["signal = (7 * 2**3 * 5)**4", "signal = (7 * 2**3 * 5)**4"],
   ["a **bold** and *soft* word", "a bold and soft word"],
 ])("drops %s like a paste", async (dropped, shown) => {
   await using screen = await mountEditor("");
@@ -1612,3 +1648,73 @@ it("moves the caret to the line start and end with Home and End in a thread pop-
   await press("End");
   expect(editorRef.current!.readSelectionRange()).toEqual({ start: 10, end: 10 });
 });
+
+describe("Backspace at the start of a nested item", () => {
+  it.each([
+    ["9. a\n   - y\n   - z", "9. a\n10. y\n    - z"],
+    ["9. a\n   - x\n   - y\n   - z\n     - deep", "9. a\n   - x\n10. y\n    - z\n      - deep"],
+  ])("keeps the items after it nested when it becomes item 10 in %j", async (value, expected) => {
+    await using screen = await mountEditor(value);
+    const { editor } = screen;
+    let caret = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (caret < 0 && node.isText && node.text === "y") caret = pos;
+    });
+    await focusAt(editor, caret);
+    await userEvent.keyboard("{Backspace}");
+    await vi.waitFor(() => expect(serializeEditorDoc(editor.state.doc).value).toBe(expected));
+  });
+});
+
+// regression: upstream issue `55105` pasting lines into an empty item kept only the first pasted line in the list
+it.each([
+  ["- a\n- b\n- c", "- a\n- b\n- c"],
+  ["- a\n- b\n", "- a\n- b\n- "],
+  ["- a\n- b\n\n", "- a\n- b\n- \n- "],
+  [
+    "First example line.\nSecond example line.\nThird example line.\nFourth example line.",
+    "- First example line.\n- Second example line.\n- Third example line.\n- Fourth example line.",
+  ],
+])("pastes %j into an empty list item as separate items", async (pasted, items) => {
+  await using screen = await mountEditor("- test\n- test\n- \n- test");
+  const { editor } = screen;
+  let emptyItemAt = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (emptyItemAt === -1 && node.type.name === "paragraph" && node.content.size === 0) {
+      emptyItemAt = pos + 1;
+    }
+  });
+  expect(emptyItemAt).toBeGreaterThan(0);
+  await act(async () => {
+    editor.commands.setTextSelection(emptyItemAt);
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", pasted);
+    editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(`- test\n- test\n${items}\n- test`);
+});
+
+it.each([
+  ["- verbose\n- -help\n- version", "-help", "-", "- verbose\n- --help\n- version"],
+  ["1. Intro\n2. May", "May", "2026. ", "1. Intro\n2. 2026. May"],
+])(
+  "pastes one line at the start of a list item as text",
+  async (initial, target, pasted, result) => {
+    await using screen = await mountEditor(initial);
+    const { editor } = screen;
+    let at = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (at === -1 && node.type.name === "paragraph" && node.textContent === target) at = pos + 1;
+    });
+    expect(at).toBeGreaterThan(0);
+    await act(async () => {
+      editor.commands.setTextSelection(at);
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", pasted);
+      editor.view.dom.dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, cancelable: true }),
+      );
+    });
+    expect(serializeEditorDoc(editor.state.doc).value).toBe(result);
+  },
+);

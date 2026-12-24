@@ -2226,7 +2226,11 @@ layer("ProviderEventIngestorV2", (it) => {
         providerInstanceId: modelSelection.instanceId,
         threadId: rootEvent.threadId,
       });
-      const ingest = (instanceId: ProviderInstanceId, from: string) =>
+      const ingest = (
+        instanceId: ProviderInstanceId,
+        from: string,
+        modelChange?: { readonly from: string; readonly to: string },
+      ) =>
         ingestor.ingestNormalized({
           providerSessionId,
           providerInstanceId: modelSelection.instanceId,
@@ -2236,6 +2240,7 @@ layer("ProviderEventIngestorV2", (it) => {
             driver: CODEX_DRIVER,
             threadId: rootEvent.threadId,
             instanceId,
+            ...(modelChange === undefined ? {} : { modelChange }),
             changes: [{ id: "mode", from, to: "default" }],
           },
         });
@@ -2252,6 +2257,15 @@ layer("ProviderEventIngestorV2", (it) => {
       });
       assert.deepEqual(yield* ingest(modelSelection.instanceId, "plan"), []);
       assert.deepEqual(yield* ingest(ProviderInstanceId.make("other-instance"), "default"), []);
+      const own = modelSelection.instanceId;
+      assert.deepEqual(yield* ingest(own, "plan", { from: "stale-model", to: "fallback" }), []);
+      yield* ingest(own, "plan", { from: saved.model, to: "fallback" });
+      const followed = (yield* projectionStore.getThread(rootEvent.threadId)).modelSelection;
+      assert.equal(followed.model, "fallback");
+      assert.deepEqual(followed.options, [
+        { id: "effort", value: "high" },
+        { id: "mode", value: "default" },
+      ]);
     }),
   );
 
