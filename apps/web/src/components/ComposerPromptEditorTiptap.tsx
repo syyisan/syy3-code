@@ -2098,6 +2098,7 @@ function ComposerPromptEditorTiptapInner(
     return () => {
       // Capture focus before the keyed editor's DOM is removed.
       restoreFocusRef.current = editor.view.hasFocus();
+      finishCompositionWait.current?.();
     };
   }, [editor, restoreFocusRef]);
 

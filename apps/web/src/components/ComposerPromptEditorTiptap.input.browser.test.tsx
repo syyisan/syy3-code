@@ -527,6 +527,21 @@ it.each(["before", "after"])(
   },
 );
 
+it("stops waiting for a composition when the editor unmounts", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  const shown = (visible: boolean) =>
+    visible ? <Composer value="" richTextEnabled skills={[]} editorRef={editorRef} /> : null;
+  await using screen = await render(shown(true));
+  const editor = editorIn(screen.container);
+  await act(async () => {
+    editor.view.dom.dispatchEvent(new CompositionEvent("compositionstart"));
+  });
+  const settled = vi.fn();
+  void editorRef.current?.waitForComposition(new AbortController().signal)?.then(settled);
+  await screen.rerender(shown(false));
+  await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
+});
+
 it("places the requested range when a transcript lands, and waits out a composition", async () => {
   const editorRef = createRef<ComposerPromptEditorHandle>();
   const controlled = (value: string) => (
