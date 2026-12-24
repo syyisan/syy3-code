@@ -83,6 +83,9 @@ const thread = (
     readonly deletedAt?: DateTime.Utc;
     readonly subagentOf?: ThreadId;
     readonly sideChatOf?: ThreadId;
+    readonly workflowStepOf?: ThreadId;
+    readonly delegatedFrom?: ThreadId;
+    readonly movedTo?: ThreadId;
     readonly title?: string;
     readonly settledAt?: DateTime.Utc;
     readonly linkedPullRequest?: ThreadLinkedPullRequest;
@@ -125,7 +128,34 @@ const thread = (
             rootThreadId: overrides.sideChatOf,
             sideChat: true,
           }
-        : { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        : overrides.workflowStepOf
+          ? {
+              parentThreadId: overrides.workflowStepOf,
+              relationshipToParent: "fork",
+              rootThreadId: overrides.workflowStepOf,
+              workflowStep: true,
+            }
+          : { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+    ...(overrides.delegatedFrom === undefined
+      ? {}
+      : {
+          delegatedFrom: {
+            environmentId: EnvironmentId.make("environment:elsewhere"),
+            threadId: overrides.delegatedFrom,
+            title: "Launcher",
+          },
+        }),
+    ...(overrides.movedTo === undefined
+      ? {}
+      : {
+          handoff: {
+            state: "departed" as const,
+            handoffId: `handoff:${threadId}`,
+            environmentId: EnvironmentId.make("environment:elsewhere"),
+            label: "Elsewhere",
+            threadId: overrides.movedTo,
+          },
+        }),
     forkedFrom: null,
     createdAt: at(0),
     updatedAt: at(0),
@@ -634,6 +664,91 @@ it.layer(layerTest)("ThreadSearch", (it) => {
       assert.deepEqual((yield* search.search({ query: "ab" })).matches, []);
       assert.lengthOf((yield* search.search({ query: "renam be" })).matches, 1);
       assert.lengthOf((yield* search.search({ query: "renam ab" })).matches, 0);
+    }),
+  );
+
+  it.effect("leaves out delegated and moved threads and workflow steps, title and messages", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:search-scope");
+      const id = (name: string) => ThreadId.make(`thread:scope-${name}`);
+      const text = "wolverine の部署 と 𠮷野 と 〆切";
+      const threads = [
+        ["listed", {}],
+        ["fork", {}],
+        ["subagent", { subagentOf: id("listed") }],
+        ["side-chat", { sideChatOf: id("listed") }],
+        ["step", { workflowStepOf: id("listed") }],
+        ["delegated", { delegatedFrom: ThreadId.make("thread:launcher") }],
+        ["moved", { movedTo: ThreadId.make("thread:continued") }],
+      ] as const;
+      yield* createProject(project);
+      yield* Effect.forEach(
+        threads.flatMap(([name, overrides]) => [
+          thread(id(name), project, { title: `wolverine ${name}`, settledAt: at(1), ...overrides }),
+          message(id(name), `scope-${name}`, "user", text),
+        ]),
+        projections.apply,
+        { discard: true },
+      );
+      const listed = [id("fork"), id("listed")];
+      const messages = (query: string) =>
+        Effect.map(search.search({ query, projectIds: [project] }), ({ matches }) =>
+          matches.map((match) => match.threadId).toSorted(),
+        );
+      const indexed = (index: string) =>
+        Effect.map(
+          sql<{ readonly threadId: ThreadId }>`
+            SELECT messages.thread_id AS "threadId"
+            FROM ${sql.literal(index)} AS search
+            INNER JOIN orchestration_v2_projection_messages AS messages
+              ON messages.rowid = search.rowid
+            WHERE messages.message_id LIKE 'scope-%'
+            ORDER BY messages.thread_id
+          `,
+          (rows) => rows.map((row) => row.threadId),
+        );
+      const indexes = ["orchestration_v2_message_search", "orchestration_v2_message_cjk_search"];
+      const queries = ["wolverine", "部署", "𠮷野", "〆切", "の部署"];
+      const assertListed = (expected: ReadonlyArray<ThreadId>, stage: string) =>
+        Effect.gen(function* () {
+          for (const query of queries) {
+            assert.deepEqual(yield* messages(query), expected, `${stage}: ${query}`);
+          }
+          for (const index of indexes) assert.deepEqual(yield* indexed(index), expected, index);
+          const older = yield* search.searchOlderSettled({
+            query: "wolverine",
+            before: DateTime.formatIso(at(30)),
+            projectIds: [project],
+            messageThreadIds: threads.map(([name]) => id(name)),
+          });
+          assert.deepEqual(older.toSorted(), expected, stage);
+          const ranked = yield* search.searchThreads({ query: "wolverine", projectId: project });
+          assert.deepEqual(
+            ranked.matches.map((match) => match.threadId).toSorted(),
+            expected,
+            stage,
+          );
+        });
+      yield* assertListed(listed, "created");
+
+      // A move to another environment takes the thread out, and one that comes back is found again.
+      const setHandoff = (state: string) => sql`
+        UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.handoff.state', ${state})
+        WHERE thread_id = ${id("fork")}
+      `;
+      yield* setHandoff("departing");
+      yield* assertListed(listed, "departing");
+      yield* setHandoff("departed");
+      yield* assertListed([id("listed")], "departed");
+      yield* setHandoff("failed");
+      yield* assertListed(listed, "back");
+
+      yield* rebuildMessageSearch(sql);
+      yield* assertListed(listed, "rebuilt");
     }),
   );
 

@@ -448,6 +448,7 @@ describe("resolveSidebarRowStatus", () => {
 });
 
 describe("searchSidebarThreads", () => {
+  const remoteEnvironmentId = EnvironmentId.make("environment-remote");
   const searchThread = (id: string, title: string, latestUserMessageAt: string) => ({
     environmentId: localEnvironmentId,
     id: ThreadId.make(id),
@@ -465,20 +466,82 @@ describe("searchSidebarThreads", () => {
     searchThread("thread-4", "Homework notes", "2026-10-22T00:00:00.000Z"),
   ];
   const now = Date.parse("2026-10-23T00:00:00.000Z");
-  const contentKeys = (...ids: ReadonlyArray<string>) =>
-    new Set(
-      ids.map((id) =>
+  const messageMatches = (...ids: ReadonlyArray<string>) =>
+    new Map(
+      ids.map((id) => [
         threadSearchMatchKey({ environmentId: localEnvironmentId, threadId: ThreadId.make(id) }),
-      ),
+        {},
+      ]),
     );
 
   it("ranks word matches by recent use, then lists message matches once", () => {
-    expect(searchSidebarThreads(threads, "work", contentKeys("thread-1", "thread-2"), now)).toEqual(
+    expect(
+      searchSidebarThreads(threads, "work", messageMatches("thread-1", "thread-2"), now),
+    ).toEqual({
+      results: [threads[0], threads[2], threads[3], threads[1]],
+      contentMatches: [threads[1]],
+    });
+  });
+
+  it("raises the leading match without dropping it or moving it down", () => {
+    const search = (query: string, projects: Record<string, string>, lead: string) =>
+      searchSidebarThreads(
+        threads.filter((thread) => thread.id in projects),
+        query,
+        new Map([
+          [
+            threadSearchMatchKey({
+              environmentId: localEnvironmentId,
+              threadId: ThreadId.make(lead),
+            }),
+            { leads: true },
+          ],
+        ]),
+        now,
+        { projectTitleOf: (thread) => projects[thread.id] },
+      ).results.map((thread) => thread.id);
+
+    expect(search("redis", { "thread-1": "redis", "thread-2": "ops" }, "thread-2")).toEqual([
+      "thread-2",
+      "thread-1",
+    ]);
+    // Its own project name is a typo away and nothing else matches.
+    expect(search("redis", { "thread-2": "redist" }, "thread-2")).toEqual(["thread-2"]);
+    // Already above the only thread matched by name.
+    expect(search("providrs", { "thread-2": "ops", "thread-3": "providrs" }, "thread-2")).toEqual([
+      "thread-2",
+      "thread-3",
+    ]);
+  });
+
+  it("matches project titles and environment labels when provided", () => {
+    const multiEnvThreads = [
+      searchThread("thread-local", "Fix auth", "2026-10-20T00:00:00.000Z"),
       {
-        titleMatches: [threads[0], threads[2], threads[3]],
-        contentMatches: [threads[1]],
+        ...searchThread("thread-remote", "Fix auth", "2026-10-20T00:00:00.000Z"),
+        environmentId: remoteEnvironmentId,
+      },
+    ];
+    const result = searchSidebarThreads(multiEnvThreads, "beebox auth", new Map(), now, {
+      projectTitleOf: () => "t3code",
+      environmentLabelOf: (thread) =>
+        thread.environmentId === remoteEnvironmentId ? "BeeBox" : "MacBook",
+    });
+    expect(result.results.map((thread) => thread.id)).toEqual(["thread-remote"]);
+  });
+
+  it("keeps message matches visible when titleLimit trims overflow title matches", () => {
+    const result = searchSidebarThreads(
+      threads,
+      "work",
+      messageMatches("thread-4", "thread-2"),
+      now,
+      {
+        titleLimit: 1,
       },
     );
+    expect(result.results.map((thread) => thread.id)).toEqual(["thread-1", "thread-4", "thread-2"]);
+    expect(result.contentMatches.map((thread) => thread.id)).toEqual(["thread-4", "thread-2"]);
   });
 });
 

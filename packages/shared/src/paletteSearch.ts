@@ -1459,6 +1459,11 @@ const MESSAGE_NEAR_BONUS = 0.1;
 // About what a result row shows.
 const MESSAGE_NEAR_SPAN = 60;
 
+/** Holds the query's words, not just part of one. Older servers send no quality; theirs count as words. */
+export function isMessageWordMatch(quality: number | undefined): boolean {
+  return (quality ?? 1) >= MESSAGE_PREFIX;
+}
+
 export function isMessagePhraseMatch(quality: number | undefined): boolean {
   return (quality ?? 0) >= 1 + MESSAGE_PHRASE_BONUS;
 }

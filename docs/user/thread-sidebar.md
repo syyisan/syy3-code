@@ -343,6 +343,9 @@ messages**, and open at the matching message. Message search needs at least
 one word of three or more letters, or two for Chinese, Japanese, and Korean.
 Put a search in double quotes, such as `"missing position files"`, to find only
 titles and messages that hold those words together, exactly as typed.
+Search leaves out subagents, side chats, workflow steps, tasks another environment
+delegated, and threads you moved to another environment. Open those from their parent
+thread or the sidebar.
 On mobile, the thread list search also lists message matches and opens them at
 the matching message; on an iPad with a keyboard, `Cmd+K` opens the same
 palette.

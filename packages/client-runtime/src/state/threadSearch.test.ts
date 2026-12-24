@@ -12,7 +12,11 @@ import { expect, it } from "vite-plus/test";
 
 import {
   claimThreadOpen,
+  filterSearchableThreads,
+  groupProjectIdsByEnvironment,
+  leadFor,
   nextShownOrder,
+  type ShownOrder,
   createThreadSearchResultsAtomFamily,
   makeThreadSearchKey,
   threadSearchMatchKey,
@@ -154,8 +158,10 @@ it("asks environments that omit older settled threads for their rows, with the c
     labelPrefix: "test:thread-search",
   });
   const registry = AtomRegistry.make();
+  const projectA = ProjectId.make("project-a");
+  const projectB = ProjectId.make("project-b");
   const scope = {
-    projectIds: [ProjectId.make("project-a")],
+    projectIdsByEnvironment: { [envA]: [projectA], [envB]: [projectB] },
     environmentLabels: { [envA]: "Laptop" },
   };
 
@@ -171,7 +177,7 @@ it("asks environments that omit older settled threads for their rows, with the c
       {
         query: "ui",
         olderSettledBefore: "2026-10-01T00:00:00.000Z",
-        projectIds: scope.projectIds,
+        projectIds: [projectA],
         environmentLabel: "Laptop",
         titlesOnly: true,
       },
@@ -183,7 +189,7 @@ it("asks environments that omit older settled threads for their rows, with the c
   inputs.length = 0;
   // Message hits stay in the caller's projects without an older settled cut too.
   registry.get(search.results(makeThreadSearchKey([envB], "needle", scope)));
-  expect(inputs).toEqual([[envB, { query: "needle", projectIds: scope.projectIds }]]);
+  expect(inputs).toEqual([[envB, { query: "needle", projectIds: [projectB] }]]);
 
   registry.dispose();
 });
@@ -336,4 +342,134 @@ it("rebuilds only the opened thread's subject after a local open", () => {
 
   expect(threadSearchSubject(a, "App")).toBe(subjectA);
   expect(threadSearchSubject(b, "App")).not.toBe(subjectB);
+});
+
+it("filters out subagents, remote delegates, side chats, workflow steps, archived, and departed threads", () => {
+  const listedLineage = {
+    rootThreadId: ThreadId.make("root"),
+    parentThreadId: null,
+    relationshipToParent: null,
+  } as const;
+  const threads = [
+    { id: "ok", archivedAt: null, lineage: listedLineage },
+    { id: "archived", archivedAt: "2026-10-01T00:00:00.000Z", lineage: listedLineage },
+    {
+      id: "subagent",
+      archivedAt: null,
+      lineage: {
+        rootThreadId: ThreadId.make("root"),
+        parentThreadId: ThreadId.make("root"),
+        relationshipToParent: "subagent" as const,
+      },
+    },
+    {
+      id: "side-chat",
+      archivedAt: null,
+      lineage: {
+        rootThreadId: ThreadId.make("root"),
+        parentThreadId: ThreadId.make("root"),
+        relationshipToParent: "fork" as const,
+        sideChat: true,
+      },
+    },
+    {
+      id: "workflow",
+      archivedAt: null,
+      lineage: { ...listedLineage, workflowStep: true },
+    },
+    {
+      id: "remote-delegate",
+      archivedAt: null,
+      lineage: listedLineage,
+      delegatedFrom: {
+        environmentId: envB,
+        threadId: ThreadId.make("parent"),
+        title: "Parent",
+      },
+    },
+    {
+      id: "departed",
+      archivedAt: null,
+      lineage: listedLineage,
+      handoff: {
+        handoffId: "h-1",
+        state: "departed" as const,
+        environmentId: envB,
+        label: "Other",
+        threadId: ThreadId.make("continued"),
+      },
+    },
+  ];
+  expect(filterSearchableThreads(threads).map((thread) => thread.id)).toEqual(["ok"]);
+});
+
+it("skips environments outside projectIdsByEnvironment", () => {
+  const envC = EnvironmentId.make("env-c");
+  const projA = ProjectId.make("proj-a");
+  const projB = ProjectId.make("proj-b");
+  const inputs: Array<readonly [EnvironmentId, OrchestrationV2SearchThreadsInput]> = [];
+  const search = createThreadSearchResultsAtomFamily<Error>({
+    getSearchAtom: (environmentId, input) => {
+      inputs.push([environmentId, input]);
+      return Atom.make(AsyncResult.success({ matches: [] }));
+    },
+    labelPrefix: "test:thread-search-scoped",
+  });
+  const registry = AtomRegistry.make();
+
+  try {
+    const projectIdsByEnvironment = groupProjectIdsByEnvironment([
+      { environmentId: envA, projectId: projA },
+      { environmentId: envA, projectId: projB },
+    ]);
+    registry.get(
+      search.results(
+        makeThreadSearchKey([envA, envB, envC], "compaction", {
+          projectIdsByEnvironment,
+        }),
+      ),
+    );
+    expect(inputs).toEqual([[envA, { query: "compaction", projectIds: [projA, projB] }]]);
+  } finally {
+    registry.dispose();
+  }
+});
+
+it("reranks freely while nextShownOrder is unlocked, then locks on settlement", () => {
+  const fast = Array.from({ length: 12 }, (_, index) => `a${index}`);
+  const first = nextShownOrder(null, "rust", fast, 10, { locked: false });
+  expect(first.keys.slice(0, first.shown)).toEqual(fast.slice(0, 10));
+
+  // While unlocked, slower environments can take top slots instead of being pushed past the limit.
+  const slow = ["b0", "b1", "b2", "b3"];
+  const unlocked = nextShownOrder(first, "rust", [...slow, ...fast], 10, { locked: false });
+  expect(unlocked.keys.slice(0, unlocked.shown)).toEqual([...slow, ...fast.slice(0, 6)]);
+
+  // Unchanged ranking reuses the previous object reference.
+  expect(nextShownOrder(unlocked, "rust", [...slow, ...fast], 10, { locked: false })).toBe(
+    unlocked,
+  );
+
+  // Once locked, shown rows hold their places.
+  const locked = nextShownOrder(unlocked, "rust", ["c0", ...slow, ...fast], 10, { locked: true });
+  expect(locked.keys.slice(0, 10)).toEqual(unlocked.keys.slice(0, 10));
+  expect(locked.keys[10]).toBe("c0");
+});
+
+it("holds the leading match once locked, and never adds one above rows the user moved into", () => {
+  const canLead = (key: string) => key !== "weak";
+  const next = (previous: ShownOrder | null, query: string, ranked: string[], locked: boolean) =>
+    nextShownOrder(previous, query, ranked, 10, { locked, canLead });
+
+  const fast = next(null, "acme", ["weak", "a"], false);
+  expect(fast.lead).toBe("a");
+  expect(next(fast, "acme", ["b", "a"], false).lead).toBe("b");
+  expect(next(fast, "acme", ["b", "a"], true).lead).toBe("a");
+  const none = next(null, "acme", ["weak"], false);
+  expect(next(none, "acme", ["b", "weak"], true).lead).toBeNull();
+
+  // A longer query hides it at once, and results that arrive after the user moved bring none back.
+  expect(leadFor(fast, "acme ")).toBe("a");
+  expect(leadFor(fast, "acmel")).toBeNull();
+  expect(next(fast, "acmel", ["a"], true).lead).toBeNull();
 });

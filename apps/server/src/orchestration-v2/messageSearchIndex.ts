@@ -32,13 +32,17 @@ const excludedThreadSql = (alias: string) => `(
     AND (
       json_extract(${alias}.payload_json, '$.lineage.relationshipToParent') IS 'subagent'
       OR json_extract(${alias}.payload_json, '$.lineage.sideChat') IS 1
+      OR json_extract(${alias}.payload_json, '$.lineage.workflowStep') IS 1
+      OR json_type(${alias}.payload_json, '$.delegatedFrom') IS 'object'
+      OR json_extract(${alias}.payload_json, '$.handoff.state') IS 'departed'
     )
   )
 )`;
 
 /**
- * Threads thread search lists: not archived, deleted, subagent or side chat. The lineage terms
- * repeat the active shell index's expressions, so SQLite can read them from the index.
+ * Threads thread search lists: not archived, deleted, a subagent, side chat or workflow step,
+ * delegated from another environment, or moved to one. All but the last term repeat the active
+ * shell index's expressions, so SQLite can read them from the index.
  */
 export const searchableThreadCondition = (sql: SqlClient.SqlClient, alias = "threads") =>
   sql.literal(`(
@@ -46,6 +50,9 @@ export const searchableThreadCondition = (sql: SqlClient.SqlClient, alias = "thr
   AND ${alias}.archived_at IS NULL
   AND (CASE WHEN json_valid(${alias}.payload_json) THEN json_extract(${alias}.payload_json, '$.lineage.relationshipToParent') END) IS NOT 'subagent'
   AND (CASE WHEN json_valid(${alias}.payload_json) THEN json_extract(${alias}.payload_json, '$.lineage.sideChat') END) IS NOT 1
+  AND (CASE WHEN json_valid(${alias}.payload_json) THEN json_extract(${alias}.payload_json, '$.lineage.workflowStep') END) IS NOT 1
+  AND (CASE WHEN json_valid(${alias}.payload_json) THEN json_extract(${alias}.payload_json, '$.delegatedFrom.environmentId') END) IS NULL
+  AND (CASE WHEN json_valid(${alias}.payload_json) THEN json_extract(${alias}.payload_json, '$.handoff.state') END) IS NOT 'departed'
 )`);
 
 /**
@@ -443,8 +450,8 @@ export const createMessageSearchTriggers = Effect.fn("MessageSearchIndex.createT
 
 /**
  * Takes a thread's messages out of the indexes when search stops listing it, and puts them back
- * when it lists it again. Only migration 178 creates these: migration 159 takes a thread trigger
- * as the mark of a database upstream wrote.
+ * when it lists it again. Only migration 178 and later ones create these: migration 159 takes a
+ * thread trigger as the mark of a database upstream wrote.
  */
 export const recreateMessageSearchThreadTriggers = Effect.fn(
   "MessageSearchIndex.recreateThreadTriggers",
@@ -494,8 +501,8 @@ export const recreateMessageSearchThreadTriggers = Effect.fn(
         SELECT messages.rowid, ${stored}
         FROM orchestration_v2_projection_messages AS messages
         WHERE messages.thread_id = new.thread_id
-          AND ${isStored}
-          AND ${indexedMessageCondition(sql)};
+          AND ${indexedMessageCondition(sql)}
+          AND ${isStored};
       END
     `;
   }

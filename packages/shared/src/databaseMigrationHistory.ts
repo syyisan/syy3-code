@@ -158,6 +158,7 @@ export const migrationManifest = [
   [178, "RefreshReadableMessageSearch"],
   [179, "RefreshRareHanSearch"],
   [180, "ProviderAutoUpdateReleases"],
+  [181, "CleanMessageSearchIndex"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -176,9 +177,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [122, "WorkflowOpenedRunReceipts"],
   // Only indexes on workflow_run_references for a key/url lookup this fork has no query for.
   [125, "WorkflowRunReferenceLookup"],
-  // Rebuilt the message search index without archived, deleted, delegated and workflow-step threads,
-  // and added two thread triggers that keep it so. Migration 159 drops them and rebuilds the index.
-  [130, "CleanMessageSearchIndex"],
   // Only drops idx_orch_command_receipts_sequence, which no query here uses.
   [132, "DropCommandReceiptSequenceIndex"],
   // Stored search_text with more of a link label's escapes undone, which migration 178 has the
