@@ -3826,6 +3826,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     pending: typeof keys,
     insertAt?: { readonly prompt: string; readonly at: number },
   ) => {
+    const stillPending = (key: (typeof pending)[number]) =>
+      composerMountedRef.current &&
+      attachmentTargetKey === attachmentTargetKeyRef.current &&
+      isPendingKey(attachmentTargetKey, key) &&
+      !(
+        draftId &&
+        useComposerDraftStore.getState().getDraftSession(draftId)?.environmentId !== environmentId
+      );
     try {
       const saved = [];
       for (const key of pending) {
@@ -3837,15 +3845,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               ? { threadId, value: key.value }
               : { threadId, reference: key.reference },
         });
-        if (
-          !composerMountedRef.current ||
-          attachmentTargetKey !== attachmentTargetKeyRef.current ||
-          !isPendingKey(attachmentTargetKey, key) ||
-          (draftId &&
-            useComposerDraftStore.getState().getDraftSession(draftId)?.environmentId !==
-              environmentId)
-        )
-          return;
+        if (!stillPending(key)) return;
         if (result._tag !== "Success") {
           toastManager.add({
             type: "error",
@@ -3859,6 +3859,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
         saved.push({ key, file: result.value.file });
       }
+      // Inserting while an input method composes would cut the word being typed.
+      await composerEditorRef.current?.waitForComposition(new AbortController().signal);
+      if (!saved.every(({ key }) => stillPending(key))) return;
       const liveNames = new Set(
         pastedSecretReferenceFiles(promptRef.current).map((ref) => ref.name),
       );
@@ -5119,6 +5122,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             {keys.length > 0 ? (
               <div className="px-3 pb-2">
                 <PastedSecretChips
+                  environmentId={environmentId}
                   items={keys}
                   savedNames={savedNames}
                   busy={savingKeys}

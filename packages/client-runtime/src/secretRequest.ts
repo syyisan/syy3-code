@@ -464,6 +464,23 @@ export type PastedSecretSource =
   | { readonly value: string }
   | { readonly reference: SecretReference };
 
+/** A `NAME=value` line typed as a secret: the caller shows which part it saves. */
+export function pastedSecretAssignment(text: string) {
+  const match =
+    /^(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]{0,63})[ \t]*=[ \t]*([^\s=][^\r\n]*)$/.exec(
+      text.trim(),
+    );
+  if (match === null) return null;
+  const name = match[1]!;
+  const detected = detectPastedSecret(text);
+  return {
+    name,
+    value: detected?.value ?? match[2]!.replace(/^(["'])([^\r\n]*)\1$/, "$2").trim(),
+    /** Lower-case text before "=" is as likely part of a password as a variable name. */
+    likely: detected !== null || /^[A-Z][A-Z0-9_]+$/.test(name),
+  };
+}
+
 /** What the message carries in place of a stored key; the file path is all the agent needs. */
 export const pastedSecretReference = (name: string, file: string) =>
   `${name} (saved in \`${file}\`; read it inside commands and never print it)`;

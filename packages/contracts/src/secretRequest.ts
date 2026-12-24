@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
+import { NonBlankString, ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
 import { SecretReference } from "./secretReference.ts";
 
 /** The http(s) page a secret card may open, or null for anything else. */
@@ -32,11 +32,14 @@ export const SecretRequestAnswerInput = Schema.Struct({
 });
 export type SecretRequestAnswerInput = typeof SecretRequestAnswerInput.Type;
 
+export const SECRET_VALUE_MAX_LENGTH = 4096;
+
 /** A key pasted into the composer, kept out of chat in an owner-only file like a `file` answer. */
 export const SecretStorePastedInput = Schema.Union([
   Schema.Struct({
     threadId: ThreadId,
-    value: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
+    /** Kept byte for byte: some tools reject a PEM key without its final newline. */
+    value: NonBlankString.check(Schema.isMaxLength(SECRET_VALUE_MAX_LENGTH)),
   }),
   /** Read once through a configured secret provider. */
   Schema.Struct({ threadId: ThreadId, reference: SecretReference }),
