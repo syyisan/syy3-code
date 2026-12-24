@@ -11,7 +11,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
+import { scratchProjectDefaultLabel } from "@t3tools/client-runtime/state/scratch-project-title";
 import { ChevronDownIcon } from "lucide-react";
 import {
   memo,
@@ -90,7 +91,10 @@ export const ChatHeader = memo(function ChatHeader({
   onFindInThread,
 }: ChatHeaderProps) {
   const gt = useGT();
-  const activeProjectName = activeProject?.isScratch ? gt("No project") : activeProject?.title;
+  const m = useMessages();
+  const activeProjectName = activeProject
+    ? (scratchProjectDefaultLabel(activeProject, m) ?? activeProject.title)
+    : undefined;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const interfaceFont = useClientSettings((settings) => settings.fontFamilySans);
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);

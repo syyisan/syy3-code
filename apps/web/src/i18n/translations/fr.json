@@ -4568,7 +4568,7 @@
   "02d9667ff2c8e0b8": "Ticket {key} : {title}",
   "4276743ee60a3c62": "{count, plural, one {{count} commentaire} other {{count} commentaires}}",
   "ebbd5bb8cf5fcaf3": "Assignés : {names}",
-  "6cb3c5e8506f5c33": "Environnement et worktree",
+  "8b0223fb7663a00c": "Checkout local ou worktree",
   "40ba99d405583425": "Branche et pull request",
   "c0910cc360603b7c": "Modifications",
   "b42b2e806ba09c36": "Serveurs",

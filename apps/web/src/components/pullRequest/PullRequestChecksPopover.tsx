@@ -165,20 +165,23 @@ export function PullRequestChecksPopover({
   const gt = useGT();
   const resolve = useMessages();
   const presentation = pullRequestChecksStatePresentation(checksState, resolve);
-  const countLabel = checks === undefined ? null : pullRequestChecksCountLabel(checks, resolve);
   const summary =
     checks === undefined || stale ? null : summarizePullRequestChecks(checks, resolve);
+  const countLabel =
+    variant === "count" && checks !== undefined
+      ? pullRequestChecksCountLabel(checks, resolve)
+      : null;
   return (
     <Popover>
       <PopoverTrigger
-        nativeButton={variant === "count"}
+        nativeButton={variant !== "icon"}
         aria-label={
-          variant === "count"
+          variant !== "icon"
             ? gt("Open checks: {summary}", { summary: summary ?? presentation.label })
             : gt("Checks: {summary}", { summary: presentation.label })
         }
         render={
-          variant === "count" ? (
+          variant !== "icon" ? (
             (render ?? <Button variant="ghost" size="sm" className={className} />)
           ) : (
             <span
@@ -190,8 +193,16 @@ export function PullRequestChecksPopover({
         }
         onClick={(event) => event.stopPropagation()}
       >
-        <presentation.Icon aria-hidden className={cn("size-3.5", presentation.toneClassName)} />
-        {variant === "count" && countLabel !== null ? (
+        {variant === "count" &&
+        checksState === "pending" &&
+        !stale &&
+        checks !== undefined &&
+        !checks.some((check) => check.status === "action-required") ? (
+          <PullRequestCheckStatusIcon status="pending" />
+        ) : (
+          <presentation.Icon aria-hidden className={cn("size-3.5", presentation.toneClassName)} />
+        )}
+        {countLabel !== null ? (
           <span className="min-w-0 truncate tabular-nums">{countLabel}</span>
         ) : null}
       </PopoverTrigger>

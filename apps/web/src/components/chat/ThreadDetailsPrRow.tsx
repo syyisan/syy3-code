@@ -22,6 +22,7 @@ import { useState, type MouseEvent as ReactMouseEvent } from "react";
 import type { ComposerThreadTarget } from "~/composerDraftStore";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
 import { usePullRequestChecksRefresh } from "~/hooks/usePullRequestChecksRefresh";
+import { textDirection } from "~/textDirection";
 import { cn } from "~/lib/utils";
 import { useServerConfigs } from "~/state/entities";
 import { pullRequestEnvironment } from "~/state/pullRequests";
@@ -521,9 +522,10 @@ export function ThreadDetailsPrRow({
           className={cn(
             "min-w-0 flex-1 text-left",
             wrap
-              ? "line-clamp-2 whitespace-normal leading-4.5"
+              ? "line-clamp-2 wrap-anywhere whitespace-normal leading-4.5"
               : cn("truncate", THREAD_DETAILS_PANEL_LABEL_CLASS),
           )}
+          dir={wrap ? textDirection(text) : undefined}
         >
           {text}
         </span>
@@ -539,7 +541,7 @@ export function ThreadDetailsPrRow({
       {detail !== null && (showChecks || trailingAction !== null || watching) ? (
         <div className="pb-1.5">
           {openRow(detail.title, "row", true)}
-          <div className="flex h-5 min-w-0 items-center gap-0.5 ps-9 pe-2.5 text-xs text-muted-foreground">
+          <div className="flex h-5 min-w-0 items-center gap-0.5 ps-9 pe-2.5 text-xs text-muted-foreground pointer-coarse:h-8">
             <span aria-hidden className="me-1 shrink-0 tabular-nums">
               #{number}
             </span>
@@ -548,7 +550,12 @@ export function ThreadDetailsPrRow({
                 checksState={checksRollup}
                 checks={detail.checks}
                 variant="count"
-                render={<ThreadDetailsControl part="meta" className="min-w-0 shrink" />}
+                render={
+                  <ThreadDetailsControl
+                    part="checks"
+                    tone={checksRollup === "failing" ? "destructive" : "default"}
+                  />
+                }
               />
             ) : null}
             {watchControl("icon")}

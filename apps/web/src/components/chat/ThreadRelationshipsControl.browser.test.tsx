@@ -58,6 +58,7 @@ vi.mock(import("../../state/environments"), () => ({
   useEnvironments: (() => []) as never,
   usePrimaryEnvironment: (() => null) as never,
   useEnvironment: (() => null) as never,
+  useEnvironmentLabel: () => null,
   useEnvironmentProviders: (() => new Map()) as never,
 }));
 vi.mock(import("../../state/peerLinks"), () => ({

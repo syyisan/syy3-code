@@ -4567,7 +4567,7 @@
   "02d9667ff2c8e0b8": "Issue {key}: {title}",
   "4276743ee60a3c62": "{count, plural, one {{count} comentário} other {{count} comentários}}",
   "ebbd5bb8cf5fcaf3": "Responsáveis: {names}",
-  "6cb3c5e8506f5c33": "Ambiente e worktree",
+  "8b0223fb7663a00c": "Checkout local ou worktree",
   "40ba99d405583425": "Branch e pull request",
   "c0910cc360603b7c": "Alterações",
   "b42b2e806ba09c36": "Servidores",

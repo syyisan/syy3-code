@@ -1,8 +1,8 @@
-import { type EnvironmentContextRecord, resolveEnvironmentMachineKind } from "@t3tools/contracts";
+import type { EnvironmentContextRecord } from "@t3tools/contracts";
 
 import { useGT } from "gt-react";
 
-import { useEnvironment } from "~/state/environments";
+import { useEnvironmentLabel, useEnvironmentMachine } from "~/state/environments";
 import { ContextChip, ContextChipLabel } from "./ContextChip";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
@@ -17,8 +17,9 @@ export function EnvironmentContextChip(props: {
   copyMarkdown?: string;
 }) {
   const gt = useGT();
-  const environment = useEnvironment(props.record.environmentId);
-  const label = environment?.label.trim() || props.record.label;
+  const knownLabel = useEnvironmentLabel(props.record.environmentId);
+  const machineKind = useEnvironmentMachine(props.record.environmentId);
+  const label = knownLabel?.trim() || props.record.label;
   return (
     <Tooltip>
       <TooltipTrigger
@@ -29,15 +30,13 @@ export function EnvironmentContextChip(props: {
             aria-label={gt("Machine, {label}", { label })}
             data-markdown-copy={props.copyMarkdown}
           >
-            <EnvironmentMachineIcon
-              kind={resolveEnvironmentMachineKind(environment?.serverConfig ?? null)}
-            />
+            <EnvironmentMachineIcon kind={machineKind} />
             <ContextChipLabel>{label}</ContextChipLabel>
           </ContextChip>
         }
       />
       <TooltipPopup side="top">
-        {environment
+        {knownLabel !== null
           ? gt("{appName} environment", { appName: APP_BASE_NAME })
           : gt("Machine not in this app")}
       </TooltipPopup>
