@@ -485,10 +485,9 @@ effectIt.effect(
           Layer.provide(
             Layer.mock(SpeechService.SpeechService)({
               downloadModel: () =>
-                Effect.suspend(() =>
-                  Effect.fail(
+                Effect.suspend(
+                  () =>
                     new SpeechService.SpeechOperationError({ operation: "model download", cause }),
-                  ),
                 ),
             }),
           ),
