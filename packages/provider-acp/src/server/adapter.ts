@@ -1935,6 +1935,19 @@ function selectAutoApprovedPermissionOption(
   );
 }
 
+/** The card's choices when the agent offers no approval T3 can send; undefined keeps the usual ones. */
+function unapprovablePermissionOptions(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): ReadonlyArray<ProviderApprovalOption> | undefined {
+  if (selectAutoApprovedPermissionOption(request) !== undefined) return undefined;
+  return [
+    ...(selectPermissionOptionId(request, "decline") === undefined
+      ? []
+      : [{ decision: "decline", label: "Decline" } as const]),
+    { decision: "cancel", label: "Cancel" },
+  ];
+}
+
 const ACP_FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
 const ACP_FENCE_CLOSE_RE = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/;
 
@@ -8151,6 +8164,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           return context;
         });
 
+        const answerablePermissionRequest = (params: EffectAcpSchema.RequestPermissionRequest) =>
+          flavor.answerablePermissionOptions === undefined
+            ? params
+            : { ...params, options: flavor.answerablePermissionOptions(params) };
+
         const beginApprovalRequest = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
           params: EffectAcpSchema.RequestPermissionRequest,
@@ -8171,7 +8189,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             flavor.parsePermissionRequest?.(params) ??
             parsePermissionRequest(withTrackedPermissionDetails(params, tracked));
           const presentation = flavor.approvalPresentation?.(params, parsed);
-          const approvalOptions = flavor.approvalOptions?.(params, policy, approvalKeyContext);
+          const approvalOptions =
+            flavor.approvalOptions?.(params, policy, approvalKeyContext) ??
+            unapprovablePermissionOptions(answerablePermissionRequest(params));
           const nativeRequestId = params.toolCall.toolCallId;
           const requestId = yield* idAllocator.allocate.runtimeRequest({
             driver,
@@ -9211,14 +9231,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 yield* userInput.acknowledgeNativeResponse;
                 return response ?? ({ outcome: { outcome: "cancelled" } } as const);
               }
-              const answerableParams =
-                flavor.answerablePermissionOptions === undefined
-                  ? params
-                  : { ...params, options: flavor.answerablePermissionOptions(params) };
+              const answerableParams = answerablePermissionRequest(params);
+              // Policy cannot approve without an option to send, and "cancelled" would stop the turn.
+              const canApprove = selectAutoApprovedPermissionOption(answerableParams) !== undefined;
               const dispositionFor = (
                 policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
                 request: EffectAcpSchema.RequestPermissionRequest,
-              ) => (flavor.permissionDisposition ?? acpPermissionDisposition)(policy, request);
+              ) => {
+                const disposition = (flavor.permissionDisposition ?? acpPermissionDisposition)(
+                  policy,
+                  request,
+                );
+                return disposition === "allow" && !canApprove ? "ask" : disposition;
+              };
               // Kiro leaves the kind off the permission request for a `tool_call` it already
               // sent, so policy takes it and the call's changed paths from that tool. Tool ids
               // are only unique within a session and these are the root session's tools, so

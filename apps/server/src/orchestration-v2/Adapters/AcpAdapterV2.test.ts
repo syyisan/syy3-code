@@ -8517,7 +8517,19 @@ describe("AcpAdapterV2", () => {
       ],
       optionId: " ",
     },
-  ] as const)("$label", ({ options, optionId }) =>
+    {
+      label: "asks in full access when it knows none of the agent's allow options",
+      options: [
+        { optionId: "allow-future", name: "Allow for an hour", kind: "allow_future" },
+        { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+      ],
+      optionId: "reject-once",
+      unapprovable: [
+        { decision: "decline", label: "Decline" },
+        { decision: "cancel", label: "Cancel" },
+      ],
+    },
+  ] as const)("$label", ({ options, optionId, ...testCase }) =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const selfInvocation = yield* resolveSelfInvocation();
@@ -8554,7 +8566,7 @@ describe("AcpAdapterV2", () => {
       });
       const threadId = ThreadId.make("thread-acp-always-allow");
       const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-        runtimeMode: "approval-required",
+        runtimeMode: "unapprovable" in testCase ? "full-access" : "approval-required",
         interactionMode: "default",
         cwd: process.cwd(),
       });
@@ -8597,21 +8609,27 @@ describe("AcpAdapterV2", () => {
         yield* runtime.events.pipe(
           Stream.filter(
             (event) =>
-              event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending",
+              event.type === "turn_item.updated" && event.turnItem.type === "approval_request",
           ),
           Stream.runHead,
         ),
       );
       if (
-        pending.type !== "runtime_request.updated" ||
-        pending.runtimeRequest.providerTurnId === null
+        pending.type !== "turn_item.updated" ||
+        pending.turnItem.type !== "approval_request" ||
+        pending.turnItem.providerTurnId === null
       ) {
         return yield* Effect.die("Expected an ACP approval request");
       }
+      const approval = pending.turnItem;
+      assert.deepEqual(
+        approval.options,
+        "unapprovable" in testCase ? testCase.unapprovable : undefined,
+      );
       const responseFiber = yield* runtime
         .respondToRuntimeRequest({
-          requestId: pending.runtimeRequest.id,
-          decision: "acceptForSession",
+          requestId: approval.requestId,
+          decision: "unapprovable" in testCase ? "decline" : "acceptForSession",
         })
         .pipe(Effect.forkScoped);
       const { outcome } = yield* Fiber.join(permissionFiber);
@@ -8623,7 +8641,7 @@ describe("AcpAdapterV2", () => {
 
       yield* runtime.interruptTurn({
         providerThread,
-        providerTurnId: pending.runtimeRequest.providerTurnId,
+        providerTurnId: pending.turnItem.providerTurnId,
       });
       yield* Fiber.join(turnFiber);
       assert.deepEqual(outcome, { outcome: "selected", optionId });
