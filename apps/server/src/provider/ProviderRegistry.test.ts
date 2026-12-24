@@ -3224,6 +3224,48 @@ it.layer(
       }),
     );
 
+    it.effect("an update of one provider does not hold up another's rescans", () =>
+      Effect.gen(function* () {
+        const h = yield* makeWorkspaceRescanHarness;
+        const updating = yield* Deferred.make<void>();
+        const other = ProviderInstanceId.make("other");
+        const scanned = yield* Queue.unbounded<string>();
+        yield* Ref.update(h.instances, (instances) => [
+          ...instances,
+          {
+            ...h.first.instance,
+            instanceId: other,
+            workspaceRescans: Stream.empty,
+            snapshot: {
+              ...h.first.instance.snapshot,
+              getSnapshot: Effect.map(h.first.instance.snapshot.getSnapshot, (snapshot) => ({
+                ...snapshot,
+                instanceId: other,
+              })),
+            },
+            snapshotForCwd: (cwd: string) =>
+              Queue.offer(scanned, cwd).pipe(Effect.andThen(h.first.instance.snapshot.getSnapshot)),
+          },
+        ]);
+        yield* PubSub.publish(h.changes, undefined);
+        yield* h.seed("/workspace");
+        yield* h.registry.refreshWorkspaceSnapshot({ instanceId: other, cwd: "/workspace" });
+        assert.strictEqual(yield* Queue.take(scanned), "/workspace");
+
+        const update = yield* h.gate
+          .update([h.first.instance.instanceId], Deferred.await(updating))
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        // The updated provider's rescan is first in line.
+        yield* h.registry.rescanWorkspace("/workspace");
+        assert.strictEqual(yield* Queue.take(scanned), "/workspace");
+        assert.strictEqual(yield* Queue.size(h.scans), 0);
+
+        yield* Deferred.succeed(updating, undefined);
+        yield* Fiber.join(update);
+        yield* (yield* h.nextScan("/workspace"))("linked");
+      }),
+    );
+
     it.effect("an installation update waits for a workspace scan and holds back the next one", () =>
       Effect.gen(function* () {
         const h = yield* makeWorkspaceRescanHarness;
