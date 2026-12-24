@@ -221,6 +221,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#557 終わったワークフローが、期限切れの合図や残った待ちで動かないようにする](upstream-ledger/syy3-557.md)
 - [#569 停止と合図が重なったときの再実行と、無限の ttl・timeout・sleep](upstream-ledger/syy3-569.md)
 - [#645 正常なプロバイダーの版のお知らせ・入っている版・利用量を古いまま残さない](upstream-ledger/syy3-645.md)
+- [#309 端末の共通コードのパッケージへの移動（段階 1）](upstream-ledger/syy3-309-1.md)
 - [#726 一覧から漏れていた GitLab・Forgejo・Git リモートの修正](upstream-ledger/syy3-726.md)
 - [#727 取りこぼしていたプロバイダーの修正 8 件](upstream-ledger/syy3-727.md)
 - [#743 2 GiB までの添付](upstream-ledger/syy3-743.md)
