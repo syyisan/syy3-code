@@ -918,10 +918,14 @@ const make = Effect.gen(function* () {
           ).pipe(
             Effect.timeout(Math.max(0, Math.min(FINAL_PASS_LIMIT_MS, FINISH_BUDGET_MS - elapsed))),
             Effect.map((result) => result.text || streamed),
-            Effect.catch(() => {
+            Effect.catch((error) => {
               // The streamed text stands; a model that failed a run is not reused.
               dropModel(inference);
-              return Effect.succeed(streamed);
+              // The cause can quote native output, so only the kind of failure is logged.
+              return Effect.logWarning(
+                "Dictionary pass over the finished recording did not complete; kept the streamed text.",
+                { reason: error._tag === "TimeoutError" ? "timeout" : "failed" },
+              ).pipe(Effect.as(streamed));
             }),
           );
         }
