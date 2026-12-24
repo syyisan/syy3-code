@@ -235,7 +235,7 @@ export const layer = HttpApiBuilder.group(
       .handle(
         "activeWork",
         Effect.fn("environment.orchestration.activeWork")(function* (args) {
-          yield* annotateEnvironmentRequest(args.endpoint.name);
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
           yield* requireEnvironmentScope(AuthOrchestrationReadScope);
           return yield* queryActiveWorkSummary(sql).pipe(
             Effect.catch((cause) =>
