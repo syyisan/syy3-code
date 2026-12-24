@@ -21,6 +21,7 @@ import { useTheme } from "~/hooks/useTheme";
 import { FileSurfaceAction, FileSurfaceLoading } from "./fileSurfaceChrome";
 import type { EpubLocation, EpubPage, OfficeWorkerResult } from "./officePreviewProtocol";
 import { epubSource, prepareEpubDocument } from "./epubSource";
+import { safeId } from "./epubIds";
 import { EpubNarration } from "./EpubNarration";
 import {
   documentMember,
@@ -39,7 +40,7 @@ type PageResponse = Extract<OfficeWorkerResult, { type: "epub-page" }>;
 function goToAnchor(doc: Document, anchor: string | undefined) {
   if (!anchor) return documentMember(doc, "defaultView")?.scrollTo(0, 0);
   const target =
-    elementById(doc, anchor) ??
+    elementById(doc, safeId(anchor)) ??
     Array.from(elementsMatching(doc, "a[name]")).find(
       (link) => link.getAttribute("name") === anchor,
     );

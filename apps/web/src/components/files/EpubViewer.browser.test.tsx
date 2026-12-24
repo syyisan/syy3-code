@@ -6,6 +6,8 @@ import { cdp, page as browserPage, userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { AttachmentFilePreview } from "./AttachmentFilePreview";
 import EpubViewer from "./EpubViewer";
+import { openEpub } from "./epubPreview";
+import { epubSource, prepareEpubDocument } from "./epubSource";
 import OfficeViewer from "./OfficeViewer";
 import type { EpubPage, OfficeWorkerRequest, OfficeWorkerResult } from "./officePreviewProtocol";
 import "~/index.css";
@@ -413,4 +415,50 @@ it("plays one thing at a time and stops when its panel is no longer shown", asyn
   await first!.play();
   await screen.rerender(panel(false));
   await vi.waitFor(() => expect(playing()).toEqual([false, false, false]));
+});
+
+async function parsedChapter(body: string) {
+  const archive = new JSZip()
+    .file(
+      "META-INF/container.xml",
+      '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+    )
+    .file(
+      "book.opf",
+      '<package><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>',
+    )
+    .file("a.xhtml", `<html><body>${body}</body></html>`);
+  const page = await (await openEpub(archive)).page(0);
+  return new DOMParser().parseFromString(epubSource(page, false), "text/html");
+}
+
+it.each([
+  "<p><b><p>One</p><p>Two</p></b></p>",
+  "<ul><li>One<li>Two</li></li></ul>",
+  "<dl><dd><i><dt>Term</dt></i></dd></dl>",
+  "<h1><em><h2>Part</h2></em></h1>",
+  "<table><tbody><tr><td>1</td></tr><p>Between</p></tbody></table>",
+  "<div><td>Cell</td><caption>Label</caption></div>",
+  "<p><table><tbody><tr><td><p>Cell</p></td></tr></tbody></table></p>",
+  '<a href="b"><u><a href="c">Inner</a></u></a>',
+  "<select><b><option>One</option></b></select>",
+  "<textarea><b>Text</b></textarea>",
+  "<ruby><p><rt>Reading</rt></p></ruby>",
+])("shows %s with the nesting its book gives it", async (body) => {
+  const doc = await parsedChapter(body);
+  prepareEpubDocument(doc);
+  const outline = (element: Element): string =>
+    `${element.localName}(${Array.from(element.children, outline).join()})${element.textContent}`;
+  const authored = new DOMParser().parseFromString(
+    `<body xmlns="http://www.w3.org/1999/xhtml">${body}</body>`,
+    "application/xhtml+xml",
+  );
+  expect(outline(doc.body)).toBe(outline(authored.documentElement));
+});
+
+it("does not multiply formatting around nested paragraphs", async () => {
+  const doc = await parsedChapter(
+    `<p>${Array.from({ length: 80 }, (_, i) => `<b class="c${i}">`).join("")}${"<p>t</p>".repeat(4_000)}${"</b>".repeat(80)}</p>`,
+  );
+  expect(doc.body.querySelectorAll("*")).toHaveLength(4_081);
 });

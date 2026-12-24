@@ -2,6 +2,7 @@ import { useGT } from "gt-react";
 import { HeadphonesIcon, PauseIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
 import { Button } from "~/components/ui/button";
+import { safeId } from "./epubIds";
 import type { EpubNarrationCue } from "./officePreviewProtocol";
 import {
   documentMember,
@@ -26,7 +27,7 @@ export function EpubNarration(props: {
 
   function mark(cue: EpubNarrationCue | undefined) {
     const doc = props.frame.current?.contentDocument;
-    const target = cue?.anchor && doc ? elementById(doc, cue.anchor) : null;
+    const target = cue?.anchor && doc ? elementById(doc, safeId(cue.anchor)) : null;
     if (target === highlight.current) return;
     highlight.current?.classList.remove("t3-epub-narration-active");
     highlight.current = target ?? null;

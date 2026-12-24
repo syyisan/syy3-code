@@ -1,7 +1,7 @@
 import JSZip from "jszip";
 import { describe, expect, it } from "vite-plus/test";
 
-import { parseXml } from "./documentPreviewXml";
+import { parseXml, type XmlNode } from "./documentPreviewXml";
 import { openEpub } from "./epubPreview";
 
 const container = () =>
@@ -291,7 +291,7 @@ describe("openEpub", () => {
       )
       .file("book.css", css);
     const page = await (await openEpub(archive)).page(0);
-    expect(page.styles).toEqual([{ css, media: "" }]);
+    expect(page.styles).toEqual([{ css: `${css};`, media: "" }]);
   });
 
   it("reads EPUB chapters in spine order and removes active and remote content", async () => {
@@ -524,11 +524,41 @@ describe("openEpub", () => {
     const book = await openEpub(archive);
     const few = await book.page(0);
     expect(few.html).toContain('<use href="#l1">');
-    expect(await (await fetch(few.assets[0]!)).text()).not.toContain("href=");
+    expect(drawn(await (await fetch(few.assets[0]!)).text())).toBeLessThan(110_000);
     for (const url of few.assets) URL.revokeObjectURL(url);
-    expect((await book.page(1)).html).not.toContain("href=");
+    expect(drawn((await book.page(1)).html)).toBeLessThan(110_000);
   });
 
+  // Counts what a browser would draw for the drawings in some markup, following every reference.
+  function drawn(markup: string) {
+    let total = 0;
+    for (const [drawing] of markup.matchAll(/<svg[\s\S]*?<\/svg>/g)) {
+      const root = parseXml(drawing);
+      const ids = new Map<string, XmlNode>();
+      const index = (node: XmlNode) => {
+        if (node.attrs.id !== undefined) ids.set(node.attrs.id, node);
+        node.children.forEach(index);
+      };
+      index(root);
+      const count = (node: XmlNode): number => {
+        if (total > 1_000_000) return 0;
+        total++;
+        const own = node.attrs.d?.match(/[a-z]/gi)?.length ?? 0;
+        let below = own;
+        for (const child of node.children) below += count(child);
+        const text = Object.entries(node.attrs).map(([name, value]) => `${name}:${value}`);
+        for (const value of text)
+          for (const [, name, id] of value.matchAll(/([\w-]+):(?:url\()?#([^)"]+)/g)) {
+            const target = ids.get(id!);
+            const times = name!.startsWith("marker") ? below : 1;
+            if (target) for (let i = 0; i < times; i++) count(target);
+          }
+        return below;
+      };
+      count(root);
+    }
+    return total;
+  }
   const svg = (content: string) =>
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">${content}</svg>`;
   const levels = (count: number, level: (previous: string, id: string) => string) =>
@@ -579,19 +609,60 @@ describe("openEpub", () => {
       "marker rules in a style sheet",
       `<style>${levels(8, (from, to) => `.${to} path{marker-mid:url(#${from})} .p${to}{marker-mid:url(#${from})}`)}</style><marker id="l0">${shape}</marker>${levels(8, (_, to) => `<marker id="${to}"><path class="p${to}" d="M0 0h1h1h1h1h1h1h1h1h1h1"/></marker>`)}<path d="M0 0h1h1" marker-mid="url(#l8)"/>`,
     ],
-  ])("leaves out SVG copies hidden behind %s", async (_, content) => {
+    [
+      "elements of another namespace",
+      `<g xmlns:x="http://foo/"><g id="l0">${shape}</g>${levels(8, (from, to) => `<x:g id="${to}">${`<x:use href="#${from}"/>`.repeat(10)}</x:g>`)}</g>`,
+    ],
+    [
+      "line breaks the HTML parser changes",
+      `<g id="l0&#13;">${shape}</g>${levels(8, (from, to) => `<g id="${to}&#13;">${uses(`#${from}%0A`)}</g>`)}`,
+    ],
+    ...["mask", "style"].map((name): [string, string] => [
+      `unclosed references in ${name}`,
+      `<mask id="l0">${shape}</mask>${levels(8, (from, to) => `<mask id="${to}">${`<path d="M0 0h1" ${name}="${name === "style" ? "mask:" : ""}url(#${from}"/>`.repeat(10)}</mask>`)}<path d="M0 0h1" mask="url(#l8"/>`,
+    ]),
+    [
+      "custom properties",
+      `<g style="${levels(9, (from) => `--${from}:url(#${from});`)}"><mask id="l0">${shape}</mask>${levels(8, (from, to) => `<mask id="${to}">${`<path d="M0 0h1" style="mask:var(--${from})"/>`.repeat(10)}</mask>`)}<path d="M0 0h1" style="mask:var(--l8)"/></g>`,
+    ],
+    [
+      "strings cut by a line break",
+      `<style>${levels(8, (from, to) => `.x{content:"\n} .p${to}{mask:url(#${from})} .y{content:"\n}`)}</style><mask id="l0">${shape}</mask>${levels(8, (_, to) => `<mask id="${to}">${`<path class="p${to}" d="M0 0h1"/>`.repeat(10)}</mask>`)}<path d="M0 0h1" mask="url(#l8)"/>`,
+    ],
+    [
+      "shapes given in styles",
+      `<style>.a{d:\\70 ath("M0 0${"h1".repeat(50_000)}")}</style><marker id="m">${shape.repeat(50)}</marker><path class="a" d="M0 0h1" marker-mid="url(#m)"/><path style="d:path('M0 0${"h1".repeat(50_000)}')" d="M0 0h1" marker-mid="url(#m)"/>`,
+    ],
+  ])("bounds SVG copies hidden behind %s", async (_, content) => {
     const inline = await chapter(svg(content));
-    expect(inline.html).toContain("<path");
-    expect(inline.html).not.toMatch(/<use href|url\(#|72l/);
-    expect(inline.styles?.map((style) => style.css).join("") ?? "").not.toContain("url(#");
+    const css = inline.styles?.map((style) => style.css).join("") ?? "";
     const archive = oneChapter()
       .file("one.xhtml", '<html><body><img src="a.svg" alt="a"/></body></html>')
       .file("a.svg", svg(content));
     const page = await (await openEpub(archive)).page(0);
     const image = await (await fetch(page.assets[0]!)).text();
     for (const url of page.assets) URL.revokeObjectURL(url);
-    expect(image).toContain("<path");
-    expect(image).not.toMatch(/<use href|url\(#|72l/);
+    for (const markup of [inline.html, image]) {
+      expect(markup).toContain("<path");
+      expect(drawn(markup)).toBeLessThan(110_000);
+      expect(markup).not.toMatch(/--l0:|["; ]d:|72l|url\(#[^)]*"/);
+    }
+    expect(`${css}${/<style[\s\S]*<\/style>/.exec(image)?.[0] ?? ""}`).not.toMatch(/url\(#|ath\(/);
+  });
+
+  it("leaves out references that lead through too many others or back to themselves", async () => {
+    const page = await chapter(
+      svg(
+        `<g id="l0">${shape}</g>${levels(5, (from, to) => `<g id="${to}"><use href="#${from}"/></g>`)}<g id="self"><use href="#self"/></g>`,
+      ),
+    );
+    expect(page.html.match(/<use href="#\w+"/g)).toEqual([
+      '<use href="#l0"',
+      '<use href="#l1"',
+      '<use href="#l2"',
+      // The one that was left out starts the count again.
+      '<use href="#l4"',
+    ]);
   });
 
   it("limits the SVG copies of a whole chapter, across its images", async () => {
@@ -606,10 +677,13 @@ describe("openEpub", () => {
     const sources = await Promise.all(page.assets.map(async (url) => (await fetch(url)).text()));
     for (const url of page.assets) URL.revokeObjectURL(url);
     expect(sources).toHaveLength(30);
-    expect(sources.join("")).not.toContain("<use href");
+    // The first images keep their copies; the rest are drawn without them.
+    expect(sources[0]).toContain("<use href");
+    expect(sources.at(-1)).not.toContain("<use href");
+    expect(drawn(sources.join(""))).toBeLessThan(110_000);
   });
 
-  it("shows a large SVG image once when a chapter repeats it too often", async () => {
+  it("stops repeating a large SVG image once a chapter has drawn enough of it", async () => {
     const large = svg("<g/>".repeat(5_000));
     const image = '<img src="a.svg" alt="again"/>';
     const page = await chapter(
@@ -617,9 +691,8 @@ describe("openEpub", () => {
       { "a.svg": large },
       "<style>p{background:url(a.svg)}</style>",
     );
-    expect(page.html.match(/<img /g)).toHaveLength(1);
+    expect(page.html.match(/<img /g)).toHaveLength(20);
     expect(page.html.match(/again/g)).toHaveLength(100);
-    expect(page.styles?.[0]?.css).toBe("p{background:url(about:blank)}");
   });
 
   it("keeps the clip paths, gradients, markers and repeated images of ordinary drawings", async () => {
@@ -639,8 +712,32 @@ describe("openEpub", () => {
     });
     expect(page.html.match(/marker-end="url\(#arrow\)"/g)).toHaveLength(60);
     expect(page.html.match(/<img /g)).toHaveLength(100);
-    expect(page.styles?.map((style) => style.css).join("")).toContain(
-      ".c59{clip-path:url(#clip59)}",
+    expect(page.html.match(/style="clip-path:url\(#clip\d+\)"/g)).toHaveLength(60);
+    expect(page.html.match(/style="fill:url\(#shade\)"/g)).toHaveLength(60);
+  });
+
+  it("keeps the backgrounds and drawings of an ordinary book", async () => {
+    const page = await chapter(
+      `<h1 id="ch.1" class="title">One</h1>${'<p class="body">Text <a href="#fn:1">1</a></p>'.repeat(2_000)}<hr class="ornament"/>` +
+        `<ul>${"<li>Item</li>".repeat(100)}</ul><p id="fn:1">Note</p>` +
+        svg(
+          `<defs><path id="SVGID_1_" d="M0 0h9v9z"/><mask id="mask-2"><use xlink:href="#SVGID_1_"/></mask></defs>` +
+            `<clipPath id="SVGID_2_"><use xlink:href="#SVGID_1_"/></clipPath>` +
+            `<g mask="url(#mask-2)"><g style="clip-path:url(#SVGID_2_);fill:red"><path d="M0 0h1"/></g></g>`,
+        ),
+      { "orn.svg": svg(shape.repeat(20)) },
+      `<style>body{background:url("orn.svg") no-repeat} .title,.ornament{background:url(orn.svg)} ul{list-style-image:url(orn.svg)}
+        p.body{background:inherit;color:inherit} #ch\\.1::before{content:"\\201C"} #fn\\:1{color:#abc}</style>`,
+    );
+    const css = page.styles!.map((style) => style.css).join("");
+    expect(css.match(/url\("blob:/g)).toHaveLength(3);
+    expect(css).toContain("color:inherit");
+    expect(css).toContain('#t3-id-ch_2e_1::before{content:"\\201C"}');
+    expect(css).toContain("#t3-id-fn_3a_1{color:#abc}");
+    expect(page.html).toContain('<h1 id="t3-id-ch_2e_1" class="title">');
+    expect(page.html.match(/<use href="#SVGID_1_">/g)).toHaveLength(2);
+    expect(page.html).toContain(
+      '<g mask="url(#mask-2)"><g style="fill:red;clip-path:url(#SVGID_2_)">',
     );
   });
 

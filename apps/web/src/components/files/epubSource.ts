@@ -54,12 +54,13 @@ function labelExternalLink(doc: Document, link: Element) {
 }
 
 export function prepareEpubDocument(doc: Document) {
-  // XHTML can contain nested links, which the HTML parser would split and truncate.
-  for (const placeholder of elementsMatching(doc, "epub-nested-link")) {
-    const link = createElement(doc, "a");
-    for (const { name, value } of placeholder.attributes) link.setAttribute(name, value);
-    while (placeholder.firstChild) link.append(placeholder.firstChild);
-    placeholder.replaceWith(link);
+  // `holdUnstable` renamed what the HTML parser would have closed early, moved or dropped.
+  for (const held of elementsMatching(doc, "epub-element")) {
+    const restored = createElement(doc, held.getAttribute("data-epub-element")!);
+    held.removeAttribute("data-epub-element");
+    for (const { name, value } of held.attributes) restored.setAttribute(name, value);
+    restored.append(...held.childNodes);
+    held.replaceWith(restored);
   }
   for (const link of elementsMatching(doc, "a[data-epub-external]")) labelExternalLink(doc, link);
   // HTML inserts tbody around direct rows. XHTML styles can target those rows as table children.
