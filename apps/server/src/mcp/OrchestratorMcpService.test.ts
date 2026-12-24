@@ -6329,6 +6329,8 @@ describe("OrchestratorMcpService thread list", () => {
     },
   });
 
+  const accented = { ...shells[0]!, title: "Résumé du café" };
+
   it.effect("lists snoozed threads across every project with allProjects", () =>
     Effect.gen(function* () {
       const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -6368,6 +6370,27 @@ describe("OrchestratorMcpService thread list", () => {
         ],
       );
     }).pipe(Effect.provide(service)),
+  );
+
+  it.effect("matches titleContains without accents", () =>
+    Effect.gen(function* () {
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const listed = yield* mcp.listThreads(client, {
+        allProjects: true,
+        titleContains: "RESUME DU CAFE",
+      });
+      assert.deepStrictEqual(
+        listed.threads.map((thread) => thread.threadId),
+        [accented.id],
+      );
+    }).pipe(
+      Effect.provide(
+        serviceWith({
+          listProjectThreads: () => Effect.succeed([accented, ...shells.slice(1)]),
+          getShellSnapshot: () => Effect.succeed({ threads: [accented] } as never),
+        }),
+      ),
+    ),
   );
 
   it.effect("refuses a projectId that names no project", () =>
