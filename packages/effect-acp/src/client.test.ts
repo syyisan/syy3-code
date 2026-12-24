@@ -1930,8 +1930,11 @@ it.effect.each<
 
 it.effect("marks v1 subagent session content next to a diff as unread", () =>
   Effect.gen(function* () {
-    const { stdio, input } = yield* makeInMemoryStdio();
+    const { stdio, input, output } = yield* makeInMemoryStdio();
     const acp = yield* AcpClient.make(stdio);
+    yield* answerWith(input, output)(acp.agent.initialize({ protocolVersion: 2 }), {
+      protocolVersion: 1,
+    });
     const received = yield* Deferred.make<unknown>();
     yield* acp.handleSessionUpdate((notification) =>
       Deferred.succeed(received, notification.update).pipe(Effect.asVoid),
