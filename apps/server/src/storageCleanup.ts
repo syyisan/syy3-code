@@ -2681,8 +2681,8 @@ const make = Effect.gen(function* () {
     const checkouts = new Map<string, Array<{ scopeId: string; removedWorktree: string | null }>>();
     const cleanedScopeIds = new Set<string>();
     // Another data home can hold the same thread and own refs in the same Git repository. A name
-    // without the home in it may be that home's, so only those recorded here are deleted. The
-    // `refs/t3/checkpoints/<thread>/turn/` refs of V1 have no rows any more, so they stay.
+    // without the home in it may be that home's, so those stay unless a ready checkpoint here
+    // recorded them. No row names V1's `refs/t3/checkpoints/<thread>/turn/` refs any more.
     const legacyRefs = yield* checkpointRefs.recordedLegacy([
       ...new Set(
         rows.flatMap(({ scopeId }) => (scopeId === null ? [] : [CheckpointScopeId.make(scopeId)])),

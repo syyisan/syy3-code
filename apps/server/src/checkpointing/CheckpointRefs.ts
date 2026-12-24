@@ -1,7 +1,7 @@
 /**
  * An imported thread, and so its scopes, has the same id in every data home, and homes can share a
- * repository: a ref name carries the home's environment id. Older names do not, so such a ref is
- * this home's only when a checkpoint row here names it.
+ * repository: a ref name carries the home's environment id. Older names do not. A ready row is the
+ * best evidence for one, not proof: another home may have written it since, or the row be a copy.
  */
 import {
   CheckpointRef,
