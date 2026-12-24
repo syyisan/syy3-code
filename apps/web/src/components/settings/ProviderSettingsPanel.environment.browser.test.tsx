@@ -305,10 +305,7 @@ describe("EnvironmentProviderSettings routing", () => {
       await using screen = await render(panel({ targetInstanceId: customId }));
       const rename = async (slug: string, name: string) => {
         await userEvent.click(screen.getByRole("button", { name: `Edit ${slug}`, exact: true }));
-        await userEvent.fill(
-          screen.getByRole("textbox", { name: "Display name", exact: true }),
-          name,
-        );
+        await userEvent.fill(screen.getByPlaceholder(/^model-/), name);
         await userEvent.click(screen.getByRole("button", { name: "Save", exact: true }));
       };
 
@@ -360,7 +357,7 @@ describe("EnvironmentProviderSettings routing", () => {
       .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Still offline"))));
     await using screen = await render(panel({ targetInstanceId: customId }));
     await screen.getByRole("button", { name: "Edit model-a", exact: true }).click();
-    const displayName = screen.getByRole("textbox", { name: "Display name", exact: true });
+    const displayName = screen.getByPlaceholder(/^model-/);
     await userEvent.fill(displayName, "Entered A");
     const save = screen.getByRole("button", { name: "Save", exact: true });
     await save.click();
