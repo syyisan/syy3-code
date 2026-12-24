@@ -34,7 +34,7 @@ import {
   DESKTOP_READINESS_PROOF_PATH,
   isValidDesktopReadinessProof,
 } from "@t3tools/shared/desktopReadinessProof";
-import { FILE_PREVIEW_SCROLL_SCRIPT } from "@t3tools/shared/htmlRender";
+import { FILE_PREVIEW_SCROLL_SCRIPT, HTML_RENDER_ESCAPE_SCRIPT } from "@t3tools/shared/htmlRender";
 
 import * as ServerConfig from "./config.ts";
 
@@ -161,6 +161,90 @@ describe("workspace page preview responses", () => {
         );
         // A fresh max-age lets a plain reload reuse the old CSS/JS after the file changes on disk.
         expect(response.headers.get("cache-control"), file).toMatch(/no-cache|no-store/);
+      }
+    }).pipe(Effect.provide(layerFileResponse)),
+  );
+});
+
+describe("fullscreen HTML render responses", () => {
+  const html = "<!doctype html><html><body>☃</body></html>";
+  const setup = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-html-fullscreen-" });
+    const page = path.join(yield* fs.realPath(directory), "render.html");
+    yield* fs.writeFileString(page, html);
+    return { fs, path, page };
+  });
+  const expected = html + HTML_RENDER_ESCAPE_SCRIPT;
+  const length = String(new TextEncoder().encode(expected).byteLength);
+
+  it.effect("append the Escape script and count it in the length", () =>
+    Effect.gen(function* () {
+      const { fs, page } = yield* setup;
+      for (const method of ["GET", "HEAD"] as const) {
+        const response = HttpServerResponse.toWeb(
+          yield* assetFileResponse(
+            { path: page, mimeType: "text/html", forwardHtmlEscape: true },
+            undefined,
+            undefined,
+            method,
+          ),
+        );
+        expect(response.status).toBe(200);
+        expect(response.headers.get("content-length"), method).toBe(length);
+        expect(yield* Effect.promise(() => response.text())).toBe(
+          method === "HEAD" ? "" : expected,
+        );
+      }
+      yield* fs.writeFileString(page, "");
+      const empty = HttpServerResponse.toWeb(
+        yield* assetFileResponse({ path: page, forwardHtmlEscape: true }),
+      );
+      expect(yield* Effect.promise(() => empty.text())).toBe(HTML_RENDER_ESCAPE_SCRIPT);
+    }).pipe(Effect.provide(layerFileResponse)),
+  );
+
+  it.effect("leave downloads and MCP apps without the Escape script", () =>
+    Effect.gen(function* () {
+      const { page } = yield* setup;
+      for (const extra of [{ download: true }, { renderIntent: "mcp-app" as const }]) {
+        const response = HttpServerResponse.toWeb(
+          yield* assetFileResponse({ path: page, forwardHtmlEscape: true, ...extra }),
+        );
+        expect(yield* Effect.promise(() => response.text())).not.toContain(
+          HTML_RENDER_ESCAPE_SCRIPT,
+        );
+      }
+    }).pipe(Effect.provide(layerFileResponse)),
+  );
+
+  it.effect("read the file that was checked, not one its path was repointed to", () =>
+    Effect.gen(function* () {
+      const { fs, path, page } = yield* setup;
+      const other = path.join(path.dirname(page), "other.html");
+      yield* fs.writeFileString(other, "secret");
+      const file = yield* openMediaFile(page);
+      if (!file) throw new Error("Expected an opened file");
+      yield* fs.remove(page);
+      yield* fs.symlink(other, page);
+      const response = HttpServerResponse.toWeb(
+        yield* assetFileResponse({ path: page, file, forwardHtmlEscape: true }),
+      );
+      expect(response.headers.get("content-length")).toBe(length);
+      expect(yield* Effect.promise(() => response.text())).toBe(expected);
+    }).pipe(Effect.provide(layerFileResponse)),
+  );
+
+  it.effect("fail instead of answering 200 when the file is gone", () =>
+    Effect.gen(function* () {
+      const { fs, page } = yield* setup;
+      yield* fs.remove(page);
+      for (const method of ["GET", "HEAD"] as const) {
+        const exit = yield* Effect.exit(
+          assetFileResponse({ path: page, forwardHtmlEscape: true }, undefined, undefined, method),
+        );
+        expect(exit._tag, method).toBe("Failure");
       }
     }).pipe(Effect.provide(layerFileResponse)),
   );

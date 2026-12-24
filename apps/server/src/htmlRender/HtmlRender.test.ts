@@ -981,4 +981,21 @@ fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
       expect(prepared).toContain(`<img src="data:image/png;base64,${Base64.encode(PNG_BYTES)}">`);
     }).pipe(Effect.provide(layerTest)),
   );
+
+  // A fragment that runs past the next `#` makes repeated `.svg#` text take quadratic time to scan.
+  it.effect("ends an SVG fragment at the next #", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const htmlRender = yield* HtmlRender.HtmlRender;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-html-images-" });
+      const svg = path.join(directory, "a.svg");
+      yield* fileSystem.writeFileString(svg, '<svg xmlns="http://www.w3.org/2000/svg"/>');
+      const page = (fragment: string) =>
+        `<style>a{background:url(${svg}${fragment})}</style><img src="${svg}${fragment}">`;
+
+      expect(yield* htmlRender.prepare(page("#one"), true)).not.toContain(svg);
+      expect(yield* htmlRender.prepare(page("#one#two"), true)).toContain(page("#one#two"));
+    }).pipe(Effect.provide(layerTest)),
+  );
 });

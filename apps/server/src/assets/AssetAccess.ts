@@ -230,6 +230,8 @@ export type ResolvedAsset =
       readonly file?: OpenMediaFile;
       readonly renderIntent?: "mcp-app" | "file-preview";
       readonly mcpAppDocumentProof?: string;
+      /** Only an inline HTML attachment can be a fullscreen HTML render. */
+      readonly htmlAttachment?: boolean;
     }
   | {
       readonly kind: "bytes";
@@ -1106,7 +1108,11 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
       ...(claims.download ? { download: true } : {}),
       ...(claims.fileName !== undefined ? { fileName: claims.fileName } : {}),
       ...(claims.mimeType !== undefined ? { mimeType: claims.mimeType } : {}),
-      ...(claims.renderIntent === "mcp-app" ? { renderIntent: "mcp-app" as const } : {}),
+      ...(claims.renderIntent === "mcp-app"
+        ? { renderIntent: "mcp-app" as const }
+        : claims.mimeType === "text/html" && !claims.download
+          ? { htmlAttachment: true }
+          : {}),
       ...(Option.isSome(mcpAppDocumentProof)
         ? { mcpAppDocumentProof: mcpAppDocumentProof.value }
         : {}),
