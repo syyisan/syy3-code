@@ -5,6 +5,7 @@ import {
   type TaskFolderError,
   MessageId,
   type ProjectId,
+  type RunId,
   WorktreeMcpFailure,
   type WorktreeMcpContinuationStatus,
   type WorktreeMcpHandoffInput,
@@ -42,6 +43,7 @@ export class WorktreeMcpService extends Context.Service<
     readonly handoff: (
       scope: McpInvocationScope,
       input: WorktreeMcpHandoffInput,
+      resumeRunId: RunId | null,
     ) => Effect.Effect<WorktreeMcpHandoffResult, WorktreeMcpFailure>;
     readonly status: (
       scope: McpInvocationScope,
@@ -165,6 +167,7 @@ const make = Effect.gen(function* () {
   const performHandoff = Effect.fn("WorktreeMcpService.performHandoff")(function* (
     scope: McpThreadInvocationScope,
     input: WorktreeMcpHandoffInput,
+    resumeRunId: RunId | null,
   ) {
     const alreadyInWorktree = (worktreePath: string) =>
       failure(
@@ -417,6 +420,7 @@ const make = Effect.gen(function* () {
                     continuation: {
                       messageId: ids.continuationMessageId,
                       text: input.continuationPrompt,
+                      ...(resumeRunId === null ? {} : { resumeRunId }),
                     },
                   }),
             })
@@ -451,16 +455,21 @@ const make = Effect.gen(function* () {
         );
 
         const bound = yield* recheckAndBind;
+        const continuationRun = bound.storedEvents.find(
+          ({ event }) => event.type === "run.created",
+        );
         const continuation: WorktreeMcpContinuationStatus =
-          input.continuationPrompt === undefined
+          input.continuationPrompt === undefined ||
+          // A Stop reached the caller first, so the prompt was left out.
+          (resumeRunId !== null && continuationRun === undefined)
             ? { status: "skipped" }
             : {
                 status: "scheduled",
-                delivery: bound.storedEvents.some(
-                  ({ event }) => event.type === "run.created" && event.payload.status !== "queued",
-                )
-                  ? "started"
-                  : "queued",
+                delivery:
+                  continuationRun?.event.type === "run.created" &&
+                  continuationRun.event.payload.status !== "queued"
+                    ? "started"
+                    : "queued",
               };
 
         yield* vcsStatusBroadcaster
@@ -524,7 +533,7 @@ const make = Effect.gen(function* () {
   });
 
   const handoff: WorktreeMcpService["Service"]["handoff"] = Effect.fn("WorktreeMcpService.handoff")(
-    function* (callerScope, input) {
+    function* (callerScope, input, resumeRunId) {
       yield* requireCapability(callerScope);
       const scope = yield* requireThreadScope(callerScope);
       // Acquire and register cleanup atomically so cancellation cannot strand the guard until restart.
@@ -539,7 +548,7 @@ const make = Effect.gen(function* () {
             );
           }
           handoffThreadsInFlight.add(scope.thread.threadId);
-          return restore(performHandoff(scope, input)).pipe(
+          return restore(performHandoff(scope, input, resumeRunId)).pipe(
             Effect.ensuring(
               Effect.sync(() => handoffThreadsInFlight.delete(scope.thread.threadId)),
             ),
