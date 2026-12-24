@@ -971,6 +971,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     const modelDirectories = new Map<string, string>([[directoryKey(session.cwd), session.cwd]]);
     const modelRefreshes = new Map<string, Deferred.Deferred<void>>();
     const modelStale = new Set<string>();
+    // The wait at a turn's end holds the event lock, so every thread pays for it: once per model.
+    const modelsWaitedFor = new Set<string>();
     const runModelRefresh = Effect.fnUntraced(function* (
       key: string,
       directory: string,
@@ -2608,13 +2610,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const directory = directoryOf(turn.input.runtimePolicy.cwd);
       const lastStep = turn.lastStep;
       let window = windowOf(turn.input.runtimePolicy.cwd, turn.input.modelSelection.model);
+      const waitKey = `${directoryKey(directory)}\n${turn.input.modelSelection.model}`;
       // Await any cold-start catalog refresh before clearing state.active so interruption keeps the turn recoverable.
       const waitedForModels =
         lastStep !== undefined &&
         window === undefined &&
         threadDisposition === "reusable" &&
-        terminal.status === "completed";
+        terminal.status === "completed" &&
+        !modelsWaitedFor.has(waitKey);
       if (waitedForModels) {
+        modelsWaitedFor.add(waitKey);
         const done = yield* startModelRefresh(directory);
         yield* Deferred.await(done).pipe(Effect.timeout("2 seconds"), Effect.ignore);
         if (state.active !== turn) return;
