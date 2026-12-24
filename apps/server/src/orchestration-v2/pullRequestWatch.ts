@@ -150,6 +150,7 @@ export function evaluatePullRequestWatch(
   // A read without a head says nothing about pushes, so it keeps the last known one.
   const headSha = detail.headSha ?? watch.headSha;
   const headMoved = watch.headSha !== null && headSha !== watch.headSha;
+  const headMovedAt = headMoved ? DateTime.formatIso(DateTime.makeUnsafe(now)) : watch.headMovedAt;
   const checksBaseline = watch.awaitingBaseline !== undefined && !headMoved;
 
   // Hosts can return no checks on read failure; preserve prior state.
@@ -332,6 +333,11 @@ export function evaluatePullRequestWatch(
     checksPending = true;
   }
 
+  const checksPendingSince =
+    checksPending && watch.checksPending !== true
+      ? DateTime.formatIso(DateTime.makeUnsafe(now))
+      : watch.checksPendingSince;
+
   const own = (detail.viewer ?? detail.author?.login)?.toLowerCase();
   const through = Date.parse(watch.remarksThrough);
   const activeAt = (remark: PullRequestComment) => remark.editedAt ?? remark.createdAt;
@@ -420,6 +426,8 @@ export function evaluatePullRequestWatch(
         }),
       checksAwaitedSince,
       checksPending,
+      ...(checksPendingSince !== undefined && { checksPendingSince }),
+      ...(headMovedAt !== undefined && { headMovedAt }),
       ...(watch.until !== undefined && { until: watch.until }),
     },
     exhausted: commentsOnly && wakes >= PULL_REQUEST_WATCH_WAKE_LIMIT,

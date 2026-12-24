@@ -15768,6 +15768,43 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+      "counts a stopped push the remote had accepted as pushed on the next status read",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const remote = yield* makeTmpDir("git-remote-");
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          yield* git(remote, ["init", "--bare"]);
+          yield* git(cwd, ["remote", "add", "origin", remote]);
+          yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+          yield* git(cwd, ["commit", "--allow-empty", "-m", "Accepted work"]);
+          // post-receive runs once the ref has moved, before the pushing side hears of it.
+          const reached = NodePath.join(remote, "reached");
+          const release = NodePath.join(remote, "release");
+          NodeChildProcess.execFileSync("mkfifo", [reached, release]);
+          NodeFS.mkdirSync(NodePath.join(remote, "hooks"), { recursive: true });
+          NodeFS.writeFileSync(
+            NodePath.join(remote, "hooks", "post-receive"),
+            `#!/bin/sh\necho reached > "${reached}"\nread _ < "${release}"\n`,
+            { mode: 0o755 },
+          );
+
+          const push = yield* Effect.forkChild(driver.pushCurrentBranch(cwd, null));
+          yield* Effect.promise(() => NodeFS.promises.readFile(reached));
+          yield* Fiber.interrupt(push);
+          yield* Effect.acquireUseRelease(
+            Effect.sync(() => NodeFS.openSync(release, "r+")),
+            (fd) => Effect.sync(() => NodeFS.writeSync(fd, "\n")),
+            (fd) => Effect.sync(() => NodeFS.closeSync(fd)),
+          );
+
+          assert.equal(yield* git(cwd, ["rev-list", "--count", "@{upstream}..HEAD"]), "1");
+          assert.equal((yield* driver.statusDetailsRemote(cwd)).aheadCount, 0);
+        }),
+    );
+
     it.effect.each([
       { move: ["switch", "--quiet", "other"], expectedBranch: true },
       { move: ["switch", "--quiet", "other"], expectedBranch: false },

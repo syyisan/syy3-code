@@ -241,6 +241,41 @@ it.effect.each([
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect("gives up on a history worker that floods stdout", () =>
+  Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    // Without the limit this is a valid answer, however long.
+    const flooding = ChildProcessSpawner.make(() =>
+      spawner.spawn(
+        ChildProcess.make(process.execPath, [
+          "-e",
+          "process.stdout.write(' '.repeat(9 * 1024 * 1024) + 'null')",
+        ]),
+      ),
+    );
+    const error = yield* ClaudeAgentSdkQueryRunner.pipe(
+      Effect.flatMap((runner) =>
+        runner.subagentModel({
+          sessionId: FORK_SESSION_ID,
+          agentId: "a1",
+          dir: "/repo",
+          environment: process.env,
+          threadId: ThreadId.make("thread-flooding-worker"),
+          providerSessionId: ProviderSessionId.make("session-flooding-worker"),
+        }),
+      ),
+      Effect.provide(
+        forkRunnerLayer.pipe(
+          Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, flooding)),
+        ),
+      ),
+      Effect.flip,
+    );
+    assert.propertyVal(error.cause, "_tag", "ProviderProbeOutputLimitError");
+    assert.propertyVal(error.cause, "stream", "stdout");
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect("forked Claude sessions keep their compaction chain", () =>
   Effect.scoped(
     Effect.gen(function* () {
