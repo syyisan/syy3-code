@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - names a file of this checkout.
+import * as NodeURL from "node:url";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -12,6 +15,8 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { markdownImageSizeKey } from "@t3tools/shared/markdownLinks";
+import { chatMarkdownImageSources } from "@t3tools/shared/markdownPipeline";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -29,12 +34,17 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as MessageMediaSizesService from "./MessageMediaSizesService.ts";
+import { messageImageFiles } from "./MessageMediaSizesService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
 const PNG_3X2 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==",
   "base64",
+);
+// Outside both the test's project and the temporary folders.
+const OUTSIDE_PNG = NodeURL.fileURLToPath(
+  new URL("../../../web/public/favicon-16x16.png", import.meta.url),
 );
 const SIZE = { width: 3, height: 2 };
 const now = DateTime.makeUnsafe("2026-12-24T00:00:00.000Z");
@@ -196,6 +206,39 @@ const sizesOf = (item: OrchestrationV2TurnItem | null | undefined) =>
       ? item.viewedImageDimensions
       : undefined;
 
+it("finds the usual image spellings under the keys the renderer looks up", () => {
+  const markdown = [
+    "![one](./shots/one.png)",
+    '![two](</tmp/my shot.png> "Title")',
+    "![three](./shots/screen\\(1\\).png)",
+    "![four](/tmp/a&amp;b.png) ![five](./a(1).jpg 'x')",
+    "[![six](./six%20b.gif)](https://example.com)",
+    '<img width="10" src="/abs/seven&amp;b.webp">',
+    "![no](./notes.txt) ![web](https://example.com/a.png)",
+  ].join("\n\n");
+  const rendered = chatMarkdownImageSources(markdown)
+    .map(markdownImageSizeKey)
+    .filter((key) => !/notes|https/.test(key));
+  assert.lengthOf(rendered, 7);
+  assert.sameMembers([...messageImageFiles(markdown, "/repo").keys()], rendered);
+});
+
+it("reads hostile replies without throwing", () => {
+  for (const opener of [
+    "![",
+    "![a](",
+    "![a](<",
+    "![a]((",
+    "![a](\\(",
+    "<img ",
+    "<img src=",
+    "> ",
+    "[",
+    "*",
+  ])
+    assert.equal(messageImageFiles(`${opener.repeat(50_000)}a.png`, "/repo").size, 0, opener);
+});
+
 it.effect("adds sizes to a stored reply and image read without touching anything else", () =>
   Effect.gen(function* () {
     const t = yield* setup;
@@ -286,9 +329,15 @@ it.effect("late sizes never overwrite a newer version of the item", () =>
 it.effect("looks up only finished, live output that names a local image", () =>
   Effect.gen(function* () {
     const t = yield* setup;
+    // Links out of the project must not be followed: a lookup alone can mount or download.
+    yield* t.fileSystem.symlink(OUTSIDE_PNG, t.path.join(t.root, "out.png"));
+    yield* t.fileSystem.symlink(t.path.dirname(OUTSIDE_PNG), t.path.join(t.root, "out"));
     yield* t.store(reply(threadA, "streaming", "![shot](./shot.png)", true));
     yield* t.store(reply(threadA, "imported", "![shot](./shot.png)"), { imported: true });
-    yield* t.store(reply(threadA, "code", "`![shot](./shot.png)`"));
+    yield* t.store(
+      reply(threadA, "outside", `![a](${OUTSIDE_PNG}) ![b](./out.png) ![c](./out/a.png)`),
+    );
+    yield* t.store(viewed(threadA, "outside-tool", OUTSIDE_PNG));
     yield* t.store(
       reply(threadA, "remote", "![a](https://example.com/a.png) ![b](//host/s/b.png)"),
     );
@@ -300,7 +349,9 @@ it.effect("looks up only finished, live output that names a local image", () =>
     yield* Queue.take(t.added);
     const lookups = new Set(yield* Queue.takeAll(t.lookups));
     assert.deepEqual(
-      [...lookups].filter((file) => file.startsWith(t.root) || file.includes("host")),
+      [...lookups].filter((file) =>
+        [t.root, "host", OUTSIDE_PNG].some((part) => file.includes(part)),
+      ),
       [t.image],
     );
     assert.isUndefined(sizesOf(yield* t.read(reply(threadA, "imported", ""))));

@@ -9,7 +9,7 @@ import {
   markdownImageSizeKey,
   viewedImageMarkdownSource,
 } from "@t3tools/shared/markdownLinks";
-import { chatMarkdownImageSources } from "@t3tools/shared/markdownPipeline";
+import { decodeMarkdownLinkEscapes } from "@t3tools/shared/markdownPipeline";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Cause from "effect/Cause";
@@ -17,11 +17,10 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
-import { HEADER_IMAGE_EXTENSIONS, readLocalImageDimensions } from "../assets/AssetAccess.ts";
+import { readLocalImageDimensions } from "../assets/AssetAccess.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -29,7 +28,49 @@ import * as ProjectStore from "./ProjectStore.ts";
 
 // Later images in a reply that embeds more size themselves as their asset URLs arrive.
 const MESSAGE_MEDIA_SIZES_MAX = 32;
+const SCANNED_MAX_CHARS = 256 * 1024;
 const READ_DEADLINE = "2 seconds";
+
+const MARKDOWN_IMAGE_PATTERN =
+  /!\[[^[\]]{0,1000}\]\([ \t]*(?:<([^<>\n]{1,1024})>|((?:\\[^\s]|\((?:\\[^\s]|[^\s()<>\\])*\)|[^\s()<>\\]){1,1024}))/g;
+const HTML_IMAGE_PATTERN = /<img\b([^<>]{1,4096})>/gi;
+const HTML_SOURCE_PATTERN = /\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+const IMAGE_EXTENSION_PATTERN = /\.(?:png|jpe?g|gif|webp)\b/i;
+
+/**
+ * Image destinations as authored. A full Markdown parse of a long table blocks the server for over
+ * a second, so this finds only the usual spellings; an image it misses just gets no size.
+ */
+function* imageDestinations(markdown: string): Generator<string> {
+  const text = markdown.slice(0, SCANNED_MAX_CHARS);
+  for (const match of text.matchAll(MARKDOWN_IMAGE_PATTERN)) yield (match[1] ?? match[2])!;
+  for (const tag of text.matchAll(HTML_IMAGE_PATTERN)) {
+    const source = HTML_SOURCE_PATTERN.exec(tag[1]!);
+    const destination = source?.[1] ?? source?.[2] ?? source?.[3];
+    if (destination) yield destination;
+  }
+}
+
+/** The local images a message embeds: their paths by the key clients look a size up with. */
+export function messageImageFiles(
+  markdown: string,
+  workspaceRoot: string,
+): ReadonlyMap<string, string> {
+  // Capped before decoding, which parses each destination.
+  const authored = new Set<string>();
+  for (const destination of imageDestinations(markdown)) {
+    if (authored.size === MESSAGE_MEDIA_SIZES_MAX) break;
+    if (IMAGE_EXTENSION_PATTERN.test(destination) && !/^https?:/i.test(destination)) {
+      authored.add(destination);
+    }
+  }
+  const files = new Map<string, string>();
+  for (const destination of [...authored].map(decodeMarkdownLinkEscapes)) {
+    const source = classifyMarkdownImageSource(destination, workspaceRoot);
+    if (source._tag === "WorkspaceFile") files.set(markdownImageSizeKey(destination), source.path);
+  }
+  return files;
+}
 
 type SizedTurnItem = Extract<
   OrchestrationV2TurnItem,
@@ -46,8 +87,12 @@ function awaitsMediaSizes(event: OrchestrationV2DomainEvent): event is SizedTurn
   if (item.status !== "completed") return false;
   switch (item.type) {
     case "assistant_message":
-      // Most replies embed no image; only those pay for the chat pipeline's parse.
-      return !item.streaming && item.mediaSizes === undefined && /!\[|<img\b/i.test(item.text);
+      return (
+        !item.streaming &&
+        item.mediaSizes === undefined &&
+        /!\[|<img\b/i.test(item.text) &&
+        IMAGE_EXTENSION_PATTERN.test(item.text)
+      );
     case "dynamic_tool":
       return (
         item.viewedImageDimensions === undefined &&
@@ -63,21 +108,10 @@ const readMessageMediaSizes = Effect.fn("MessageMediaSizes.readMessage")(functio
   markdown: string,
   workspaceRoot: string,
 ) {
-  const path = yield* Path.Path;
-  // The renderer's own parse, so escapes and theme variants key as clients see them.
-  const files = [...new Set(chatMarkdownImageSources(markdown))]
-    .flatMap((destination) => {
-      const source = classifyMarkdownImageSource(destination, workspaceRoot);
-      return source._tag === "WorkspaceFile" &&
-        HEADER_IMAGE_EXTENSIONS.has(path.extname(source.path).toLowerCase())
-        ? [{ key: markdownImageSizeKey(destination), path: source.path }]
-        : [];
-    })
-    .slice(0, MESSAGE_MEDIA_SIZES_MAX);
   const entries: Array<readonly [string, OrchestrationV2MessageMediaSizes[string]]> = [];
-  for (const file of files) {
-    const size = yield* readLocalImageDimensions({ threadId, path: file.path, workspaceRoot });
-    if (size !== null) entries.push([file.key, size]);
+  for (const [key, filePath] of messageImageFiles(markdown, workspaceRoot)) {
+    const size = yield* readLocalImageDimensions({ threadId, path: filePath, workspaceRoot });
+    if (size !== null) entries.push([key, size]);
   }
   return entries.length === 0 ? undefined : Object.fromEntries(entries);
 });

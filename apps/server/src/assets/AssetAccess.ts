@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - FileSystem has no lookup of the temporary folder.
+import * as NodeOS from "node:os";
+
 import type { AssetResource } from "@t3tools/contracts";
 import {
   AssetAttachmentNotFoundError,
@@ -64,6 +67,7 @@ import {
   leadsToForeignShare,
 } from "../workspace/foreignShareLinks.ts";
 import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
+import { realPathWithinRoots } from "../workspace/pathWithinRoots.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import { extractIcnsPng } from "./icns.ts";
@@ -436,7 +440,7 @@ const resolveCanonicalWorkspaceFileForRequest = (input: {
     Effect.orElseSucceed(() => null),
   );
 
-export const HEADER_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
+const HEADER_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 
 const readImageDimensionsFromOpenFile = (filePath: string, file: OpenMediaFile) =>
   readMediaFileHeader(filePath, file, IMAGE_DIMENSIONS_HEADER_BYTES).pipe(
@@ -546,8 +550,9 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
 );
 
 /**
- * The pixel size of an image a finished message or tool call names, or null. Refuses every file
- * `issueAssetUrl` would refuse a client asking for the same path, and reads no more of the rest.
+ * The pixel size of an image a finished message or tool call names, or null. Nobody asked to see
+ * the image yet, so beyond what `issueAssetUrl` refuses a client, it touches nothing outside the
+ * thread's folder and the temporary folders.
  */
 export const readLocalImageDimensions = Effect.fn("AssetAccess.readLocalImageDimensions")(
   function* (input: {
@@ -566,6 +571,12 @@ export const readLocalImageDimensions = Effect.fn("AssetAccess.readLocalImageDim
     ) {
       return null;
     }
+    const roots = [input.workspaceRoot, NodeOS.tmpdir()];
+    if ((yield* HostProcess.Platform) !== "win32") roots.push("/tmp");
+    const inside = yield* Effect.promise(() =>
+      realPathWithinRoots({ path, target: requestedPath, roots }),
+    );
+    if (inside === null) return null;
     const finalized = yield* finalizeAbsoluteMediaFileAsset({
       requestedPath,
       // As for a client's request, the project root only vouches for a network path.
