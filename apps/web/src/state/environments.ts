@@ -43,8 +43,7 @@ function projectEnvironmentPresentation(
 }
 
 export function useEnvironments() {
-  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
-  const networkStatus = useAtomValue(environmentCatalog.networkStatusValueAtom);
+  const isReady = useEnvironmentCatalogReady();
   const presentationById = useAtomValue(environmentPresentations.presentationsAtom);
 
   const environments = [...presentationById.entries()].map(([environmentId, presentation]) =>
@@ -52,8 +51,7 @@ export function useEnvironments() {
   );
 
   return {
-    isReady: catalog.isReady,
-    networkStatus,
+    isReady,
     environments,
     presentationById,
   };
@@ -169,6 +167,10 @@ export function useRetainedRelayEnvironments() {
   const emptied = discovery.refreshing && discovery.environments.size === 0;
   if (!emptied && seen !== discovery.environments) setSeen(discovery.environments);
   return emptied ? seen : discovery.environments;
+}
+
+export function useEnvironmentCatalogReady() {
+  return useAtomValue(environmentCatalog.catalogValueAtom, (catalog) => catalog.isReady);
 }
 
 export function useEnvironmentIdentities() {

@@ -76,6 +76,25 @@ export function sortSettledThreads<T extends SettledThreadTimestampInput & { rea
     .map(({ thread }) => thread);
 }
 
+/** Reuses the last sorted array while the input holds the same objects in the same order. */
+export function createMemoizedSettledThreadSorter<
+  T extends SettledThreadTimestampInput & { readonly id: string },
+>(): (threads: readonly T[]) => readonly T[] {
+  let last: { readonly input: readonly T[]; readonly output: readonly T[] } | undefined;
+  return (threads) => {
+    if (
+      last !== undefined &&
+      last.input.length === threads.length &&
+      last.input.every((thread, index) => thread === threads[index])
+    ) {
+      return last.output;
+    }
+    const output = sortSettledThreads(threads);
+    last = { input: threads, output };
+    return output;
+  };
+}
+
 function getFirstSortableTimestamp(...values: Array<string | null | undefined>): number | null {
   for (const value of values) {
     const timestamp = toSortableTimestamp(value ?? undefined);
