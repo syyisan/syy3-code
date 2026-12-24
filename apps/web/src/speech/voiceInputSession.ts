@@ -89,6 +89,10 @@ type SessionKey = {
   readonly cloudModel: CloudSpeechModelId | undefined;
 };
 
+// OpenAI refuses files over 25 MB, about 13.6 minutes of the WAV the environment uploads, and a
+// refused recording is lost. Finishing sooner keeps the transcript.
+const CLOUD_RECORDING_LIMIT_MS = 13 * 60_000;
+
 const SILENT_ACTIVITY: VoiceInputSessionActivity = { level: 0, preview: null };
 
 function cleanupContext({ text, selection }: DraftInput): DraftInput {
@@ -126,6 +130,7 @@ export class VoiceInputSession {
   private readonly listeners = new Set<() => void>();
   private readonly activityListeners = new Set<() => void>();
   private disposed = false;
+  private limitTimer: ReturnType<typeof setTimeout> | undefined;
   private onSpeechStatus: ((status: EnvironmentSpeechStatus) => void) | undefined;
 
   constructor(key: SessionKey) {
@@ -255,7 +260,10 @@ export class VoiceInputSession {
         return true;
       },
       onStateChange: (state) => {
+        clearTimeout(this.limitTimer);
         if (this.disposed) return;
+        if (state.phase === "recording" && key.cloudProvider)
+          this.limitTimer = setTimeout(() => void this.controller.stop(), CLOUD_RECORDING_LIMIT_MS);
         const recordingStartedAt =
           state.phase !== "recording" ? null : (this.snapshot.recordingStartedAt ?? Date.now());
         this.publish({

@@ -20,7 +20,7 @@ import {
   type SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
 
-import { act, render, stubGlobal } from "../../test/render";
+import { act, fakeTimers, render, stubGlobal } from "../../test/render";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
 import { toastManager } from "../components/ui/toast";
 import { AppRouteModal } from "../components/AppRouteModal";
@@ -1144,4 +1144,27 @@ it("cancels a persistent recording immediately on owner switch when the stored d
   await screen.rerender(<Probe ownerKey="thread-b" persistent />);
   await vi.waitFor(() => expect(mocks.voice.state.phase).toBe("idle"));
   expect(mocks.transcribeCalls).toEqual([]);
+});
+
+it.each([
+  ["finishes a cloud recording before the provider would refuse its upload", true],
+  ["leaves a local recording running", false],
+])("%s", async (_name, cloud) => {
+  setup({ destination: "env-a" });
+  if (cloud) {
+    mocks.cloudVoiceCapable.add("env-a");
+    chooseAudioDestination({
+      kind: "cloud",
+      provider: "openai",
+      environmentId: EnvironmentId.make("env-a"),
+    });
+  }
+  await using _screen = await render(<Probe />);
+  using _timers = fakeTimers();
+  await act(() => mocks.voice.start());
+  await act(() => vi.advanceTimersByTimeAsync(12 * 60_000));
+  expect(mocks.voice.state.phase).toBe("recording");
+  await act(() => vi.advanceTimersByTimeAsync(2 * 60_000));
+  expect(mocks.transcribeCalls).toEqual(cloud ? ["openai via env-a"] : []);
+  expect(mocks.committed).toHaveBeenCalledTimes(cloud ? 1 : 0);
 });

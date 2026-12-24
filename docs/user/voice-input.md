@@ -92,8 +92,9 @@ while you record; models with built-in long-form support transcribe when you sto
 
 Press the microphone in the composer, or `mod+shift+d` (`mod` is Command on
 macOS and Ctrl elsewhere). Press again, or the check mark, to finish; `Esc`
-discards the recording and keeps your draft. Recordings last up to
-five minutes. Text is inserted at the cursor or replaces the selection you had
+discards the recording and keeps your draft. There is no time limit, except that
+recordings for a cloud provider finish by themselves after 13 minutes, because
+providers refuse larger uploads. Text is inserted at the cursor or replaces the selection you had
 when recording started. In the chat composer you can keep typing, paste text, or
 mention files while you dictate; the other editors are read-only until dictation ends.
 Changes that reach the draft meanwhile are kept, and the text then goes after your
