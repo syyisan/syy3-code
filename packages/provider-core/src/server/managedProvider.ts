@@ -51,6 +51,7 @@ const FAILED_CHECK_RECHECK_DELAY = "30 seconds";
 const USAGE_STALE_AFTER_MS = Duration.toMillis("10 minutes");
 const USAGE_POLL_MAX_BACKOFF_MS = Duration.toMillis("2 hours");
 const USAGE_POLL_MAX_RETRY_AFTER_MS = Duration.toMillis("1 day");
+const NO_USAGE_POLL_DELAY = { failures: 0, nextAtMs: 0 };
 const ADVISORY_REFRESH_MS = Duration.toMillis("6 hours");
 const ADVISORY_RETRY_MS = Duration.toMillis("1 hour");
 
@@ -167,7 +168,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const recheckPendingRef = yield* Ref.make(false);
   const refreshIntervalChanges = yield* Queue.sliding<void>(1);
   const firstCheck = yield* Deferred.make<void>();
-  const usagePollRef = yield* Ref.make({ failures: 0, nextAtMs: 0 });
+  const usagePollRef = yield* Ref.make(NO_USAGE_POLL_DELAY);
   const enrichedAtMsRef = yield* Ref.make(0);
   const checkedInstallRef = yield* Ref.make<string | undefined>(undefined);
   const enrichmentFiberRef = yield* Ref.make<Fiber.Fiber<void, unknown> | null>(null);
@@ -286,61 +287,63 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
         return snapshot;
       }
     }
-    const { snapshot: nextSnapshot, generation: nextGeneration } = yield* Ref.modify(
-      snapshotStateRef,
-      (state) => {
-        const generation = input.enrichSnapshot
-          ? state.enrichmentGeneration + 1
-          : state.enrichmentGeneration;
-        // Failed reads retain limits only for the same account and original workspace.
-        const previous = state.snapshot.auth;
-        const differs = (a: string | undefined, b: string | undefined) =>
-          a !== undefined && b !== undefined && a !== b;
-        const switchedAccount =
-          (input.usageLimitsFromNotifications &&
-            probedSnapshot.auth.profileId !== previous.profileId) ||
-          differs(probedSnapshot.auth.email?.toLowerCase(), previous.email?.toLowerCase()) ||
-          (probedSnapshot.auth.workspaceId !== undefined &&
-            probedSnapshot.auth.workspaceId !== previous.workspaceId);
-        const published = state.snapshot.usageLimits;
-        const probed = probedSnapshot.usageLimits;
-        const sameNotificationProfile =
-          input.usageLimitsFromNotifications &&
-          previous.profileId !== undefined &&
-          probedSnapshot.auth.status === "authenticated";
-        const usageLimits = switchedAccount
-          ? probed
-          : (probed === undefined && published !== usageBeforeProbe) ||
-              (sameNotificationProfile && published && !published.unavailable)
-            ? published
-            : resolveUsageLimitsAfterProbe({ published, probed });
-        const workspaceId =
-          usageLimits === probedSnapshot.usageLimits ? undefined : state.snapshot.auth.workspaceId;
-        const usageAuthLabel =
-          !switchedAccount && usageLimits?.checkedAt === state.snapshot.usageLimits?.checkedAt
-            ? state.usageAuthLabel
-            : undefined;
-        const labeledProbe =
-          usageAuthLabel === undefined
-            ? probedSnapshot
-            : {
-                ...probedSnapshot,
-                auth: { ...probedSnapshot.auth, label: usageAuthLabel ?? undefined },
-              };
-        const snapshot = withUsageLimits(
-          workspaceId && !probedSnapshot.auth.workspaceId
-            ? { ...labeledProbe, auth: { ...labeledProbe.auth, workspaceId } }
-            : labeledProbe,
-          usageLimits,
-        );
-        return [
-          { snapshot, generation },
-          { snapshot, enrichmentGeneration: generation, usageAuthLabel, checked: true },
-        ] as const;
-      },
-    );
+    const {
+      snapshot: nextSnapshot,
+      generation: nextGeneration,
+      switchedAccount,
+    } = yield* Ref.modify(snapshotStateRef, (state) => {
+      const generation = input.enrichSnapshot
+        ? state.enrichmentGeneration + 1
+        : state.enrichmentGeneration;
+      // Failed reads retain limits only for the same account and original workspace.
+      const previous = state.snapshot.auth;
+      const differs = (a: string | undefined, b: string | undefined) =>
+        a !== undefined && b !== undefined && a !== b;
+      const switchedAccount =
+        (input.usageLimitsFromNotifications &&
+          probedSnapshot.auth.profileId !== previous.profileId) ||
+        differs(probedSnapshot.auth.email?.toLowerCase(), previous.email?.toLowerCase()) ||
+        (probedSnapshot.auth.workspaceId !== undefined &&
+          probedSnapshot.auth.workspaceId !== previous.workspaceId);
+      const published = state.snapshot.usageLimits;
+      const probed = probedSnapshot.usageLimits;
+      const sameNotificationProfile =
+        input.usageLimitsFromNotifications &&
+        previous.profileId !== undefined &&
+        probedSnapshot.auth.status === "authenticated";
+      const usageLimits = switchedAccount
+        ? probed
+        : (probed === undefined && published !== usageBeforeProbe) ||
+            (sameNotificationProfile && published && !published.unavailable)
+          ? published
+          : resolveUsageLimitsAfterProbe({ published, probed });
+      const workspaceId =
+        usageLimits === probedSnapshot.usageLimits ? undefined : state.snapshot.auth.workspaceId;
+      const usageAuthLabel =
+        !switchedAccount && usageLimits?.checkedAt === state.snapshot.usageLimits?.checkedAt
+          ? state.usageAuthLabel
+          : undefined;
+      const labeledProbe =
+        usageAuthLabel === undefined
+          ? probedSnapshot
+          : {
+              ...probedSnapshot,
+              auth: { ...probedSnapshot.auth, label: usageAuthLabel ?? undefined },
+            };
+      const snapshot = withUsageLimits(
+        workspaceId && !probedSnapshot.auth.workspaceId
+          ? { ...labeledProbe, auth: { ...labeledProbe.auth, workspaceId } }
+          : labeledProbe,
+        usageLimits,
+      );
+      return [
+        { snapshot, generation, switchedAccount },
+        { snapshot, enrichmentGeneration: generation, usageAuthLabel, checked: true },
+      ] as const;
+    });
     yield* Ref.set(settingsRef, nextSettings);
     yield* Ref.set(checkedInstallRef, checkedInstall);
+    if (switchedAccount) yield* Ref.set(usagePollRef, NO_USAGE_POLL_DELAY);
     if (input.retryCheckSoon !== undefined) {
       const retry = input.retryCheckSoon(nextSnapshot);
       // Wake the interval loop so its next sleep matches this check, wherever the check ran.
@@ -576,7 +579,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
         // A read that finished while this one waited leaves nothing to do.
         const { snapshot } = yield* Ref.get(snapshotStateRef);
         if (!(yield* isUsagePollDue(snapshot))) return;
+        const delay = yield* Ref.get(usagePollRef);
         const polled = yield* pollUsage(snapshot).pipe(Effect.result);
+        // An account switch during the read reset the delay; this answer is the old account's.
+        if ((yield* Ref.get(usagePollRef)) !== delay) return;
         const now = yield* Clock.currentTimeMillis;
         if (
           polled._tag === "Success" &&

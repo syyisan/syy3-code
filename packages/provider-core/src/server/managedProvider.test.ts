@@ -581,6 +581,44 @@ describe("makeManagedServerProvider", () => {
     ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
   );
 
+  it.effect("does not make a new account wait out the previous account's rate limit", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        let email = "first@example.test";
+        const polled: Array<string | undefined> = [];
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          ...noFullCheckWhenReady,
+          checkProvider: Effect.sync(() => ({
+            ...refreshedSnapshot,
+            auth: { status: "authenticated" as const, email },
+            usageLimits: weekly(0, 10),
+          })),
+          pollUsage: ({ auth }) =>
+            Effect.suspend(() => {
+              polled.push(auth.email);
+              return Effect.fail(
+                new UsagePollError({ retryAfterMs: 24 * 60 * 60_000, cause: "refused" }),
+              );
+            }),
+        });
+        yield* TestClock.adjust("1 hour");
+        yield* provider.refreshStaleUsage!("read");
+        yield* provider.refresh;
+        yield* provider.refreshStaleUsage!("read");
+        assert.deepStrictEqual(polled, ["first@example.test"]);
+
+        email = "second@example.test";
+        yield* provider.refresh;
+        yield* provider.refreshStaleUsage!("read");
+        assert.deepStrictEqual(polled, ["first@example.test", "second@example.test"]);
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(layerProviderHost({ runBackgroundWork: false }), TestClock.layer()),
+      ),
+    ),
+  );
+
   it.effect("turning health checks off stops polls for turns, not for a reader", () =>
     Effect.scoped(
       Effect.gen(function* () {
