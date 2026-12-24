@@ -220,6 +220,8 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#782 保存してあるターンの終わりを turn.terminal で決める](upstream-ledger/syy3-782.md)
 - [#92 スレッドの移動と履歴ナビゲーション](upstream-ledger/syy3-92.md)
 - [#791 引用へ移動した後の「最後へ移動」](upstream-ledger/syy3-791.md)
+- [#836 上流の移行 182 まで適用した DB の引き取り](upstream-ledger/syy3-836.md)
+- [#840 リンク、検索、ファイルの修正 26 件（区切り 3）](upstream-ledger/syy3-840-3.md)
 - [#104 バックグラウンドのコンテキスト圧縮](upstream-ledger/syy3-104.md)
 - [#93 定期タスクのゲートスクリプトと送信方式](upstream-ledger/syy3-93.md)
 
