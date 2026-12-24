@@ -532,6 +532,7 @@ type ProjectFileFailureContext = {
   readonly resolvedWorkspaceRoot?: string;
   readonly operation?: ProjectFileOperation;
   readonly operationPath?: string;
+  readonly message?: string;
   readonly cause?: unknown;
 };
 
