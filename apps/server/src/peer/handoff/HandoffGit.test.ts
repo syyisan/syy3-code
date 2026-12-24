@@ -1662,6 +1662,39 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  it.effect("checks LFS files against an only remote of any name, on a branch or detached", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, origin, outDir } = yield* repos;
+        yield* commitPointer(laptop, "asset.bin", "a");
+        yield* sh(laptop, ["push", "--quiet", "--no-verify", "origin", "main"]);
+        yield* sh(laptop, ["remote", "rename", "origin", "mine"]);
+        yield* sh(laptop, ["branch", "--unset-upstream"]);
+        const pack = (handoffId: string) => handoff.pack({ cwd: laptop, handoffId, outDir });
+
+        const named = yield* pack("lfs-named");
+        assert.isTrue(named.lfs);
+        // The peer may not have this remote, so the bundle still stands alone.
+        assert.isNull(named.baseRemoteUrl);
+        yield* sh(laptop, ["checkout", "--quiet", "--detach"]);
+        assert.isTrue((yield* pack("lfs-detached")).lfs);
+        yield* commitPointer(laptop, "asset.bin", "b");
+        const unpushed = yield* Effect.flip(pack("lfs-named-new"));
+        assert.match(unpushed.message, /Git LFS files changed here are not on the remote/);
+
+        // Pushing alone would not help where no remote can be told to be the one to compare with.
+        yield* sh(laptop, ["remote", "add", "other", origin]);
+        const several = yield* Effect.flip(pack("lfs-several"));
+        assert.match(several.message, /no remote could be chosen/);
+        yield* sh(laptop, ["remote", "remove", "other"]);
+        yield* sh(laptop, ["remote", "remove", "mine"]);
+        const none = yield* Effect.flip(pack("lfs-no-remote"));
+        assert.match(none.message, /no remote could be chosen/);
+      }),
+    ),
+  );
+
   it.effect("brings the work in a subagent's own checkout as a branch", () =>
     Effect.scoped(
       Effect.gen(function* () {

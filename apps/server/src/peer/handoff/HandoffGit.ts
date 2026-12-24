@@ -1141,6 +1141,13 @@ const make = Effect.gen(function* () {
             "This clone lacks some files in commits that are not on the remote, so they could not be checked for Git LFS files. Push the branch, then move again.",
         });
       }
+      if (remote === null) {
+        return yield* new HandoffGitStepError({
+          step: "lfs",
+          detail:
+            "This work holds Git LFS files, and no remote could be chosen to check that it has them. Add a remote named origin or check out a branch with an upstream, push the work, then move again.",
+        });
+      }
       const caveat = historyIncomplete
         ? " This partial clone also lacks some of the remote's history, so files already there may not be recognized."
         : "";
@@ -1547,6 +1554,7 @@ const make = Effect.gen(function* () {
       readonly repository: string;
       readonly snapshot: string;
       readonly remote: string | null;
+      readonly lfsRemote: string | null;
     },
     extra: Pick<HandoffExtra, "branch" | "cwd">,
     indexName: string,
@@ -1560,7 +1568,7 @@ const make = Effect.gen(function* () {
       });
       if (found.exitCode !== 0) return { ...nothing, left: "The branch no longer exists here." };
       const commit = found.stdout.trim();
-      const lfs = yield* requireLfsOnRemote(main.topLevel, commit, main.remote, [commit], {
+      const lfs = yield* requireLfsOnRemote(main.topLevel, commit, main.lfsRemote, [commit], {
         checked: [main.snapshot],
       });
       return { ...nothing, commit, lfs };
@@ -1606,7 +1614,7 @@ const make = Effect.gen(function* () {
     const lfs = yield* requireLfsOnRemote(
       topLevel,
       tip,
-      main.remote,
+      main.lfsRemote,
       [taken.tipTree, taken.indexTree, taken.tree],
       { checked: [main.snapshot] },
     );
@@ -1654,7 +1662,12 @@ const make = Effect.gen(function* () {
       yield* readConfiguredRemote(topLevel, branch),
     ]);
     const remote = baseRemote?.name ?? null;
-    const lfs = yield* requireLfsOnRemote(topLevel, tip, remote, [tipTree, indexTree, tree], {
+    // An only remote, whatever its name, says what has been pushed. The bundle does not build on
+    // it, since the peer may not have it.
+    const remotes =
+      remote === null ? (yield* out(topLevel, ["remote"])).split("\n").filter(Boolean) : [];
+    const lfsRemote = remote ?? (remotes.length === 1 ? remotes[0]! : null);
+    const lfs = yield* requireLfsOnRemote(topLevel, tip, lfsRemote, [tipTree, indexTree, tree], {
       checkout: { index: indexTree, working: tree },
     });
     const repository = yield* commonDirOf(topLevel);
@@ -1675,7 +1688,7 @@ const make = Effect.gen(function* () {
         continue;
       }
       const packed = yield* packExtra(
-        { topLevel, repository, snapshot, remote },
+        { topLevel, repository, snapshot, remote, lfsRemote },
         extra,
         `${input.handoffId}-${asked.length}`,
       ).pipe(
