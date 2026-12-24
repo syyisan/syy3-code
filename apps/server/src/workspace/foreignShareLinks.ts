@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - links must be read without following them.
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -20,22 +21,39 @@ const NT_PATH_PATTERN = /^[\\/]\?\?[\\/]/;
 // `\\?\C:\` names a local drive.
 const LOCAL_DEVICE_PREFIX_PATTERN = /^[\\/]{2}\?[\\/](?=[A-Za-z]:)/;
 
-/**
- * The first link from `from` to `target` onto a share outside `trustedRoots`, or null. Reads
- * only links: Windows sends NTLM credentials on first touch, so call this before realpath or
- * stat. `from` must be trusted or already resolved. Rejects when a link cannot be read.
- */
-export async function findForeignShareLink(input: {
+interface ShareWalk {
   readonly path: Path.Path;
-  readonly platform: NodeJS.Platform;
   readonly from: string;
   readonly target: string;
   readonly trustedRoots: ReadonlyArray<string>;
   /** A folder whose own links are trusted, and where it really is. */
   readonly linkedRoot?: { readonly written: string; readonly real: string };
-}): Promise<string | null> {
-  const { path, platform, trustedRoots, linkedRoot } = input;
-  if (platform !== "win32") return null;
+}
+
+/** What a link says, null for anything else, undefined when nothing is there. */
+type LinkText = string | null | undefined;
+/** Entries one scan already read, by path. Keep it no longer than the scan: links change. */
+export type LinkCache = Map<string, Promise<LinkText>>;
+
+// Nothing is there to follow. Any other failure leaves the path unknown.
+const undefinedWhenMissing = (error: NodeJS.ErrnoException) => {
+  if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+  throw error;
+};
+
+const readLinkText = async (candidate: string): Promise<LinkText> => {
+  const info = await NodeFSP.lstat(candidate).catch(undefinedWhenMissing);
+  return info?.isSymbolicLink() ? await NodeFSP.readlink(candidate) : info && null;
+};
+
+const readLinkTextSync = (candidate: string): LinkText => {
+  const info = NodeFS.lstatSync(candidate, { throwIfNoEntry: false });
+  return info?.isSymbolicLink() ? NodeFS.readlinkSync(candidate) : info && null;
+};
+
+/** Yields each path to read and takes what it is; returns the first link onto another share. */
+function* walkToForeignShare(input: ShareWalk): Generator<string, string | null, LinkText> {
+  const { path, trustedRoots, linkedRoot } = input;
   const segmentsBelow = (folder: string, child: string) =>
     path.relative(folder, child).split(path.sep).filter(Boolean);
 
@@ -44,17 +62,12 @@ export async function findForeignShareLink(input: {
   let links = 0;
   for (let segment = pending.shift(); segment !== undefined; segment = pending.shift()) {
     const candidate = path.join(current, segment);
-    const info = await NodeFSP.lstat(candidate).catch((error: NodeJS.ErrnoException) => {
-      // Nothing is there to follow. Any other failure leaves the path unknown.
-      if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
-      throw error;
-    });
-    if (info === null) return null;
-    if (!info.isSymbolicLink()) {
+    const written = yield candidate;
+    if (written === undefined) return null;
+    if (written === null) {
       current = candidate;
       continue;
     }
-    const written = await NodeFSP.readlink(candidate);
     const linkTarget = written.replace(LOCAL_DEVICE_PREFIX_PATTERN, "");
     // Resolved lexically, this would look like a folder of whichever root it was written in.
     if (NT_PATH_PATTERN.test(linkTarget)) return written;
@@ -78,12 +91,37 @@ export async function findForeignShareLink(input: {
   return null;
 }
 
+/**
+ * The first link from `from` to `target` onto a share outside `trustedRoots`, or null. Reads
+ * only links: Windows sends NTLM credentials on first touch, so call this before realpath or
+ * stat. `from` must be trusted or already resolved. Rejects when a link cannot be read.
+ */
+export async function findForeignShareLink(
+  input: ShareWalk & { readonly platform: NodeJS.Platform; readonly cache?: LinkCache | undefined },
+): Promise<string | null> {
+  if (input.platform !== "win32") return null;
+  const { cache } = input;
+  const read = (candidate: string) => {
+    if (cache === undefined) return readLinkText(candidate);
+    const known = cache.get(candidate);
+    if (known !== undefined) return known;
+    const reading = readLinkText(candidate);
+    cache.set(candidate, reading);
+    return reading;
+  };
+  const walk = walkToForeignShare(input);
+  let step = walk.next();
+  while (!step.done) step = walk.next(await read(step.value));
+  return step.value;
+}
+
 /** `findForeignShareLink` for Effect callers. A link that cannot be read counts as one. */
 export const leadsToForeignShare = Effect.fnUntraced(function* (input: {
   readonly from: string;
   readonly target: string;
   readonly trustedRoots: ReadonlyArray<string>;
   readonly linkedRoot?: { readonly written: string; readonly real: string };
+  readonly cache?: LinkCache | undefined;
 }) {
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
@@ -135,6 +173,7 @@ export const workspacePathLeadsToForeignShare = Effect.fnUntraced(function* (inp
   readonly target: string;
   readonly workspaceRoot: string;
   readonly canonicalRoot: string;
+  readonly cache?: LinkCache | undefined;
 }) {
   const path = yield* Path.Path;
   const relative = path.relative(input.workspaceRoot, input.target);
@@ -143,6 +182,7 @@ export const workspacePathLeadsToForeignShare = Effect.fnUntraced(function* (inp
     target: path.join(input.canonicalRoot, relative),
     trustedRoots: [input.canonicalRoot],
     linkedRoot: { written: input.workspaceRoot, real: input.canonicalRoot },
+    cache: input.cache,
   });
 });
 
@@ -156,6 +196,60 @@ const shareRootOf = (path: Path.Path, absolutePath: string): ReadonlyArray<strin
   isNetworkPath(absolutePath) && !/^\\\\[?.]\\/.test(absolutePath)
     ? [path.parse(absolutePath).root]
     : [];
+
+/** A folder the user opened, whose own links are trusted. `real` is null if it cannot be resolved. */
+interface TrustedFolder {
+  readonly written: string;
+  readonly real: string | null;
+}
+
+const resolveShown = (path: Path.Path, value: string) => withoutDevicePrefix(path.resolve(value));
+
+/** The walk that tells whether `file` leaves the shares `folder` is on, or true if it does as named. */
+function walkFromFolder(
+  path: Path.Path,
+  folder: TrustedFolder,
+  file: string,
+  namedShares: "trust" | "refuse",
+): ShareWalk | true {
+  if (NT_PATH_PATTERN.test(file)) return true;
+  const target = resolveShown(path, file);
+  const shares = [folder.written, folder.real ?? folder.written].flatMap((root) =>
+    shareRootOf(path, root),
+  );
+  if (isWithinRoot(path, folder.written, target)) {
+    if (folder.real === null) return true;
+    return {
+      path,
+      from: folder.real,
+      target: path.join(folder.real, path.relative(folder.written, target)),
+      trustedRoots: shares,
+    };
+  }
+  if (
+    namedShares === "refuse" &&
+    isNetworkPath(target) &&
+    !shares.some((share) => isWithinRoot(path, share, target))
+  ) {
+    return true;
+  }
+  return {
+    path,
+    from: path.parse(target).root,
+    target,
+    trustedRoots: [...shareRootOf(path, target), ...shares],
+  };
+}
+
+const resolveTrustedFolder = Effect.fnUntraced(function* (folder: string) {
+  const path = yield* Path.Path;
+  const written = resolveShown(path, folder);
+  const real = yield* canonicalPath(written).pipe(
+    Effect.map((resolved) => resolveShown(path, resolved)),
+    Effect.orElseSucceed(() => null),
+  );
+  return { written, real } satisfies TrustedFolder;
+});
 
 export type ProjectShareCheck = (file: string) => Effect.Effect<boolean>;
 const noShareCheck: ProjectShareCheck = () => Effect.succeed(false);
@@ -171,39 +265,11 @@ export const makeProjectShareCheck = Effect.fnUntraced(function* (
 ) {
   if ((yield* HostProcess.Platform) !== "win32") return noShareCheck;
   const path = yield* Path.Path;
-  const resolve = (value: string) => withoutDevicePrefix(path.resolve(value));
-  const workspaceRoot = resolve(projectRoot);
-  const canonicalRoot = yield* canonicalPath(workspaceRoot).pipe(
-    Effect.map(resolve),
-    Effect.orElseSucceed(() => null),
-  );
-  const projectShares = [workspaceRoot, canonicalRoot ?? workspaceRoot].flatMap((root) =>
-    shareRootOf(path, root),
-  );
+  const folder = yield* resolveTrustedFolder(projectRoot);
   const check = Effect.fnUntraced(
     function* (file: string) {
-      if (NT_PATH_PATTERN.test(file)) return true;
-      const target = resolve(file);
-      if (!isWithinRoot(path, workspaceRoot, target)) {
-        if (
-          options?.namedShares === "refuse" &&
-          isNetworkPath(target) &&
-          !projectShares.some((share) => isWithinRoot(path, share, target))
-        ) {
-          return true;
-        }
-        return yield* leadsToForeignShare({
-          from: path.parse(target).root,
-          target,
-          trustedRoots: [...shareRootOf(path, target), ...projectShares],
-        });
-      }
-      if (canonicalRoot === null) return true;
-      return yield* leadsToForeignShare({
-        from: canonicalRoot,
-        target: path.join(canonicalRoot, path.relative(workspaceRoot, target)),
-        trustedRoots: projectShares,
-      });
+      const walk = walkFromFolder(path, folder, file, options?.namedShares ?? "trust");
+      return walk === true || (yield* leadsToForeignShare(walk));
     },
     Effect.provideService(Path.Path, path),
   );
@@ -215,10 +281,10 @@ export const makeProjectShareCheck = Effect.fnUntraced(function* (
         if (!leads || warned) return Effect.void;
         warned = true;
         return Effect.logWarning(
-          canonicalRoot === null
+          folder.real === null
             ? "Skipped a project's files: its folder could not be resolved"
             : "Skipped a project's file: it may lead onto another share",
-          { project: path.basename(workspaceRoot), file: path.basename(file) },
+          { project: path.basename(folder.written), file: path.basename(file) },
         );
       }),
     );
@@ -249,3 +315,47 @@ export const entryLeadsToForeignShare = Effect.fnUntraced(function* (folder: str
   );
   return isLink && (yield* projectFileLeadsToForeignShare({ workspaceRoot: folder, target }));
 });
+
+/**
+ * Whether a path an agent sent names or leads onto a share none of `folders` is on. The folders
+ * are the ones the session may use, and one that reaches the path without leaving is enough.
+ */
+export const agentPathLeadsToForeignShare = Effect.fnUntraced(function* (input: {
+  readonly target: string;
+  readonly folders: ReadonlyArray<string>;
+}) {
+  if ((yield* HostProcess.Platform) !== "win32") return false;
+  const path = yield* Path.Path;
+  for (const folder of input.folders) {
+    const trusted = yield* resolveTrustedFolder(folder);
+    const walk = walkFromFolder(path, trusted, input.target, "refuse");
+    if (walk !== true && !(yield* leadsToForeignShare(walk))) return false;
+  }
+  return true;
+});
+
+/** `agentPathLeadsToForeignShare` for callers that cannot wait. */
+export function agentPathLeadsToForeignShareSync(input: {
+  readonly path: Path.Path;
+  readonly platform: NodeJS.Platform;
+  readonly target: string;
+  readonly folders: ReadonlyArray<string>;
+}): boolean {
+  if (input.platform !== "win32") return false;
+  const { path } = input;
+  const leads = (folder: string) => {
+    try {
+      const written = resolveShown(path, folder);
+      const real = resolveShown(path, NodeFS.realpathSync(written));
+      const walk = walkFromFolder(path, { written, real }, input.target, "refuse");
+      if (walk === true) return true;
+      const steps = walkToForeignShare(walk);
+      let step = steps.next();
+      while (!step.done) step = steps.next(readLinkTextSync(step.value));
+      return step.value !== null;
+    } catch {
+      return true;
+    }
+  };
+  return input.folders.every(leads);
+}
