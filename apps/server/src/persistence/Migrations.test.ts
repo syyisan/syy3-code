@@ -324,12 +324,12 @@ describe("runMigrations", () => {
         );
         yield* Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
-          yield* runMigrations({ toMigrationInclusive: 187 });
+          yield* runMigrations({ toMigrationInclusive: 188 });
           yield* sql`CREATE TABLE padding(value BLOB)`;
           yield* sql`INSERT INTO padding VALUES (zeroblob(${130 * MiB}))`;
-          yield* runMigrations({ toMigrationInclusive: 188 });
+          yield* runMigrations({ toMigrationInclusive: 189 });
           // Nothing left reads every row, so the next start does not read the file again.
-          yield* runMigrations({ toMigrationInclusive: 188 });
+          yield* runMigrations({ toMigrationInclusive: 189 });
         }).pipe(
           Effect.provide(NodeSqliteClient.layer({ filename })),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

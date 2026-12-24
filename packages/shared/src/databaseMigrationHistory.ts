@@ -162,6 +162,7 @@ export const migrationManifest = [
   [186, "DropUnusedNodeAndTurnItemIndexes"],
   [187, "EffectClaimIndex"],
   [188, "TurnItemUserMessageRunIndex"],
+  [189, "RunUpdatedEventIndex"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -198,7 +199,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [148, "HomeWidgets"],
   [149, "HomeWidgetInlineWorkOutput"],
   [152, "GuestShareLookupIndex"],
-  [153, "RunUpdatedEventIndex"],
   [157, "FreshContextRunIndex"],
   [160, "ProjectSettledThreadsIndex"],
   // A bucket-count table that three turn-item triggers keep, which nothing here reads.
