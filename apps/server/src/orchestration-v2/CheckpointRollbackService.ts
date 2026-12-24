@@ -45,6 +45,7 @@ import {
 import { EventSinkV2 } from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
+import { BranchHeldByWorktreeError } from "../vcs/GitVcsDriver.ts";
 import { retryIndexPublish } from "../vcs/GitVcsDriverCore.ts";
 import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -107,6 +108,7 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
 }
 
 const isCheckpointRollbackExecutionError = Schema.is(CheckpointRollbackExecutionError);
+const isBranchHeldByWorktreeError = Schema.is(BranchHeldByWorktreeError);
 const isVcsProcessExitError = Schema.is(VcsProcessExitError);
 const isCheckpointReplacedError = Schema.is(CheckpointReplacedError);
 const isCheckpointRestoreError = Schema.is(CheckpointRestoreError);
@@ -114,8 +116,9 @@ const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingErro
 
 /**
  * The message clients see when a rollback fails. Only a held Git index lock, a worktree folder in
- * use and a snapshot another home replaced get their own explanation; other reasons carry
- * internal ids or raw Git output, so they fall back to the generic message.
+ * use, a branch another worktree holds and a snapshot another home replaced get their own
+ * explanation; other reasons carry internal ids or raw Git output, so they fall back to the
+ * generic message.
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
   const message = rollbackFailureReason(error);
@@ -127,6 +130,7 @@ export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionE
 function rollbackFailureReason(error: CheckpointRollbackExecutionError): string {
   if (error.reason === "workspace-in-use") return error.message;
   if (isRuntimePolicyAboveCeilingError(error.cause)) return error.cause.message;
+  if (isBranchHeldByWorktreeError(error.cause)) return error.cause.message;
   const restoreCause = isCheckpointRestoreError(error.cause) ? error.cause.cause : undefined;
   if (isCheckpointReplacedError(restoreCause)) return restoreCause.message;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL

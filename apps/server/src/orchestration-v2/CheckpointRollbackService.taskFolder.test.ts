@@ -734,6 +734,34 @@ it.live("refuses a snapshot another home replaced, before the conversation is re
   ),
 );
 
+it.live("refuses to recreate a repository's worktree moved to a drive that is away", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, fileSystem, folders, write, read, run, taskFolder } = thread;
+      yield* thread.turn(1, write(path.join(folders.web, "a.txt"), "1"));
+      yield* thread.turn(2, write(path.join(folders.web, "a.txt"), "2"));
+      const web = taskFolder.repositories.find(({ worktreePath }) => worktreePath === folders.web)!;
+      const drive = path.join(path.dirname(web.repositoryPath), "drive");
+      const moved = path.join(drive, "moved");
+      yield* fileSystem.makeDirectory(drive);
+      yield* run(web.repositoryPath, "worktree", "move", folders.web, moved);
+      yield* run(moved, "add", "a.txt");
+      yield* fileSystem.rename(drive, `${drive}-away`);
+
+      const refused = yield* thread.rewind(1).pipe(Effect.flip);
+
+      assert.include(
+        CheckpointRollbackService.rollbackFailureClientMessage(refused),
+        "reconnect the drive",
+      );
+      assert.equal(thread.conversationRewinds(), 0);
+      yield* fileSystem.rename(`${drive}-away`, drive);
+      assert.equal(yield* run(moved, "status", "--porcelain"), "A  a.txt");
+      assert.equal(yield* read(path.join(moved, "a.txt")), "2");
+    }),
+  ),
+);
+
 it.live("puts restored folders back when a later folder's restore fails", () =>
   withThread({ projectIsRepository: true }, (thread) =>
     Effect.gen(function* () {
