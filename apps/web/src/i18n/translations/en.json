@@ -3193,6 +3193,7 @@
   "9dddd0641bbf697d": "Sidebar hidden",
   "5ff49c8addea4bf3": "Too large to copy.",
   "adc97408ec076a65": "Could not copy {count, plural, one {{count} file} other {{count} files}} to {target}",
+  "7a7045606dab25e6": "The server does not have enough disk space for this file.",
   "fc362be86e600369": "Upload rejected ({status})",
   "545070bc2b104854": "Upload failed",
   "edf351db0bb13fab": "Upload timed out",

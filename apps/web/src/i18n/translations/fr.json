@@ -3193,6 +3193,7 @@
   "9dddd0641bbf697d": "Barre latérale masquée",
   "5ff49c8addea4bf3": "Trop volumineux pour être copié.",
   "adc97408ec076a65": "Impossible de copier {count, plural, one {{count} fichier} other {{count} fichiers}} vers {target}",
+  "7a7045606dab25e6": "Le serveur n'a pas assez d'espace disque pour ce fichier.",
   "fc362be86e600369": "Envoi refusé ({status})",
   "545070bc2b104854": "Échec de l’envoi",
   "edf351db0bb13fab": "Délai d’envoi dépassé",

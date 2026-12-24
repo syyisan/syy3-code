@@ -3193,6 +3193,7 @@
   "9dddd0641bbf697d": "Barra lateral oculta",
   "5ff49c8addea4bf3": "Demasiado grande para copiarlo.",
   "adc97408ec076a65": "{count, plural, one {No se pudo copiar {count} archivo} other {No se pudieron copiar {count} archivos}} a {target}",
+  "7a7045606dab25e6": "El servidor no tiene suficiente espacio en disco para este archivo.",
   "fc362be86e600369": "Subida rechazada ({status})",
   "545070bc2b104854": "Falló la subida",
   "edf351db0bb13fab": "Se agotó el tiempo de la subida",

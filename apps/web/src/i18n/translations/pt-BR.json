@@ -3193,6 +3193,7 @@
   "9dddd0641bbf697d": "Barra lateral oculta",
   "5ff49c8addea4bf3": "Grande demais para copiar.",
   "adc97408ec076a65": "Não foi possível copiar {count, plural, one {{count} arquivo} other {{count} arquivos}} para {target}",
+  "7a7045606dab25e6": "O servidor não tem espaço em disco suficiente para este arquivo.",
   "fc362be86e600369": "Upload rejeitado ({status})",
   "545070bc2b104854": "Falha no upload",
   "edf351db0bb13fab": "O upload atingiu o tempo limite",

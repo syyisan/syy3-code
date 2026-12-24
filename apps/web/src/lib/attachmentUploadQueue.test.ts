@@ -925,6 +925,43 @@ describe("attachmentUploadQueue", () => {
     await awaitAttachmentUploads([images[3]!.id]);
   });
 
+  it("lets an upload that keeps moving run past the stall timeout", async () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    const file = makeFile("long-upload");
+    startAttachmentUpload({ environmentId: firstEnvironment, image: file });
+    await vi.waitFor(() => expect(TestXmlHttpRequest.requests).toHaveLength(1));
+    const request = TestXmlHttpRequest.requests[0]!;
+    const stallMs = request.timeout;
+    expect(stallMs).toBeGreaterThan(0);
+
+    now.mockReturnValue(1_000 + stallMs - 1);
+    request.progress(1, 3);
+    expect(request.timeout).toBe(stallMs - 1 + stallMs);
+    now.mockRestore();
+    request.complete();
+    await awaitAttachmentUploads([file.id]);
+  });
+
+  it("says so when the server has no disk space, before or during the transfer", async () => {
+    const reason = "The server does not have enough disk space for this file.";
+    const during = makeFile("full-during");
+    startAttachmentUpload({ environmentId: firstEnvironment, image: during });
+    await vi.waitFor(() => expect(TestXmlHttpRequest.requests).toHaveLength(1));
+    TestXmlHttpRequest.requests[0]!.complete(507);
+    await awaitAttachmentUploads([during.id]);
+    expect(readAttachmentUpload(during.id)).toMatchObject({ status: "failed", reason });
+
+    mocks.runAtomCommand.mockResolvedValue({
+      _tag: "Failure",
+      error: { _tag: "AttachmentUploadNoSpaceError" },
+    });
+    const before = makeFile("full-before");
+    startAttachmentUpload({ environmentId: firstEnvironment, image: before });
+    await awaitAttachmentUploads([before.id]);
+    expect(readAttachmentUpload(before.id)).toMatchObject({ status: "failed", reason });
+    expect(TestXmlHttpRequest.requests).toHaveLength(1);
+  });
+
   it("checks the HTTP origin on transport error and auto-retries after route failover, not on HTTP status rejection", async () => {
     const image = makeImage("image-stale-dns");
     const statusImage = makeImage("image-http-500");
