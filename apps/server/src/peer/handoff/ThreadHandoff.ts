@@ -687,7 +687,8 @@ const make = Effect.gen(function* () {
         }
       }
       const requested = [
-        ...(thread.movedSubagentBranches ?? []).map((branch) => ({ branch })),
+        // Earlier versions could save a name twice.
+        ...[...new Set(thread.movedSubagentBranches)].map((branch) => ({ branch })),
         ...[...checkouts].map(([cwd, branch]) => ({ cwd, branch })),
       ];
       // A retry still confirms the import it sent when the checkout is gone since.

@@ -5,6 +5,7 @@ import {
   CommandId,
   EnvironmentId,
   EventId,
+  GitRefName,
   NodeId,
   linkOriginIsFenced,
   MessageId,
@@ -1083,6 +1084,61 @@ it.live("a thread with subagent work moves to an older box, which keeps it as it
 
 it.live("an older box that knows neither groups nor subagent branches still takes the move", () =>
   movesSubagentWorkToOlderBox({ id: "group-login", name: "Login" }),
+);
+
+it.live("a branch an earlier move saved twice travels once", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const imports: Array<unknown> = [];
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          answerBefore: (input) => {
+            imports.push(input);
+            return undefined;
+          },
+        },
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      const branch = GitRefName.make("t3code/moved/abcd1234/1-sub-bisect");
+      yield* git(laptopRepo, ["branch", branch]);
+      const { thread } = yield* a.orchestrator.getThreadProjection(threadId);
+      const now = yield* DateTime.now;
+      yield* a.sink.write({
+        events: [
+          {
+            id: EventId.make("event:laptop:saved-twice"),
+            type: "thread.metadata-updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...thread, movedSubagentBranches: [branch, branch] },
+          },
+        ],
+      });
+
+      yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+      const commit = (yield* git(laptopRepo, ["rev-parse", branch])).trim();
+      expect(imports).toEqual([
+        expect.objectContaining({ subagentBranches: [{ branch, commit }] }),
+      ]);
+      const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
+      if (moved?.state !== "departed") return yield* Effect.die("the thread did not move");
+      const there = yield* idle(b.orchestrator, moved.threadId);
+      expect(there.thread.movedSubagentBranches).toEqual([branch]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
 );
 
 it.live.each([

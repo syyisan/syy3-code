@@ -1547,6 +1547,87 @@ it.effect("a client that is not a linked environment cannot import a thread", ()
   }),
 );
 
+it.effect("an import takes a repeated subagent branch once, and refuses two commits for one", () =>
+  Effect.gen(function* () {
+    const { modelSelection, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      launched: [],
+      linked: true,
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const branch = "t3code/moved/abcd1234/1-sub-bisect";
+    const other = "t3code/moved/abcd1234/2-sub-docs";
+    const [one, two] = ["1".repeat(40), "2".repeat(40)];
+    const applied: Array<unknown> = [];
+    const imported: Array<unknown> = [];
+    const importWith = (
+      subagentBranches: ReadonlyArray<{ readonly branch: string; readonly commit: string }>,
+    ) =>
+      toolkit
+        .handle("t3_thread_import", {
+          source: {
+            environmentId: EnvironmentId.make("elsewhere"),
+            threadId: ThreadId.make("thread-there"),
+            handoffId: "handoff-1",
+          },
+          projectId: ProjectId.make("project:client-target"),
+          title: "Moved",
+          modelSelection,
+          messages: [],
+          bundle: { attachmentId: "pending-bundle", branch: null, tip: one, snapshot: two },
+          subagentBranches,
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provide(
+            Layer.mergeAll(
+              dependencies,
+              Layer.mock(ThreadImportService.ThreadImportService)({
+                importThread: (input) =>
+                  Effect.sync(() => {
+                    imported.push(input.subagentBranches);
+                    return {
+                      threadId: ThreadId.make("thread:imported"),
+                      projectId: input.projectId,
+                      created: true,
+                      runId: null,
+                    };
+                  }),
+              }),
+              Layer.mock(HandoffImport.HandoffImport)({
+                applyBundle: (input) => {
+                  applied.push(input.subagentBranches);
+                  return Effect.never;
+                },
+              }),
+            ),
+          ),
+          Effect.map((results) => results.at(-1)?.result),
+        );
+
+    const distinct = [
+      { branch, commit: one },
+      { branch: other, commit: two },
+    ];
+    expect(yield* importWith([...distinct, { branch, commit: one }])).toMatchObject({
+      created: true,
+    });
+    expect(applied).toEqual([distinct]);
+    expect(imported).toEqual([distinct]);
+
+    expect(yield* importWith([...distinct, { branch, commit: two }])).toMatchObject({
+      message: expect.stringContaining(`Subagent branch ${branch} is listed twice`),
+    });
+    expect(applied).toHaveLength(1);
+    expect(imported).toHaveLength(1);
+  }),
+);
+
 it.effect(
   "an import above a lowered mode ceiling does not tell an older sender it was refused",
   () =>

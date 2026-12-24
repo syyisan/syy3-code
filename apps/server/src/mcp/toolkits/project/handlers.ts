@@ -805,6 +805,18 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               code: "invalid_request",
               message: "Subagent branches require a Git bundle.",
             });
+          const branchCommits = new Map<string, string>();
+          for (const { branch, commit } of input.subagentBranches ?? []) {
+            if ((branchCommits.get(branch) ?? commit) !== commit)
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: `Subagent branch ${branch} is listed twice with different commits.`,
+              });
+            branchCommits.set(branch, commit);
+          }
+          const subagentBranches =
+            input.subagentBranches &&
+            Array.from(branchCommits, ([branch, commit]) => ({ branch, commit }));
           if (input.worktreePath !== undefined && input.bundle !== undefined)
             return yield* new OrchestratorMcpFailure({
               code: "invalid_request",
@@ -851,7 +863,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   handoffId: input.source.handoffId,
                   fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
                   bundle,
-                  subagentBranches: input.subagentBranches,
+                  subagentBranches,
                   uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
                 });
           // A moved thread keeps its group only where Thread groups is on.
@@ -859,6 +871,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           return yield* imports
             .importThread({
               ...moved,
+              ...(subagentBranches === undefined ? {} : { subagentBranches }),
               ...(scope.threadGroups === true && group !== undefined ? { group } : {}),
               ...(worktreePath === undefined ? {} : { worktreePath }),
               runtimeMode: offeredMode,
