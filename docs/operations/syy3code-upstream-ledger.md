@@ -223,6 +223,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#840 入力の消失と、固まる・止まる不具合（区切り 1）](upstream-ledger/syy3-840-1.md)
 - [#840 操作できない不具合の前半（区切り 2）](upstream-ledger/syy3-840-2.md)
 - [#840 操作できない不具合の後半（区切り 3）](upstream-ledger/syy3-840-3.md)
+- [#840 差分のコピー（区切り 4）](upstream-ledger/syy3-840-4.md)
 - [#104 バックグラウンドのコンテキスト圧縮](upstream-ledger/syy3-104.md)
 - [#93 定期タスクのゲートスクリプトと送信方式](upstream-ledger/syy3-93.md)
 
