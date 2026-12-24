@@ -6594,7 +6594,6 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  ++b / apps / server / src / orchestration - v2 / Adapters / CodexAdapterV2.ts;
   // regression: #45895 with no effort selected, Codex fell back to config.toml's effort (`none`)
   it.effect("runs an unselected effort at the catalog default on thread/start and turn/start", () =>
     Effect.scoped(
@@ -17824,12 +17823,14 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             '+++ "b//w/d.ts"',
             "@@",
             'diff --git "a//w/e.ts" "b//w/e.ts"',
+            "deleted file mode 100644",
             '--- "a//w/e.ts"',
             "+++ /dev/null",
             "@@ -1,1 +0,0 @@",
             "-gone",
             "\\ No newline at end of file",
             'diff --git "a//w/a.ts" "b//w/a.ts"',
+            "new file mode 100644",
             "--- /dev/null",
             '+++ "b//w/a.ts"',
             "@@ -0,0 +1,1 @@",
@@ -17887,11 +17888,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         assert.deepEqual(diffStrs, [
           [
             'diff --git "a//w/odd\\aname.txt" "b//w/odd\\aname.txt"',
+            "new file mode 100644",
             "--- /dev/null",
             '+++ "b//w/odd\\aname.txt"',
             "@@ -0,0 +1,1 @@",
             "+hello",
             'diff --git "a//w/z-normal.txt" "b//w/z-normal.txt"',
+            "new file mode 100644",
             "--- /dev/null",
             '+++ "b//w/z-normal.txt"',
             "@@ -0,0 +1,1 @@",
@@ -17933,6 +17936,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         assert.deepEqual(diffStrs, [
           [
             'diff --git "a//w/note.patch" "b//w/note.patch"',
+            "new file mode 100644",
             "--- /dev/null",
             '+++ "b//w/note.patch"',
             "@@ -0,0 +1,4 @@",
@@ -17985,9 +17989,11 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             '+++ "b//w/d.ts"',
             "@@",
             'diff --git "a//w/empty.ts" "b//w/empty.ts"',
+            "new file mode 100644",
             "--- /dev/null",
             '+++ "b//w/empty.ts"',
             'diff --git "a//w/gone.ts" "b//w/gone.ts"',
+            "deleted file mode 100644",
             '--- "a//w/gone.ts"',
             "+++ /dev/null",
             "",

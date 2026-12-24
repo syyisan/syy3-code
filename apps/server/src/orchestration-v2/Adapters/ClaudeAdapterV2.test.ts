@@ -10647,7 +10647,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
-  ++b / apps / server / src / orchestration - v2 / Adapters / ClaudeAdapterV2.ts;
   it.effect("completes a turn after the resume dialog without a failed tool row", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;
