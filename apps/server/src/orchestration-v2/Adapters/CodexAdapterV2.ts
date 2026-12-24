@@ -10398,7 +10398,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ],
                 threadId,
               });
-              activeTurn.lastAcceptedSteer = turnInput.message;
+              // A finished task's notice is not the user's input, so their prompt still drives Tab suggestions.
+              if (turnInput.message.delegatedCompletion === undefined) {
+                activeTurn.lastAcceptedSteer = turnInput.message;
+              }
               if (unsentNotes.length > 0) {
                 yield* Ref.update(additionalContextByThread, (current) => {
                   const next = new Map(current);
