@@ -115,6 +115,21 @@ export function attachTimelineViewport(
     emit({ source: "wheel", direction: event.deltaY < 0 ? "up" : "down" });
   };
   const handleTouchMove = () => emit({ source: "touch" });
+  // A text selection dragged past the viewport's edge scrolls it with no wheel, key or touch
+  // event, so that scroll counts while the mouse button that started the selection is held.
+  let mouseHeld = false;
+  const releaseMouse = () => {
+    mouseHeld = false;
+  };
+  const selectingText = () => {
+    const selection = doc.getSelection();
+    return (
+      mouseHeld &&
+      selection !== null &&
+      !selection.isCollapsed &&
+      scrollNode.contains(selection.anchorNode)
+    );
+  };
   // Scrollbar drags produce no wheel/touch events. The scroll node's own padding
   // also targets it, so only a press at its trailing edge counts.
   const handlePointerDown = (event: PointerEvent) => {
@@ -123,6 +138,7 @@ export function attachTimelineViewport(
       event.button === 1 &&
       isElementOfAnyWindow(event.target) &&
       !event.target.closest("a[href]");
+    mouseHeld = event.button === 0 && event.pointerType === "mouse";
     emit({
       source: "pointer",
       onScrollbar:
@@ -179,7 +195,7 @@ export function attachTimelineViewport(
         height: scrollNode.scrollHeight,
         programmatic: programmaticHolds > 0,
       }) &&
-      (middleScrollPending || frameHasInput()) &&
+      (middleScrollPending || selectingText() || frameHasInput()) &&
       // LegendList updates its scroll state on the next animation frame.
       resolveTimelineIsAtEnd({
         contentLength: scrollNode.scrollHeight,
@@ -214,6 +230,8 @@ export function attachTimelineViewport(
   view.addEventListener("pointerdown", cancelMiddleScroll, true);
   view.addEventListener("pointercancel", cancelMiddleScroll, true);
   view.addEventListener("blur", cancelMiddleScroll);
+  view.addEventListener("pointerup", releaseMouse, true);
+  view.addEventListener("pointercancel", releaseMouse, true);
   const unregisterKeyDown = registerCommands({}, { observe: handleKeyDown, view });
   return {
     scrollNode,
@@ -249,6 +267,8 @@ export function attachTimelineViewport(
       view.removeEventListener("pointerdown", cancelMiddleScroll, true);
       view.removeEventListener("pointercancel", cancelMiddleScroll, true);
       view.removeEventListener("blur", cancelMiddleScroll);
+      view.removeEventListener("pointerup", releaseMouse, true);
+      view.removeEventListener("pointercancel", releaseMouse, true);
       unregisterKeyDown();
     },
   };

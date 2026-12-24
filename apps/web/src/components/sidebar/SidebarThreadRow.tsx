@@ -1644,7 +1644,10 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
             >
               {GROUP_RAIL_START.map((start, depth) =>
                 groupRails & (1 << depth) ? (
-                  <span key={start} className={cn("absolute inset-y-0 w-px bg-current", start)} />
+                  <span
+                    key={start}
+                    className={cn("absolute inset-y-0 border-s border-current", start)}
+                  />
                 ) : null,
               )}
               {/* Meets the middle of the title line in both row heights. */}

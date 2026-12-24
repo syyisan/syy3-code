@@ -322,14 +322,23 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   );
 });
 
-export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
+export const SidebarChromeFooter = memo(function SidebarChromeFooter({
+  isElectron,
+}: {
+  isElectron: boolean;
+}) {
   return (
     <SidebarFooter>
-      <SidebarHostPressureWarning />
-      <SidebarProviderUpdatePill />
-      <SidebarUpdateDeprecationWarning />
-      <SidebarUpdateArchitectureWarning />
-      <SidebarUtilityMenu />
+      {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
+      <div className="-mb-1 flex flex-col gap-2 empty:hidden">
+        <SidebarHostPressureWarning />
+        <SidebarProviderUpdatePill />
+        <SidebarUpdateDeprecationWarning />
+        <SidebarUpdateArchitectureWarning />
+      </div>
+      <div className={cn(isElectron && "drag-region")}>
+        <SidebarUtilityMenu />
+      </div>
     </SidebarFooter>
   );
 });
