@@ -7,6 +7,7 @@ import {
   hideHostPressure,
   shownHostPressureKinds,
 } from "@t3tools/client-runtime/host-pressure-dismissals";
+import { hostReportsMoveBlockers, threadCanMoveNow } from "@t3tools/client-runtime/state/peerLinks";
 import {
   type EnvironmentId,
   HOST_PRESSURE_KINDS,
@@ -25,11 +26,14 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { APP_BASE_NAME } from "~/branding";
 import { formatBytes } from "../../lib/formatBytes";
 import { useQuietThreadShell, useServerConfigs } from "../../state/entities";
+import { peerLinkEnvironment } from "../../state/peerLinks";
 import { environmentHostPressureAtom, environmentPresentations } from "../../state/presentation";
+import { useEnvironmentQuery } from "../../state/query";
+import { canMoveThreadsAtom, openThreadHandoffDialog } from "../../state/threadHandoff";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { useForceStopThread } from "../chat/useForceStopThread";
 import { Button, InlineButton } from "../ui/button";
-import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
+import { Popover, PopoverClose, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 type GT = ReturnType<typeof useGT>;
@@ -274,6 +278,19 @@ function HostPressureAgentRow(props: {
   const threadRef = threadId === null ? null : scopeThreadRef(props.environmentId, threadId);
   const thread = useQuietThreadShell(threadRef);
   const forceStop = useForceStopThread(props.environmentId);
+  const reportsBlockers = hostReportsMoveBlockers(useServerConfigs().get(props.environmentId));
+  const threadCanMove =
+    useAtomValue(canMoveThreadsAtom(props.environmentId)) &&
+    reportsBlockers &&
+    thread !== null &&
+    threadCanMoveNow(thread);
+  // Rows mount only while the notice is open, so nothing is asked in the background.
+  const links = useEnvironmentQuery(
+    threadCanMove
+      ? peerLinkEnvironment.names({ environmentId: props.environmentId, input: {} })
+      : null,
+  );
+  const canMove = threadCanMove && (links.data?.links.length ?? 0) > 0;
   const name =
     thread?.title ??
     (threadId === null ? gt("{agent} (shared)", { agent: props.agent.agent }) : props.agent.agent);
@@ -298,6 +315,14 @@ function HostPressureAgentRow(props: {
       <span className="shrink-0 text-muted-foreground tabular-nums">
         {hostPressureAgentUsage(gt, props.agent, props.rankedBy)}
       </span>
+      {threadRef !== null && canMove ? (
+        <PopoverClose
+          render={<InlineButton tone="muted" />}
+          onClick={() => openThreadHandoffDialog(threadRef)}
+        >
+          <T>Move</T>
+        </PopoverClose>
+      ) : null}
       {threadId !== null && forceStop.canForceStop ? (
         <InlineButton
           tone="muted"

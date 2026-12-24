@@ -312,6 +312,7 @@ export const make = Effect.gen(function* () {
       ...(desktopAppUpdate ? { desktopAppUpdate: true, desktopAppChannelSwitch: true } : {}),
       serverBrowser: true,
       peerLinks: true,
+      threadHandoffBlocked: true,
       threadGroups: true,
       agentTools: true,
       mcpModeLimitHeader: true,
