@@ -179,6 +179,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#431 Claude Opus 5.6 と Sonnet 5.6](upstream-ledger/431.md)
 - [#433 画面共有のマスク（配信モード）](upstream-ledger/433.md)
 - [#434 サイドバーのプロジェクト・スレッドを環境ごとに絞り込めるようにする](upstream-ledger/434.md)
+- [#435 負荷の高いマシンから重いスレッドを移す提案](upstream-ledger/syy3-435.md)
 - [#420 画面側の性能（差分、パレット、プロジェクトの一覧）](upstream-ledger/syy3-420-web.md)
 - [#436 デスクトップ通知を減らす設定と、プッシュの中止](upstream-ledger/436.md)
 - [#451 更新が保留の間の単独のサーバーの起動](upstream-ledger/451.md)

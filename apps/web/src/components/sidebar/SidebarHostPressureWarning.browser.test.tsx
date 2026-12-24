@@ -243,6 +243,7 @@ describe("SidebarHostPressureWarning", () => {
     ["a subagent still works after the turn", { pendingBackgroundTasks: [{ kind: "subagent" }] }],
     ["it is archived", { archivedAt: "2026-01-01T00:00:00.000Z" }],
     ["a move is under way", { handoff: { state: "departing" } }],
+    ["its link's limit still applies", { source: { linkOrigin: { access: "auto-edit" } } }],
   ])("does not offer Move while %s, which the server refuses", async (_, blocked) => {
     using _thread = showThread(blocked);
     setup({ cups: { memory: "severe" } });
