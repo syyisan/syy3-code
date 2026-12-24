@@ -251,6 +251,38 @@ describe("FileBrowserPanel", () => {
     await vi.waitFor(() => expect(onOpenFile).toHaveBeenCalledWith("./~/notes.txt", "preview"));
   });
 
+  it("Cmd/Ctrl+F focuses the file search on a non-Latin keyboard layout", async () => {
+    await using _screen = await render(
+      <FileBrowserPanel
+        environmentId={EnvironmentId.make("env-files")}
+        cwd="/repo-find-shortcut-layout"
+        projectName="repo"
+        selectedPath={null}
+        selectedPathRevealId={0}
+        onOpenFile={() => {}}
+        workspaceMutationId={null}
+      />,
+    );
+    const refresh = page.getByRole("button", { name: "Refresh workspace files" });
+    await expect.element(refresh).toBeVisible();
+    refresh.element().focus();
+
+    const isMac = isMacPlatform(navigator.platform);
+    // A Russian layout's physical F key reports "а".
+    refresh.element().dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "а",
+        code: "KeyF",
+        metaKey: isMac,
+        ctrlKey: !isMac,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+
+    await expect.element(page.getByRole("searchbox", { name: "Search repo files" })).toHaveFocus();
+  });
+
   it("keeps an expanded folder open when a very large listing rebuilds the tree", async () => {
     using _listing = withDirectoryListing(entries);
     const renderPanel = () => (
