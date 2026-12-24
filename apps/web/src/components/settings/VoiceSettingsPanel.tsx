@@ -146,13 +146,12 @@ import { SpeechLanguageSelect } from "./SpeechLanguageSelect";
 import { filterSpeechModels, type SpeechModelSort } from "./speechModelBrowser";
 import { AdvancedSettings } from "./AdvancedSettings";
 import {
+  DeviceEditorLock,
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
-  SettingsInertControl,
   SettingsPageContainer,
   SettingsRow,
   SettingsSearchTarget,
   SettingsSection,
-  useSettingsControlLock,
 } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
@@ -545,17 +544,6 @@ function DictionaryEditor(props: {
         </ul>
       ) : null}
     </>
-  );
-}
-
-/** Device-saved editor content, locked with the reason its row shows while a project is selected. */
-function DeviceEditorLock({ children }: { children: ReactNode }) {
-  const { reason } = useSettingsControlLock({ devicePreference: true });
-  if (reason === undefined) return children;
-  return (
-    <SettingsInertControl reason={reason} className="block w-full">
-      {children}
-    </SettingsInertControl>
   );
 }
 
@@ -1577,7 +1565,6 @@ export function VoiceSettingsPanel() {
         <SettingsRow
           {...setting("voice-transcription-destination")}
           title={gt("Transcribe with")}
-          devicePreference
           description={
             destination.environmentId && chosenUnsupported
               ? gt("{label} can’t transcribe audio locally. Choose another destination.", {
@@ -1587,135 +1574,140 @@ export function VoiceSettingsPanel() {
           }
           control={
             <div className="flex w-full min-w-0 items-center gap-1.5 @min-[32rem]/settings-row:w-auto">
-              <Select
-                value={destinationValue}
-                onValueChange={(value) => {
-                  if (!value) return;
-                  const cloud = cloudChoices.find((choice) => choice.value === value);
-                  if (cloud) {
-                    setPendingCloud({
-                      environmentId: cloud.environment.environmentId,
-                      provider: cloud.provider,
-                    });
-                    return;
-                  }
-                  setPendingCloud(null);
-                  const chosen = environmentChoices.find((choice) => choice.value === value);
-                  if (value === OFF) chooseAudioDestination(null);
-                  else if (value === DEVICE) chooseAudioDestination({ kind: "device" });
-                  else if (chosen)
-                    chooseAudioDestination({
-                      kind: "environment",
-                      environmentId: chosen.environment.environmentId,
-                    });
-                }}
-              >
-                <SelectTrigger
-                  size="sm"
-                  aria-label={gt("Transcribe with")}
-                  className="min-w-0 @min-[32rem]/settings-row:w-auto @min-[32rem]/settings-row:max-w-72"
+              {/* The key beside it belongs to the environment, so it stays usable in a project. */}
+              <DeviceEditorLock className="flex w-full min-w-0 @min-[32rem]/settings-row:w-auto">
+                <Select
+                  value={destinationValue}
+                  onValueChange={(value) => {
+                    if (!value) return;
+                    const cloud = cloudChoices.find((choice) => choice.value === value);
+                    if (cloud) {
+                      setPendingCloud({
+                        environmentId: cloud.environment.environmentId,
+                        provider: cloud.provider,
+                      });
+                      return;
+                    }
+                    setPendingCloud(null);
+                    const chosen = environmentChoices.find((choice) => choice.value === value);
+                    if (value === OFF) chooseAudioDestination(null);
+                    else if (value === DEVICE) chooseAudioDestination({ kind: "device" });
+                    else if (chosen)
+                      chooseAudioDestination({
+                        kind: "environment",
+                        environmentId: chosen.environment.environmentId,
+                      });
+                  }}
                 >
-                  <SelectValue>
-                    <span className="flex min-w-0 items-center gap-2">
-                      {destination.device ? (
-                        <LaptopIcon aria-hidden className="size-4" />
-                      ) : destination.cloudProvider ? (
-                        <CloudSpeechLogo provider={destination.cloudProvider} />
-                      ) : destination.environmentId ? (
-                        <MonitorIcon aria-hidden className="size-4" />
-                      ) : (
-                        <MicOffIcon aria-hidden className="size-4" />
-                      )}
-                      <span className="truncate">
+                  <SelectTrigger
+                    size="sm"
+                    aria-label={gt("Transcribe with")}
+                    className="min-w-0 @min-[32rem]/settings-row:w-auto @min-[32rem]/settings-row:max-w-72"
+                  >
+                    <SelectValue>
+                      <span className="flex min-w-0 items-center gap-2">
                         {destination.device ? (
-                          appleSpeechLabel
-                        ) : destination.cloudProvider ? (
-                          <T>
-                            <Var>{CLOUD_SPEECH_LABELS[destination.cloudProvider]}</Var>
-                            <span className="text-muted-foreground">
-                              {" "}
-                              via{" "}
-                              <Var>{chosenEnvironment?.label ?? gt("unavailable environment")}</Var>
-                            </span>
-                          </T>
-                        ) : destination.environmentId ? (
-                          (chosenEnvironment?.label ?? gt("Chosen environment (unavailable)"))
-                        ) : (
-                          gt("Off")
-                        )}
-                      </span>
-                    </span>
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  <SelectItem value={OFF}>
-                    <span className="flex items-center gap-2">
-                      <MicOffIcon aria-hidden className="size-4" />
-                      <T>Off</T>
-                    </span>
-                  </SelectItem>
-                  {(appleSpeechAvailable || destination.device) && (
-                    <SelectGroup>
-                      <SelectGroupLabel>
-                        <T>On this Mac</T>
-                      </SelectGroupLabel>
-                      <SelectItem value={DEVICE}>
-                        <span className="flex items-center gap-2">
                           <LaptopIcon aria-hidden className="size-4" />
-                          {appleSpeechLabel}
+                        ) : destination.cloudProvider ? (
+                          <CloudSpeechLogo provider={destination.cloudProvider} />
+                        ) : destination.environmentId ? (
+                          <MonitorIcon aria-hidden className="size-4" />
+                        ) : (
+                          <MicOffIcon aria-hidden className="size-4" />
+                        )}
+                        <span className="truncate">
+                          {destination.device ? (
+                            appleSpeechLabel
+                          ) : destination.cloudProvider ? (
+                            <T>
+                              <Var>{CLOUD_SPEECH_LABELS[destination.cloudProvider]}</Var>
+                              <span className="text-muted-foreground">
+                                {" "}
+                                via{" "}
+                                <Var>
+                                  {chosenEnvironment?.label ?? gt("unavailable environment")}
+                                </Var>
+                              </span>
+                            </T>
+                          ) : destination.environmentId ? (
+                            (chosenEnvironment?.label ?? gt("Chosen environment (unavailable)"))
+                          ) : (
+                            gt("Off")
+                          )}
                         </span>
-                      </SelectItem>
-                    </SelectGroup>
-                  )}
-                  {environmentChoices.length > 0 && (
-                    <SelectGroup>
-                      <SelectGroupLabel>
-                        <T>On an environment</T>
-                      </SelectGroupLabel>
-                      {environmentChoices.map(({ environment, value }) => (
-                        <SelectItem key={value} value={value}>
-                          <span className="flex items-center gap-2">
-                            <MonitorIcon aria-hidden className="size-4" />
-                            {environment.label}
-                          </span>
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  )}
-                  {cloudGroups.map(({ environment, choices }) => (
-                    <SelectGroup key={environment.environmentId}>
-                      <SelectGroupLabel>
-                        <T>
-                          Cloud via <Var>{environment.label}</Var>
-                        </T>
-                      </SelectGroupLabel>
-                      {choices.map(({ value, provider }) => (
-                        <SelectItem
-                          key={value}
-                          value={value}
-                          aria-label={gt("{provider} via {environment}", {
-                            provider: CLOUD_SPEECH_LABELS[provider],
-                            environment: environment.label,
-                          })}
-                        >
-                          <span className="flex items-center gap-2">
-                            <CloudSpeechLogo provider={provider} />
-                            {CLOUD_SPEECH_LABELS[provider]}
-                          </span>
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  ))}
-                  {destination.environmentId &&
-                  (!chosenEnvironment ||
-                    (destination.cloudProvider &&
-                      !cloudChoices.some((option) => option.value === destinationValue))) ? (
-                    <SelectItem value={destinationValue}>
-                      <T>Chosen environment (unavailable)</T>
+                      </span>
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    <SelectItem value={OFF}>
+                      <span className="flex items-center gap-2">
+                        <MicOffIcon aria-hidden className="size-4" />
+                        <T>Off</T>
+                      </span>
                     </SelectItem>
-                  ) : null}
-                </SelectPopup>
-              </Select>
+                    {(appleSpeechAvailable || destination.device) && (
+                      <SelectGroup>
+                        <SelectGroupLabel>
+                          <T>On this Mac</T>
+                        </SelectGroupLabel>
+                        <SelectItem value={DEVICE}>
+                          <span className="flex items-center gap-2">
+                            <LaptopIcon aria-hidden className="size-4" />
+                            {appleSpeechLabel}
+                          </span>
+                        </SelectItem>
+                      </SelectGroup>
+                    )}
+                    {environmentChoices.length > 0 && (
+                      <SelectGroup>
+                        <SelectGroupLabel>
+                          <T>On an environment</T>
+                        </SelectGroupLabel>
+                        {environmentChoices.map(({ environment, value }) => (
+                          <SelectItem key={value} value={value}>
+                            <span className="flex items-center gap-2">
+                              <MonitorIcon aria-hidden className="size-4" />
+                              {environment.label}
+                            </span>
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    )}
+                    {cloudGroups.map(({ environment, choices }) => (
+                      <SelectGroup key={environment.environmentId}>
+                        <SelectGroupLabel>
+                          <T>
+                            Cloud via <Var>{environment.label}</Var>
+                          </T>
+                        </SelectGroupLabel>
+                        {choices.map(({ value, provider }) => (
+                          <SelectItem
+                            key={value}
+                            value={value}
+                            aria-label={gt("{provider} via {environment}", {
+                              provider: CLOUD_SPEECH_LABELS[provider],
+                              environment: environment.label,
+                            })}
+                          >
+                            <span className="flex items-center gap-2">
+                              <CloudSpeechLogo provider={provider} />
+                              {CLOUD_SPEECH_LABELS[provider]}
+                            </span>
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    ))}
+                    {destination.environmentId &&
+                    (!chosenEnvironment ||
+                      (destination.cloudProvider &&
+                        !cloudChoices.some((option) => option.value === destinationValue))) ? (
+                      <SelectItem value={destinationValue}>
+                        <T>Chosen environment (unavailable)</T>
+                      </SelectItem>
+                    ) : null}
+                  </SelectPopup>
+                </Select>
+              </DeviceEditorLock>
               {destination.cloudProvider &&
                 chosenEnvironment &&
                 (canManageKey || destination.cloudProvider === "openrouter") && (
