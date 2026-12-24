@@ -4452,7 +4452,6 @@
   "767ee404e18c27cf": "Con un servidor SSH (no Tailscale SSH), añade la clave pública del ordenador donde se ejecuta tu editor a {file} en el host.",
   "41370dc3adaf8287": "Ningún servidor SSH escucha en el puerto 22 en una dirección accesible desde otros equipos.",
   "0b68788e32ce25e9": "Tailscale no está en ejecución, así que el host no tiene un nombre de tailnet que ofrecer.",
-  "095cc989ec10d2aa": "Tailscale está en ejecución sin MagicDNS, así que el host no tiene un nombre de tailnet que ofrecer. Activa MagicDNS en la consola de administración de Tailscale.",
   "e110d5eec08b747e": "Tailscale SSH está desactivado.",
   "7521ddc18dc16159": "Tailscale SSH no puede ejecutarse en un host Windows, así que hace falta OpenSSH Server.",
   "42c569e5ab5e2080": "Ruta SSH encontrada: {host}. Ya puedes abrir este proyecto en tu editor.",
@@ -6177,7 +6176,6 @@
   "4333d220c55ba5e4": "Falló la consulta al espacio de trabajo.",
   "422c1671dfcfe474": "''{path}'' no existe.",
   "20194b81e50497ad": "No se puede cargar la carpeta.",
-  "4d36ce6cf7741341": "Preparando la descarga del archivo…",
   "0d50b5bfe7151ece": "No se pudo descargar el archivo",
   "0061fff77e36bd4f": "No se pudo acceder al servidor.",
   "04dfdd46e3dd4a2e": "Algo salió mal. Vuelve a intentarlo.",
@@ -6274,7 +6272,6 @@
   "9d82ebf35bfb4043": "Aquí no ha pasado nada todavía.",
   "b5ddadeb0810688c": "Estado",
   "93c1fc19d9bf1db0": "Participación",
-  "d5a8b335d88b65bc": "{hidden} ocultos",
   "2160067266a61dd8": "Cualquiera",
   "cd4ec4acf33c65b9": "{count, plural, one {{count} etiqueta} other {{count} etiquetas}}",
   "bfd20acb8b7dee6b": "Cualquiera",
@@ -11458,8 +11455,23 @@
   "737f811fb42ce78d": "Entradas del {label}",
   "30dbd0a74751e1f8": "diccionario",
   "13602504d338b625": [
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
-    { "t": "span", "i": 2, "c": [" a través de ", { "i": 3, "k": "_gt_value_3", "v": "v" }] }
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " a través de ",
+        {
+          "i": 3,
+          "k": "_gt_value_3",
+          "v": "v"
+        }
+      ]
+    }
   ],
   "b40530f69ea80ffa": "perdón",
   "c9e6b93595bb24f0": "voz habla limpieza perdón olvida eso corregir error",
@@ -14110,6 +14122,22 @@
   "fbc459a7d34b4986": "En cola",
   "7f62a49b219003ce": "Entrega",
   "86483cadbf3ff97f": "Solo funciona con acceso completo. En cualquier otro modo, la ejecución falla.",
+  "ff53ef54b5e598e6": "{appName} en {host} devolvió un error",
+  "1909260bbe860a37": "Vuelve a intentarlo. Si sigue fallando, reinicia {appName} en {host}.",
+  "e6515b7fdce858fd": "Si eso no ayuda, copia el diagnóstico y busca el ID de traza en el registro de {appName} en {host}.",
+  "af86f4d50d502f0b": "{error} {count, plural, one {{count} proyecto más no se pudo buscar.} other {{count} proyectos más no se pudieron buscar.}}",
+  "762c4cddf4a29acb": [
+    "No se pudo completar la búsqueda de «",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "»"
+  ],
+  "9eed6b8050b41f7a": "Ninguna pull request cargada hasta ahora coincide. Carga más pull requests para buscar en las más antiguas o prueba con menos palabras.",
+  "6df97d753d16fa67": "{hidden, plural, one {{hidden} oculto} other {{hidden} ocultos}}",
+  "295bd730779b047f": "Descargando el archivo…",
   "c16fdf82127754c1": "Acceso del agente 24 h",
   "7fa3bb0cb95be789": "Oculto para el agente",
   "5bb17c812e043f8d": "Cuando un agente consulta los límites de uso, se vuelven a leer si la última lectura fue hace al menos estos minutos.",
@@ -14120,5 +14148,6 @@
   "8eecc506fc74d085": "Actualizar el uso periódicamente",
   "1e29e5c97d73c8eb": "Intervalo de actualización de uso para agentes",
   "bc3f191764da4bf1": "límites de uso cuota agente releer espera minutos",
-  "169640874766a9b7": "límites de uso cuota automático segundo plano sondeo temporizador"
+  "169640874766a9b7": "límites de uso cuota automático segundo plano sondeo temporizador",
+  "095cc989ec10d2aa": "Tailscale está en ejecución sin MagicDNS, así que el host no tiene un nombre de tailnet que ofrecer. Activa MagicDNS en la consola de administración de Tailscale."
 }

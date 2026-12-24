@@ -344,6 +344,11 @@ export interface SourceControlDefinition {
    * repository's web URL rather than its origin.
    */
   readonly isRepositoryRelativePath?: (path: string) => boolean;
+  /**
+   * True when the host leaves a `../` link in change request or issue text as written, so it
+   * resolves against the page's own URL.
+   */
+  readonly pageRelativeLinks?: boolean;
   /** Where the host lists a change request's checks. Absent means the change request's own page. */
   readonly changeRequestChecksUrl?: (changeRequestUrl: string) => string;
   /**

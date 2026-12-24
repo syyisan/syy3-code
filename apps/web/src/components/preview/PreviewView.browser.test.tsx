@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   idleDesktopOverlay: false,
   loading: false,
   nativeServerTab: false,
+  secondServerTab: false,
   streamedServerTab: false,
   serverEpoch: null as string | null,
   servers: [] as PreviewableServer[],
@@ -88,6 +89,7 @@ vi.mock(import("./previewBridge"), async (original) => ({
     onFindResult: vi.fn(() => () => undefined),
   } as never,
 }));
+vi.mock(import("~/env"), async (original) => ({ ...(await original()), isElectron: true }));
 vi.mock(import("~/browserHistoryStore"), async (original) => ({
   ...(await original()),
   recordVisitForThread: mocks.recordVisitForThread,
@@ -151,7 +153,21 @@ vi.mock(import("~/previewStateStore"), async (original) => ({
               canGoForward: false,
               updatedAt: "2026-07-13T00:00:00.000Z",
             },
+            ...(mocks.secondServerTab
+              ? {
+                  "tab-2": {
+                    threadId: "thread-1",
+                    tabId: "tab-2",
+                    runtime: "server",
+                    navStatus: { _tag: "Idle" },
+                    canGoBack: false,
+                    canGoForward: false,
+                    updatedAt: "2026-07-13T00:00:00.000Z",
+                  },
+                }
+              : {}),
           },
+    closingTabIds: new Set(),
   })) as never,
 }));
 vi.mock(import("~/connection/catalog"), async (original) => {
@@ -270,6 +286,7 @@ function setup() {
   mocks.idleDesktopOverlay = false;
   mocks.loading = false;
   mocks.nativeServerTab = false;
+  mocks.secondServerTab = false;
   mocks.streamedServerTab = false;
   mocks.serverEpoch = null;
   mocks.servers = [];
@@ -284,6 +301,16 @@ function setup() {
 }
 
 describe("PreviewView", () => {
+  it("names the browser a tab runs in while the thread has tabs in both", async () => {
+    setup();
+    await using screen = await render(view());
+    expect(page.getByText("Desktop app").elements()).toHaveLength(0);
+
+    mocks.secondServerTab = true;
+    await screen.rerender(<div>{view()}</div>);
+    await expect.element(page.getByText(", Desktop app")).toBeInTheDocument();
+  });
+
   it.each(["mailto:alice@example.com", "http://"])(
     "reports rejected address %s without navigating or recording it",
     async (address) => {

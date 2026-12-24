@@ -351,6 +351,26 @@ describe("openEpub", () => {
     expect(second.html).not.toMatch(/https:|script|alert/);
   });
 
+  it("follows a padded contents link to its chapter when the padded file is not in the spine", async () => {
+    const book = await openEpub(
+      container()
+        .file(
+          "book.opf",
+          `<package><manifest>
+            <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+            <item id="a" href="one.xhtml" media-type="application/xhtml+xml"/>
+          </manifest><spine toc="ncx"><itemref idref="a"/></spine></package>`,
+        )
+        .file(
+          "toc.ncx",
+          `<ncx><navMap><navPoint><navLabel><text>One</text></navLabel><content src="one.xhtml&#160;#start"/></navPoint></navMap></ncx>`,
+        )
+        .file("one.xhtml", "<html><body><p id='start'>One</p></body></html>")
+        .file("one.xhtml\u00a0", "<html><body><p>Copy</p></body></html>"),
+    );
+    expect(book.contents).toEqual([expect.objectContaining({ index: 0, anchor: "start" })]);
+  });
+
   it("lists the contents of an NCX and marks the chapters outside the reading order", async () => {
     const book = await openEpub(
       container()

@@ -1,4 +1,8 @@
-import { EnvironmentAuthInvalidError, EnvironmentScopeRequiredError } from "@t3tools/contracts";
+import {
+  EnvironmentAuthInvalidError,
+  EnvironmentInternalError,
+  EnvironmentScopeRequiredError,
+} from "@t3tools/contracts";
 import {
   RelayEnvironmentEndpointUnavailableError,
   type RelayProtectedError,
@@ -81,6 +85,20 @@ describe("presentConnectionDiagnosis", () => {
     expect(diagnosis?.headline).toBe("This device can't reach Mac mini's tunnel");
     expect(diagnosis?.hops).toHaveLength(4);
     expect(diagnosis?.steps.join(" ")).not.toContain("On Mac mini");
+  });
+
+  it("says the host returned an error when it answered with an internal error", () => {
+    const failure = mapRemoteDpopEnvironmentError(
+      new EnvironmentInternalError({
+        code: "internal_error",
+        reason: "internal_error",
+        traceId: "trace-500",
+      }),
+      "direct",
+    );
+    const diagnosis = diagnose(backoff(failure), "direct");
+    expect(diagnosis?.headline).toBe(`${APP_NAME} on Mac mini returned an error`);
+    expect(diagnosis?.facts).toContainEqual(["HTTP status", "500"]);
   });
 
   it("stops at Remote Connect when this device cannot reach the relay", () => {

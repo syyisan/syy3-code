@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import { type OrchestrationV2ThreadProjection, ThreadId } from "@t3tools/contracts";
 
 import {
   canForkProjectedAssistantItem,
@@ -35,6 +35,20 @@ const capabilities = (input?: {
   }) as never;
 
 describe("thread workflows", () => {
+  it("shows a merged fork only on its target, while the next message can still deliver it", () => {
+    const target = ThreadId.make("target");
+    const pending = (changes: object = {}) =>
+      hasPendingMergeBack(target, [
+        { type: "merge_back", status: "pending", targetThreadId: target, error: null, ...changes },
+      ] as never);
+
+    expect(pending()).toBe(true);
+    expect(pending({ targetThreadId: ThreadId.make("fork") })).toBe(false);
+    expect(pending({ status: "consumed" })).toBe(false);
+    expect(pending({ type: "fork" })).toBe(false);
+    expect(pending({ error: "The fork is gone" })).toBe(false);
+  });
+
   it.each([
     ["queue only", { queued: true }, false, false, false],
     ["session still attaching", undefined, false, false, true],

@@ -6,6 +6,7 @@ import { useGT } from "gt-react";
 import { resolveAssetUrl } from "~/assets/assetUrls";
 import { m } from "~/i18n/messages";
 import { assetEnvironment } from "~/state/assets";
+import { readHostEnvironmentId } from "~/state/primaryEnvironment";
 import { readPreparedConnection, useEnvironmentScope } from "~/state/session";
 import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
 
@@ -22,12 +23,16 @@ export function useFileDownload(environmentId: EnvironmentId | null) {
   if (!canReadFiles || environmentId === null) return null;
   return (cwd: string, filePath: string | Promise<string>) => {
     let progressToast: string | undefined;
-    const timer = setTimeout(() => {
+    const showProgress = () => {
       progressToast = toastManager.add({
         type: "loading",
-        title: gt("Preparing file download…"),
+        title: gt("Downloading file…"),
       });
-    }, 300);
+    };
+    // A file on this computer is usually done before a toast could be read.
+    const isLocal = environmentId === readHostEnvironmentId();
+    const timer = isLocal ? setTimeout(showProgress, 300) : undefined;
+    if (!isLocal) showProgress();
     void (async () => {
       const path = await filePath;
       const httpBaseUrl = readPreparedConnection(environmentId)?.httpBaseUrl;

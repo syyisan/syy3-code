@@ -4453,7 +4453,6 @@
   "767ee404e18c27cf": "Avec un serveur SSH (et non Tailscale SSH), ajoutez la clé publique de l’ordinateur qui exécute votre éditeur au fichier {file} sur l’hôte.",
   "41370dc3adaf8287": "Aucun serveur SSH n’écoute sur le port 22 à une adresse accessible depuis d’autres ordinateurs.",
   "0b68788e32ce25e9": "Tailscale n’est pas en cours d’exécution, l’hôte n’a donc aucun nom de tailnet à proposer.",
-  "095cc989ec10d2aa": "Tailscale fonctionne sans MagicDNS, l’hôte n’a donc aucun nom de tailnet à proposer. Activez MagicDNS dans la console d’administration Tailscale.",
   "e110d5eec08b747e": "Tailscale SSH est désactivé.",
   "7521ddc18dc16159": "Tailscale SSH ne peut pas fonctionner sur un hôte Windows ; il faut donc OpenSSH Server.",
   "42c569e5ab5e2080": "Route SSH trouvée : {host}. Vous pouvez maintenant ouvrir ce projet dans votre éditeur.",
@@ -6178,7 +6177,6 @@
   "4333d220c55ba5e4": "Échec de la requête sur l’espace de travail.",
   "422c1671dfcfe474": "''{path}'' n’existe pas.",
   "20194b81e50497ad": "Impossible de charger le dossier.",
-  "4d36ce6cf7741341": "Préparation du téléchargement du fichier…",
   "0d50b5bfe7151ece": "Impossible de télécharger le fichier",
   "0061fff77e36bd4f": "Impossible de joindre le serveur.",
   "04dfdd46e3dd4a2e": "Une erreur s’est produite. Réessayez.",
@@ -6275,7 +6273,6 @@
   "9d82ebf35bfb4043": "Rien ne s’est encore passé ici.",
   "b5ddadeb0810688c": "État",
   "93c1fc19d9bf1db0": "Participation",
-  "d5a8b335d88b65bc": "{hidden} masqués",
   "2160067266a61dd8": "Tous",
   "cd4ec4acf33c65b9": "{count, plural, one {{count} libellé} other {{count} libellés}}",
   "bfd20acb8b7dee6b": "N’importe qui",
@@ -11459,8 +11456,23 @@
   "737f811fb42ce78d": "Entrées du {label}",
   "30dbd0a74751e1f8": "dictionnaire",
   "13602504d338b625": [
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
-    { "t": "span", "i": 2, "c": [" via ", { "i": 3, "k": "_gt_value_3", "v": "v" }] }
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " via ",
+        {
+          "i": 3,
+          "k": "_gt_value_3",
+          "v": "v"
+        }
+      ]
+    }
   ],
   "b40530f69ea80ffa": "pardon",
   "c9e6b93595bb24f0": "parole voix nettoyage pardon oublie ça corriger erreur",
@@ -14114,6 +14126,22 @@
   "fbc459a7d34b4986": "En file d’attente",
   "7f62a49b219003ce": "Envoi",
   "86483cadbf3ff97f": "Il ne fonctionne qu’en accès complet. Dans tout autre mode, l’exécution échoue.",
+  "ff53ef54b5e598e6": "{appName} sur {host} a renvoyé une erreur",
+  "1909260bbe860a37": "Réessayez. Si l’échec persiste, redémarrez {appName} sur {host}.",
+  "e6515b7fdce858fd": "Si cela ne suffit pas, copiez les diagnostics et recherchez l’ID de trace dans le journal de {appName} sur {host}.",
+  "af86f4d50d502f0b": "{error} {count, plural, one {{count} autre projet n’a pas pu être parcouru.} other {{count} autres projets n’ont pas pu être parcourus.}}",
+  "762c4cddf4a29acb": [
+    "Impossible de terminer la recherche de « ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " »"
+  ],
+  "9eed6b8050b41f7a": "Aucune pull request chargée jusqu’ici ne correspond. Chargez plus de pull requests pour chercher dans les plus anciennes, ou essayez moins de mots.",
+  "6df97d753d16fa67": "{hidden, plural, one {{hidden} masqué} other {{hidden} masqués}}",
+  "295bd730779b047f": "Téléchargement du fichier…",
   "c16fdf82127754c1": "Accès agent 24 h",
   "7fa3bb0cb95be789": "Masqué pour l’agent",
   "5bb17c812e043f8d": "Lorsqu’un agent consulte les limites d’utilisation, elles sont relues si la dernière lecture remonte à au moins ce nombre de minutes.",
@@ -14124,5 +14152,6 @@
   "8eecc506fc74d085": "Actualiser l’utilisation périodiquement",
   "1e29e5c97d73c8eb": "Intervalle d’actualisation de l’utilisation pour les agents",
   "bc3f191764da4bf1": "limites d’utilisation quota agent relire délai minutes",
-  "169640874766a9b7": "limites d’utilisation quota automatique arrière-plan interrogation minuterie"
+  "169640874766a9b7": "limites d’utilisation quota automatique arrière-plan interrogation minuterie",
+  "095cc989ec10d2aa": "Tailscale fonctionne sans MagicDNS, l’hôte n’a donc aucun nom de tailnet à proposer. Activez MagicDNS dans la console d’administration Tailscale."
 }

@@ -200,6 +200,7 @@ function PanelContent({
   onMachines = false,
   isGitRepo = false,
   popover = false,
+  offersWorkspaceModes = false,
 }: {
   fixture: ReturnType<typeof setup>;
   /** Renders an unsent draft in this mode instead of a started thread. */
@@ -208,6 +209,7 @@ function PanelContent({
   isGitRepo?: boolean;
   /** Too narrow for the card beside the chat, so it opens as a popover. */
   popover?: boolean;
+  offersWorkspaceModes?: boolean;
 }) {
   const noop = () => {};
   const scriptResult = async () => ({ ok: true }) as never;
@@ -243,7 +245,7 @@ function PanelContent({
         gitCwd={state.folder}
         workspaceMutationId={null}
         isGitRepo={isGitRepo}
-        offersWorkspaceModes={false}
+        offersWorkspaceModes={offersWorkspaceModes}
         envLocked={draftEnvMode === undefined}
         availableEnvironments={onMachines ? machines : []}
         {...(onMachines ? { onEnvironmentChange: noop } : {})}
@@ -338,6 +340,25 @@ it("names the Changes row's line counts in words for screen readers", async () =
 
   const changes = page.getByRole("button", { name: /^Changes/ });
   await expect.element(changes).toHaveAccessibleName(/84 additions, 2 deletions/);
+});
+
+it("leaves out the main checkout's changes on a draft that gets a new worktree", async () => {
+  using fixture = setup({
+    workspaceRoot: "/work/repo",
+    folder: "/work/repo",
+    repo: { currentBranch: "main" },
+    workingTree: { insertions: 84, deletions: 2 },
+  });
+  const draft = (draftEnvMode: "local" | "worktree") => (
+    <Panel fixture={fixture} isGitRepo offersWorkspaceModes draftEnvMode={draftEnvMode} />
+  );
+
+  await using screen = await render(draft("local"));
+  const changes = page.getByRole("button", { name: /^Changes/ });
+  await expect.element(changes).toBeVisible();
+
+  await screen.rerender(draft("worktree"));
+  await expect.element(changes).not.toBeInTheDocument();
 });
 
 it("keeps a commit message being written when the card switches between popover and inline", async () => {

@@ -41,7 +41,12 @@ import {
   workflow,
   type WorkflowDefinition,
 } from "./workflow.ts";
-import { type AgentResult, WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
+import {
+  agentMessageId,
+  type AgentResult,
+  WorkflowAgentError,
+  WorkflowAgents,
+} from "./WorkflowAgents.ts";
 import WorkflowsMigration from "../persistence/Migrations/133_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/136_WorkflowSkippedRuns.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -2681,6 +2686,32 @@ it.effect("two agents run side by side, and one past its time limit is stopped",
           ["left", "completed"],
           ["right", "failed"],
         ]);
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an agent step names the message it sent, for its first turn and each correction", () =>
+  Effect.gen(function* () {
+    const { boot, agents, database } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const sql = yield* Effect.provide(SqlClient.SqlClient, database);
+        const { runId } = yield* workflows.start(
+          "fix",
+          { project: "p1" },
+          { idempotencyKey: "message" },
+        );
+        for (const turn of ["write/0", "write/0/correct/0", "write/0/correct/1"]) {
+          const { key } = yield* agents.started(runId, turn);
+          assert.deepStrictEqual(
+            yield* sql`SELECT message_id FROM workflow_steps WHERE run_id = ${runId} AND name = 'write'`,
+            [{ message_id: agentMessageId(key) }],
+            turn,
+          );
+          yield* agents.end(runId, turn, {});
+        }
       }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),

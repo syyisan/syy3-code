@@ -189,6 +189,24 @@ describe("resolvePullRequestPreviewTarget", () => {
     expect(target("https://github.com/acme/other/pull/7")).toBeNull();
   });
 
+  it("previews an autolinked number through the project it was read in, keeping its own repository", () => {
+    const sibling = { ...project, id: ProjectId.make("sibling") };
+    const target = (lendHostProject: boolean) =>
+      resolvePullRequestPreviewTarget({
+        environmentId,
+        projects: [project, sibling],
+        pullRequestsEnabled: true,
+        url: "https://github.com/acme/other/pull/7",
+        projectId: sibling.id,
+        lendHostProject,
+      });
+    expect(target(true)).toEqual({
+      environmentId,
+      input: { projectId: sibling.id, host: "github.com", repository: "acme/other", number: 7 },
+    });
+    expect(target(false)).toBeNull();
+  });
+
   it("previews a pull request under the link's own multi-repo folder project, which has no remote", () => {
     const folder = { id: ProjectId.make("folder"), environmentId, repositoryIdentity: null };
     const target = (projectId: ProjectId | undefined) =>

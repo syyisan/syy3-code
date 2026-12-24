@@ -918,7 +918,7 @@ describe("ChatMarkdown workspace file opens", () => {
     await using screen = await renderText("`./src/newFile.ts:12` and `././src/newFile.ts`", {
       cwd: "/repo",
       threadRef,
-      agentDirectories: () => [() => ["/child"]],
+      agentDirectories: () => ({ worked: [() => ["/child"]] }),
     });
     const opened = [];
     for (const link of screen.container.querySelectorAll("a")) {
@@ -932,6 +932,44 @@ describe("ChatMarkdown workspace file opens", () => {
       ["/child/src/newFile.ts", undefined],
     ]);
     expect(workspaceSearch).not.toHaveBeenCalled();
+  });
+
+  // regression: a Windows host finds a file under any case, in a folder `git -C` named too
+  it("opens the workspace's file under another case before one where git -C ran", async () => {
+    setup();
+    filesystemMetadata.mockImplementation(async ({ input }: { input: { paths: string[] } }) =>
+      AsyncResult.success({
+        entries: input.paths.map((path) =>
+          path.startsWith("C:\\other") ? { kind: "file" } : null,
+        ),
+      }),
+    );
+    workspaceSearch.mockResolvedValue(
+      AsyncResult.success({ entries: [{ path: "packages/app/SRC/utils.ts", kind: "file" }] }),
+    );
+    using openFile = vi.spyOn(useRightPanelStore.getState(), "openFile");
+    await using screen = await renderText("`src/utils.ts`", {
+      cwd: "C:\\chat",
+      threadRef,
+      agentDirectories: () => ({ worked: [], git: () => ["C:\\other"] }),
+    });
+    await act(async () => screen.container.querySelector("a")!.click());
+
+    await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
+    expect(openFile.mock.lastCall?.slice(1)).toEqual(["packages/app/SRC/utils.ts", undefined]);
+  });
+
+  it("opens the project's file in a folder named ~, not the one in the home folder", async () => {
+    setup();
+    workspaceSearch.mockResolvedValue(
+      AsyncResult.success({ entries: [{ path: "~/src/utils.ts", kind: "file" }] }),
+    );
+    using openFile = vi.spyOn(useRightPanelStore.getState(), "openFile");
+    await using screen = await renderText("`src/utils.ts`", { cwd: "/repo", threadRef });
+    await act(async () => screen.container.querySelector("a")!.click());
+
+    await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
+    expect(openFile.mock.lastCall?.slice(1)).toEqual(["./~/src/utils.ts", undefined]);
   });
 
   // regression: a path in a delegate's worktree opens from the group read after the visited folders
@@ -948,7 +986,7 @@ describe("ChatMarkdown workspace file opens", () => {
     await using screen = await renderText("[Report](docs/report.md)", {
       cwd: "/repo",
       threadRef,
-      agentDirectories: () => [() => ["/visited"], async () => ["/delegate"]],
+      agentDirectories: () => ({ worked: [() => ["/visited"], async () => ["/delegate"]] }),
     });
     await act(async () => screen.container.querySelector("a")!.click());
 
@@ -964,7 +1002,7 @@ describe("ChatMarkdown workspace file opens", () => {
     await using screen = await renderText("[Report](docs/report.md)", {
       cwd: "/repo",
       threadRef,
-      agentDirectories: () => [() => [], async () => []],
+      agentDirectories: () => ({ worked: [() => [], async () => []] }),
       agentHasRemoteDelegates: () => true,
     });
     await act(async () => screen.container.querySelector("a")!.click());
@@ -982,7 +1020,7 @@ describe("ChatMarkdown workspace file opens", () => {
     await using screen = await renderText("[Report](docs/report.md)", {
       cwd: "/repo",
       threadRef,
-      agentDirectories: () => [() => [], async () => []],
+      agentDirectories: () => ({ worked: [() => [], async () => []] }),
       agentHasRemoteDelegates: () => true,
     });
     await act(async () => screen.container.querySelector("a")!.click());
@@ -1228,7 +1266,7 @@ describe("ChatMarkdown media previews", () => {
     await using screen = await renderText("[Shot](shot.png)", {
       cwd: "/repo",
       threadRef,
-      agentDirectories: () => [() => ["/agent"]],
+      agentDirectories: () => ({ worked: [() => ["/agent"]] }),
     });
     contextMenuChoice.value = "preview-media";
     await act(async () =>
@@ -1288,7 +1326,7 @@ describe("ChatMarkdown model mentions", () => {
 });
 
 describe("ChatMarkdown inline code selection", () => {
-  it("selects only a word on double-click in inline and fenced code", async () => {
+  it("selects a whole inline snippet on double-click, but only a word in fenced code", async () => {
     setup();
     await using screen = await renderText(
       "Run `migration-gate --dry-run` first.\n\n```txt\nfenced-block word\n```",
@@ -1296,7 +1334,7 @@ describe("ChatMarkdown inline code selection", () => {
     await userEvent.dblClick(screen.getByText("migration-gate --dry-run"), {
       position: { x: 12, y: 8 },
     });
-    expect(window.getSelection()?.toString()).toBe("migration");
+    expect(window.getSelection()?.toString()).toBe("migration-gate --dry-run");
 
     window.getSelection()?.removeAllRanges();
     const fenced = screen.container.querySelector("pre code")!;

@@ -42,6 +42,7 @@ import { useThreadRepositoryPins, useThreadRepositoryPinsStore } from "~/threadR
 import { GitActionsControl } from "../GitActionsControl";
 import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "../ui/menu";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useDiffTotalFormat } from "./DiffStatLabel";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import {
@@ -97,6 +98,12 @@ const RepositorySection = memo(function RepositorySection(props: {
   const bodyId = `thread-repository-${props.sectionKey}`;
   const gt = useGT();
   const formatDiffTotal = useDiffTotalFormat();
+  const detail =
+    summary === null
+      ? (status.error ?? "")
+      : !summary.isRepository
+        ? gt("Not a Git repository")
+        : (summary.branch ?? gt("Detached HEAD"));
 
   return (
     <div
@@ -104,59 +111,75 @@ const RepositorySection = memo(function RepositorySection(props: {
       aria-label={gt("Repository {name}", { name: props.name })}
       className="flex flex-col"
     >
-      <ThreadDetailsControl
-        size="sm"
-        variant="ghost"
-        part="row"
-        {...(expandable
-          ? {
-              "aria-expanded": expanded,
-              "aria-controls": expanded ? bodyId : undefined,
-              onClick: () => props.onToggle(props.sectionKey),
-            }
-          : { render: <div /> })}
-      >
-        <Chevron
-          className={cn(THREAD_DETAILS_PANEL_CHEVRON_CLASS, !expandable && "invisible")}
-          aria-hidden
-        />
-        <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-          <span className="min-w-0 max-w-2/3 truncate">{props.name}</span>
-          <span className="min-w-0 flex-1 truncate font-normal text-muted-foreground">
-            {summary === null
-              ? (status.error ?? "")
-              : !summary.isRepository
-                ? gt("Not a Git repository")
-                : (summary.branch ?? gt("Detached HEAD"))}
-          </span>
-          {summary?.isRepository ? (
-            <span className="ml-auto flex shrink-0 items-baseline gap-2 ps-2 font-mono tabular-nums">
-              {summary.pullRequest ? (
-                <span className="font-sans font-normal text-muted-foreground">
-                  #{summary.pullRequest.number}
-                </span>
-              ) : null}
-              {summary.changedFiles > 0 ? (
-                <span
-                  role="group"
-                  aria-label={gt("{additions} additions, {deletions} deletions", {
-                    additions: summary.insertions,
-                    deletions: summary.deletions,
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <ThreadDetailsControl
+              size="sm"
+              variant="ghost"
+              part="row"
+              {...(expandable
+                ? {
+                    "aria-expanded": expanded,
+                    "aria-controls": expanded ? bodyId : undefined,
+                    onClick: () => props.onToggle(props.sectionKey),
+                  }
+                : {
+                    role: "group",
+                    "aria-label": detail
+                      ? gt("{label}: {value}", { label: props.name, value: detail })
+                      : props.name,
+                    className: "cursor-default [&:active:not([aria-haspopup])]:scale-100",
+                    render: <div tabIndex={0} />,
                   })}
-                  className="flex items-baseline gap-2"
-                >
-                  <span aria-hidden="true" className="text-diff-addition-foreground">
-                    +{formatDiffTotal(summary.insertions)}
-                  </span>
-                  <span aria-hidden="true" className="text-diff-deletion-foreground">
-                    -{formatDiffTotal(summary.deletions)}
-                  </span>
-                </span>
-              ) : null}
+            />
+          }
+        >
+          <Chevron
+            className={cn(THREAD_DETAILS_PANEL_CHEVRON_CLASS, !expandable && "invisible")}
+            aria-hidden
+          />
+          <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+            <span className="min-w-0 max-w-2/3 truncate">{props.name}</span>
+            <span className="min-w-0 flex-1 truncate font-normal text-muted-foreground">
+              {detail}
             </span>
-          ) : null}
-        </span>
-      </ThreadDetailsControl>
+            {summary?.isRepository ? (
+              <span className="ml-auto flex shrink-0 items-baseline gap-2 ps-2 font-mono tabular-nums">
+                {summary.pullRequest ? (
+                  <span className="font-sans font-normal text-muted-foreground">
+                    #{summary.pullRequest.number}
+                  </span>
+                ) : null}
+                {summary.changedFiles > 0 ? (
+                  <span
+                    role="group"
+                    aria-label={gt("{additions} additions, {deletions} deletions", {
+                      additions: summary.insertions,
+                      deletions: summary.deletions,
+                    })}
+                    className="flex items-baseline gap-2"
+                  >
+                    <span aria-hidden="true" className="text-diff-addition-foreground">
+                      +{formatDiffTotal(summary.insertions)}
+                    </span>
+                    <span aria-hidden="true" className="text-diff-deletion-foreground">
+                      -{formatDiffTotal(summary.deletions)}
+                    </span>
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
+          </span>
+        </TooltipTrigger>
+        {/* Rows sit 8px inside the card; clear its edge instead of overlapping it. */}
+        <TooltipPopup side="left" sideOffset={16}>
+          <div className="flex flex-col gap-0.5">
+            <span className="font-medium">{props.name}</span>
+            {detail ? <span className="text-muted-foreground">{detail}</span> : null}
+          </div>
+        </TooltipPopup>
+      </Tooltip>
       {expanded ? (
         <div id={bodyId} className="flex flex-col ps-4">
           {props.showActions ? (
