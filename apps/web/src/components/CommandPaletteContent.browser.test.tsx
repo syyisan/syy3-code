@@ -118,6 +118,93 @@ function PaletteOverOpenCombobox() {
   );
 }
 
+function DisabledPalette(props: { readonly disabled: boolean; readonly footerAction?: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}>
+        Open
+      </button>
+      <CommandDialog open={open} onOpenChange={setOpen}>
+        <CommandDialogPopup aria-label="Command palette">
+          <CommandPaletteContent
+            items={["Project A"]}
+            footerTrailing={
+              props.footerAction ? <button type="button">Footer action</button> : null
+            }
+            inputProps={{ disabled: props.disabled, placeholder: "Search projects" }}
+          >
+            <CommandList>
+              {(item: string) => <CommandItem value={item}>{item}</CommandItem>}
+            </CommandList>
+          </CommandPaletteContent>
+        </CommandDialogPopup>
+      </CommandDialog>
+    </>
+  );
+}
+
+function DisabledInputPalette() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}>
+        Open
+      </button>
+      <CommandDialog open={open} onOpenChange={setOpen}>
+        <CommandDialogPopup aria-label="File picker">
+          <CommandPaletteContent
+            inputProps={{ disabled: true, placeholder: "Search files…" }}
+            mode="none"
+            value=""
+          >
+            <div>Open a project to search its files.</div>
+          </CommandPaletteContent>
+        </CommandDialogPopup>
+      </CommandDialog>
+    </>
+  );
+}
+
+function SwapToDisabledInputPalette() {
+  const [mode, setMode] = useState<"command" | "files">("command");
+  return (
+    // Base UI's focusout restore only fires on DOM removal in Chromium, not Firefox/WebKit.
+    <CommandDialog open disablePointerDismissal>
+      <CommandDialogPopup aria-label={mode === "command" ? "Command palette" : "File picker"}>
+        {mode === "command" ? (
+          <CommandPaletteContent
+            key="command"
+            items={["Go to file"]}
+            inputProps={{
+              placeholder: "Search commands",
+              onKeyDown: (event) => {
+                if (event.key === "p" && event.ctrlKey) {
+                  event.preventDefault();
+                  setMode("files");
+                }
+              },
+            }}
+          >
+            <CommandList>
+              {(item: string) => <CommandItem value={item}>{item}</CommandItem>}
+            </CommandList>
+          </CommandPaletteContent>
+        ) : (
+          <CommandPaletteContent
+            key="files"
+            inputProps={{ disabled: true, placeholder: "Search files…" }}
+            mode="none"
+            value=""
+          >
+            <div>Open a project to search its files.</div>
+          </CommandPaletteContent>
+        )}
+      </CommandDialogPopup>
+    </CommandDialog>
+  );
+}
+
 describe("CommandPaletteContent", () => {
   it("closes a popup whose search field had focus when the palette opened from the keyboard", async () => {
     await using _screen = await render(<PaletteOverOpenCombobox />);
@@ -175,5 +262,43 @@ describe("CommandPaletteContent", () => {
         return { top: Math.round(bounds.top), height: Math.round(bounds.height) };
       })
       .toEqual({ top, height: 420 });
+  });
+
+  it("follows the search input as it is enabled and disabled, but leaves other focus alone", async () => {
+    await using screen = await render(<DisabledPalette disabled />);
+
+    await userEvent.click(page.getByRole("button", { name: "Open" }));
+    const dialog = page.getByRole("dialog", { name: "Command palette" });
+    const input = page.getByPlaceholder("Search projects");
+    await expect.element(dialog).toHaveFocus();
+
+    await screen.rerender(<DisabledPalette disabled={false} />);
+    await expect.element(input).toHaveFocus();
+
+    await screen.rerender(<DisabledPalette disabled />);
+    await expect.element(dialog).toHaveFocus();
+
+    await screen.rerender(<DisabledPalette disabled footerAction />);
+    const footerAction = page.getByRole("button", { name: "Footer action" });
+    await userEvent.click(footerAction);
+    await screen.rerender(<DisabledPalette disabled={false} footerAction />);
+    await expect.element(footerAction).toHaveFocus();
+  });
+
+  it("focuses the dialog popup when its search input is disabled", async () => {
+    await using _screen = await render(<DisabledInputPalette />);
+
+    await userEvent.click(page.getByRole("button", { name: "Open" }));
+
+    await expect.element(page.getByRole("dialog", { name: "File picker" })).toHaveFocus();
+  });
+
+  it("focuses the dialog popup when an open palette swaps to a disabled search input", async () => {
+    await using _screen = await render(<SwapToDisabledInputPalette />);
+    await expect.element(page.getByPlaceholder("Search commands")).toHaveFocus();
+
+    await userEvent.keyboard("{Control>}p{/Control}");
+
+    await expect.element(page.getByRole("dialog", { name: "File picker" })).toHaveFocus();
   });
 });

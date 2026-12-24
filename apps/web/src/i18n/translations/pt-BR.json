@@ -2925,7 +2925,6 @@
   "fcf482cda9bf739f": "Comportamento da conclusão automática",
   "39eb35d54cacd314": "Seguir as configurações",
   "65e3725b1c46b314": "Nunca",
-  "4bbe9b821de91d9d": "Thread",
   "f053d7461b8ecce5": "ID da thread",
   "70399412ec5a7026": "Arquivar thread",
   "95184480a503090c": "Excluir",
@@ -13882,5 +13881,6 @@
   "53ea14bd731b00dd": "Essas threads sairão da seção de fixadas.",
   "caaba3154aaea948": "Issue",
   "cf3b3edcc97810fb": "O nome desta pasta termina com um caractere em branco que os caminhos de projeto não podem manter. Renomeie a pasta e selecione-a novamente.",
-  "8e88c79246f9b4a5": "Este dispositivo não está mais disponível. Abra-o novamente para continuar."
+  "8e88c79246f9b4a5": "Este dispositivo não está mais disponível. Abra-o novamente para continuar.",
+  "6fa081a65a3eed5a": "Copiar outros"
 }
