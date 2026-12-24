@@ -142,6 +142,11 @@ vi.mock(import("./SettingsScopeContext"), async (original) => {
     useSettingsScope: scope as never,
   };
 });
+const scopeFilter = vi.hoisted(() => vi.fn(() => true));
+vi.mock(import("./scheduledTasksSettings.logic"), async (original) => ({
+  ...(await original()),
+  matchesScheduledTaskScope: scopeFilter,
+}));
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
 
@@ -421,6 +426,44 @@ describe("ScheduledTasksSettings", () => {
     await expect
       .element(screen.getByRole("status", { name: "Loading scheduled tasks…" }))
       .not.toBeInTheDocument();
+  });
+
+  it("explains tasks on an empty machine, but not when the selection hides its tasks", async () => {
+    setup();
+    state.tasks = [];
+    {
+      await using screen = await render(<ScheduledTasksSettings />);
+      await expect.element(screen.getByText("No scheduled tasks yet")).toBeVisible();
+      await expect.element(screen.getByText("How a run works")).toBeVisible();
+    }
+
+    state.secondary = true;
+    const registry = AtomRegistry.make();
+    using _registry = { [Symbol.dispose]: () => registry.dispose() };
+    for (const id of [environmentId, secondaryId]) {
+      registry.set(taskList(id), AsyncResult.success({ tasks: [], timeZone: "UTC" }));
+    }
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <ScheduledTasksSettings />
+      </RegistryContext.Provider>,
+    );
+    await expect.element(screen.getByText("How a run works")).toBeVisible();
+
+    const hidden = { ...task, projectId: ProjectId.make("elsewhere") };
+    scopeFilter.mockReturnValue(false);
+    try {
+      await act(() =>
+        registry.set(
+          taskList(secondaryId),
+          AsyncResult.success({ tasks: [hidden], timeZone: "UTC" }),
+        ),
+      );
+      await expect.element(screen.getByText("How a run works")).not.toBeInTheDocument();
+      await expect.element(screen.getByText("No scheduled tasks", { exact: true })).toBeVisible();
+    } finally {
+      scopeFilter.mockReset().mockReturnValue(true);
+    }
   });
 
   it("keeps the permitted representative as the creation target", async () => {
