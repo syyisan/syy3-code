@@ -101,7 +101,13 @@ describe("pullRequestCommentPreview", () => {
     ],
     [":codex-followup[Prepare **print** version]", ":codex-followup[Prepare **print** version]"],
     ["Approved :thumbsup: `:warning:`", "Approved 👍 :warning:"],
-    ["Approved :thumbsup:", "Approved :thumbsup:", "gitlab"],
+    ["Approved :thumbsup:", "Approved 👍", "forgejo"],
+    ["Approved :thumbsup:", "Approved :thumbsup:", "bitbucket"],
+    [
+      ":bulb: *Suggestion:* keep `:bulb:` and :custom_team_icon:",
+      "💡 Suggestion: keep :bulb: and :custom_team_icon:",
+      "gitlab",
+    ],
   ])("extracts readable text from %s", (body, expected, provider = "github") => {
     expect(pullRequestCommentPreview(body, provider)).toBe(expected);
   });
