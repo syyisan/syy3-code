@@ -164,7 +164,9 @@ function BroadcastModeRow() {
     <SettingsRow
       {...searchableSetting("broadcast-mode")}
       devicePreference
-      description={gt`Hide detected emails, IP addresses and API keys on screen. Some details may still be visible. Sent and copied text stays unchanged.`}
+      description={gt(
+        "Hide emails, account, machine and home folder names, IP addresses, pairing details, costs and API keys on screen. Some details may still be visible. Sent and copied text stays unchanged.",
+      )}
       control={
         <Switch
           checked={settings.broadcastMode}

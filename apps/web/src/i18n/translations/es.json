@@ -13978,5 +13978,15 @@
   ],
   "906ff163a619191c": "Usar un código de emparejamiento en su lugar",
   "1f215f3a4f65e4ac": "Entrada de voz detenida",
-  "35dcb68ee66168d6": "La grabación se descartó porque su campo de texto se cerró o dejó de estar disponible."
+  "35dcb68ee66168d6": "La grabación se descartó porque su campo de texto se cerró o dejó de estar disponible.",
+  "8317bfa7fb89b1fd": "Los datos privados están ocultos en pantalla. Abrir el ajuste.",
+  "016f231c5413a4e5": "Modo de transmisión activado",
+  "cd03141b164164ee": "Desactivar el modo de transmisión",
+  "cb25497699a78e69": "Modo de transmisión",
+  "d1a707ba51c656a3": "Modo de transmisión activado",
+  "f8318b486d228066": "Modo de transmisión desactivado",
+  "2f7254c76e87ea0b": "Modo de transmisión: Alternar",
+  "8a5b3b3f16cddfd0": "Activar el modo de transmisión",
+  "5b413206473938d2": "streaming compartir pantalla privacidad secretos",
+  "763177f6c5ba29fc": "Oculta en pantalla los correos electrónicos, los nombres de cuentas, equipos y carpetas personales, las direcciones IP, los datos de vinculación, los costes y las claves de API. Algunos datos podrían seguir visibles. El texto enviado y copiado no cambia."
 }

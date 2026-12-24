@@ -13982,5 +13982,15 @@
   ],
   "906ff163a619191c": "Utiliser plutôt un code d’appairage",
   "1f215f3a4f65e4ac": "Saisie vocale arrêtée",
-  "35dcb68ee66168d6": "L’enregistrement a été abandonné car son champ de texte a été fermé ou n’est plus disponible."
+  "35dcb68ee66168d6": "L’enregistrement a été abandonné car son champ de texte a été fermé ou n’est plus disponible.",
+  "8317bfa7fb89b1fd": "Les informations privées sont masquées à l’écran. Ouvrir le réglage.",
+  "016f231c5413a4e5": "Mode diffusion activé",
+  "cd03141b164164ee": "Désactiver le mode diffusion",
+  "cb25497699a78e69": "Mode diffusion",
+  "d1a707ba51c656a3": "Mode diffusion activé",
+  "f8318b486d228066": "Mode diffusion désactivé",
+  "2f7254c76e87ea0b": "Mode diffusion : Basculer",
+  "8a5b3b3f16cddfd0": "Activer le mode diffusion",
+  "5b413206473938d2": "streaming partage écran confidentialité secrets",
+  "763177f6c5ba29fc": "Masquer à l’écran les adresses e-mail, les noms de comptes, de machines et de dossiers personnels, les adresses IP, les informations d’association, les coûts et les clés API. Certaines informations peuvent rester visibles. Le texte envoyé et copié reste inchangé."
 }

@@ -13981,5 +13981,15 @@
   ],
   "906ff163a619191c": "Stattdessen einen Kopplungscode verwenden",
   "1f215f3a4f65e4ac": "Spracheingabe beendet",
-  "35dcb68ee66168d6": "Die Aufnahme wurde verworfen, weil ihr Textfeld geschlossen wurde oder nicht mehr verfügbar ist."
+  "35dcb68ee66168d6": "Die Aufnahme wurde verworfen, weil ihr Textfeld geschlossen wurde oder nicht mehr verfügbar ist.",
+  "8317bfa7fb89b1fd": "Private Details sind auf dem Bildschirm ausgeblendet. Einstellung öffnen.",
+  "016f231c5413a4e5": "Übertragungsmodus an",
+  "cd03141b164164ee": "Übertragungsmodus ausschalten",
+  "cb25497699a78e69": "Übertragungsmodus",
+  "d1a707ba51c656a3": "Übertragungsmodus eingeschaltet",
+  "f8318b486d228066": "Übertragungsmodus ausgeschaltet",
+  "2f7254c76e87ea0b": "Übertragungsmodus: Umschalten",
+  "8a5b3b3f16cddfd0": "Übertragungsmodus einschalten",
+  "5b413206473938d2": "Streaming Bildschirmfreigabe Datenschutz Geheimnisse",
+  "763177f6c5ba29fc": "E-Mail-Adressen, Namen von Konten, Rechnern und Home-Ordnern, IP-Adressen, Kopplungsdaten, Kosten und API-Schlüssel auf dem Bildschirm ausblenden. Einige Details können sichtbar bleiben. Gesendeter und kopierter Text bleibt unverändert."
 }

@@ -62,7 +62,13 @@ import {
   useRetainedRelayEnvironments,
 } from "~/state/environments";
 import { environmentIdsKey } from "~/state/environmentAtomList";
-import { peerLinkEnvironment, peerLinkListsAtom, usePeerLinkHosts } from "~/state/peerLinks";
+import { useBroadcastModeEnabled, usePrivateNames } from "~/hooks/useBroadcastMode";
+import {
+  peerLinkEnvironment,
+  peerLinkListsAtom,
+  peerLinkPrivateNames,
+  usePeerLinkHosts,
+} from "~/state/peerLinks";
 import { formatEnvironmentQueryError } from "~/state/query";
 import { relayEnvironmentDiscovery } from "~/state/relay";
 import { preparedConnectionsAtom, useEnvironmentsWithScope } from "~/state/session";
@@ -275,6 +281,9 @@ function useFleetGraph() {
   const nowMinute = useNowMinute();
   const hostsKey = environmentIdsKey(hosts.map((host) => host.environmentId));
   const lists = useAtomValue(peerLinkListsAtom(hostsKey));
+  usePrivateNames(
+    lists.flatMap((list) => peerLinkPrivateNames(list._tag === "Success" ? list.value.links : [])),
+  );
   const registry = useContext(RegistryContext);
   // Links made from another client or the CLI bump nothing these lists read, so coming back to
   // the window asks again, as the list view does, and so does a change in which machines can be
@@ -1376,6 +1385,7 @@ const FleetScene = memo(function FleetScene({
   readonly matches: ReadonlySet<string> | null;
   readonly onReveal: (rect: FleetRect) => void;
 }) {
+  const broadcasting = useBroadcastModeEnabled();
   const gt = useGT();
   const m = useMessages();
   const [hover, setHover] = useState<FleetFocus | null>(null);
@@ -1735,7 +1745,8 @@ const FleetScene = memo(function FleetScene({
               onClick={() => onSelect(selected ? null : { kind: "edge", id: edge.id })}
               {...hoverProps({ kind: "edge", id: edge.id })}
             >
-              <title>{linkName(edge, backOf(edge), labelOf, gt, m)}</title>
+              {/* The browser draws this tooltip, so broadcast mode cannot cover its names. */}
+              {broadcasting ? null : <title>{linkName(edge, backOf(edge), labelOf, gt, m)}</title>}
             </path>
           );
         })}

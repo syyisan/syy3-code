@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import { Atom } from "effect/reactivity";
 import { msg } from "gt-react";
 
+import { hostNames, rememberPrivateNames } from "../broadcastMask";
 import { m } from "../i18n/messages";
 
 type DesktopSshDiscoveryBridge = Pick<DesktopBridge, "discoverSshHosts">;
@@ -60,10 +61,18 @@ function createDesktopSshHostsStateAtom(getBridge: () => DesktopSshDiscoveryBrid
     if (!bridge) {
       return yield* new DesktopSshDiscoveryUnavailableError();
     }
-    return yield* Effect.tryPromise({
+    const hosts = yield* Effect.tryPromise({
       try: (): Promise<ReadonlyArray<DesktopDiscoveredSshHost>> => bridge.discoverSshHosts(),
       catch: (cause) => new DesktopSshDiscoveryError({ cause }),
     });
+    rememberPrivateNames(
+      hosts.flatMap(({ alias, hostname, username }) => [
+        ...hostNames(alias),
+        ...hostNames(hostname),
+        username,
+      ]),
+    );
+    return hosts;
   });
 
   return Atom.make(discoverDesktopSshHosts()).pipe(

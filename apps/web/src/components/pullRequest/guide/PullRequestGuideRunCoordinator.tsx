@@ -15,6 +15,7 @@ import {
 import { toastManager } from "../../ui/toast";
 import { readPullRequestListPreferences } from "../pullRequestListPreferences";
 import { useGuideRunStore, type GuideRunWatch } from "./guideRunStore";
+import { isBroadcastMasking } from "~/broadcastMask";
 import { m } from "~/i18n/messages";
 
 const RUN_POLL_MS = 5_000;
@@ -147,7 +148,11 @@ function watchGuideRun(
     )
       return;
     try {
-      const notification = new Notification(title, { body, tag: `guide:${runKey}`, silent: true });
+      const notification = new Notification(title, {
+        ...(isBroadcastMasking() ? {} : { body }),
+        tag: `guide:${runKey}`,
+        silent: true,
+      });
       notification.addEventListener("click", () => {
         notification.close();
         window.focus();

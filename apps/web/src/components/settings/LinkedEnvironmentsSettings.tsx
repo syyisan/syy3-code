@@ -39,7 +39,9 @@ import {
   useLinkableMachines,
   useLinkBackOffers,
   useLinkThroughRoutes,
+  peerLinkPrivateNames,
 } from "~/state/peerLinks";
+import { usePrivateNames } from "~/hooks/useBroadcastMode";
 import { useEnvironments } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
 import {
@@ -118,6 +120,7 @@ export function LinkedEnvironmentsSettings({
     peerLinkEnvironment.list({ environmentId, input: {} }),
     useMessages(),
   );
+  usePrivateNames(peerLinkPrivateNames(links.data?.links ?? []));
   // Links made outside this client bump nothing the shared list reads, so showing the panel
   // asks again. Listing probes every linked environment, too costly for a timer nobody asked for.
   // A list still loading counts as read now, so the next return to the window asks again.

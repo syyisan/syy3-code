@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vite-plus/test";
+import { rememberPrivateNames, setBroadcastMask, startBroadcastMask } from "~/broadcastMask";
 import { maskBroadcastText } from "./useBroadcastMode";
 
 it("masks pasted and streamed credentials without editing the underlying message", async () => {
@@ -60,4 +61,53 @@ it("masks pasted and streamed credentials without editing the underlying message
   await expectMasked("192.0.2.1");
   preview.remove();
   await expectMasked();
+});
+
+function maskedText() {
+  return Array.from(CSS.highlights.get("broadcast") ?? [], (range) =>
+    range.startContainer.textContent?.slice(range.startOffset, range.endOffset),
+  );
+}
+
+it("covers a machine's name already on screen once the app learns it", async () => {
+  const label = document.createElement("span");
+  label.textContent = "Runs on lighthouse";
+  document.body.append(label);
+  using _label = { [Symbol.dispose]: () => label.remove() };
+  startBroadcastMask();
+  using _mode = { [Symbol.dispose]: () => setBroadcastMask(false) };
+  const stop = maskBroadcastText(document);
+  using _mask = { [Symbol.dispose]: () => stop?.() };
+  expect(maskedText()).toEqual([]);
+  // In the same task, so no frame shows the name.
+  rememberPrivateNames(["lighthouse"]);
+  expect(maskedText()).toEqual(["lighthouse"]);
+});
+
+it("joins a highlighted line so a match inside a value does not split it", () => {
+  const line = document.createElement("span");
+  line.dataset.broadcastLine = "";
+  line.innerHTML = "to <mark>demo</mark><span>@example.org</span>";
+  document.body.append(line);
+  using _line = { [Symbol.dispose]: () => line.remove() };
+  const stop = maskBroadcastText(document);
+  using _mask = { [Symbol.dispose]: () => stop?.() };
+  expect(maskedText()).toEqual(["demo", "@example.org"]);
+});
+
+it("redacts tooltips and placeholders the browser draws, and puts them back", async () => {
+  const field = document.createElement("input");
+  field.title = "/home/alice/app";
+  field.placeholder = "demo@example.org";
+  document.body.append(field);
+  using _field = { [Symbol.dispose]: () => field.remove() };
+  const stop = maskBroadcastText(document);
+  expect(field.title).toBe("/home/•••/app");
+  expect(field.placeholder).toBe("•••");
+  // The app writes a new title while masked: the mask follows it and restores the new one.
+  field.title = "/home/alice/other";
+  await vi.waitFor(() => expect(field.title).toBe("/home/•••/other"));
+  stop?.();
+  expect(field.title).toBe("/home/alice/other");
+  expect(field.placeholder).toBe("demo@example.org");
 });

@@ -1,9 +1,19 @@
 import broadcastCss from "./broadcast.css?inline";
+import {
+  privateRanges,
+  redactPrivateText,
+  rememberPrivateNames,
+  subscribeBroadcastMask,
+} from "~/broadcastMask";
 import { isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { useLayoutEffect } from "react";
 import { useClientSettings, useClientSettingsHydrated } from "./useSettings";
 
-const textBlock = "p, .line, [data-line], li, td, th, h1, h2, h3, h4, h5, h6, blockquote";
+// Syntax and search highlighting outside rich text marks its lines with `data-broadcast-line`.
+const textBlock =
+  "p, .line, [data-broadcast-line], [data-line], li, td, th, h1, h2, h3, h4, h5, h6, blockquote";
+
+const drawnAttributes = ["title", "placeholder", "alt"];
 
 function inlineText(root: Node) {
   const block = isElementOfAnyWindow(root) && root.matches(textBlock);
@@ -24,20 +34,6 @@ function inlineText(root: Node) {
   collect(root);
   return { text, parts };
 }
-
-const sensitive = new RegExp(
-  [
-    /[\w.+%-]{1,64}@[\w.-]+\.[a-z]{2,}/,
-    /\b(?:\d{1,3}\.){3}\d{1,3}\b/,
-    /(?:[\da-f]{0,4}:){3,7}[\da-f]{0,4}|[\da-f]{0,4}::[\da-f]{1,4}\b/,
-    /\b(?:sk[-_]|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AIza|AKIA|npm_|hf_)[\w-]{8,}/,
-    /\b(?:bearer\s+|[\w-]{0,64}(?:api[_-]?key|token|password|secret)\b["']?\s*[:=]\s*["']?)[\w.+/%=~-]{6,}/,
-    /(?:US\$|[$€£])\s?\d[\d,.\u00a0\u202f]*|\b\d[\d,.\u00a0\u202f]{0,32}\s?(?:US\$|\$US\b|[$€£]|USD\b)/,
-  ]
-    .map((pattern) => pattern.source)
-    .join("|"),
-  "gi",
-);
 
 export function maskBroadcastText(doc: Document) {
   const view = doc.defaultView;
@@ -78,21 +74,20 @@ export function maskBroadcastText(doc: Document) {
       const { text, parts } = inlineText(root);
       if (!mask) {
         if (isElementOfAnyWindow(root) && !root.matches("input, textarea")) {
-          root.toggleAttribute("data-broadcast-mask", text.search(sensitive) >= 0);
+          root.toggleAttribute("data-broadcast-mask", privateRanges(text).length > 0);
         }
         continue;
       }
       const painted: MaskedRange[] = [];
       let index = 0;
-      for (const match of text.matchAll(sensitive)) {
-        const end = match.index + match[0].length;
+      for (const { start, end } of privateRanges(text)) {
         while (index < parts.length) {
           const part = parts[index]!;
           if (part.start >= end) break;
-          if (part.end > match.index && part.end > part.start) {
+          if (part.end > start && part.end > part.start) {
             const range = new StaticRange({
               startContainer: part.node,
-              startOffset: Math.max(0, match.index - part.start),
+              startOffset: Math.max(0, start - part.start),
               endContainer: part.node,
               endOffset: Math.min(part.end, end) - part.start,
             });
@@ -111,6 +106,35 @@ export function maskBroadcastText(doc: Document) {
     dirty.clear();
   }
 
+  // The browser draws these itself, so their text changes instead of being painted over.
+  const redacted = new Map<Element, Map<string, { original: string; shown: string }>>();
+  function scanAttributes(element: Element) {
+    for (const name of drawnAttributes) {
+      const current = element.getAttribute(name);
+      const known = redacted.get(element)?.get(name);
+      const original = known !== undefined && current === known.shown ? known.original : current;
+      const shown = original === null ? null : redactPrivateText(original);
+      if (original === null || shown === null || shown === original) {
+        if (known) redacted.get(element)?.delete(name);
+        continue;
+      }
+      if (shown === current) continue;
+      const attributes = redacted.get(element) ?? new Map();
+      attributes.set(name, { original, shown });
+      redacted.set(element, attributes);
+      element.setAttribute(name, shown);
+    }
+  }
+  function restoreAttributes(keep?: (element: Element) => boolean) {
+    for (const [element, attributes] of redacted) {
+      if (keep?.(element)) continue;
+      for (const [name, { original, shown }] of attributes) {
+        if (element.getAttribute(name) === shown) element.setAttribute(name, original);
+      }
+      redacted.delete(element);
+    }
+  }
+
   function scanField(node: Node) {
     if (
       isElementOfAnyWindow(node) &&
@@ -118,7 +142,7 @@ export function maskBroadcastText(doc: Document) {
       "value" in node &&
       typeof node.value === "string"
     ) {
-      node.toggleAttribute("data-broadcast-mask", node.value.search(sensitive) >= 0);
+      node.toggleAttribute("data-broadcast-mask", privateRanges(node.value).length > 0);
     }
   }
   function visit(root: Node) {
@@ -129,6 +153,7 @@ export function maskBroadcastText(doc: Document) {
       else if (isElementOfAnyWindow(node)) {
         if (ranges.has(node)) dirty.add(node);
         scanField(node);
+        scanAttributes(node);
         const shadow = node.shadowRoot;
         if (shadow && node.isConnected && !observers.has(shadow)) observe(shadow);
         if (shadow && !node.isConnected && observers.has(shadow)) {
@@ -146,14 +171,17 @@ export function maskBroadcastText(doc: Document) {
   function onChanges(changes: MutationRecord[]) {
     for (const change of changes) {
       if (change.type === "characterData") queue(change.target.parentNode);
-      else if (change.type === "attributes") scanField(change.target);
-      else {
+      else if (change.type === "attributes") {
+        scanField(change.target);
+        if (isElementOfAnyWindow(change.target)) scanAttributes(change.target);
+      } else {
         queue(change.target);
         change.removedNodes.forEach(visit);
         change.addedNodes.forEach(visit);
         scanField(change.target);
       }
     }
+    if (redacted.size > 0) restoreAttributes((element) => element.isConnected);
     flush();
   }
 
@@ -167,7 +195,7 @@ export function maskBroadcastText(doc: Document) {
       subtree: true,
       childList: true,
       characterData: true,
-      attributeFilter: ["value", "type"],
+      attributeFilter: ["value", "type", ...drawnAttributes],
     });
     root.addEventListener("input", input, true);
     // React blur handlers may restore an uncontrolled input's value without an input event.
@@ -184,9 +212,18 @@ export function maskBroadcastText(doc: Document) {
       field.removeAttribute("data-broadcast-mask");
   }
 
+  // Names arrive as machines connect, and text already on screen may carry them.
+  function rescan() {
+    for (const root of observers.keys()) visit(root === doc ? doc.body : root);
+    flush();
+  }
+
   observe(doc);
   flush();
+  const unsubscribe = subscribeBroadcastMask(rescan);
   return () => {
+    unsubscribe();
+    restoreAttributes();
     for (const root of observers.keys()) disconnect(root);
     for (const root of ranges.keys()) clearRanges(root);
     registry?.delete("broadcast");
@@ -204,4 +241,11 @@ export function useBroadcastMode(view: Window) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- register highlights in each window before it paints
   useLayoutEffect(() => (enabled ? maskBroadcastText(view.document) : undefined), [enabled, view]);
   return enabled;
+}
+
+/** Hides names only this part of the app reads, such as machines another machine links to. */
+export function usePrivateNames(names: ReadonlyArray<string>) {
+  const key = JSON.stringify(names);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands the names to the masks outside React before they paint
+  useLayoutEffect(() => rememberPrivateNames(JSON.parse(key) as Array<string>), [key]);
 }

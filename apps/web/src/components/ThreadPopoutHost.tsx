@@ -1,3 +1,4 @@
+import { registerBroadcastModeCommand } from "~/shortcuts/broadcastModeCommand";
 import { APP_DISPLAY_NAME } from "~/branding";
 import { useBroadcastMode } from "~/hooks/useBroadcastMode";
 import { useAtomValue } from "@effect/atom-react";
@@ -110,6 +111,7 @@ function startPopoutWindow(view: Window): () => void {
       { view, capture: true },
     ),
     registerOpenFavoriteEditorCommand(view),
+    registerBroadcastModeCommand(view),
   ];
   return () => {
     for (const stop of stops) stop();

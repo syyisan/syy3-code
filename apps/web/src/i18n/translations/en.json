@@ -13994,5 +13994,15 @@
   ],
   "906ff163a619191c": "Use a pairing code instead",
   "1f215f3a4f65e4ac": "Voice input stopped",
-  "35dcb68ee66168d6": "The recording was discarded because its text field was closed or became unavailable."
+  "35dcb68ee66168d6": "The recording was discarded because its text field was closed or became unavailable.",
+  "8317bfa7fb89b1fd": "Private details are hidden on screen. Open the setting.",
+  "016f231c5413a4e5": "Broadcast mode on",
+  "cd03141b164164ee": "Turn off broadcast mode",
+  "cb25497699a78e69": "Broadcast mode",
+  "d1a707ba51c656a3": "Broadcast mode on",
+  "f8318b486d228066": "Broadcast mode off",
+  "2f7254c76e87ea0b": "Broadcast Mode: Toggle",
+  "8a5b3b3f16cddfd0": "Turn on broadcast mode",
+  "5b413206473938d2": "streaming screen sharing privacy secrets",
+  "763177f6c5ba29fc": "Hide emails, account, machine and home folder names, IP addresses, pairing details, costs and API keys on screen. Some details may still be visible. Sent and copied text stays unchanged."
 }

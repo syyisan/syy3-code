@@ -347,6 +347,7 @@ function SecretRequestField(props: {
       <InputGroupInput
         ref={inputRef}
         id={props.id}
+        data-broadcast-field={input.secret || undefined}
         // A CSS-masked text field still exposes its value to screen readers.
         type={masked ? "password" : "text"}
         autoComplete="off"
