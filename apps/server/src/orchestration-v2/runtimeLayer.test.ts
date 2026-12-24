@@ -3,6 +3,8 @@ import { PullRequestUnavailableError, SourceControlProviderKind } from "@t3tools
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchestrationV2Timeline";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { ProviderContinuationRequests } from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { SecretResolver } from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -67,9 +69,14 @@ import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as HttpClient from "effect/http/HttpClient";
 
 import { createAttachmentId } from "../attachmentStore.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
+import { CloudManagedEndpointRuntime } from "../cloud/ManagedEndpointRuntime.ts";
+import { DocumentText } from "../provider/DocumentText.ts";
+import { VcsStatusBroadcaster } from "../vcs/VcsStatusBroadcaster.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -409,6 +416,66 @@ const layerLegacyImportTest = Layer.merge(RuntimeLayer.layer, layerProjectionRep
   Layer.provide(layerGitWorkflowTest),
   Layer.provide(layerProjectServiceTest),
   Layer.provide(layerPlatformTest),
+);
+
+const layerProductionTest = RuntimeLayer.layerProduction.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      ManagedPolicy.layerTest(),
+      Layer.mock(CloudManagedEndpointRuntime)({}),
+      Layer.mock(DeviceService.DeviceService)({}),
+      Layer.mock(DocumentText)({}),
+      Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+      Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make(() => Effect.die("no HTTP in this test")),
+      ),
+      Layer.mock(PreviewManager.PreviewManager)({}),
+      Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
+      Layer.mock(ProjectEnrichmentService.ProjectEnrichmentService)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(SecretResolver)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(ServerSecretStore.ServerSecretStore)({
+        directory: undefined,
+        getOrCreateRandom: () => Effect.succeed(new Uint8Array(32)),
+      }),
+      Layer.mock(TerminalManager.TerminalManager)({}),
+      Layer.mock(TextGeneration.TextGeneration)({}),
+      Layer.mock(VcsStatusBroadcaster)({}),
+      Layer.succeed(WorkflowForge, unavailableForge),
+      Layer.mock(WorkspacePaths.WorkspacePaths)({}),
+      Layer.mock(WorktreeSetupTracker.WorktreeSetupTracker)({}),
+    ),
+  ),
+  Layer.provide(McpSessionRegistryTestkit.layer),
+  Layer.provide(ProjectStore.layer),
+  Layer.provide(McpProviderSessions.layer),
+  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provide(layerCheckpointStoreTest),
+  Layer.provide(layerServerConfig),
+  Layer.provide(ServerSettings.layerTest()),
+  Layer.provide(layerTestProviderInstanceRegistry),
+  Layer.provide(layerGitWorkflowTest),
+  Layer.provide(layerPlatformTest),
+);
+
+it.effect("production shares the continuation queue its worker drains", () =>
+  Effect.gen(function* () {
+    const requests = yield* ProviderContinuationRequests;
+    const threadId = ThreadId.make("continuation-missing-thread");
+    yield* requests.offer({
+      threadId,
+      providerThreadId: ProviderThreadId.make("continuation-missing-provider-thread"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      detail: null,
+    });
+    // The stub queue has no `settled`, and only the worker on this queue ends the wait.
+    const settled = requests.settled?.(threadId);
+    assert.isDefined(settled);
+    yield* settled ?? Effect.void;
+    assert.isUndefined(requests.settled?.(threadId));
+  }).pipe(Effect.provide(layerProductionTest)),
 );
 
 const layerScheduledTasksTest = ScheduledTaskService.layer.pipe(
