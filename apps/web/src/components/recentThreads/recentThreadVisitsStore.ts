@@ -9,6 +9,20 @@ export function recordThreadVisit(threadKey: string): void {
   visits = [threadKey, ...visits.filter((key) => key !== threadKey)];
 }
 
+let switchToRecent: (() => void) | null = null;
+
+/** Switches as a tap of the shortcut does, for the command palette. */
+export function switchToRecentThread(): void {
+  switchToRecent?.();
+}
+
+export function registerRecentThreadSwitch(action: () => void): () => void {
+  switchToRecent = action;
+  return () => {
+    if (switchToRecent === action) switchToRecent = null;
+  };
+}
+
 let switcherOpen = false;
 const switcherOpenListeners = new Set<() => void>();
 

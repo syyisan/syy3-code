@@ -1,9 +1,14 @@
 import { RegistryContext } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { scopeProject, scopeThreadShell } from "@t3tools/client-runtime/state/models";
-import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  EnvironmentId,
+  type EnvironmentMachineKind,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import {
   createMemoryHistory,
@@ -15,8 +20,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";
-import * as Atom from "effect/reactivity/Atom";
-import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -29,7 +33,7 @@ import { environmentThreadShells } from "~/state/threads";
 import { act, fakeTimers, render } from "../../../test/render";
 import { sidebarProviderEntriesAtom } from "../Sidebar";
 import { RecentThreadSwitcher } from "./RecentThreadSwitcher";
-import { readThreadVisits } from "./recentThreadVisitsStore";
+import { readThreadVisits, switchToRecentThread } from "./recentThreadVisitsStore";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
 const PROJECT_ID = ProjectId.make("project-render");
@@ -170,7 +174,7 @@ function createTestRegistry() {
     initialValues: [
       seed(primaryServerKeybindingsAtom, TEST_KEYBINDINGS),
       seed(environmentThreadShells.visibleThreadShellsAtom, ALL_THREADS),
-      seed(environmentThreadShells.liveNavigationThreadShellsAtom, ALL_THREADS),
+      seed(environmentThreadShells.navigationThreadShellsAtom, ALL_THREADS),
       ...ALL_THREADS.map((thread) =>
         seed(
           environmentThreadShells.quietThreadShellAtom(
@@ -346,4 +350,12 @@ it("returns to the starting thread on two taps before the first switch resolves"
 
   await vi.waitFor(() => expect(paths).toEqual([pathOf(threadB), pathOf(threadC)]));
   await vi.waitFor(() => expect(router.state.location.pathname).toBe(pathOf(threadC)));
+});
+
+it("switches back from the command palette without the shortcut", async () => {
+  const { router, app } = await renderAfterVisitingThreeThreads();
+  await using _app = app;
+  await act(() => switchToRecentThread());
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe(pathOf(threadB)));
+  expect(document.querySelector('[role="listbox"]')).toBeNull();
 });

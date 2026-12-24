@@ -1,5 +1,6 @@
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   parseScopedThreadKey,
   scopeProjectRef,

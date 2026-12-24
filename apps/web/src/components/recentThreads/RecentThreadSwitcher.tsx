@@ -10,12 +10,12 @@ import { threadSearchRecency } from "@t3tools/client-runtime/state/thread-search
 import { threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import { movedThreadCopyKeys } from "@t3tools/client-runtime/state/threads";
-import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
 import { threadRecentUse } from "@t3tools/shared/paletteSearch";
 import { useRouter, type AnyRouter } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
-import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { T, useGT, useMessages } from "gt-react";
+import type { AtomRegistry } from "effect/reactivity";
 import { use, useId, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 
@@ -61,6 +61,7 @@ import { recentThreadList } from "./recentThreadVisits.logic";
 import {
   readThreadVisits,
   recordThreadVisit,
+  registerRecentThreadSwitch,
   setRecentThreadSwitcherOpen,
 } from "./recentThreadVisitsStore";
 
@@ -80,7 +81,7 @@ const threadKeyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id"
 
 // Closed popups can stay mounted, so only open ones count.
 const MODAL_SELECTOR =
-  '[data-slot="dialog-popup"][data-open],[data-slot="media-dialog-popup"][data-open],[data-slot="alert-dialog-popup"][data-open],[data-slot="sheet-popup"][data-open]';
+  '[data-slot="dialog-popup"][data-open],[data-slot="alert-dialog-popup"][data-open],[data-slot="sheet-popup"][data-open]';
 
 // Window listeners added after the dispatcher's, such as the chat's while the terminal is
 // focused, act on handled keys too.
@@ -138,7 +139,7 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
 
   const readList = (backwards: boolean) => {
     const { keys, ownCount } = recentThreadList(readThreadVisits(), openableThreadKeys(), () =>
-      registry.get(environmentThreadShells.liveNavigationThreadShellsAtom).map((thread) => ({
+      registry.get(environmentThreadShells.navigationThreadShellsAtom).map((thread) => ({
         key: threadKeyOf(thread),
         // Not `threadSearchSubject`: its cache holds one subject per shell, the palette's.
         recentUse: threadRecentUse(threadSearchRecency(thread)),
@@ -150,6 +151,11 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
     const covered =
       firstRef === null || !isThreadRoutePathname(router.latestLocation.pathname, firstRef);
     return { keys, options: { backwards, covered, ownCount } };
+  };
+
+  const tap = (list: ReturnType<typeof readList>) => {
+    const target = tapTarget(list.keys, list.options);
+    if (target !== null) navigateTo(target);
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -173,8 +179,7 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
     const list = readList(backwards);
     // Only Ctrl is held for the list; any other binding switches at once.
     if (!event.ctrlKey) {
-      const target = tapTarget(list.keys, list.options);
-      if (target !== null) navigateTo(target);
+      tap(list);
       return;
     }
     apply(openSwitcher(list.keys, list.options), new Date().toISOString());
@@ -215,6 +220,7 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
           keybindings: () => registry.get(primaryServerKeybindingsAtom),
         },
       ),
+      registerRecentThreadSwitch(() => tap(readList(false))),
     ];
     window.addEventListener("keyup", onKeyUp, true);
     window.addEventListener("blur", onBlur);
@@ -356,6 +362,7 @@ function RecentThreadRow(props: {
   const { threadKey, index, view, dispatch } = props;
   const thread = useQuietThreadShell(parseScopedThreadKey(threadKey));
   const gt = useGT();
+  const messages = useMessages();
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
   if (thread === null || thread.archivedAt !== null) return null;
   const current = index === 0 && !view.open.covered;
@@ -367,15 +374,19 @@ function RecentThreadRow(props: {
     thread,
     resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt),
     threadWokeAt(thread, { now: view.now }),
-    gt,
+    messages,
   );
   const spoken = [
     thread.title,
     project?.title,
     environmentLabel,
     topStatus?.label,
-    current ? gt({ context: "the thread you are on now" })`current` : null,
-    gt`${{ position: index + 1 }} of ${{ count: view.open.order.length }}`,
+    current ? gt("current", { $context: "the thread you are on now" }) : null,
+    gt("{position} of {count}", {
+      position: index + 1,
+      count: view.open.order.length,
+      $context: "position of a thread in the list of recent threads",
+    }),
   ]
     .filter(Boolean)
     .join(", ");
@@ -395,13 +406,7 @@ function RecentThreadRow(props: {
         dispatch({ type: "choose", index });
       }}
     >
-      {project ? (
-        <ProjectFavicon
-          project={project}
-          fallbackProjects={props.projectLookups.projectIconFallbacksByKey.get(projectKey) ?? []}
-          className="size-4 shrink-0"
-        />
-      ) : null}
+      {project ? <ProjectFavicon project={project} className="size-4 shrink-0" /> : null}
       <span aria-hidden="true" className="flex min-w-0 flex-1 flex-col">
         <span className="flex h-5 min-w-0 items-center gap-1.5">
           <span className="min-w-0 flex-1 truncate font-medium" dir={textDirection(thread.title)}>
@@ -411,7 +416,7 @@ function RecentThreadRow(props: {
             {topStatus ? (
               <ThreadTopStatusLabel topStatus={topStatus} status={status} thread={thread} />
             ) : current ? (
-              gt({ context: "the thread you are on now" })`Current`
+              gt("Current", { $context: "the thread you are on now" })
             ) : (
               <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
             )}

@@ -13979,5 +13979,14 @@
   ],
   "906ff163a619191c": "Stattdessen einen Kopplungscode verwenden",
   "1f215f3a4f65e4ac": "Spracheingabe beendet",
-  "35dcb68ee66168d6": "Die Aufnahme wurde verworfen, weil ihr Textfeld geschlossen wurde oder nicht mehr verfügbar ist."
+  "35dcb68ee66168d6": "Die Aufnahme wurde verworfen, weil ihr Textfeld geschlossen wurde oder nicht mehr verfügbar ist.",
+  "5345dbcc9b282d15": "Als gelesen markieren",
+  "03ce8e99ca1bd4f6": "aktuell",
+  "667638c1905d0940": "{position} von {count}",
+  "e7439461a49ba8cf": "Aktuell",
+  "1def7da6605df6de": "Letzte Threads",
+  "8e36744e6d4d7f62": "Loslassen zum Öffnen",
+  "71f5b84a50483493": "Letzte Threads: Nächster",
+  "d9041f8d03b37018": "Letzte Threads: Vorheriger",
+  "6e106c48308c8b2e": "Thread: Gelesen/Ungelesen umschalten"
 }

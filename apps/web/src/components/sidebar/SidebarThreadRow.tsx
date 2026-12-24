@@ -659,10 +659,12 @@ export function resolveSidebarThreadStatus(
               }
             : status === "action"
               ? {
-                  label: resolve(msg("Needs you", {
-                    $context:
-                      "thread status: the agent waits until the user does something outside the thread",
-                  })),
+                  label: resolve(
+                    msg("Needs you", {
+                      $context:
+                        "thread status: the agent waits until the user does something outside the thread",
+                    }),
+                  ),
                   icon: "action" as const,
                   className: "text-indigo-600 dark:text-indigo-300",
                 }
@@ -686,7 +688,9 @@ export function resolveSidebarThreadStatus(
                       }
                     : isWoke
                       ? {
-                          label: resolve(msg("Woke", { $context: "thread status: woke from snooze" })),
+                          label: resolve(
+                            msg("Woke", { $context: "thread status: woke from snooze" }),
+                          ),
                           icon: "woke" as const,
                           className: "text-warning-foreground",
                         }
@@ -1823,33 +1827,14 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                           </TooltipPopup>
                         </Tooltip>
                       ) : (
-                        <span
-                          className={cn(
-                            "inline-flex items-center gap-1 font-medium",
-                            topStatus.className,
-                          )}
-                        >
-                          <TopStatusIcon icon={topStatus.icon} className="size-4" />
-                          {/* Not a live region: a collapsed sidebar is inert, so
-                            BackgroundThreadAnnouncer and the open thread's
-                            timeline speak status changes instead. */}
-                          {topStatus.label}
-                          {status === "preparing" || status === "working" ? (
-                            <span aria-hidden>
-                              <WorkingDuration
-                                environmentId={thread.environmentId}
-                                startedAt={resolveWorkingStartedAt(thread)}
-                              />
-                            </span>
-                          ) : status === "waiting" ? (
-                            <span aria-hidden>
-                              <WorkingDuration
-                                environmentId={thread.environmentId}
-                                startedAt={thread.latestRun?.completedAt ?? null}
-                              />
-                            </span>
-                          ) : null}
-                        </span>
+                        // Not a live region: a collapsed sidebar is inert, so
+                        // BackgroundThreadAnnouncer and the open thread's timeline speak status
+                        // changes instead.
+                        <ThreadTopStatusLabel
+                          topStatus={topStatus}
+                          status={status}
+                          thread={thread}
+                        />
                       )
                     ) : (
                       <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
