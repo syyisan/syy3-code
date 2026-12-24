@@ -56,16 +56,16 @@ import * as CursorSdk from "./CursorSdk.ts";
 import { loadCursorSdk } from "./sdk.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
 
-// The SDK reads CURSOR_BACKEND_URL once when it loads, before any test body runs.
-const cursorBackendUrl = await vi.hoisted(async () => {
-  const NodeNet = await import("node:net");
-  const probe = NodeNet.createServer();
-  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-  const address = probe.address();
-  await new Promise((resolve) => probe.close(resolve));
-  const url = `http://127.0.0.1:${typeof address === "object" && address !== null ? address.port : 0}`;
-  process.env.CURSOR_BACKEND_URL = url;
-  return url;
+// The SDK reads CURSOR_BACKEND_URL once when it loads, before any test body runs. The server
+// stays bound for the whole file: a released port can be taken by another test process.
+const cursorBackendServer = await vi.hoisted(async () => {
+  const NodeHttp = await import("node:http");
+  const server = NodeHttp.createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  server.unref();
+  const address = server.address();
+  process.env.CURSOR_BACKEND_URL = `http://127.0.0.1:${typeof address === "object" && address !== null ? address.port : 0}`;
+  return server;
 });
 
 const { Agent, ConfigurationError } = loadCursorSdk();
@@ -90,15 +90,17 @@ const openCursorRunHarness = Effect.fnUntraced(function* (input: {
     readonly agentId: string;
     readonly runId: string;
     readonly emitDelta: (update: InteractionUpdate) => Effect.Effect<void>;
-  }) => Effect.Effect<CursorAgentSdk.CursorAgentSdkRun>;
+  }) => Effect.Effect<CursorAgentSdk.CursorAgentSdkRun, CursorAgentSdk.CursorAgentSdkRunnerError>;
+  readonly runtimeMode?: "auto" | "full-access";
 }) {
+  const runtimeMode = input.runtimeMode ?? "full-access";
   const agentId = "native-cursor-agent";
   const runId = "native-cursor-run";
   const instanceId = ProviderInstanceId.make("cursor");
   const threadId = ThreadId.make("cursor-run-harness-thread");
   const modelSelection = { instanceId, model: "composer-2.5" };
   const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-    runtimeMode: "full-access",
+    runtimeMode,
     interactionMode: "default",
     cwd: process.cwd(),
   });
@@ -163,7 +165,7 @@ const openCursorRunHarness = Effect.fnUntraced(function* (input: {
         title: "Cursor run harness",
         providerInstanceId: instanceId,
         modelSelection,
-        runtimeMode: "full-access",
+        runtimeMode,
         interactionMode: "default",
         branch: null,
         worktreePath: null,
@@ -3300,6 +3302,35 @@ describe("CursorAdapterV2", () => {
       ),
   );
 
+  it.effect.each([
+    { platform: "linux", names: "Sandbox blocked on Ubuntu" },
+    { platform: "win32", names: "Cursor has no command sandbox on Windows" },
+  ] as const)(
+    "says the command sandbox is unavailable when the SDK rejects it on $platform",
+    ({ platform, names }) =>
+      Effect.gen(function* () {
+        const { thread } = yield* openCursorRunHarness({
+          runtimeMode: "auto",
+          onSend: () =>
+            Effect.fail(
+              new CursorAgentSdk.CursorAgentSdkRunnerError({
+                method: "run.start",
+                cause: new ConfigurationError(
+                  "Local SDK sandboxing was requested, but sandboxing is not supported in this environment. Disable local.sandboxOptions.enabled or remove ~/.cursor/sandbox.json to run without sandboxing.",
+                  { isRetryable: false },
+                ),
+              }),
+            ),
+        });
+        const error = yield* Effect.flip(thread.startTurn("hi"));
+        assert.include(makeProviderFailure({ cause: error }).message, names);
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(HostProcess.Platform, platform),
+        Effect.provide(layerCursorTest),
+      ),
+  );
+
   it.effect("names a custom model Cursor's account catalog rejects", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -4597,7 +4628,7 @@ const fakeCursorBackend = Effect.gen(function* () {
   const runFrame = Buffer.alloc(5 + requestContextExec.length);
   runFrame.writeUInt32BE(requestContextExec.length, 1);
   requestContextExec.copy(runFrame, 5);
-  const server = NodeHttp.createServer((request, response) => {
+  const handleRequest = (request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResponse) => {
     const chunks: Array<Buffer> = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", () => {
@@ -4639,15 +4670,13 @@ const fakeCursorBackend = Effect.gen(function* () {
           response.end();
       }
     });
-  });
+  };
   yield* Effect.acquireRelease(
-    Effect.callback<void>((resume) => {
-      server.listen(Number(new URL(cursorBackendUrl).port), "127.0.0.1", () => resume(Effect.void));
-    }),
+    Effect.sync(() => cursorBackendServer.on("request", handleRequest)),
     () =>
-      Effect.callback<void>((resume) => {
-        server.closeAllConnections();
-        server.close(() => resume(Effect.void));
+      Effect.sync(() => {
+        cursorBackendServer.off("request", handleRequest);
+        cursorBackendServer.closeAllConnections();
       }),
   );
   return { requestContext, models };

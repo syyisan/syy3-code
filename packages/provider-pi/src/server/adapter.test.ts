@@ -6566,6 +6566,73 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect.each(["rollback", "fork"] as const)(
+    "reads a session too long for one listing from its file before a %s",
+    (action) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const dir = yield* fileSystem.makeTempDirectoryScoped();
+        const file = `${dir}/long.jsonl`;
+        const [saved, tail] = [
+          UNCAPTURED_TURN_TREE.entries.slice(0, 6),
+          UNCAPTURED_TURN_TREE.entries.slice(6),
+        ];
+        yield* fileSystem.writeFileString(
+          file,
+          `${[{ type: "session", version: 3, id: "s", cwd: dir }, ...saved]
+            .map((entry) => JSON.stringify(entry))
+            .join("\n")}\n`,
+        );
+        const longSession = makeFakePiWithResponses((request, response) =>
+          Effect.succeed(
+            request.type !== "get_entries"
+              ? response
+              : request.since === "a2"
+                ? { ...response, data: { entries: tail, leafId: UNCAPTURED_TURN_TREE.leafId } }
+                : { ...response, success: false, error: "response is too large" },
+          ),
+        );
+        const fake = yield* longSession;
+        const forkFake = yield* longSession;
+        fake.queueState({ sessionFile: file });
+        const { runtime } = yield* openRuntime(fake, "default", THREAD_ID, SESSION_ID, forkFake);
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        const turns = uncapturedTurns(providerThread.id);
+        forkFake.queueState({ sessionFile: "/fake/forked.jsonl" });
+        fake.queueState({ sessionFile: "/fake/forked.jsonl" });
+        if (action === "fork") {
+          yield* runtime.forkThread({
+            sourceProviderThread: providerThread,
+            sourceProviderTurns: turns,
+            providerTurnId: turns[0]!.id,
+            targetThreadId: ThreadId.make("fork-target"),
+          });
+        } else {
+          yield* runtime.rollbackThread({
+            providerThread,
+            target: {
+              type: "provider_turn",
+              checkpointId: CheckpointId.make("checkpoint-1"),
+              appRunOrdinal: 1,
+              providerTurn: turns[0]!,
+            },
+            providerThreadTurns: turns,
+          });
+        }
+        assert.deepEqual(
+          (action === "fork" ? forkFake : fake)
+            .allRequests()
+            .filter((request) => request.type === "fork")
+            .map((request) => request.entryId),
+          ["u2"],
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("rolls back past a turn whose start entry was never captured", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
