@@ -65,6 +65,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProjectConfig from "../vcs/VcsProjectConfig.ts";
+import { tryWithoutGit } from "../vcs/testing/gitFixtures.ts";
 import * as GitWorkflowService from "./GitWorkflowService.ts";
 import {
   withGitCheckoutLease,
@@ -219,6 +220,14 @@ function runGit(
   GitVcsDriver.GitVcsDriver
 > {
   return Effect.gen(function* () {
+    const known = yield* Effect.sync(() => tryWithoutGit(cwd, args));
+    if (known !== null) {
+      return {
+        exitCode: ChildProcessSpawner.ExitCode(0),
+        stdout: known === "" ? "" : `${known}\n`,
+        stderr: "",
+      };
+    }
     const git = yield* GitVcsDriver.GitVcsDriver;
     const result = yield* git.execute({
       operation: "GitManager.test.runGit",
