@@ -53,6 +53,10 @@ describe("inlineCodeFilePathCandidate", () => {
     ["docs/R&D/notes.md", null],
     ["odd/C%23.md", null],
     ["api/Pipfile", "api/Pipfile"],
+    // resolvers cut a name at `#` or `?`, so such a path would open a cut-off file
+    ["~/src/C#/Program.cs", null],
+    ["/Users/me/What?.md", null],
+    ["/home/u/a.ts#L12", "/home/u/a.ts#L12"],
     ["config/.caf\u00e9", "config/.caf\u00e9"],
     ["config/.cafe\u0301", "config/.cafe\u0301"],
     // regression: #30757 an agent's shortened path is not a file
