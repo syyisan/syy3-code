@@ -193,14 +193,19 @@ export interface SharedTooltipTriggerProps {
 }
 
 /** Props that show `content` on the shared tooltip, or null outside a SharedTooltipProvider. */
-export function useSharedTooltip(content: SharedTooltipContent): SharedTooltipTriggerProps | null {
+export function useSharedTooltip(
+  content: SharedTooltipContent,
+  disabled = false,
+): SharedTooltipTriggerProps | null {
   const api = use(SharedTooltipContext);
   const scrollTracker = useTooltipScrollTracker();
   const anchorRef = useRef<HTMLElement | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes an open shared tooltip when its trigger's label changes
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes an open shared tooltip when its trigger's label changes, and closes it when the trigger is disabled
   useEffect(() => {
-    if (api && anchorRef.current) api.refresh(anchorRef.current, content);
-  }, [api, content]);
+    if (!api || !anchorRef.current) return;
+    if (disabled) api.release(anchorRef.current);
+    else api.refresh(anchorRef.current, content);
+  }, [api, content, disabled]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a removed trigger fires no pointerleave, so it must close the popup anchored to it
   useEffect(
     () => () => {
@@ -209,6 +214,8 @@ export function useSharedTooltip(content: SharedTooltipContent): SharedTooltipTr
     [api],
   );
   if (!api) return null;
+  // A disabled trigger keeps its handlers so it is not remounted, but opens nothing.
+  if (disabled) return DISABLED_TRIGGER_PROPS;
   return {
     // Touch never opens it, as Base UI's mouseOnly trigger; taps also send compatibility mouse events.
     onPointerEnter: (event) => {
@@ -231,6 +238,15 @@ export function useSharedTooltip(content: SharedTooltipContent): SharedTooltipTr
     onPointerDown: (event) => api.dismiss(event.currentTarget),
   };
 }
+
+const ignoreEvent = () => {};
+const DISABLED_TRIGGER_PROPS: SharedTooltipTriggerProps = {
+  onPointerEnter: ignoreEvent,
+  onPointerLeave: ignoreEvent,
+  onFocus: ignoreEvent,
+  onBlur: ignoreEvent,
+  onPointerDown: ignoreEvent,
+};
 
 type Handlers = Partial<Record<keyof SharedTooltipTriggerProps, (event: never) => void>>;
 
@@ -265,6 +281,7 @@ export function SharedTooltipTrigger({
   side = "top",
   align,
   variant,
+  disabled = false,
 }: {
   render: ReactElement;
   children?: ReactNode;
@@ -272,17 +289,21 @@ export function SharedTooltipTrigger({
   side?: SharedTooltipContent["side"];
   align?: SharedTooltipContent["align"];
   variant?: SharedTooltipContent["variant"];
+  disabled?: boolean;
 }) {
-  const tooltip = useSharedTooltip({
-    render: () => label,
-    contentKey: label,
-    side,
-    ...(align ? { align } : {}),
-    ...(variant ? { variant } : {}),
-  });
+  const tooltip = useSharedTooltip(
+    {
+      render: () => label,
+      contentKey: label,
+      side,
+      ...(align ? { align } : {}),
+      ...(variant ? { variant } : {}),
+    },
+    disabled,
+  );
   if (tooltip) return withSharedTooltip(render, tooltip, children);
   return (
-    <Tooltip>
+    <Tooltip disabled={disabled}>
       <TooltipTrigger render={render}>{children}</TooltipTrigger>
       <TooltipPopup side={side} {...(align ? { align } : {})} {...(variant ? { variant } : {})}>
         {label}

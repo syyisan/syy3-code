@@ -368,23 +368,25 @@ export function ImageAnnotationOverlay({
     }
     const targetTag = isElementOfAnyWindow(event.target) ? event.target.tagName : null;
     if (targetTag === "INPUT") return;
-    const mod = isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey;
+    const isMac = isMacPlatform(navigator.platform);
+    const mod = isMac ? event.metaKey : event.ctrlKey;
+    const otherMod = isMac ? event.ctrlKey : event.metaKey;
     // On Dvorak the physical Z key types ";", which must not undo.
     const isUndoKey = event.key !== ";" && resolveEventKeys(event).has("z");
-    if (mod && !event.shiftKey && isUndoKey) {
+    if (mod && !otherMod && !event.altKey && !event.shiftKey && isUndoKey) {
       event.preventDefault();
       undo();
       return;
     }
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     // Enter on a focused button presses that button instead.
-    if (event.key === "Enter" && !event.shiftKey && targetTag !== "BUTTON") {
+    if (event.key === "Enter" && targetTag !== "BUTTON") {
       event.preventDefault();
       void done();
       return;
     }
-    if (mod || event.altKey) return;
-    if (Object.hasOwn(TOOL_SHORTCUTS, event.key))
-      selectTool(TOOL_SHORTCUTS[event.key as keyof typeof TOOL_SHORTCUTS]);
+    if (Object.hasOwn(TOOL_SHORTCUTS, key))
+      selectTool(TOOL_SHORTCUTS[key as keyof typeof TOOL_SHORTCUTS]);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for drawing keys anywhere in the preview and moves focus to Done so Enter saves
   useEffect(() => {
