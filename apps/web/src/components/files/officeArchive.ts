@@ -242,11 +242,99 @@ function wordDocuments(
   return { documents, truncated };
 }
 
+const SPREADSHEET_NAMESPACES = new Set([
+  "",
+  "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+  "http://purl.oclc.org/ooxml/spreadsheetml/main",
+]);
+const RELATIONSHIP_NAMESPACES = new Set([
+  "",
+  "http://schemas.openxmlformats.org/package/2006/relationships",
+]);
+const isRelationshipReference = (uri: string) =>
+  uri === "http://schemas.openxmlformats.org/officeDocument/2006/relationships" ||
+  uri === "http://purl.oclc.org/ooxml/officeDocument/relationships";
+
+/** Elements whose attributes place or select something the limits check; none needs a prefix of its own. */
+const CHECKED_ELEMENTS = new Set([
+  "row",
+  "c",
+  "dimension",
+  "mergeCell",
+  "col",
+  "sheetView",
+  "sheetFormatPr",
+  "Relationship",
+]);
+
+/**
+ * A workbook part with only what its own `namespaces` define, so the limits see what the engine reads. The engine
+ * matches elements and attributes by local name alone and takes the first match, `xmlns:r="C1000000"` included; Excel
+ * ignores all of these. It does not draw the extensions other namespaces hold, so nothing shown is lost.
+ */
+function engineMarkup(xml: string, namespaces: ReadonlySet<string>, maxDepth = Infinity) {
+  const parser = xmlParser();
+  let kept = "";
+  let offset = 0;
+  let depth = 0;
+  let omittedDepth = 0;
+  parser.on("opentag", (tag) => {
+    if (++depth > maxDepth) throw new PreviewError({ code: "workbook-xml-nesting" });
+    if (depth === 1 && CHECKED_ELEMENTS.has(tag.local))
+      throw new PreviewError({ code: "workbook-structure" });
+    if (omittedDepth || depth === 1) return;
+    const start = xml.lastIndexOf("<", parser.position - 1);
+    // Phonetic runs are the reading of a text, which Excel does not show as part of it.
+    if (
+      !namespaces.has(tag.uri) ||
+      (tag.local === "rPh" && namespaces === SPREADSHEET_NAMESPACES)
+    ) {
+      omittedDepth = depth;
+      kept += xml.slice(offset, start);
+      return;
+    }
+    let opening = `<${tag.name}`;
+    let dropped = false;
+    for (const { name, prefix, local, uri, value } of Object.values(tag.attributes)) {
+      const declares = prefix === "xmlns" && local !== "";
+      const keep = declares
+        ? !CHECKED_ELEMENTS.has(tag.local) &&
+          (namespaces.has(value) || isRelationshipReference(value))
+        : !prefix ||
+          name === "xmlns" ||
+          name === "xml:space" ||
+          (local === "id" && isRelationshipReference(uri));
+      if (keep) opening += ` ${name}="${escapeAttribute(value)}"`;
+      else dropped = true;
+    }
+    if (!dropped) return;
+    kept += xml.slice(offset, start) + opening + (tag.isSelfClosing ? "/>" : ">");
+    offset = parser.position;
+  });
+  parser.on("closetag", () => {
+    if (depth-- !== omittedDepth) return;
+    omittedDepth = 0;
+    offset = parser.position;
+  });
+  parser.write(xml).close();
+  return kept + xml.slice(offset);
+}
+
+const escapeAttribute = (value: string) =>
+  value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll('"', "&quot;")
+    .replace(/[\t\n\r]/g, (space) => `&#${space.charCodeAt(0)};`);
+
+const cellGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 function boundedWorksheet(
   xml: string,
   strings: readonly string[],
   budget: { remaining: number; cells: number },
 ) {
+  xml = engineMarkup(xml, SPREADSHEET_NAMESPACES, 64);
   const parser = xmlParser();
   const rows = new Map<number, Map<number, string>>();
   const rowTags = new Map<number, string>();
@@ -268,6 +356,7 @@ function boundedWorksheet(
   let gridlines: boolean | undefined;
   const sizedColumns: { min: number; max: number }[] = [];
   let emptyData = false;
+  let inData = false;
   let depth = 0;
   let row = 0;
   let explicitRow = false;
@@ -301,9 +390,10 @@ function boundedWorksheet(
     depth++;
     if (depth > 64) throw new PreviewError({ code: "workbook-xml-nesting" });
     if (
-      (tag.local === "row" && depth !== 3) ||
-      (tag.local === "c" && depth !== 4) ||
-      ((tag.local === "dimension" || tag.local === "sheetData") && depth !== 2)
+      (tag.local === "row" && (depth !== 3 || !inData)) ||
+      (tag.local === "c" && (depth !== 4 || !inData)) ||
+      ((tag.local === "dimension" || tag.local === "sheetData") && depth !== 2) ||
+      (tag.local === "sheetData" && dataStart > 0)
     )
       throw new PreviewError({ code: "workbook-structure" });
     const attribute = (name: string) => tag.attributes[name]?.value;
@@ -346,6 +436,7 @@ function boundedWorksheet(
         .replaceAll('"', "&quot;")
         .replaceAll("<", "&lt;");
       emptyData = tag.isSelfClosing;
+      inData = true;
     }
     // A dimension past the limits loses nothing by itself; the cells past them say whether content is lost.
     if (depth === 2 && tag.local === "dimension") {
@@ -398,6 +489,8 @@ function boundedWorksheet(
         shared: type === "s",
       };
     }
+    // The engine joins the text around an element that stands inside a text.
+    if (cell?.reading) throw new PreviewError({ code: "workbook-structure" });
     if (cell && (tag.local === "t" || tag.local === "v")) cell.reading = tag.local;
   });
   const readCellText = (chunk: string) => {
@@ -410,8 +503,17 @@ function boundedWorksheet(
     if (depth === 4 && tag.local === "c" && cell) {
       const end = cell.selfClosing ? cell.start : xml.lastIndexOf("<", parser.position - 1);
       const raw = cell.opening + xml.slice(cell.start, end) + `</${cell.name}>`;
-      const shown = cell.shared ? (strings[Number(cell.value)] ?? "") : cell.text || cell.value;
-      const kept = shown.slice(0, Math.min(4096, budget.remaining));
+      // Which one the engine shows depends on the type, so the longest counts.
+      const shown = [
+        cell.shared ? (strings[Number(cell.value)] ?? "") : "",
+        cell.text,
+        cell.value,
+      ].toSorted((a, b) => b.length - a.length)[0]!;
+      let limit = Math.min(4096, budget.remaining);
+      // Many cells can share one huge string, so segment only a short stretch around the limit.
+      if (shown.length > limit)
+        limit = cellGraphemes.segment(shown.slice(0, limit + 256)).containing(limit)!.index;
+      const kept = shown.slice(0, limit);
       budget.remaining -= kept.length;
       if (kept.length < shown.length) {
         truncated = true;
@@ -432,8 +534,10 @@ function boundedWorksheet(
       rows.set(row, cells);
       rowTags.set(row, rowTag);
     }
-    if (depth === 2 && tag.local === "sheetData")
+    if (depth === 2 && tag.local === "sheetData") {
       dataEnd = emptyData ? parser.position : xml.lastIndexOf("<", parser.position - 1);
+      inData = false;
+    }
     if (cell?.reading === tag.local) cell.reading = "";
     depth--;
   });
@@ -455,7 +559,7 @@ function boundedWorksheet(
   };
   const metadata = (part: string) =>
     part.replace(
-      /(<((?:\w+:)?(?:dimension|mergeCell|col))\b(?:[^"'<>]|"[^"]*"|'[^']*')*>)(?:\s*<\/\2\s*>)?/g,
+      /(<((?:[^\s<>/:]+:)?(?:dimension|mergeCell|col))\b(?:[^"'<>]|"[^"]*"|'[^']*')*>)(?:\s*<\/\2\s*>)?/g,
       (tag: string, opening: string) => {
         const attributes = metadataAttributes.get(opening);
         if (!attributes) return tag;
@@ -470,7 +574,7 @@ function boundedWorksheet(
           if (!bounded) return "";
           replace("ref", bounded);
         }
-        if (/<(?:\w+:)?col\b/.test(opening)) {
+        if (/<(?:[^\s<>/:]+:)?col\b/.test(opening)) {
           const min = Math.max(1, Number(attributes.min ?? 1));
           // Hidden columns keep their full span, or the columns past the limit would show again.
           const hidden = attributes.hidden === "1" || attributes.hidden === "true";
@@ -594,10 +698,23 @@ async function boundWorkbook(archive: JSZip) {
   let sharedPath = "xl/sharedStrings.xml";
   let stylesPath = "xl/styles.xml";
   let themePath = "xl/theme/theme1.xml";
+  // The limits and the engine must pick the same parts, so both read the same narrowed markup.
+  const narrowed = async (path: string, namespaces: ReadonlySet<string>) => {
+    const xml = await archive.file(path)?.async("string");
+    if (!xml) return "";
+    const result = engineMarkup(xml, namespaces);
+    archive.file(path, result);
+    return result;
+  };
+  const relationshipIds = new Set<string>();
+  let hasSharedStrings = false;
   const relationships = xmlParser();
   relationships.on("opentag", (tag) => {
     if (tag.local !== "Relationship") return;
     const type = tag.attributes.Type?.value;
+    const relationshipId = tag.attributes.Id?.value ?? "";
+    if (relationshipIds.has(relationshipId)) throw new PreviewError({ code: "workbook-structure" });
+    relationshipIds.add(relationshipId);
     const target = tag.attributes.Target?.value ?? "";
     // Resolve as the engine does: literal ZIP names split on `/`, never URL syntax or escapes.
     const segments = target.startsWith("/") ? [] : ["xl"];
@@ -611,12 +728,16 @@ async function boundWorkbook(archive: JSZip) {
     if (type?.endsWith("/worksheet")) paths.set(tag.attributes.Id?.value ?? "", path);
     else if (/\/(?:chartsheet|dialogsheet|xlMacrosheet|xlIntlMacrosheet)$/.test(type ?? ""))
       otherSheets.add(tag.attributes.Id?.value ?? "");
-    if (type?.endsWith("/sharedStrings")) sharedPath = path;
+    if (type?.endsWith("/sharedStrings")) {
+      if (hasSharedStrings || external) throw new PreviewError({ code: "workbook-structure" });
+      hasSharedStrings = true;
+      sharedPath = path;
+    }
     if (type?.endsWith("/styles")) stylesPath = path;
     if (type?.endsWith("/theme")) themePath = path;
   });
   relationships
-    .write((await archive.file("xl/_rels/workbook.xml.rels")?.async("string")) ?? "")
+    .write(await narrowed("xl/_rels/workbook.xml.rels", RELATIONSHIP_NAMESPACES))
     .close();
   const sheetPaths: string[] = [];
   // Every sheet in workbook order, as the engine indexes them; chart sheets have no worksheet path.
@@ -635,7 +756,7 @@ async function boundWorkbook(archive: JSZip) {
     sheetPaths.push(path);
     sheetOrder.push(path);
   });
-  workbook.write((await archive.file("xl/workbook.xml")?.async("string")) ?? "").close();
+  workbook.write(await narrowed("xl/workbook.xml", SPREADSHEET_NAMESPACES)).close();
   const theme = (await archive.file(themePath)?.async("string")) ?? "";
   const typeface = (font: string, fallback: string) =>
     new RegExp(
@@ -648,13 +769,19 @@ async function boundWorkbook(archive: JSZip) {
   const styles = await archive.file(stylesPath)?.async("string");
   if (styles) archive.file(stylesPath, engineStyles(styles));
   const strings: string[] = [];
-  const shared = await archive.file(sharedPath)?.async("string");
+  const shared = await narrowed(sharedPath, SPREADSHEET_NAMESPACES);
   if (shared) {
     const parser = xmlParser();
     let text = "";
     let reading = false;
+    let inString = false;
     parser.on("opentag", (tag) => {
-      if (tag.local === "si") text = "";
+      if (reading || (tag.local === "si" && inString))
+        throw new PreviewError({ code: "workbook-structure" });
+      if (tag.local === "si") {
+        text = "";
+        inString = true;
+      }
       if (tag.local === "t") reading = true;
     });
     const readSharedText = (chunk: string) => {
@@ -664,7 +791,10 @@ async function boundWorkbook(archive: JSZip) {
     parser.on("cdata", readSharedText);
     parser.on("closetag", (tag) => {
       if (tag.local === "t") reading = false;
-      if (tag.local === "si") strings.push(text);
+      if (tag.local === "si") {
+        strings.push(text);
+        inString = false;
+      }
     });
     parser.write(shared).close();
   }
@@ -1202,6 +1332,7 @@ export async function boundedArchive(input: Extract<OfficeWorkerRequest, { type:
   for (const entry of entries) {
     const document = input.kind === "docx" && entry.name === "word/document.xml";
     const media = input.kind === "docx" && partTypes.binary(entry.name);
+    const isXmlEntry = entry.name.toLowerCase().endsWith(".xml");
     const chunks: Uint8Array[] = [];
     const sections = document ? wordSections() : null;
     let decoder: TextDecoder | undefined;
@@ -1255,7 +1386,7 @@ export async function boundedArchive(input: Extract<OfficeWorkerRequest, { type:
             total > (spreadsheet ? 128 * 1024 * 1024 : OFFICE_PREVIEW_MAX_BYTES) ||
             (spreadsheet && total > Math.max(bytes.byteLength * 200, 8 * 1024 * 1024)) ||
             (!document &&
-              (spreadsheet || media || entry.name.endsWith(".xml")) &&
+              (spreadsheet || media || isXmlEntry) &&
               length > (spreadsheet ? 64 * 1024 * 1024 : 8 * 1024 * 1024))
           ) {
             stream.pause();
