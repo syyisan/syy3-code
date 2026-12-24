@@ -735,6 +735,7 @@ function makeCodexReplayTurn(input: {
 
 function codexReplayPreamble(input: {
   readonly backgroundCompaction?: boolean;
+  readonly mcpToolRefresh?: boolean;
   readonly nativeThreadId: string;
   readonly nativeTurnId: string;
   readonly prompt: string;
@@ -786,13 +787,14 @@ function codexReplayPreamble(input: {
         id: 2,
         method: "thread/start",
         params: {
-          config: input.backgroundCompaction
-            ? {
-                ...CodexAdapterV2.CODEX_THREAD_CONFIG,
-                "features.async_compaction": true,
-                suppress_unstable_features_warning: true,
-              }
-            : CodexAdapterV2.CODEX_THREAD_CONFIG,
+          config: {
+            ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+            ...(input.mcpToolRefresh ? { "features.mcp_tool_list_changed": true } : {}),
+            ...(input.backgroundCompaction ? { "features.async_compaction": true } : {}),
+            ...(input.mcpToolRefresh || input.backgroundCompaction
+              ? { suppress_unstable_features_warning: true }
+              : {}),
+          },
         },
       },
     },
@@ -4379,6 +4381,25 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     }).pipe(Effect.scoped, Effect.provide(layerLoadedConfig)),
   );
 
+  it.effect.each([
+    { version: "0.164.0", refreshes: true },
+    // Codex before 0.164.0 does not know this feature and can refuse the thread over it.
+    { version: "0.164.0-alpha.1", refreshes: false },
+    { version: "0.163.0", refreshes: false },
+  ])("asks Codex $version to refresh MCP tools: $refreshes", ({ version, refreshes }) =>
+    Effect.gen(function* () {
+      const codex = yield* openCodexWithLoadedConfig({
+        scenario: `mcp-tool-list-changed-${version}`,
+        config: {},
+        version,
+      });
+      assert.equal(
+        codex.loadedConfig()["features.mcp_tool_list_changed"],
+        refreshes ? true : undefined,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerLoadedConfig)),
+  );
+
   it.effect("applies the background compaction switch to a loaded thread at its next turn", () =>
     Effect.gen(function* () {
       const enabled = yield* Ref.make(false);
@@ -6675,22 +6696,26 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         modelSelection: CODEX_TEST_MODEL_SELECTION,
         hasT3Mcp: true,
       });
-      const entries = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" }).map(
-        (entry) =>
-          entry.type === "emit_inbound" && entry.label === "initialize"
-            ? {
-                ...entry,
-                frame: {
-                  id: 1,
-                  result: {
-                    userAgent: "T3 Code/0.171.0",
-                    codexHome: "/tmp/codex-home",
-                    platformFamily: "unix",
-                    platformOs: "macos",
-                  },
+      const entries = codexReplayPreamble({
+        nativeThreadId,
+        nativeTurnId,
+        prompt: "work",
+        mcpToolRefresh: true,
+      }).map((entry) =>
+        entry.type === "emit_inbound" && entry.label === "initialize"
+          ? {
+              ...entry,
+              frame: {
+                id: 1,
+                result: {
+                  userAgent: "T3 Code/0.171.0",
+                  codexHome: "/tmp/codex-home",
+                  platformFamily: "unix",
+                  platformOs: "macos",
                 },
-              }
-            : entry,
+              },
+            }
+          : entry,
       );
       const transcript = makeCodexReplayTranscript({
         scenario: "kept-context",
