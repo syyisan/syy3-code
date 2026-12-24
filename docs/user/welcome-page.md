@@ -31,9 +31,9 @@ syy3code supports, A to Z.
 
 **Set up** opens one agent and walks you through numbered steps. Only one agent is open at a time.
 
-1. **Install** runs the vendor's own installer on the computer you are setting up. It starts as
-   soon as you select **Set up**, and it may also change your shell profile. **Show command**
-   shows the command that runs. The step is skipped when the CLI is already installed.
+1. **Install** runs the vendor's own installer on the computer you are setting up. The agent's row
+   names the vendor and the command first; the installer starts as soon as you select **Set up**,
+   and it may also change your shell profile. The step is skipped when the CLI is already installed.
 2. **Sign in**: press **Open** to open the vendor's sign-in page in a new tab. Nothing opens until
    you press it.
 3. **Paste the code**: when the page shows a code, paste it and press **Finish**. On the same
@@ -45,7 +45,7 @@ shows. **Other ways to sign in** lists other methods, such as an API key, and a 
 providers on that computer.
 
 - **Set up all** installs every agent that is not ready at the same time, then opens them one by
-  one. When one is ready, the next one opens.
+  one. When one is ready, the next one opens. It leaves out agents syy3code is still checking.
 - On a computer that cannot install or sign in for you, such as one with an older server, the step
   opens a terminal with the command typed in.
 - **Turn on** enables another agent that is off on this computer, including one only
@@ -57,7 +57,7 @@ providers on that computer.
   **Settings → Providers**.
 - **Browse** opens the ACP Registry for more agents.
 - When an agent is not installed or not signed in, its banner in a chat offers **Set up**, which
-  opens this page with that agent's setup started.
+  opens this page at that agent. Nothing runs until you select **Set up** there.
 
 On the desktop app, when the folder of the `syy3code` command is not on your `PATH`,
 **Add to PATH** adds one line to your shell's startup file.

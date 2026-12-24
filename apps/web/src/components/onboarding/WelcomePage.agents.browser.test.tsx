@@ -296,10 +296,10 @@ function signInsStartWith(interactions: Record<string, Partial<ProviderAuthState
   );
 }
 
-async function mountWelcome() {
+async function mountWelcome(setupInstanceId?: ProviderInstanceId) {
   return render(
     <RegistryContext.Provider value={appAtomRegistry}>
-      <WelcomePage environmentId={primaryId} onDone={() => {}} />
+      <WelcomePage environmentId={primaryId} setupInstanceId={setupInstanceId} onDone={() => {}} />
     </RegistryContext.Provider>,
   );
 }
@@ -342,6 +342,11 @@ it("starts with three closed rows, then installs every agent at once and opens t
   expect(pageText()).toContain("Projects · after your first agent is ready");
   expect(pageText()).not.toContain("Looking for projects");
   expect(state.startProviderInstall).not.toHaveBeenCalled();
+  // Each row names the vendor and the command before any Set up is pressed.
+  expect(pageText()).toContain("Runs Anthropic's installer");
+  expect(pageText()).toContain("curl -fsSL https://claude.ai/install.sh | bash");
+  expect(pageText()).toContain("https://chatgpt.com/codex/install.sh");
+  expect(pageText()).toContain("https://antigravity.google/cli/install.sh");
 
   await click("Set up all");
   await vi.waitFor(() => expect(state.startProviderInstall).toHaveBeenCalledTimes(3));
@@ -358,6 +363,59 @@ it("starts with three closed rows, then installs every agent at once and opens t
   await click("Show command");
   expect(pageText()).toContain("curl -fsSL https://claude.ai/install.sh | bash");
   expect(pageText()).not.toMatch(NO_CHATGPT_CONNECTION);
+});
+
+it("only opens the agent a link names, and installs it once Set up is pressed", async () => {
+  setup([agent("claudeAgent", "Claude Code", notInstalled), agent("codex", "Codex")]);
+  await using _screen = await mountWelcome(ProviderInstanceId.make("claudeAgent"));
+
+  expect(button("Cancel setup: Claude Code")).toBeDefined();
+  expect(pageText()).toContain("Runs Anthropic's installer");
+  expect(pageText()).toContain("curl -fsSL https://claude.ai/install.sh | bash");
+  // A later status must not start it either.
+  await act(async () =>
+    setProviders([
+      agent("claudeAgent", "Claude Code", { ...notInstalled, message: "Not found" }),
+      agent("codex", "Codex"),
+    ]),
+  );
+  expect(state.mutateProviderInstance).not.toHaveBeenCalled();
+  expect(state.startProviderInstall).not.toHaveBeenCalled();
+
+  await click("Set up Claude Code");
+  await vi.waitFor(() => expect(state.startProviderInstall).toHaveBeenCalledOnce());
+  // Cancel closes it for good; the link does not open it again.
+  await click("Cancel setup: Claude Code");
+  expect(pageText()).not.toContain("Cancel");
+  expect(button("Set up Claude Code")).toBeDefined();
+});
+
+it("starts no sign-in and turns nothing on for the agent a link names", async () => {
+  setup([agent("claudeAgent", "Claude Code", signedOut), agent("codex", "Codex")]);
+  signInsStartWith({ claudeAgent: claudeBrowser(true) });
+  await using _screen = await mountWelcome(ProviderInstanceId.make("claudeAgent"));
+
+  expect(button("Cancel setup: Claude Code")).toBeDefined();
+  expect(state.startProviderAuth).not.toHaveBeenCalled();
+  await click("Set up Claude Code");
+  await vi.waitFor(() => expect(state.startProviderAuth).toHaveBeenCalledOnce());
+});
+
+it("says an agent that is off may need its vendor's installer before Set up turns it on", async () => {
+  setup(
+    [
+      agent("codex", "Codex"),
+      agent("antigravity", "Antigravity", { ...notInstalled, enabled: false, status: "disabled" }),
+    ],
+    {},
+  );
+  await using _screen = await mountWelcome(ProviderInstanceId.make("antigravity"));
+
+  expect(pageText()).toContain("If it is not installed, runs Google's installer");
+  expect(pageText()).toContain("https://antigravity.google/cli/install.sh");
+  expect(state.mutateProviderInstance).not.toHaveBeenCalled();
+  await click("Set up Antigravity");
+  await vi.waitFor(() => expect(state.mutateProviderInstance).toHaveBeenCalledOnce());
 });
 
 it("signs in to Claude Code with a pasted code, opening claude.ai only when asked", async () => {

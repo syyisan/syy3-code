@@ -1,5 +1,6 @@
 {
   "8598c307c73eb995": "{vendor}의 설치 프로그램을 실행하며, 셸 프로필도 변경될 수 있습니다.",
+  "464a62e9e2efad9a": "설치되어 있지 않으면 {vendor}의 설치 프로그램을 실행하며, 셸 프로필도 변경될 수 있습니다.",
   "60b41de7d982b347": "{count, plural, other {프로젝트 {count}개와 해당 스레드 가져오기}}",
   "37e2f6a64f601bc4": "{computer}에 {provider}이(가) 설정되지 않았습니다",
   "ae481e2bef6c6e8f": "{computer}에서 {provider}에 로그인하지 않았습니다",

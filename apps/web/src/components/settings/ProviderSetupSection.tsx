@@ -15,14 +15,18 @@ import {
   type ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { vendorCliInstallCommand } from "@t3tools/shared/vendorCliInstall";
+import { useAtomValue } from "@effect/atom-react";
 import { T, useGT, useMessages } from "gt-react";
 import { useRef, useState } from "react";
 import { Trash2Icon } from "lucide-react";
 
 import { ensureLocalApi } from "../../localApi";
+import { isFirstClassAgentDriver } from "../../onboarding/welcomePage.logic";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { CommandBlock } from "../CommandBlock";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SettingsRow } from "./settingsLayout";
@@ -160,6 +164,13 @@ function ProviderSetupActions({
     provider.setup?.canInstall === true && !usesCustomBinary && !checking
       ? vendorInstallerNote(provider, installation)
       : null;
+  const platform =
+    useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.platform.os ??
+    "unknown";
+  const installerCommand =
+    installerNote !== null && isFirstClassAgentDriver(provider.driver)
+      ? vendorCliInstallCommand(provider.driver, platform)
+      : null;
   const queryError = authQuery.error ?? installQuery.error;
   const actionsDisabled = pendingLabel !== null || queryError !== null;
   const installationStatusMessage =
@@ -250,6 +261,7 @@ function ProviderSetupActions({
             {installerNote === null ? null : (
               <p className="text-muted-foreground">{messages(installerNote)}</p>
             )}
+            {installerCommand === null ? null : <CommandBlock command={installerCommand} wrap />}
             {usesCustomBinary ? (
               <p className="text-muted-foreground">
                 <T>Uses the custom binary path below. Installation keeps that path.</T>

@@ -1,5 +1,6 @@
 {
   "8598c307c73eb995": "Runs {vendor}'s installer, which may also change your shell profile.",
+  "464a62e9e2efad9a": "If it is not installed, runs {vendor}'s installer, which may also change your shell profile.",
   "60b41de7d982b347": "{count, plural, one {Import {count} project and its threads} other {Import {count} projects and their threads}}",
   "37e2f6a64f601bc4": "{provider} is not set up on {computer}",
   "ae481e2bef6c6e8f": "{provider} is not signed in on {computer}",

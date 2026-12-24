@@ -1,5 +1,6 @@
 {
   "8598c307c73eb995": "Exécute le programme d’installation de {vendor}, qui peut aussi modifier votre profil shell.",
+  "464a62e9e2efad9a": "S'il n'est pas installé, exécute le programme d'installation de {vendor}, qui peut aussi modifier votre profil shell.",
   "60b41de7d982b347": "{count, plural, one {Importer {count} projet et ses fils} other {Importer {count} projets et leurs fils}}",
   "37e2f6a64f601bc4": "{provider} n'est pas configuré sur {computer}",
   "ae481e2bef6c6e8f": "{provider} n'est pas connecté sur {computer}",

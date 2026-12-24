@@ -8,7 +8,10 @@ import type {
 } from "@t3tools/contracts";
 import { resolveProviderInstanceDisplayName as agentName } from "@t3tools/client-runtime/state/provider-instance-display";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { vendorInstallerNote } from "@t3tools/client-runtime/provider-install";
+import {
+  possibleVendorInstallerNote,
+  vendorInstallerNote,
+} from "@t3tools/client-runtime/provider-install";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -522,12 +525,15 @@ export function SetupAgentRow({
   settings,
   phase,
   open,
+  offered,
   waiting,
   primary,
   canSetUp,
   terminalAvailable,
   platform,
   setup,
+  onStart,
+  onCloseOffer,
   onOpenTerminal,
   settingsLink,
 }: {
@@ -536,6 +542,8 @@ export function SetupAgentRow({
   readonly settings: ComputerSettings | null | undefined;
   readonly phase: WelcomeSetupStep;
   readonly open: boolean;
+  // Open because a link asked for it. Nothing runs until the user presses Set up here.
+  readonly offered: boolean;
   // Queued behind the open agent.
   readonly waiting: boolean;
   // The first agent to set up gets the filled Set up button.
@@ -545,6 +553,8 @@ export function SetupAgentRow({
   readonly terminalAvailable: boolean;
   readonly platform: Platform;
   readonly setup: WelcomeSetup;
+  readonly onStart: () => void;
+  readonly onCloseOffer: () => void;
   readonly onOpenTerminal: () => void;
   readonly settingsLink: (label: string) => ReactNode;
 }) {
@@ -572,6 +582,55 @@ export function SetupAgentRow({
       setup.beginSignIn(provider);
     }
   }, [open, phase, authQuery.isSuccess, auth, setup, provider]);
+
+  // What Set up would run, said before it is pressed.
+  const installerNote =
+    phase === "turnOn"
+      ? possibleVendorInstallerNote(provider.driver)
+      : phase === "install"
+        ? vendorInstallerNote(provider, installQuery.data)
+        : null;
+  const installerCommand =
+    installerNote !== null && isFirstClassAgentDriver(provider.driver)
+      ? vendorCliInstallCommand(provider.driver, platform)
+      : null;
+
+  if (offered) {
+    return (
+      <div>
+        <AgentRowLayout
+          provider={provider}
+          detail={phase === "wait" ? gt("Checking…") : gt("Not set up")}
+          trailing={
+            <Button
+              size="xs"
+              variant="outline"
+              aria-label={gt("Cancel setup: {agent}", { agent: name })}
+              onClick={onCloseOffer}
+            >
+              <T>Cancel</T>
+            </Button>
+          }
+        />
+        <div className="mb-3 ml-8 grid gap-2 pt-1 text-sm">
+          {installerNote === null ? null : (
+            <p className="text-muted-foreground">{messages(installerNote)}</p>
+          )}
+          {installerCommand === null ? null : <CommandBlock command={installerCommand} wrap />}
+          <div>
+            <Button
+              size="xs"
+              aria-label={gt("Set up {agent}", { agent: name })}
+              disabled={!canSetUp || phase === "wait"}
+              onClick={onStart}
+            >
+              <T>Set up</T>
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (!open) {
     const installing = isInstallRunning(install);
@@ -611,12 +670,24 @@ export function SetupAgentRow({
           variant={primary ? "default" : "outline"}
           aria-label={gt("Set up {agent}", { agent: name })}
           disabled={!canSetUp}
-          onClick={() => setup.start([instanceId])}
+          onClick={onStart}
         >
           <T>Set up</T>
         </Button>
       );
-    return <AgentRowLayout provider={provider} detail={detail} trailing={trailing} />;
+    return (
+      <>
+        <AgentRowLayout provider={provider} detail={detail} trailing={trailing} />
+        {installerNote === null || waiting ? null : (
+          <div className="mb-2 ml-8 text-xs leading-relaxed text-muted-foreground">
+            <p>{messages(installerNote)}</p>
+            {installerCommand === null ? null : (
+              <code className="font-mono break-all">{installerCommand}</code>
+            )}
+          </div>
+        )}
+      </>
+    );
   }
 
   return (

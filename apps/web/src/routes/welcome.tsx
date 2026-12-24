@@ -30,7 +30,7 @@ export const Route = createFileRoute("/welcome")({
       throw redirect({ to: "/pair", replace: true });
     }
   },
-  // `setup` names an agent to start setting up, as a chat banner's Set up button asks.
+  // `setup` names an agent to open for setup, as a chat banner's Set up button asks. It starts nothing.
   validateSearch: (raw: Record<string, unknown>): { setup?: ProviderInstanceId | undefined } => ({
     setup: Option.getOrUndefined(decodeProviderInstanceId(raw.setup)),
   }),
@@ -64,7 +64,7 @@ function WelcomeRouteView() {
   const environmentId =
     (resumeKnown ? resumeEnvironmentId : undefined) ??
     (reviewProjects ? null : primaryEnvironmentId);
-  // A Set up asked for one computer never starts on another.
+  // A Set up asked for one computer never opens on another.
   const setupForEnvironment = resumeAgents && !resumeKnown ? undefined : setupInstanceId;
   // The root can remount this pending outlet after navigation; do not reopen setup.
   const isWelcomeRoute = useLocation({ select: ({ pathname }) => /^\/welcome\/?$/.test(pathname) });

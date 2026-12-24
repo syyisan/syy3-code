@@ -25,3 +25,17 @@ export function vendorInstallerNote(
     ? null
     : msg("Runs {vendor}'s installer, which may also change your shell profile.", { vendor });
 }
+
+/**
+ * The same notice for an agent whose status does not show yet if its CLI is there, such as one
+ * that is off: Set up turns it on first, and installs only what is missing.
+ */
+export function possibleVendorInstallerNote(driver: ServerProvider["driver"]): string | null {
+  const vendor = VENDORS[driver];
+  return vendor === undefined
+    ? null
+    : msg(
+        "If it is not installed, runs {vendor}'s installer, which may also change your shell profile.",
+        { vendor },
+      );
+}

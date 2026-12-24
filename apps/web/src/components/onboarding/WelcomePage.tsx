@@ -654,16 +654,23 @@ function AgentsSection({
     toSetUp.some((provider) => provider.instanceId === instanceId);
   const openId = openSetupAgent(setup.queue, needsWork);
 
-  // A chat banner's Set up opens this page to set up its agent; that waits for the agent's status.
-  const bannerSetupStartedRef = useRef(false);
-  const bannerAgentListed = firstClass.some((provider) => provider.instanceId === setupInstanceId);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the Set up a chat banner asked for once the agent's status has loaded
-  useEffect(() => {
-    if (bannerSetupStartedRef.current || setupInstanceId === undefined) return;
-    if (!canSetUp || !bannerAgentListed) return;
-    bannerSetupStartedRef.current = true;
-    setup.start([setupInstanceId]);
-  }, [bannerAgentListed, canSetUp, setup, setupInstanceId]);
+  // The URL names this agent, as a chat banner's Set up does. Anyone can write that link, so it
+  // only opens the row: running an installer takes a press on this page.
+  const [closedOfferId, setClosedOfferId] = useState<ProviderInstanceId | undefined>(undefined);
+  const offeredId =
+    openId === null &&
+    setupInstanceId !== undefined &&
+    setupInstanceId !== closedOfferId &&
+    needsWork(setupInstanceId)
+      ? setupInstanceId
+      : null;
+  const closeOffer = () => setClosedOfferId(setupInstanceId);
+  const startSetup = (instanceIds: ReadonlyArray<ProviderInstanceId>) => {
+    closeOffer();
+    setup.start(instanceIds);
+  };
+  // An agent still being checked cannot say yet what its Set up would run.
+  const checkedToSetUp = toSetUp.filter((provider) => stepOf(provider) !== "wait");
 
   const settingsAction = (provider: ServerProvider, actionLabel: string) => (
     <Button
@@ -748,9 +755,10 @@ function AgentsSection({
               size="sm"
               variant="outline"
               disabled={
-                !canSetUp || toSetUp.every((provider) => setup.queue.includes(provider.instanceId))
+                !canSetUp ||
+                checkedToSetUp.every((provider) => setup.queue.includes(provider.instanceId))
               }
-              onClick={() => setup.start(toSetUp.map((provider) => provider.instanceId))}
+              onClick={() => startSetup(checkedToSetUp.map((provider) => provider.instanceId))}
             >
               <T>Set up all</T>
             </Button>
@@ -784,18 +792,21 @@ function AgentsSection({
               settings={settings}
               phase={stepOf(provider)}
               open={openId === provider.instanceId}
+              offered={offeredId === provider.instanceId}
               waiting={
                 openId !== provider.instanceId &&
                 setup.queue.includes(provider.instanceId) &&
                 needsWork(provider.instanceId)
               }
-              primary={toSetUp[0] === provider && openId === null}
+              primary={toSetUp[0] === provider && openId === null && offeredId === null}
               canSetUp={canSetUp}
               terminalAvailable={
                 canOperateTerminal && terminalCommandFor(provider, serverConfig) !== null
               }
               platform={serverConfig?.environment.platform.os ?? "unknown"}
               setup={setup}
+              onStart={() => startSetup([provider.instanceId])}
+              onCloseOffer={closeOffer}
               onOpenTerminal={() => openTerminal(provider)}
               settingsLink={(actionLabel) => settingsAction(provider, actionLabel)}
             />

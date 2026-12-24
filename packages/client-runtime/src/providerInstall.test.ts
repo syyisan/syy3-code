@@ -2,7 +2,7 @@ import { ProviderDriverKind } from "@t3tools/contracts";
 import { mFallback } from "gt-i18n";
 import { expect, it } from "vite-plus/test";
 
-import { vendorInstallerNote } from "./providerInstall.ts";
+import { possibleVendorInstallerNote, vendorInstallerNote } from "./providerInstall.ts";
 
 const missing = (driver: string) => ({
   driver: ProviderDriverKind.make(driver),
@@ -20,4 +20,8 @@ it("names the vendor whose installer runs, and stays silent for the server's own
   expect(vendorInstallerNote(missing("antigravity"), { canRemove: true })).toBeNull();
   expect(vendorInstallerNote({ ...missing("claudeAgent"), installed: true }, null)).toBeNull();
   expect(vendorInstallerNote(missing("cursor"), null)).toBeNull();
+  expect(mFallback(possibleVendorInstallerNote(missing("antigravity").driver)!)).toBe(
+    "If it is not installed, runs Google's installer, which may also change your shell profile.",
+  );
+  expect(possibleVendorInstallerNote(missing("cursor").driver)).toBeNull();
 });
