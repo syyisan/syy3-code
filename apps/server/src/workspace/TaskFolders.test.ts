@@ -675,6 +675,95 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     ),
 );
 
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "treats a repository entry that links onto another share as absent, but never deletes by it",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository, run } = yield* fixture;
+        const shop = path.join(tmp, "shop");
+        const api = yield* repository("shop/api");
+        const web = yield* repository("shop/web");
+        state.workspaceRoot = shop;
+        state.trackedFolders = tracked(api, web);
+        const toShare = Effect.fnUntraced(function* (folder: string, name: string) {
+          const moved = path.join(tmp, `away-${path.basename(folder)}-${name}`);
+          yield* fileSystem.rename(path.join(folder, name), moved);
+          yield* fileSystem.symlink(`/${moved}`, path.join(folder, name));
+        });
+        const onWindows = Effect.provideService(HostProcess.Platform, "win32" as const);
+        const { taskFolder } = yield* create("feature");
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const checkout = path.join(taskFolder.root, "api");
+
+        // Nothing but a link is in it, so only that entry says it may be a checkout.
+        const extra = path.join(taskFolder.root, "extra");
+        yield* fileSystem.makeDirectory(path.join(tmp, "extra-git"));
+        yield* fileSystem.writeFileString(path.join(tmp, "extra-git", "HEAD"), "");
+        yield* fileSystem.makeDirectory(extra);
+        yield* fileSystem.symlink(`/${tmp}/extra-git`, path.join(extra, ".git"));
+        assert.isTrue(
+          (yield* taskFolders.describe(taskFolder.root).pipe(onWindows)).projectHasOwnFiles,
+        );
+        yield* taskFolders
+          .remove({
+            root: taskFolder.root,
+            force: false,
+            forget: true,
+            keepLocalWork: true,
+            projectCommands: "permitted",
+          })
+          .pipe(onWindows);
+        assert.isTrue(yield* fileSystem.exists(path.join(extra, ".git")));
+        assert.isTrue(yield* fileSystem.exists(checkout));
+
+        // Restoring must not check out over it either.
+        yield* toShare(checkout, ".git");
+        const refused = yield* taskFolders
+          .restore({
+            taskFolder,
+            branch: "feature",
+            projectCommands: "permitted",
+            recreate: () => Effect.die("the checkout is still there"),
+          })
+          .pipe(onWindows, Effect.flip);
+        assert.include(refused.detail, "Move it away");
+
+        yield* toShare(web, ".git");
+        const plan = yield* taskFolders.plan({ projectId }).pipe(onWindows);
+        assert.deepEqual(plan?.trackedRepositories, [api]);
+        assert.equal(yield* run(web, "rev-parse", "--is-inside-work-tree"), "true");
+      }),
+    ),
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "keeps a checkout whose submodule cannot be looked at",
+  () =>
+    withState(() =>
+      Effect.gen(function* () {
+        const { fileSystem, path, run, repository, tmp } = yield* fixture;
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const lib = yield* repository("lib");
+        const shop = yield* repository("shop");
+        yield* run(shop, "-c", "protocol.file.allow=always", "submodule", "add", lib, "vendor/lib");
+        yield* run(shop, "commit", "-m", "submodule");
+        const worktreePath = path.join(tmp, "checkout");
+        yield* run(shop, "worktree", "add", "-q", "-b", "feature/new", worktreePath);
+        yield* run(path.join(worktreePath, "vendor"), "clone", "-q", lib, "lib");
+        const away = path.join(tmp, "away");
+        yield* fileSystem.rename(path.join(worktreePath, "vendor/lib/.git"), away);
+        yield* fileSystem.symlink(`/${away}`, path.join(worktreePath, "vendor/lib/.git"));
+
+        const work = yield* taskFolders
+          .checkoutWork({ repositoryPath: shop, worktreePath }, undefined)
+          .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+
+        assert.include(work ?? "", "could not be checked (vendor/lib)");
+      }),
+    ),
+);
+
 it.live("adopts the checkouts a project's own layout command makes, and runs its teardown", () =>
   withState((state) =>
     Effect.gen(function* () {
