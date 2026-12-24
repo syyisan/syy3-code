@@ -2003,7 +2003,7 @@ describe("rendered Markdown fragment links", () => {
     const contents = `[Jump](#bottom-section)\n\n## Setup\n\n${sections.join("\n\n")}\n\n## Bottom Section\n\n<a id="setup">Explicit</a> [Back](#setup-1)\n`;
     await using screen = await render(
       <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
-        {markdownPreview(false, contents, "long.md")}
+        {markdownPreview(false, contents, "headings.md")}
       </div>,
     );
     const link = screen.getByRole("link", { name: "Jump" });
