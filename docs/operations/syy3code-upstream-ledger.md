@@ -71,6 +71,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#341 の区切り 5: Claude の会話とコマンドの状態を正しく反映する](upstream-ledger/syy3-341-5.md)
 - [#341 の区切り 6: Codex の会話とコマンドの状態を正しく反映する](upstream-ledger/syy3-341-6.md)
 - [#341 区切り 7: OpenCode のモデル・費用・ファイル操作を直す](upstream-ledger/syy3-341-7.md)
+- [#341 区切り 8: プロバイダーの一覧・設定・認証を直す](upstream-ledger/syy3-341-8.md)
 - [#341 区切り 9: ほかのプロバイダーからの取り込みと、残りの修正](upstream-ledger/syy3-341-9.md)
 - [#344 ワークフローの一覧のプレビューと質問待ちを軽く読む](upstream-ledger/syy3-344.md)
 - [#348 差分とソースの表示、ファイルを開く操作を直す](upstream-ledger/syy3-348.md)

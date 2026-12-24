@@ -176,6 +176,21 @@ export const parseAntigravityCliUsageOutput = (stdout: string, requestedAt: numb
     Effect.map((output) => cliUsageWindows(output, requestedAt)),
   );
 
+/**
+ * A mise shim finds its config and installs under HOME, so a moved HOME makes it exit with
+ * "not a valid shim" before agy runs. Keep them at the user's real home; Windows mise uses LOCALAPPDATA.
+ */
+function miseDirectories(platform: NodeJS.Platform, baseEnv: NodeJS.ProcessEnv) {
+  const realHome = baseEnv.HOME;
+  if (platform === "win32" || !realHome) return {};
+  return {
+    MISE_CONFIG_DIR:
+      baseEnv.MISE_CONFIG_DIR || `${baseEnv.XDG_CONFIG_HOME || `${realHome}/.config`}/mise`,
+    MISE_DATA_DIR:
+      baseEnv.MISE_DATA_DIR || `${baseEnv.XDG_DATA_HOME || `${realHome}/.local/share`}/mise`,
+  };
+}
+
 function buildCliUsageEnvironment(input: {
   readonly baseEnv: NodeJS.ProcessEnv;
   readonly homeDir: string;
@@ -188,6 +203,7 @@ function buildCliUsageEnvironment(input: {
   }
   return {
     ...environment,
+    ...miseDirectories(input.platform, input.baseEnv),
     HOME: input.homeDir,
     ...(input.platform === "win32" ? { USERPROFILE: input.homeDir } : {}),
     // Read the sign-in from the linked profile, as sessions store it, not from the OS keyring.
