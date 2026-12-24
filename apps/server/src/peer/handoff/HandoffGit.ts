@@ -1,4 +1,5 @@
 import {
+  GitCommandError,
   MAX_HANDOFF_SUBAGENT_BRANCHES,
   T3_PROJECT_FILE_NAME,
   VcsProcessTimeoutError,
@@ -16,9 +17,11 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { branchNameFromHeadRef } from "../../vcs/gitRefs.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
+import { removeLinkedWorktree } from "../../vcs/worktreeRemoval.ts";
 
 /** A bundle larger than one upload can carry is refused; push the branch first. */
 export const MAX_HANDOFF_BUNDLE_BYTES = 50 * 1024 * 1024;
@@ -361,7 +364,7 @@ const gitSubcommand = (args: ReadonlyArray<string>): string => {
       index++;
       continue;
     }
-    if (args[index] === "--no-optional-locks") continue;
+    if (args[index] === "--no-optional-locks" || args[index]?.startsWith("--git-dir=")) continue;
     return args[index] ?? "git";
   }
   return "git";
@@ -462,6 +465,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const hostPlatform = yield* HostProcess.Platform;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   // Per-repository claim lock: serializes branch updates and worktree creation per repo,
   // while network submodule clones run outside it on the already-claimed worktree. Each
   // repository's `worktree remove` acts only on its own worktrees, so separate repos never race.
@@ -516,6 +520,63 @@ const make = Effect.gen(function* () {
 
   const ok = (cwd: string, args: ReadonlyArray<string>) =>
     git(cwd, args, { allowNonZeroExit: true }).pipe(Effect.map((result) => result.exitCode === 0));
+
+  /**
+   * Takes back a worktree the apply made, whole or not at all. Its files came from another machine,
+   * so every Git command runs with `env`'s hooks shut off, and none writes the index.
+   */
+  const removeMadeWorktree = Effect.fn("HandoffGit.removeMadeWorktree")(
+    function* (input: {
+      readonly repoRoot: string;
+      readonly worktreePath: string;
+      readonly env: NodeJS.ProcessEnv;
+    }) {
+      // A link put in the worktree's place would lead to a checkout this apply did not make.
+      const made = yield* fileSystem.readLink(input.worktreePath).pipe(
+        Effect.as(false),
+        Effect.orElseSucceed(() => true),
+      );
+      if (!made) {
+        return yield* new HandoffGitStepError({
+          step: "worktree",
+          detail: "The checkout to take back was replaced by a link.",
+        });
+      }
+      const noHooks = [...NO_HOOKS_ARGS, "-c", "core.fsmonitor=false"];
+      yield* removeLinkedWorktree({
+        operation: "HandoffGit",
+        cwd: input.repoRoot,
+        worktreePath: input.worktreePath,
+        force: true,
+        retryChanged: true,
+        execute: ({ timeoutMs, args, env, ...command }) =>
+          processes
+            .run({
+              ...command,
+              command: "git",
+              args: [...noHooks, ...args],
+              env: { ...input.env, ...env, GIT_OPTIONAL_LOCKS: "0" },
+              ...(timeoutMs == null ? {} : { timeoutMs }),
+            })
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new GitCommandError({
+                    operation: command.operation,
+                    command: `git ${gitSubcommand(args)}`,
+                    cwd: command.cwd,
+                    detail: "Git failed while a handed-off checkout was being taken back.",
+                    cause,
+                  }),
+              ),
+            ),
+        run: (args, cwd) => git(cwd, [...noHooks, ...args], { env: input.env }),
+      });
+    },
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path),
+  );
 
   /** Calls `onPath` with each NUL-terminated path git prints, however the chunks split them. */
   const forEachPath = (
@@ -2584,11 +2645,18 @@ const make = Effect.gen(function* () {
               Effect.tap(() =>
                 Effect.sync(() => {
                   undo.push(
-                    git(
+                    removeMadeWorktree({
                       repoRoot,
-                      [...NO_HOOKS_ARGS, "worktree", "remove", "--force", input.worktreePath],
-                      { env: noHooksEnv },
-                    ).pipe(Effect.ignore),
+                      worktreePath: input.worktreePath,
+                      env: noHooksEnv,
+                    }).pipe(
+                      Effect.catchCause((cause) =>
+                        Effect.logWarning("handoff-git.worktree-kept", {
+                          worktreePath: input.worktreePath,
+                          cause,
+                        }),
+                      ),
+                    ),
                   );
                 }),
               ),

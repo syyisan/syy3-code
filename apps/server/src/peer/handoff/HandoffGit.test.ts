@@ -2,6 +2,7 @@ import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -14,6 +15,8 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
@@ -2400,6 +2403,38 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  it.effect.skipIf(!symlinksSupported)(
+    "leaves the checkout a link put in the worktree's place leads to",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const handoff = yield* HandoffGit.HandoffGit;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { root, laptop, box, outDir } = yield* repos;
+          yield* workOnLaptop(laptop);
+          const packed = yield* handoff.pack({ cwd: laptop, handoffId: "h-link", outDir });
+          const worktree = path.join(root, "box-worktree");
+          const applied = yield* handoff.apply({
+            repoRoot: box,
+            worktreePath: worktree,
+            handoffId: "h-link",
+            bundlePath: packed.bundlePath,
+            branch: packed.branch,
+            tip: packed.tip,
+            snapshot: packed.snapshot,
+          });
+          const theirs = path.join(root, "theirs");
+          yield* sh(box, ["worktree", "add", "--quiet", "-b", "theirs", theirs]);
+          yield* fileSystem.rename(worktree, path.join(root, "moved-away"));
+          yield* fileSystem.symlink(theirs, worktree);
+          yield* applied.undo;
+          assert.isTrue(yield* fileSystem.exists(path.join(theirs, "app.ts")));
+          assert.include(yield* sh(box, ["worktree", "list"]), "theirs");
+        }),
+      ),
+  );
+
   it.effect("runs no repository hooks, and its undo keeps a branch someone moved since", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -2449,6 +2484,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         // Checkout and ref hooks must not run with this machine's rights on content another one sent.
         yield* installHook(box, "post-checkout");
         yield* installHook(box, "reference-transaction");
+        yield* installHook(box, "post-index-change");
 
         const applied = yield* handoff.apply({
           repoRoot: box,
@@ -2470,8 +2506,14 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
           "refs/heads/fix/login",
           moved,
         ]);
-        yield* applied.undo;
+        // Only Windows reads the worktree's status before removing it.
+        const monitor = path.join(home, "fsmonitor");
+        yield* fileSystem.writeFileString(monitor, `#!/bin/sh\ntouch "${ran}"\nexit 1\n`);
+        yield* fileSystem.chmod(monitor, 0o755);
+        yield* sh(box, ["config", "core.fsmonitor", monitor.replaceAll("\\", "/")]);
+        yield* applied.undo.pipe(Effect.provideService(HostProcess.Platform, "win32"));
         assert.isFalse(yield* fileSystem.exists(ran));
+        assert.isFalse(yield* fileSystem.exists(path.join(path.dirname(box), "box-worktree")));
         assert.equal(yield* sh(box, ["rev-parse", "fix/login"]), moved);
         assert.deepEqual(yield* fileSystem.readDirectory(globalHooks), []);
       }),
@@ -2859,3 +2901,75 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 });
+
+// The other program is stood in for by a read-only folder, which only root can empty.
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32" || process.getuid?.() === 0)(
+  "takes a checkout back whole after another program had it open for a moment",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { root, laptop, box, outDir } = yield* repos;
+        const worktree = path.join(root, "box-worktree");
+        const held = path.join(worktree, "held");
+        const outside = path.join(root, "outside");
+        yield* fileSystem.makeDirectory(outside);
+        yield* fileSystem.writeFileString(path.join(outside, "kept.txt"), "kept");
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        let attempts = 0;
+        const spawner = ChildProcessSpawner.make((child) =>
+          Effect.gen(function* () {
+            const handle = yield* delegate.spawn(child);
+            if (
+              !ChildProcess.isStandardCommand(child) ||
+              !child.args.includes("__remove-worktree-contents") ||
+              ++attempts > 1
+            )
+              return handle;
+            return ChildProcessSpawner.makeHandle({
+              ...handle,
+              exitCode: handle.exitCode.pipe(
+                Effect.tap(() => fileSystem.chmod(held, 0o755).pipe(Effect.orDie)),
+              ),
+            });
+          }),
+        );
+        yield* Effect.gen(function* () {
+          const handoff = yield* HandoffGit.HandoffGit;
+          yield* workOnLaptop(laptop);
+          const packed = yield* handoff.pack({ cwd: laptop, handoffId: "h-held", outDir });
+          const applied = yield* handoff.apply({
+            repoRoot: box,
+            worktreePath: worktree,
+            handoffId: "h-held",
+            bundlePath: packed.bundlePath,
+            branch: packed.branch,
+            tip: packed.tip,
+            snapshot: packed.snapshot,
+          });
+          // The moved edits are uncommitted here, which must not rule out another try.
+          assert.isNotEmpty(yield* status(worktree));
+          yield* fileSystem.makeDirectory(held);
+          yield* fileSystem.writeFileString(path.join(held, "open.txt"), "open");
+          yield* fileSystem.symlink(outside, path.join(worktree, "link"));
+          yield* fileSystem.chmod(held, 0o555);
+          yield* applied.undo.pipe(Effect.provideService(HostProcess.Platform, "win32"));
+        }).pipe(
+          Effect.provide(
+            Layer.fresh(HandoffGit.layer).pipe(
+              Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+            ),
+          ),
+        );
+
+        assert.equal(attempts, 2);
+        assert.deepEqual(
+          (yield* fileSystem.readDirectory(root)).filter((name) => name.includes("worktree")),
+          [],
+        );
+        assert.lengthOf((yield* sh(box, ["worktree", "list"])).split("\n"), 1);
+        assert.equal(yield* fileSystem.readFileString(path.join(outside, "kept.txt")), "kept");
+      }),
+    ).pipe(Effect.provide(layer)),
+);

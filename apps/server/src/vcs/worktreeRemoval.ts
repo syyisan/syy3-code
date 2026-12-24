@@ -174,6 +174,8 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   readonly worktreePath: string;
   readonly force: boolean;
   readonly allowUntracked?: boolean;
+  /** Tries again though the worktree holds changes: they are the caller's own copies. */
+  readonly retryChanged?: boolean;
   readonly execute: GitVcsDriver.GitVcsDriver["Service"]["execute"];
   readonly run: (args: ReadonlyArray<string>, cwd: string) => Effect.Effect<A, E, R>;
 }) {
@@ -314,6 +316,7 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
     boundEnv,
   ).pipe(
     Effect.map((status) =>
+      input.retryChanged === true ||
       status.split("\n").every(
         (line) =>
           // A deleted file, or a nested worktree removed before this one, leaves nothing to lose.
