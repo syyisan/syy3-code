@@ -87,6 +87,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -1433,6 +1434,9 @@ function threadListRowsWithinBudget(
   return count;
 }
 
+const PROVIDER_RECHECK_WAIT = "5 seconds";
+const PROVIDER_RECHECK_INTERVAL_MS = 15_000;
+
 const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -1715,6 +1719,31 @@ const make = Effect.gen(function* () {
   });
 
   const loadProviders = providerRegistry.getProviders;
+
+  const serviceScope = yield* Effect.scope;
+  const runningProviderProbes = new Map<ServerProvider["instanceId"], Fiber.Fiber<unknown>>();
+  /** Waits only briefly; a slower probe finishes in the background for the next caller. */
+  const recheckProviders = Effect.fnUntraced(function* (providers: ReadonlyArray<ServerProvider>) {
+    const now = yield* Clock.currentTimeMillis;
+    const probes: Array<Fiber.Fiber<unknown>> = [];
+    for (const { instanceId, checkedAt } of providers) {
+      let probe = runningProviderProbes.get(instanceId);
+      if (probe === undefined) {
+        const age = now - Date.parse(checkedAt);
+        if (age >= 0 && age < PROVIDER_RECHECK_INTERVAL_MS) continue;
+        probe = yield* providerRegistry
+          .refreshInstance(instanceId)
+          .pipe(
+            Effect.ensuring(Effect.sync(() => runningProviderProbes.delete(instanceId))),
+            Effect.forkIn(serviceScope),
+          );
+        // A probe that already finished has removed itself, so only a live one is kept.
+        if (probe.pollUnsafe() === undefined) runningProviderProbes.set(instanceId, probe);
+      }
+      probes.push(probe);
+    }
+    yield* Fiber.awaitAll(probes).pipe(Effect.timeoutOption(PROVIDER_RECHECK_WAIT));
+  });
 
   /** The folder the composer's model picker scans for this thread. */
   const parentWorkspaceCwd = (parent: Pick<OrchestrationV2ThreadProjection, "thread">) =>
@@ -2989,7 +3018,29 @@ const make = Effect.gen(function* () {
     capabilities: Effect.fn("OrchestratorMcpService.capabilities")(function* (scope, input = {}) {
       const { parent, limits } = yield* loadCaller(scope, []);
       const cwd = parent === undefined ? undefined : yield* parentWorkspaceCwd(parent);
-      const machineProviders = yield* loadProviders;
+      const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+      );
+      const enabledForCaller = (provider: ServerProvider) =>
+        parent === undefined ||
+        resolveProjectProviderInstanceEnabled(
+          settings,
+          parent.thread.projectId,
+          provider.instanceId,
+        );
+      const cachedProviders = yield* loadProviders;
+      // Periodic health checks need a client lease, so a headless or peer-driven host re-probes here.
+      const unhealthy = cachedProviders.filter(
+        (provider) =>
+          provider.enabled &&
+          provider.installed &&
+          (provider.status === "error" || provider.auth.status === "unauthenticated") &&
+          enabledForCaller(provider) &&
+          orchestrationCapableInstanceIds.has(provider.instanceId),
+      );
+      yield* recheckProviders(unhealthy);
+      const machineProviders = unhealthy.length > 0 ? yield* loadProviders : cachedProviders;
       const unscanned =
         cwd === undefined
           ? []
@@ -3012,10 +3063,6 @@ const make = Effect.gen(function* () {
         unscanned.length > 0 ? yield* loadProviders : machineProviders,
         cwd,
       );
-      const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
-      const settings = yield* serverSettings.getSettings.pipe(
-        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
-      );
       const inherited = parent?.thread.modelSelection;
       const searchTerms = foldSearchText(input.search ?? "")
         .split(/\s+/)
@@ -3036,15 +3083,8 @@ const make = Effect.gen(function* () {
         interactionMode: limits.interactionMode,
         providers: providers.map((provider) => {
           // Snapshots list instances any project enables; delegate_task checks the caller's project.
-          const enabledForCaller =
-            parent === undefined ||
-            resolveProjectProviderInstanceEnabled(
-              settings,
-              parent.thread.projectId,
-              provider.instanceId,
-            );
           const constraints = providerConstraints(
-            enabledForCaller ? provider : { ...provider, enabled: false },
+            enabledForCaller(provider) ? provider : { ...provider, enabled: false },
             orchestrationCapableInstanceIds.has(provider.instanceId),
           );
           const { listed, omitted } = listCapabilityModels({

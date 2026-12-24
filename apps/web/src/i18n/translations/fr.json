@@ -4397,7 +4397,7 @@
   "a60a31ebd016880d": "Ou, si l’hôte exécute la version open source de tailscaled, activez Tailscale SSH. L’app Tailscale de l’App Store ou en téléchargement autonome ne peut pas servir SSH.",
   "bbf900acda29ff35": "Ou, si l’hôte fait partie de votre tailnet, activez plutôt Tailscale SSH :",
   "767ee404e18c27cf": "Avec un serveur SSH (et non Tailscale SSH), ajoutez la clé publique de l’ordinateur qui exécute votre éditeur au fichier {file} sur l’hôte.",
-  "a53e02fa03ecae81": "Aucun serveur SSH n’écoute sur le port 22.",
+  "41370dc3adaf8287": "Aucun serveur SSH n’écoute sur le port 22 à une adresse accessible depuis d’autres ordinateurs.",
   "0b68788e32ce25e9": "Tailscale n’est pas en cours d’exécution, l’hôte n’a donc aucun nom de tailnet à proposer.",
   "e110d5eec08b747e": "Tailscale SSH est désactivé.",
   "7521ddc18dc16159": "Tailscale SSH ne peut pas fonctionner sur un hôte Windows ; il faut donc OpenSSH Server.",
@@ -13948,5 +13948,23 @@
   "caaba3154aaea948": "Ticket",
   "cf3b3edcc97810fb": "Le nom de ce dossier se termine par un caractère d’espacement, que les chemins de projet ne peuvent pas conserver. Renommez le dossier, puis sélectionnez-le de nouveau.",
   "8e88c79246f9b4a5": "Cet appareil n’est plus disponible. Rouvrez-le pour continuer.",
-  "6fa081a65a3eed5a": "Copier autre chose"
+  "6fa081a65a3eed5a": "Copier autre chose",
+  "ab8db0a9891286d5": "Vérification de l’accès sur {target}…",
+  "c3d18bfa6be7085f": "{target} est désactivé dans cette app.",
+  "9e6d1e8da566a787": "Activez-le pour associer sans code d’appairage.",
+  "d4bcddd147d9eaf3": "Connexion à {target}…",
+  "400de52f3af3ca41": "{target} n’a pas encore approuvé cet appareil.",
+  "a446062e59b24a42": "Impossible de se connecter à {target}.",
+  "5cbbf1af619699a5": "{target} n’est pas en ligne dans {appName}.",
+  "bef6283314b0121e": "Lancez {appName} dessus, puis reconnectez-vous pour associer sans code d’appairage.",
+  "4168173e027a261c": [
+    "Votre session sur ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ne peut pas créer de codes d’appairage."
+  ],
+  "906ff163a619191c": "Utiliser plutôt un code d’appairage"
 }
