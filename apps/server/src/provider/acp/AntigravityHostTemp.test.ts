@@ -608,7 +608,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
 
     it.effect.each([
       { when: "partway", after: 1 },
-      { when: "before the last deletion", after: 2 },
+      { when: "before the marker's deletion", after: 2 },
+      { when: "before the emptied folder's deletion", after: 3 },
     ])("stops deleting when another folder takes the path $when", ({ after }) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -657,6 +658,49 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           "google3",
         ]);
       }),
+    );
+
+    it.effect(
+      "never empties a folder that takes the path between the last check and a deletion",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const outer = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-host-temp-gap-" });
+          const tempRoot = path.join(outer, "temp");
+          const at = DateTime.toDate(DateTime.makeUnsafe("2026-12-02T12:00:00.000Z"));
+          const retired = yield* seedStaleDir(
+            fs,
+            path.join(tempRoot, "t3-antigravity-mei-retired-00000000-0000-4000-8000-000000000033"),
+            markerSegments,
+            at,
+          );
+          let swapped = false;
+          const swapping = FileSystem.FileSystem.of({
+            ...fs,
+            remove: (target, options) =>
+              Effect.suspend(() => {
+                if (swapped) return fs.remove(target, options);
+                swapped = true;
+                return fs
+                  .rename(retired, path.join(outer, "moved"))
+                  .pipe(
+                    Effect.andThen(
+                      fs.makeDirectory(path.join(retired, "photos"), { recursive: true }),
+                    ),
+                    Effect.andThen(
+                      fs.writeFileString(path.join(retired, "photos", "a.jpg"), "mine"),
+                    ),
+                    Effect.andThen(fs.remove(target, options)),
+                  );
+              }),
+          });
+          yield* Effect.flatten(retireAntigravityHostTempDirs(tempRoot)).pipe(
+            Effect.provideService(FileSystem.FileSystem, swapping),
+          );
+          expect(swapped).toBe(true);
+          expect(yield* fs.readFileString(path.join(retired, "photos", "a.jpg"))).toBe("mine");
+        }),
     );
 
     it.effect("on Windows, keeps a folder whose attributes do not show a plain directory", () =>

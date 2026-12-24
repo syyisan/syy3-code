@@ -2,6 +2,7 @@
 // the driver and the session files, which upstream changes often, so merges stay small.
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -10,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 
+import { removeEmptyDirectory } from "../../vcs/removeEmptyDirectory.ts";
 import { warnRuntimeTempLeftovers } from "./AntigravitySessionFiles.ts";
 import { isPlainWindowsDirectory, WindowsFileAttributes } from "./windowsFileAttributes.ts";
 
@@ -124,12 +126,21 @@ const isRetiredExtractionDir = Effect.fnUntraced(function* (
   );
 });
 
+/** Deletes the emptied folder. A reference, so a test can see when a sweep ends. */
+export const RemoveEmptyDirectory = Context.Reference(
+  "t3/provider/acp/AntigravityHostTemp/RemoveEmptyDirectory",
+  { defaultValue: () => removeEmptyDirectory },
+);
+
 interface RetiredDir {
   readonly path: string;
   readonly identity: string;
 }
 
-/** Deletes a retired folder, unless something else has taken its path since it was checked. */
+/**
+ * Deletes a retired folder, unless something else has taken its path since it was checked.
+ * False when the emptied folder could not go yet, as with a deletion Windows still holds open.
+ */
 const removeRetiredDir = Effect.fnUntraced(function* (
   fs: FileSystem.FileSystem,
   path: Path.Path,
@@ -141,16 +152,20 @@ const removeRetiredDir = Effect.fnUntraced(function* (
       (yield* isPlainDirectory(fs, path, retired.path))
     );
   });
-  if (!(yield* isUnchanged)) return;
+  if (!(yield* isUnchanged)) return true;
   const entries = yield* fs.readDirectory(retired.path);
   // Checked before each deletion: a large one takes long enough for the path to change hands.
   for (const entry of entries) {
     if (entry === MARKER_ROOT) continue;
-    if (!(yield* isUnchanged)) return;
+    if (!(yield* isUnchanged)) return true;
     yield* fs.remove(path.join(retired.path, entry), { recursive: true, force: true });
   }
-  if (!(yield* isUnchanged)) return;
-  yield* fs.remove(retired.path, { recursive: true, force: true });
+  if (!(yield* isUnchanged)) return true;
+  yield* fs.remove(path.join(retired.path, MARKER_ROOT), { recursive: true, force: true });
+  if (!(yield* isUnchanged)) return true;
+  // Never recursive: a folder that takes the path after the check keeps its contents.
+  const removeEmpty = yield* RemoveEmptyDirectory;
+  return yield* removeEmpty(retired.path);
 });
 
 /**
@@ -233,7 +248,6 @@ export const retireAntigravityHostTempDirs = Effect.fn("retireAntigravityHostTem
     }
     return Effect.forEach(retiredDirs, (retired) =>
       removeRetiredDir(fs, path, retired).pipe(
-        Effect.as(true),
         Effect.catch(() => warnRuntimeTempLeftovers.pipe(Effect.as(false))),
       ),
     ).pipe(Effect.map((outcomes) => !retireFailed && outcomes.every(Boolean)));
