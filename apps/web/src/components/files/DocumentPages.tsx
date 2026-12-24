@@ -59,6 +59,7 @@ export function sanitizeDocumentHtml(source: string): string {
       "alt",
       "colspan",
       "rowspan",
+      "hidden",
       "data-odf-whitespace",
       "data-odf-normal-weight",
       "data-odf-bullet",
