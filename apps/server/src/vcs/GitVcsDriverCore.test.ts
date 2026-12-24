@@ -60,6 +60,7 @@ import {
 import { autoPullProjects } from "../serverRuntimeStartup.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
+import { copyBareRepository, copyRepositoryWithRemote } from "./testing/gitFixtures.ts";
 import { gitConfigEnv, unsetInheritedRepositoryEnv } from "./VcsProcess.ts";
 
 // Git hands GIT_SSH_COMMAND to a shell, which would eat Windows backslashes.
@@ -587,6 +588,18 @@ const gitWithStdin = (
     driver.execute({ operation: "GitVcsDriver.test.git", cwd, args, stdin, timeoutMs: 10_000 }),
   ).pipe(Effect.map((result) => result.stdout.trim()));
 
+/** Adds `count` empty commits to the checked-out `branch`, each left in a pack of its own. */
+const commitPacks = (cwd: string, branch: string, count: number) =>
+  gitWithStdin(
+    cwd,
+    ["-c", "fastimport.unpackLimit=0", "fast-import", "--quiet"],
+    Array.from(
+      { length: count },
+      (_, index) =>
+        `commit refs/heads/${branch}\ncommitter Test <test@test.com> 1700000000 +0000\ndata 7\nfetched\n${index === 0 ? `from refs/heads/${branch}^0\n` : ""}\ncheckpoint\n\n`,
+    ).join(""),
+  );
+
 // Git blocks file submodule transports (CVE-2022-39253) despite repo config; local fixtures need env permission.
 const withGitFileProtocol = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.flatMap(HostProcess.Environment, (env) =>
@@ -622,6 +635,24 @@ const initRepoWithCommit = (
     }
     const head = yield* fileSystem.readFileString(pathService.join(cwd, ".git", "HEAD"));
     return { initialBranch: head.trim().replace(/^ref: refs\/heads\//, "") };
+  });
+
+const initBareRepo = (cwd: string) => Effect.sync(() => copyBareRepository(cwd));
+
+/** `initRepoWithCommit`, pushed to a new bare origin; `updater` then pushes one commit more. */
+const initRepoWithRemote = (cwd: string, remote: string, updater?: string) =>
+  Effect.gen(function* () {
+    if (!repoTemplate) yield* initRepoWithCommit(yield* makeTmpDir());
+    const seed = repoTemplate!;
+    yield* Effect.sync(() =>
+      copyRepositoryWithRemote({
+        seed,
+        cwd,
+        remote,
+        ...(updater === undefined ? {} : { updater }),
+      }),
+    );
+    return { initialBranch: "main" };
   });
 
 const commitInitialRepo = (cwd: string, initArgs: ReadonlyArray<string> = []) =>
@@ -840,7 +871,7 @@ it.effect.each(["origin", "github"] as const)(
       const cwd = yield* makeTmpDir();
       const remote = yield* makeTmpDir("git-vcs-driver-remote-");
       yield* initRepoWithCommit(cwd);
-      yield* git(remote, ["init", "--bare"]);
+      yield* initBareRepo(remote);
 
       assert.equal((yield* driver.statusDetailsLocal(cwd)).hasOriginRemote, false);
       assert.equal((yield* driver.listRefs({ cwd })).hasPrimaryRemote, false);
@@ -986,7 +1017,7 @@ it.effect("marks the default branch of a primary remote that is not named origin
       const cwd = yield* makeTmpDir();
       yield* initRepoWithCommit(cwd);
       const remote = yield* makeTmpDir("git-remote-");
-      yield* git(remote, ["init", "--bare"]);
+      yield* initBareRepo(remote);
       yield* git(cwd, ["branch", "-M", "trunk"]);
       yield* git(cwd, ["remote", "add", "upstream", remote]);
       yield* git(cwd, ["push", "upstream", "trunk"]);
@@ -1023,7 +1054,7 @@ it.effect("marks the default branch when origin/HEAD is stored in a different le
       const cwd = yield* makeTmpDir();
       yield* initRepoWithCommit(cwd);
       const remote = yield* makeTmpDir("git-remote-");
-      yield* git(remote, ["init", "--bare"]);
+      yield* initBareRepo(remote);
       yield* git(cwd, ["branch", "-M", "main"]);
       yield* git(cwd, ["remote", "add", "origin", remote]);
       yield* git(cwd, ["push", "origin", "main"]);
@@ -1048,7 +1079,7 @@ it.effect("ignores a symbolic ref whose name embeds a line separator before orig
       const cwd = yield* makeTmpDir();
       yield* initRepoWithCommit(cwd);
       const remote = yield* makeTmpDir("git-remote-");
-      yield* git(remote, ["init", "--bare"]);
+      yield* initBareRepo(remote);
       yield* git(cwd, ["branch", "-M", "main"]);
       yield* git(cwd, ["remote", "add", "origin", remote]);
       yield* git(cwd, ["push", "origin", "main"]);
@@ -2178,17 +2209,7 @@ describe("pullCurrentBranch", () => {
     const cwd = yield* makeTmpDir();
     const remote = yield* makeTmpDir("git-vcs-driver-remote-");
     const updater = yield* makeTmpDir("git-vcs-driver-updater-");
-    const { initialBranch } = yield* initRepoWithCommit(cwd);
-    yield* git(remote, ["init", "--bare"]);
-    yield* git(cwd, ["remote", "add", "origin", remote]);
-    yield* git(cwd, ["push", "-u", "origin", initialBranch]);
-    yield* git(updater, ["clone", remote, "."]);
-    yield* git(updater, ["config", "user.email", "test@test.com"]);
-    yield* git(updater, ["config", "user.name", "Test"]);
-    yield* writeTextFile(updater, "remote.txt", "remote\n");
-    yield* git(updater, ["add", "remote.txt"]);
-    yield* git(updater, ["commit", "-m", "remote commit"]);
-    yield* git(updater, ["push", "origin", initialBranch]);
+    const { initialBranch } = yield* initRepoWithRemote(cwd, remote, updater);
     return {
       cwd,
       remote,
@@ -4954,7 +4975,7 @@ it.effect("does not fetch for status when the branch tracks a local branch", () 
       const cwd = yield* makeTmpDir();
       const remote = yield* makeTmpDir("git-vcs-driver-remote-");
       yield* initRepoWithCommit(cwd);
-      yield* git(remote, ["init", "--bare"]);
+      yield* initBareRepo(remote);
       yield* git(cwd, ["remote", "add", "feature", remote]);
       yield* git(cwd, ["branch", "feature/base"]);
       yield* git(cwd, ["checkout", "-b", "stacked", "--track", "feature/base"]);
@@ -4984,10 +5005,7 @@ it.effect("does not fetch for status when the automatic fetch interval is zero",
       );
       const cwd = yield* makeTmpDir();
       const remote = yield* makeTmpDir("git-vcs-driver-remote-");
-      const { initialBranch } = yield* initRepoWithCommit(cwd);
-      yield* git(remote, ["init", "--bare"]);
-      yield* git(cwd, ["remote", "add", "origin", remote]);
-      yield* git(cwd, ["push", "--set-upstream", "origin", initialBranch]);
+      const { initialBranch } = yield* initRepoWithRemote(cwd, remote);
 
       yield* driver.statusDetails(cwd);
       const status = yield* driver.statusDetailsRemote(cwd);
@@ -5570,12 +5588,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
     it.effect("explains a non-fast-forward push from a host with a translated Git", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
         const remote = yield* makeTmpDir("git-remote-");
         const other = yield* makeTmpDir("git-other-");
-        yield* git(remote, ["init", "--bare"]);
-        yield* git(cwd, ["remote", "add", "origin", remote]);
-        yield* git(cwd, ["push", "--set-upstream", "origin", initialBranch]);
+        const { initialBranch } = yield* initRepoWithRemote(cwd, remote);
         yield* git(other, ["clone", "--branch", initialBranch, remote, "."]);
         yield* git(other, [
           "-c",
@@ -5621,7 +5636,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         yield* initRepoWithCommit(cwd);
         const remote = yield* makeTmpDir("git-remote-");
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["push", "origin", "HEAD:refs/heads/feature"]);
         yield* git(cwd, ["fetch", "origin"]);
@@ -5671,7 +5686,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const cwd = yield* makeTmpDir();
           const { initialBranch } = yield* initRepoWithCommit(cwd);
           const remote = yield* makeTmpDir("git-remote-");
-          yield* git(remote, ["init", "--bare"]);
+          yield* initBareRepo(remote);
           yield* git(cwd, ["remote", "add", "origin", remote]);
           yield* git(cwd, ["push", "origin", "HEAD:refs/heads/v1.2"]);
           yield* git(cwd, ["fetch", "origin"]);
@@ -7861,7 +7876,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.isNull(localChanges.baseRef);
         assert.deepStrictEqual(localChanges.files, []);
 
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["push", "origin", "HEAD~1:refs/heads/main"]);
         yield* git(cwd, ["fetch", "origin"]);
@@ -7888,8 +7903,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* initRepoWithCommit(cwd);
         const driver = yield* GitVcsDriver.GitVcsDriver;
         yield* git(cwd, ["branch", "-M", "main"]);
-        yield* git(fork, ["init", "--bare"]);
-        yield* git(upstream, ["init", "--bare"]);
+        yield* initBareRepo(fork);
+        yield* initBareRepo(upstream);
         yield* git(cwd, ["remote", "add", "origin", fork]);
         yield* git(cwd, ["remote", "add", "upstream", upstream]);
         yield* git(cwd, ["remote", "add", "canonical/team", upstream]);
@@ -7995,8 +8010,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* initRepoWithCommit(cwd);
         const driver = yield* GitVcsDriver.GitVcsDriver;
         yield* git(cwd, ["branch", "-M", "main"]);
-        yield* git(fork, ["init", "--bare"]);
-        yield* git(upstream, ["init", "--bare"]);
+        yield* initBareRepo(fork);
+        yield* initBareRepo(upstream);
         yield* git(cwd, ["remote", "add", "origin", fork]);
         yield* git(cwd, ["remote", "add", "upstream", upstream]);
         yield* git(cwd, ["push", "origin", "main"]);
@@ -8034,8 +8049,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const upstream = yield* makeTmpDir();
         yield* initRepoWithCommit(cwd);
         yield* git(cwd, ["branch", "-M", "main"]);
-        yield* git(fork, ["init", "--bare"]);
-        yield* git(upstream, ["init", "--bare"]);
+        yield* initBareRepo(fork);
+        yield* initBareRepo(upstream);
         yield* git(cwd, ["remote", "add", "origin", fork]);
         yield* git(cwd, ["remote", "add", "upstream", upstream]);
         yield* git(cwd, ["push", "origin", "main"]);
@@ -8270,7 +8285,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-vcs-driver-remote-");
         yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["checkout", "-b", "release"]);
         yield* git(cwd, ["push", "-u", "origin", "release"]);
@@ -9215,10 +9230,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-vcs-driver-remote-");
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
-        yield* git(cwd, ["remote", "add", "origin", remote]);
-        yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+        yield* initRepoWithRemote(cwd, remote);
         yield* git(cwd, ["checkout", "-b", "feature/synced"]);
         yield* writeTextFile(cwd, "feature.txt", "feature\n");
         yield* git(cwd, ["add", "feature.txt"]);
@@ -9275,7 +9287,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const seed = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-remote-");
         yield* initRepoWithCommit(seed);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(seed, ["push", remote, `HEAD:refs/heads/${initialBranch}`]);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["fetch", "origin"]);
@@ -9294,7 +9306,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const seed = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-remote-");
         yield* initRepoWithCommit(seed);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(seed, ["push", remote, `HEAD:refs/heads/${initialBranch}`]);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["fetch", "origin"]);
@@ -9376,14 +9388,17 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-vcs-driver-remote-");
         const updater = yield* makeTmpDir("git-vcs-driver-updater-");
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
-        yield* git(cwd, ["remote", "add", "origin", remote]);
-        yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+        const { initialBranch } = yield* initRepoWithRemote(cwd, remote);
 
-        yield* git(updater, ["clone", remote, "."]);
-        yield* git(updater, ["config", "user.email", "test@test.com"]);
-        yield* git(updater, ["config", "user.name", "Test"]);
+        yield* git(updater, [
+          "clone",
+          "-c",
+          "user.email=test@test.com",
+          "-c",
+          "user.name=Test",
+          remote,
+          ".",
+        ]);
         yield* writeTextFile(updater, "remote.txt", "remote\n");
         yield* git(updater, ["add", "remote.txt"]);
         yield* git(updater, ["commit", "-m", "remote commit"]);
@@ -9684,13 +9699,16 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-vcs-driver-remote-");
         const updater = yield* makeTmpDir("git-vcs-driver-updater-");
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
-        yield* git(cwd, ["remote", "add", "origin", remote]);
-        yield* git(cwd, ["push", "-u", "origin", initialBranch]);
-        yield* git(updater, ["clone", remote, "."]);
-        yield* git(updater, ["config", "user.email", "test@test.com"]);
-        yield* git(updater, ["config", "user.name", "Test"]);
+        const { initialBranch } = yield* initRepoWithRemote(cwd, remote);
+        yield* git(updater, [
+          "clone",
+          "-c",
+          "user.email=test@test.com",
+          "-c",
+          "user.name=Test",
+          remote,
+          ".",
+        ]);
         const driver = yield* GitVcsDriver.GitVcsDriver;
         const snapshot = driver.readRefSnapshot(cwd);
 
@@ -9847,10 +9865,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-vcs-driver-remote-");
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
-        yield* git(cwd, ["remote", "add", "origin", remote]);
-        yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+        const { initialBranch } = yield* initRepoWithRemote(cwd, remote);
         yield* git(cwd, ["repack", "-d"]);
         yield* writeTextFile(cwd, "second.txt", "second\n");
         yield* git(cwd, ["add", "second.txt"]);
@@ -9887,16 +9902,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           return ctx.skip("Needs Git 2.41 or later for a safe geometric repack.");
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-vcs-driver-remote-");
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
-        yield* git(cwd, ["remote", "add", "origin", remote]);
-        yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+        const { initialBranch } = yield* initRepoWithRemote(cwd, remote);
         // A fetch of 100 objects or more leaves a pack, as each of these commits does.
-        const pileUpPacks = Effect.forEach(Array.from({ length: 51 }), () =>
-          git(cwd, ["commit", "--allow-empty", "-m", "fetched"]).pipe(
-            Effect.andThen(git(cwd, ["repack", "-d", "-q"])),
-          ),
-        );
+        const pileUpPacks = commitPacks(cwd, initialBranch, 51);
         const packCount = git(cwd, ["count-objects", "-v"]).pipe(
           Effect.map((stdout) => Number(stdout.match(/^packs: (\d+)$/m)?.[1])),
         );
@@ -9970,15 +9978,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             return ctx.skip("Inheriting this process's score would already pass.");
           const cwd = yield* makeTmpDir();
           const remote = yield* makeTmpDir("git-vcs-driver-remote-");
-          const { initialBranch } = yield* initRepoWithCommit(cwd);
-          yield* git(remote, ["init", "--bare"]);
-          yield* git(cwd, ["remote", "add", "origin", remote]);
-          yield* git(cwd, ["push", "-u", "origin", initialBranch]);
-          yield* Effect.forEach(Array.from({ length: 51 }), () =>
-            git(cwd, ["commit", "--allow-empty", "-m", "fetched"]).pipe(
-              Effect.andThen(git(cwd, ["repack", "-d", "-q"])),
-            ),
-          );
+          const { initialBranch } = yield* initRepoWithRemote(cwd, remote);
+          yield* commitPacks(cwd, initialBranch, 51);
           yield* git(cwd, ["push", "origin", "HEAD"]);
           yield* git(cwd, ["reset", "--hard", "HEAD~1"]);
           yield* git(cwd, ["update-ref", `refs/remotes/origin/${initialBranch}`, "HEAD"]);
@@ -10038,18 +10039,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-vcs-driver-remote-");
         const updater = yield* makeTmpDir("git-vcs-driver-updater-");
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
-        yield* git(cwd, ["remote", "add", "origin", remote]);
-        yield* git(cwd, ["push", "-u", "origin", initialBranch]);
-
-        yield* git(updater, ["clone", remote, "."]);
-        yield* git(updater, ["config", "user.email", "test@test.com"]);
-        yield* git(updater, ["config", "user.name", "Test"]);
-        yield* writeTextFile(updater, "remote.txt", "remote\n");
-        yield* git(updater, ["add", "remote.txt"]);
-        yield* git(updater, ["commit", "-m", "remote commit"]);
-        yield* git(updater, ["push", "origin", initialBranch]);
+        yield* initRepoWithRemote(cwd, remote, updater);
         const fetchHeadPath = (yield* Path.Path).join(cwd, ".git", "FETCH_HEAD");
         assert.equal(NodeFS.existsSync(fetchHeadPath), false);
 
@@ -10081,14 +10071,17 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
               const cwd = yield* makeTmpDir();
               const remote = yield* makeTmpDir("git-vcs-driver-remote-");
               const updater = yield* makeTmpDir("git-vcs-driver-updater-");
-              const { initialBranch } = yield* initRepoWithCommit(cwd);
-              yield* git(remote, ["init", "--bare"]);
-              yield* git(cwd, ["remote", "add", "origin", remote]);
-              yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+              const { initialBranch } = yield* initRepoWithRemote(cwd, remote);
 
-              yield* git(updater, ["clone", remote, "."]);
-              yield* git(updater, ["config", "user.email", "test@test.com"]);
-              yield* git(updater, ["config", "user.name", "Test"]);
+              yield* git(updater, [
+                "clone",
+                "-c",
+                "user.email=test@test.com",
+                "-c",
+                "user.name=Test",
+                remote,
+                ".",
+              ]);
               const incompressible = new Uint8Array(150_000);
               for (let index = 0, state = 1; index < incompressible.length; index++) {
                 state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0;
@@ -10141,14 +10134,20 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             const remote = yield* makeTmpDir("git-vcs-driver-remote-");
             const updater = yield* makeTmpDir("git-vcs-driver-updater-");
             const { initialBranch } = yield* initRepoWithCommit(cwd);
-            yield* git(remote, ["init", "--bare"]);
+            yield* initBareRepo(remote);
             yield* git(cwd, ["remote", "add", "origin", remote]);
             yield* git(cwd, ["push", "-u", "origin", initialBranch, `${initialBranch}:topic`]);
             yield* git(cwd, ["config", "fetch.prune", "true"]);
 
-            yield* git(updater, ["clone", remote, "."]);
-            yield* git(updater, ["config", "user.email", "test@test.com"]);
-            yield* git(updater, ["config", "user.name", "Test"]);
+            yield* git(updater, [
+              "clone",
+              "-c",
+              "user.email=test@test.com",
+              "-c",
+              "user.name=Test",
+              remote,
+              ".",
+            ]);
             yield* writeTextFile(updater, "remote.txt", "remote\n");
             yield* git(updater, ["add", "remote.txt"]);
             yield* git(updater, ["commit", "-m", "remote commit"]);
@@ -10176,18 +10175,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             const cwd = yield* makeTmpDir();
             const remote = yield* makeTmpDir("git-vcs-driver-remote-");
             const updater = yield* makeTmpDir("git-vcs-driver-updater-");
-            const { initialBranch } = yield* initRepoWithCommit(cwd);
-            yield* git(remote, ["init", "--bare"]);
-            yield* git(cwd, ["remote", "add", "origin", remote]);
-            yield* git(cwd, ["push", "-u", "origin", initialBranch]);
-
-            yield* git(updater, ["clone", remote, "."]);
-            yield* git(updater, ["config", "user.email", "test@test.com"]);
-            yield* git(updater, ["config", "user.name", "Test"]);
-            yield* writeTextFile(updater, "remote.txt", "remote\n");
-            yield* git(updater, ["add", "remote.txt"]);
-            yield* git(updater, ["commit", "-m", "remote commit"]);
-            yield* git(updater, ["push", "origin", initialBranch]);
+            const { initialBranch } = yield* initRepoWithRemote(cwd, remote, updater);
             const remoteTip = (yield* git(updater, ["rev-parse", "HEAD"])).trim();
 
             // A remote with many active branches: some branch moves after every connection.
@@ -10232,8 +10220,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const origin = yield* makeTmpDir("git-vcs-driver-origin-");
         const upstream = yield* makeTmpDir("git-vcs-driver-upstream-");
         yield* initRepoWithCommit(cwd);
-        yield* git(origin, ["init", "--bare"]);
-        yield* git(upstream, ["init", "--bare"]);
+        yield* initBareRepo(origin);
+        yield* initBareRepo(upstream);
         yield* git(cwd, ["branch", "-M", "main"]);
         yield* git(cwd, ["remote", "add", "origin", origin]);
         yield* git(cwd, ["remote", "add", "upstream", upstream]);
@@ -10264,7 +10252,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-vcs-driver-origin-");
         yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["branch", "-M", "development"]);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["push", "origin", "development", "development:main"]);
@@ -10291,7 +10279,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-vcs-driver-origin-");
         yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["branch", "-M", "main"]);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["push", "origin", "main", "main:develop"]);
@@ -10313,7 +10301,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-vcs-driver-origin-");
         yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["branch", "-M", "main"]);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["push", "origin", "main", "main:develop", "main:feature"]);
@@ -10344,7 +10332,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const source = yield* makeTmpDir();
           const remote = yield* makeTmpDir("git-vcs-driver-github-");
           yield* initRepoWithCommit(source);
-          yield* git(remote, ["init", "--bare"]);
+          yield* initBareRepo(remote);
           yield* git(source, ["branch", "-M", "trunk"]);
           yield* git(source, ["remote", "add", "github", remote]);
           yield* git(source, ["push", "-u", "github", "trunk"]);
@@ -10469,10 +10457,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-vcs-driver-remote-");
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
-        yield* git(cwd, ["remote", "add", "origin", remote]);
-        yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+        yield* initRepoWithRemote(cwd, remote);
         yield* git(cwd, ["checkout", "-b", "feature/no-upstream"]);
         yield* writeTextFile(cwd, "feature.txt", "feature\n");
         yield* git(cwd, ["add", "feature.txt"]);
@@ -10569,10 +10554,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-vcs-driver-remote-");
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
-        yield* git(cwd, ["remote", "add", "origin", remote]);
-        yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+        const { initialBranch } = yield* initRepoWithRemote(cwd, remote);
         yield* git(cwd, ["remote", "add", "team/upstream", remote]);
         yield* git(cwd, ["push", "team/upstream", "HEAD:refs/heads/feature/a"]);
         yield* git(cwd, ["branch", "--track", "feature/a", "team/upstream/feature/a"]);
@@ -10656,7 +10638,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const cwd = yield* makeTmpDir();
           const remote = yield* makeTmpDir("git-vcs-driver-remote-");
           yield* initRepoWithCommit(cwd);
-          yield* git(remote, ["init", "--bare"]);
+          yield* initBareRepo(remote);
           yield* git(cwd, ["branch", "-M", defaultBranch]);
           yield* git(cwd, ["remote", "add", "origin", remote]);
           yield* git(cwd, ["push", "-u", "origin", defaultBranch]);
@@ -10841,7 +10823,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const cwd = yield* makeTmpDir();
           const { initialBranch } = yield* initRepoWithCommit(cwd);
           const remote = yield* makeTmpDir("git-remote-");
-          yield* git(remote, ["init", "--bare"]);
+          yield* initBareRepo(remote);
           yield* git(cwd, ["remote", "add", "upstream", remote]);
           yield* git(cwd, ["push", "upstream", "HEAD:refs/heads/feature"]);
           yield* git(cwd, ["fetch", "upstream"]);
@@ -10893,7 +10875,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const cwd = yield* makeTmpDir();
           const { initialBranch } = yield* initRepoWithCommit(cwd);
           const slashedRemote = yield* makeTmpDir("git-remote-slashed-");
-          yield* git(slashedRemote, ["init", "--bare"]);
+          yield* initBareRepo(slashedRemote);
           yield* git(cwd, ["remote", "add", "team/origin", slashedRemote]);
           yield* git(cwd, ["push", "team/origin", "HEAD:refs/heads/feature/demo"]);
           yield* git(cwd, ["push", "team/origin", "HEAD:refs/heads/conflict"]);
@@ -11007,7 +10989,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const fileSystem = yield* FileSystem.FileSystem;
         const pathService = yield* Path.Path;
         const remote = yield* makeTmpDir("git-remote-");
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["push", "origin", "HEAD:refs/heads/feature", "HEAD:refs/heads/-M"]);
         // Git refuses such branch names, but update-ref writes them, here tracking origin/feature.
@@ -11686,7 +11668,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         const { initialBranch } = yield* initRepoWithCommit(cwd);
         const remote = yield* makeTmpDir("git-remote-");
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["push", "origin", initialBranch]);
         const path = yield* Path.Path;
@@ -11834,7 +11816,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         yield* initRepoWithCommit(cwd);
         const remote = yield* makeTmpDir("git-remote-");
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["push", "origin", `HEAD:refs/heads/${branch}`]);
         const commit = yield* git(cwd, ["rev-parse", `origin/${branch}`]);
@@ -13129,7 +13111,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const cwd = yield* makeTmpDir();
           yield* initRepoWithCommit(cwd);
           const remote = yield* makeTmpDir("git-remote-");
-          yield* git(remote, ["init", "--bare"]);
+          yield* initBareRepo(remote);
           yield* git(cwd, ["remote", "add", "origin", remote]);
           yield* git(cwd, ["config", "--unset-all", "remote.origin.fetch"]);
           for (const refspec of fetchRefspecs) {
@@ -13375,7 +13357,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const cwd = yield* makeTmpDir();
           const { initialBranch } = yield* initRepoWithCommit(cwd);
           const remote = yield* makeTmpDir("git-remote-");
-          yield* git(remote, ["init", "--bare"]);
+          yield* initBareRepo(remote);
           yield* git(cwd, ["remote", "add", "origin", remote]);
           yield* git(cwd, ["push", "origin", `${initialBranch}:refs/heads/feature/tracked`]);
           yield* git(cwd, ["fetch", "origin"]);
@@ -13420,7 +13402,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const cwd = yield* makeTmpDir();
           const { initialBranch } = yield* initRepoWithCommit(cwd);
           const remote = yield* makeTmpDir("git-remote-");
-          yield* git(remote, ["init", "--bare"]);
+          yield* initBareRepo(remote);
           yield* git(cwd, ["remote", "add", "upstream", remote]);
           yield* git(cwd, ["push", "upstream", `${initialBranch}:refs/heads/feature`]);
           yield* git(cwd, ["fetch", "upstream"]);
@@ -13451,7 +13433,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         const { initialBranch } = yield* initRepoWithCommit(cwd);
         const remote = yield* makeTmpDir("git-remote-");
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["push", "origin", `${initialBranch}:refs/heads/pr-head`]);
         const lockPath = (yield* Path.Path).join(cwd, ".git", "config.lock");
@@ -13504,7 +13486,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const fileSystem = yield* FileSystem.FileSystem;
         // Remote names come from .git/config. Read as an option, this one runs `touch` in cwd.
         const remoteName = "--upload-pack=touch${IFS}t3-marker;false";
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, [
           "push",
           remote,
@@ -13533,11 +13515,19 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const elsewhere = yield* makeTmpDir("git-elsewhere-");
         const remote = yield* makeTmpDir("git-remote-");
         const { initialBranch } = yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["push", remote, `HEAD:refs/heads/${initialBranch}`]);
-        yield* git(elsewhere, ["clone", "-b", initialBranch, remote, "."]);
-        yield* git(elsewhere, ["config", "user.email", "test@test.com"]);
-        yield* git(elsewhere, ["config", "user.name", "Test"]);
+        yield* git(elsewhere, [
+          "clone",
+          "-c",
+          "user.email=test@test.com",
+          "-c",
+          "user.name=Test",
+          "-b",
+          initialBranch,
+          remote,
+          ".",
+        ]);
         yield* git(elsewhere, ["commit", "--allow-empty", "-m", "pushed"]);
         const pushed = yield* git(elsewhere, ["rev-parse", "HEAD"]);
         yield* git(elsewhere, ["commit", "--allow-empty", "-m", "newer"]);
@@ -13572,7 +13562,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const remote = yield* makeTmpDir("git-remote-");
         const cwd = yield* makeTmpDir("git-partial-");
         const { initialBranch } = yield* initRepoWithCommit(source);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(source, [
           "config",
           "--file",
@@ -13616,7 +13606,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             const cwd = yield* makeTmpDir();
             const remote = yield* makeTmpDir("git-remote-");
             yield* initRepoWithCommit(cwd);
-            yield* git(remote, ["init", "--bare"]);
+            yield* initBareRepo(remote);
             const before = yield* git(cwd, ["rev-parse", "HEAD"]);
             yield* git(cwd, ["commit", "--allow-empty", "-m", "pushed"]);
             const pushed = yield* git(cwd, ["rev-parse", "HEAD"]);
@@ -14640,7 +14630,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), mainHead);
           assert.equal(yield* git(cwd, ["ls-files", "--unmerged"]), unmerged);
 
-          const resolvedText = `Heading\n=======\n\nresolved${large ? "x".repeat(17 * 1024 * 1024) : ""}\n`;
+          // Over 16 MiB of UTF-8, the cap on other Git output, must still be read whole for markers.
+          // Git takes seconds to re-encode that, so use text that is shorter in UTF-16.
+          const filler = large ? "あ".repeat(Math.ceil((17 * 1024 * 1024) / 3)) : "";
+          const resolvedText = `Heading\n=======\n\nresolved${filler}\n`;
           if (conflict) {
             const unresolved = yield* driver
               .commit(commitCwd, "Unresolved merge", "", { stage: {} })
@@ -15772,7 +15765,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-remote-");
         yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["branch", "-M", "main"]);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["push", "origin", "main", "main:develop"]);
@@ -15797,7 +15790,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-remote-");
         yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["branch", "-M", "main"]);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["push", "origin", "main", "main:release/next"]);
@@ -15821,16 +15814,19 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-remote-");
         const peer = yield* makeTmpDir("git-peer-");
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
-        yield* git(cwd, ["remote", "add", "origin", remote]);
-        yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+        const { initialBranch } = yield* initRepoWithRemote(cwd, remote);
         yield* git(remote, ["--git-dir=.", "symbolic-ref", "HEAD", `refs/heads/${initialBranch}`]);
         const beforeFetch = yield* git(cwd, ["rev-parse", `refs/remotes/origin/${initialBranch}`]);
 
-        yield* git(peer, ["clone", remote, "."]);
-        yield* git(peer, ["config", "user.email", "test@test.com"]);
-        yield* git(peer, ["config", "user.name", "Test"]);
+        yield* git(peer, [
+          "clone",
+          "-c",
+          "user.email=test@test.com",
+          "-c",
+          "user.name=Test",
+          remote,
+          ".",
+        ]);
         yield* writeTextFile(peer, "remote-change.txt", "remote\n");
         yield* git(peer, ["add", "remote-change.txt"]);
         yield* git(peer, ["commit", "-m", "remote change"]);
@@ -15958,8 +15954,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const source = yield* makeTmpDir("git-source-");
         yield* initRepoWithCommit(cwd);
         yield* git(cwd, ["branch", "-M", "stable"]);
-        yield* git(fork, ["init", "--bare"]);
-        yield* git(source, ["init", "--bare"]);
+        yield* initBareRepo(fork);
+        yield* initBareRepo(source);
         yield* git(cwd, ["remote", "add", "origin", fork]);
         yield* git(cwd, ["remote", "add", "upstream", source]);
         yield* git(cwd, ["push", "origin", "stable"]);
@@ -16045,7 +16041,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-remote-");
         const { initialBranch } = yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["push", "-u", "origin", `${initialBranch}:release`]);
         yield* git(remote, ["--git-dir=.", "update-ref", "-d", "refs/heads/release"]);
@@ -16065,10 +16061,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-remote-");
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
-        yield* git(cwd, ["remote", "add", "origin", remote]);
-        yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+        const { initialBranch } = yield* initRepoWithRemote(cwd, remote);
         const localHead = yield* git(cwd, ["rev-parse", "HEAD"]);
         yield* git(cwd, ["commit", "--allow-empty", "-m", "tagged release"]);
         const remoteHead = yield* git(cwd, ["rev-parse", "HEAD"]);
@@ -16092,7 +16085,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-remote-");
         const { initialBranch } = yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["push", "origin", initialBranch]);
         const head = yield* git(cwd, ["rev-parse", "HEAD"]);
@@ -16133,7 +16126,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           if (autoSetupMerge) {
             yield* git(cwd, ["config", "branch.autoSetupMerge", "always"]);
           }
-          yield* git(remote, ["init", "--bare"]);
+          yield* initBareRepo(remote);
           yield* git(cwd, ["remote", "add", "origin", remote]);
           yield* (yield* GitVcsDriver.GitVcsDriver).createRef({
             cwd,
@@ -16190,11 +16183,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-remote-");
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const { initialBranch } = yield* initRepoWithRemote(cwd, remote);
         const driver = yield* GitVcsDriver.GitVcsDriver;
-        yield* git(remote, ["init", "--bare"]);
-        yield* git(cwd, ["remote", "add", "origin", remote]);
-        yield* git(cwd, ["push", "-u", "origin", initialBranch]);
         const remoteBase = yield* git(remote, [
           "--git-dir=.",
           "rev-parse",
@@ -16244,11 +16234,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         Effect.gen(function* () {
           const cwd = yield* makeTmpDir();
           const remote = yield* makeTmpDir("git-remote-");
-          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          yield* initRepoWithRemote(cwd, remote);
           const driver = yield* GitVcsDriver.GitVcsDriver;
-          yield* git(remote, ["init", "--bare"]);
-          yield* git(cwd, ["remote", "add", "origin", remote]);
-          yield* git(cwd, ["push", "-u", "origin", initialBranch]);
           yield* git(cwd, ["commit", "--allow-empty", "-m", "Accepted work"]);
           // post-receive runs once the ref has moved, before the pushing side hears of it.
           const reached = NodePath.join(remote, "reached");
@@ -16283,10 +16270,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-remote-");
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
-        yield* git(cwd, ["remote", "add", "origin", remote]);
-        yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+        const { initialBranch } = yield* initRepoWithRemote(cwd, remote);
         yield* git(cwd, ["branch", "other"]);
         yield* git(cwd, ["push", "-u", "origin", "other"]);
         yield* git(cwd, ["commit", "--allow-empty", "-m", "Main work"]);
@@ -16336,7 +16320,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-remote-");
         yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* (yield* GitVcsDriver.GitVcsDriver).createRef({
           cwd,
@@ -16364,7 +16348,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         );
 
         const fork = yield* makeTmpDir("git-fork-");
-        yield* git(fork, ["init", "--bare"]);
+        yield* initBareRepo(fork);
         yield* git(cwd, ["remote", "add", "fork", fork]);
         yield* git(cwd, ["remote", "add", "feature", fork]);
         yield* git(cwd, ["push", "-u", "fork", "feature/push"]);
@@ -16422,7 +16406,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-remote-");
         yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["config", "branch.autoSetupRebase", "always"]);
         yield* git(cwd, ["checkout", "-q", "-b", "feature/rebase"]);
@@ -16438,7 +16422,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-remote-");
         yield* initRepoWithCommit(cwd);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["checkout", "-q", "-b", "feature/locked"]);
         yield* writeTextFile(cwd, ".git/config.lock", "");
@@ -16466,8 +16450,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* initRepoWithCommit(cwd);
           const driver = yield* GitVcsDriver.GitVcsDriver;
           yield* git(cwd, ["branch", "-M", "main"]);
-          yield* git(originRemote, ["init", "--bare"]);
-          yield* git(upstreamRemote, ["init", "--bare"]);
+          yield* initBareRepo(originRemote);
+          yield* initBareRepo(upstreamRemote);
           yield* git(cwd, ["remote", "add", "origin", originRemote]);
           yield* git(cwd, ["remote", "add", "upstream", upstreamRemote]);
           yield* git(cwd, ["push", "origin", "main", "main:refs/heads/feature/push"]);
@@ -16522,7 +16506,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           );
 
           const pushOnlyRemote = yield* makeTmpDir("git-push-only-remote-");
-          yield* git(pushOnlyRemote, ["init", "--bare"]);
+          yield* initBareRepo(pushOnlyRemote);
           yield* git(cwd, ["remote", "set-url", "--push", "origin", pushOnlyRemote]);
           const pushedToPushUrl = yield* driver.pushCurrentBranch(cwd, null);
           assert.deepInclude(pushedToPushUrl, { status: "pushed", branch });
@@ -16537,11 +16521,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-remote-");
-        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        yield* initRepoWithRemote(cwd, remote);
         const driver = yield* GitVcsDriver.GitVcsDriver;
-        yield* git(remote, ["init", "--bare"]);
-        yield* git(cwd, ["remote", "add", "origin", remote]);
-        yield* git(cwd, ["push", "-u", "origin", initialBranch]);
         yield* git(cwd, ["checkout", "--no-track", "-b", "feature/push"]);
         yield* git(cwd, ["push", "origin", "HEAD:refs/heads/feature/push"]);
         yield* git(remote, ["--git-dir=.", "branch", "-D", "feature/push"]);
@@ -16565,7 +16546,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* initRepoWithCommit(cwd);
           const driver = yield* GitVcsDriver.GitVcsDriver;
           yield* git(cwd, ["branch", "-M", "main"]);
-          yield* git(remote, ["init", "--bare"]);
+          yield* initBareRepo(remote);
           yield* git(cwd, ["remote", "add", "origin", remote]);
           yield* git(cwd, ["push", "-u", "origin", "main"]);
           yield* writeTextFile(cwd, "upstream.txt", "upstream\n");
@@ -16612,13 +16593,13 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* initRepoWithCommit(cwd);
           const driver = yield* GitVcsDriver.GitVcsDriver;
           yield* git(cwd, ["branch", "-M", "main"]);
-          yield* git(remote, ["init", "--bare"]);
+          yield* initBareRepo(remote);
           yield* git(cwd, ["remote", "add", "origin", remote]);
           yield* git(cwd, ["push", "-u", "origin", "main"]);
           yield* git(cwd, ["checkout", "--no-track", "-b", baseBranch]);
           yield* git(cwd, ["push", "-u", "origin", baseBranch]);
           const devSha = yield* git(cwd, ["rev-parse", "HEAD"]);
-          yield* git(upstream, ["init", "--bare"]);
+          yield* initBareRepo(upstream);
           yield* git(cwd, ["remote", "add", "upstream", upstream]);
           yield* writeTextFile(cwd, "upstream.txt", "upstream work\n");
           yield* git(cwd, ["add", "-A"]);
@@ -16722,7 +16703,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* initRepoWithCommit(cwd);
           const driver = yield* GitVcsDriver.GitVcsDriver;
           yield* git(cwd, ["branch", "-M", "main"]);
-          yield* git(remote, ["init", "--bare"]);
+          yield* initBareRepo(remote);
           yield* git(cwd, ["remote", "add", "origin", remote]);
           yield* git(cwd, ["push", "-u", "origin", "main"]);
           yield* git(cwd, ["checkout", "--track", "-b", "feature/y", upstreamRef]);
@@ -16789,7 +16770,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* initRepoWithCommit(cwd);
         const driver = yield* GitVcsDriver.GitVcsDriver;
         yield* git(cwd, ["branch", "-M", "main"]);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         yield* git(cwd, ["push", "-u", "origin", "main"]);
         const mainSha = yield* git(cwd, ["rev-parse", "refs/heads/main"]);
@@ -16822,8 +16803,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const fork = yield* makeTmpDir("git-fork-");
           yield* initRepoWithCommit(cwd);
           const driver = yield* GitVcsDriver.GitVcsDriver;
-          yield* git(origin, ["init", "--bare"]);
-          yield* git(fork, ["init", "--bare"]);
+          yield* initBareRepo(origin);
+          yield* initBareRepo(fork);
           yield* git(cwd, ["remote", "add", "origin", origin]);
           // e.g. the remote T3 adds when checking out a pull request from alice's fork.
           yield* git(cwd, ["remote", "add", "alice", fork]);
@@ -16849,7 +16830,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* initRepoWithCommit(cwd);
         const driver = yield* GitVcsDriver.GitVcsDriver;
         yield* git(cwd, ["branch", "-M", "main"]);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["remote", "add", "my-org/upstream", remote]);
         yield* git(cwd, ["push", "my-org/upstream", "main:effect-atom"]);
         yield* git(cwd, ["fetch", "my-org/upstream"]);
@@ -16910,7 +16891,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* initRepoWithCommit(cwd);
         const driver = yield* GitVcsDriver.GitVcsDriver;
         yield* git(cwd, ["branch", "-M", "main"]);
-        yield* git(remote, ["init", "--bare"]);
+        yield* initBareRepo(remote);
         yield* git(cwd, ["remote", "add", "origin", remote]);
         assert.isNull(yield* driver.pushHooks(cwd));
 
@@ -16968,7 +16949,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       yield* initRepoWithCommit(cwd);
       const driver = yield* GitVcsDriver.GitVcsDriver;
       yield* git(cwd, ["checkout", "-b", "topic"]);
-      yield* git(remote, ["init", "--bare"]);
+      yield* initBareRepo(remote);
       yield* git(cwd, ["remote", "add", "origin", remote]);
       const ran = NodePath.join(yield* makeTmpDir("git-hook-ran-"), "ran");
       const push = (digest: string | null) =>
@@ -17491,8 +17472,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* initRepoWithCommit(cwd);
         const driver = yield* GitVcsDriver.GitVcsDriver;
         yield* git(cwd, ["branch", "-M", "main"]);
-        yield* git(originRemote, ["init", "--bare"]);
-        yield* git(publishRemote, ["init", "--bare"]);
+        yield* initBareRepo(originRemote);
+        yield* initBareRepo(publishRemote);
         yield* git(cwd, ["remote", "add", "origin", originRemote]);
         yield* git(cwd, ["remote", "add", "origin-1", publishRemote]);
 
@@ -17528,8 +17509,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* initRepoWithCommit(cwd);
         const driver = yield* GitVcsDriver.GitVcsDriver;
         yield* git(cwd, ["branch", "-M", "main"]);
-        yield* git(trimmedRemote, ["init", "--bare"]);
-        yield* git(publishRemote, ["init", "--bare"]);
+        yield* initBareRepo(trimmedRemote);
+        yield* initBareRepo(publishRemote);
         yield* git(cwd, ["remote", "add", "team", trimmedRemote]);
         yield* git(cwd, ["remote", "add", remoteName, publishRemote]);
 
@@ -17559,8 +17540,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const forkRemote = yield* makeTmpDir("git-fork-remote-");
           yield* initRepoWithCommit(cwd);
           const driver = yield* GitVcsDriver.GitVcsDriver;
-          yield* git(upstreamRemote, ["init", "--bare"]);
-          yield* git(forkRemote, ["init", "--bare"]);
+          yield* initBareRepo(upstreamRemote);
+          yield* initBareRepo(forkRemote);
           yield* git(cwd, ["remote", "add", "upstream", upstreamRemote]);
           yield* git(cwd, ["remote", "add", "fork", forkRemote]);
           yield* git(cwd, ["checkout", "-b", "topic"]);
@@ -17606,8 +17587,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           const forkRemote = yield* makeTmpDir("git-fork-remote-");
           yield* initRepoWithCommit(cwd);
           const driver = yield* GitVcsDriver.GitVcsDriver;
-          yield* git(upstreamRemote, ["init", "--bare"]);
-          yield* git(forkRemote, ["init", "--bare"]);
+          yield* initBareRepo(upstreamRemote);
+          yield* initBareRepo(forkRemote);
           yield* git(cwd, ["remote", "add", "upstream", upstreamRemote]);
           yield* git(cwd, ["remote", "add", "fork", forkRemote]);
           yield* git(cwd, ["checkout", "-b", "topic"]);
@@ -17660,9 +17641,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           };
           yield* initRepoWithCommit(cwd);
           const driver = yield* GitVcsDriver.GitVcsDriver;
-          yield* git(upstreamRemote, ["init", "--bare"]);
-          yield* git(remotes.fork, ["init", "--bare"]);
-          yield* git(remotes.mirror, ["init", "--bare"]);
+          yield* initBareRepo(upstreamRemote);
+          yield* initBareRepo(remotes.fork);
+          yield* initBareRepo(remotes.mirror);
           yield* git(cwd, ["remote", "add", "upstream", upstreamRemote]);
           yield* git(cwd, ["remote", "add", "fork", remotes.fork]);
           yield* git(cwd, ["checkout", "-b", "topic"]);
@@ -17697,8 +17678,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const pushRemote = yield* makeTmpDir("git-push-remote-");
         yield* initRepoWithCommit(cwd);
         const driver = yield* GitVcsDriver.GitVcsDriver;
-        yield* git(fetchRemote, ["init", "--bare"]);
-        yield* git(pushRemote, ["init", "--bare"]);
+        yield* initBareRepo(fetchRemote);
+        yield* initBareRepo(pushRemote);
         yield* git(cwd, ["remote", "add", "origin", fetchRemote]);
         yield* git(cwd, ["checkout", "-b", "topic"]);
         yield* git(cwd, ["push", "-u", "origin", "topic"]);
@@ -17721,8 +17702,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const forkRemote = yield* makeTmpDir("git-fork-remote-");
         yield* initRepoWithCommit(cwd);
         const driver = yield* GitVcsDriver.GitVcsDriver;
-        yield* git(upstreamRemote, ["init", "--bare"]);
-        yield* git(forkRemote, ["init", "--bare"]);
+        yield* initBareRepo(upstreamRemote);
+        yield* initBareRepo(forkRemote);
         yield* git(cwd, ["remote", "add", "upstream", upstreamRemote]);
         yield* git(cwd, ["remote", "add", "fork", forkRemote]);
         yield* git(cwd, ["push", "upstream", "HEAD:refs/heads/release"]);

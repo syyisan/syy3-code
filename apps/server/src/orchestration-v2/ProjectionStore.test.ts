@@ -421,6 +421,109 @@ it.effect.each([
     }).pipe(Effect.provide(layerTest)),
 );
 
+// Every run folds, so no page of unfolded rows exists and looking for one reads the whole thread.
+it.effect("opens a thread of only very large runs without reading their work", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = yield* addRolledBackRecoveryCandidate("large-runs");
+    const { runs, turnItems } = yield* store.getThreadRecords(threadId, ["runs", "turnItems"]);
+    const run = runs[0]!;
+    const command = turnItems[0]!;
+    const smallRun = THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT + 50;
+    const largeRun = smallRun + 2_000;
+    for (const index of [1, 2, 3]) {
+      const runId = RunId.make(`run:large-runs:${index}`);
+      const messageId = MessageId.make(`message:large-runs:${index}`);
+      const start = index * 10_000;
+      yield* store.apply({
+        id: EventId.make(`event:large-runs:run:${index}`),
+        type: "run.created",
+        threadId,
+        runId,
+        occurredAt: run.requestedAt,
+        payload: {
+          ...run,
+          id: runId,
+          ordinal: index + 1,
+          userMessageId: messageId,
+          rootNodeId: null,
+          status: "completed",
+          completedAt: run.requestedAt,
+        },
+      });
+      yield* store.apply({
+        id: EventId.make(`event:large-runs:prompt:${index}`),
+        type: "turn-item.updated",
+        threadId,
+        driver,
+        occurredAt: run.requestedAt,
+        payload: {
+          id: TurnItemId.make(`item:large-runs:prompt:${index}`),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: start,
+          status: "completed",
+          title: null,
+          startedAt: null,
+          completedAt: null,
+          updatedAt: run.requestedAt,
+          type: "user_message",
+          createdBy: "user",
+          creationSource: "web",
+          messageId,
+          inputIntent: "turn_start",
+          text: `Prompt ${index}`,
+          attachments: [],
+        },
+      });
+      yield* sql`
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${largeRun})
+        INSERT INTO orchestration_v2_projection_turn_items (
+          turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
+          parent_item_id, ordinal, type, status, updated_at, payload_json
+        )
+        SELECT ${`item:large-runs:${index}:`} || i, thread_id, ${runId}, NULL, NULL, NULL, NULL,
+          ${start} + i, type, 'completed', updated_at,
+          json_set(payload_json, '$.id', ${`item:large-runs:${index}:`} || i, '$.runId', ${runId},
+            '$.nodeId', NULL, '$.ordinal', ${start} + i, '$.status', 'completed')
+        FROM n, orchestration_v2_projection_turn_items WHERE turn_item_id = ${command.id}`;
+    }
+    const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+    const window = yield* store
+      .getThreadSnapshotWindow(threadId, { rowLimit: 75, userTurnLimit: 10, deferWork: true })
+      .pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) => {
+          statements.push(statement.compile());
+          return Effect.succeed(statement);
+        }),
+      );
+    assert.deepEqual(
+      window.projection.visibleTurnItems.flatMap(({ item }) => item.deferredWork?.itemCount ?? []),
+      [largeRun, largeRun, largeRun],
+    );
+    const path = "file:/large-runs-steps?vfs=memdb";
+    using copy = new NodeSqlite.DatabaseSync(path);
+    yield* sql`VACUUM INTO ${path}`;
+    // The read that picks the window's oldest row, which a page of unfolded rows would move.
+    const [query, params] = statements.find(([text]) => text.includes("nonfolding_tail AS"))!;
+    const steps = () => {
+      const statement = copy.prepare(query);
+      statement.all(...(params as ReadonlyArray<NodeSqlite.SQLInputValue>));
+      return statement.stat("vmStep");
+    };
+    const largeSteps = steps();
+    copy.exec(`DELETE FROM orchestration_v2_projection_turn_items
+      WHERE turn_item_id LIKE 'item:large-runs:%' AND ordinal % 10000 > ${smallRun}`);
+    assert.isAtMost(largeSteps, steps() * 1.1);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("routes full projection reads to readers and retains uncommitted writer state", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
