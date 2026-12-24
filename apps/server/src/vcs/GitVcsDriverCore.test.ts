@@ -4076,13 +4076,14 @@ it.effect("matches an ASCII query against accented and differently cased branche
     const cwd = yield* makeTmpDir();
     yield* initRepoWithCommit(cwd);
     yield* git(cwd, ["branch", "Feature/Cafe-menu"]);
-    yield* git(cwd, ["branch", "feature/café"]);
+    // Its own folder: Windows and macOS would file "feature/" under "Feature/".
+    yield* git(cwd, ["branch", "my-feature/café"]);
     yield* git(cwd, ["branch", "other"]);
     const driver = yield* GitVcsDriver.GitVcsDriver;
     const list = yield* driver.listRefs({ cwd, refresh: true, query: "FEATURE/CAFE" });
     assert.sameMembers(
       list.refs.map((ref) => ref.name),
-      ["Feature/Cafe-menu", "feature/café"],
+      ["Feature/Cafe-menu", "my-feature/café"],
     );
   }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
