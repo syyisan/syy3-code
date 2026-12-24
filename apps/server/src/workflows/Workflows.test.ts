@@ -3414,6 +3414,54 @@ it.effect("a wait on a pull request ends when its checks have, and says how", ()
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("a daily schedule saved in another time zone moves to its time here", () =>
+  Effect.gen(function* () {
+    const { boot, database } = yield* harness();
+    const db = <A, E>(query: (sql: SqlClient.SqlClient) => Effect.Effect<A, E>) =>
+      Effect.flatMap(SqlClient.SqlClient, query).pipe(Effect.provide(database));
+    const standup = [
+      workflow(
+        "standup",
+        { version: 1, payload: Tick, triggers: [daily("09:00")] },
+        () => Effect.void,
+      ),
+    ] as never;
+    const swept = Effect.flatMap(Workflows.Workflows, (workflows) => workflows.sweep).pipe(
+      Effect.andThen(
+        db((sql) => sql<{ idempotency_key: string }>`SELECT idempotency_key FROM workflow_runs`),
+      ),
+      Effect.map((runs) => runs.map((run) => run.idempotency_key)),
+    );
+    const saved = db(
+      (sql) => sql<{ trigger_id: string; next_at: string }>`SELECT * FROM workflow_triggers`,
+    );
+    assert.deepStrictEqual(yield* boot(swept, standup), []);
+    const [upcoming] = yield* saved;
+    // Saved an hour's zone to the east, a time moves to 09:00 here instead of starting early.
+    const early = DateTime.formatIso(
+      DateTime.subtract(DateTime.makeUnsafe(upcoming!.next_at), { hours: 1 }),
+    );
+    yield* db((sql) => sql`UPDATE workflow_triggers SET next_at = ${early}`);
+    yield* TestClock.setTime(Date.parse(early) + 60_000);
+    assert.deepStrictEqual(yield* boot(swept, standup), []);
+    assert.deepStrictEqual(yield* saved, [upcoming!]);
+    yield* TestClock.setTime(Date.parse(upcoming!.next_at) + 60_000);
+    const key = `trigger:${upcoming!.trigger_id}:`;
+    assert.deepStrictEqual(yield* boot(swept, standup), [`${key}${upcoming!.next_at}`]);
+    // If its run had started before a crash, 09:00 here is that same run, not a second one.
+    const [tomorrow] = yield* saved;
+    const started = DateTime.formatIso(
+      DateTime.subtract(DateTime.makeUnsafe(tomorrow!.next_at), { hours: 1 }),
+    );
+    yield* db((sql) => sql`UPDATE workflow_runs SET idempotency_key = ${key + started}`);
+    yield* db((sql) => sql`UPDATE workflow_triggers SET next_at = ${started}`);
+    yield* TestClock.setTime(Date.parse(started) + 60_000);
+    assert.lengthOf(yield* boot(swept, standup), 1);
+    yield* TestClock.setTime(Date.parse(tomorrow!.next_at) + 60_000);
+    assert.lengthOf(yield* boot(swept, standup), 1);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it("an issue trigger keeps its labels when the caller's array changes", () => {
   const labels = ["bug", "urgent"];
   const trigger = issues.opened({ project: PROJECT, labels });
