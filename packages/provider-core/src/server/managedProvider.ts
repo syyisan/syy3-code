@@ -630,11 +630,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   );
 
   const hasInstallChanged = Effect.gen(function* () {
-    const checked = yield* Ref.get(checkedInstallRef);
-    if (!input.installFingerprint || checked === undefined) return false;
+    if (!input.installFingerprint) return false;
     const current = yield* input.installFingerprint;
     // An updater can remove the CLI for a moment before it writes the new one.
-    return current !== undefined && current !== checked;
+    return current !== undefined && current !== (yield* Ref.get(checkedInstallRef));
   });
 
   const needsProviderRefresh = (snapshot: ServerProvider) =>

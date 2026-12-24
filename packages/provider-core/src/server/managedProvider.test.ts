@@ -726,6 +726,28 @@ describe("makeManagedServerProvider", () => {
     ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
   );
 
+  it.effect("notices an update after a check that could not identify the install", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        let installed: string | undefined;
+        let checks = 0;
+        yield* makeManagedServerProvider<TestSettings>({
+          ...noFullCheckWhenReady,
+          checkProvider: Effect.sync(() => {
+            checks += 1;
+            return refreshedSnapshot;
+          }),
+          installFingerprint: Effect.sync(() => installed),
+        });
+        yield* TestClock.adjust("20 minutes");
+        assert.strictEqual(checks, 1);
+        installed = "updated";
+        yield* TestClock.adjust("20 minutes");
+        assert.strictEqual(checks, 2);
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(layerAlwaysRunTest, TestClock.layer()))),
+  );
+
   it.effect("counts a delayed first interval from the end of the startup check", () =>
     Effect.scoped(
       Effect.gen(function* () {
