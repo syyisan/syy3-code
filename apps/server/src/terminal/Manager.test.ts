@@ -3455,6 +3455,22 @@ it.layer(
     }),
   );
 
+  it.effect.each([
+    { configured: "bash", expected: "bash.exe" },
+    { configured: "bash.exe", expected: "bash.exe" },
+    { configured: "launch.cmd", expected: "launch.cmd" },
+  ])("opens the Windows shell named $configured as $expected", ({ configured, expected }) =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        env: { T3CODE_TERMINAL_SHELL: configured },
+      }).pipe(Effect.provide(layerWithHostPlatform("win32")));
+
+      yield* manager.open(openInput());
+
+      expect(ptyAdapter.spawnInputs[0]?.shell).toBe(expected);
+    }),
+  );
+
   it.effect("lets script terminals keep the default shell without changing other terminals", () =>
     Effect.gen(function* () {
       const gitBash = String.raw`C:\Program Files\Git\bin\bash.exe`;
