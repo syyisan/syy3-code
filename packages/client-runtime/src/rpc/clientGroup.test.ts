@@ -46,6 +46,15 @@ describe("WsRpcClientGroup shell stream", () => {
     expect(() => decodeThreadUpdated({ id })).toThrow();
   });
 
+  it("keeps a thread that is still being resent while other threads come and go", () => {
+    const id = ThreadId.make("thread-resent");
+    const first = decodeThreadUpdated(wireThread({ id }));
+    for (let index = 0; index < 100; index += 1) {
+      decodeThreadUpdated(wireThread({ id: ThreadId.make(`thread-passing-${index}`) }));
+      expect(decodeThreadUpdated(wireThread({ id }))).toBe(first);
+    }
+  });
+
   it("decodes synchronized markers with and without throughSequence", () => {
     expect(
       decodeChunk([{ kind: "synchronized" }, { kind: "synchronized", throughSequence: 10_900 }]),
