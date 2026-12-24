@@ -580,6 +580,15 @@ export class GitVcsDriver extends Context.Service<
     readonly fetchRefCommit: (
       input: GitFetchRefInput,
     ) => Effect.Effect<GitResolveCommitResult, GitCommandError>;
+    /**
+     * Whether `commitSha` is in the repository, fetching the configured remotes' branches when
+     * it is not. Never prompts, moves no local branch, and reads an unreachable remote as not
+     * having it.
+     */
+    readonly ensureCommit: (input: {
+      readonly cwd: string;
+      readonly commitSha: string;
+    }) => Effect.Effect<boolean, GitCommandError>;
     readonly resolveCommit: (
       input: GitResolveCommitInput,
     ) => Effect.Effect<GitResolveCommitResult, GitCommandError>;

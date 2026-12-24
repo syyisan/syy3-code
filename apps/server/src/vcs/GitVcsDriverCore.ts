@@ -10610,6 +10610,27 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         : null;
     });
 
+  const ensureCommit: GitVcsDriver.GitVcsDriver["Service"]["ensureCommit"] = Effect.fn(
+    "GitVcsDriver.ensureCommit",
+  )(function* ({ cwd, commitSha }) {
+    const present = executeGit(
+      "GitVcsDriver.ensureCommit",
+      cwd,
+      ["rev-parse", "--verify", "--quiet", "--end-of-options", `${commitSha}^{commit}`],
+      { allowNonZeroExit: true },
+    ).pipe(Effect.map((result) => result.exitCode === 0));
+    if (yield* present) return true;
+    const remoteNames = (yield* listRemoteNames(cwd)).toSorted(
+      (left, right) => Number(right === "origin") - Number(left === "origin"),
+    );
+    // Branches only: a host can serve any commit id, even one from a stranger's fork.
+    for (const remoteName of remoteNames) {
+      yield* fetchRemote({ cwd, remoteName }).pipe(Effect.ignore);
+      if (yield* present) return true;
+    }
+    return false;
+  });
+
   const fetchWorktreeBaseCommit: GitVcsDriver.GitVcsDriver["Service"]["fetchWorktreeBaseCommit"] =
     Effect.fn("fetchWorktreeBaseCommit")(function* (input) {
       const target = input.remote ?? (yield* resolveWorktreeBaseRemote(input));
@@ -11326,6 +11347,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     fetchRefIntoBranch: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(input.cwd, fetchRefIntoBranch(input));
     }),
+    ensureCommit,
     fetchRefCommit,
     resolveCommit,
     refreshCheckedOutBranch: Effect.fnUntraced(function* (input) {

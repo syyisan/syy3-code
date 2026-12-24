@@ -551,6 +551,14 @@ ends, as for any delegated task. It keeps following the task across restarts.
 If the other machine revokes the link, or the link is removed here, the task
 fails with that reason.
 
+Tasks there share that project's checkout unless the agent asks for a worktree
+each. A worktree starts from the commit this thread's checkout is on, so that
+machine must have the commit or be able to fetch it: push it to a branch of one
+of that project's remotes first. If it cannot get the commit, or runs a version
+of syy3code from before this, no task starts and the agent is told why.
+Uncommitted changes stay here. The worktree is made and cleaned up by that
+machine's own settings, as for a subagent there.
+
 ### Read a linked machine's threads
 
 You can read a thread on a linked machine without connecting this app to it. Open

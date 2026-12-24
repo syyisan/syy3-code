@@ -90,7 +90,13 @@ function worktreeCheckHint(
     | ThreadLaunch.ThreadLaunchNotRepositoryError
     | TaskFolderError,
   strategy: { readonly startFromOrigin?: boolean | undefined },
+  delegated: boolean,
 ) {
+  // The agent that reads these called delegate_task, which has no base or strategy to change.
+  if (delegated && error._tag === "ThreadLaunchNotRepositoryError")
+    return "Omit isolation, or pass the target.projectId of a Git repository there.";
+  if (delegated && error._tag === "ThreadLaunchBaseRefError")
+    return "It is the calling thread's current commit, and fetching that project's remotes did not bring it. Push it to a branch there and retry, or use t3_thread_launch with environmentId and a base that exists there.";
   if (error._tag === "TaskFolderError")
     return "Pass `repositories` paths from the project's tracked Git folders.";
   if (error._tag === "ThreadLaunchNotRepositoryError")
@@ -564,17 +570,23 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                     startFromOrigin: projectSettings.newWorktreesStartFromOrigin,
                   }
                 : requestedStrategy;
+            // A linked agent's delegate_task: its worktree starts from that agent's own commit.
+            const delegated = linkOrigin !== undefined && input.delegatedFrom !== undefined;
             // Reject unresolved base refs and blocked branch names before accepting a launch; worktree provisioning happens later.
             if (!replaying && strategy?.type === "worktree")
               yield* ThreadLaunch.ThreadLaunchService.pipe(
                 Effect.flatMap((launches) =>
-                  launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
+                  launches.checkWorktreeBase({
+                    projectId,
+                    workspaceStrategy: strategy,
+                    ...(delegated ? { exactCommit: true } : {}),
+                  }),
                 ),
                 Effect.mapError(
                   (error) =>
                     new OrchestratorMcpFailure({
                       code: "invalid_request",
-                      message: `${error.message} No thread was created. ${worktreeCheckHint(error, strategy)}`,
+                      message: `${error.message} No thread was created. ${worktreeCheckHint(error, strategy, delegated)}`,
                     }),
                 ),
               );

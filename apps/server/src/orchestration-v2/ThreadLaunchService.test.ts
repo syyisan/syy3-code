@@ -5238,6 +5238,108 @@ it.effect("accepts a base ref only a selected repository inside a Git project fo
   }),
 );
 
+const elsewhereCommit = "0123456789abcdef0123456789abcdef01234567";
+
+it.effect("starts a worktree from another machine's commit once it has been fetched", () =>
+  Effect.gen(function* () {
+    const asked: Array<string> = [];
+    const harness = makeHarness({
+      hasCommit: ({ refName }) => Effect.succeed(refName === "HEAD" || asked.length > 0),
+      git: {
+        hasRefNamed: () => Effect.succeed(false),
+        ensureCommit: ({ cwd, commitSha }) =>
+          Effect.sync(() => {
+            asked.push(`${cwd} ${commitSha}`);
+            return true;
+          }),
+      },
+    });
+    const workspace = {
+      type: "worktree",
+      baseRef: elsewhereCommit,
+      startFromOrigin: false,
+    } as const;
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      yield* launches.checkWorktreeBase({
+        projectId,
+        workspaceStrategy: workspace,
+        exactCommit: true,
+      });
+      assert.deepEqual(asked, [`/repo ${elsewhereCommit}`]);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect.each([
+  { name: "no remote has it", baseRef: elsewhereCommit, tag: "ThreadLaunchBaseRefError" },
+  {
+    name: "fetching it never ends",
+    baseRef: elsewhereCommit,
+    ensure: Effect.never,
+    tag: "ThreadLaunchBaseRefError",
+  },
+  // Resolves here, to a commit the other machine never named.
+  { name: "it is a name", baseRef: "HEAD", tag: "ThreadLaunchBaseRefError" },
+  {
+    name: "the project is Scratch",
+    baseRef: elsewhereCommit,
+    ensure: Effect.succeed(true),
+    scratch: true,
+    tag: "ThreadLaunchNotRepositoryError",
+  },
+  {
+    name: "the project is a plain folder of repositories",
+    baseRef: elsewhereCommit,
+    ensure: Effect.succeed(true),
+    plainFolder: true,
+    tag: "ThreadLaunchNotRepositoryError",
+  },
+])("refuses a worktree from another machine's commit when $name", (testCase) =>
+  Effect.gen(function* () {
+    const harness = makeHarness({
+      hasCommit: ({ refName }) => Effect.succeed(refName === "HEAD"),
+      git: {
+        // The default branch must not stand in for the missing commit.
+        hasRefNamed: () => Effect.succeed(true),
+        ensureCommit: () => testCase.ensure ?? Effect.succeed(false),
+      },
+      managedFolders: Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/projects",
+        isScratchProject: () => Effect.succeed(testCase.scratch === true),
+      }),
+      taskFolders: Layer.mock(TaskFolders.TaskFolders)({
+        plan: () =>
+          Effect.succeed(
+            testCase.plainFolder === true
+              ? {
+                  projectId,
+                  projectRoot: project.workspaceRoot,
+                  projectIsRepository: false,
+                  anchor: project.workspaceRoot,
+                  repositories: [{ path: "/repo/app", name: "app" }],
+                  trackedRepositories: ["/repo/app"],
+                  laysOutFolder: false,
+                }
+              : null,
+          ),
+      }),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const checking = yield* launches
+        .checkWorktreeBase({
+          projectId,
+          workspaceStrategy: { type: "worktree", baseRef: testCase.baseRef },
+          exactCommit: true,
+        })
+        .pipe(Effect.flip, Effect.forkScoped({ startImmediately: true }));
+      yield* TestClock.adjust("1 minute");
+      assert.equal((yield* Fiber.join(checking))._tag, testCase.tag);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
 it.effect("refuses a new worktree whose explicit branch already exists", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

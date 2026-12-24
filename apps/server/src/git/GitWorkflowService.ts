@@ -144,6 +144,7 @@ export class GitWorkflowService extends Context.Service<
       GitCommandError
     >;
     readonly resolveWorktreeBaseRemote: GitVcsDriver.GitVcsDriver["Service"]["resolveWorktreeBaseRemote"];
+    readonly ensureCommit: GitVcsDriver.GitVcsDriver["Service"]["ensureCommit"];
     readonly fetchWorktreeBaseCommit: (input: {
       readonly cwd: string;
       readonly refName: string;
@@ -600,6 +601,11 @@ export const make = Effect.gen(function* () {
         );
       },
     ),
+    ensureCommit: Effect.fn("GitWorkflowService.ensureCommit")(function (input) {
+      return ensureGitCommand("GitWorkflowService.ensureCommit", input.cwd).pipe(
+        Effect.andThen(git.ensureCommit(input)),
+      );
+    }),
     fetchWorktreeBaseCommit: Effect.fn("GitWorkflowService.fetchWorktreeBaseCommit")(
       function (input) {
         return ensureGitCommand("GitWorkflowService.fetchWorktreeBaseCommit", input.cwd).pipe(

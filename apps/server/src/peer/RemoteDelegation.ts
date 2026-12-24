@@ -14,6 +14,7 @@ import {
   type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadTimelineItem,
+  type OrchestrationV2AppThread,
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Subagent,
   type ProjectId,
@@ -54,6 +55,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import {
   REMOTE_QUESTION_MESSAGE_PREFIX,
@@ -61,6 +63,7 @@ import {
   remoteQuestionPrefix,
 } from "./remoteQuestion.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+import * as PeerMcpClient from "./PeerMcpClient.ts";
 
 /** How long one follow of a remote task waits on its thread there before checking again. */
 const FOLLOW_WAIT_MS = 10 * 60 * 1_000;
@@ -169,6 +172,7 @@ const make = Effect.gen(function* () {
   const followRetry = yield* FollowRetrySchedule;
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
+  const git = yield* GitVcsDriver.GitVcsDriver;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -279,6 +283,42 @@ const make = Effect.gen(function* () {
     return chosen.providerInstanceId;
   });
 
+  /** A worktree there from this thread's commit, as a child here gets. The peer fetches the commit. */
+  const remoteWorktree = Effect.fn("RemoteDelegation.remoteWorktree")(function* (
+    parent: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath">,
+    environmentId: EnvironmentId,
+  ) {
+    const peer = yield* links
+      .resolve(environmentId)
+      .pipe(Effect.mapError(PeerMcpClient.fromLinkError));
+    // An older peer could start it from its own default branch, or in the shared checkout.
+    if (peer.capabilities.delegatedWorktrees !== true) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message:
+          "That linked environment's version does not support isolation \"worktree\" for a delegated task. Update syy3code there, omit isolation to run in that project's checkout, or use t3_thread_launch with environmentId and a worktree workspaceStrategy.",
+      });
+    }
+    const project = yield* projects.getById(parent.projectId).pipe(
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined),
+    );
+    const cwd = parent.worktreePath ?? project?.workspaceRoot;
+    const base =
+      cwd === undefined
+        ? undefined
+        : yield* git
+            .resolveCommit({ cwd, revision: "HEAD" })
+            .pipe(Effect.orElseSucceed(() => undefined));
+    if (base === undefined) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "Unable to resolve the parent checkout commit.",
+      });
+    }
+    return { type: "worktree" as const, baseRef: base.commitSha, startFromOrigin: false };
+  });
+
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
     function* (scope, input) {
       const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
@@ -305,15 +345,11 @@ const make = Effect.gen(function* () {
       }
       const parentNodeId = parentRun.rootNodeId;
       const { target } = input;
-      // A worktree there would branch from a commit this checkout has and the
-      // other may not, so a remote task runs in that project's checkout.
-      if (input.isolation === "worktree") {
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message:
-            'A task in a linked environment runs in that project\'s checkout; isolation "worktree" is not supported there. Omit isolation, or use t3_thread_launch with environmentId and a worktree workspaceStrategy.',
-        });
-      }
+      const workspaceStrategy =
+        input.isolation === "worktree"
+          ? yield* remoteWorktree(parent.thread, target.environmentId)
+          : // Explicit, so the peer's own new-thread default (possibly worktree) does not apply.
+            { type: "root" as const };
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
@@ -389,8 +425,7 @@ const make = Effect.gen(function* () {
           modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
           ...(interactionMode === undefined ? {} : { interactionMode }),
-          // Shared is explicit so the peer's own new-thread default (possibly worktree) does not apply.
-          workspaceStrategy: { type: "root" as const },
+          workspaceStrategy,
           message: task,
           clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
           // The thread there shows it is this thread's subagent, with a way back.

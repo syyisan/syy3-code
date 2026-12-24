@@ -207,6 +207,9 @@ export class ThreadLaunchError extends Schema.TaggedError<ThreadLaunchError>()(
   }
 }
 
+/** The caller waits on this fetch, and its MCP client may give up after a minute. */
+const EXACT_COMMIT_FETCH_TIMEOUT = Duration.seconds(45);
+
 export class ThreadLaunchBaseRefError extends Schema.TaggedError<ThreadLaunchBaseRefError>()(
   "ThreadLaunchBaseRefError",
   {
@@ -285,6 +288,12 @@ export class ThreadLaunchService extends Context.Service<
       input: Pick<ThreadLaunchInput, "projectId" | "workspaceStrategy"> & {
         /** Skips the check when this launch was already accepted, so its retry replays. */
         readonly commandId?: CommandId;
+        /**
+         * The base is a commit of another machine's checkout, and the worktree may start nowhere
+         * else: a commit missing here is fetched, and a project that would start from its own
+         * default branch, or without a worktree, is refused.
+         */
+        readonly exactCommit?: boolean;
       },
     ) => Effect.Effect<
       void,
@@ -616,18 +625,28 @@ const make = Effect.gen(function* () {
       ],
       { concurrency: "unbounded" },
     );
+    const exactCommit = input.exactCommit === true;
     // launch() turns a Scratch worktree request into a root launch.
-    if (isScratch) return;
+    if (isScratch && !exactCommit) return;
     if (Option.isSome(receipt) && receipt.value.status === "accepted") return;
     const project = Option.getOrUndefined(projectOption);
     if (project === undefined) return;
     const cwd = project.workspaceRoot;
+    const notRepository = new ThreadLaunchNotRepositoryError({
+      projectId: project.id,
+      projectTitle: project.title,
+      workspaceRoot: cwd,
+    });
+    if (isScratch) return yield* notRepository;
     const taskPlan = yield* taskFolders.plan({
       projectId: project.id,
       repositories: strategy.repositories,
     });
     // Each repository of a plain project folder starts from its own default branch.
-    if (taskPlan !== null && !taskPlan.projectIsRepository) return;
+    if (taskPlan !== null && !taskPlan.projectIsRepository) {
+      if (exactCommit) return yield* notRepository;
+      return;
+    }
     const { baseRef, branch } = strategy;
     // Errors keep their order below: missing repository, then base ref, then branch exists or conflicts.
     const [repositoryRoot, hasBaseCommit, localBranches] = yield* Effect.all(
@@ -648,12 +667,26 @@ const make = Effect.gen(function* () {
       ],
       { concurrency: "unbounded" },
     );
-    if (repositoryRoot === null)
-      return yield* new ThreadLaunchNotRepositoryError({
-        projectId: project.id,
-        projectTitle: project.title,
-        workspaceRoot: cwd,
-      });
+    if (repositoryRoot === null) return yield* notRepository;
+    if (exactCommit) {
+      // A name such as `HEAD` would resolve here to this machine's own commit.
+      const found =
+        /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(baseRef) &&
+        (yield* git.ensureCommit({ cwd, commitSha: baseRef }).pipe(
+          Effect.timeoutOrElse({
+            duration: EXACT_COMMIT_FETCH_TIMEOUT,
+            orElse: () => Effect.succeed(false),
+          }),
+          Effect.orElseSucceed(() => false),
+        ));
+      if (!found)
+        return yield* new ThreadLaunchBaseRefError({
+          projectId: project.id,
+          projectTitle: project.title,
+          workspaceRoot: cwd,
+          baseRef,
+        });
+    }
     const resolvesIn = Effect.fnUntraced(function* (repository: string) {
       if (strategy.startFromOrigin === true) {
         const remote = yield* git.resolveWorktreeBaseRemote({ cwd: repository, refName: baseRef });
@@ -670,7 +703,9 @@ const make = Effect.gen(function* () {
       return !(yield* git.hasCommit({ cwd: repository, refName: "HEAD" }));
     });
     let baseResolves =
-      hasBaseCommit || (yield* resolvesIn(cwd).pipe(Effect.orElseSucceed(() => true)));
+      exactCommit ||
+      hasBaseCommit ||
+      (yield* resolvesIn(cwd).pipe(Effect.orElseSucceed(() => true)));
     // A selected repository with the base starts there; the project folder falls back to its default branch.
     for (const repository of taskPlan?.repositories ?? []) {
       if (baseResolves) break;

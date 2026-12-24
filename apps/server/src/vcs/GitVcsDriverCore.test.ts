@@ -13384,6 +13384,37 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("ensureCommit brings in a commit that only a second remote's branch has", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const elsewhere = yield* makeTmpDir("git-elsewhere-");
+        const remote = yield* makeTmpDir("git-remote-");
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(cwd, ["push", remote, `HEAD:refs/heads/${initialBranch}`]);
+        yield* git(elsewhere, ["clone", "-b", initialBranch, remote, "."]);
+        yield* git(elsewhere, ["config", "user.email", "test@test.com"]);
+        yield* git(elsewhere, ["config", "user.name", "Test"]);
+        yield* git(elsewhere, ["commit", "--allow-empty", "-m", "pushed"]);
+        const pushed = yield* git(elsewhere, ["rev-parse", "HEAD"]);
+        yield* git(elsewhere, ["commit", "--allow-empty", "-m", "newer"]);
+        yield* git(elsewhere, ["push", "origin", "HEAD:refs/heads/work"]);
+        yield* git(elsewhere, ["commit", "--allow-empty", "-m", "unpushed"]);
+        const unpushed = yield* git(elsewhere, ["rev-parse", "HEAD"]);
+        yield* git(cwd, ["remote", "add", "origin", `${cwd}/unreachable`]);
+        yield* git(cwd, ["remote", "add", "fork", remote]);
+        const before = yield* git(cwd, ["rev-parse", "HEAD"]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        assert.isTrue(yield* driver.ensureCommit({ cwd, commitSha: before }));
+        assert.isTrue(yield* driver.ensureCommit({ cwd, commitSha: pushed }));
+        assert.equal(yield* git(cwd, ["rev-parse", "--verify", `${pushed}^{commit}`]), pushed);
+        assert.isFalse(yield* driver.ensureCommit({ cwd, commitSha: unpushed }));
+        assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), before);
+        assert.equal(yield* git(cwd, ["for-each-ref", "refs/heads/work"]), "");
+      }),
+    );
+
     it.effect("ensureRemote reuses an existing remote across ssh/https transport variants", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
