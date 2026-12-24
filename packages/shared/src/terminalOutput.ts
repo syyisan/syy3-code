@@ -235,6 +235,47 @@ function sliceLine(
   return out;
 }
 
+// REP is a few bytes, so what one may read and write is bounded separately from the row. No screen
+// is this wide, and no real glyph has this many marks.
+const MAX_REPEAT_UNITS = 2_048;
+const MAX_REPEAT_MARKS = 64;
+
+/** The glyph ending at `col` with its marks, a space for half a wide glyph, or "" when there is
+ * none or it has too many marks. Walks back from the row's end, where the cursor usually is. */
+function cellBefore(line: Line, col: number): string {
+  let at = lineWidth(line);
+  if (col <= 0 || col > at) return "";
+  let marks = "";
+  let markCount = 0;
+  for (let index = line.length - 1; index >= 0; index -= 1) {
+    const { text } = line[index]!;
+    let end = text.length;
+    if (at > col && ASCII.test(text)) {
+      const skipped = Math.min(at - col, end);
+      at -= skipped;
+      end -= skipped;
+    }
+    while (end > 0) {
+      const pair = end >= 2 ? text.codePointAt(end - 2)! : 0;
+      const start = end - (pair > 0xffff ? 2 : 1);
+      const character = text.slice(start, end);
+      const width = characterWidth(character);
+      end = start;
+      if (width === 0) {
+        if (at !== col) continue;
+        markCount += 1;
+        if (markCount > MAX_REPEAT_MARKS) return "";
+        marks = character + marks;
+        continue;
+      }
+      if (at === col) return character + marks;
+      at -= width;
+      if (at < col) return " ";
+    }
+  }
+  return "";
+}
+
 function pushRun(runs: Array<Run>, run: Run): void {
   if (run.text.length === 0) return;
   const last = runs.at(-1);
@@ -1052,16 +1093,11 @@ class Terminal {
       case "d":
         return this.moveTo(count - 1, this.col);
       case "b": {
-        // REP repeats the cell left of the cursor (two columns for a wide glyph). A cell may hold many
-        // combining marks, so the copies are capped at about maxChars UTF-16 units, like ICH.
-        const cell = (start: number) =>
-          sliceLine(this.lines[this.row]!, Math.max(0, start), this.col, false)
-            .map((run) => run.text)
-            .join("");
-        const wide = cell(this.col - 2);
-        const character = wide !== "" && characterWidth(wide) === 2 ? wide : cell(this.col - 1);
-        const copies = Math.min(count, Math.ceil(this.maxChars / character.length));
-        if (character !== "") this.write(character.repeat(copies));
+        // REP repeats the cell left of the cursor (two columns for a wide glyph).
+        const character = cellBefore(this.lines[this.row]!, this.col);
+        if (character === "") return;
+        const copies = Math.ceil(Math.min(this.maxChars, MAX_REPEAT_UNITS) / character.length);
+        this.write(character.repeat(Math.min(count, copies)));
         return;
       }
       case "X": {

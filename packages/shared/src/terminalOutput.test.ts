@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   appendTerminalOutput,
@@ -404,6 +404,48 @@ describe("terminal cursor, line and tab controls", () => {
     expect(feed(["a\u001b[999999999b"], 8).text).toBe("aaaaaaaa");
     const marks = feed([`a${"\u0301".repeat(8_200)}\u001b[999999999b`]).text;
     expect(marks.length).toBeLessThanOrEqual(65_536);
+  });
+
+  it.each([
+    ["the start of a row", "abcdef\r\u001b[2C\u001b[2b", "abbbef"],
+    [
+      "before other styles",
+      "ab\u001b[31mcd\u001b[0m\u001b[3G\u001b[b",
+      "abb\u001b[0;31md\u001b[0m",
+    ],
+    ["marks before the cursor", "e\u0301xyz\u001b[2G\u001b[b", "e\u0301e\u0301yz"],
+    ["half of a wide glyph", "进\u001b[2G\u001b[b", "  "],
+    ["a glyph outside the basic plane", "😀\u001b[b", "😀😀"],
+    ["the row's start", "ab\r\u001b[b", "ab"],
+  ])("repeats the cell left of the cursor at %s", (_name, input, expected) => {
+    expect(feed([input]).text).toBe(expected);
+  });
+
+  it.each([
+    ["a glyph with thousands of marks", `e${"\u0301".repeat(6_000)}${"\u001b[b".repeat(2_000)}`],
+    ["the same glyph from one cell on", `e${"\u0301".repeat(6_000)}x${"\b\u001b[b".repeat(1_500)}`],
+    ["a glyph with a few marks", `e${"\u0301".repeat(30)}${"\u001b[b".repeat(4_000)}`],
+  ])("repeats %s without rereading the row", (_name, input) => {
+    const codePointAt = String.prototype.codePointAt;
+    let readsLeft = 100 * input.length;
+    const spy = vi.spyOn(String.prototype, "codePointAt").mockImplementation(function (
+      this: string,
+      index: number,
+    ) {
+      readsLeft -= 1;
+      if (readsLeft < 0) throw new Error("Read too many characters");
+      return codePointAt.call(this, index);
+    });
+    try {
+      feed([input]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(readsLeft).toBeGreaterThanOrEqual(0);
+  });
+
+  it("bounds what one repeat writes", () => {
+    expect(feed(["进\u001b[999999999b"]).text).toBe("进".repeat(2_049));
   });
 
   it("erases only the requested columns without moving the cursor", () => {
