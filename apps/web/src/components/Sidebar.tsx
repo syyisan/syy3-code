@@ -831,14 +831,15 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   placePinnedGroups(pinned, active);
   // Availability gates dragging only; sorting must stay consistent across clients.
   const sortedPinned = adjacentGroupMembers(sortPinnedThreadsForSidebar(pinned));
-  const sortedActive = adjacentGroupMembers(
-    sortActiveBySend
-      ? sortWorkingThreadsBySend(active)
-      : workingShelfEnabled
-        ? sortInboxThreadsByReturn(active, inboxObservation.returnedAt, visible)
-        : sortThreadsForSidebar(active, undefined, visible),
-    true,
-  );
+  // Project folders show flat rows, so hidden groups must not change send order.
+  const sortedActive = sortActiveBySend
+    ? sortWorkingThreadsBySend(active)
+    : adjacentGroupMembers(
+        workingShelfEnabled
+          ? sortInboxThreadsByReturn(active, inboxObservation.returnedAt, visible)
+          : sortThreadsForSidebar(active, undefined, visible),
+        true,
+      );
   return {
     pinnedThreads:
       optimisticDrop?.section !== "pinned" || optimisticDrop.order === null
