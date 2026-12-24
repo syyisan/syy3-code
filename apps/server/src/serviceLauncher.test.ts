@@ -2382,6 +2382,11 @@ require("node:fs").copyFileSync(source, destination);
       if (shrink) {
         assert.notInclude(stderr.mock.calls.join(), "backing it up offline");
       }
+      if (scenario === "wal") {
+        const logged = stderr.mock.calls.join();
+        assert.include(logged, "Backing up the database before the update.");
+        assert.match(logged, /Copied the database in \d+\.\ds\./);
+      }
       // Only the online copy holds no -shm: the offline fallback copies the one the server left.
       if (scenario === "wal" || scenario === "delete") {
         assert.deepEqual(

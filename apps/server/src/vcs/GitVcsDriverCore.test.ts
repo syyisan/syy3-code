@@ -15357,6 +15357,40 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
     const formatExcludedFiles =
       "echo formatted > 'format[1].txt'\necho formatted > README.md\ngit --literal-pathspecs add -- 'format[1].txt' README.md";
 
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+      "commits when the folder of the hook trace cannot be removed",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd);
+          yield* writeTextFile(cwd, "a.txt", "a\n");
+          yield* git(cwd, ["add", "a.txt"]);
+          // A read-only folder with a file stands in for Git maintenance writing during the removal.
+          yield* writeTextFile(
+            cwd,
+            ".git/hooks/post-commit",
+            '#!/bin/sh\nkept="$(dirname "$GIT_TRACE2_EVENT")/kept"\nmkdir "$kept" && touch "$kept/file" && chmod 500 "$kept"\nprintf %s "$kept" > .git/kept-path\n',
+          );
+          NodeFS.chmodSync(`${cwd}/.git/hooks/post-commit`, 0o755);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+
+          const result = yield* driver
+            .commit(cwd, "Add a", "", { progress: { onHookStarted: () => Effect.void } })
+            .pipe(Effect.exit);
+
+          const kept = NodeFS.readFileSync(`${cwd}/.git/kept-path`, "utf8");
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              NodeFS.chmodSync(kept, 0o700);
+              NodeFS.rmSync(NodePath.dirname(kept), { recursive: true });
+            }),
+          );
+          assert.include(kept, "t3code-git-trace2-");
+          assert.isTrue(NodeFS.existsSync(kept));
+          assert.isTrue(Exit.isSuccess(result));
+        }),
+    );
+
     it.effect.each(["committed", "staged"] as const)(
       "reports incomplete index sync when the %s path list is truncated",
       (truncate) =>
