@@ -151,7 +151,10 @@ it.layer(layer)("OpenCode2TextGeneration", (it) => {
           },
         })
         .pipe(Effect.flip);
-      assert.equal(failure.detail, "OpenCode could not generate the text.");
+      assert.equal(
+        failure.detail,
+        "The model provider rejected the credentials. Check the provider's sign-in or API key in OpenCode.",
+      );
       assert.deepEqual(failure.cause, refusal);
     }),
   );
