@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - The installer record is a file other server processes read.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -27,6 +30,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 
@@ -42,8 +46,13 @@ import * as ProviderAutoUpdate from "./ProviderAutoUpdate.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
+import * as InstallerProcess from "./installerProcess.ts";
 import * as ModelManifest from "./ModelManifest.ts";
-import { machineHasWork, workLease } from "./providerMaintenanceCommandCoordinator.ts";
+import {
+  machineHasWork,
+  machineLockFile,
+  workLease,
+} from "./providerMaintenanceCommandCoordinator.ts";
 import * as ProviderMaintenanceRunner from "./providerMaintenanceRunner.ts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import {
@@ -145,9 +154,10 @@ function mockHandle(result: {
   readonly code?: number;
   readonly exitCode?: Effect.Effect<ChildProcessSpawner.ExitCode>;
   readonly kill?: () => Effect.Effect<void>;
+  readonly pid?: number;
 }) {
   return ChildProcessSpawner.makeHandle({
-    pid: ChildProcessSpawner.ProcessId(1),
+    pid: ChildProcessSpawner.ProcessId(result.pid ?? 1),
     exitCode: result.exitCode ?? Effect.succeed(ChildProcessSpawner.ExitCode(result.code ?? 0)),
     isRunning: Effect.succeed(false),
     kill: result.kill ?? (() => Effect.void),
@@ -172,6 +182,7 @@ function layerMockSpawner(
     readonly code?: number;
     readonly exitCode?: Effect.Effect<ChildProcessSpawner.ExitCode>;
     readonly kill?: () => Effect.Effect<void>;
+    readonly pid?: number;
   },
 ) {
   return Layer.succeed(
@@ -285,7 +296,34 @@ const makeTestRunner = (
   },
   latestVersions: Layer.Layer<ProviderLatestVersions.ProviderLatestVersions> = ProviderLatestVersions.layer,
   providerSessions: Layer.Layer<ProviderSessionManager.ProviderSessionManagerV2> = layerNoOpenSessions,
+  installer: typeof InstallerProcess.spawnInstaller | null = null,
 ) => {
+  // Tests describe the installer through Effect's spawner; installerProcess.test.ts runs real ones.
+  const layerInstallerSpawner = Layer.effect(
+    InstallerProcess.InstallerSpawner,
+    Effect.gen(function* () {
+      if (installer !== null) return installer;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      return (input: InstallerProcess.InstallerCommand) =>
+        spawner
+          .spawn(
+            ChildProcess.make(input.command, input.args, {
+              shell: input.shell,
+              env: input.env,
+              extendEnv: true,
+            }),
+          )
+          .pipe(
+            Effect.map((handle) => ({
+              pid: Number(handle.pid),
+              stdout: handle.stdout,
+              stderr: handle.stderr,
+              exitCode: Effect.map(handle.exitCode, Number),
+              cleanUp: handle.kill().pipe(Effect.ignore),
+            })),
+          );
+    }),
+  );
   const readManifest = Effect.sync(() => (typeof manifest === "function" ? manifest() : manifest));
   return Layer.build(
     ProviderMaintenanceRunner.layer.pipe(
@@ -301,6 +339,7 @@ const makeTestRunner = (
           }),
           latestVersions,
           providerSessions,
+          layerInstallerSpawner,
           NodeFileSystem.layer,
           // Layers memoize by reference, so a test that provides the gate shares it.
           ProviderInstallationGate.layer,
@@ -630,6 +669,148 @@ describe("providerMaintenanceRunner", () => {
                 Effect.as(ChildProcessSpawner.ExitCode(0)),
               ),
             };
+          }),
+        ),
+      ),
+    );
+  });
+
+  it.effect("records its running installer for servers that start before it ends", () => {
+    const lockKey = `test:${NodeCrypto.randomUUID()}`;
+    const record = `${machineLockFile(lockKey)}.installer`;
+    const seen: boolean[] = [];
+    return Effect.gen(function* () {
+      const { registry } = yield* makeRegistry(baseProvider);
+      const updater = yield* makeTestRunner({
+        ...registry,
+        getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
+          Effect.succeed({
+            ...lifecycleFor(provider),
+            update: { command: "codex update", executable: "codex", args: ["update"], lockKey },
+          }),
+      });
+      yield* updater.updateProvider(CODEX_DRIVER);
+      assert.deepStrictEqual([...seen, NodeFS.existsSync(record)], [true, false]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner(() => ({
+            pid: process.pid,
+            exitCode: Effect.sync(() => {
+              seen.push(NodeFS.existsSync(record));
+              return ChildProcessSpawner.ExitCode(0);
+            }),
+          })),
+        ),
+      ),
+    );
+  });
+
+  it.effect.each([
+    { name: "in the systemd service", unit: "syy3code.service", scopes: true, expected: "scoped" },
+    { name: "outside the service", unit: undefined, scopes: true, expected: "codex" },
+    { name: "without a user manager", unit: "syy3code.service", scopes: false, expected: "codex" },
+  ])("gives the installer a scope of its own only where one helps: $name", (testCase) => {
+    const spawned: string[] = [];
+    return Effect.gen(function* () {
+      const { registry } = yield* makeRegistry(baseProvider);
+      const updater = yield* makeTestRunner({
+        ...registry,
+        getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
+          Effect.succeed({
+            ...lifecycleFor(provider),
+            update: {
+              command: "codex update",
+              executable: "codex",
+              args: ["update"],
+              lockKey: "codex-native",
+            },
+          }),
+      });
+      yield* updater.updateProvider(CODEX_DRIVER);
+      assert.deepStrictEqual(spawned, [testCase.expected]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.succeed(HostProcess.Environment, { T3_BOOT_SERVICE_UNIT: testCase.unit }),
+          Layer.succeed(AgentScope, {
+            ...AgentScope.defaultValue(),
+            wrap: ({ command, args, survivesRestart }) =>
+              Effect.succeed(
+                testCase.scopes && survivesRestart
+                  ? { command: "scoped", args: [command, ...args], unit: "t3code-test.scope" }
+                  : { command: "/bin/sh", args },
+              ),
+          }),
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner((command) => {
+            spawned.push(command);
+            return { stdout: "updated" };
+          }),
+        ),
+      ),
+    );
+  });
+
+  it.effect("does not count an auto-update that a shutdown ends while it still waits", () => {
+    const installs: string[] = [];
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { registry } = yield* makeRegistry({
+        ...baseNativeCliProvider,
+        versionAdvisory: createProviderVersionAdvisory({
+          driver: NATIVE_CLI_DRIVER,
+          currentVersion: baseNativeCliProvider.version,
+          latestVersion: "1.0.0",
+          maintenanceCapabilities: lifecycleFor(NATIVE_CLI_DRIVER),
+        }),
+      });
+      const draining = yield* Deferred.make<void>();
+      const server = yield* Scope.make();
+      const runner = yield* makeTestRunner({
+        ...registry,
+        setProviderMaintenanceActionState: (input) =>
+          registry
+            .setProviderMaintenanceActionState(input)
+            .pipe(
+              Effect.tap(() =>
+                input.state?.message === "Waiting for running provider work to finish."
+                  ? Deferred.succeed(draining, undefined)
+                  : Effect.void,
+              ),
+            ),
+      }).pipe(Scope.provide(server));
+      const sweep = ProviderAutoUpdate.sweep(Effect.succeed(false)).pipe(
+        Effect.provideService(ProviderRegistry.ProviderRegistry, registry),
+        Effect.provideService(ProviderMaintenanceRunner.ProviderMaintenanceRunner, runner),
+      );
+      yield* sweep;
+      yield* TestClock.adjust("1 day");
+      const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
+      yield* gate
+        .execute(baseNativeCliProvider.instanceId, Effect.never)
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* sweep.pipe(Effect.forkIn(server));
+      yield* Deferred.await(draining);
+      yield* Scope.close(server, Exit.void);
+      assert.deepStrictEqual(installs, []);
+      assert.deepStrictEqual(yield* sql`SELECT attempts FROM provider_auto_update_releases`, [
+        { attempts: 0 },
+      ]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          SqlitePersistence.layerMemory,
+          ServerSettings.ServerSettingsService.layerTest({ autoUpdateProviders: true }),
+          ProviderInstallationGate.layer,
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner((command) => {
+            installs.push(command);
+            return { stdout: "updated" };
           }),
         ),
       ),
@@ -1277,20 +1458,29 @@ describe("providerMaintenanceRunner", () => {
     () =>
       Effect.gen(function* () {
         const { registry } = yield* makeRegistry(baseProvider);
-        const updater = yield* makeTestRunner({
-          ...registry,
-          getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
-            Effect.succeed({
-              ...lifecycleFor(provider),
-              update: {
-                command: "codex update",
-                executable: "/bin/sh",
-                // An open pipe here would block a CLI that reads stdin until the update times out.
-                args: ["-c", "[ -c /dev/stdin ] || { echo 'stdin is an open pipe' >&2; exit 1; }"],
-                lockKey: "codex-native",
-              },
-            }),
-        });
+        const updater = yield* makeTestRunner(
+          {
+            ...registry,
+            getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
+              Effect.succeed({
+                ...lifecycleFor(provider),
+                update: {
+                  command: "codex update",
+                  executable: "/bin/sh",
+                  // An open pipe here would block a CLI that reads stdin until the update times out.
+                  args: [
+                    "-c",
+                    "[ -c /dev/stdin ] || { echo 'stdin is an open pipe' >&2; exit 1; }",
+                  ],
+                  lockKey: "codex-native",
+                },
+              }),
+          },
+          undefined,
+          undefined,
+          undefined,
+          InstallerProcess.spawnInstaller,
+        );
 
         const result = yield* updater.updateProvider(CODEX_DRIVER);
         // The registry reports no new version, so a command that exits 0 ends as "unchanged".
