@@ -840,7 +840,13 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerMessageMediaSizesWorker,
   StorageCleanup.layer.pipe(
     Layer.provide(
-      Layer.mergeAll(ProjectionStoreV2.layer, ThreadCommandExecutor.layer, CheckpointRefs.layer),
+      Layer.mergeAll(
+        ProjectionStoreV2.layer,
+        ThreadCommandExecutor.layer,
+        CheckpointRefs.layer,
+        RuntimeLayer.layerEventSink,
+        IdAllocator.layer,
+      ),
     ),
   ),
   DatabaseStorage.layer.pipe(
