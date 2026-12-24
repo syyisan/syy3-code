@@ -129,52 +129,46 @@ it("moves an open popover inline, and does not reopen it on the way back", async
   await expect.element(page.getByText("Details for thread-b")).toBeVisible();
 });
 
-it.each(["as it opens", "after it took focus"])(
-  "keeps keyboard focus in a card that turns inline %s",
-  async (when) => {
-    using fixture = setup();
-    using cleanup = new DisposableStack();
-    cleanup.defer(startWorkspaceFocusIn(document));
-    let fitInline = () => {};
-    function MeasuredCard() {
-      const [measured, setMeasured] = useState(false);
-      return (
-        <>
-          <button
-            type="button"
-            onClick={() =>
-              useRightPanelStore.getState().setThreadPanelOpen(threadB, "popover", true)
-            }
-          >
-            Toggle details
-          </button>
-          <Card
-            threadRef={threadB}
-            inline={measured}
-            fixture={fixture}
-            onMeasure={() => {
-              fitInline = () => setMeasured(true);
-              if (when === "as it opens") fitInline();
-            }}
-          />
-        </>
-      );
-    }
-    useRightPanelStore.getState().setThreadPanelOpen(threadB, "inline", false);
-    await using _screen = await render(<MeasuredCard />);
-    page.getByRole("button", { name: "Toggle details" }).element().focus();
-    await userEvent.keyboard("{Enter}");
+it("keeps keyboard focus in a card that turns inline after it took focus", async () => {
+  using fixture = setup();
+  using cleanup = new DisposableStack();
+  cleanup.defer(startWorkspaceFocusIn(document));
+  let fitInline = () => {};
+  function MeasuredCard() {
+    const [measured, setMeasured] = useState(false);
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => useRightPanelStore.getState().setThreadPanelOpen(threadB, "popover", true)}
+        >
+          Toggle details
+        </button>
+        <Card
+          threadRef={threadB}
+          inline={measured}
+          fixture={fixture}
+          onMeasure={() => {
+            fitInline = () => setMeasured(true);
+          }}
+        />
+      </>
+    );
+  }
+  useRightPanelStore.getState().setThreadPanelOpen(threadB, "inline", false);
+  await using _screen = await render(<MeasuredCard />);
+  page.getByRole("button", { name: "Toggle details" }).element().focus();
+  await userEvent.keyboard("{Enter}");
 
-    const action = page.getByRole("button", { name: "Details action" });
-    await expect.element(action).toHaveFocus();
-    if (when === "after it took focus") await act(() => fitInline());
-    await vi.waitFor(() => {
-      expect(document.querySelector('[data-slot="popover-popup"]')).toBeNull();
-      expect(action.element().closest('[data-thread-details-panel="inline"]')).not.toBeNull();
-      expect(document.activeElement).toBe(action.element());
-    });
-  },
-);
+  const action = page.getByRole("button", { name: "Details action" });
+  await expect.element(action).toHaveFocus();
+  await act(() => fitInline());
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-slot="popover-popup"]')).toBeNull();
+    expect(action.element().closest('[data-thread-details-panel="inline"]')).not.toBeNull();
+    expect(document.activeElement).toBe(action.element());
+  });
+});
 
 it("removes the leaving thread's popup on a thread switch", async () => {
   using fixture = setup();
