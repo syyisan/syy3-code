@@ -327,6 +327,8 @@ describe("searchSettings", () => {
     expect(ids("confirmations")).toEqual(
       expect.arrayContaining(["unpin-confirmation", "terminal-close-confirmation"]),
     );
+    expect(ids("colors & themes")).toContain("theme");
+    expect(ids("version control")).toContain("source-control");
   });
 });
 
