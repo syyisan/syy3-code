@@ -343,7 +343,8 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     });
     yield* Ref.set(settingsRef, nextSettings);
     yield* Ref.set(checkedInstallRef, checkedInstall);
-    if (switchedAccount) yield* Ref.set(usagePollRef, NO_USAGE_POLL_DELAY);
+    // A new object each time: a read in progress compares identity to notice the switch.
+    if (switchedAccount) yield* Ref.set(usagePollRef, { ...NO_USAGE_POLL_DELAY });
     if (input.retryCheckSoon !== undefined) {
       const retry = input.retryCheckSoon(nextSnapshot);
       // Wake the interval loop so its next sleep matches this check, wherever the check ran.
