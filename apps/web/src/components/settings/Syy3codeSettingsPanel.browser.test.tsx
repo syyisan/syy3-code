@@ -396,6 +396,8 @@ it("keeps the scheduled tasks page, and an open editor's draft, while its machin
     await expect.element(screen.getByText("Page content")).toBeVisible();
   }
   await using screen = await renderPage("/settings/providers");
-  await expect.element(screen.getByText("Loading…")).toBeVisible();
+  await expect
+    .poll(() => document.body.innerText)
+    .toContain("Reconnect Away to change its settings.");
   expect(screen.getByText("Page content").query()).toBeNull();
 });
