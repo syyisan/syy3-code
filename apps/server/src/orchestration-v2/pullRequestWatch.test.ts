@@ -829,7 +829,7 @@ describe("evaluatePullRequestWatch", () => {
     ]);
   });
 
-  // regression: #32276 a pending read on the same head forgot the pass already told
+  // regression: upstream issue `32276`, a pending read on the same head forgot the pass already told
   it.each([false, true])(
     "checks passing again after a pending read is not news (required: %s)",
     (required) => {
@@ -1102,7 +1102,7 @@ describe("evaluatePullRequestWatch", () => {
     const both = detail({ checks: [check("test", "success"), check("e2e", "success")] });
     const second = evaluatePullRequestWatch(first.next, both, noRemarks);
     assert.deepEqual(second.changes, [{ kind: "checks-passed", count: 2, required: false }]);
-    // regression: #16208 a check list that varies between reads must not wake again and again
+    // regression: upstream issue `16208`, a check list that varies between reads must not wake again and again
     const flipped = evaluatePullRequestWatch(
       second.next,
       detail({ checks: [check("test", "success")] }),
