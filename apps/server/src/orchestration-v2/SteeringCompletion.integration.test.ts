@@ -6788,12 +6788,14 @@ it.effect("cancels an unread launch notice once its caller is archived", () =>
 it.effect.each([
   "the read fails twice",
   "the read keeps failing",
+  "another turn starts before a read works",
   "an older server recorded the failure",
 ] as const)("requeues an unread steer later, or reports it in the end, when %s", (failure) =>
   Effect.gen(function* () {
     const steerId = MessageId.make("message:steer");
     const failsReads = failure !== "an older server recorded the failure";
     const givesUp = failure === "the read keeps failing";
+    const overtaken = failure === "another turn starts before a read works";
     const clock = yield* Clock.Clock;
     let failedAt: { readonly now: number; readonly reads: number } | undefined;
     let failures = 0;
@@ -6875,7 +6877,7 @@ it.effect.each([
           error: "Failed to read the thread.",
         });
       }
-      if (failsReads) failures = givesUp ? 1_000 : 2;
+      if (failsReads) failures = givesUp || overtaken ? 1_000 : 2;
       const settled = yield* orchestrator.streamDomainEvents.pipe(
         Stream.filter(
           (event) =>
@@ -6924,6 +6926,37 @@ it.effect.each([
         yield* untilRetried(reported);
         assert.lengthOf(steerNotices(yield* orchestrator.getThreadProjection(threadId)), 1);
         assert.lengthOf(started, 1);
+        return;
+      }
+      if (overtaken) {
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("next"),
+          threadId,
+          messageId: MessageId.make("message:next"),
+          text: "next",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* worker.drain();
+        assert.lengthOf(started, 2);
+        const placed = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              (event.type === "run.created" && event.payload.userMessageId === steerId) ||
+              (event.type === "turn-item.updated" && event.payload.type === "system_notice"),
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        failures = 0;
+        yield* untilRetried(placed);
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(steerNotices(after), []);
+        assert.equal(after.runs.find((run) => run.userMessageId === steerId)?.status, "queued");
         return;
       }
       if (failsReads) {
