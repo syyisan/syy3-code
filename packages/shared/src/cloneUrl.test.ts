@@ -178,9 +178,8 @@ describe("cloneUrlForProtocol", () => {
     expect(cloneUrlForProtocol(https, "https")).toBe(https);
   });
 
-  it("refuses Azure rewrites when the project is missing or a custom port is set", () => {
+  it("refuses Azure rewrites when an SSH path has no project or a custom port is set", () => {
     expect(cloneUrlForProtocol("git@ssh.dev.azure.com:v3/Fabrikam/fab_repo", "https")).toBeNull();
-    expect(cloneUrlForProtocol("https://dev.azure.com/Fabrikam/_git/fab_repo", "ssh")).toBeNull();
     expect(
       cloneUrlForProtocol("git@ssh.dev.azure.com:v3/Fabrikam?token/Project1/fab_repo", "https"),
     ).toBeNull();

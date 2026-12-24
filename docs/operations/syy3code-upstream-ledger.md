@@ -85,6 +85,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#341 区切り 9: ほかのプロバイダーからの取り込みと、残りの修正](upstream-ledger/syy3-341-9.md)
 - [#344 ワークフローの一覧のプレビューと質問待ちを軽く読む](upstream-ledger/syy3-344.md)
 - [#348 差分とソースの表示、ファイルを開く操作を直す](upstream-ledger/syy3-348.md)
+- [#353 の区切り 5: SSH の起動のロックと、Azure DevOps の接続先を直す](upstream-ledger/syy3-353-5.md)
 - [#349 の区切り 1: コピーした Markdown の画像と代替テキストを保つ](upstream-ledger/syy3-349-1.md)
 - [#350 作業ログとコマンド出力の表示を直す（区切り A）](upstream-ledger/syy3-350.md)
 - [#350 作業ログとコマンド出力の表示を直す（区切り C）](upstream-ledger/syy3-350-3.md)
