@@ -819,6 +819,67 @@ it("returns to the project overview after removal, clearing the selection but ke
   });
 });
 
+describe("removing from the project list", () => {
+  const removeButton = () => page.getByRole("button", { name: "Remove Shared repo", exact: true });
+
+  it("asks first, then removes every machine's checkout without opening the project", async () => {
+    setup();
+    state.confirm.mockResolvedValueOnce(false);
+    await using screen = await mountSettings({});
+
+    await userEvent.click(removeButton());
+    await vi.waitFor(() => expect(state.confirm).toHaveBeenCalledTimes(1));
+    expect(state.delete).not.toHaveBeenCalled();
+
+    await userEvent.click(removeButton());
+    await vi.waitFor(() => expect(state.delete).toHaveBeenCalledTimes(2));
+    expect(state.delete.mock.calls.map(([request]) => request.environmentId)).toEqual([
+      primaryId,
+      remoteId,
+    ]);
+    expect(screen.router.state.location.search).toEqual({});
+  });
+
+  it("removes only the picked machine's checkout", async () => {
+    setup();
+    await using _screen = await mountSettings({ machine: remoteId });
+
+    await userEvent.click(page.getByRole("button", { name: /^Remove / }));
+    await vi.waitFor(() => expect(state.clearDraft).toHaveBeenCalledTimes(1));
+    expect(state.delete.mock.calls.map(([request]) => request.environmentId)).toEqual([remoteId]);
+  });
+
+  it("offers no removal when one of the machines denies project access", async () => {
+    setup();
+    await using _screen = await mountSettings({});
+    await expect.element(removeButton()).toBeInTheDocument();
+
+    await grant(remoteId, AsyncResult.success(session([])));
+
+    await expect.element(removeButton()).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: /^Shared repo/ })).toBeVisible();
+  });
+
+  it("deletes nothing when a machine disconnects while the confirmation is open", async () => {
+    setup();
+    const confirmation = deferred<boolean>();
+    state.confirm.mockReturnValueOnce(confirmation.promise);
+    await using _screen = await mountSettings({});
+    await userEvent.click(removeButton());
+    await vi.waitFor(() => expect(state.confirm).toHaveBeenCalled());
+
+    const connection = environments[1]!.connection;
+    connection.phase = "disconnected";
+    try {
+      confirmation.resolve(true);
+      await vi.waitFor(() => expect(state.toast).toHaveBeenCalled());
+      expect(state.delete).not.toHaveBeenCalled();
+    } finally {
+      connection.phase = "connected";
+    }
+  });
+});
+
 describe("project name composition", () => {
   it.each([
     { isComposing: true, keyCode: 13 },
