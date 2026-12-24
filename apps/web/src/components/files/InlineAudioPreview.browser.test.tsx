@@ -1,6 +1,6 @@
 import type { AssetUrlState } from "@t3tools/client-runtime/state/assets";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
 import { WorkspaceMutationIdContext } from "../chat/ChatMarkdownMedia";
@@ -33,6 +33,10 @@ it("loads a workspace recording again after a turn replaces it", async () => {
       />
     </WorkspaceMutationIdContext>
   );
+  // The URL loads nothing, and its error would swap the player for the failed chip.
+  const ignoreError = (event: Event) => event.stopImmediatePropagation();
+  document.addEventListener("error", ignoreError, true);
+  onTestFinished(() => document.removeEventListener("error", ignoreError, true));
   await using screen = await render(chip("first"));
   const audio = () => screen.container.querySelector("audio");
   await vi.waitFor(() => expect(audio()?.getAttribute("src")).toContain(url));
