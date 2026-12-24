@@ -29,7 +29,10 @@ const DialogOpenerContext = createContext<HTMLElement | null>(null);
 
 function captureDialogOpener(doc: Document | undefined): HTMLElement | null {
   const active = doc?.activeElement;
-  return active instanceof HTMLElement && active !== doc?.body ? active : null;
+  if (!active || active === doc?.body) return null;
+  // Elements of a popped-out thread's window are not this window's HTMLElement.
+  const { HTMLElement: OwnerHTMLElement } = active.ownerDocument.defaultView ?? window;
+  return active instanceof OwnerHTMLElement || active instanceof HTMLElement ? active : null;
 }
 
 function RetainedWhileClosed({ open, children }: { open: boolean; children: ReactNode }) {

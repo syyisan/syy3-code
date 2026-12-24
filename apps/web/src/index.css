@@ -564,6 +564,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     --glass-opacity: 100% !important;
     --glass-blur: 0px;
     --glass-saturation: 1;
+    --glass-backdrop-filter: none;
   }
 
   .surface-glass,
