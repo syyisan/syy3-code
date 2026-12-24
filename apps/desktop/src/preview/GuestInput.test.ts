@@ -71,9 +71,10 @@ describe("preview guest input", () => {
       },
     };
     const debuggee = {
-      sendCommand: async (_method: string, params: { expression: string }) => ({
-        result: { value: NodeVM.runInContext(params.expression, renderer) },
-      }),
+      sendCommand: async (_method: string, params: { expression: string }) => {
+        const value: unknown = NodeVM.runInContext(params.expression, renderer);
+        return { result: value === null ? { type: "object", subtype: "null", value } : { value } };
+      },
     };
 
     await sendPageCommand(
