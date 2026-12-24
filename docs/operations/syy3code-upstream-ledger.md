@@ -99,6 +99,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#347 の区切り 6: 画像・音声・動画をプレビューで正しく確かめる](upstream-ledger/syy3-347-6.md)
 - [#348 差分とソースの表示、ファイルを開く操作を直す](upstream-ledger/syy3-348.md)
 - [#353 の区切り 3: デバイスの起動・停止・表示を直す](upstream-ledger/syy3-353-3.md)
+- [#353 の区切り 5: SSH の起動のロックと、Azure DevOps の接続先を直す](upstream-ledger/syy3-353-5.md)
 - [#349 の区切り 1: コピーした Markdown の画像と代替テキストを保つ](upstream-ledger/syy3-349-1.md)
 - [#349 の区切り 2: クリップボードへコピーした Markdown の構造を保つ](upstream-ledger/syy3-349-2.md)
 - [#350 作業ログとコマンド出力の表示を直す（区切り A）](upstream-ledger/syy3-350.md)
