@@ -3860,7 +3860,7 @@ describe("AcpAdapterV2", () => {
 
   // regression: #21499 turns blocked only on T3 thread waits must show as waiting
   it.effect.each(["agent_message_chunk"] as const)(
-    "keeps named ACP %s open while deriving thread wait execution state",
+    "ends named ACP %s at a tool call while deriving thread wait execution state",
     (sessionUpdate) =>
       Effect.gen(function* () {
         type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
@@ -3974,7 +3974,7 @@ describe("AcpAdapterV2", () => {
             [
               [
                 sessionUpdate === "agent_message_chunk" ? "assistant_message" : "reasoning",
-                "running",
+                "completed",
               ],
             ],
           );

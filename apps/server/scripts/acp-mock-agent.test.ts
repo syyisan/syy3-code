@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - the test spawns the agent as a plain child process.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
