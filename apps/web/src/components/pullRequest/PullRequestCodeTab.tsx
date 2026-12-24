@@ -1507,10 +1507,13 @@ function PullRequestCodeTab({
         ) : null}
         <PullRequestMetaLine>
           <span className="shrink-0 tabular-nums">
-            {gt("{count, plural, one {{count} file} other {{count} files}}", {
-              count: files.length,
-            })}
-            {nextCursor === null ? "" : "+"}
+            {nextCursor === null
+              ? gt("{count, plural, one {{count} file} other {{count} files}}", {
+                  count: files.length,
+                })
+              : gt("{count, plural, one {{count}+ files} other {{count}+ files}}", {
+                  count: files.length,
+                })}
           </span>
           {hiddenTestFileCount > 0 ? (
             <Button type="button" size="xs" variant="link" onClick={() => setHideTestFiles(false)}>

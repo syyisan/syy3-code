@@ -13815,5 +13815,6 @@
       "v": "v"
     },
     " 생성됨"
-  ]
+  ],
+  "ada62b41d24cfd85": "{count, plural, other {파일 {count}+개}}"
 }

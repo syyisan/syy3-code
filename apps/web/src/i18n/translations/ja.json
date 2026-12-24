@@ -13773,5 +13773,6 @@
       "k": "_gt_value_2",
       "v": "v"
     }
-  ]
+  ],
+  "ada62b41d24cfd85": "{count, plural, other {{count}+ 個のファイル}}"
 }
