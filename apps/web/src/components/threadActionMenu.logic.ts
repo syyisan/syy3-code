@@ -24,6 +24,7 @@ export type ThreadActionMenuId =
   | GroupMenuId
   | "rename"
   | "regenerate-title"
+  | "mark-read"
   | "mark-unread"
   | "share-guest"
   | "move-workspace"
@@ -128,6 +129,8 @@ export interface ThreadActionMenuState {
   readonly isRunning: boolean;
   /** The server marks unread against the latest run's completion, so in-flight runs cannot be. */
   readonly hasCompletedRun: boolean;
+  /** The latest result is unread, so the menu offers to mark it read instead. */
+  readonly isUnread: boolean;
   readonly supports: {
     readonly settlement: boolean;
     readonly autoSettleOptOut: boolean;
@@ -154,6 +157,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "popout",
     "new-thread-on-branch",
     "project-settings",
+    "mark-read",
     "mark-unread",
     "share-guest",
     "copy",
@@ -243,6 +247,8 @@ export const THREAD_ACTION_SHORTCUTS: Partial<Record<ThreadActionMenuId, Keybind
   pin: "thread.pin",
   unpin: "thread.pin",
   "regenerate-title": "thread.regenerateTitle",
+  "mark-read": "thread.toggleRead",
+  "mark-unread": "thread.toggleRead",
   popout: "thread.popout",
 };
 
@@ -359,7 +365,11 @@ export function buildThreadActionMenuItems(
         ]
       : []),
     ...(state.hasCompletedRun && !state.isRunning
-      ? [{ id: "mark-unread" as const, label: resolve(msg("Mark unread")), icon: "mail-open" }]
+      ? [
+          state.isUnread
+            ? { id: "mark-read" as const, label: resolve(msg("Mark read")), icon: "mail-open" }
+            : { id: "mark-unread" as const, label: resolve(msg("Mark unread")), icon: "mail-open" },
+        ]
       : []),
     ...(state.canShareWithGuest
       ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest")), icon: "user-plus" }]

@@ -185,7 +185,7 @@ function PendingSyncLabel() {
 
 // Subscribes to the minute tick itself, so only the label re-renders each
 // minute. The minute is passed as the clock so it is the formatter's input.
-function RelativeTimeLabel(props: { timestamp: string | null }) {
+export function RelativeTimeLabel(props: { timestamp: string | null }) {
   const nowMinute = useNowMinute();
   const m = useMessages();
   return props.timestamp === null
@@ -233,7 +233,7 @@ function terminalProcessLabel(count: number, resolve: MessageResolver): string {
   );
 }
 
-function SidebarProviderStack(props: {
+export function SidebarProviderStack(props: {
   thread: SidebarThreadSummary;
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
 }) {
@@ -615,6 +615,137 @@ function TopStatusIcon(props: { icon: keyof typeof TOP_STATUS_ICONS; className: 
   return <Icon aria-hidden className={cn("shrink-0", props.className)} />;
 }
 
+/** A thread row's status and its badge. A null `topStatus` leaves the badge's place to the time. */
+export function resolveSidebarThreadStatus(
+  thread: SidebarThreadSummary,
+  lastVisitedAt: string | undefined,
+  wokeAt: string | null,
+  resolve: MessageResolver,
+) {
+  const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
+  const status = resolveSidebarRowStatus({ ...thread, lastVisitedAt });
+  const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
+  const wokeAtDate = wokeAt === null ? null : parseTimestampDate(wokeAt);
+  const isWoke =
+    wokeAtDate !== null &&
+    (lastVisitedDate === null || lastVisitedDate < wokeAtDate) &&
+    thread.settledOverride !== "settled";
+  const runStatus =
+    status === "preparing" || status === "working"
+      ? {
+          label:
+            status === "preparing"
+              ? resolve(msg("Setting up"))
+              : thread.goal?.status === "active"
+                ? resolve(msg("Goal", { $context: "thread status: working on a goal" }))
+                : resolve(msg("Working", { $context: "thread status" })),
+          icon: "working" as const,
+          className: "text-info-foreground",
+        }
+      : status === "waiting"
+        ? {
+            label: resolve(msg("Waiting", { $context: "thread status" })),
+            icon: "waiting" as const,
+            className: "text-muted-foreground",
+          }
+        : status === "approval"
+          ? {
+              label: resolve(msg("Approval", { $context: "thread status: needs approval" })),
+              icon: "approval" as const,
+              className: "text-warning-foreground",
+            }
+          : status === "input"
+            ? {
+                label: resolve(msg("Input", { $context: "thread status: needs user input" })),
+                icon: "input" as const,
+                className: "text-indigo-600 dark:text-indigo-300",
+              }
+            : status === "action"
+              ? {
+                  label: resolve(
+                    msg("Needs you", {
+                      $context:
+                        "thread status: the agent waits until the user does something outside the thread",
+                    }),
+                  ),
+                  icon: "action" as const,
+                  className: "text-indigo-600 dark:text-indigo-300",
+                }
+              : status === "request"
+                ? {
+                    label: resolve(msg("Request", { $context: "thread status: guest request" })),
+                    icon: "request" as const,
+                    className: "text-guest-foreground",
+                  }
+                : status === "limited"
+                  ? {
+                      label: resolve(msg("Limited", { $context: "thread status: usage limited" })),
+                      icon: "failed" as const,
+                      className: "text-warning-foreground",
+                    }
+                  : status === "failed"
+                    ? {
+                        label: resolve(msg("Failed", { $context: "thread status" })),
+                        icon: "failed" as const,
+                        className: "text-error-foreground",
+                      }
+                    : isWoke
+                      ? {
+                          label: resolve(
+                            msg("Woke", { $context: "thread status: woke from snooze" }),
+                          ),
+                          icon: "woke" as const,
+                          className: "text-warning-foreground",
+                        }
+                      : isUnread
+                        ? {
+                            label: resolve(msg("Done", { $context: "thread status" })),
+                            icon: "done" as const,
+                            className: "text-success-foreground",
+                          }
+                        : null;
+  const topStatus =
+    status === "connecting" || status === "reconnecting" || status === "offline"
+      ? {
+          label:
+            status === "connecting"
+              ? resolve(msg("Connecting"))
+              : status === "reconnecting"
+                ? resolve(msg("Reconnecting"))
+                : resolve(msg("Offline")),
+          icon: "connection" as const,
+          className: "text-muted-foreground",
+        }
+      : runStatus;
+  return { isUnread, isWoke, status, topStatus };
+}
+
+/** The badge itself, with the running time of a thread that is working or waiting. */
+export function ThreadTopStatusLabel(props: {
+  topStatus: NonNullable<ReturnType<typeof resolveSidebarThreadStatus>["topStatus"]>;
+  status: ReturnType<typeof resolveSidebarThreadStatus>["status"];
+  thread: Pick<SidebarThreadSummary, "environmentId" | "latestRun" | "runtime">;
+}) {
+  const { topStatus, status, thread } = props;
+  const durationStart =
+    status === "preparing" || status === "working"
+      ? resolveWorkingStartedAt(thread)
+      : status === "waiting"
+        ? (thread.latestRun?.completedAt ?? null)
+        : null;
+  return (
+    <span className={cn("inline-flex items-center gap-1 font-medium", topStatus.className)}>
+      <TopStatusIcon icon={topStatus.icon} className="size-4" />
+      {topStatus.label}
+      {durationStart !== null ? (
+        <span aria-hidden>
+          <WorkingDuration environmentId={thread.environmentId} startedAt={durationStart} />
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 // By nesting depth. Each step is wide enough to tell the levels apart in the narrowest sidebar.
 const GROUP_ROW_INSET = ["ps-5", "ps-8", "ps-11"] as const;
 const GROUP_RAIL_START = ["start-3", "start-6", "start-9"] as const;
@@ -840,14 +971,12 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
-  const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
-  const status = resolveSidebarRowStatus({ ...thread, lastVisitedAt });
-  const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
-  const wokeAtDate = props.wokeAt === null ? null : parseTimestampDate(props.wokeAt);
-  const isWoke =
-    wokeAtDate !== null &&
-    (lastVisitedDate === null || lastVisitedDate < wokeAtDate) &&
-    thread.settledOverride !== "settled";
+  const { isUnread, isWoke, status, topStatus } = resolveSidebarThreadStatus(
+    thread,
+    lastVisitedAt,
+    props.wokeAt,
+    messages,
+  );
   const shouldRecede = shouldRecedeSidebarThread({
     status,
     isUnread,
@@ -855,89 +984,6 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     isActive: props.isActive,
     isSelected,
   });
-  const runStatus =
-    status === "preparing" || status === "working"
-      ? {
-          label:
-            status === "preparing"
-              ? gt("Setting up")
-              : thread.goal?.status === "active"
-                ? gt("Goal", { $context: "thread status: working on a goal" })
-                : gt("Working", { $context: "thread status" }),
-          icon: "working" as const,
-          className: "text-info-foreground",
-        }
-      : status === "waiting"
-        ? {
-            label: gt("Waiting", { $context: "thread status" }),
-            icon: "waiting" as const,
-            className: "text-muted-foreground",
-          }
-        : status === "approval"
-          ? {
-              label: gt("Approval", { $context: "thread status: needs approval" }),
-              icon: "approval" as const,
-              className: "text-warning-foreground",
-            }
-          : status === "input"
-            ? {
-                label: gt("Input", { $context: "thread status: needs user input" }),
-                icon: "input" as const,
-                className: "text-indigo-600 dark:text-indigo-300",
-              }
-            : status === "action"
-              ? {
-                  label: gt("Needs you", {
-                    $context:
-                      "thread status: the agent waits until the user does something outside the thread",
-                  }),
-                  icon: "action" as const,
-                  className: "text-indigo-600 dark:text-indigo-300",
-                }
-              : status === "request"
-                ? {
-                    label: gt("Request", { $context: "thread status: guest request" }),
-                    icon: "request" as const,
-                    className: "text-guest-foreground",
-                  }
-                : status === "limited"
-                  ? {
-                      label: gt("Limited", { $context: "thread status: usage limited" }),
-                      icon: "failed" as const,
-                      className: "text-warning-foreground",
-                    }
-                  : status === "failed"
-                    ? {
-                        label: gt("Failed", { $context: "thread status" }),
-                        icon: "failed" as const,
-                        className: "text-error-foreground",
-                      }
-                    : isWoke
-                      ? {
-                          label: gt("Woke", { $context: "thread status: woke from snooze" }),
-                          icon: "woke" as const,
-                          className: "text-warning-foreground",
-                        }
-                      : isUnread
-                        ? {
-                            label: gt("Done", { $context: "thread status" }),
-                            icon: "done" as const,
-                            className: "text-success-foreground",
-                          }
-                        : null;
-  const topStatus =
-    status === "connecting" || status === "reconnecting" || status === "offline"
-      ? {
-          label:
-            status === "connecting"
-              ? gt("Connecting")
-              : status === "reconnecting"
-                ? gt("Reconnecting")
-                : gt("Offline"),
-          icon: "connection" as const,
-          className: "text-muted-foreground",
-        }
-      : runStatus;
   const isWokeStatus = topStatus?.icon === "woke";
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
@@ -1784,33 +1830,14 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                           </TooltipPopup>
                         </Tooltip>
                       ) : (
-                        <span
-                          className={cn(
-                            "inline-flex items-center gap-1 font-medium",
-                            topStatus.className,
-                          )}
-                        >
-                          <TopStatusIcon icon={topStatus.icon} className="size-4" />
-                          {/* Not a live region: a collapsed sidebar is inert, so
-                            BackgroundThreadAnnouncer and the open thread's
-                            timeline speak status changes instead. */}
-                          {topStatus.label}
-                          {status === "preparing" || status === "working" ? (
-                            <span aria-hidden>
-                              <WorkingDuration
-                                environmentId={thread.environmentId}
-                                startedAt={resolveWorkingStartedAt(thread)}
-                              />
-                            </span>
-                          ) : status === "waiting" ? (
-                            <span aria-hidden>
-                              <WorkingDuration
-                                environmentId={thread.environmentId}
-                                startedAt={thread.latestRun?.completedAt ?? null}
-                              />
-                            </span>
-                          ) : null}
-                        </span>
+                        // Not a live region: a collapsed sidebar is inert, so
+                        // BackgroundThreadAnnouncer and the open thread's timeline speak status
+                        // changes instead.
+                        <ThreadTopStatusLabel
+                          topStatus={topStatus}
+                          status={status}
+                          thread={thread}
+                        />
                       )
                     ) : (
                       <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />

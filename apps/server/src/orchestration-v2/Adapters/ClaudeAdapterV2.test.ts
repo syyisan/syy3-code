@@ -1904,6 +1904,7 @@ describe("ClaudeAdapterV2 provider installation gate", () => {
             ),
           scan: () => Effect.die("unused"),
           update: () => Effect.die("unused"),
+          setInstallationResolver: () => Effect.void,
         }),
         queryRunner: {
           allocateSessionId: Effect.succeed("native-thread-claude-gate"),
@@ -4833,98 +4834,100 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
-  it.effect("reports connecting while a process's first API request is unanswered", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeWakeHarnessWithOptions({
-        freshQueueOnReopen: true,
-        close: (queue) => Queue.shutdown(queue),
-      });
-      const status = (uuid: string) =>
-        claudeSdkFrame({
-          type: "system",
-          subtype: "status",
-          status: "requesting",
-          uuid,
-          session_id: WAKE_NATIVE_SESSION,
+  it.effect(
+    "keeps the normal working label while a process's first API request is unanswered",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarnessWithOptions({
+          freshQueueOnReopen: true,
+          close: (queue) => Queue.shutdown(queue),
         });
-      const latest = (): OrchestrationV2ProviderThread => {
-        const event = harness.events.findLast(
-          (candidate) => candidate.type === "provider_thread.updated",
+        const status = (uuid: string) =>
+          claudeSdkFrame({
+            type: "system",
+            subtype: "status",
+            status: "requesting",
+            uuid,
+            session_id: WAKE_NATIVE_SESSION,
+          });
+        const latest = (): OrchestrationV2ProviderThread => {
+          const event = harness.events.findLast(
+            (candidate) => candidate.type === "provider_thread.updated",
+          );
+          return event?.type === "provider_thread.updated"
+            ? event.providerThread
+            : harness.providerThread;
+        };
+        const turn = (ordinal: number) =>
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: latest(),
+            now: DateTime.makeUnsafe(0),
+            attemptId: RunAttemptId.make(`connecting-phase-${ordinal}`),
+            text: `Turn ${ordinal}`,
+            attachments: [],
+            providerTurnOrdinal: ordinal,
+          });
+        const phases = () =>
+          harness.events.flatMap((event) =>
+            event.type === "provider_session.updated"
+              ? [event.providerSession.startupPhase ?? null]
+              : [],
+          );
+        yield* harness.runtime.startTurn(turn(1));
+        // Init lands before the request and must not count as its answer.
+        yield* harness.offerAndWait(wakeTurnInit);
+        yield* harness.offerAndWait(status("00000000-0000-4000-8000-000000000901"));
+        yield* harness.offerAndWait(
+          makeAssistantTextFrame({ uuid: "00000000-0000-4000-8000-000000000902", text: "Hi." }),
         );
-        return event?.type === "provider_thread.updated"
-          ? event.providerThread
-          : harness.providerThread;
-      };
-      const turn = (ordinal: number) =>
-        makeClaudeTestTurnInput({
-          threadId: harness.threadId,
+        // A later request in the same turn is the model working, not startup.
+        yield* harness.offerAndWait(status("00000000-0000-4000-8000-000000000903"));
+        yield* harness.offerAndWait(turnOneResult);
+        yield* Queue.take(harness.terminalReceipts);
+        assert.deepEqual(phases(), []);
+        // The next turn reuses the running process, so its request is not startup either.
+        yield* harness.runtime.startTurn(turn(2));
+        yield* harness.offerAndWait(status("00000000-0000-4000-8000-000000000904"));
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000905", result: "Two." }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+        assert.equal(harness.processQueues.length, 1);
+        assert.deepEqual(phases(), []);
+        yield* harness.runtime.interruptTurn({
           providerThread: latest(),
-          now: DateTime.makeUnsafe(0),
-          attemptId: RunAttemptId.make(`connecting-phase-${ordinal}`),
-          text: `Turn ${ordinal}`,
-          attachments: [],
-          providerTurnOrdinal: ordinal,
+          providerTurnId: lastProviderTurn(harness.events).id,
+          requestRuntimeRestart: true,
         });
-      const phases = () =>
-        harness.events.flatMap((event) =>
-          event.type === "provider_session.updated"
-            ? [event.providerSession.startupPhase ?? null]
-            : [],
+        yield* harness.runtime.startTurn(turn(3));
+        assert.equal(harness.processQueues.length, 2);
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "init",
+            cwd: "/workspace",
+            session_id: WAKE_NATIVE_SESSION,
+            uuid: "00000000-0000-4000-8000-000000000906",
+          }),
         );
-      yield* harness.runtime.startTurn(turn(1));
-      // Init lands before the request and must not count as its answer.
-      yield* harness.offerAndWait(wakeTurnInit);
-      yield* harness.offerAndWait(status("00000000-0000-4000-8000-000000000901"));
-      yield* harness.offerAndWait(
-        makeAssistantTextFrame({ uuid: "00000000-0000-4000-8000-000000000902", text: "Hi." }),
-      );
-      // A later request in the same turn is the model working, not startup.
-      yield* harness.offerAndWait(status("00000000-0000-4000-8000-000000000903"));
-      yield* harness.offerAndWait(turnOneResult);
-      yield* Queue.take(harness.terminalReceipts);
-      assert.deepEqual(phases(), ["connecting", null]);
-      // The next turn reuses the running process, so its request is not startup either.
-      yield* harness.runtime.startTurn(turn(2));
-      yield* harness.offerAndWait(status("00000000-0000-4000-8000-000000000904"));
-      yield* harness.offerAndWait(
-        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000905", result: "Two." }),
-      );
-      yield* Queue.take(harness.terminalReceipts);
-      assert.equal(harness.processQueues.length, 1);
-      assert.deepEqual(phases(), ["connecting", null]);
-      yield* harness.runtime.interruptTurn({
-        providerThread: latest(),
-        providerTurnId: lastProviderTurn(harness.events).id,
-        requestRuntimeRestart: true,
-      });
-      yield* harness.runtime.startTurn(turn(3));
-      assert.equal(harness.processQueues.length, 2);
-      yield* harness.offerAndWait(
-        claudeSdkFrame({
-          type: "system",
-          subtype: "init",
-          cwd: "/workspace",
-          session_id: WAKE_NATIVE_SESSION,
-          uuid: "00000000-0000-4000-8000-000000000906",
-        }),
-      );
-      yield* harness.offerAndWait(status("00000000-0000-4000-8000-000000000907"));
-      yield* harness.offerAndWait(
-        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000908", result: "Three." }),
-      );
-      yield* Queue.take(harness.terminalReceipts);
-      assert.deepEqual(phases(), ["connecting", null, "connecting", null]);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
+        yield* harness.offerAndWait(status("00000000-0000-4000-8000-000000000907"));
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000908", result: "Three." }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+        assert.deepEqual(phases(), []);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
         ),
       ),
-    ),
   );
 
   it.effect("resumes the session a /clear selected after the Claude process is replaced", () =>
@@ -10758,6 +10761,102 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
+  // regression (upstream `53514`): a failed WebSearch keeps the provider's error text
+  it.effect("keeps the error text on a failed web_search item", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-web-search-error"),
+          text: "Search the web.",
+          attachments: [],
+        }),
+      );
+      const error =
+        "<tool_use_error>Error: Cannot specify both allowed_domains and blocked_domains in the same request</tool_use_error>";
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "assistant",
+          message: {
+            model: "claude-haiku-4-5",
+            id: "msg_web_search_error",
+            type: "message",
+            role: "assistant",
+            content: [
+              {
+                type: "tool_use",
+                id: "toolu_web_search_error",
+                name: "WebSearch",
+                input: {
+                  query: "vite-plus release notes",
+                  allowed_domains: ["github.com"],
+                  blocked_domains: ["example.com"],
+                },
+              },
+            ],
+            stop_reason: null,
+            stop_sequence: null,
+            usage: { input_tokens: 1, output_tokens: 1 },
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000053514",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "user",
+          message: {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "toolu_web_search_error",
+                is_error: true,
+                content: error,
+              },
+            ],
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000053515",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({ uuid: "result-web-search-error", result: "Done" }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+      const failed = harness.events.findLast(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "web_search" &&
+          event.turnItem.nativeItemRef?.nativeId === "toolu_web_search_error",
+      );
+      assert.isDefined(failed);
+      const item = failed?.type === "turn_item.updated" ? failed.turnItem : undefined;
+      assert.equal(item?.status, "failed");
+      assert.include(
+        JSON.stringify(item),
+        "Cannot specify both allowed_domains and blocked_domains",
+        "the failed web_search item should carry the provider's error text",
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("completes a turn after the resume dialog without a failed tool row", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;
@@ -13761,6 +13860,12 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       model: "claude-opus-5-5",
       environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "300000" },
       threshold: 267_000,
+    },
+    {
+      autoCompactWindow: "",
+      model: "claude-opus-5-5",
+      userSettings: '{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"400k"}}',
+      threshold: 367_000,
     },
     {
       autoCompactWindow: "",

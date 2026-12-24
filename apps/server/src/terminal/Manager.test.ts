@@ -2301,7 +2301,11 @@ it.layer(
           return yield* Effect.die("setup did not start an observed run");
         }
         const shell = ptyAdapter.processes[0]!;
-        shell.onKill = () => shell.emitExit({ exitCode: 0, signal: 0 });
+        const killed = yield* Deferred.make<void>();
+        shell.onKill = () => {
+          shell.emitExit({ exitCode: 0, signal: 0 });
+          Deferred.doneUnsafe(killed, Effect.void);
+        };
         shell.emitData(`${firstWrite}${lastWrite}`);
         yield* Deferred.await(written);
         const sentinel = String(shell.writes[0]).match(/__T3_SETUP_DONE___[a-f0-9]+:/)?.[0];
@@ -2318,11 +2322,9 @@ it.layer(
         const done = yield* result.completion.pipe(Effect.forkChild({ startImmediately: true }));
         yield* TestClock.adjust("500 millis");
         yield* endRedraw;
-        // Closing flushes history, which waits out its debounce; this stays inside the 1 s prompt wait.
-        yield* TestClock.adjust("250 millis");
 
         expect(yield* Fiber.join(done)).toMatchObject({ exitCode: 0 });
-        expect(shell.killed).toBe(true);
+        yield* Deferred.await(killed);
       }).pipe(Effect.provide(TestClock.layer())),
   );
 
@@ -3453,6 +3455,22 @@ it.layer(
     }),
   );
 
+  it.effect.each([
+    { configured: "bash", expected: "bash.exe" },
+    { configured: "bash.exe", expected: "bash.exe" },
+    { configured: "launch.cmd", expected: "launch.cmd" },
+  ])("opens the Windows shell named $configured as $expected", ({ configured, expected }) =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        env: { T3CODE_TERMINAL_SHELL: configured },
+      }).pipe(Effect.provide(layerWithHostPlatform("win32")));
+
+      yield* manager.open(openInput());
+
+      expect(ptyAdapter.spawnInputs[0]?.shell).toBe(expected);
+    }),
+  );
+
   it.effect("lets script terminals keep the default shell without changing other terminals", () =>
     Effect.gen(function* () {
       const gitBash = String.raw`C:\Program Files\Git\bin\bash.exe`;
@@ -3829,6 +3847,22 @@ it.layer(
       expect(spawnInput.env.ZELLIJ_CONFIG_DIR).toBe("/home/user/.config/zellij");
       expect(ptyAdapter.spawnInputs[1]?.env.TMUX_PANE).toBe("%9");
     }),
+  );
+
+  it.effect("gives terminal shells a UTF-8 character locale when the server has none", () =>
+    Effect.gen(function* () {
+      // launchd and systemd start the background service with no LANG or LC_*.
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        env: { PATH: "/usr/bin:/bin", TEST_TERMINAL_KEEP: "keep-me" },
+      });
+      yield* manager.open(openInput());
+      const env = ptyAdapter.spawnInputs[0]?.env;
+      expect(env).toBeDefined();
+      if (!env) return;
+
+      const characterLocale = env.LC_ALL || env.LC_CTYPE || env.LANG;
+      expect(characterLocale).toMatch(/UTF-?8/i);
+    }).pipe(Effect.provide(layerWithHostPlatform("darwin"))),
   );
 
   it.effect("strips AppImage runtime env from terminal sessions", () =>
@@ -4965,7 +4999,7 @@ it.layer(
       yield* Deferred.await(exited);
       unsubExit();
 
-      // Opening another thread's terminal evicts the exited session while its debounced save is pending.
+      // The exited session was evicted. Its last save may still be in flight.
       yield* manager.open(openInput({ threadId: "thread-other", terminalId: "term-other" }));
 
       // Close thread-1 with deleteHistory; the evicted terminal's pending save must drain before erase.

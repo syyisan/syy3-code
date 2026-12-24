@@ -37,6 +37,7 @@ import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderL
 import * as ModelManifest from "./ModelManifest.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { refreshPathFromLoginShell, refreshWindowsPath } from "../os-jank.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
@@ -548,10 +549,29 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const instanceRegistry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
+    // The gate sits below the instance registry, so the registry tells it which installation an
+    // instance runs; only command installs replace files in place.
+    yield* installationGate.setInstallationResolver((instanceId) =>
+      instanceRegistry
+        .getInstance(instanceId)
+        .pipe(
+          Effect.flatMap((instance) =>
+            instance
+              ? instance.snapshot
+                  .resolveMaintenance()
+                  .pipe(Effect.map(ProviderInstallationGate.launchedInstallation))
+              : Effect.succeed(null),
+          ),
+        ),
+    );
     const instanceRegistryMutator =
       yield* ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator;
     const manifestService = yield* ModelManifest.ModelManifest;
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
+    const updateChecksEnabled = (yield* ServerSettings.ServerSettingsService).getSettings.pipe(
+      Effect.map((settings) => settings.enableProviderUpdateChecks),
+      Effect.orElseSucceed(() => false),
+    );
     const serviceScope = yield* Effect.scope;
     const config = yield* ServerConfig.ServerConfig;
     const fileSystem = yield* FileSystem.FileSystem;
@@ -1550,7 +1570,7 @@ export const layer = Layer.effect(
     ) {
       yield* manifestService.forceRefresh;
       const instances = yield* instanceRegistry.listInstances;
-      yield* Effect.forEach(
+      const resolved = yield* Effect.forEach(
         instances.filter(
           (instance) => input.instanceId === undefined || input.instanceId === instance.instanceId,
         ),
@@ -1563,13 +1583,34 @@ export const layer = Layer.effect(
               fresh:
                 input.instanceId !== undefined && input.cwd !== undefined && input.fresh !== true,
             });
-            yield* Effect.forEach(
-              latestProviderVersionCacheKeys(maintenance),
-              latestVersions.invalidate,
-              { discard: true },
-            );
+            return { instance, maintenance };
           }),
-        { concurrency: "unbounded", discard: true },
+        { concurrency: "unbounded" },
+      );
+      if (yield* updateChecksEnabled) {
+        // The version cache shares a key's run in flight, so instances on one installation (and
+        // a second check started meanwhile) wait for a single refresh before reading versions.
+        yield* Effect.forEach(
+          new Map(
+            resolved.flatMap(({ instance, maintenance }) =>
+              instance.enabled && maintenance.refreshLatestVersionSource
+                ? [
+                    [
+                      maintenance.refreshLatestVersionSource.key,
+                      maintenance.refreshLatestVersionSource.run,
+                    ] as const,
+                  ]
+                : [],
+            ),
+          ),
+          ([key, run]) => latestVersions.cached(key, Effect.as(run, null)),
+          { concurrency: "unbounded", discard: true },
+        );
+      }
+      yield* Effect.forEach(
+        resolved.flatMap(({ maintenance }) => latestProviderVersionCacheKeys(maintenance)),
+        latestVersions.invalidate,
+        { discard: true },
       );
     });
 

@@ -8,6 +8,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#61 Markdown、リンクチップ、字下げ、プレビュー、作業ログの表示の修正](upstream-ledger/61.md)
 - [#102 デスクトップのポップアウトウィンドウ](upstream-ledger/102.md)
 - [#105 プロバイダー利用量と上限表示](upstream-ledger/105.md)
+- [#109 端末パネルの検索・表示・操作の改善](upstream-ledger/109.md)
 - [#110 委譲・サブエージェント・バックグラウンド待機](upstream-ledger/110.md)
 - [#112 デスクトップの SSH 接続の再接続を安定させる（区切り 1）](upstream-ledger/syy3-112-1.md)
 - [#112 経路が切れたときに、直接接続を別の経路へ移す（区切り 2）](upstream-ledger/syy3-112-2.md)
@@ -185,6 +186,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#727 取りこぼしていたプロバイダーの修正 8 件](upstream-ledger/syy3-727.md)
 - [#113 プロバイダーの修正 129 件](upstream-ledger/113.md)
 - [#744 検索の索引の作り直しが要る上流の修正](upstream-ledger/syy3-744.md)
+- [#92 スレッドの移動と履歴ナビゲーション](upstream-ledger/syy3-92.md)
 
 ## 台帳の書き方
 

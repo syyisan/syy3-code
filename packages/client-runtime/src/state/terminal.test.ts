@@ -1,17 +1,31 @@
+import { it as effectIt } from "@effect/vitest";
 import {
   EnvironmentId,
   ThreadId,
+  WS_METHODS,
+  type TerminalAttachInput,
   type TerminalOpenInput,
   type TerminalResizeInput,
   type TerminalCloseInput,
   TerminalWriteInput,
 } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it } from "vite-plus/test";
 
+import { AVAILABLE_CONNECTION_STATE, PrimaryConnectionTarget } from "../connection/model.ts";
+import * as EnvironmentRegistry from "../connection/registry.ts";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import type * as RpcSession from "../rpc/session.ts";
 import {
+  createTerminalEnvironmentAtoms,
   createTerminalSession,
   INITIAL_TERMINAL_LIFECYCLE,
   transitionTerminalLifecycle,
@@ -457,3 +471,79 @@ it("keeps one attached driver, so a remount before release keeps its state", () 
   expect(of("close")).toHaveLength(1);
   expect(exits).toHaveLength(1);
 });
+
+effectIt.effect("attach waits for a pending open of the same terminal", () =>
+  Effect.gen(function* () {
+    const order: Array<string> = [];
+    const openReceived = yield* Deferred.make<void>();
+    const releaseOpen = yield* Deferred.make<void>();
+    const attachInputs = yield* Queue.unbounded<TerminalAttachInput>();
+    const client = {
+      [WS_METHODS.terminalOpen]: () =>
+        Effect.gen(function* () {
+          order.push("open received");
+          yield* Deferred.succeed(openReceived, undefined);
+          yield* Deferred.await(releaseOpen);
+          order.push("open answered");
+          return {};
+        }),
+      [WS_METHODS.terminalAttach]: (input: TerminalAttachInput) =>
+        Stream.fromEffect(
+          Effect.suspend(() => {
+            order.push(`attach ${input.terminalId}`);
+            return Queue.offer(attachInputs, input);
+          }),
+        ).pipe(Stream.drain, Stream.concat(Stream.never)),
+    } as unknown as RpcSession.RpcSession["client"];
+    const state = yield* SubscriptionRef.make({
+      ...AVAILABLE_CONNECTION_STATE,
+      desired: true,
+      network: "online" as const,
+      phase: "connected" as const,
+      attempt: 1,
+      generation: 1,
+    });
+    const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+      target: new PrimaryConnectionTarget({
+        environmentId,
+        label: "Terminal test environment",
+        httpBaseUrl: "https://terminal.example.test",
+        wsBaseUrl: "wss://terminal.example.test",
+      }),
+      state,
+      session: yield* SubscriptionRef.make(Option.some({ client } as RpcSession.RpcSession)),
+    } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+    const environments = EnvironmentRegistry.EnvironmentRegistry.of({
+      run: (_environmentId: EnvironmentId, effect: Effect.Effect<unknown>) =>
+        Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      followStream: (_environmentId: EnvironmentId, stream: Stream.Stream<unknown>) =>
+        Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      stateChanges: () => SubscriptionRef.changes(state),
+    } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+    const terminals = createTerminalEnvironmentAtoms(
+      Atom.runtime(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environments)),
+    );
+    const registry = AtomRegistry.make();
+    yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+    const show = (terminalId: string) =>
+      registry.subscribe(
+        terminals.attach({ environmentId, input: { threadId, terminalId } }),
+        () => {},
+        { immediate: true },
+      );
+
+    const opened = runAtomCommand(registry, terminals.open, {
+      environmentId,
+      input: { threadId, terminalId: "term-1", cwd: "/repo" },
+    });
+    yield* Deferred.await(openReceived);
+    show("term-1");
+    // Another terminal's attach is not held while the open is still pending.
+    show("term-2");
+    yield* Queue.take(attachInputs);
+    yield* Deferred.succeed(releaseOpen, undefined);
+    expect((yield* Effect.promise(() => opened))._tag).toBe("Success");
+    yield* Queue.take(attachInputs);
+    expect(order).toEqual(["open received", "attach term-2", "open answered", "attach term-1"]);
+  }),
+);

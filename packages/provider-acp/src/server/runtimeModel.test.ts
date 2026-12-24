@@ -22,11 +22,12 @@ import {
   toolCallVisibleOutputChanged,
   unreadToolCallUpdate,
   withTrackedChangedPaths,
+  withTrackedPermissionDetails,
   withTrackedPermissionToolCall,
   withUnknownChangedPaths,
   type AcpToolCallState,
 } from "./runtimeModel.ts";
-import { acpChangedPathsOfToolCall } from "./clientPolicy.ts";
+import { acpChangedPathsOfToolCall, acpPermissionDisposition } from "./clientPolicy.ts";
 
 describe("AcpRuntimeModel", () => {
   it("parses session mode state from typed ACP session setup responses", () => {
@@ -620,6 +621,288 @@ describe("AcpRuntimeModel", () => {
     );
 
     expect(parsePermissionRequest(request).kind).toBe("unknown");
+  });
+
+  it("names files, commands, and plain request titles instead of generic summaries in approvals", () => {
+    const parse = (
+      request: Partial<EffectAcpSchema.RequestPermissionRequest> & {
+        readonly toolCall: EffectAcpSchema.ToolCallUpdate;
+      },
+    ) =>
+      parsePermissionRequest({
+        sessionId: "session-1",
+        options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+        ...request,
+      });
+
+    expect(
+      parse({
+        toolCall: {
+          toolCallId: "edit-1",
+          kind: "edit",
+          title: "Write File",
+          locations: [{ path: "src/app.ts" }, { path: "src/routes.ts" }],
+          content: [{ type: "diff", path: "file://src/app.ts", newText: "x".repeat(200_000) }],
+        },
+      }),
+    ).toMatchObject({ kind: "edit", detail: "src/app.ts\nsrc/routes.ts" });
+
+    expect(
+      parse({
+        toolCall: {
+          toolCallId: "move-1",
+          kind: "move",
+          content: [
+            {
+              type: "diff",
+              changes: [{ operation: "move", oldPath: "src/old.ts", path: "src/new.ts" }],
+            },
+          ],
+          locations: [{ path: "src/new.ts" }],
+        },
+      }),
+    ).toMatchObject({ kind: "move", detail: "src/old.ts -> src/new.ts" });
+
+    expect(
+      parse({
+        toolCall: {
+          toolCallId: "move-raw-input-with-locations",
+          kind: "move",
+          locations: [{ path: "src/new.ts" }],
+          rawInput: { oldPath: "src/old.ts", newPath: "src/new.ts" },
+        },
+      }),
+    ).toMatchObject({ kind: "move", detail: "src/old.ts -> src/new.ts" });
+
+    expect(
+      parse({
+        toolCall: {
+          toolCallId: "delete-1",
+          kind: "delete",
+          rawInput: { file_path: "tmp/stale.txt\r" },
+        },
+      }),
+    ).toMatchObject({ kind: "delete", detail: "tmp/stale.txt\r" });
+
+    expect(
+      parse({
+        title: "Run command",
+        subject: { type: "command", command: "git status --short\r", cwd: "/repo" },
+        toolCall: { toolCallId: "cmd-v2", kind: "execute", title: "Run command" },
+      }),
+    ).toMatchObject({ kind: "execute", detail: "git status --short\r" });
+
+    expect(
+      parse({
+        toolCall: { toolCallId: "edit-title", kind: "edit", title: "Approve plan changes" },
+      }),
+    ).toMatchObject({ kind: "edit", detail: "Approve plan changes" });
+
+    expect(
+      parse({
+        toolCall: { toolCallId: "cmd-title", kind: "execute", title: "node analyze.mjs" },
+      }),
+    ).toMatchObject({ kind: "execute", detail: "node analyze.mjs" });
+
+    expect(
+      parse({
+        toolCall: { toolCallId: "read-1", kind: "read", rawInput: { filename: "notes.md" } },
+      }),
+    ).toMatchObject({ kind: "read", detail: "Read notes.md" });
+
+    expect(
+      parse({
+        toolCall: { toolCallId: "read-edges", kind: "read", rawInput: { filename: " notes.md " } },
+      }),
+    ).toMatchObject({ kind: "read", detail: "Read  notes.md " });
+
+    expect(
+      parse({
+        toolCall: {
+          toolCallId: "read-specific-title",
+          kind: "read",
+          title: "Read the first 20 lines of notes.md",
+          rawInput: { filename: "notes.md" },
+        },
+      }),
+    ).toMatchObject({ kind: "read", detail: "Read the first 20 lines of notes.md" });
+
+    expect(
+      parse({
+        toolCall: {
+          toolCallId: "read-generic-title",
+          kind: "read",
+          title: "Read File",
+          rawInput: { filename: "notes.md" },
+        },
+      }),
+    ).toMatchObject({ kind: "read", detail: "Read notes.md" });
+
+    expect(
+      parse({
+        toolCall: {
+          toolCallId: "read-short-path-generic-title",
+          kind: "read",
+          title: "Read File",
+          rawInput: { filename: "a" },
+        },
+      }),
+    ).toMatchObject({ kind: "read", detail: "Read a" });
+
+    expect(
+      parse({
+        toolCall: {
+          toolCallId: "read-named-read-generic-title",
+          kind: "read",
+          title: "Read File",
+          rawInput: { filename: "Read" },
+        },
+      }),
+    ).toMatchObject({ kind: "read", detail: "Read Read" });
+
+    expect(
+      parse({
+        toolCall: {
+          toolCallId: "read-named-file-generic-title",
+          kind: "read",
+          title: "read file",
+          rawInput: { filename: "file" },
+        },
+      }),
+    ).toMatchObject({ kind: "read", detail: "Read file" });
+
+    expect(
+      parse({
+        toolCall: {
+          toolCallId: "read-edges-titled",
+          kind: "read",
+          title: "Read notes.md",
+          rawInput: { filename: " notes.md " },
+        },
+      }),
+    ).toMatchObject({ kind: "read", detail: "Read  notes.md " });
+
+    expect(
+      parse({
+        toolCall: {
+          toolCallId: "read-multi-paths",
+          kind: "read",
+          title: "Read the first 20 lines of notes.md",
+          locations: [{ path: "notes.md" }, { path: "secret.env" }],
+        },
+      }),
+    ).toMatchObject({ kind: "read", detail: "Read notes.md\nRead secret.env" });
+
+    expect(
+      parse({
+        toolCall: {
+          toolCallId: "search-1",
+          kind: "search",
+          rawInput: { query: "needle", path: "/repo/src" },
+        },
+      }),
+    ).toMatchObject({ kind: "search", detail: "Searched needle in src" });
+
+    expect(
+      parse({
+        toolCall: { toolCallId: "blank-cmd", kind: "execute", rawInput: { command: " \r\n" } },
+      }),
+    ).toMatchObject({ kind: "execute", detail: "Ran command" });
+  });
+
+  it("carries tracked edit kind, locations, content, and rawInput into omitted permission fields", () => {
+    const tracked: AcpToolCallState = {
+      toolCallId: "tool-1",
+      kind: "edit",
+      data: {
+        toolCallId: "tool-1",
+        title: "Write File",
+        locations: [{ path: "/repo/probe.txt" }],
+        rawInput: { path: "/repo/probe.txt", text: "hello" },
+      },
+    };
+    const merged = withTrackedPermissionDetails(
+      {
+        sessionId: "session-1",
+        options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+        toolCall: { toolCallId: "tool-1", title: "Write File", rawInput: {} },
+      },
+      tracked,
+    );
+    expect(parsePermissionRequest(merged)).toMatchObject({
+      kind: "edit",
+      detail: "/repo/probe.txt",
+    });
+
+    const cleared = withTrackedPermissionDetails(
+      {
+        sessionId: "session-1",
+        options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+        toolCall: {
+          toolCallId: "tool-1",
+          title: "Approve plan changes",
+          kind: null,
+          locations: null,
+          rawInput: null,
+        },
+      },
+      tracked,
+    );
+    expect(parsePermissionRequest(cleared)).toMatchObject({
+      kind: "unknown",
+      detail: "Approve plan changes",
+    });
+  });
+
+  it("asks for a command subject as a command, whatever its tracked tool call was", () => {
+    const autoEditPolicy = { runtimeMode: "auto-accept-edits" as const, cwd: "/repo" };
+    const workspaceWritePolicy = {
+      runtimeMode: "full-access" as const,
+      cwd: "/repo",
+      sandboxPolicy: { type: "workspaceWrite" as const },
+    };
+    const trackedEdit: AcpToolCallState = {
+      toolCallId: "edit-1",
+      kind: "edit",
+      changedPaths: ["/repo/probe.txt"],
+      data: { toolCallId: "edit-1", title: "Edit file", locations: [{ path: "/repo/probe.txt" }] },
+    };
+    // A command-subject permission request must never inherit a non-execute tracked kind or skip policy.
+    const approvalRequiredPolicy = { runtimeMode: "approval-required" as const, cwd: "/repo" };
+    const readOnlyPolicy = {
+      runtimeMode: "full-access" as const,
+      cwd: "/repo",
+      sandboxPolicy: { type: "readOnly" as const },
+    };
+    const trackedRead: AcpToolCallState = {
+      toolCallId: "read-1",
+      kind: "read",
+      data: {
+        toolCallId: "read-1",
+        title: "Read File",
+        locations: [{ path: "/repo/notes.md" }],
+      },
+    };
+    for (const trackedCall of [trackedEdit, trackedRead]) {
+      const commandSubjectMerged = withTrackedPermissionDetails(
+        {
+          sessionId: "session-1",
+          options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+          subject: { type: "command", command: "rm -rf /tmp/probe", cwd: "/repo" },
+          toolCall: { toolCallId: trackedCall.toolCallId },
+        },
+        trackedCall,
+      );
+      expect(commandSubjectMerged.toolCall.kind).toBeUndefined();
+      expect(parsePermissionRequest(commandSubjectMerged)).toMatchObject({
+        kind: "execute",
+        detail: "rm -rf /tmp/probe",
+      });
+      expect(acpPermissionDisposition(autoEditPolicy, commandSubjectMerged)).toBe("ask");
+      expect(acpPermissionDisposition(approvalRequiredPolicy, commandSubjectMerged)).toBe("ask");
+      expect(acpPermissionDisposition(workspaceWritePolicy, commandSubjectMerged)).toBe("deny");
+      expect(acpPermissionDisposition(readOnlyPolicy, commandSubjectMerged)).toBe("deny");
+    }
   });
 
   it("does not inherit non-execute kinds, opaque ID titles, empty rawInput, or locations in generic ACP helper", () => {
@@ -1475,12 +1758,33 @@ describe("AcpRuntimeModel", () => {
     expect(second.pendingOutputBytes).toBeUndefined();
   });
 
-  it("retains only the terminal output tail the projection reads", () => {
+  it("ignores terminal output frames outside the Base64 alphabet", () => {
+    const valid = applyAcpAgentTerminalUpdate(undefined, {
+      sessionUpdate: "terminal_output_chunk",
+      terminalId: "terminal-1",
+      data: Buffer.from("ok?").toString("base64"),
+    });
+    for (const data of ["b2s-", "b2s_", "b2 s", "b2s=x==="]) {
+      expect(
+        applyAcpAgentTerminalUpdate(valid, {
+          sessionUpdate: "terminal_output_chunk",
+          terminalId: "terminal-1",
+          data,
+        }),
+      ).toBe(valid);
+    }
+    expect(valid.output).toBe("ok?");
+  });
+
+  it.each([
+    ["ASCII", ""],
+    ["Unicode", "é"],
+  ])("retains only the %s terminal output tail the projection reads", (_label, suffix) => {
     const projectedChars = 320 * 1024;
     let state: ReturnType<typeof applyAcpAgentTerminalUpdate> | undefined;
     let full = "";
     for (let index = 0; index < 64; index += 1) {
-      const text = `${index % 10}`.repeat(64 * 1024 - 1) + "é";
+      const text = `${index % 10}`.repeat(64 * 1024 - 1) + suffix;
       full += text;
       state = applyAcpAgentTerminalUpdate(state, {
         sessionUpdate: "terminal_output_chunk",
@@ -1664,6 +1968,52 @@ describe("extractMcpToolCallIdentity", () => {
     expect(extractMcpToolCallIdentity(toolCall)).toEqual({
       server: "t3-code",
       tool: "orchestrator_capabilities",
+    });
+  });
+
+  it("recovers T3 identity from fx calls titled with a display name", () => {
+    // fx 0.0.20 names the call in `name` and `_meta.fx.toolCall.mcp`; `title` is for display.
+    const toolCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "mcp_t3-code_html_render-1796988930686612895-11",
+      name: "mcp_t3-code_html_render",
+      kind: "other",
+      title: "Render HTML",
+      status: "pending",
+      rawInput: { path: "/tmp/demo.html", height: 720, title: "Demo" },
+      _meta: {
+        fx: { toolCall: { internal: false, mcp: { server: "t3-code", tool: "html_render" } } },
+      },
+    } as EffectAcpSchema.SessionNotification["update"]);
+
+    expect(extractMcpToolCallIdentity(toolCall)).toEqual({
+      server: "t3-code",
+      tool: "html_render",
+    });
+  });
+
+  it("unwraps fx tool_call proxy calls to the T3 tool they run", () => {
+    // Captured from fx 0.0.20 when it loads T3's tools lazily through tool_search.
+    const toolCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "mcp_t3-code_tool_call-1796988930686612895-11",
+      name: "mcp_t3-code_tool_call",
+      kind: "other",
+      title: "tool_call",
+      status: "pending",
+      rawInput: {
+        arguments: { height: 109, title: "Counter Demo 2", path: "/tmp/demo2.html" },
+        name: "html_render",
+      },
+      _meta: {
+        fx: { toolCall: { internal: false, mcp: { server: "t3-code", tool: "tool_call" } } },
+      },
+    } as EffectAcpSchema.SessionNotification["update"]);
+
+    expect(extractMcpToolCallIdentity(toolCall)).toEqual({
+      server: "t3-code",
+      tool: "html_render",
+      input: { height: 109, title: "Counter Demo 2", path: "/tmp/demo2.html" },
     });
   });
 

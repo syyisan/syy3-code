@@ -1,5 +1,6 @@
 import { useSideChatAction } from "./chat/sideChatAction";
 import { useTimelineTurnAction } from "./chat/timelineTurnAction";
+import { switchToRecentThread } from "./recentThreads/recentThreadVisitsStore";
 import { commandLabel } from "./settings/KeybindingsSettings.logic";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
@@ -87,6 +88,7 @@ import {
   MonitorIcon,
   PinIcon,
   PinOffIcon,
+  HistoryIcon,
   PlugIcon,
   SquareArrowOutUpRightIcon,
   SquarePenIcon,
@@ -1578,6 +1580,16 @@ function OpenCommandPaletteDialog(props: {
       });
     }
   }
+
+  actionItems.push({
+    kind: "action",
+    value: "thread.recent.next",
+    title: commandLabel("thread.recent.next", messages),
+    searchTerms: ["switch", "previous", "back", "last"],
+    icon: <HistoryIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "thread.recent.next",
+    run: async () => switchToRecentThread(),
+  });
 
   if (activeThreadKey !== null && supportsThreadFind) {
     actionItems.push({

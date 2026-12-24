@@ -72,6 +72,8 @@ const agentVersion = process.env.T3_ACP_AGENT_VERSION ?? "0.0.0";
 const geminiApiKey = process.env.GEMINI_API_KEY;
 const idleError = process.env.T3_ACP_IDLE_ERROR;
 const emitTrackedToolCallKindThenHang = process.env.T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG;
+const trackedCommandField = process.env.T3_ACP_TRACKED_COMMAND_FIELD ?? "command";
+const trackedCommand = process.env.T3_ACP_TRACKED_COMMAND ?? "git status";
 // A JSON array of `update` objects written as they are, valid or not, for the tool call
 // "edit-tracked"; an edit permission request naming only that id follows them.
 const editUpdatesThenRequest =
@@ -1708,7 +1710,9 @@ const program = Effect.gen(function* () {
             title: "git status",
             kind: emitTrackedToolCallKindThenHang as AcpSchema.ToolKind,
             status: "pending",
-            rawInput: { command: "git status" },
+            rawInput: {
+              [trackedCommandField]: trackedCommand,
+            },
           },
         });
         if (!failPrompt && promptCount !== failPromptOrdinal) return yield* Effect.never;
@@ -2357,7 +2361,20 @@ const program = Effect.gen(function* () {
       : Effect.void,
   );
 
-  return yield* Effect.never;
+  // Exit when stdin closes so a parent that dies without killing us doesn't leave an orphan.
+  return yield* Effect.callback<void>((resume) => {
+    const done = () => resume(Effect.void);
+    if (process.stdin.readableEnded || process.stdin.destroyed) {
+      done();
+      return;
+    }
+    process.stdin.once("end", done);
+    process.stdin.once("close", done);
+    return Effect.sync(() => {
+      process.stdin.off("end", done);
+      process.stdin.off("close", done);
+    });
+  });
 }).pipe(
   Effect.provide(
     EffectAcpAgent.layerStdio(

@@ -9,6 +9,8 @@ const state = vi.hoisted(() => ({
   childThreadInputs: [] as EnvironmentThreadShell[],
   switchRef: (async () => undefined) as (input: unknown) => Promise<unknown>,
   threadActions: {} as Record<string, unknown>,
+  shell: null as unknown,
+  markThreadRead: (() => undefined) as (target: unknown) => void,
 }));
 
 vi.mock(import("../../state/session"), async (importOriginal) => ({
@@ -30,12 +32,14 @@ vi.mock(import("../../state/use-orchestration-command"), async (importOriginal) 
 vi.mock(import("../../hooks/useThreadActions"), async (importOriginal) => ({
   ...(await importOriginal()),
   useThreadActions: (() => state.threadActions) as never,
-  useAcknowledgeThreadWoke: (() => () => undefined) as never,
+  useMarkThreadVisited: (() => () => undefined) as never,
+  useMarkThreadRead: (() => state.markThreadRead) as never,
 }));
 
 vi.mock(import("../../state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
   useChildThreadInputs: (() => state.childThreadInputs) as never,
+  readThreadShell: (() => state.shell) as never,
 }));
 
 import { render } from "../../../test/render";
@@ -49,6 +53,8 @@ function setup() {
   state.childThreadInputs = [];
   state.switchRef = async () => undefined;
   state.threadActions = {};
+  state.shell = null;
+  state.markThreadRead = () => undefined;
 }
 
 function threadInput(threadId: string, branch: string) {
@@ -336,4 +342,53 @@ it("leaves settle, pin, and regenerate-title shortcuts alone while a menu is ope
   await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
   run("thread.pin");
   expect(pinThread).toHaveBeenCalledOnce();
+});
+
+it("toggles read only once the latest result is in", async () => {
+  setup();
+  const markThreadUnread = vi.fn();
+  const markThreadRead = vi.fn();
+  state.threadActions = { markThreadUnread };
+  state.markThreadRead = markThreadRead;
+  const thread = threadInput("thread:a", "main");
+  const show = (lastVisitedAt: string, status: "completed" | "running") => {
+    state.shell = {
+      id: thread.activeThreadId,
+      environmentId,
+      lastVisitedAt,
+      latestRun: {
+        status,
+        completedAt: status === "completed" ? "2026-12-01T10:00:00.000Z" : null,
+      },
+      runtime: null,
+    };
+  };
+  let shortcuts: Shortcuts | undefined;
+  await using _screen = await render(
+    <RestoreBranchHarness
+      thread={thread}
+      currentRouteThreadKeyRef={{ current: thread.routeThreadKey }}
+      refreshGitStatus={() => undefined}
+      focusComposer={() => undefined}
+      onShortcuts={(latest) => (shortcuts = latest)}
+    />,
+  );
+  const toggle = (init?: KeyboardEventInit) =>
+    shortcuts!["thread.toggleRead"]({
+      event: new KeyboardEvent("keydown", init),
+      terminalFocusOwner: null,
+    });
+
+  show("2026-12-01T09:00:00.000Z", "completed");
+  toggle();
+  expect(markThreadRead).toHaveBeenCalledExactlyOnceWith(thread.activeThreadRef);
+  show("2026-12-01T11:00:00.000Z", "completed");
+  toggle();
+  toggle({ repeat: true });
+  expect(markThreadUnread).toHaveBeenCalledExactlyOnceWith(thread.activeThreadRef);
+
+  show("2026-12-01T09:00:00.000Z", "running");
+  expect(toggle()).toBe(false);
+  expect(markThreadRead).toHaveBeenCalledOnce();
+  expect(markThreadUnread).toHaveBeenCalledOnce();
 });

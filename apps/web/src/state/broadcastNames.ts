@@ -107,4 +107,5 @@ export function startBroadcastNames(): void {
   startBroadcastMask();
   subscribeClientSettings(apply);
   subscribeClientSettingsHydration(apply);
+  apply();
 }

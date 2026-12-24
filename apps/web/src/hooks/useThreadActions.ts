@@ -1,5 +1,6 @@
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   parseScopedThreadKey,
   scopeProjectRef,
@@ -25,7 +26,12 @@ import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 
-import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
+import {
+  getFallbackThreadIdAfterDelete,
+  hasUnseenCompletion,
+  pinOrderKeyBetween,
+  resolveThreadLastVisitedAt,
+} from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -238,7 +244,11 @@ function useMarkThreadUnread() {
   });
   const markThreadUnreadLocal = useUiStateStore((state) => state.markThreadUnread);
   return (target: ScopedThreadRef) => {
-    if (readEnvironmentServerConfigLoaded(target.environmentId)) {
+    const thread = readThreadShell(target);
+    if (
+      readEnvironmentServerConfigLoaded(target.environmentId) &&
+      (thread === null || thread.lastVisitedAt !== undefined)
+    ) {
       // The server refuses a read-only client, whose row must not change and then go back.
       if (!readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope)) return;
       void markThreadUnreadMutation({
@@ -258,23 +268,54 @@ function useMarkThreadUnread() {
       });
       return;
     }
-    const thread = readThreadShell(target);
     markThreadUnreadLocal(scopedThreadKey(target), thread?.latestRun?.completedAt);
   };
 }
 
-export function useAcknowledgeThreadWoke() {
+export function useMarkThreadVisited() {
   const visitThreadMutation = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const markThreadVisited = useUiStateStore((state) => state.markThreadVisited);
-  return (target: ScopedThreadRef, wokeAt: string) => {
-    if (readEnvironmentServerConfigLoaded(target.environmentId)) {
+  return (target: ScopedThreadRef, visitedAt: string) => {
+    if (
+      readEnvironmentServerConfigLoaded(target.environmentId) &&
+      readThreadShell(target)?.lastVisitedAt !== undefined
+    ) {
       void visitThreadMutation({
         environmentId: target.environmentId,
-        input: { threadId: target.threadId, visitedAt: wokeAt },
+        input: { threadId: target.threadId, visitedAt },
       });
       return;
     }
-    markThreadVisited(scopedThreadKey(target), wokeAt);
+    markThreadVisited(scopedThreadKey(target), visitedAt);
+  };
+}
+
+/** Whether the thread's latest result is still unread here, as its sidebar row shows it. */
+export function isThreadUnread(thread: EnvironmentThreadShell): boolean {
+  const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+  return hasUnseenCompletion({
+    ...thread,
+    lastVisitedAt: resolveThreadLastVisitedAt(
+      thread.lastVisitedAt,
+      useUiStateStore.getState().threadLastVisitedAtById[key],
+    ),
+  });
+}
+
+/** Marks the thread's latest result read. */
+export function useMarkThreadRead() {
+  const markThreadVisited = useMarkThreadVisited();
+  return (target: ScopedThreadRef) => {
+    const thread = readThreadShell(target);
+    const completedAt = thread?.latestRun?.completedAt;
+    if (!thread || !completedAt) return;
+    const wokeAt = threadWokeAt(thread, { now: new Date().toISOString() });
+    markThreadVisited(
+      target,
+      [thread.updatedAt, completedAt, ...(wokeAt === null ? [] : [wokeAt])].reduce((a, b) =>
+        Date.parse(b) > Date.parse(a) ? b : a,
+      ),
+    );
   };
 }
 

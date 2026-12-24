@@ -191,6 +191,20 @@ thread. Run them from the command palette or assign shortcuts in **Settings →
 Keybindings**. If a jump reaches unloaded history, the command loads a page.
 Use it again after the page loads to continue.
 
+In the desktop app, `Ctrl+Tab` and `Ctrl+Shift+Tab` go to the next and previous thread in
+the sidebar, wrapping around at the ends. In a browser these keys belong to the
+browser's own tabs; assign other shortcuts to **Thread: Next** and **Thread: Previous** there.
+
+`thread.recent.next` and `thread.recent.previous` switch between threads in the order you
+last opened them. They have no default shortcut. With a `Ctrl` shortcut such as `ctrl+tab`, a quick
+press switches at once. Keep `Ctrl` held to see the list, press the key again to move through it, and
+release `Ctrl` to open the selected thread. **Escape** cancels. Shortcuts without `Ctrl` switch at once.
+From the command palette, **Recent Threads: Next**
+goes straight to the thread you had open before this one.
+
+`thread.toggleRead` marks the open thread read or unread, like **Mark read** and
+**Mark unread** in the thread menu. It has no default shortcut.
+
 `thread.regenerateTitle` generates a new title for the focused thread, like
 **Regenerate title** in the thread menu. It has no default shortcut.
 

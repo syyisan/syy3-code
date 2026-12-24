@@ -4275,9 +4275,20 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 ),
                 Effect.catch((cause) => {
                   if (!admissionAbortController!.signal.aborted) return Effect.fail(cause);
-                  return turn.unsent || turn.admissionMessageObserved
-                    ? Effect.void
-                    : (turnInput.onPromptOutcomeUnknown ?? Effect.void);
+                  if (turn.unsent || turn.admissionMessageObserved) return Effect.void;
+                  // The stop can land between OpenCode saving the prompt and confirming it. A message
+                  // with fewer parts than were sent may still be missing its context.
+                  const saved = { sessionID: sessionId, messageID: turn.admissionMessageId! };
+                  return sdkCall("session.message", saved, (signal) =>
+                    client.session.message(saved, { signal }),
+                  ).pipe(
+                    Effect.map((message) => (message.data?.parts.length ?? 0) >= parts.length),
+                    Effect.timeout("1 second"),
+                    Effect.orElseSucceed(() => false),
+                    Effect.flatMap((delivered) =>
+                      delivered ? Effect.void : (turnInput.onPromptOutcomeUnknown ?? Effect.void),
+                    ),
+                  );
                 }),
                 Effect.ensuring(
                   Effect.all([

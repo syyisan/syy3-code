@@ -458,9 +458,21 @@ describe("GhosttyTerminalSurface visibility", () => {
     Object.assign(document, { execCommand });
     surface.write("SELECTED_OUTPUT");
     surface.selectAll();
+    const format = vi.spyOn(GhosttyTerminalCore.prototype, "selectionText");
     // Russian layout: Cyrillic Es (U+0421) on the physical C key.
     key(surface, "С", "KeyC", { ctrlKey: true, shiftKey: true });
     expect(execCommand).toHaveBeenCalledWith("copy");
+    expect(format).toHaveBeenCalledTimes(1);
+
+    format.mockClear();
+    const setData = vi.fn();
+    surface.input.dispatchEvent(
+      Object.assign(new Event("copy", { cancelable: true }), {
+        clipboardData: { setData },
+      }),
+    );
+    expect(setData).toHaveBeenCalledWith("text/plain", "SELECTED_OUTPUT");
+    expect(format).toHaveBeenCalledTimes(1);
     expect(harness.onData).not.toHaveBeenCalled();
   });
 
@@ -989,6 +1001,38 @@ describe("GhosttyTerminalSurface visibility", () => {
     expect(surface.getSelectionPosition()).toBeNull();
   });
 
+  it("keeps a multiline selection when Control-click opens the context menu on macOS", async () => {
+    vi.stubGlobal("navigator", { platform: "MacIntel" });
+    const harness = createHarness();
+    let selectionAtContextMenu: string | null = null;
+    const surface = await harness.create({
+      onContextMenu: () => {
+        selectionAtContextMenu = surface.getSelection();
+      },
+    });
+    surface.write("alpha\r\nbravo\r\ncharlie");
+    harness.flushFrame();
+    harness.pointer("pointerdown", 1, 1, {}, 0, 1);
+    harness.pointer("pointermove", 55, 1, {}, 0, 30);
+    harness.pointer("pointerup", 55, 0, {}, 0, 30);
+    const selected = surface.getSelection();
+    expect(selected.split("\n").length).toBeGreaterThan(1);
+
+    // macOS Chromium reports Control-click as a primary press, then fires contextmenu on press.
+    harness.pointer("pointerdown", 9, 1, { ctrlKey: true }, 0, 1);
+    harness.canvas.dispatchEvent(
+      Object.assign(new Event("contextmenu", { cancelable: true }), {
+        clientX: 9,
+        clientY: 1,
+        button: 0,
+        buttons: 1,
+        ctrlKey: true,
+      }),
+    );
+
+    expect(selectionAtContextMenu).toBe(selected);
+  });
+
   it("reports where a selection sits after output scrolls it", async () => {
     const harness = createHarness();
     const surface = await harness.create();
@@ -1052,6 +1096,30 @@ describe("GhosttyTerminalSurface visibility", () => {
     harness.pointer("pointerdown", 5, 1);
     harness.pointer("pointerup", 5, 0);
     expect(surface.hasSelection()).toBe(false);
+  });
+
+  it("reuses terminal search across selections but refreshes it after output and reflow", async () => {
+    const harness = createHarness();
+    const surface = await harness.create();
+    const scan = vi.spyOn(GhosttyTerminalCore.prototype, "selectAll");
+    surface.write("build error\r\nerror");
+    const matches = surface.findMatches("error");
+    expect(matches).toHaveLength(2);
+    surface.revealMatch(matches[0]!, "error");
+    expect(surface.findMatches("error")).toEqual(matches);
+    expect(surface.findMatches("build error")).toEqual([{ row: 0, index: 0 }]);
+    expect(surface.getSelection()).toBe("error");
+    expect(surface.findMatches("not present")).toHaveLength(0);
+    expect(scan).toHaveBeenCalledTimes(1);
+    surface.clearFindCache();
+    expect(surface.findMatches("build")).toHaveLength(1);
+    expect(scan).toHaveBeenCalledTimes(2);
+    surface.write("\r\nerror");
+    expect(surface.findMatches("error")).toHaveLength(3);
+    surface.resetAndWrite("12345678error");
+    expect(surface.findMatches("error")).toHaveLength(1);
+    surface.setSharedGrid({ cols: 10, rows: 4 });
+    expect(surface.findMatches("error")).toHaveLength(0);
   });
 
   it("keeps a drag anchored to its text when output scrolls it mid-drag", async () => {
@@ -1594,6 +1662,12 @@ describe("isTerminalCopyShortcut", () => {
   it("uses the produced character instead of the physical key position", () => {
     expect(isTerminalCopyShortcut(event({ key: "C", metaKey: true }), "MacIntel")).toBe(true);
     expect(isTerminalCopyShortcut(event({ key: "j", metaKey: true }), "MacIntel")).toBe(false);
+  });
+
+  it("copies on Ctrl+Insert but leaves Ctrl+Alt+Insert to the terminal program", () => {
+    const insert = { code: "Insert", key: "Insert", ctrlKey: true };
+    expect(isTerminalCopyShortcut(event(insert), "Win32")).toBe(true);
+    expect(isTerminalCopyShortcut(event({ ...insert, altKey: true }), "Win32")).toBe(false);
   });
 });
 

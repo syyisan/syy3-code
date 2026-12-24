@@ -6,6 +6,7 @@ import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
+import { setBroadcastMask, startBroadcastMask } from "../broadcastMask";
 import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.logic";
 
 const state = vi.hoisted(() => ({
@@ -597,4 +598,20 @@ it("gives each Windows notification for a thread its own tag and closes the prev
     to: "/$environmentId/$threadId",
     params: { environmentId: EnvironmentId.make("one"), threadId: "thread" },
   });
+});
+
+it("leaves the thread's title out of a banner while broadcasting, and closes the ones that show it", async () => {
+  await using app = setup();
+  using _mode = { [Symbol.dispose]: () => setBroadcastMask(false) };
+  app.start();
+  state.shells.set("one", shell({ hasPendingApprovals: true }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+  expect(TestNotification.sent[0]!.options.body).toBe("Test thread");
+
+  startBroadcastMask();
+  expect(TestNotification.sent[0]!.close).toHaveBeenCalled();
+
+  state.shells.set("two", shell({ hasPendingApprovals: true }));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(2));
+  expect(TestNotification.sent[1]!.options.body).toBeUndefined();
 });
