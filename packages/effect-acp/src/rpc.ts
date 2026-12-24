@@ -155,6 +155,13 @@ const lenientV1SessionSetupFields = {
   configOptions: Schema.optionalKey(Schema.NullOr(readableV1ConfigOptions)),
   models: Schema.optionalKey(Schema.NullOr(AcpCompat.SessionModelState)),
 };
+// v1 agents may answer `null` where the response has no required field.
+const V1NullResponse = Schema.Null.pipe(
+  Schema.decodeTo(Schema.Struct({}), {
+    decode: SchemaGetter.transform(() => ({})),
+    encode: SchemaGetter.transform(() => null),
+  }),
+);
 // v2 already accepts open option, tool and content kinds.
 const LenientV1RequestPermissionRequest = Schema.Struct({
   ...AcpSchemaV1.RequestPermissionRequest.fields,
@@ -181,13 +188,13 @@ const CompatInitializeRpc = Rpc.make(AGENT_METHODS.initialize, {
 
 const CompatAuthenticateV1Rpc = Rpc.make(V1_AGENT_METHODS.authenticate, {
   payload: AcpSchemaV1.AuthenticateRequest,
-  success: AcpSchemaV1.AuthenticateResponse,
+  success: Schema.Union([AcpSchemaV1.AuthenticateResponse, V1NullResponse]),
   error: AcpSchemaV1.Error,
 });
 
 const CompatLogoutV1Rpc = Rpc.make(V1_AGENT_METHODS.logout, {
   payload: AcpSchemaV1.LogoutRequest,
-  success: AcpSchemaV1.LogoutResponse,
+  success: Schema.Union([AcpSchemaV1.LogoutResponse, V1NullResponse]),
   error: AcpSchemaV1.Error,
 });
 
@@ -212,6 +219,7 @@ const CompatLoadSessionV1Rpc = Rpc.make(V1_AGENT_METHODS.session_load, {
       models: Schema.optionalKey(Schema.NullOr(AcpCompat.SessionModelState)),
     }),
     Schema.Struct({ ...AcpSchemaV1.LoadSessionResponse.fields, ...lenientV1SessionSetupFields }),
+    V1NullResponse,
   ]),
   error: AcpSchemaV1.Error,
 });
@@ -307,13 +315,13 @@ const CompatSetSessionConfigOptionRpc = Rpc.make(AGENT_METHODS.session_set_confi
 
 const CompatSetSessionModelRpc = Rpc.make(V1_AGENT_METHODS.session_set_model, {
   payload: AcpCompat.SetSessionModelRequest,
-  success: AcpCompat.SetSessionModelResponse,
+  success: Schema.Union([AcpCompat.SetSessionModelResponse, V1NullResponse]),
   error: AcpSchemaV1.Error,
 });
 
 const CompatSetSessionModeRpc = Rpc.make(V1_AGENT_METHODS.session_set_mode, {
   payload: AcpSchemaV1.SetSessionModeRequest,
-  success: AcpSchemaV1.SetSessionModeResponse,
+  success: Schema.Union([AcpSchemaV1.SetSessionModeResponse, V1NullResponse]),
   error: AcpSchemaV1.Error,
 });
 

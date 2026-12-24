@@ -1904,6 +1904,21 @@ it.effect.each([
   }).pipe(Effect.scoped),
 );
 
+const answerWith = (input: Queue.Enqueue<Uint8Array>, output: Queue.Dequeue<string>) =>
+  Effect.fn(function* <A, E>(call: Effect.Effect<A, E>, result: unknown) {
+    const fiber = yield* Effect.forkChild(call);
+    const request = yield* decodeWireResponse(yield* Queue.take(output));
+    yield* Queue.offer(
+      input,
+      yield* encodeJsonl(jsonRpcResponse(Schema.Unknown), {
+        jsonrpc: "2.0",
+        id: (request as { id: number }).id,
+        result,
+      }),
+    );
+    return yield* Fiber.join(fiber);
+  });
+
 it.effect("opens v1 sessions whose config options include a type it does not know", () =>
   Effect.gen(function* () {
     const { stdio, input, output } = yield* makeInMemoryStdio();
@@ -1916,19 +1931,7 @@ it.effect("opens v1 sessions whose config options include a type it does not kno
       options: [{ value: "a", name: "A" }],
     };
     const configOptions = [{ id: "future", name: "Future", type: "range", currentValue: 3 }, known];
-    const answer = Effect.fn(function* <A, E>(call: Effect.Effect<A, E>, result: unknown) {
-      const fiber = yield* Effect.forkChild(call);
-      const request = yield* decodeWireResponse(yield* Queue.take(output));
-      yield* Queue.offer(
-        input,
-        yield* encodeJsonl(jsonRpcResponse(Schema.Unknown), {
-          jsonrpc: "2.0",
-          id: (request as { id: number }).id,
-          result,
-        }),
-      );
-      return yield* Fiber.join(fiber);
-    });
+    const answer = answerWith(input, output);
     yield* answer(acp.agent.initialize({ protocolVersion: 2 }), { protocolVersion: 1 });
     const setup = { sessionId: "session-1", cwd: "/repo", mcpServers: [] };
     const modes = { currentModeId: "ask", availableModes: [{ id: "ask", name: "Ask" }] };
@@ -1952,6 +1955,25 @@ it.effect("opens v1 sessions whose config options include a type it does not kno
       assert.deepEqual(yield* answer<unknown, AcpError.AcpError>(call, { configOptions }), {
         configOptions: [known],
       });
+    }
+  }).pipe(Effect.scoped),
+);
+
+it.effect("reads null as an empty answer from v1 agents", () =>
+  Effect.gen(function* () {
+    const { stdio, input, output } = yield* makeInMemoryStdio();
+    const acp = yield* AcpClient.make(stdio);
+    const answer = answerWith(input, output);
+    yield* answer(acp.agent.initialize({ protocolVersion: 2 }), { protocolVersion: 1 });
+    const sessionId = "session-1";
+    for (const call of [
+      acp.agent.authenticate({ methodId: "login" }),
+      acp.agent.loadSession({ sessionId, cwd: "/repo", mcpServers: [] }),
+      acp.agent.setSessionMode({ sessionId, modeId: "ask" }),
+      acp.agent.setSessionModel({ sessionId, modelId: "a" }),
+      acp.agent.logout({}),
+    ]) {
+      assert.deepEqual(yield* answer<unknown, AcpError.AcpError>(call, null), {});
     }
   }).pipe(Effect.scoped),
 );
