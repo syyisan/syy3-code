@@ -1,4 +1,10 @@
-import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  ChartNoAxesColumnIcon,
+  PuzzleIcon,
+  SettingsIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
@@ -24,6 +30,11 @@ import {
   SidebarStageBackdrop,
   useEnvironmentStageLabel,
 } from "../SidebarStageBackdrop";
+import {
+  openPluginManager,
+  selectHasUsablePlugin,
+  usePluginManagerStore,
+} from "../m3PluginManagerStore";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
@@ -251,6 +262,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
   const [hiddenEntries] = useHiddenNavigationEntries();
+  const hasUsablePlugin = usePluginManagerStore(selectHasUsablePlugin);
   const closeMobileSidebar = () => {
     if (isMobile) {
       setOpenMobile(false);
@@ -277,6 +289,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       setOpenMobile(false);
     }
     void navigate({ to: "/usage" });
+  };
+
+  const handlePluginsClick = () => {
+    closeMobileSidebar();
+    openPluginManager();
   };
 
   const handleBackClick = () => {
@@ -321,6 +338,13 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               icon={<ChartNoAxesColumnIcon />}
               label={gt("Usage")}
               onClick={handleUsageClick}
+            />
+          ) : null}
+          {hasUsablePlugin ? (
+            <SidebarUtilityItem
+              icon={<PuzzleIcon />}
+              label={gt("Plugins")}
+              onClick={handlePluginsClick}
             />
           ) : null}
         </>
