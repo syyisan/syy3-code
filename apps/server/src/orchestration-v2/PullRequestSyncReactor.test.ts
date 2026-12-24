@@ -269,7 +269,7 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
               .map((thread) => ({
                 id: thread.id,
                 projectId: thread.projectId,
-                lineage: {
+                lineage: thread.lineage ?? {
                   parentThreadId: null,
                   relationshipToParent: null,
                   rootThreadId: thread.id,
@@ -866,6 +866,38 @@ describe("PullRequestSyncReactor", () => {
         yield* startAndSweep(fixture);
         assert.strictEqual((yield* Ref.get(fixture.summaryCalls))[0]?.host, "forge.example:3000");
         assert.strictEqual((yield* Ref.get(fixture.syncCommands))[0]?.host, "forge.example:3000");
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("takes the host's URL for a link whose URL left out the server's subpath", () =>
+    Effect.gen(function* () {
+      const htmlUrl = "https://forge.example/gitea/ORG/REPO/pulls/9";
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([
+          makeThread("one", {
+            pullRequests: [
+              makeLink(9, null, {
+                host: "forge.example",
+                repository: "org/repo",
+                url: "https://forge.example/ORG/REPO/pulls/9",
+                source: "agent",
+              }),
+            ],
+          }),
+        ]),
+        summary: (input) =>
+          Effect.succeed(
+            makeSummary(input, {
+              provider: SourceControlProviderKind.make("forgejo"),
+              url: htmlUrl,
+            }),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        yield* startAndSweep(fixture);
+        const [sync] = yield* Ref.get(fixture.syncCommands);
+        assert.strictEqual(sync === undefined ? undefined : Reflect.get(sync, "url"), htmlUrl);
       }).pipe(Effect.provide(fixture.layer));
     }),
   );
@@ -1559,6 +1591,98 @@ describe("PullRequestSyncReactor", () => {
     }),
   );
 
+  it.effect("does not sweep a link an idle side chat inherited from its settled parent", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const parentId = ThreadId.make("parent");
+      const inherited = makeLink(9, null, { linkedAt: "2026-08-10T00:00:00.000Z" });
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([
+          makeThread("parent", {
+            settledOverride: "settled",
+            settledAt: "2026-08-21T00:00:00.000Z",
+            pullRequests: [inherited],
+          }),
+          makeThread("side-chat", {
+            createdAt: "2026-08-15T00:00:00.000Z",
+            lineage: {
+              parentThreadId: parentId,
+              relationshipToParent: "fork",
+              rootThreadId: parentId,
+              sideChat: true,
+            },
+            pullRequests: [inherited],
+          }),
+        ]),
+        summary: (input) =>
+          Effect.fail(
+            new PullRequestOperationError({
+              operation: "summary",
+              detail: `pull request ${input.number} not found`,
+              reason: "not-found",
+            }),
+          ),
+      });
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        yield* sweepFor(fixture, reactor, 60);
+        assert.deepStrictEqual(yield* Ref.get(fixture.summaryCalls), []);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("still sweeps links a side chat watches or added after its parent settled", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const parentId = ThreadId.make("parent");
+      const watch = {
+        startedAt: NOW,
+        headSha: "aaaaaaaaaa",
+        failedChecks: [],
+        passed: false,
+        passedChecks: [],
+        remarksThrough: NOW,
+        remarkIds: [],
+        conflicting: false,
+        wakes: 0,
+      };
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([
+          makeThread("parent", {
+            settledOverride: "settled",
+            settledAt: "2026-08-21T00:00:00.000Z",
+            pullRequests: [makeLink(9), makeLink(10)],
+          }),
+          makeThread("side-chat", {
+            createdAt: "2026-08-15T00:00:00.000Z",
+            lineage: {
+              parentThreadId: parentId,
+              relationshipToParent: "fork",
+              rootThreadId: parentId,
+              sideChat: true,
+            },
+            pullRequests: [
+              makeLink(9, null, { watch }),
+              makeLink(10),
+              makeLink(11, null, { linkedAt: "2026-08-16T00:00:00.000Z" }),
+            ],
+          }),
+        ]),
+      });
+
+      yield* Effect.gen(function* () {
+        yield* startAndSweep(fixture);
+        assert.deepStrictEqual(
+          (yield* Ref.get(fixture.summaryCalls))
+            .map((call) => call.number)
+            .toSorted((a, b) => a - b),
+          [9, 11],
+        );
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect("auto-links missing native stack layers on active threads only", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));
@@ -2109,16 +2233,20 @@ describe("PullRequestSyncReactor", () => {
         const agent = ThreadId.make("agent");
         yield* Queue.offerAll(fixture.domainEvents, [
           commandRan(agent, "git status && echo 'then git push'", undefined, "status"),
-          // A watch that has not read its checks yet has no answer to forget.
           commandRan(ThreadId.make("unread"), "git push", undefined, "unread-push"),
           commandRan(agent, "cd app && git -C . push --force-with-lease", undefined, "push"),
           commandRan(agent, '/bin/zsh -lc "gh stack submit --auto"', undefined, "stack"),
         ]);
-        for (const item of ["push", "stack"]) {
+        for (const [threadId, item] of [
+          [ThreadId.make("unread"), "unread-push"],
+          [agent, "push"],
+          [agent, "stack"],
+        ] as const) {
           const command = yield* Queue.take(fixture.reopenCommands);
+          assert.isTrue(command.afterPush);
           assert.deepStrictEqual(
             [command.threadId, command.commandId],
-            [agent, `server:pr-push-checks:agent:item:agent:${item}`],
+            [threadId, `server:pr-push-checks:${threadId}:item:${threadId}:${item}`],
           );
         }
       }).pipe(Effect.provide(fixture.layer));

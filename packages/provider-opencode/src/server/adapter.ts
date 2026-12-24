@@ -3808,6 +3808,9 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           },
           abortController: AbortController,
           messageText: string,
+          onPromptOffer: NonNullable<
+            ProviderAdapter.ProviderAdapterV2TurnInput["onPromptOffer"]
+          > = Effect.void,
         ) {
           const { variant, ...payloadWithoutVariant } = inputPayload;
           const selectedVariant = yield* OpenCodeRuntime.resolveOpenCodeVariant(
@@ -3828,6 +3831,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 Effect.orElseSucceed(() => []),
               )).find((entry) => entry.name === match[1])
             : undefined;
+          yield* onPromptOffer;
           if (!command) {
             return yield* sdkCall("session.promptAsync", payload, (signal) =>
               client.session.promptAsync(payload, {
@@ -4240,6 +4244,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 },
                 admissionAbortController!,
                 turnInput.message.text,
+                turnInput.onPromptOffer,
               ).pipe(
                 Effect.tapError((cause) =>
                   admissionAbortController!.signal.aborted

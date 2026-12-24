@@ -261,6 +261,19 @@ describe("PullRequestWatchService", () => {
     }),
   );
 
+  it.effect("watches and unwatches a PR named by number alone in the project's repository", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      yield* harness.setWatching(true, { number: 9 });
+      yield* harness.setWatching(false, { number: 9 });
+      const key = { host: "github.com", repository: "t3tools/t3code", number: 9 };
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        { ...key, watching: true },
+        { ...key, watching: false },
+      ]);
+    }),
+  );
+
   it.effect("reports merged PRs without watching and keeps an active watch usable offline", () =>
     Effect.gen(function* () {
       const freshMerged = yield* makeHarness({ readState: "merged" });
@@ -348,6 +361,29 @@ describe("PullRequestWatchService", () => {
       expect(yield* Ref.get(overlapping.commands)).toMatchObject([
         { watching: true },
         { watching: true },
+      ]);
+    }),
+  );
+
+  it.effect("watches a PR linked before a repository rename on its existing link", () =>
+    Effect.gen(function* () {
+      // link_pull_request on the old name stores the old repository with the URL the host reports.
+      const linked = makeLink(9, {
+        repository: "t3tools/old-name",
+        url: "https://github.com/t3tools/new-name/pull/9",
+        source: "agent",
+        headBranch: "feature",
+      });
+      const harness = yield* makeHarness({ thread: makeThread([linked]) });
+      yield* harness.setWatching(true, { url: "https://github.com/t3tools/new-name/pull/9" });
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        {
+          type: "thread.pull-request.watch",
+          host: "github.com",
+          repository: "t3tools/old-name",
+          number: 9,
+          watching: true,
+        },
       ]);
     }),
   );
