@@ -254,6 +254,20 @@ it("ignores a continuation that settles before React renders the published refre
 });
 
 describe("IssuesPage selection", () => {
+  it("groups the digits of a row's comment count", async () => {
+    using setupState = setup();
+    const page = issuePage("7", "Busy issue", "next");
+    setupState.registry.set(answers, [
+      [environmentId, { ...page, entries: [{ ...page.entries[0]!, commentCount: 1234 }] }],
+    ]);
+    await using screen = await render(
+      <RegistryContext value={setupState.registry}>
+        <IssuesPage />
+      </RegistryContext>,
+    );
+    await expect.element(screen.getByText("1,234", { exact: true })).toBeVisible();
+  });
+
   it("names issues, not pull requests, when the issue list cannot load", async () => {
     using setupState = setup();
     state.search = { who: "all", status: "open" };
