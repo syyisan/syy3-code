@@ -695,6 +695,9 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly cursor: string;
     }) => Effect.Effect<PullRequestThreadCommentsResult, GitHubPullRequestApiError>;
 
+    /** Whether a background read would go out now, past both quota reserves and any pause. */
+    readonly admitsRead: (host: string) => Effect.Effect<boolean>;
+
     readonly getViewerAccess: (input: {
       readonly cwd: string;
       readonly repository: string;
@@ -1983,6 +1986,8 @@ export const make = Effect.gen(function* () {
   }).pipe(RequestResolver.batchN(FILES_VIEWED_PER_REQUEST));
 
   return GitHubPullRequestApi.of({
+    admitsRead: policy.admitsRead,
+
     withVerifiedCredential,
     revalidateChecks,
     getRoutingIdentity,

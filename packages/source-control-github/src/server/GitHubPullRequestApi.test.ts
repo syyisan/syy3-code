@@ -4769,6 +4769,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
                   pullRequest: {
                     viewerCanUpdate: true,
                     viewerDidAuthor: true,
+                    headRefOid: "abc123",
                     headRepository: null,
                   },
                 },

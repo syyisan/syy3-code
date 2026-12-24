@@ -1,7 +1,7 @@
 import { MISSING_FILE_ACCESS_MESSAGE } from "@t3tools/client-runtime/state/assets";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { type ReactElement } from "react";
+import type { ComponentProps, ReactElement } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { commands, page, userEvent } from "vite-plus/test/browser";
 
@@ -1264,7 +1264,7 @@ describe("ChatMarkdown model mentions", () => {
   it("reclassifies chips only when the skills change, not on every renderer update", async () => {
     setup();
     const text = "Plain words.\n\n- Use $design here.\n  - Nested item.";
-    const noSkills: ReadonlyArray<{ name: string; displayName: string }> = [];
+    const noSkills: NonNullable<ComponentProps<typeof ChatMarkdown>["skills"]> = [];
     const message = (skills = noSkills) => (
       <ChatMarkdown cwd="/tmp/project" text={text} skills={skills} onRunShellCommand={() => {}} />
     );
@@ -1276,7 +1276,9 @@ describe("ChatMarkdown model mentions", () => {
     await screen.rerender(message());
     expect(modelMentionScans.count).toBe(0);
 
-    const skills = [{ name: "design", displayName: "Design" }];
+    const skills = [
+      { name: "design", displayName: "Design", path: "/skills/design/SKILL.md", enabled: true },
+    ];
     await screen.rerender(message(skills));
     expect(item().textContent).not.toContain("$design");
     expect(item().textContent).toContain("Design");

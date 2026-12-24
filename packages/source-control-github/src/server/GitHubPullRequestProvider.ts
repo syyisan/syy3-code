@@ -653,7 +653,7 @@ export const make = Effect.gen(function* () {
     getReviewThreadComments: (input) =>
       cli.getReviewThreadComments(input).pipe(Effect.mapError(fail("getReviewThreadComments"))),
 
-    admitsRead: ({ host }) => policy.admitsRead(host),
+    admitsRead: ({ host }) => cli.admitsRead(host),
 
     getViewerPermissions: (input) => {
       const lightAccess = cli
