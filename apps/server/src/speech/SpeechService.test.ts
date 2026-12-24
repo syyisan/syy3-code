@@ -608,8 +608,9 @@ it.effect("logs a failed dictionary pass without the dictated text or dictionary
     expect(JSON.stringify(logged)).not.toMatch(/DeepSe/);
   }).pipe(
     Effect.scoped,
-    Effect.provide(layer),
-    Effect.provide(Logger.layer([Logger.make(({ message }) => logged.push(message))])),
+    Effect.provide(
+      Layer.merge(layer, Logger.layer([Logger.make(({ message }) => logged.push(message))])),
+    ),
   );
 });
 
