@@ -4,10 +4,18 @@ import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
-import { AVAILABLE_CONNECTION_STATE, PrimaryConnectionTarget } from "../connection/model.ts";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  ConnectionBlockedError,
+  ConnectionTransientError,
+  BearerConnectionTarget,
+  PrimaryConnectionTarget,
+  type SupervisorConnectionState,
+} from "../connection/model.ts";
 import {
   createEnvironmentPresentationAtoms,
   createEnvironmentSummaryAtoms,
+  leftOutEnvironmentIds,
 } from "./presentation.ts";
 import type { EnvironmentCatalogState } from "./connections.ts";
 
@@ -251,5 +259,134 @@ describe("connection subscriptions", () => {
       stop();
       h.registry.dispose();
     }
+  });
+});
+
+describe("machines that are often offline", () => {
+  const LAPTOP = FIRST;
+  const SERVER = SECOND;
+  const connection = (
+    phase: SupervisorConnectionState["phase"],
+    overrides: Partial<SupervisorConnectionState> = {},
+  ): SupervisorConnectionState => ({
+    ...AVAILABLE_CONNECTION_STATE,
+    desired: true,
+    phase,
+    ...overrides,
+  });
+  const machines = (
+    stays: { readonly alwaysOn?: boolean } = { alwaysOn: false },
+    laptopIsPrimary = false,
+  ) => {
+    const states = Atom.family((_id: EnvironmentId) =>
+      Atom.make(AsyncResult.success(connection("connecting"))),
+    );
+    const catalog = Atom.make<EnvironmentCatalogState>({
+      isReady: true,
+      entries: new Map([
+        [
+          LAPTOP,
+          laptopIsPrimary
+            ? entry(LAPTOP)
+            : {
+                ...entry(LAPTOP),
+                target: new BearerConnectionTarget({
+                  environmentId: LAPTOP,
+                  connectionId: LAPTOP,
+                  label: LAPTOP,
+                }),
+              },
+        ],
+        [SERVER, entry(SERVER)],
+      ]),
+    });
+    const laptopConfig = config();
+    const { presentationAtom } = createEnvironmentPresentationAtoms({
+      catalogValueAtom: catalog,
+      stateAtom: states,
+      serverConfigValueAtom: Atom.family((id: EnvironmentId) =>
+        Atom.make<ServerConfig | null>(
+          id === LAPTOP
+            ? { ...laptopConfig, environment: { ...laptopConfig.environment, ...stays } }
+            : laptopConfig,
+        ),
+      ),
+    });
+    const summaries = createEnvironmentSummaryAtoms({
+      catalogValueAtom: catalog,
+      presentationAtom,
+    });
+    const registry = AtomRegistry.make();
+    registry.mount(summaries.leftOutEnvironmentIdsAtom);
+    return {
+      set: (id: EnvironmentId, state: SupervisorConnectionState) =>
+        registry.set(states(id), AsyncResult.success(state)),
+      leftOut: () => [...registry.get(summaries.leftOutEnvironmentIdsAtom)],
+      summaries: () => registry.get(summaries.environmentsAtom),
+    };
+  };
+  const timeout = new ConnectionTransientError({ reason: "timeout", detail: "timed out" });
+
+  it("waits again as soon as the machine answers, and not once it drops", () => {
+    const h = machines();
+    expect(h.leftOut()).toEqual([LAPTOP]);
+    h.set(SERVER, connection("connected"));
+    h.set(LAPTOP, connection("backoff", { attempt: 1, lastFailure: timeout }));
+    expect(h.leftOut()).toEqual([LAPTOP]);
+    h.set(LAPTOP, connection("connecting", { attempt: 2, lastFailure: timeout }));
+    expect(h.leftOut()).toEqual([LAPTOP]);
+    h.set(LAPTOP, connection("connected"));
+    expect(h.leftOut()).toEqual([]);
+    h.set(LAPTOP, connection("backoff", { attempt: 1, lastFailure: timeout }));
+    expect(h.leftOut()).toEqual([LAPTOP]);
+  });
+
+  it("waits for it while no other machine can take its place", () => {
+    const h = machines();
+    h.set(
+      SERVER,
+      connection("blocked", {
+        lastFailure: new ConnectionBlockedError({ reason: "authentication", detail: "sign in" }),
+      }),
+    );
+    expect(h.leftOut()).toEqual([]);
+    h.set(SERVER, connection("offline"));
+    expect(h.leftOut()).toEqual([]);
+  });
+
+  it("keeps an expected-offline machine when the other one awaits approval", () => {
+    const h = machines();
+    const pending = connection("backoff", {
+      lastFailure: new ConnectionTransientError({
+        reason: "approval-pending",
+        detail: "waiting",
+      }),
+    });
+    h.set(SERVER, pending);
+    expect(h.leftOut()).toEqual([]);
+    // Its own pending approval is something the user acts on, so it stays reported.
+    h.set(SERVER, connection("connected"));
+    h.set(LAPTOP, pending);
+    expect(h.leftOut()).toEqual([]);
+  });
+
+  it.each([{ alwaysOn: true }, {}])("waits for a machine that reports %j", (stays) => {
+    const h = machines(stays);
+    h.set(SERVER, connection("connected"));
+    expect(h.leftOut()).toEqual([]);
+  });
+
+  it("waits for the machine that serves the app, even a laptop", () => {
+    const h = machines({ alwaysOn: false }, true);
+    h.set(SERVER, connection("connected"));
+    expect(h.leftOut()).toEqual([]);
+  });
+
+  it("ignores a disabled machine on either side", () => {
+    const h = machines();
+    h.set(SERVER, connection("connected"));
+    const [laptop, server] = h.summaries();
+    expect(leftOutEnvironmentIds([laptop!, { ...server!, isEnabled: false }]).size).toBe(0);
+    expect(leftOutEnvironmentIds([{ ...laptop!, isEnabled: false }, server!]).size).toBe(0);
   });
 });

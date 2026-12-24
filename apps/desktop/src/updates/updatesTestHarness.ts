@@ -7,6 +7,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
+import * as DesktopAlwaysOn from "../backend/DesktopAlwaysOn.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -52,6 +53,7 @@ export interface UpdatesHarnessOptions {
   /** Each read of the signed feed's deprecation list; empty by default. */
   readonly deprecationList?: Parameters<typeof DeprecationList.layerTest>[0];
   readonly metered?: boolean;
+  readonly alwaysOn?: boolean;
 }
 
 export function makeHarness(options: UpdatesHarnessOptions = {}) {
@@ -325,6 +327,13 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     Layer.provide(layerFileSystem),
     Layer.provide(DesktopUpdatePolicy.layerTest(options.policy)),
     Layer.provide(DeprecationList.layerTest(options.deprecationList)),
+    Layer.provide(
+      Layer.succeed(DesktopAlwaysOn.DesktopAlwaysOn, {
+        isAlwaysOn: Effect.fn("DesktopAlwaysOn.isAlwaysOn")(function* () {
+          return yield* Effect.succeed(options.alwaysOn !== false);
+        }),
+      }),
+    ),
     Layer.provide(
       Layer.succeed(DesktopNetworkCost.DesktopNetworkCost, {
         isMetered: Effect.fn("DesktopNetworkCost.isMetered")(function* () {

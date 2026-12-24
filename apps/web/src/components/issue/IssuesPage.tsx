@@ -12,6 +12,7 @@ import {
 } from "@t3tools/client-runtime/issue-list";
 import { issueTrackerDetailText } from "@t3tools/client-runtime/state/issue-trackers";
 import { issueEntryKey } from "@t3tools/client-runtime/state/issues";
+import { leftOutEnvironmentIds } from "@t3tools/client-runtime/state/presentation";
 import type {
   EnvironmentId,
   IssueInvolvement,
@@ -115,6 +116,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import { useProjects } from "~/state/entities";
 import { useEnvironments, useIssuesSupported } from "~/state/environments";
 import { issueEnvironment, useIssueList } from "~/state/issues";
+import { environmentSummaries } from "~/state/presentation";
 import { useDebouncedValue } from "~/state/queries";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { APP_BASE_NAME } from "~/branding";
@@ -251,9 +253,16 @@ export function IssuesPage() {
         search.hideProjects,
         listInput,
       );
-  const read = useIssueList(targets);
+  // The targets stay the same when a machine leaves or returns, so the pages loaded are kept.
+  const connections = useAtomValue(environmentSummaries.environmentsAtom);
+  const targetIds = new Set(targets.map((target) => target.environmentId));
+  const leftOut = leftOutEnvironmentIds(
+    connections.filter((connection) => targetIds.has(connection.environmentId)),
+  );
+  const read = useIssueList(targets, leftOut);
   // A saved list settles while its machine connects. It counts as loading then, as without one, but
   // not once connecting has failed before the first answer: a machine that is down holds up no other.
+  // Nor does one that is often offline.
   const list = {
     ...read,
     isPending:
@@ -262,6 +271,7 @@ export function IssuesPage() {
         environments.some(
           (each) =>
             each.environmentId === environmentId &&
+            !leftOut.has(environmentId) &&
             (each.connection.phase === "connecting" || each.connection.phase === "reconnecting") &&
             (each.connection.error === null || !("saved" in answer)),
         ),

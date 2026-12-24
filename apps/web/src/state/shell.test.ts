@@ -13,12 +13,13 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   allEnvironmentShellsBootstrappedAtom,
+  allReachableShellsLiveAtom,
   createAllEnvironmentProjectSnapshotsReadyAtom,
   expectsPrimaryEnvironment,
   environmentShell,
 } from "./shell";
 import { environmentCatalog } from "../connection/catalog";
-import { environmentUnreachableAtom } from "./presentation";
+import { environmentSummaries, environmentUnreachableAtom } from "./presentation";
 import { defaultProjectFallbackReadyAtom } from "./projects";
 
 const LOCAL = EnvironmentId.make("local");
@@ -266,5 +267,98 @@ describe("all environment shells bootstrapped", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("startup beside a machine that is often offline", () => {
+  const LAPTOP = REMOTE;
+
+  /** The app with the local machine live and the laptop as given. */
+  function start(input: {
+    readonly phase: SupervisorConnectionState["phase"];
+    readonly shell: EnvironmentShellState;
+    readonly leftOut: boolean;
+    readonly attempt?: number;
+  }) {
+    const registry = AtomRegistry.make({
+      initialValues: [
+        [environmentCatalog.catalogAtom, AsyncResult.success(catalogState([LOCAL, LAPTOP]))],
+        [
+          environmentCatalog.stateAtom(LOCAL),
+          AsyncResult.success({ ...AVAILABLE_CONNECTION_STATE, phase: "connected" }),
+        ],
+        [
+          environmentCatalog.stateAtom(LAPTOP),
+          AsyncResult.success({
+            ...AVAILABLE_CONNECTION_STATE,
+            desired: true,
+            phase: input.phase,
+            attempt: input.attempt ?? 1,
+          }),
+        ],
+        [environmentShell.stateValueAtom(LOCAL), shellState("live")],
+        [environmentShell.stateValueAtom(LAPTOP), input.shell],
+        [environmentSummaries.leftOutEnvironmentIdsAtom, new Set(input.leftOut ? [LAPTOP] : [])],
+      ],
+    });
+    registry.mount(allReachableShellsLiveAtom);
+    return {
+      read: () => ({
+        bootstrapped: registry.get(allEnvironmentShellsBootstrappedAtom),
+        settled: registry.get(allReachableShellsLiveAtom),
+      }),
+      [Symbol.dispose]: () => registry.dispose(),
+    };
+  }
+  const startup = (input: Parameters<typeof start>[0]) => {
+    using app = start(input);
+    return app.read();
+  };
+
+  it.each([
+    { phase: "connecting", attempt: 2 },
+    { phase: "backoff", attempt: 1 },
+  ] as const)("goes on without it while $phase, attempt $attempt", (connection) => {
+    for (const shell of [shellState("empty"), shellState("cached"), shellState("synchronizing")]) {
+      expect(startup({ ...connection, shell, leftOut: true })).toEqual({
+        bootstrapped: true,
+        settled: true,
+      });
+    }
+    expect(startup({ ...connection, shell: shellState("empty"), leftOut: false })).toEqual({
+      bootstrapped: false,
+      settled: false,
+    });
+  });
+
+  it("shows the first screen at once, but gives one-time work a moment for its first connection", () => {
+    vi.useFakeTimers();
+    try {
+      const connecting = { phase: "connecting", shell: shellState("cached") } as const;
+      using app = start({ ...connecting, leftOut: true });
+      using reliable = start({ ...connecting, leftOut: false });
+      expect(app.read()).toEqual({ bootstrapped: true, settled: false });
+      vi.advanceTimersByTime(2_999);
+      expect(app.read().settled).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(app.read().settled).toBe(true);
+      // The moment does not end the wait for a machine that is expected to answer.
+      expect(reliable.read().settled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads its cached rows before going on", () => {
+    expect(startup({ phase: "backoff", shell: EMPTY_SHELL_STATE, leftOut: true })).toEqual({
+      bootstrapped: false,
+      settled: false,
+    });
+  });
+
+  it("waits for its fresh rows once it is back", () => {
+    const back = { phase: "connected", leftOut: false } as const;
+    expect(startup({ ...back, shell: shellState("synchronizing") }).settled).toBe(false);
+    expect(startup({ ...back, shell: shellState("live") }).settled).toBe(true);
   });
 });

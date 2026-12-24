@@ -87,13 +87,16 @@ export function useSidebarLinkedIssueState(
 const mergedIssueLists = createMergedIssueListAtoms(issueEnvironment, formatEnvironmentQueryError);
 
 /** The same listing read across every connected environment, as the pull-request page does. */
-export function useIssueList(targets: ReadonlyArray<IssueListTarget>): MergedIssueList & {
+export function useIssueList(
+  targets: ReadonlyArray<IssueListTarget>,
+  leftOut: ReadonlySet<EnvironmentId>,
+): MergedIssueList & {
   readonly readAnswers: () => MergedIssueList["answers"];
   readonly refresh: () => void;
   readonly reload: () => void;
   readonly retry: () => void;
 } {
-  const list = mergedIssueLists.atom(targets);
+  const list = mergedIssueLists.atom(targets, leftOut);
   const view = useAtomValue(list);
   return {
     ...view,
