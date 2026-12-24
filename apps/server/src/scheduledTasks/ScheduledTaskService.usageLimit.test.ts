@@ -1020,3 +1020,27 @@ it.effect("a limited turn the thread resumes itself reports how the resumed turn
       }),
   ),
 );
+
+// The task's own prompt could be postponed here, so only the thread's retry stops a second send.
+it.effect("a turn the thread already resumed and that hit a limit again is not postponed", () =>
+  runScript(
+    [limited("2026-11-01T12:00:00.000Z")],
+    {},
+    ({ service, sends, sentCount, advanceTo, flush, createOnce, resumeThread }) =>
+      Effect.gen(function* () {
+        yield* yield* resumeThread(limited("2026-11-01T17:00:00.000Z"));
+        yield* createOnce("2026-11-01T07:01:00.000Z");
+        yield* advanceTo("2026-11-01T07:01:00.000Z");
+        yield* Queue.take(sends);
+        yield* flush;
+
+        const task = yield* only(service);
+        assert.equal(task.lastRunStatus, "failed");
+        assert.equal(task.lastRunError, RESUMED_LIMIT_MESSAGE);
+        assert.isUndefined(task.usageLimitDeferral);
+        assert.isNull(task.nextRunAt);
+        yield* advanceTo("2026-11-01T17:05:00.000Z");
+        assert.equal(yield* Ref.get(sentCount), 1);
+      }),
+  ),
+);

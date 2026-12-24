@@ -1329,6 +1329,7 @@ describe("environment shell cold start", () => {
       readonly serverResumes: boolean;
       readonly holdLoads?: boolean | "uninterruptible";
       readonly emptyCache?: boolean;
+      readonly cachedEventLogId?: string;
       readonly threads?: ReadonlyArray<OrchestrationV2ThreadShell>;
       // Answers HTTP loads with these rows' links deferred to this effect.
       readonly loadPullRequests?: Effect.Effect<ReadonlyMap<ThreadId, ReadonlyArray<never>>>;
@@ -1389,6 +1390,9 @@ describe("environment shell cold start", () => {
               ...v2ShellSnapshot,
               ...(early?.threads === undefined ? {} : { threads: early.threads }),
               snapshotSequence: CACHED_SEQUENCE,
+              ...(early?.cachedEventLogId === undefined
+                ? {}
+                : { eventLogId: early.cachedEventLogId }),
               ...(origin === undefined ? {} : { origin }),
             }),
       saveShell: (_environmentId, snapshot, origin?: Persistence.ShellCacheOrigin) =>
@@ -1908,6 +1912,23 @@ describe("environment shell cold start", () => {
         ]);
         yield* h.liveAt(HTTP_SEQUENCE + 1);
       }),
+  );
+
+  it.effect("names the event log of the held rows when it asks over HTTP", () =>
+    Effect.gen(function* () {
+      const h = yield* makeColdStart(
+        { ...RECENT_ORIGIN, ...FAMILY_FLAGS },
+        {
+          serverResumes: true,
+          cachedEventLogId: "log-a",
+        },
+      );
+      expect(yield* Queue.take(h.loadOptions)).toEqual({
+        ...FAMILY_FLAGS,
+        resumeFrom: CACHED_SEQUENCE,
+        eventLogId: "log-a",
+      });
+    }),
   );
 
   it.effect("resumes with the event log id that came with its cursor", () =>

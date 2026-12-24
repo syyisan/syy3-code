@@ -890,6 +890,20 @@ describe("EnvironmentThreads", () => {
     }),
   );
 
+  it.effect("subscribes with the event log id of the HTTP snapshot it just loaded", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({
+        httpSnapshot: {
+          _tag: "present",
+          snapshot: { snapshotSequence: 12, eventLogId: "log-http", projection: BASE_PROJECTION },
+        },
+      });
+      yield* awaitSubscriptionCount(h, 1);
+      expect(yield* Ref.get(h.lastSubscribeAfterSequence)).toBe(12);
+      expect(yield* Ref.get(h.lastSubscribeEventLogId)).toBe("log-http");
+    }),
+  );
+
   it.effect("resumes and saves with the event log id that came with its cursor", () =>
     Effect.gen(function* () {
       const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {
