@@ -236,6 +236,8 @@ it.each([
   "does not move a thread to the sibling of a picked $host folder whose name ends in a space",
   async ({ picked }) => {
     setup();
+    // A Windows client hides the picker for a Linux environment.
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
     scopes.localTarget = {
       _tag: "BearerConnectionTarget",
       connectionId: "local:wsl:Ubuntu",
