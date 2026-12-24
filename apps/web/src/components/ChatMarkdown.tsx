@@ -157,6 +157,7 @@ import { readLocalApi } from "../localApi";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   hostEnvironmentIdAtom,
+  isKnownEnvironment,
   primaryEnvironmentIdAtom,
   readLocalEnvironmentId,
 } from "../state/primaryEnvironment";
@@ -477,19 +478,23 @@ function safeUrl(value: string): string {
 }
 
 // A thread route on this page's origin, the configured hosted app, or the message's own server.
-// `localhost` in a message from another machine names that machine, so this page's loopback origin
-// counts only for messages written here.
-const pageOriginServes = (environmentId: EnvironmentId | null) =>
-  environmentId === null ||
-  !isLoopbackHostname(window.location.hostname) ||
-  environmentId === readLocalEnvironmentId();
-
-const parseChatThreadLinkHref = (href: string, environmentId: EnvironmentId | null) =>
-  parseThreadLinkHref(href, [
-    ...(pageOriginServes(environmentId) ? [window.location.origin] : []),
+// `localhost` in a message from another machine names that machine, so on this page's loopback
+// origin such a message links only threads of environments this app knows.
+const parseChatThreadLinkHref = (href: string, environmentId: EnvironmentId | null) => {
+  const link = parseThreadLinkHref(href, [
     configuredHostedAppUrl(),
     ...(environmentId ? [readPreparedConnection(environmentId)?.httpBaseUrl ?? ""] : []),
   ]);
+  if (link) return link;
+  const pageLink = parseThreadLinkHref(href, [window.location.origin]);
+  return pageLink &&
+    (environmentId === null ||
+      !isLoopbackHostname(window.location.hostname) ||
+      environmentId === readLocalEnvironmentId() ||
+      (pageLink.environmentId !== null && isKnownEnvironment(pageLink.environmentId)))
+    ? pageLink
+    : null;
+};
 
 function markdownUrlTransform(href: string) {
   if (parseAssistantCitationHref(href)) return href;

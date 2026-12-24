@@ -49,6 +49,10 @@ export function readLocalEnvironmentId(): EnvironmentId | null {
   return appAtomRegistry.get(localEnvironmentIdAtom);
 }
 
+export function isKnownEnvironment(environmentId: EnvironmentId): boolean {
+  return appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.has(environmentId);
+}
+
 export function startHostEnvironmentLookup(): void {
   void window.desktopBridge
     ?.getHostEnvironmentId?.()

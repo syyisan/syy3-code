@@ -126,6 +126,7 @@ const localEnvironmentId = vi.hoisted(() => "local-environment" as EnvironmentId
 vi.mock(import("../state/primaryEnvironment"), async (original) => ({
   ...(await original()),
   readLocalEnvironmentId: () => localEnvironmentId,
+  isKnownEnvironment: (environmentId) => environmentId === "known-environment",
 }));
 const contextMenuChoice = vi.hoisted(() => ({ value: null as string | null }));
 vi.mock(import("../localApi"), async (original) => {
@@ -351,9 +352,9 @@ it("treats a thread link on the app's own origin as a thread, not a web page", a
   expect(webLinks).toEqual(["Elsewhere"]);
 });
 
-it("keeps another machine's localhost link a web page, not a thread", async () => {
+it("keeps another machine's localhost link a web page unless it names a known environment", async () => {
   setup();
-  const text = `[Page](${window.location.origin}/users/42) [Thread](${window.location.origin}/env-1/thread-1)`;
+  const text = `[Page](${window.location.origin}/users/42) [Thread](${window.location.origin}/env-1/thread-1) [Known](${window.location.origin}/known-environment/thread-1)`;
   const webLinks = (root: Element) =>
     [...root.querySelectorAll("a[target=_blank]")].map((anchor) => anchor.textContent);
 
