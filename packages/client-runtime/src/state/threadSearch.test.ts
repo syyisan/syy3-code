@@ -17,11 +17,36 @@ import {
   makeThreadSearchKey,
   threadSearchMatchKey,
   threadSearchSubject,
+  threadTitleMatchesQuery,
   visibleThreadSearch,
 } from "./threadSearch.ts";
 
 const envA = EnvironmentId.make("env-a");
 const envB = EnvironmentId.make("env-b");
+
+it("matches thread titles regardless of accents and case, like the server search", () => {
+  expect(threadTitleMatchesQuery("Résumé draft", "resume")).toBe(true);
+  expect(threadTitleMatchesQuery("Resume draft", " RÉSUMÉ ")).toBe(true);
+  expect(threadTitleMatchesQuery("Cafe\u0301 menu", "café")).toBe(true);
+  expect(threadTitleMatchesQuery("Anything", "")).toBe(true);
+  expect(threadTitleMatchesQuery("Résumé draft", "invoice")).toBe(false);
+  expect(threadTitleMatchesQuery("Fix mobile sidebar scroll", "fix scroll")).toBe(true);
+  expect(threadTitleMatchesQuery("Fix mobile sidebar scroll", "sidebar  fix")).toBe(true);
+  expect(threadTitleMatchesQuery("Fix mobile sidebar scroll", '"mobile  sidebar"')).toBe(true);
+  expect(threadTitleMatchesQuery("Fix mobile sidebar scroll", '"fix scroll"')).toBe(false);
+  expect(threadTitleMatchesQuery("Fix mobile sidebar scroll", "fix invoice")).toBe(false);
+  expect(threadTitleMatchesQuery("Julius\u2019s PR", "julius's")).toBe(true);
+
+  const toLocaleLowerCase = String.prototype.toLocaleLowerCase;
+  String.prototype.toLocaleLowerCase = function () {
+    return toLocaleLowerCase.call(this, "tr");
+  };
+  try {
+    expect(threadTitleMatchesQuery("İstanbul trip", "istanbul")).toBe(true);
+  } finally {
+    String.prototype.toLocaleLowerCase = toLocaleLowerCase;
+  }
+});
 
 it("creates keys without array methods unavailable in Hermes", () => {
   const descriptor = Object.getOwnPropertyDescriptor(Array.prototype, "toSorted");

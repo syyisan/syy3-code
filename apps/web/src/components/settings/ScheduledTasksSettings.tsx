@@ -3,8 +3,12 @@ import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels
 import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
 import { isServerConfigPending } from "@t3tools/client-runtime/state/shared-settings";
+import { scheduledTaskDestinationRows } from "@t3tools/client-runtime/scheduled-task-destination";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AsyncResult } from "effect/reactivity";
 import {
+  AlarmClockIcon,
+  CalendarClockIcon,
   ChevronDownIcon,
   Clock3Icon,
   CopyIcon,
@@ -13,6 +17,7 @@ import {
   MoreHorizontalIcon,
   PencilIcon,
   PlayIcon,
+  GitBranchIcon,
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
@@ -75,21 +80,22 @@ import {
   type EnvironmentPresentation,
 } from "../../state/environments";
 import {
+  useDestinationThreadShells,
   useProjects,
-  useQuietThreadShell,
-  useThreadShell,
-  useVisibleThreadShells,
+  useQuietThreadShellSelector,
+  useThreadModelSelection,
 } from "../../state/entities";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { usePaginatedBranches, useThreadSearch } from "../../state/queries";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
-import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
+import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
 import { threadFamilies } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { WorktreeBaseBranchPicker } from "../WorktreeBaseBranchPicker";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
+import { PageEmptyState, PageEmptyTile, PageEmptyTiles } from "../PageEmptyState";
 import { ConnectionStatusDot, connectionPhaseDotClassName } from "../ConnectionStatusDot";
 import { AuthOrchestrationOperateScope, clampManagedRuntimeMode } from "@t3tools/contracts";
 import { resolvePastedPath } from "@t3tools/shared/path";
@@ -103,9 +109,7 @@ import { settingsScopeEnvironmentLabel, settingsScopeEnvironmentLabels } from ".
 import {
   WEBHOOK_SIGNATURE_DEFAULTS,
   changeDraftProject,
-  moveDraftToThread,
   scheduleDraftErrors,
-  scheduledTaskDestinationThreads,
   toDateTimeLocalValue,
   webhookDeliveryLabel,
   defaultScheduledTaskProjectId,
@@ -175,9 +179,6 @@ const WEEKDAY_SHORT = [
   msg("Fr", { $context: "two-letter Friday" }),
   msg("Sa", { $context: "two-letter Saturday" }),
 ] as const;
-
-// Thread ids are trimmed, so the leading space keeps this from matching one.
-const NEW_THREAD_DESTINATION = " new-thread";
 
 const WORKSPACE_MODE_LABELS: Record<WorkspaceMode, string> = {
   worktree: msg("Create a new worktree"),
@@ -486,11 +487,13 @@ export function ScheduledTasksSettings(target: {
             </EmptyHeader>
           </Empty>
         ) : environments.length > 1 ? (
-          <ScheduledTaskEnvironmentList
-            environmentId={linkedEnvironmentId}
-            taskId={target.taskId}
-            onEdit={openForEdit}
-          />
+          <div className="space-y-8">
+            <ScheduledTaskEnvironmentList
+              environmentId={linkedEnvironmentId}
+              taskId={target.taskId}
+              onEdit={openForEdit}
+            />
+          </div>
         ) : (
           <div className="space-y-8">
             {environments.map((entry) => (
@@ -552,6 +555,7 @@ function ScheduledTaskEnvironmentList({
       connected: index >= 0,
       pending: isServerConfigPending(environment),
       timeZone: data?.timeZone,
+      hasAnyTask: (data?.tasks.length ?? 0) > 0,
       tasks: data?.tasks.filter((task) =>
         matchesScheduledTaskScope(scope, environment.environmentId, task.projectId),
       ),
@@ -589,77 +593,85 @@ function ScheduledTaskEnvironmentList({
     }
   }
 
+  const empty = populated.length === 0 && loaded.length > 0 && !loading;
+  const hiddenBySelection = loaded.some((state) => state.hasAnyTask);
   return (
-    <SettingsGroup>
-      {populated.map(({ environment, tasks, timeZone }) => {
-        const { primary, secondary } = settingsScopeEnvironmentLabels(environment, environments);
-        return (
-          <div key={environment.environmentId} className="divide-y divide-border/50">
-            <EnvironmentRow
-              kind={resolveEnvironmentMachineKind(environment.serverConfig)}
-              label={primary}
-              subtitle={
-                <ScheduledTaskEnvironmentSubtitle environment={environment} secondary={secondary} />
-              }
-            >
-              <ConnectionStatusDot
-                dotClassName={connectionPhaseDotClassName(environment.connection.phase)}
-                tooltipText={connectionStatusTitle(environment.connection, messages)}
-              />
-              <span className="text-xs text-muted-foreground">
-                {connectionStatusTitle(environment.connection, messages)}
-              </span>
-            </EnvironmentRow>
-            {tasks?.map((task) => (
-              <ScheduledTaskRow
-                key={task.id}
-                environmentId={environment.environmentId}
-                task={task}
-                timeZone={timeZone}
-                onEdit={() => onEdit(environment.environmentId, task)}
-              />
-            ))}
-          </div>
-        );
-      })}
-      {taskId && linkedState?.tasks && linkedState.error === null && !linkedTask ? (
-        <SettingsRow
-          title={gt("Task unavailable")}
-          description={gt(
-            "This task was deleted or belongs to a different project. Check your project filter.",
-          )}
-          role="status"
-        />
-      ) : null}
-      {placeholder ? <ScheduledTaskRowsSkeleton /> : null}
-      {populated.length === 0 && loaded.length > 0 && !loading ? (
-        <SettingsRow
-          title={gt("No scheduled tasks")}
-          description={gt("No tasks match this environment and project selection.")}
-        />
-      ) : null}
-      {Object.entries(summaries).map(([label, entries]) => {
-        if (entries.length === 0) return null;
-        const summary = messages(SCOPE_SUMMARY_TEMPLATES[label] ?? label, {
-          environments: entries.join(", "),
-        });
-        return (
-          <Tooltip key={label}>
-            <TooltipTrigger
-              render={
-                <p
-                  className="truncate px-3 py-2.5 text-xs text-muted-foreground sm:px-4"
-                  role="status"
+    <>
+      <SettingsGroup>
+        {populated.map(({ environment, tasks, timeZone }) => {
+          const { primary, secondary } = settingsScopeEnvironmentLabels(environment, environments);
+          return (
+            <div key={environment.environmentId} className="divide-y divide-border/50">
+              <EnvironmentRow
+                kind={resolveEnvironmentMachineKind(environment.serverConfig)}
+                label={primary}
+                subtitle={
+                  <ScheduledTaskEnvironmentSubtitle
+                    environment={environment}
+                    secondary={secondary}
+                  />
+                }
+              >
+                <ConnectionStatusDot
+                  dotClassName={connectionPhaseDotClassName(environment.connection.phase)}
+                  tooltipText={connectionStatusTitle(environment.connection, messages)}
                 />
-              }
-            >
-              {summary}
-            </TooltipTrigger>
-            <TooltipPopup>{summary}</TooltipPopup>
-          </Tooltip>
-        );
-      })}
-    </SettingsGroup>
+                <span className="text-xs text-muted-foreground">
+                  {connectionStatusTitle(environment.connection, messages)}
+                </span>
+              </EnvironmentRow>
+              {tasks?.map((task) => (
+                <ScheduledTaskRow
+                  key={task.id}
+                  environmentId={environment.environmentId}
+                  task={task}
+                  timeZone={timeZone}
+                  onEdit={() => onEdit(environment.environmentId, task)}
+                />
+              ))}
+            </div>
+          );
+        })}
+        {taskId && linkedState?.tasks && linkedState.error === null && !linkedTask ? (
+          <SettingsRow
+            title={gt("Task unavailable")}
+            description={gt(
+              "This task was deleted or belongs to a different project. Check your project filter.",
+            )}
+            role="status"
+          />
+        ) : null}
+        {placeholder ? <ScheduledTaskRowsSkeleton /> : null}
+        {empty ? (
+          <SettingsRow
+            title={gt("No scheduled tasks")}
+            description={gt("No tasks match this environment and project selection.")}
+          />
+        ) : null}
+        {Object.entries(summaries).map(([label, entries]) => {
+          if (entries.length === 0) return null;
+          const summary = messages(SCOPE_SUMMARY_TEMPLATES[label] ?? label, {
+            environments: entries.join(", "),
+          });
+          return (
+            <Tooltip key={label}>
+              <TooltipTrigger
+                render={
+                  <p
+                    className="truncate px-3 py-2.5 text-xs text-muted-foreground sm:px-4"
+                    role="status"
+                  />
+                }
+              >
+                {summary}
+              </TooltipTrigger>
+              <TooltipPopup>{summary}</TooltipPopup>
+            </Tooltip>
+          );
+        })}
+      </SettingsGroup>
+      {empty && !hiddenBySelection ? <ScheduledTaskRunTiles /> : null}
+    </>
   );
 }
 
@@ -706,61 +718,102 @@ function ScheduledTaskEnvironmentSection({
   const tasks = tasksQuery.data?.tasks.filter((task) =>
     matchesScheduledTaskScope(scope, environment.environmentId, task.projectId),
   );
+  const hasAnyTask = (tasksQuery.data?.tasks.length ?? 0) > 0;
   const linkedTask = tasks?.find((task) => task.id === taskId);
   return (
-    <SettingsSection
-      title={environment.label}
-      hideTitle
-      icon={
-        <EnvironmentMachineIcon
-          kind={resolveEnvironmentMachineKind(environment.serverConfig)}
-          className="size-3.5"
-        />
-      }
-    >
-      {isServerConfigPending(environment) ? (
-        <ScheduledTaskRowsSkeleton />
-      ) : !connected ? (
-        <SettingsRow
-          title={gt("Environment disconnected")}
-          description={gt("Reconnect {label} to view its scheduled tasks.", {
-            label: environment.label,
-          })}
-        />
-      ) : tasksQuery.error ? (
-        <SettingsRow title={gt("Could not load scheduled tasks")} description={tasksQuery.error} />
-      ) : !tasks ? (
-        <ScheduledTaskRowsSkeleton />
-      ) : (
-        <>
-          {taskId && !linkedTask ? (
-            <SettingsRow
-              title={gt("Task unavailable")}
-              description={gt(
-                "This task was deleted or belongs to a different project. Check your project filter.",
-              )}
-              role="status"
-            />
-          ) : null}
-          {tasks.length === 0 ? (
-            <SettingsRow
-              title={gt("No scheduled tasks")}
-              description={gt("No tasks match this environment and project selection.")}
-            />
-          ) : (
-            tasks.map((task) => (
-              <ScheduledTaskRow
-                key={task.id}
-                environmentId={environment.environmentId}
-                task={task}
-                timeZone={tasksQuery.data?.timeZone}
-                onEdit={() => onEdit(environment.environmentId, task)}
+    <>
+      <SettingsSection
+        title={environment.label}
+        hideTitle
+        icon={
+          <EnvironmentMachineIcon
+            kind={resolveEnvironmentMachineKind(environment.serverConfig)}
+            className="size-3.5"
+          />
+        }
+      >
+        {isServerConfigPending(environment) ? (
+          <ScheduledTaskRowsSkeleton />
+        ) : !connected ? (
+          <SettingsRow
+            title={gt("Environment disconnected")}
+            description={gt("Reconnect {label} to view its scheduled tasks.", {
+              label: environment.label,
+            })}
+          />
+        ) : tasksQuery.error ? (
+          <SettingsRow
+            title={gt("Could not load scheduled tasks")}
+            description={tasksQuery.error}
+          />
+        ) : !tasks ? (
+          <ScheduledTaskRowsSkeleton />
+        ) : (
+          <>
+            {taskId && !linkedTask ? (
+              <SettingsRow
+                title={gt("Task unavailable")}
+                description={gt(
+                  "This task was deleted or belongs to a different project. Check your project filter.",
+                )}
+                role="status"
               />
-            ))
-          )}
-        </>
-      )}
-    </SettingsSection>
+            ) : null}
+            {tasks.length === 0 && hasAnyTask ? (
+              <SettingsRow
+                title={gt("No scheduled tasks")}
+                description={gt("No tasks match this environment and project selection.")}
+              />
+            ) : tasks.length === 0 ? (
+              <PageEmptyState
+                className="py-8"
+                icon={<CalendarClockIcon />}
+                title={gt("No scheduled tasks yet")}
+                description={gt(
+                  "A task runs a prompt on a schedule, in a project checkout or a new worktree, and shows up in the sidebar as a thread when it runs.",
+                )}
+              />
+            ) : (
+              tasks.map((task) => (
+                <ScheduledTaskRow
+                  key={task.id}
+                  environmentId={environment.environmentId}
+                  task={task}
+                  timeZone={tasksQuery.data?.timeZone}
+                  onEdit={() => onEdit(environment.environmentId, task)}
+                />
+              ))
+            )}
+          </>
+        )}
+      </SettingsSection>
+      {connected && !tasksQuery.error && tasks?.length === 0 && !hasAnyTask ? (
+        <ScheduledTaskRunTiles />
+      ) : null}
+    </>
+  );
+}
+
+function ScheduledTaskRunTiles() {
+  const gt = useGT();
+  return (
+    <PageEmptyTiles title={gt("How a run works")} wide>
+      <PageEmptyTile
+        icon={<AlarmClockIcon />}
+        title={gt("On schedule")}
+        description={gt("The task starts at its time as long as the environment is running.")}
+      />
+      <PageEmptyTile
+        icon={<GitBranchIcon />}
+        title={gt("In its workspace")}
+        description={gt("A project checkout or a fresh worktree, with the model you chose.")}
+      />
+      <PageEmptyTile
+        icon={<MessageSquareIcon />}
+        title={gt("As a thread")}
+        description={gt("It lands in the sidebar as a thread, like any other run.")}
+      />
+    </PageEmptyTiles>
   );
 }
 
@@ -970,6 +1023,9 @@ function ScheduledTaskRow({
   );
 }
 
+const selectShellTitle = (shell: EnvironmentThreadShell | null) =>
+  shell === null ? null : shell.title.trim();
+
 function ScheduledTaskThreadLink({
   environmentId,
   threadId,
@@ -979,7 +1035,7 @@ function ScheduledTaskThreadLink({
 }) {
   const gt = useGT();
   const ref = scopeThreadRef(environmentId, threadId);
-  const title = useQuietThreadShell(ref)?.title.trim();
+  const title = useQuietThreadShellSelector(ref, selectShellTitle);
   return (
     <Link
       to="/$environmentId/$threadId"
@@ -1333,14 +1389,21 @@ const THREAD_MODE_LABELS: Record<ScheduledTaskThreadMode, string> = {
   fresh_session: msg("One thread, fresh session each run"),
 };
 
-function useScheduledTaskThread(environmentId: EnvironmentId, threadId: ThreadId | null) {
+function useScheduledTaskThreadTitle(
+  environmentId: EnvironmentId,
+  threadId: ThreadId | null,
+): string | null {
   const ref = threadId === null ? null : scopeThreadRef(environmentId, threadId);
-  const shell = useThreadShell(ref);
+  const shellTitle = useQuietThreadShellSelector(ref, selectShellTitle);
   // The shell can omit older settled threads; their family read still carries the row.
   const family = useEnvironmentQuery(
-    ref !== null && shell === null ? threadFamilies.familyAtom(environmentId, ref.threadId) : null,
+    ref !== null && shellTitle === null
+      ? threadFamilies.familyAtom(environmentId, ref.threadId)
+      : null,
   );
-  return shell ?? family.data?.threads.find((row) => row.id === threadId) ?? null;
+  return (
+    shellTitle ?? family.data?.threads.find((row) => row.id === threadId)?.title.trim() ?? null
+  );
 }
 
 function ScheduledTaskDestination({
@@ -1357,7 +1420,7 @@ function ScheduledTaskDestination({
   readonly threadId: ThreadId | null;
   readonly threadMode: ScheduledTaskThreadMode;
   readonly disabled: boolean;
-  readonly onSelect: (thread: { id: ThreadId; projectId: ProjectId } | null) => void;
+  readonly onSelect: (threadId: ThreadId) => void;
   /** Absent on servers that predate thread modes. */
   readonly onThreadModeChange: ((mode: ScheduledTaskThreadMode) => void) | undefined;
 }) {
@@ -1366,31 +1429,27 @@ function ScheduledTaskDestination({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const ref = threadId === null ? null : scopeThreadRef(environmentId, threadId);
-  const thread = useScheduledTaskThread(environmentId, threadId);
+  const threadTitle = useScheduledTaskThreadTitle(environmentId, threadId);
   const currentLabel =
     ref !== null
-      ? thread?.title.trim() || gt("Thread {id}", { id: ref.threadId })
+      ? threadTitle || gt("Thread {id}", { id: ref.threadId })
       : threadMode === "new_thread"
         ? gt("New thread each run")
         : gt("Started by the first run");
-  const shells = useVisibleThreadShells(open);
+  const shells = useDestinationThreadShells(open);
   // Mounts older settled threads matching the query, which shells may leave out.
   useThreadSearch(open && projectId ? [environmentId] : [], query, {
     titlesOnly: true,
     projectIds: [projectId as ProjectId],
   });
-  const threads = scheduledTaskDestinationThreads(shells, {
+  const rows = scheduledTaskDestinationRows(shells, {
     environmentId,
     projectId,
-    currentThreadId: threadId,
+    current: threadId === null ? null : { id: threadId, title: currentLabel },
     query,
+    untitledTitle: gt("Untitled thread"),
   });
-  const search = query.trim().toLocaleLowerCase();
-  const items: ReadonlyArray<string> = [
-    ...(search ? [] : [NEW_THREAD_DESTINATION]),
-    ...(threadId !== null && currentLabel.toLocaleLowerCase().includes(search) ? [threadId] : []),
-    ...threads.map((row) => row.id),
-  ];
+  const items = rows.map((row) => row.id);
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (!next) setQuery("");
@@ -1428,7 +1487,7 @@ function ScheduledTaskDestination({
           </SelectPopup>
         </Select>
       ) : null}
-      {!onThreadModeChange || threadMode !== "new_thread" ? (
+      {threadMode !== "new_thread" ? (
         <Combobox
           items={items}
           filteredItems={items}
@@ -1436,15 +1495,9 @@ function ScheduledTaskDestination({
           autoHighlight
           open={open && !disabled}
           onOpenChange={handleOpenChange}
-          value={threadId ?? (threadMode === "new_thread" ? NEW_THREAD_DESTINATION : null)}
+          value={threadId}
           onValueChange={(value) => {
-            if (value === NEW_THREAD_DESTINATION) {
-              onSelect(null);
-              handleOpenChange(false);
-              return;
-            }
-            const picked = threads.find((row) => row.id === value);
-            if (picked) onSelect(picked);
+            if (value !== null && value !== threadId) onSelect(value);
             handleOpenChange(false);
           }}
         >
@@ -1474,15 +1527,9 @@ function ScheduledTaskDestination({
               <T>No threads found.</T>
             </ComboboxEmpty>
             <ComboboxList className="max-h-72">
-              {items.map((value, index) => (
-                <ComboboxItem key={value} index={index} value={value}>
-                  <span className="block truncate">
-                    {value === NEW_THREAD_DESTINATION
-                      ? gt("New thread each run")
-                      : value === threadId
-                        ? currentLabel
-                        : threads.find((row) => row.id === value)?.title || gt("Untitled thread")}
-                  </span>
+              {rows.map((row, index) => (
+                <ComboboxItem key={row.id} index={index} value={row.id}>
+                  <span className="block truncate">{row.title}</span>
                 </ComboboxItem>
               ))}
             </ComboboxList>
@@ -1539,8 +1586,7 @@ function ScheduledTaskEditorForm({
     );
   const scopedProjects = projectsOn(environmentId);
   const settings = useEnvironmentSettings(environmentId);
-  const providers =
-    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
+  const providers = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
   const canOperate = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
   );
@@ -1609,13 +1655,12 @@ function ScheduledTaskEditorForm({
   const activeInstanceId =
     activeSelection?.instanceId ?? firstInstance?.instanceId ?? ("" as ProviderInstanceId);
   const activeModel = activeSelection?.model ?? "";
-  const boundThread = useScheduledTaskThread(
-    environmentId,
-    draft.threadId ? (draft.threadId as ThreadId) : null,
+  const boundModelSelection = useThreadModelSelection(
+    draft.threadId ? scopeThreadRef(environmentId, draft.threadId as ThreadId) : null,
   );
   // Bound runs use the thread's current model, so the locked picker shows that one.
   const shownSelection = draft.threadId
-    ? (boundThread?.modelSelection ?? null)
+    ? boundModelSelection
     : { instanceId: activeInstanceId, model: activeModel };
   const shownInstanceId = shownSelection?.instanceId ?? activeInstanceId;
   const shownModel = shownSelection?.model ?? "";
@@ -1866,14 +1911,9 @@ function ScheduledTaskEditorForm({
             projectId={selectedProjectId}
             threadId={draft.threadId ? (draft.threadId as ThreadId) : null}
             threadMode={draft.threadMode}
-            disabled={saving || !connected}
-            onSelect={(thread) =>
-              setDraft((current) =>
-                thread === null
-                  ? { ...unbindDraftFromThread(current), threadMode: "new_thread" }
-                  : moveDraftToThread(current, thread),
-              )
-            }
+            // Without thread modes there is no way back to a new thread each run, so stay read-only.
+            disabled={saving || !connected || !offersThreadModes}
+            onSelect={(threadId) => setDraft((current) => ({ ...current, threadId }))}
             onThreadModeChange={
               offersThreadModes
                 ? (threadMode) =>
@@ -1890,7 +1930,7 @@ function ScheduledTaskEditorForm({
               <Select
                 value={selectedProjectId}
                 onValueChange={(projectId) =>
-                  setDraft((current) => changeDraftProject(current, projectId ?? ""))
+                  setDraft((current) => changeDraftProject(current, projectId ?? "", task))
                 }
               >
                 <SelectTrigger size="sm" id="scheduled-task-project">
@@ -2300,7 +2340,7 @@ function ScheduledTaskEditorForm({
             ) : draft.scheduleMode === "once" ? (
               <div className="flex items-center gap-2">
                 <Label htmlFor="scheduled-task-run-at">
-                  <T>Run on</T>
+                  <T context="a date and time">Run on</T>
                 </Label>
                 <Input
                   type="datetime-local"

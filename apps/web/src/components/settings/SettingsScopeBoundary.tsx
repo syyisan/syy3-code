@@ -80,10 +80,12 @@ export function SettingsScopeBoundary({
       </SettingsScopeNotice>
     );
   }
+  // Scheduled tasks shows disconnected machines itself and must keep an open editor's draft.
   if (
     SETTINGS_DEVICE_ONLY_PATHS.has(pathname) ||
     MIXED_SCOPE_PATHS.has(pathname) ||
-    pathname === "/settings/projects"
+    pathname === "/settings/projects" ||
+    pathname === "/settings/scheduled-tasks"
   ) {
     return children;
   }

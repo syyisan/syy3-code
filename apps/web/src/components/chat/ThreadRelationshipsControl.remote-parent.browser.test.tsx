@@ -53,7 +53,7 @@ vi.mock(import("../../state/entities"), async (original) => ({
 }));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
-  useEnvironmentLabel: () => "Linked",
+  useEnvironmentLabel: (() => "Linked") as never,
 }));
 vi.mock(import("../ui/toast"), async (original) => {
   const actual = await original();

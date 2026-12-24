@@ -357,7 +357,7 @@ function isExactQuery(query: string): boolean {
 }
 
 /** `text` folded like a query's words, with its quotes kept and whitespace collapsed. */
-function foldWords(text: string): string {
+export function foldWords(text: string): string {
   return foldInPlace(text.normalize("NFC"))
     .split(/\s+/)
     .filter((token) => token.length > 0)

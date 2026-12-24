@@ -5,7 +5,7 @@ import { useGT } from "gt-react";
 
 import { isElectron } from "~/env";
 import { linkedThreadSurface } from "../../linkedThreadSurface";
-import { useEnvironment } from "../../state/environments";
+import { useEnvironmentConnected, useEnvironmentLabel } from "../../state/environments";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { SidebarInset } from "../ui/sidebar";
@@ -26,8 +26,8 @@ export function LinkedThreadPage(props: {
 }) {
   const { viaEnvironmentId, environmentId, threadId } = props;
   const gt = useGT();
-  const own = useEnvironment(environmentId);
-  const connected = own?.connection.phase === "connected";
+  const ownLabel = useEnvironmentLabel(environmentId);
+  const connected = useEnvironmentConnected(environmentId);
   const linkedLabel = useLinkedEnvironments(connected ? null : viaEnvironmentId, environmentId).get(
     environmentId,
   );
@@ -44,7 +44,7 @@ export function LinkedThreadPage(props: {
     viaEnvironmentId,
     environmentId,
     threadId,
-    label: own?.label ?? linkedLabel ?? gt("a linked environment"),
+    label: ownLabel ?? linkedLabel ?? gt("a linked environment"),
     title: null,
   });
   return (

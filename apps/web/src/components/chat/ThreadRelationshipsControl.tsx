@@ -82,7 +82,7 @@ import {
   useThreadHasSubagents,
 } from "../../state/entities";
 import {
-  useEnvironment,
+  useEnvironmentConnected,
   useEnvironmentLabel,
   useEnvironmentProviders,
 } from "../../state/environments";
@@ -321,7 +321,7 @@ function RemoteSubagentRow(props: {
   const { remoteChild } = props.agent;
   const childRef = scopeThreadRef(remoteChild.environmentId, remoteChild.threadId);
   const childTitle = useQuietThreadShellSelector(childRef, selectShellTitle);
-  const connected = useEnvironment(remoteChild.environmentId)?.connection.phase === "connected";
+  const connected = useEnvironmentConnected(remoteChild.environmentId);
   const titles = useEnvironmentQuery(
     connected && childTitle === null
       ? orchestrationEnvironment.threadTitles({

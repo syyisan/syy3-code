@@ -380,3 +380,24 @@ it("shows notification settings on web too", async () => {
   await expect.element(screen.getByLabelText("Webhook URL")).toBeVisible();
   await expect.element(screen.getByRole("switch", { name: "Approval needed" })).toBeChecked();
 });
+
+it("keeps the scheduled tasks page, and an open editor's draft, while its machine is disconnected", async () => {
+  const renderPage = (pathname: string) =>
+    render(
+      <SettingsScopeProvider search={{ machine: awayId }} onChange={() => {}}>
+        <SettingsScopeBoundary pathname={pathname}>
+          <p>Page content</p>
+        </SettingsScopeBoundary>
+      </SettingsScopeProvider>,
+      { router: pathname },
+    );
+  {
+    await using screen = await renderPage("/settings/scheduled-tasks");
+    await expect.element(screen.getByText("Page content")).toBeVisible();
+  }
+  await using screen = await renderPage("/settings/providers");
+  await expect
+    .poll(() => document.body.innerText)
+    .toContain("Reconnect Away to change its settings.");
+  expect(screen.getByText("Page content").query()).toBeNull();
+});

@@ -16,7 +16,9 @@ import {
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { markdownLinkDestinationScanner } from "@t3tools/shared/markdownLinks";
 import { formatDuration } from "@t3tools/shared/orchestrationTiming";
+import { graphemeCutIndex } from "@t3tools/shared/String";
 
 export interface WorkflowQuestionView {
   readonly title: string;
@@ -408,8 +410,10 @@ export function workflowRunState(
         tone: "failed",
       };
     case "running":
-      return working;
     case "waiting": {
+      // Something below it holds it up; say that over what it does meanwhile.
+      if (node.children.some(needsPerson)) return input;
+      if (run.status === "running") return working;
       const detail = run.detail ?? "";
       if (detail.startsWith("agent ")) return working;
       if (detail.startsWith("sleep ")) {
@@ -418,8 +422,6 @@ export function workflowRunState(
           tone: "quiet",
         };
       }
-      // Something below it holds it up; say that, not that it idles.
-      if (node.children.some(needsPerson)) return input;
       return { word: resolve(msg("Waiting", { $context: "workflow run status" })), tone: "quiet" };
     }
     case "completed":
@@ -458,11 +460,11 @@ export function workflowRunNow(node: WorkflowRunNode, resolve: MFunctionType = m
     case "paused":
       return detail === "" ? resolve(msg("A step failed")) : firstLine(detail);
     case "running":
-      return resolve(msg("Running its own steps"));
     case "waiting":
       if (holding !== undefined) {
         return `${holding.run.title}: ${workflowRunNow(holding, resolve)}`;
       }
+      if (run.status === "running") return resolve(msg("Running its own steps"));
       if (detail.startsWith("agent ")) {
         return resolve(msg("{step} is working", { step: detail.slice(6) }));
       }
@@ -811,7 +813,24 @@ export function workflowAgentSummary(beat: Pick<WorkflowBeat, "result" | "said">
 export function workflowSaidStart(said: string, limit: number): string | null {
   const normalized = said.replace(/\r\n?/g, "\n");
   if (normalized.length <= limit) return null;
-  const paragraphs = normalized.split(/\n{2,}/);
+  // A blank line inside a fenced code block does not end a paragraph.
+  const parts = normalized.split(/(\n{2,})/);
+  const paragraphs: string[] = [];
+  let fence: string | null = null;
+  for (let index = 0; index < parts.length; index += 2) {
+    const part = parts[index]!;
+    if (fence === null) paragraphs.push(part);
+    else paragraphs[paragraphs.length - 1] += `${parts[index - 1]}${part}`;
+    for (const line of part.split("\n")) {
+      const [, marker, rest = ""] = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
+      if (marker === undefined) continue;
+      if (fence === null) {
+        if (!(marker[0] === "`" && rest.includes("`"))) fence = marker;
+      } else if (marker.startsWith(fence) && rest.trim() === "") {
+        fence = null;
+      }
+    }
+  }
   let kept = paragraphs[0]!;
   for (const paragraph of paragraphs.slice(1)) {
     if (kept.length + paragraph.length + 2 > limit) break;
@@ -819,13 +838,19 @@ export function workflowSaidStart(said: string, limit: number): string | null {
   }
   // One paragraph that runs on is cut at a word, which can still split markup but not a word.
   // Text with no space before the limit, such as Chinese, is cut at the limit, never inside a
-  // surrogate pair.
+  // character such as a flag or joined emoji.
   if (kept.length > limit * 2) {
     const space = kept.lastIndexOf(" ", limit);
-    const before = kept.charCodeAt(limit - 1);
-    const highSurrogateLast = before >= 0xd800 && before <= 0xdbff;
-    const end = space > 0 ? space : highSurrogateLast ? limit - 1 : limit;
-    kept = `${kept.slice(0, end)}…`;
+    if (space > 0) {
+      kept = `${kept.slice(0, space)}…`;
+    } else {
+      const characters = Array.from(kept.slice(0, Math.max(0, Math.ceil(limit)) + 2));
+      let end = 0;
+      for (let units = 0; units + characters[end]!.length <= limit; end++) {
+        units += characters[end]!.length;
+      }
+      kept = `${characters.slice(0, graphemeCutIndex(characters, end)).join("")}…`;
+    }
   }
   return kept === normalized ? null : kept;
 }
@@ -877,21 +902,118 @@ export function workflowStepTime(ms: number): string {
   return formatDuration(ms);
 }
 
+function stripMarkdownLinks(text: string): string {
+  const scan = markdownLinkDestinationScanner(text);
+  const brackets = /\\[!\\[\]]|!\[|[[\]]/g;
+  const openers: Array<{ index: number; image: boolean; linkGeneration: number }> = [];
+  const matchedOpeners = new Set<number>();
+  const destinationEnds = new Map<number, number>();
+  let linkGeneration = 0;
+  for (let match = brackets.exec(text); match; match = brackets.exec(text)) {
+    if (match[0].endsWith("[") && !match[0].startsWith("\\")) {
+      const image = match[0] === "![";
+      openers.push({ index: match.index, image, linkGeneration });
+      continue;
+    }
+    if (match[0] !== "]") continue;
+    const opener = openers.pop();
+    if (opener === undefined) continue;
+    if (!opener.image && opener.linkGeneration !== linkGeneration) continue;
+    const dest = scan(match.index + 1);
+    if (dest === null) continue;
+    // A link deactivates all earlier link openers, even across image boundaries.
+    if (!opener.image) linkGeneration += 1;
+    matchedOpeners.add(opener.index);
+    destinationEnds.set(match.index, dest.end);
+    brackets.lastIndex = dest.end;
+  }
+  if (matchedOpeners.size === 0) return text;
+
+  let out = "";
+  let cursor = 0;
+  let labelDepth = 0;
+  for (let match = brackets.exec(text); match; match = brackets.exec(text)) {
+    const index = match.index;
+    const end = destinationEnds.get(index);
+    if (matchedOpeners.has(index)) {
+      out += text.slice(cursor, index);
+      cursor = brackets.lastIndex;
+      labelDepth += 1;
+    } else if (end !== undefined) {
+      out += text.slice(cursor, index);
+      cursor = end;
+      brackets.lastIndex = end;
+      labelDepth -= 1;
+    } else if (labelDepth > 0 && match[0].startsWith("\\")) {
+      out += text.slice(cursor, index) + match[0][1];
+      cursor = brackets.lastIndex;
+    }
+  }
+  return out + text.slice(cursor);
+}
+
 /**
- * The first sentence of a reply, as one line of plain text: a heading, list mark, inline code,
- * emphasis or link reads as its words.
+ * The first prose sentence of a reply, as one line of plain text: headings, tables, and fenced
+ * code blocks are skipped; indented text is a fallback. List marks, code, emphasis, and links read as words.
+ * Code keeps its text, and an underscore inside a word, as in snake_case, is not emphasis.
  */
 export function workflowOneLine(text: string): string {
+  let fence: string | null = null;
+  let fenceQuoteDepth = 0;
+  let indented: string | undefined;
   const line =
     text
-      .split("\n")
-      .map((candidate) => candidate.trim())
-      .find((candidate) => candidate !== "" && !/^(#|```|\|)/.test(candidate))
-      ?.replace(/^([-*>]|\d+\.)\s+/, "") ?? "";
-  const plain = line
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/`([^`]*)`/g, "$1")
-    .replace(/(\*\*|__|\*|_)(\S(?:.*?\S)?)\1/g, "$2");
-  const end = plain.search(/[.!?](\s|$)/);
-  return end === -1 ? plain : plain.slice(0, end + 1);
+      .split(/\r\n?|\n/)
+      .find((candidate) => {
+        const quote = /^(?: {0,3}>[ \t]?)+/.exec(candidate)?.[0] ?? "";
+        const quoteDepth = quote.replace(/[^>]/g, "").length;
+        const content = candidate.slice(quote.length);
+        const [, marker, rest] = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/.exec(content) ?? [];
+        if (quoteDepth < fenceQuoteDepth) fence = null;
+        if (fence !== null) {
+          if (
+            quoteDepth === fenceQuoteDepth &&
+            marker?.startsWith(fence) &&
+            /^[ \t]*$/.test(rest ?? "")
+          ) {
+            fence = null;
+          }
+          return false;
+        }
+        if (marker !== undefined && !(marker[0] === "`" && rest?.includes("`"))) {
+          fence = marker;
+          fenceQuoteDepth = quoteDepth;
+          return false;
+        }
+        if (
+          /^\s*$/.test(content) ||
+          /^ {0,3}#{1,6}(?:[ \t]|$)/.test(content) ||
+          /^[ \t]*\|/.test(candidate)
+        )
+          return false;
+        if (!/^(?: {4}| {0,3}\t)/.test(content)) return true;
+        indented ??= candidate;
+        return false;
+      })
+      ?.trim() ??
+    indented?.trim() ??
+    "";
+  const code: string[] = [];
+  const stripped = line
+    .replace(/^(?:>\s*)+/, "")
+    .replace(/^([-*]|\d+\.)\s+/, "")
+    .replace(/(`+)(.+?)\1(?!`)/g, (_, _ticks, inner: string) => `\0${code.push(inner) - 1}\0`);
+  const plain = stripMarkdownLinks(stripped)
+    .replace(/(?<![\p{L}\p{M}\p{N}_/])(__|_)(\S(?:.*?\S)?)\1(?![\p{L}\p{M}\p{N}_/])/gu, "$2")
+    // A glob star is not an emphasis delimiter: none opens beside a path separator or as `*.ext`,
+    // and none closes after a separator, so `src/**/*.ts` and `*.ts,*.tsx` stay as written.
+    .replace(
+      /(?<![/\\*])(?!\*\.[\p{L}\p{N}_{*])(\*{1,3})(?![*/])(\S(?:.*?\S)??)(?<![/\\*])\1(?!\*)/gu,
+      "$2",
+    );
+  // CJK sentences end in full-width marks with no space after them, before any closing quote.
+  // Code is still a placeholder here, so its punctuation never ends the sentence.
+  const end = /(?<!(?:^|\s)["'“‘])[.!?]["'”’]?(?=\s|$)|[。！？]["'”’）」』]?/.exec(plain);
+  const sentence = end === null ? plain : plain.slice(0, end.index + end[0].length);
+  return sentence.replace(/\0(\d+)\0/g, (match, index: string) => code[Number(index)] ?? match);
 }
