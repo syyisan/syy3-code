@@ -200,6 +200,7 @@ describe("OrchestratorMcpService", () => {
               }
               return snapshot;
             }),
+          recoveredQuestionPending: () => Effect.succeed(false),
           delegatedTaskResultPending: () => Effect.succeed(false),
           findAppOwnedTaskThreadId: () => Effect.succeed(null),
           dispatch: (command) =>
@@ -335,6 +336,7 @@ describe("OrchestratorMcpService", () => {
                 ? parentProjection
                 : { ...childProjection, runs: childRuns },
             ),
+          recoveredQuestionPending: () => Effect.succeed(false),
           delegatedTaskResultPending: () =>
             readFails
               ? Effect.fail(new OrchestratorProjectionError({ threadId: childThreadId }))
@@ -584,6 +586,7 @@ describe("OrchestratorMcpService", () => {
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadRecords: (threadId) =>
             Effect.succeed(threadId === parentThreadId ? parentProjection : childProjection()),
+          recoveredQuestionPending: () => Effect.succeed(false),
           delegatedTaskResultPending: () => Effect.succeed(false),
           dispatch: () => Effect.succeed({} as never),
         }),
@@ -907,6 +910,7 @@ describe("OrchestratorMcpService", () => {
                 : Effect.succeed(childProjection),
             getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
             listAppOwnedChildThreadIds: () => Effect.succeed([]),
+            recoveredQuestionPending: () => Effect.succeed(false),
             delegatedTaskResultPending: () => Effect.succeed(false),
             stopDelegatedTasks: () => Effect.void,
             cancelDelegatedTask: ({ command }) =>
@@ -1714,6 +1718,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     "nested child completion",
     "child run completion",
     "child question",
+    "recovered child question",
     "child approval",
     "Node fetch's 300 s idle timeout",
   ] as const)("a task wait still returns on %s", (wake) =>
@@ -1727,7 +1732,9 @@ describe("OrchestratorMcpService provider resolution", () => {
       const eventType =
         wake === "child run completion"
           ? "run.updated"
-          : wake === "child question" || wake === "child approval"
+          : wake === "child question" ||
+              wake === "recovered child question" ||
+              wake === "child approval"
             ? "runtime-request.updated"
             : "subagent.updated";
       const terminal = wake.endsWith("completion");
@@ -1753,7 +1760,11 @@ describe("OrchestratorMcpService provider resolution", () => {
               id: childRunId,
               ordinal: 1,
               status:
-                wake === "nested child completion" || (ready && terminal) ? "completed" : "running",
+                wake === "recovered child question"
+                  ? "cancelled"
+                  : wake === "nested child completion" || (ready && terminal)
+                    ? "completed"
+                    : "running",
               startedAt: DateTime.makeUnsafe(0),
               completedAt: ready && terminal ? DateTime.makeUnsafe(1) : null,
             },
@@ -1769,9 +1780,11 @@ describe("OrchestratorMcpService provider resolution", () => {
                   {
                     id: "request:mcp-wait-answer",
                     nodeId: childRootId,
-                    kind: wake === "child question" ? "user_input" : "command",
+                    kind: wake === "child approval" ? "command" : "user_input",
                     status: "pending",
-                    responseCapability: { type: "live" },
+                    responseCapability: {
+                      type: wake === "recovered child question" ? "message" : "live",
+                    },
                     createdAt: DateTime.makeUnsafe(0),
                   },
                 ]
@@ -1787,7 +1800,9 @@ describe("OrchestratorMcpService provider resolution", () => {
           getThreadRecords: (threadId) =>
             Effect.sync(() => (threadId === parentThreadId ? parentProjection([task()]) : child())),
           getThreadEventSequence: () => Effect.succeed(0),
-          delegatedTaskResultPending: () => Effect.succeed(false),
+          recoveredQuestionPending: () =>
+            Effect.sync(() => ready && wake === "recovered child question"),
+          delegatedTaskResultPending: () => Effect.succeed(wake === "recovered child question"),
           streamStoredEventsFrom: (input) =>
             input?.threadId === eventThreadId && input.eventType === eventType
               ? Stream.fromEffect(Deferred.succeed(subscribed, undefined)).pipe(
@@ -1865,7 +1880,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           if (wake === "parent completion") assert.equal(result.summary, "done");
         } else {
           assert.equal(result.status, "running");
-          if (wake === "child question") assert.isTrue(result.hasPendingQuestion);
+          if (wake !== "child approval") assert.isTrue(result.hasPendingQuestion);
           else {
             assert.deepEqual(result.pendingApproval, {
               requestId: "request:mcp-wait-answer",
@@ -1913,6 +1928,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               threadId === parentThreadId ? parentProjection([task]) : childProjection,
             ),
           getThreadEventSequence: () => Effect.succeed(0),
+          recoveredQuestionPending: () => Effect.succeed(false),
           delegatedTaskResultPending: () => Effect.succeed(false),
           streamStoredEventsFrom: () =>
             Stream.fromEffect(Deferred.succeed(subscribed, undefined)).pipe(
@@ -2002,6 +2018,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               threadId === parentThreadId ? parentProjection([task]) : childProjection,
             ),
           getThreadEventSequence: () => Effect.succeed(0),
+          recoveredQuestionPending: () => Effect.succeed(false),
           delegatedTaskResultPending: () => Effect.succeed(false),
           streamStoredEventsFrom: () =>
             Stream.fromEffect(Deferred.succeed(subscribed, undefined)).pipe(
