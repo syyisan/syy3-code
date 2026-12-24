@@ -1,6 +1,9 @@
 import { SourceControlProviderKind } from "@t3tools/contracts";
+import * as Cache from "effect/Cache";
+import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import { SourceControlProviderError, type ChangeRequest } from "@t3tools/contracts";
 import {
@@ -28,6 +31,10 @@ const decodeLinkSubject = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({ title: Schema.String, description: Schema.NullOr(Schema.String) }),
   ),
+);
+
+const decodeProject = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ id: Schema.Number, path_with_namespace: Schema.String })),
 );
 
 function toChangeRequest(summary: GitLabCli.GitLabMergeRequestSummary): ChangeRequest {
@@ -180,9 +187,49 @@ export const discovery = {
     "Install the GitLab command-line tool (`glab`) from https://gitlab.com/gitlab-org/cli or your package manager (for example `brew install glab`).",
 } satisfies SourceControlCliDiscoverySpec;
 
+/** Every branch status looks for its merge request; only a project rename needs a new answer. */
+const TARGET_TTL = Duration.minutes(15);
+type TargetKey = readonly [cwd: string, repository: string, remotes: string];
+const targetKey = (...key: TargetKey) => JSON.stringify(key);
+
 export const make = Effect.gen(function* () {
   const gitlab = yield* GitLabCli.GitLabCli;
   const { git } = yield* SourceControlHost.SourceControlHost;
+
+  /** Whether glab creates merge requests in `repository`, and whether GitLab answered in full. */
+  const readTarget = Effect.fnUntraced(function* (input: {
+    readonly cwd: string;
+    readonly repository: string;
+  }) {
+    const readProject = (project: string) =>
+      gitlab.execute({ cwd: input.cwd, args: ["api", `projects/${project}`] }).pipe(
+        Effect.flatMap((result) => decodeProject(result.stdout.trim())),
+        Effect.option,
+      );
+    const target = yield* readProject(":fullpath");
+    if (Option.isNone(target)) return { isTarget: true, answered: false };
+    if (target.value.path_with_namespace.toLowerCase() === input.repository.toLowerCase()) {
+      return { isTarget: true, answered: true };
+    }
+    // A remote that still names a renamed project reaches it through GitLab's redirect.
+    const remote = yield* readProject(encodeURIComponent(input.repository));
+    return {
+      isTarget: Option.isSome(remote) && remote.value.id === target.value.id,
+      answered: Option.isSome(remote),
+    };
+  });
+
+  const targetsRepository = yield* Cache.makeWith(
+    (key: string) => {
+      const [cwd, repository] = JSON.parse(key) as TargetKey;
+      return readTarget({ cwd, repository });
+    },
+    {
+      capacity: 512,
+      timeToLive: (exit) =>
+        Exit.isSuccess(exit) && exit.value.answered ? TARGET_TTL : Duration.zero,
+    },
+  );
 
   const readLinkSubject = Effect.fn("GitLabSourceControlProvider.readLinkSubject")(function* (
     input: { readonly cwd: string; readonly url: URL },
@@ -264,6 +311,7 @@ export const make = Effect.gen(function* () {
             ...(source ? { source } : {}),
             state: input.state,
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
+            ...(input.repository !== undefined ? { repository: input.repository } : {}),
           })
           .pipe(
             Effect.map((items) => items.map(toChangeRequest)),
@@ -303,6 +351,27 @@ export const make = Effect.gen(function* () {
         ),
       );
     }),
+    // `createChangeRequest` posts to the project glab resolves `:fullpath` to: GITLAB_REPO, else
+    // glab's pick among the checkout's remotes, which prefers upstream over origin.
+    createsChangeRequestsIn: Effect.fn("GitLabSourceControlProvider.createsChangeRequestsIn")(
+      function* ({ cwd, repository }) {
+        if (repository === null) return true;
+        // Also holds glab's own pick (`remote.<name>.glab-resolved`), so any change to it or to
+        // the remotes asks again.
+        const remotes = yield* git
+          .execute({
+            operation: "GitLabSourceControlProvider.createsChangeRequestsIn",
+            cwd,
+            args: ["config", "--get-regexp", "^remote\\."],
+          })
+          .pipe(Effect.option);
+        const input = { cwd, repository };
+        const target = Option.isNone(remotes)
+          ? yield* readTarget(input)
+          : yield* Cache.get(targetsRepository, targetKey(cwd, repository, remotes.value.stdout));
+        return target.isTarget;
+      },
+    ),
     createsDraftChangeRequests: true,
     createChangeRequest: Effect.fn("GitLabSourceControlProvider.createChangeRequest")(
       function (input) {
