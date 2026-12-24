@@ -385,6 +385,7 @@ export function ImageAnnotationOverlay({
       void done();
       return;
     }
+    const key = event.key.toLowerCase();
     if (Object.hasOwn(TOOL_SHORTCUTS, key))
       selectTool(TOOL_SHORTCUTS[key as keyof typeof TOOL_SHORTCUTS]);
   });
