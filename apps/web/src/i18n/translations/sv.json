@@ -2072,7 +2072,6 @@
   "f844c41fac2d339c": "Aktuellt",
   "69154433587763c0": "Inga matchande åtgärder.",
   "90c3a382ecefa0ce": "Inga matchande kommandon, projekt eller trådar.",
-  "60e47b3da5901619": "Inställningar · {section}",
   "a03e4c1348ad9ba8": "System",
   "8bf65a425f50d140": "Ljust",
   "d604bc5cf3386f00": "Mörkt",
@@ -13887,8 +13886,6 @@
   "fe099d9be146c2af": "{count, plural, one {Lossa {count} tråd?} other {Lossa {count} trådar?}}",
   "53ea14bd731b00dd": "Det här flyttar dessa trådar från dina fästa trådar.",
   "caaba3154aaea948": "Ärende",
-  "caaba3154aaea948": "Ärende",
   "cf3b3edcc97810fb": "Mappnamnet slutar med ett blanktecken som inte kan bevaras i en projektsökväg. Byt namn på mappen och välj den igen.",
-  "8e88c79246f9b4a5": "Den här enheten är inte längre tillgänglig. Öppna den igen för att fortsätta.",
-  "7f8fa1b8224f635f": "Bevakar pull requests {references}"
+  "8e88c79246f9b4a5": "Den här enheten är inte längre tillgänglig. Öppna den igen för att fortsätta."
 }

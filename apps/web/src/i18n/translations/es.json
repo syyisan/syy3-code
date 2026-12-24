@@ -2072,7 +2072,6 @@
   "f844c41fac2d339c": "Actual",
   "69154433587763c0": "No hay acciones que coincidan.",
   "90c3a382ecefa0ce": "No hay comandos, proyectos ni hilos que coincidan.",
-  "60e47b3da5901619": "Ajustes · {section}",
   "a03e4c1348ad9ba8": "Sistema",
   "8bf65a425f50d140": "Claro",
   "d604bc5cf3386f00": "Oscuro",
@@ -13875,8 +13874,6 @@
   "fe099d9be146c2af": "{count, plural, one {¿Desfijar {count} hilo?} other {¿Desfijar {count} hilos?}}",
   "53ea14bd731b00dd": "Esto sacará estos hilos de tu sección de fijados.",
   "caaba3154aaea948": "Issue",
-  "caaba3154aaea948": "Issue",
   "cf3b3edcc97810fb": "El nombre de esta carpeta termina con un espacio en blanco, que las rutas de proyecto no pueden conservar. Cambia el nombre de la carpeta y vuelve a seleccionarla.",
-  "8e88c79246f9b4a5": "Este dispositivo ya no está disponible. Ábrelo de nuevo para continuar.",
-  "7f8fa1b8224f635f": "Siguiendo las solicitudes de incorporación {references}"
+  "8e88c79246f9b4a5": "Este dispositivo ya no está disponible. Ábrelo de nuevo para continuar."
 }
