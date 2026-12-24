@@ -3004,6 +3004,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           input.runtimePolicy;
         const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
         const activeTurn = yield* Ref.make<ActiveAcpTurn | null>(null);
+        // Foreground completion releases the turn while its prompt RPC can remain open.
+        // A prompt the user stopped no longer holds the session, even if the agent never answers it.
+        const pendingWirePrompts = new Set<{ stopped: boolean }>();
         // Keyed by the agent's steer id; an injection can arrive before its send returns.
         const steerInjections = new Map<string, Deferred.Deferred<void>>();
         const steerInjection = (steerId: string) => {
@@ -3051,6 +3054,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const providerThreadByNativeSessionId = yield* Ref.make(
           new Map<string, OrchestrationV2ProviderThread>(),
         );
+        // Sessions this process still knows but whose conversation was replaced, with their children.
+        // Their late traffic must not bring the discarded conversation back.
+        const retiredSessionIds = new Set<string>();
         const nativeBuildConfigurationBySessionId = new Map<string, AcpNativeBuildConfiguration>();
         const skippedHttpMcpBySessionId = new Map<string, string>();
         const plansBySessionId = new Map<string, ActiveAcpTurn["plans"]>();
@@ -3597,6 +3603,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               ? notePromptProgress()
               : Effect.void,
           );
+        const hasRunningDetachedCommand = Ref.get(detachedBackgroundCommands).pipe(
+          Effect.map((turns) =>
+            [...turns].some(([taskId, turn]) => {
+              const toolCallId = turn.toolCallIdsByBackgroundTaskId.get(taskId);
+              const tool = toolCallId === undefined ? undefined : turn.tools.get(toolCallId);
+              const status = tool === undefined ? "completed" : toolStatus(tool.status);
+              return status === "pending" || status === "running";
+            }),
+          ),
+        );
         // Released commands die with their agent; nothing else ends their rows.
         const endReleasedTools = Effect.fnUntraced(function* (
           terminalStatus: "failed" | "interrupted",
@@ -3617,6 +3633,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
         });
         const clearTerminatedBackgroundWork = Effect.fnUntraced(function* () {
+          pendingWirePrompts.clear();
           yield* endReleasedTools("failed");
           agentRequests.clear();
           yield* cancelPendingRuntimeRequests();
@@ -3838,6 +3855,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         let runtimeScope: Scope.Closeable | undefined;
         let runtime!: AcpSessionRuntime.AcpSessionRuntime["Service"];
         let runtimeMcpBridge: AcpMcpOverAcpBridge | undefined;
+        // The process environment carries this thread's identity and MCP access.
+        let runtimeThreadId: ThreadId | null = null;
         yield* Effect.addFinalizer(() =>
           runtimeScope === undefined
             ? Effect.void
@@ -8766,6 +8785,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           Effect.fnUntraced(
             function* (rawNotification: EffectAcpSchema.SessionNotification) {
               if (flavor.ignoreSessionUpdate?.(rawNotification) === true) return;
+              if (retiredSessionIds.has(rawNotification.sessionId)) return;
               // Replayed history feeds snapshots only; it must not drive live turn or wake state.
               if (sessionUpdateIsReplay(rawNotification)) {
                 yield* recordLoadedHistory(
@@ -9036,9 +9056,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           yield* targetRuntime.handleRequestPermission((nativeParams, requestContext) =>
             Effect.gen(function* () {
               if (
-                postSettleContinuationEnabled &&
-                flavor.wakeOnDetachedRequest &&
-                nativeParams.sessionId !== (yield* Ref.get(activeSessionId))
+                retiredSessionIds.has(nativeParams.sessionId) ||
+                (postSettleContinuationEnabled &&
+                  flavor.wakeOnDetachedRequest &&
+                  nativeParams.sessionId !== (yield* Ref.get(activeSessionId)))
               ) {
                 return { outcome: { outcome: "cancelled" } } as const;
               }
@@ -9315,6 +9336,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           );
           yield* targetRuntime.handleElicitation((params, requestContext) =>
             Effect.gen(function* () {
+              if (
+                "sessionId" in params &&
+                typeof params.sessionId === "string" &&
+                retiredSessionIds.has(params.sessionId)
+              ) {
+                return { action: "cancel" } as const;
+              }
               const transportRequestId = requestContext.requestId;
               if (
                 params.mode === "form" &&
@@ -9564,6 +9592,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* Scope.close(runtimeScope, Exit.void);
           }
           runtimeScope = yield* Scope.make();
+          runtimeThreadId = threadId;
           const mcpContext = yield* readMcpContext(threadId);
           runtimeMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, runtimeScope);
           const runtimeGeneration = yield* Ref.get(runtimeCallbackGeneration);
@@ -9713,6 +9742,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   yield* quarantineNativeTransportAtGeneration(previousGeneration);
                   runtime = replacementExit.value.replacementRuntime;
                   runtimeScope = replacementScope;
+                  runtimeThreadId = threadId;
                   runtimeMcpBridge = replacementMcpBridge;
                   openAgentRequests = replacementAgentRequests;
                   yield* Ref.set(runtimeCallbackGeneration, replacementGeneration);
@@ -9819,6 +9849,61 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           },
         );
 
+        // A new process is only needed when this one is gone or belongs to another thread:
+        // replacing it ends the agent's terminals, and with them any dev server it started.
+        // An open prompt also needs one, or its late settle counts as the new session's. So does
+        // background work: the new session forgets it, so it would run on unseen and unstoppable.
+        const startFreshSession = Effect.fnUntraced(function* (
+          threadId: ThreadId | null,
+          replacedSessionId?: string,
+        ) {
+          const replaced = new Set(
+            [yield* Ref.get(activeSessionId), replacedSessionId ?? null].filter(
+              (sessionId) => sessionId !== null,
+            ),
+          );
+          const forgetReplaced = (current: string) =>
+            Ref.update(providerThreadByNativeSessionId, (threads) => {
+              const kept = new Map(threads);
+              for (const sessionId of replaced) if (sessionId !== current) kept.delete(sessionId);
+              return kept;
+            });
+          if (
+            threadId !== runtimeThreadId ||
+            pendingWirePrompts.size > 0 ||
+            (yield* Ref.get(runtimeRestartRequired)) ||
+            (yield* sessionHasPendingBackgroundWork) ||
+            (yield* hasRunningDetachedCommand)
+          ) {
+            const replacement = yield* startReplacementAcpRuntime(threadId, (candidate) =>
+              commitReplacementSession(threadId, candidate),
+            );
+            // A new process never knew the earlier sessions, and may reuse their ids.
+            retiredSessionIds.clear();
+            yield* forgetReplaced(replacement.sessionId);
+            return replacement;
+          }
+          // Retired before the request, so nothing queued behind it can outlive the replacement.
+          const retiring = [...replaced, ...nativeChildren.keys()].filter(
+            (sessionId) => !retiredSessionIds.has(sessionId),
+          );
+          for (const sessionId of retiring) retiredSessionIds.add(sessionId);
+          const started = yield* runtime
+            .newSession(acpMcpActivation(yield* readMcpContext(threadId)))
+            .pipe(
+              Effect.onError(() =>
+                Effect.sync(() => {
+                  for (const sessionId of retiring) retiredSessionIds.delete(sessionId);
+                }),
+              ),
+            );
+          retiredSessionIds.delete(started.sessionId);
+          yield* cancelPendingRuntimeRequests();
+          yield* commitReplacementSession(threadId, started);
+          yield* forgetReplaced(started.sessionId);
+          return started;
+        });
+
         // Read before the session exists: its own config updates replace what the client showed.
         const unsetOptionDefaults = yield* flavor.unsetOptionDefaults ?? Effect.succeed([]);
         const initialStart = yield* Effect.result(
@@ -9878,6 +9963,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
           const mcpContext = yield* readMcpContext(threadId);
           const activationOptions = acpMcpActivation(mcpContext);
+          retiredSessionIds.delete(sessionId);
           prepareTerminalEnvironment(mcpContext, sessionId);
           yield* Ref.set(loadingSessionId, sessionId);
           const activated = yield* Effect.gen(function* () {
@@ -10387,6 +10473,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           );
         });
         const quarantineStoppedRun = Effect.fnUntraced(function* () {
+          for (const pending of pendingWirePrompts) pending.stopped = true;
           yield* continuationPermit.withPermit(
             Effect.gen(function* () {
               yield* Ref.update(continuationGeneration, (value) => value + 1);
@@ -11122,7 +11209,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               context.appContextOffered = settle.appContext.before;
             }
           };
-          return prompt(superseded).pipe(
+          return Effect.acquireUseRelease(
+            Effect.sync(() => {
+              const pending = { stopped: false };
+              pendingWirePrompts.add(pending);
+              return pending;
+            }),
+            () => prompt(superseded),
+            (pending) =>
+              Effect.sync(() => {
+                pendingWirePrompts.delete(pending);
+              }),
+          ).pipe(
             // Settle the wire before the completion callback's permit so a settled-soft
             // Stop sees the native return. Capture usage only before finalize: a late
             // response must not flip a settled turn, and ACP v2 work-state settlement
@@ -12094,6 +12192,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           continuationRequests !== undefined &&
           (flavor.followAgentWorkState === true || Boolean(flavor.enablePostSettleContinuation));
         const sessionHasPendingBackgroundWork = Effect.gen(function* () {
+          if ([...pendingWirePrompts].some(({ stopped }) => !stopped)) return true;
+          if (!canReportBackgroundWork) return false;
           const active = yield* Ref.get(activeTurn);
           const activeForegroundTurn = active !== null && !active.finalized;
           // Releasing the session cancels unanswered approvals and questions.
@@ -12150,16 +12250,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     : flavor.getModelContextWindow?.(selection, session);
                 },
               }),
-          ...(canReportBackgroundWork
-            ? { hasPendingBackgroundWork: sessionHasPendingBackgroundWork }
-            : {}),
+          hasPendingBackgroundWork: sessionHasPendingBackgroundWork,
           // Root-subscription probe: only T3's own trailing transcript reads. Replacement checks
           // (includeSubagents) keep the session-wide answer they used before this probe existed.
           hasPendingBackgroundWorkForThread: (providerThread, options) =>
             options?.includeSubagents === true
-              ? canReportBackgroundWork
-                ? sessionHasPendingBackgroundWork
-                : Effect.succeed(false)
+              ? sessionHasPendingBackgroundWork
               : Effect.sync(() =>
                   [...trailingTranscriptDrains].some(
                     (subagent) =>
@@ -12188,9 +12284,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     const previousItemIdentityVersion = itemIdentityVersion;
                     itemIdentityVersion = 2;
                     prepareTerminalEnvironment(yield* readMcpContext(threadInput.threadId));
-                    yield* startReplacementAcpRuntime(threadInput.threadId, (candidate) =>
-                      commitReplacementSession(threadInput.threadId, candidate),
-                    ).pipe(
+                    yield* startFreshSession(threadInput.threadId).pipe(
                       Effect.tapError(() =>
                         Effect.sync(() => {
                           itemIdentityVersion = previousItemIdentityVersion;
@@ -12927,6 +13021,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       });
                     }
                     yield* Ref.set(snapshot, emptySnapshotState());
+                    retiredSessionIds.delete(sessionId);
                     const mcpContext = yield* readMcpContext(
                       snapshotInput.providerThread.appThreadId,
                     );
@@ -13006,10 +13101,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   prepareTerminalEnvironment(
                     yield* readMcpContext(rollbackInput.providerThread.appThreadId),
                   );
-                  const replacement = yield* startReplacementAcpRuntime(
+                  const replacement = yield* startFreshSession(
                     rollbackInput.providerThread.appThreadId,
-                    (candidate) =>
-                      commitReplacementSession(rollbackInput.providerThread.appThreadId, candidate),
+                    rollbackInput.providerThread.nativeThreadRef?.nativeId ?? undefined,
                   ).pipe(Effect.retry({ times: 1 }));
                   const now = yield* DateTime.now;
                   return {

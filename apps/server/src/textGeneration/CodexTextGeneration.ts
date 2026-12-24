@@ -14,6 +14,7 @@ import {
   type ServerProviderModel,
   TextGenerationError,
 } from "@t3tools/contracts";
+import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 
 import { resolveAttachmentPath } from "../attachmentStore.ts";
@@ -24,7 +25,7 @@ import {
   codexMcpListLaunchArgs,
   resolveCodexLaunchArgs,
 } from "../provider/codexLaunchArgs.ts";
-import { codexAppServerEnvironment } from "../provider/CodexProvider.ts";
+import { codexAppServerEnvironment, probeCodexCliVersion } from "../provider/CodexProvider.ts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import {
   normalizeCliError,
@@ -112,6 +113,11 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         prefix: `t3code-${prefix}-${process.pid}-`,
       })
       .pipe(
+        // Codex cannot open a path that runs through a symlinked temp directory (Arch's /tmp),
+        // so hand it the resolved path.
+        Effect.flatMap((filePath) =>
+          fileSystem.realPath(filePath).pipe(Effect.orElseSucceed(() => filePath)),
+        ),
         Effect.tap((filePath) =>
           fileSystem
             .writeFileString(filePath, content)
@@ -317,6 +323,18 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       });
       const mcpServersOff = codexMcpServersOff(enabledMcpServers);
       const execLaunchArgs = codexExecLaunchArgs(launchArgs);
+      // A user's daybreak=true fails models without Daybreak. Strict config rejects the key
+      // before Codex 0.161. Probe the executable because discovery may predate a CLI replacement.
+      // Unknown versions leave the key unset.
+      const strictConfig = execLaunchArgs.includes("--strict-config");
+      const strictConfigVersion = strictConfig
+        ? yield* probeCodexCliVersion({ binaryPath: binary, cwd, environment: env })
+        : null;
+      const disableDaybreak =
+        !strictConfig ||
+        (strictConfigVersion != null &&
+          parseSemver(strictConfigVersion) !== null &&
+          compareSemverVersions(strictConfigVersion, "0.161.0") >= 0);
       // A launch-arg mcp_servers={...} table replaces ours and can re-enable dotted names.
       const launchArgsSetMcpTable = execLaunchArgs.some((arg) => /\bmcp_servers\s*=/.test(arg));
       const spawnCommand = yield* resolveSpawnCommand(
@@ -345,6 +363,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           "features.codex_hooks=false",
           "--config",
           "features.hooks=false",
+          ...(disableDaybreak ? ["--config", "daybreak=false"] : []),
           ...(serviceTier ? ["--config", `service_tier="${serviceTier}"`] : []),
           "--output-schema",
           schemaPath,

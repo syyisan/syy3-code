@@ -398,7 +398,7 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
       }),
   );
 
-  it.effect("reports a malformed fragmented final line before input stream termination", () =>
+  it.effect("fails pending requests when input ends on a malformed fragmented line", () =>
     Effect.gen(function* () {
       const { stdio, input, output } = yield* makeInMemoryStdio();
       const termination = yield* Deferred.make<CodexError.CodexAppServerError>();
@@ -414,8 +414,7 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
       yield* Queue.end(input);
 
       const error = yield* Deferred.await(termination);
-      assert.instanceOf(error, CodexError.CodexAppServerProtocolParseError);
-      assert.equal(error.operation, "decode-wire-message");
+      assert.instanceOf(error, CodexError.CodexAppServerInputStreamEndedError);
       const responseError = yield* Fiber.join(response).pipe(
         Effect.match({
           onFailure: (failure) => failure,
@@ -795,6 +794,45 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
     }),
   );
 
+  it.effect.each([
+    "warning: codex shim update available",
+    encodeUnknownJsonString({ unexpected: true }),
+  ])("keeps a pending request alive after a stray stdout line: %s", (strayLine) =>
+    Effect.gen(function* () {
+      const { stdio, input, output } = yield* makeInMemoryStdio();
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({ stdio });
+
+      const response = yield* transport.request("thread/start", {}).pipe(Effect.forkScoped);
+      yield* Queue.take(output);
+      yield* Queue.offer(input, encoder.encode(`${strayLine}\n`));
+      yield* Queue.offer(input, encodeJsonl({ id: 1, result: { ok: true } }));
+
+      assert.deepEqual(yield* Fiber.join(response), { ok: true });
+    }),
+  );
+
+  it.effect("fails pending requests when stdout is only stray lines", () =>
+    Effect.gen(function* () {
+      const { stdio, input, output } = yield* makeInMemoryStdio();
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({ stdio });
+
+      const response = yield* transport.request("thread/start", {}).pipe(Effect.forkScoped);
+      yield* Queue.take(output);
+      yield* Queue.offer(
+        input,
+        encoder.encode("not json\n".repeat(CodexProtocol.MAX_CONSECUTIVE_STRAY_LINES + 1)),
+      );
+
+      const error = yield* Fiber.join(response).pipe(
+        Effect.match({
+          onFailure: (error) => error,
+          onSuccess: () => assert.fail("Expected Codex App Server request to fail"),
+        }),
+      );
+      assert.instanceOf(error, CodexError.CodexAppServerProtocolParseError);
+    }),
+  );
+
   it.effect("logs decode failures without copying the cause or wire payload", () =>
     Effect.gen(function* () {
       const secret = "codex-wire-secret-sentinel";
@@ -811,7 +849,12 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
         onTermination: (error) => Deferred.succeed(termination, error).pipe(Effect.asVoid),
       });
 
-      yield* Queue.offer(input, encoder.encode(`{"secret":"${secret}"\n`));
+      yield* Queue.offer(
+        input,
+        encoder.encode(
+          `{"secret":"${secret}"\n`.repeat(CodexProtocol.MAX_CONSECUTIVE_STRAY_LINES + 1),
+        ),
+      );
       yield* Deferred.await(termination);
 
       const event = events.find(({ stage }) => stage === "decode_failed");
@@ -838,9 +881,10 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
         onTermination: (error) => Deferred.succeed(termination, error).pipe(Effect.asVoid),
       });
 
-      yield* Queue.offer(
+      const line = encodeJsonl({ id: true, method: "thread/start", params: { token: secret } });
+      yield* Queue.offerAll(
         input,
-        encodeJsonl({ id: true, method: "thread/start", params: { token: secret } }),
+        Array.from({ length: CodexProtocol.MAX_CONSECUTIVE_STRAY_LINES + 1 }, () => line),
       );
 
       const error = yield* Deferred.await(termination);
