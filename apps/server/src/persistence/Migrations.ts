@@ -185,6 +185,7 @@ import Migration178 from "./Migrations/178_RefreshReadableMessageSearch.ts";
 import Migration179 from "./Migrations/179_RefreshRareHanSearch.ts";
 import Migration180 from "./Migrations/180_ProviderAutoUpdateReleases.ts";
 import Migration181 from "./Migrations/181_CleanMessageSearchIndex.ts";
+import Migration186 from "./Migrations/186_DropUnusedNodeAndTurnItemIndexes.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -352,6 +353,7 @@ const migrationEntries = [
   [179, "RefreshRareHanSearch", Migration179],
   [180, "ProviderAutoUpdateReleases", Migration180],
   [181, "CleanMessageSearchIndex", Migration181],
+  [186, "DropUnusedNodeAndTurnItemIndexes", Migration186],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

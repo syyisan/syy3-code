@@ -140,6 +140,7 @@ describe("V2 preview upgrade", () => {
         [179, "RefreshRareHanSearch"],
         [180, "ProviderAutoUpdateReleases"],
         [181, "CleanMessageSearchIndex"],
+        [186, "DropUnusedNodeAndTurnItemIndexes"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -323,6 +324,7 @@ describe("V2 preview upgrade", () => {
         [179, "RefreshRareHanSearch"],
         [180, "ProviderAutoUpdateReleases"],
         [181, "CleanMessageSearchIndex"],
+        [186, "DropUnusedNodeAndTurnItemIndexes"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

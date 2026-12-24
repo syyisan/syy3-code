@@ -159,6 +159,7 @@ export const migrationManifest = [
   [179, "RefreshRareHanSearch"],
   [180, "ProviderAutoUpdateReleases"],
   [181, "CleanMessageSearchIndex"],
+  [186, "DropUnusedNodeAndTurnItemIndexes"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -182,8 +183,7 @@ const upstreamOnlyMigrations = new Map<number, string>([
   // Stored search_text with more of a link label's escapes undone, which migration 178 has the
   // refresh check in every database.
   [134, "RefreshLinkLabelSearchText"],
-  // 136 and 137 drop or redefine indexes that no query here names with INDEXED BY.
-  [136, "DropUnusedNodeAndTurnItemIndexes"],
+  // Redefines an index that no query here names by its columns.
   [137, "EffectClaimIndex"],
   [139, "TurnItemFoldPlanningIndexes"],
   [140, "LimitRecoveryWakeIndex"],
