@@ -52,6 +52,9 @@ describe("resolveT3McpToolDefinition", () => {
     expect(
       resolveT3McpToolDefinition("t3_thread_configure", { threadId: "thread" })?.labels,
     ).toEqual(resolveT3McpToolDefinition("t3_thread_configuration")?.labels);
+    expect(
+      resolveT3McpToolDefinition("schedule_task", { args: { scheduledTaskId: "task-1" } })?.labels,
+    ).toEqual(resolveT3McpToolDefinition("update_scheduled_task")?.labels);
     expect(resolveT3McpToolDefinition("preview_act", { action: "unknown" })?.labels[2]).toBe(
       "Used",
     );
