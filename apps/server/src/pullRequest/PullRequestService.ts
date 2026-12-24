@@ -1625,7 +1625,11 @@ export const make = Effect.gen(function* () {
           Effect.flatMap((next) =>
             // A slice that failed keeps the cursor before it, so the reader can try again.
             next.errors.length > 0
-              ? Effect.succeed({ ...batch, errors: next.errors, refillFailed: true })
+              ? Effect.succeed({
+                  ...batch,
+                  errors: next.errors.map((error) => ({ ...error, partial: true })),
+                  refillFailed: true,
+                })
               : fill({ ...next, entries: [...batch.entries, ...next.entries] }, reads + 1),
           ),
         );

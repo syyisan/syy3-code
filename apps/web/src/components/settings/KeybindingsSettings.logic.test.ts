@@ -9,7 +9,7 @@ import {
 import { decodeOptions } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
-import { trackKeyboardLayout } from "../../keyboardLayout";
+import { trackKeyboardLayout } from "@t3tools/shared/keyboardLayout";
 import { resolveShortcutCommand } from "../../keybindings";
 
 import {

@@ -6,7 +6,7 @@ import {
   type GhosttyRow,
   type GhosttySnapshot,
   type GhosttyTerminalCore,
-} from "./core";
+} from "@t3tools/terminal-ghostty/core";
 
 // Enough for a long signed link, and cheap enough to read again on every frame.
 const MAX_WRAPPED_CELLS = 8_192;

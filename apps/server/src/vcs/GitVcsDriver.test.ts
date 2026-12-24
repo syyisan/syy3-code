@@ -1325,6 +1325,24 @@ it.effect.each([
       fs.remove(path.join(cwd, ".git", "t3-checkpoint-indexes"), { recursive: true }),
   },
   {
+    name: "the listing of captured paths ends early",
+    reuses: false,
+    cutListing: true,
+    change: ({ write }: CaptureIndexChange) => write(".gitignore", "small.txt\n"),
+  },
+  {
+    name: "the listing of captured paths outgrows the output limit",
+    reuses: true,
+    longListing: true,
+    change: ({ write }: CaptureIndexChange) => write(".gitignore", "small.txt\n"),
+  },
+  {
+    name: "a capture failed in between",
+    reuses: true,
+    failsBetween: true,
+    change: ({ write }: CaptureIndexChange) => write("nested/small.txt", "edited\n"),
+  },
+  {
     name: "the kept index uses another index version",
     reuses: true,
     change: ({ gitWithIndex, fs, path, cwd }: CaptureIndexChange) =>
@@ -1360,12 +1378,23 @@ it.effect.each([
       ]),
 ])(
   "checkpoint capture through a kept index stages what a rebuilt index would: $name",
-  ({ file = "nested/large.txt", workspace = "", reuses, setup, change, during }) =>
+  ({
+    file = "nested/large.txt",
+    workspace = "",
+    cutListing = false,
+    longListing = false,
+    failsBetween = false,
+    reuses,
+    setup,
+    change,
+    during,
+  }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const liveProcess = yield* VcsProcess.VcsProcess;
       let rebuilt = 0;
+      let failing = false;
       let afterPublish: Effect.Effect<void> = Effect.void;
       const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
         Effect.provideService(VcsProcess.VcsProcess, {
@@ -1375,6 +1404,19 @@ it.effect.each([
               input.args.includes("read-tree")
             )
               rebuilt++;
+            if (failing && input.args.includes("write-tree")) {
+              return liveProcess.run({ ...input, args: ["not-a-git-command"] });
+            }
+            const onStdoutChunk = input.onStdoutChunk;
+            if (cutListing && onStdoutChunk && input.args.includes("diff-tree")) {
+              return liveProcess.run({
+                ...input,
+                onStdoutChunk: (chunk) => onStdoutChunk(chunk.subarray(0, -1)),
+              });
+            }
+            if (longListing && input.args.includes("--raw")) {
+              return liveProcess.run({ ...input, maxOutputBytes: 16 });
+            }
             return input.args.includes("update-ref")
               ? liveProcess.run(input).pipe(Effect.tap(() => afterPublish))
               : liveProcess.run(input);
@@ -1410,6 +1452,13 @@ it.effect.each([
       if (during !== undefined) afterPublish = during(context);
       yield* driver.checkpoints.captureCheckpoint({ cwd: captureCwd, checkpointRef });
       afterPublish = Effect.void;
+      if (failsBetween) {
+        failing = true;
+        yield* Effect.flip(
+          driver.checkpoints.captureCheckpoint({ cwd: captureCwd, checkpointRef }),
+        );
+        failing = false;
+      }
       rebuilt = 0;
 
       yield* change(context);

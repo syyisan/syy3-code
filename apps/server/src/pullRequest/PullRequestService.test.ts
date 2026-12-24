@@ -4528,7 +4528,10 @@ it.effect("reads past a slice its host emptied, and retries when that read fails
 
     const failed = yield* list();
     assert.deepStrictEqual(failed.entries, []);
-    assert.strictEqual(failed.errors.length, 1);
+    assert.deepStrictEqual(
+      failed.errors.map((error) => error.partial),
+      [true],
+    );
     assert.match(Object.values(failed.nextCursors)[0] ?? "", /\|second$/);
 
     failing = false;

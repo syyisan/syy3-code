@@ -44,6 +44,10 @@ function processHandle(input: {
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(900_000_001),
     exitCode: Effect.as(answered, ChildProcessSpawner.ExitCode(input.exitCode ?? 0)),
+    exitStatus: Effect.as(answered, {
+      _tag: "Exited",
+      code: ChildProcessSpawner.ExitCode(input.exitCode ?? 0),
+    }),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     unref: Effect.succeed(Effect.void),
@@ -109,6 +113,7 @@ const piRpcProcess = (
     return ChildProcessSpawner.makeHandle({
       ...processHandle({}),
       exitCode: Effect.never,
+      exitStatus: Effect.never,
       isRunning: Effect.succeed(true),
       stdin,
       stdout: Stream.fromQueue(stdout),

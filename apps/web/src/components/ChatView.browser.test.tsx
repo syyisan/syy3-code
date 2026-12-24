@@ -164,11 +164,15 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   trackRpcRequestSent: () => {},
 }));
 
-it("opens a linked Linear issue from an inactive thread's sidebar badge", async () => {
+function installStylesheet() {
   const style = document.createElement("style");
   style.textContent = stylesheet;
   document.head.append(style);
-  using _style = { [Symbol.dispose]: () => style.remove() };
+  return { [Symbol.dispose]: () => style.remove() };
+}
+
+it("opens a linked Linear issue from an inactive thread's sidebar badge", async () => {
+  using _style = installStylesheet();
   const first = threadWithHistory("issue-first", 1);
   const linked = threadWithHistory("issue-linked", 1);
   const issueRef = {
@@ -1253,6 +1257,8 @@ it("a shortcut conditioned on rightPanelOpen sees the thread's open right panel"
 
 it("Cmd+W closes the selected right-panel tabs together", async () => {
   await page.viewport(1280, 800);
+  // Unstyled, loading content moves the tabs, and one that moves mid-press gets no click.
+  using _style = installStylesheet();
   const thread = threadWithHistory("thread-close-selected-tabs", 1);
   using _environment = installFakeEnvironment([thread]);
   using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");

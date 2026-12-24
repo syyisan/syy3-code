@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import type {
@@ -72,13 +73,24 @@ export class WorkspaceFileSystemOperationError extends Schema.TaggedError<Worksp
       "make-directory",
       "write-file",
     ]),
+    /** Holds what the file held before a save that failed and could not be undone. */
+    keptPath: Schema.optionalKey(Schema.String),
     cause: Schema.Defect(),
   },
 ) {
   override get message(): string {
+    if (this.keptPath !== undefined) {
+      return `Saving '${this.relativePath}' stopped partway and the file could not be put back. Its previous contents are in '${this.keptPath}'.`;
+    }
     return `Workspace file operation '${this.operation}' failed at '${this.operationPath}' for resolved path '${this.resolvedPath}' (requested as '${this.relativePath}' in '${this.workspaceRoot}').`;
   }
 }
+
+class WorkspaceFileNotRestoredError extends Schema.TaggedError<WorkspaceFileNotRestoredError>()(
+  "WorkspaceFileNotRestoredError",
+  { keptPath: Schema.String, cause: Schema.Defect() },
+) {}
+const isWorkspaceFileNotRestoredError = Schema.is(WorkspaceFileNotRestoredError);
 
 export class WorkspaceFilePathEscapeError extends Schema.TaggedError<WorkspaceFilePathEscapeError>()(
   "WorkspaceFilePathEscapeError",
@@ -252,6 +264,87 @@ async function stageReplacement(filePath: string, contents: string): Promise<str
   }
 }
 
+/** Overwrites blocks in place and cuts the length last, so putting a file back needs no new space. */
+async function copyContents(from: NodeFSP.FileHandle, to: NodeFSP.FileHandle): Promise<void> {
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  let position = 0;
+  for (;;) {
+    const { bytesRead } = await from.read(buffer, 0, buffer.length, position);
+    if (bytesRead === 0) break;
+    for (let done = 0; done < bytesRead;) {
+      done += (await to.write(buffer, done, bytesRead - done, position + done)).bytesWritten;
+    }
+    position += bytesRead;
+  }
+  await to.truncate(position);
+  await flush(to);
+}
+
+/** Some drives report a full disk only here, and some have no flush at all. */
+async function flush(handle: NodeFSP.FileHandle): Promise<void> {
+  await handle.sync().catch((error) => {
+    if (!REPLACE_REFUSED.has(errorCode(error))) throw error;
+  });
+}
+
+interface KeptContents {
+  readonly path: string;
+  readonly handle: NodeFSP.FileHandle;
+}
+
+/** Copies what the file holds beside it, or to the temporary folder when its own takes no files. */
+async function keepContents(filePath: string, file: NodeFSP.FileHandle): Promise<KeptContents> {
+  const name = `.t3-save-${NodeCrypto.randomUUID()}.bak`;
+  const keepIn = async (folder: string): Promise<KeptContents> => {
+    const path = NodePath.join(folder, name);
+    const handle = await NodeFSP.open(path, "wx+", 0o600);
+    try {
+      await copyContents(file, handle);
+      return { path, handle };
+    } catch (error) {
+      await discardContents({ path, handle });
+      throw error;
+    }
+  };
+  return keepIn(NodePath.dirname(filePath)).catch((error) => {
+    const code = errorCode(error);
+    if (!REPLACE_REFUSED.has(code) && code !== "EROFS") throw error;
+    return keepIn(NodeOS.tmpdir());
+  });
+}
+
+async function discardContents({ path, handle }: KeptContents): Promise<void> {
+  await handle.close().catch(() => undefined);
+  await NodeFSP.rm(path, { force: true }).catch(() => undefined);
+}
+
+/** Writes into the file itself, which keeps its links and owner, and puts it back on a failure. */
+async function overwrite(
+  file: NodeFSP.FileHandle,
+  contents: string,
+  kept: KeptContents | null,
+): Promise<void> {
+  try {
+    await file.writeFile(contents);
+    await file.truncate(Buffer.byteLength(contents));
+    await flush(file);
+  } catch (error) {
+    if (kept === null) throw error;
+    try {
+      await copyContents(kept.handle, file);
+    } catch (restoreError) {
+      await kept.handle.close().catch(() => undefined);
+      throw new WorkspaceFileNotRestoredError({
+        keptPath: kept.path,
+        cause: new AggregateError([error, restoreError]),
+      });
+    }
+    await discardContents(kept);
+    throw error;
+  }
+  if (kept !== null) await discardContents(kept);
+}
+
 /** False, with the file left alone, when it no longer has the expected version. */
 async function saveFile(
   filePath: string,
@@ -280,7 +373,7 @@ async function saveFile(
       // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
       handle = await NodeFSP.open(
         filePath,
-        NodeFS.constants.O_WRONLY |
+        NodeFS.constants.O_RDWR |
           (expectedVersion === null ? NodeFS.constants.O_CREAT : 0) |
           (NodeFS.constants.O_NOFOLLOW ?? 0),
       );
@@ -289,9 +382,13 @@ async function saveFile(
       throw error;
     }
     try {
-      // Windows rejects O_TRUNC without O_CREAT, so the open file is emptied instead.
-      await handle.truncate();
-      await handle.writeFile(contents);
+      const stat = await handle.stat();
+      const kept = stat.isFile() && stat.size > 0 ? await keepContents(filePath, handle) : null;
+      if (!(await isExpected())) {
+        if (kept !== null) await discardContents(kept);
+        return false;
+      }
+      await overwrite(handle, contents, kept);
     } finally {
       await handle.close();
     }
@@ -890,6 +987,7 @@ export const make = Effect.gen(function* () {
           resolvedPath: realTargetPath,
           operationPath: realTargetPath,
           operation: "write-file",
+          ...(isWorkspaceFileNotRestoredError(cause) ? { keptPath: cause.keptPath } : {}),
           cause,
         }),
       // An interrupted write goes on in the OS, so the lock is kept until it is done.

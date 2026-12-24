@@ -109,6 +109,7 @@ describe("planShellResume", () => {
   ) =>
     planShellResume(
       {
+        holdsCursor: () => true,
         prunedThroughSequence: Effect.succeed(0),
         getReplayStats: () => Effect.succeed({ eventCount: head - after, rawPayloadBytes }),
         shellChangesAfter: (afterSequence) => Effect.sync(() => log.changesAfter(afterSequence)),

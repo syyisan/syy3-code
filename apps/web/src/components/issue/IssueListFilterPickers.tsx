@@ -30,10 +30,9 @@ import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 
 import {
   PullRequestFilterRadioSubmenu,
-  pullRequestProjectKey,
   type PullRequestFilterOption,
 } from "../pullRequest/PullRequestListFilters";
-import { pullRequestLabelColor } from "../pullRequest/pullRequestList.logic";
+import { pullRequestLabelColor, pullRequestProjectKey } from "../pullRequest/pullRequestList.logic";
 import {
   issueFilterAssigneeChoices,
   issueFilterLabelChoices,

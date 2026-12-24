@@ -1,6 +1,7 @@
 import {
   CommandId,
   MessageId,
+  type OrchestrationV2Run,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ProjectId,
   type RunId,
@@ -79,7 +80,13 @@ import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParkedFiber } from "../serverActivation.ts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
+import {
+  latestExecutedRun,
+  latestRootProviderFailure,
+  usageLimitContinuationChain,
+  usageLimitRecoveryResetAt,
+} from "@t3tools/shared/orchestrationV2ThreadError";
+import { MAX_OVERDUE_ARM_MS } from "../orchestration-v2/usageLimitRecovery.ts";
 import {
   currentFixedTimeSlot,
   isMissedFixedTimeRun,
@@ -615,8 +622,10 @@ const decodeRow = Effect.fnUntraced(
       lastRunAt: row.last_run_at,
       lastRunStatus: row.last_run_status,
       lastRunError: row.last_run_error,
-      ...(row.pending_outcome_message_id === null ? {} : { lastRunInProgress: true }),
       ...(row.last_run_queued === 1 ? { lastRunQueued: true } : {}),
+      ...(row.pending_outcome_message_id === null || row.last_run_status !== "succeeded"
+        ? {}
+        : { lastRunInProgress: true }),
       runCount: row.run_count,
       ...(row.gate_script === null ? {} : { gateScript: row.gate_script }),
       ...(webhook === undefined ? {} : { webhook }),
@@ -1521,14 +1530,50 @@ export const layer = Layer.effect(
               runs.find((run) => run.userMessageId === messageId)?.id,
           ),
         );
-      const clearHeldWarning = sql`
-        UPDATE scheduled_tasks
-        SET last_run_status = 'succeeded', last_run_error = NULL
-        WHERE task_id = ${taskId} AND last_run_at = ${startedAtIso}
-          AND pending_outcome_message_id = ${messageId}
-          AND last_run_status = 'failed' AND last_run_error = ${HELD_OCCURRENCE_ERROR}
-        RETURNING task_id
-      `.pipe(Effect.map((rows) => rows.length > 0));
+      const clearHeldWarning = (fromContinuation = false) =>
+        sql`
+          UPDATE scheduled_tasks
+          SET last_run_status = 'succeeded', last_run_error = NULL
+          WHERE task_id = ${taskId} AND last_run_at = ${startedAtIso}
+            AND pending_outcome_message_id = ${messageId}
+            AND last_run_status = 'failed'
+            ${fromContinuation ? sql`` : sql`AND last_run_error = ${HELD_OCCURRENCE_ERROR}`}
+          RETURNING task_id
+        `.pipe(Effect.map((rows) => rows.length > 0));
+      const readAllRuns = threadManagement
+        .getProjectThreadRecords(thread, ["runs"])
+        .pipe(Effect.map(({ runs }) => runs));
+      const isThreadRetry = (candidate: OrchestrationV2Run) =>
+        candidate.usageLimitContinuationOfRunId !== undefined ||
+        candidate.manualContinuationOfRunId !== undefined;
+      const isUnsentCancelledRetry = (candidate: OrchestrationV2Run) =>
+        candidate.status === "cancelled" &&
+        candidate.startedAt === null &&
+        isThreadRetry(candidate);
+      // `resumed` once the thread, not the task, owns the retry: postponing then would send the
+      // prompt again. A restart's continuation is still the task's own turn.
+      const followContinuation = (
+        start: OrchestrationV2Run,
+        runs: ReadonlyArray<OrchestrationV2Run>,
+      ) => {
+        const ordered = runs.toSorted((left, right) => left.ordinal - right.ordinal);
+        let active = start;
+        let resumed = isThreadRetry(start);
+        for (const seen = new Set<RunId>([start.id]); ;) {
+          const next = ordered.find(
+            (candidate) =>
+              !seen.has(candidate.id) &&
+              !isUnsentCancelledRetry(candidate) &&
+              (candidate.restartContinuationOfRunId === active.id ||
+                candidate.usageLimitContinuationOfRunId === active.id ||
+                (active.status === "failed" && candidate.manualContinuationOfRunId === active.id)),
+          );
+          if (next === undefined) return { run: active, resumed };
+          seen.add(next.id);
+          active = next;
+          resumed ||= isThreadRetry(next);
+        }
+      };
       // The task reads as queued while its message waits in a queued run, whichever run that is.
       const markQueued = (queued: boolean) =>
         sql`
@@ -1548,13 +1593,23 @@ export const layer = Layer.effect(
         `;
         if (stillThisRun === undefined) return;
         const afterSequence = yield* threadManagement.getThreadEventSequence(threadId);
-        const runId = yield* readMessageRunId;
-        if (runId == null) return yield* finished;
-        const { runs } = yield* threadManagement.getProjectThreadRecords(thread, ["runs"], {
-          runIds: [runId],
-        });
-        const current = runs.find((candidate) => candidate.id === runId);
-        if (current === undefined) return yield* finished;
+        const messageRunId = yield* readMessageRunId;
+        if (messageRunId == null) return yield* finished;
+        const { runs: messageRuns } = yield* threadManagement.getProjectThreadRecords(
+          thread,
+          ["runs"],
+          { runIds: [messageRunId] },
+        );
+        const baseRun = messageRuns.find((candidate) => candidate.id === messageRunId);
+        if (baseRun === undefined) return yield* finished;
+        // Only an ended run is continued, so a watch on a live one does not read every run.
+        const { run: current, resumed } = ThreadManagementService.isTerminalRunStatus(
+          baseRun.status,
+        )
+          ? followContinuation(baseRun, yield* readAllRuns)
+          : { run: baseRun, resumed: false };
+        const runId = current.id;
+        const isContinuation = runId !== messageRunId;
         // A declined steer, or one the turn ended without reading, requeues the message as its
         // own run; Send now moves it into the running turn.
         const movedToNewRun = Stream.merge(
@@ -1573,7 +1628,7 @@ export const layer = Layer.effect(
             ({ event }) =>
               (event.type === "run.created" || event.type === "run.updated") &&
               event.payload.userMessageId === messageId &&
-              event.payload.id !== runId,
+              event.payload.id !== messageRunId,
           ),
           Stream.runHead,
           Effect.as(null),
@@ -1583,7 +1638,8 @@ export const layer = Layer.effect(
         // succeeded with Queued cleared in between.
         if (!ThreadManagementService.isTerminalRunStatus(current.status)) {
           const changed = yield* markQueued(queued);
-          if ((!queued && (yield* clearHeldWarning)) || changed) yield* notifyChanged;
+          if ((!queued && (yield* clearHeldWarning(isContinuation))) || changed)
+            yield* notifyChanged;
         }
         const run = yield* Effect.raceFirst(
           threadManagement
@@ -1599,25 +1655,29 @@ export const layer = Layer.effect(
         if (run === null || queued || !ThreadManagementService.isTerminalRunStatus(run.status)) {
           continue;
         }
-        if ((yield* readMessageRunId) !== runId) continue;
+        if ((yield* readMessageRunId) !== messageRunId) continue;
+        if (run.id !== messageRunId && isUnsentCancelledRetry(run)) continue;
         // A message steered into another run's turn is settled only once its delivery is. A
         // late fallback moves it to its own run, which this watch then follows.
         let undelivered = false;
-        if (current.userMessageId !== messageId) {
-          yield* threadManagement.awaitActiveSteerDelivery(threadId, { messageId, runId });
+        if (baseRun.userMessageId !== messageId) {
+          yield* threadManagement.awaitActiveSteerDelivery(threadId, {
+            messageId,
+            runId: messageRunId,
+          });
           const beforeRead = yield* threadManagement.getThreadEventSequence(threadId);
-          // The steer's item stays on the run it was sent to, even after a restart continues it.
+          // The steer's item stays on the run it was sent to, even after a continuation runs.
           const { turnItems: unread } = yield* threadManagement.getProjectThreadRecords(
             thread,
             ["turnItems"],
             {
-              turnItemRunIds: [...new Set([runId, run.id])],
+              turnItemRunIds: [...new Set([messageRunId, runId, run.id])],
               turnItemTypes: ["user_message"],
               turnItemStatuses: ["pending"],
             },
           );
           // Checked after the read: a requeue that lands during it has already moved the message.
-          if ((yield* readMessageRunId) !== runId) continue;
+          if ((yield* readMessageRunId) !== messageRunId) continue;
           if (
             unread.some(
               (item) =>
@@ -1648,12 +1708,12 @@ export const layer = Layer.effect(
             const settled = yield* Effect.raceFirst(movedToNewRun, unreadSettled).pipe(
               Effect.timeoutOption("30 seconds"),
             );
-            if (Option.isSome(settled) || (yield* readMessageRunId) !== runId) continue;
+            if (Option.isSome(settled) || (yield* readMessageRunId) !== messageRunId) continue;
             undelivered = true;
           }
         }
         if (run.status === "completed" && !undelivered) {
-          const cleared = yield* clearHeldWarning;
+          const cleared = yield* clearHeldWarning(isContinuation || run.id !== messageRunId);
           // Read now, not at dispatch, so a switch during the turn applies. Unreadable settings keep
           // the task: deleting it cannot be undone, and the owner may have turned this off.
           const deleteSpent = yield* serverSettings.getSettings.pipe(
@@ -1685,11 +1745,14 @@ export const layer = Layer.effect(
           { turnItemRunId: run.id, turnItemTypes: ["error"], turnItemStatuses: ["failed"] },
         );
         const failure = latestRootProviderFailure(run, turnItems);
-        if (failure?.class === "usage_limit" && !undelivered) {
+        if (failure?.class === "usage_limit" && !undelivered && !resumed) {
           const { turnItems: sent } = yield* threadManagement.getProjectThreadRecords(
             thread,
             ["turnItems"],
-            { turnItemRunIds: [...new Set([runId, run.id])], turnItemTypes: ["user_message"] },
+            {
+              turnItemRunIds: [...new Set([messageRunId, runId, run.id])],
+              turnItemTypes: ["user_message"],
+            },
           );
           // A turn this prompt only joined belongs to the thread, which resumes it itself.
           // Postponing would claim that turn and send the prompt again.
@@ -1724,14 +1787,67 @@ export const layer = Layer.effect(
         // Clears Queued in the same write, so no read sees the run as succeeded meanwhile.
         const updated = yield* sql`
           UPDATE scheduled_tasks
-          SET last_run_status = 'failed', last_run_error = ${error}, last_run_queued = 0
+          SET last_run_status = 'failed', last_run_error = ${error}, last_run_queued = 0,
+              -- The watch can go on, but this occurrence no longer postpones or counts attempts.
+              pending_outcome_schedule_stamp = NULL, usage_limit_attempts = 0
           WHERE task_id = ${taskId} AND last_run_at = ${startedAtIso}
             AND pending_outcome_message_id = ${messageId}
             AND (last_run_status = 'succeeded'
-              OR (last_run_status = 'failed' AND last_run_error = ${HELD_OCCURRENCE_ERROR}))
+              OR (last_run_status = 'failed' AND last_run_error = ${HELD_OCCURRENCE_ERROR})
+              ${isContinuation || run.id !== messageRunId ? sql`OR (last_run_status = 'failed' AND last_run_error IS NOT ${error})` : sql``})
           RETURNING task_id
         `;
-        if (updated.length > 0) yield* notifyChanged;
+        if (updated.length > 0 || (yield* markQueued(false))) yield* notifyChanged;
+        // Usage-limit recovery continues the thread in a new run; keep following until it settles.
+        if (run.status === "failed" && !undelivered && failure?.class === "usage_limit") {
+          const waitFromSequence = yield* threadManagement.getThreadEventSequence(threadId);
+          const latestShell = yield* threadManagement.getThreadShell(threadId);
+          if (latestShell === null || latestShell.deletedAt !== null) return yield* finished;
+          const afterRuns = yield* readAllRuns;
+          const mergedRuns = afterRuns.some((c) => c.id === run.id)
+            ? afterRuns
+            : [...afterRuns, run];
+          if (followContinuation(run, mergedRuns).run.id !== run.id) continue;
+          if (latestExecutedRun(mergedRuns)?.id !== run.id) return yield* finished;
+          const chain = usageLimitContinuationChain(run, mergedRuns);
+          const chainItems =
+            chain.length <= 1
+              ? turnItems
+              : (yield* threadManagement.getProjectThreadRecords(thread, ["turnItems"], {
+                  turnItemRunIds: chain.map((c) => c.id),
+                  turnItemTypes: ["error"],
+                  turnItemStatuses: ["failed"],
+                })).turnItems;
+          const resetAt = usageLimitRecoveryResetAt(run, chain, chainItems);
+          const armed =
+            latestShell.limitRecovery?.runId === run.id &&
+            latestShell.limitRecovery.autoResume === true;
+          const graceAnchorMs =
+            resetAt !== null
+              ? Date.parse(resetAt)
+              : DateTime.toEpochMillis(run.completedAt ?? run.requestedAt);
+          const remainingGraceMs =
+            graceAnchorMs + MAX_OVERDUE_ARM_MS - (yield* Clock.currentTimeMillis);
+          if (armed || remainingGraceMs >= 0) {
+            yield* threadManagement
+              .streamStoredEventsFrom({ threadId, afterSequence: waitFromSequence })
+              .pipe(
+                Stream.filter(
+                  ({ event }) =>
+                    event.type === "thread.deleted" ||
+                    (event.type === "run.created" && event.payload.id !== run.id) ||
+                    (event.type === "run.updated" &&
+                      event.payload.id !== run.id &&
+                      event.payload.status !== "queued"),
+                ),
+                Stream.runHead,
+                Effect.timeoutOption(
+                  armed ? RUN_OUTCOME_WAIT_MS : Math.min(RUN_OUTCOME_WAIT_MS, remainingGraceMs + 1),
+                ),
+              );
+            continue;
+          }
+        }
         return yield* finished;
       }
     });

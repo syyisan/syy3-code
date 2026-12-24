@@ -255,18 +255,24 @@ export const make = Effect.gen(function* () {
           throttle = COMMAND_OUTPUT_FRAME_INTERVAL_MS;
           const tail = tails.get(key) ?? finished.get(key);
           if (settled !== undefined) {
+            const saved =
+              settled.savedOutputPath !== undefined
+                ? { savedOutputPath: settled.savedOutputPath }
+                : {};
             if (settled.output === undefined && tail !== undefined) {
               const formatted = formatTerminalOutput(tail);
               return {
                 kind: "replace",
                 text: formatted.text,
                 truncated: formatted.truncated,
+                ...saved,
                 running: false,
               };
             }
             return {
               kind: "replace",
               ...persistedCommandOutput(commandItemOutput(settled)),
+              ...saved,
               running: false,
             };
           }

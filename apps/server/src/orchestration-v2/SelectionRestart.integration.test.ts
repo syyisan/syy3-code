@@ -22,6 +22,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -291,6 +292,12 @@ function makeRestartAdapter(
   };
 }
 
+/** The update a run repeats once its checkpoint is saved. Before it, a new message still queues. */
+const isRunSaved = (event: OrchestrationV2DomainEvent) =>
+  event.type === "run.updated" &&
+  event.payload.status === "completed" &&
+  event.payload.checkpointId !== null;
+
 it.live("retries a failed selection restart session open before completing", () =>
   Effect.gen(function* () {
     const cwd = yield* checkpointWorkspace("selection-restart-lifecycle");
@@ -365,9 +372,7 @@ it.live("retries a failed selection restart session open before completing", () 
         })
         .pipe(
           Stream.map((stored) => stored.event),
-          Stream.filter(
-            (event) => event.type === "run.updated" && event.payload.status === "completed",
-          ),
+          Stream.filter(isRunSaved),
           Stream.take(1),
           Stream.runDrain,
           Effect.forkScoped,
@@ -874,6 +879,128 @@ it.live("Stop during a restart interrupts the turn the restart could not stop", 
   }),
 );
 
+it.live("Stop during a restart ends the work the interrupted turn left in its session", () =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("selection-restart-leftover");
+    const threadId = ThreadId.make("thread:selection-restart-leftover");
+    const state = yield* Ref.make<RestartAdapterState>({
+      activeTurn: null,
+      opened: [],
+      started: [],
+      closedSessionCount: 0,
+      failedReplacementOpen: false,
+    });
+    const base = makeRestartAdapter(state);
+    const stops = yield* Queue.unbounded<ProviderTurnId>();
+    const restarting = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+      ...base,
+      openSession: (input) =>
+        base.openSession(input).pipe(
+          Effect.map((session) => ({
+            ...session,
+            closeSessionOnStop: true as const,
+            startTurn: (turn: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+              turn.message.text === "first"
+                ? session.startTurn(turn)
+                : Deferred.succeed(restarting, undefined).pipe(
+                    Effect.andThen(Deferred.await(release)),
+                  ),
+            interruptTurn: (interrupt: ProviderAdapter.ProviderAdapterV2InterruptInput) =>
+              (interrupt.requestRuntimeRestart === true
+                ? Queue.offer(stops, interrupt.providerTurnId)
+                : Effect.void
+              ).pipe(Effect.andThen(session.interruptTurn(interrupt))),
+          })),
+        ),
+    };
+
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const running = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:selection-restart-leftover:create"),
+        threadId,
+        projectId: ProjectId.make("project:selection-restart-leftover"),
+        title: "Stop after steering",
+        modelSelection: initialSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: cwd,
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:selection-restart-leftover:first"),
+        threadId,
+        messageId: MessageId.make("message:selection-restart-leftover:first"),
+        text: "first",
+        attachments: [],
+        modelSelection: initialSelection,
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* worker.drain();
+      yield* Fiber.join(running);
+      const runId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id;
+
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:selection-restart-leftover:steer"),
+        threadId,
+        messageId: MessageId.make("message:selection-restart-leftover:steer"),
+        text: "Are you still going?",
+        attachments: [],
+        modelSelection: initialSelection,
+        dispatchMode: { type: "restart_active", targetRunId: runId },
+      });
+      const firstTurnId = (yield* orchestrator.getThreadProjection(threadId)).providerTurns[0]!.id;
+      yield* worker.drain().pipe(Effect.forkScoped);
+      yield* Deferred.await(restarting);
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).providerTurns.map(
+          (turn) => turn.status,
+        ),
+        ["interrupted"],
+      );
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("command:selection-restart-leftover:stop"),
+        threadId,
+        runId,
+      });
+      const stoppedTurn = yield* Effect.raceFirst(
+        Queue.take(stops),
+        worker.drain().pipe(Effect.as("none")),
+      );
+      assert.equal(stoppedTurn, firstTurnId);
+      yield* Deferred.succeed(release, undefined);
+    }).pipe(
+      Effect.provide(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "selection-restart-leftover" },
+          ProviderAdapterRegistry.layerSingle(adapter),
+        ),
+      ),
+    );
+  }),
+);
+
 it.live(
   "restarts the live session on a model change when a newer stopped session record exists",
   () =>
@@ -899,9 +1026,7 @@ it.live(
         const dispatch = (step: string, modelSelection: ModelSelection) =>
           Effect.gen(function* () {
             const terminal = yield* orchestrator.streamDomainEvents.pipe(
-              Stream.filter(
-                (event) => event.type === "run.updated" && event.payload.status === "completed",
-              ),
+              Stream.filter(isRunSaved),
               Stream.take(1),
               Stream.runDrain,
               Effect.forkScoped,
@@ -1134,7 +1259,7 @@ it.live.each(accountSwitchModes)(
               Stream.filter((event) =>
                 active && step === "first"
                   ? event.type === "provider-turn.updated" && event.payload.status === "running"
-                  : event.type === "run.updated" && event.payload.status === "completed",
+                  : isRunSaved(event),
               ),
               Stream.take(1),
               Stream.runDrain,
@@ -1323,9 +1448,7 @@ it.live("messages queued before and after another account compacts share one new
           Stream.runDrain,
           Effect.forkScoped({ startImmediately: true }),
         );
-      const runCompleted = saw(
-        (event) => event.type === "run.updated" && event.payload.status === "completed",
-      );
+      const runCompleted = saw(isRunSaved);
       const send = (
         text: string,
         modelSelection: ModelSelection,
