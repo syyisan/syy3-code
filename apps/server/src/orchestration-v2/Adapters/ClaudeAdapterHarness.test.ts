@@ -1,3 +1,4 @@
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { assert, describe, it } from "@effect/vitest";
 import {
   ClaudeSettings,
@@ -316,6 +317,59 @@ const yieldTicks = (ticks: number): Effect.Effect<void> =>
   });
 
 describe("ClaudeAdapterV2 with a scripted Claude", () => {
+  const subagentStarted = (input: {
+    readonly taskId: string;
+    readonly toolUseId?: string;
+    readonly description?: string;
+    readonly isBackgrounded?: boolean;
+    readonly spawnDepth?: number;
+    readonly prompt?: string;
+    readonly runId?: string;
+    readonly skipTranscript?: boolean;
+    readonly ambient?: boolean;
+  }) =>
+    F.taskStarted({
+      taskId: input.taskId,
+      ...(input.toolUseId === undefined ? {} : { toolUseId: input.toolUseId }),
+      description: input.description ?? "Audit recent commits",
+      subagentType: "general-purpose",
+      isBackgrounded: input.isBackgrounded ?? true,
+      taskType: "local_agent",
+      prompt: input.prompt ?? "Audit the last five commits.",
+      ...(input.spawnDepth === undefined ? {} : { spawnDepth: input.spawnDepth }),
+      ...(input.runId === undefined ? {} : { runId: input.runId }),
+      ...(input.skipTranscript === undefined ? {} : { skipTranscript: input.skipTranscript }),
+      ...(input.ambient === undefined ? {} : { ambient: input.ambient }),
+    });
+
+  const subagentAssistant = (input: {
+    readonly parentToolUseId: string;
+    readonly text?: string;
+    readonly bashToolUseId?: string;
+    readonly messageId?: string;
+    readonly model?: string;
+  }): ReadonlyArray<SDKMessage> => {
+    const frames: Array<SDKMessage> = [];
+    if (input.text !== undefined) {
+      frames.push(
+        F.assistantText(input.text, {
+          parentToolUseId: input.parentToolUseId,
+          ...(input.messageId === undefined ? {} : { messageId: input.messageId }),
+          ...(input.model === undefined ? {} : { model: input.model }),
+        }),
+      );
+    }
+    if (input.bashToolUseId !== undefined) {
+      frames.push(
+        F.assistantToolUse(
+          { id: input.bashToolUseId, name: "Bash", input: { command: "git log -5" } },
+          { parentToolUseId: input.parentToolUseId },
+        ),
+      );
+    }
+    return frames;
+  };
+
   it.effect.each(["no reply", "a reply"] as const)(
     "opens a run for the background work Claude reports as it resumes only with a reply (%s)",
     (wake) =>
@@ -387,6 +441,37 @@ describe("ClaudeAdapterV2 with a scripted Claude", () => {
       yield* h.finishTurn();
       assert.equal(h.claude.processCount(), 2);
       assert.lengthOf(h.continuationRequests, 0);
+      assert.isFalse(yield* h.hasPendingBackgroundWork);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("shows a background agent's work after its turn fails, then releases the process", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      const TASK_ID = "agent-after-failure";
+      const TOOL_USE_ID = "toolu-agent-after-failure";
+
+      yield* h.startTurn("Start an agent.");
+      yield* h.claude.emitAll([
+        subagentStarted({ taskId: TASK_ID, toolUseId: TOOL_USE_ID }),
+        F.result({ result: "API Error: 500", isError: true, terminalReason: "api_error" }),
+      ]);
+      const terminal = yield* h.awaitTerminal(1);
+      assert.equal(terminal.status, "failed");
+      if (terminal.status === "failed") assert.isTrue(terminal.childTurnsContinue);
+
+      yield* h.claude.emitAll(
+        subagentAssistant({ parentToolUseId: TOOL_USE_ID, text: "Still working." }),
+      );
+      yield* h.harness.awaitEventOf("message.updated", (e) => e.message.text === "Still working.");
+
+      // The agent finishes inside a user turn, which never drains the wake buffer.
+      yield* h.startTurn("Continue.");
+      yield* h.claude.emitAndWait(
+        F.taskNotification({ taskId: TASK_ID, toolUseId: TOOL_USE_ID, summary: "Audit done." }),
+      );
+      yield* h.finishTurn();
+      assert.equal(h.harness.eventsOf("subagent.updated").at(-1)?.subagent.status, "completed");
       assert.isFalse(yield* h.hasPendingBackgroundWork);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
