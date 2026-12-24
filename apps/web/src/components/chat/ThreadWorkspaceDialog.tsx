@@ -208,7 +208,7 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
                     <Radio value={project.id} />
                     <span className="min-w-0">
                       <span className="flex items-center gap-1.5 text-sm font-medium">
-                        <ProjectFavicon project={project} className="size-4" defer />
+                        <ProjectFavicon project={project} className="size-4 shrink-0" />
                         <span dir={textDirection(project.title)}>{project.title}</span>
                       </span>
                       <span className="block break-all font-mono text-xs text-muted-foreground">
