@@ -13,7 +13,8 @@ if it is missing, then starts Claude Code's own sign-in.
 - Sign-in happens at claude.ai in your browser. syy3code never asks for your Claude password.
 - **Another device**: claude.ai shows a code after you sign in. Paste it into syy3code.
 - **Sign-in method**: choose **Claude subscription** or **Anthropic Console**.
-- You can still run `claude auth login` yourself, or choose **Do it in a terminal instead**.
+- You can still run `claude auth login` yourself, or choose **Other ways to sign in**, then **Use a
+  terminal**.
 
 ## Separate accounts or configurations
 

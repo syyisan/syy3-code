@@ -41,6 +41,7 @@ syy3code supports, A to Z.
 
 Codex on another device shows a code instead: copy it, then enter it on the page that **Open**
 shows. **Other ways to sign in** lists other methods, such as an API key, and a terminal.
+A Codex that uses a ChatGPT account connection signs in under **Settings → Providers** instead.
 **Cancel** stops the agent's install or sign-in. Setting up an agent needs permission to manage
 providers on that computer.
 
