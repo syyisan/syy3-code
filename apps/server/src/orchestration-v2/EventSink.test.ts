@@ -230,7 +230,9 @@ it.effect("keeps usage reported after a turn settled over the run's older snapsh
       handoffIds: [],
       forkedFrom: null,
       contextUsage: { usedTokens: 22_468 },
-      nativeMetadata: null,
+      nativeMetadata: {
+        deliveredInstructions: { nativeThreadId: "late-usage-native", instructions: "digest" },
+      },
       createdAt: settledAt,
       updatedAt: settledAt,
     };
@@ -262,7 +264,8 @@ it.effect("keeps usage reported after a turn settled over the run's older snapsh
     });
     const at = (milliseconds: number) => DateTime.add(settledAt, { milliseconds });
     // The run snapshots the thread while active (t=0) and at its close (t=10), both with
-    // 22,468 tokens; the agent reports 22,521 at t=11; the run settles at t=15.
+    // 22,468 tokens; the agent reports 22,521 at t=11, after a compaction dropped T3's delivered
+    // instructions; the run settles at t=15.
     const runTurn = (name: string) => {
       const thread = { ...providerThread, id: ProviderThreadId.make(name) };
       const write = (id: string, payload: OrchestrationV2ProviderThread, fromRun: boolean) =>
@@ -270,7 +273,13 @@ it.effect("keeps usage reported after a turn settled over the run's older snapsh
       return {
         report: write(
           "report",
-          { ...thread, status: "idle", contextUsage: { usedTokens: 22_521 }, updatedAt: at(11) },
+          {
+            ...thread,
+            status: "idle",
+            contextUsage: { usedTokens: 22_521 },
+            nativeMetadata: null,
+            updatedAt: at(11),
+          },
           false,
         ),
         active: write("active", thread, true),
@@ -286,13 +295,11 @@ it.effect("keeps usage reported after a turn settled over the run's older snapsh
             ),
           ],
         }),
-        storedUsage: projections
+        stored: projections
           .getThreadRecords(threadId, ["providerThreads"])
           .pipe(
-            Effect.map(
-              ({ providerThreads }) =>
-                providerThreads.find((candidate) => candidate.id === thread.id)?.contextUsage
-                  ?.usedTokens,
+            Effect.map(({ providerThreads }) =>
+              providerThreads.find((candidate) => candidate.id === thread.id),
             ),
           ),
       };
@@ -304,7 +311,9 @@ it.effect("keeps usage reported after a turn settled over the run's older snapsh
     yield* reportFirst.active;
     yield* reportFirst.closing;
     yield* reportFirst.settle;
-    assert.equal(yield* reportFirst.storedUsage, 22_521);
+    const storedFirst = yield* reportFirst.stored;
+    assert.equal(storedFirst?.contextUsage?.usedTokens, 22_521);
+    assert.isUndefined(storedFirst?.nativeMetadata?.deliveredInstructions);
 
     // The run settles before the report is stored.
     const reportLast = runTurn("report-last");
@@ -312,7 +321,7 @@ it.effect("keeps usage reported after a turn settled over the run's older snapsh
     yield* reportLast.closing;
     yield* reportLast.settle;
     yield* reportLast.report;
-    assert.equal(yield* reportLast.storedUsage, 22_521);
+    assert.equal((yield* reportLast.stored)?.contextUsage?.usedTokens, 22_521);
 
     // A compaction resets usage in the closing snapshot, in the same tick as the run's last update.
     const compacted = runTurn("compacted");
@@ -332,7 +341,7 @@ it.effect("keeps usage reported after a turn settled over the run's older snapsh
       ],
     });
     yield* compacted.settle;
-    assert.isUndefined(yield* compacted.storedUsage);
+    assert.isUndefined((yield* compacted.stored)?.contextUsage?.usedTokens);
   }).pipe(Effect.provide(layer)),
 );
 

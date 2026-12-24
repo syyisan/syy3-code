@@ -3046,6 +3046,128 @@ describe("AcpAdapterV2", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.live("does not resend delivered instructions when the native session is reopened", () =>
+    Effect.gen(function* () {
+      type Runtime = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const selfInvocation = yield* resolveSelfInvocation();
+      const mockAgentPath = yield* bundledMockAgentPath;
+      const instanceId = ProviderInstanceId.make("acp-test-reopened-instructions");
+      const threadId = ThreadId.make("thread-acp-reopened-instructions");
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const now = yield* DateTime.now;
+      // Each open is a new adapter process: only the provider thread carries over.
+      const open = Effect.fnUntraced(function* (stored?: OrchestrationV2ProviderThread) {
+        let sessionUpdate: Parameters<Runtime["handleSessionUpdate"]>[0] | undefined;
+        const prompts: Array<string> = [];
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          selfInvocation,
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            supportsCompaction: true,
+            makeRuntime: makeMockRuntime({
+              childProcessSpawner,
+              mockAgentPath,
+              wrapRuntime: (runtime) => ({
+                ...runtime,
+                handleSessionUpdate: (handler) =>
+                  Effect.sync(() => {
+                    sessionUpdate = handler;
+                  }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
+                prompt: (payload) =>
+                  Effect.sync(() => {
+                    prompts.push(
+                      payload.prompt
+                        .map((block) => (block.type === "text" ? block.text : ""))
+                        .join("\n"),
+                    );
+                    return { stopReason: "end_turn" as const };
+                  }),
+              }),
+            }),
+          },
+        });
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-acp-reopened-instructions"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        yield* runtime.events.pipe(
+          Stream.runForEach((event) => Queue.offer(events, event)),
+          Effect.forkScoped,
+        );
+        const providerThread =
+          stored === undefined
+            ? yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy })
+            : yield* runtime.resumeThread({
+                providerThread: stored,
+                modelSelection,
+                runtimePolicy,
+              });
+        return {
+          turn: Effect.fnUntraced(function* (messageText: string, ordinal: number) {
+            yield* runtime.startTurn(
+              makeTurnInput({
+                threadId,
+                providerThread,
+                instanceId,
+                runtimePolicy,
+                now,
+                ordinal,
+                messageText,
+              }),
+            );
+            let latest = providerThread;
+            while (true) {
+              const event = yield* Queue.take(events);
+              if (event.type === "provider_thread.updated") latest = event.providerThread;
+              if (event.type === "turn.terminal") break;
+            }
+            return { prompt: prompts.at(-1) ?? "", providerThread: latest };
+          }),
+          compact: Effect.gen(function* () {
+            assert.isDefined(sessionUpdate);
+            yield* sessionUpdate({
+              sessionId: "mock-session-1",
+              update: {
+                sessionUpdate: "compaction_update",
+                compactionId: "compact-idle",
+                status: "completed",
+              },
+            });
+            while (true) {
+              const event = yield* Queue.take(events);
+              if (event.type === "provider_thread.updated" && event.sessionScoped === true)
+                return event.providerThread;
+            }
+          }),
+        };
+      });
+
+      const first = yield* (yield* open()).turn("Say hi", 1);
+      assert.include(first.prompt, "<t3_code_instructions>");
+      assert.include(first.prompt, "<runtime_info>");
+
+      const second = yield* (yield* open(first.providerThread)).turn("Say bye", 2);
+      assert.equal(second.prompt, "Say bye");
+
+      // A compaction before the reopened session's first prompt must survive the next reopen too.
+      const compacted = yield* (yield* open(second.providerThread)).compact;
+      const third = yield* (yield* open(compacted)).turn("Go on", 3);
+      assert.include(third.prompt, "<t3_code_instructions>");
+      assert.include(third.prompt, "<runtime_info>");
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
   it.live.each(["cancelled", "refusal", "error"] as const)(
     "reinjects ACP instructions after protocol compaction, during reinjection, prompt preparation, or while idle (%s)",
     (stopReason) =>
