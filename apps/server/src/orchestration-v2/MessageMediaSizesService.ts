@@ -28,6 +28,8 @@ import * as ProjectStore from "./ProjectStore.ts";
 
 // Later images in a reply that embeds more size themselves as their asset URLs arrive.
 const MESSAGE_MEDIA_SIZES_MAX = 32;
+// As in MARKDOWN_IMAGE_PATTERN.
+const DESTINATION_MAX_CHARS = 1024;
 const SCANNED_MAX_CHARS = 256 * 1024;
 const READ_DEADLINE = "2 seconds";
 
@@ -47,7 +49,7 @@ function* imageDestinations(markdown: string): Generator<string> {
   for (const tag of text.matchAll(HTML_IMAGE_PATTERN)) {
     const source = HTML_SOURCE_PATTERN.exec(tag[1]!);
     const destination = source?.[1] ?? source?.[2] ?? source?.[3];
-    if (destination) yield destination;
+    if (destination && destination.length <= DESTINATION_MAX_CHARS) yield destination;
   }
 }
 
@@ -164,6 +166,8 @@ export const make = Effect.gen(function* () {
       if (workspaceRoot === null) return;
       // Opening a file cannot be interrupted, so the read is detached and only its wait times out.
       const read = yield* withMediaSizes(event.payload, workspaceRoot).pipe(
+        // Interrupting only drops the wait for a file operation, which would free the permit early.
+        Effect.uninterruptible,
         reading.withPermits(1),
         Effect.forkDetach,
       );

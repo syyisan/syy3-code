@@ -18,6 +18,7 @@ import {
 import { markdownImageSizeKey } from "@t3tools/shared/markdownLinks";
 import { chatMarkdownImageSources } from "@t3tools/shared/markdownPipeline";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { vi } from "vite-plus/test";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -37,6 +38,18 @@ import * as MessageMediaSizesService from "./MessageMediaSizesService.ts";
 import { messageImageFiles } from "./MessageMediaSizesService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+
+const disk = vi.hoisted(() => ({
+  beforeLstat: undefined as ((file: string) => Promise<void> | undefined) | undefined,
+}));
+vi.mock(import("node:fs/promises"), async (original) => {
+  const actual = await original();
+  const lstat = async (...args: Parameters<typeof actual.lstat>) => {
+    await disk.beforeLstat?.(String(args[0]));
+    return actual.lstat(...args);
+  };
+  return { ...actual, lstat: lstat as typeof actual.lstat };
+});
 
 const PNG_3X2 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==",
@@ -156,7 +169,6 @@ const setup = Effect.gen(function* () {
   const lookups = yield* Queue.unbounded<string>();
   const holds = new Map<string, Deferred.Deferred<void>>();
   const service = yield* MessageMediaSizesService.make;
-  // A stalled open cannot be interrupted, so neither can the held lookup.
   const held = FileSystem.FileSystem.of({
     ...fileSystem,
     realPath: (file) =>
@@ -168,7 +180,6 @@ const setup = Effect.gen(function* () {
           }),
         ),
         Effect.andThen(fileSystem.realPath(file)),
-        Effect.uninterruptible,
       ),
   });
   const added = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
@@ -220,6 +231,8 @@ it("finds the usual image spellings under the keys the renderer looks up", () =>
     .map(markdownImageSizeKey)
     .filter((key) => !/notes|https/.test(key));
   assert.lengthOf(rendered, 7);
+  const long = "a".repeat(2_000);
+  assert.equal(messageImageFiles(`<img src="${long}.png"> ![x](${long}.png)`, "/repo").size, 0);
   assert.sameMembers([...messageImageFiles(markdown, "/repo").keys()], rendered);
 });
 
@@ -304,6 +317,63 @@ it.effect("starts no second read while one is stuck past its deadline", () =>
     yield* Deferred.succeed(release, undefined);
     yield* Queue.take(t.added);
     assert.equal(yield* Queue.take(t.lookups), second);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("keeps one folder check at a time when the disk stops answering", () =>
+  Effect.gen(function* () {
+    const t = yield* setup;
+    const names = ["one.png", "two.png", "three.png"];
+    for (const name of names) yield* t.fileSystem.writeFile(t.path.join(t.root, name), PNG_3X2);
+    const started = yield* Queue.unbounded<string>();
+    const answer = Promise.withResolvers<void>();
+    disk.beforeLstat = (file) => {
+      if (!names.includes(t.path.basename(file))) return undefined;
+      Queue.offerUnsafe(started, file);
+      return answer.promise;
+    };
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        disk.beforeLstat = undefined;
+        answer.resolve();
+      }),
+    );
+    for (const name of names) yield* t.store(reply(threadA, name, `![a](./${name})`));
+    assert.equal(yield* Queue.take(started), t.path.join(t.root, "one.png"));
+    for (const _ of names) {
+      yield* TestClock.adjust("2 seconds");
+      // Far more disk round trips than a second check needs to reach its first image.
+      for (let trip = 0; trip < 60; trip += 1) yield* t.fileSystem.stat(t.image);
+      assert.isTrue(Option.isNone(yield* Queue.poll(started)));
+    }
+
+    answer.resolve();
+    yield* t.store(reply(threadB, "after", "![shot](./shot.png)"));
+    let last = yield* Queue.take(t.added);
+    while (last.threadId !== threadB) last = yield* Queue.take(t.added);
+    assert.isUndefined(sizesOf(yield* t.read(reply(threadA, "one.png", ""))));
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("refuses an image whose folder is swapped for a link after the check", () =>
+  Effect.gen(function* () {
+    const t = yield* setup;
+    const at = (...names: string[]) => t.path.join(t.root, ...names);
+    for (const folder of ["dir", "elsewhere"]) {
+      yield* t.fileSystem.makeDirectory(at(folder));
+      yield* t.fileSystem.writeFile(at(folder, "a.png"), PNG_3X2);
+    }
+    const release = yield* Deferred.make<void>();
+    t.holds.set(at("dir", "a.png"), release);
+    const swapped = reply(threadA, "swapped", "![a](./dir/a.png)");
+    yield* t.store(swapped);
+    assert.equal(yield* Queue.take(t.lookups), at("dir", "a.png"));
+    yield* t.fileSystem.remove(at("dir"), { recursive: true });
+    yield* t.fileSystem.symlink(at("elsewhere"), at("dir"));
+    yield* Deferred.succeed(release, undefined);
+    yield* t.store(reply(threadB, "after", "![shot](./shot.png)"));
+    assert.equal((yield* Queue.take(t.added)).threadId, threadB);
+    assert.isUndefined(sizesOf(yield* t.read(swapped)));
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 

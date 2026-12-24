@@ -578,7 +578,9 @@ export const readLocalImageDimensions = Effect.fn("AssetAccess.readLocalImageDim
     );
     if (inside === null) return null;
     const finalized = yield* finalizeAbsoluteMediaFileAsset({
-      requestedPath,
+      requestedPath: inside,
+      // Refuses a file swapped for a link since the check, before opening it.
+      expectedCanonicalPath: inside,
       // As for a client's request, the project root only vouches for a network path.
       workspaceRoot: isNetworkPath(input.path) ? input.workspaceRoot : undefined,
       resource: { _tag: "media-file", threadId: input.threadId, path: input.path },

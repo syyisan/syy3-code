@@ -25,6 +25,12 @@ it.layer(NodeServices.layer)("realPathWithinRoots", (it) => {
       // Ends inside the root, but only by passing through a folder outside it.
       yield* fs.symlink(at("work", "a.png"), at("outside", "back.png"));
       yield* fs.symlink(at("outside", "back.png"), at("work", "round.png"));
+      // The system follows `out` before `..`, which leaves the root; `work/a.png` is a decoy.
+      yield* fs.symlink("out/../a.png", at("work", "up.png"));
+      yield* fs.symlink(`${at("work")}/out/../a.png`, at("work", "up-absolute.png"));
+      yield* fs.symlink("to-temp/../temp/a.png", at("work", "via-temp.png"));
+      yield* fs.symlink("../temp/a.png", at("work", "sibling.png"));
+      yield* fs.symlink("../outside/../work/a.png", at("work", "past-outside.png"));
       yield* fs.symlink("loop.png", at("work", "loop.png"));
 
       const resolve = (target: string, work = at("work")) =>
@@ -32,6 +38,8 @@ it.layer(NodeServices.layer)("realPathWithinRoots", (it) => {
       assert.equal(yield* resolve(at("work", "a.png")), at("work", "a.png"));
       assert.equal(yield* resolve(at("work", "same.png")), at("work", "a.png"));
       assert.equal(yield* resolve(at("work", "to-temp", "a.png")), at("temp", "a.png"));
+      assert.equal(yield* resolve(at("work", "via-temp.png")), at("temp", "a.png"));
+      assert.equal(yield* resolve(at("work", "sibling.png")), at("temp", "a.png"));
       assert.equal(yield* resolve(at("alias", "a.png"), at("alias")), at("work", "a.png"));
       assert.equal(yield* resolve(at("work", "a.png"), at("alias")), at("work", "a.png"));
       for (const refused of [
@@ -41,6 +49,9 @@ it.layer(NodeServices.layer)("realPathWithinRoots", (it) => {
         at("work", "out.png"),
         at("work", "out", "a.png"),
         at("work", "round.png"),
+        at("work", "up.png"),
+        at("work", "up-absolute.png"),
+        at("work", "past-outside.png"),
         at("work", "loop.png"),
         at("work", "missing.png"),
       ]) {
