@@ -31,6 +31,7 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as DesktopAppIdentity from "./DesktopAppIdentity.ts";
 import * as DesktopCliCommand from "./DesktopCliCommand.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
+import * as DesktopLinuxLauncherEntry from "./DesktopLinuxLauncherEntry.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
 import * as DesktopShutdown from "./DesktopShutdown.ts";
 
@@ -320,6 +321,7 @@ export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const appIdentity = yield* DesktopAppIdentity.DesktopAppIdentity;
   const cliCommand = yield* DesktopCliCommand.DesktopCliCommand;
+  const launcherEntry = yield* DesktopLinuxLauncherEntry.DesktopLinuxLauncherEntry;
   const backendPool = yield* DesktopBackendPool.DesktopBackendPool;
   const shutdown = yield* DesktopShutdown.DesktopShutdown;
   const electronApp = yield* ElectronApp.ElectronApp;
@@ -391,6 +393,11 @@ export const make = Effect.gen(function* () {
       if (yield* exists(candidate)) {
         existingPaths.push(candidate);
       }
+    }
+
+    const launcher = yield* launcherEntry.state;
+    if (launcher.entryPath !== null && launcher.opensOtherApp === null) {
+      existingPaths.push(launcher.entryPath);
     }
 
     let hasBackgroundService = false;
