@@ -39,8 +39,10 @@ export class WorktreeRecreateError extends Schema.TaggedError<WorktreeRecreateEr
   },
 ) {
   override get message(): string {
-    const reason = isBranchHeldByWorktreeError(this.cause) ? ` ${this.cause.message}` : "";
-    return `Could not recreate the worktree for branch '${this.branch}' at ${this.worktreePath}.${reason}`;
+    const reason = isBranchHeldByWorktreeError(this.cause)
+      ? this.cause.message
+      : TaskFolders.taskFolderRefusal(this.cause);
+    return `Could not recreate the worktree for branch '${this.branch}' at ${this.worktreePath}.${reason === undefined ? "" : ` ${reason}`}`;
   }
 }
 

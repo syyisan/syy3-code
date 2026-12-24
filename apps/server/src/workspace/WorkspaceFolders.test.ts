@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -13,11 +14,17 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import * as WorkspaceFolders from "./WorkspaceFolders.ts";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFSP>();
+  return { ...actual, lstat: vi.fn(actual.lstat) };
+});
 
 const isWithin = (path: Path.Path, root: string, target: string) => {
   const relative = path.relative(root, target);
@@ -593,6 +600,40 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
           Effect.provideService(HostProcess.Platform, "win32"),
         );
         assert.deepEqual(followed, []);
+      }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "looks at nothing inside a listed folder that links onto another share",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const workspaceRoot = yield* makeTempDir;
+        const outside = yield* makeTempDir;
+        const linked = path.join(workspaceRoot, "linked");
+        yield* fs.makeDirectory(path.join(outside, ".git"));
+        yield* fs.symlink(`/${outside}`, linked);
+        yield* fs.writeFileString(
+          path.join(workspaceRoot, "team.code-workspace"),
+          JSON.stringify({ folders: [{ path: "linked" }] }),
+        );
+        const lstat = vi.mocked(NodeFSP.lstat).mockClear();
+
+        const scanned = yield* Effect.gen(function* () {
+          return yield* (yield* WorkspaceFolders.WorkspaceFolders).scan({ workspaceRoot });
+        }).pipe(
+          Effect.provide(layerFor({ workspaceRoot, trackedFolders: [] })),
+          Effect.provideService(HostProcess.Platform, "win32"),
+        );
+
+        assert.deepEqual(scanned.folders, []);
+        const looked = lstat.mock.calls.map(([target]) => String(target));
+        assert.include(looked, linked);
+        assert.deepEqual(
+          looked.filter((target) => target.startsWith(`${linked}/`)),
+          [],
+        );
       }),
   );
 

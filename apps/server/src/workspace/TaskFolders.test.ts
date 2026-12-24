@@ -738,6 +738,103 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
 );
 
 it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "restores a repository whose own .git links onto another share",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository } = yield* fixture;
+        state.workspaceRoot = path.join(tmp, "shop");
+        const api = yield* repository("shop/api");
+        state.trackedFolders = tracked(api);
+        const { taskFolder } = yield* create("feature");
+        const checkout = path.join(taskFolder.root, "api");
+        yield* fileSystem.rename(path.join(api, ".git"), path.join(tmp, "api-git"));
+        yield* fileSystem.symlink(`/${tmp}/api-git`, path.join(api, ".git"));
+        const recreated: Array<string> = [];
+        const restore = (yield* TaskFolders.TaskFolders)
+          .restore({
+            taskFolder,
+            branch: "feature",
+            projectCommands: "permitted",
+            recreate: ({ worktreePath }) => Effect.sync(() => void recreated.push(worktreePath)),
+          })
+          .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+
+        yield* restore;
+        assert.deepEqual(recreated, []);
+
+        yield* fileSystem.remove(checkout, { recursive: true });
+        yield* restore;
+        assert.deepEqual(recreated, [checkout]);
+      }),
+    ),
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "reads .gitmodules of a repository it cannot look into, but not through a link to a share",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository } = yield* fixture;
+        state.workspaceRoot = path.join(tmp, "work");
+        const shop = yield* repository("work/shop");
+        const lib = yield* repository("work/shop/vendor/lib");
+        state.trackedFolders = tracked(shop, lib);
+        const modules = path.join(shop, ".gitmodules");
+        yield* fileSystem.writeFileString(modules, '[submodule "lib"]\n\tpath = vendor/lib\n');
+        const repositories = Effect.gen(function* () {
+          const plan = yield* (yield* TaskFolders.TaskFolders).plan({ projectId });
+          return plan?.trackedRepositories ?? [];
+        }).pipe(Effect.provideService(HostProcess.Platform, "win32"));
+        assert.deepEqual(yield* repositories, [shop]);
+
+        const git = path.join(shop, ".git");
+        yield* fileSystem.rename(git, path.join(tmp, "shop-git"));
+        yield* fileSystem.symlink(`/${tmp}/shop-git`, git);
+        assert.deepEqual(yield* repositories, []);
+
+        yield* fileSystem.rename(modules, path.join(tmp, "shop-modules"));
+        yield* fileSystem.symlink(`/${tmp}/shop-modules`, modules);
+        assert.deepEqual(yield* repositories, [lib]);
+      }),
+    ),
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "never unlinks the .git of a folder it cannot look into",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository } = yield* fixture;
+        state.workspaceRoot = yield* repository("shop");
+        state.trackedFolders = tracked(yield* repository("api"));
+        const { taskFolder } = yield* create("feature");
+        const link = path.join(taskFolder.root, "extra", ".git");
+        yield* fileSystem.makeDirectory(path.dirname(link));
+        yield* fileSystem.makeDirectory(path.join(tmp, "extra-git"));
+        yield* fileSystem.writeFileString(path.join(tmp, "extra-git", "HEAD"), "");
+        yield* fileSystem.symlink(`/${tmp}/extra-git`, link);
+
+        // Without `keepLocalWork`, nothing looks at the rest of the folder before the unlinking.
+        const { kept } = yield* (yield* TaskFolders.TaskFolders)
+          .remove({
+            root: taskFolder.root,
+            force: false,
+            forget: true,
+            projectCommands: "permitted",
+          })
+          .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+
+        assert.isTrue(yield* fileSystem.exists(link));
+        assert.deepEqual(
+          kept.map((entry) => entry.path),
+          [taskFolder.root],
+        );
+      }),
+    ),
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "keeps a checkout whose submodule cannot be looked at",
   () =>
     withState(() =>

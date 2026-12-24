@@ -316,6 +316,9 @@ export class TaskFolders extends Context.Service<
 >()("t3/workspace/TaskFolders") {}
 
 const isTaskFolderError = Schema.is(TaskFolderError);
+/** Why a task folder operation refused, or undefined for a failure that may carry raw Git output. */
+export const taskFolderRefusal = (error: unknown) =>
+  isTaskFolderError(error) && error.cause === undefined ? error.detail : undefined;
 
 /**
  * A caller's answer for who asked. Whether a person approved the command's text and whether
@@ -526,7 +529,7 @@ const make = Effect.gen(function* () {
       owner !== path.dirname(owner);
       owner = path.dirname(owner)
     ) {
-      if (!(yield* isRepository(owner))) continue;
+      if (!(yield* mayBeRepository(owner))) continue;
       const declared = (yield* leadsToShare(owner, ".gitmodules"))
         ? ""
         : yield* fileSystem
@@ -678,7 +681,6 @@ const make = Effect.gen(function* () {
 
   /** Where a folder's `.git` file points, or null when `.git` is no file to be read. */
   const gitDirPointer = Effect.fnUntraced(function* (folder: string) {
-    if (yield* leadsToShare(folder, ".git")) return null;
     const pointer = yield* fileSystem
       .readFileString(path.join(folder, ".git"))
       .pipe(Effect.orElseSucceed(() => ""));
@@ -686,12 +688,10 @@ const make = Effect.gen(function* () {
     return gitDir === undefined ? null : path.resolve(yield* real(folder), gitDir);
   });
   // A repository that is itself a linked worktree registers worktrees under the Git dir it shares.
+  // Its `.git` is trusted wherever it leads: the project has the repository, and Git follows it.
   const realCommonGitDir = Effect.fnUntraced(function* (repositoryPath: string) {
     const gitDir = yield* gitDirPointer(repositoryPath);
-    if (gitDir === null) {
-      const own = path.join(repositoryPath, ".git");
-      return (yield* leadsToShare(repositoryPath, ".git")) ? own : yield* real(own);
-    }
+    if (gitDir === null) return yield* real(path.join(repositoryPath, ".git"));
     const common = (yield* fileSystem
       .readFileString(path.join(gitDir, "commondir"))
       .pipe(Effect.orElseSucceed(() => ""))).trim();
@@ -702,6 +702,7 @@ const make = Effect.gen(function* () {
   // rename: a worktree linked to the repository, on the thread's branch. Null when it is.
   /** The checkout's own Git directory when it is a worktree linked to its repository. */
   const linkedGitDir = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
+    if (yield* leadsToShare(checkout.worktreePath, ".git")) return null;
     const resolved = yield* gitDirPointer(checkout.worktreePath);
     if (resolved === null) return null;
     const realResolved = yield* real(resolved);
