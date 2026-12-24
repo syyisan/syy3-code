@@ -6,6 +6,8 @@ import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import { VcsCheckpointStorageError } from "@t3tools/contracts";
+
 import type * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
@@ -19,6 +21,10 @@ const DIRECTORY = "t3-checkpoint-indexes";
 const IDLE_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_INDEXES = 32;
 const LIST_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+// A listing grows with the workspace, not the change, so Git is asked about parts of this size.
+const LISTING_PART_BYTES = 4 * 1024 * 1024;
+// About 300,000 files. A longer listing rebuilds the index instead of filling the server's memory.
+const LISTING_MAX_BYTES = 64 * 1024 * 1024;
 
 const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
 
@@ -175,6 +181,82 @@ export const make = (
     },
   );
 
+  /** Whether a capture stages a path, given from the working-tree root. Undefined to rebuild. */
+  const stagedPaths = (input: {
+    readonly prefix: string;
+    readonly excludePaths: ReadonlyArray<string>;
+  }) => {
+    const excluded = input.excludePaths.map(
+      (entry) => `${input.prefix}${entry.replace(/^\.\//, "").replace(/\/+$/, "")}`,
+    );
+    if (excluded.some((entry) => entry === input.prefix || /(?:^|\/)\.\.(?:\/|$)/.test(entry))) {
+      return undefined;
+    }
+    return (entryPath: string) =>
+      entryPath.startsWith(input.prefix) &&
+      !excluded.some((entry) => entryPath === entry || entryPath.startsWith(`${entry}/`));
+  };
+
+  /**
+   * Of captured paths HEAD lacks, the ones a rebuilt index would leave out: unstaged paths that
+   * are now ignored, and paths inside a directory that became a repository. Undefined when Git
+   * cannot say.
+   */
+  const noLongerStaged = Effect.fnUntraced(function* (
+    topLevel: string,
+    paths: ReadonlyArray<string>,
+  ) {
+    // ./ avoids leading : pathspec magic; check-ignore rejects --literal-pathspecs.
+    const stdin = paths.map((entryPath) => `./${entryPath}\0`).join("");
+    const ignored = yield* execute({
+      operation,
+      cwd: topLevel,
+      args: ["check-ignore", "-z", "--stdin"],
+      stdin,
+      allowNonZeroExit: true,
+      maxOutputBytes: Buffer.byteLength(stdin),
+      outputMode: "error",
+    });
+    if (ignored.exitCode > 1) return undefined;
+    const ignoredPaths = new Set(
+      ignored.stdout.split("\0").map((entryPath) => entryPath.replace(/^\.\//, "")),
+    );
+    const directories = new Set<string>();
+    for (const entryPath of paths) {
+      for (
+        let end = entryPath.lastIndexOf("/");
+        end > 0 && !directories.has(entryPath.slice(0, end));
+        end = entryPath.lastIndexOf("/", end - 1)
+      ) {
+        directories.add(entryPath.slice(0, end));
+      }
+    }
+    const repositories = new Set<string>();
+    yield* Effect.forEach(
+      directories,
+      (directory) =>
+        fileSystem.exists(path.join(topLevel, directory, ".git")).pipe(
+          Effect.map((exists) => {
+            if (exists) repositories.add(directory);
+          }),
+        ),
+      { concurrency: 64, discard: true },
+    );
+    const insideRepository = (entryPath: string) => {
+      for (
+        let end = entryPath.lastIndexOf("/");
+        end > 0;
+        end = entryPath.lastIndexOf("/", end - 1)
+      ) {
+        if (repositories.has(entryPath.slice(0, end))) return true;
+      }
+      return false;
+    };
+    return new Set(
+      paths.filter((entryPath) => ignoredPaths.has(entryPath) || insideRepository(entryPath)),
+    );
+  });
+
   /**
    * Of captured paths HEAD lacks, the ones no longer spelled as on disk. Where the filesystem
    * ignores case or Unicode normalization, `git add -A` matches a renamed file to the kept entry
@@ -263,10 +345,10 @@ export const make = (
   });
 
   /**
-   * Moves the scope's index to `indexFile` and makes it hold exactly what a rebuilt index would
-   * before `git add`: HEAD outside the staged pathspec and for changed gitlinks, and otherwise
-   * every captured path `git add -A` would still stage.
-   * Returns the tree it held, or undefined to rebuild.
+   * Links the scope's index to `indexFile` and makes it
+   * hold what a rebuilt index would before `git add`: HEAD outside the staged pathspec and for
+   * changed gitlinks, and otherwise every captured path `git add -A` would still stage.
+   * Returns the saved tree, or undefined to rebuild.
    */
   const claim = Effect.fn("GitVcsDriver.checkpoints.claimCaptureIndex")(
     function* (input: {
@@ -280,34 +362,27 @@ export const make = (
       readonly env: NodeJS.ProcessEnv;
       readonly indexConfig: ReadonlyArray<string>;
     }) {
-      const metaFile = path.join(input.location.directory, "meta.json");
-      const raw = yield* fileSystem.readFileString(metaFile);
-      // Claimed before use: a capture that fails from here on leaves nothing to trust.
-      yield* fileSystem.remove(metaFile);
-      const meta = yield* decodeMeta(raw);
-      // A rename keeps the index's timestamp, which Git's racy-entry check depends on.
-      yield* fileSystem.rename(
-        path.join(input.location.directory, `index.${meta.tree}`),
-        input.indexFile,
-      );
+      const { location } = input;
+      const metaFile = path.join(location.directory, "meta.json");
+      const meta = yield* decodeMeta(yield* fileSystem.readFileString(metaFile));
       if (
-        meta.scope !== input.location.scope ||
-        meta.cwd !== input.location.cwd ||
+        meta.scope !== location.scope ||
+        meta.cwd !== location.cwd ||
         meta.fingerprint !== input.fingerprint
       ) {
         return undefined;
       }
-      const excluded = input.excludePaths.map(
-        (entry) => `${input.prefix}${entry.replace(/^\.\//, "").replace(/\/+$/, "")}`,
-      );
-      if (excluded.some((entry) => entry === input.prefix || /(?:^|\/)\.\.(?:\/|$)/.test(entry))) {
-        return undefined;
-      }
-      const staged = (entryPath: string) =>
-        entryPath.startsWith(input.prefix) &&
-        !excluded.some((entry) => entryPath === entry || entryPath.startsWith(`${entry}/`));
+      // The saved index stays until `save` replaces it, so a failed or killed capture costs the
+      // next one nothing. Git replaces an index instead of writing into it, and a link keeps the
+      // timestamp its racy-entry check depends on.
+      yield* fileSystem.link(path.join(location.directory, `index.${meta.tree}`), input.indexFile);
+      const staged = stagedPaths(input);
+      if (staged === undefined) return undefined;
 
-      const diff = yield* execute({
+      // Read from stdout: Git exits 0 when `--output` runs out of disk and leaves a cut file.
+      const chunks: Uint8Array[] = [];
+      let listingBytes = 0;
+      yield* execute({
         operation,
         cwd: input.topLevel,
         args: [
@@ -320,141 +395,128 @@ export const make = (
           meta.tree,
           input.head,
         ],
-        maxOutputBytes: LIST_MAX_OUTPUT_BYTES,
-        outputMode: "error",
+        maxOutputBytes: 4_096,
+        outputMode: "truncate",
+        onStdoutChunk: (chunk) => {
+          listingBytes += chunk.length;
+          if (listingBytes <= LISTING_MAX_BYTES) chunks.push(chunk);
+          else chunks.length = 0;
+        },
       });
-      // Records are ":<old mode> <new mode> <old oid> <new oid> <status> NUL <path> NUL".
-      const fields = diff.stdout.split("\0");
-      const updates: string[] = [];
-      const candidates: Array<{ path: string; oid: string }> = [];
-      const kept = new Set<string>();
-      for (let field = 0; field + 1 < fields.length; field += 2) {
-        const [oldMode = "", newMode = "", oldOid = "", newOid = ""] =
-          fields[field]!.slice(1).split(" ");
-        const entryPath = fields[field + 1]!;
-        // U+FFFD marks a name that is not UTF-8 and so cannot be fed back to Git from here.
-        if (entryPath.includes("�")) return undefined;
-        if (
-          !staged(entryPath) ||
-          oldMode === "000000" ||
-          // add -A leaves an unpopulated submodule's entry as it finds it, and runs git status
-          // inside a nested checkout whose gitlink HEAD lacks.
-          oldMode === "160000" ||
-          newMode === "160000"
-        ) {
-          // HEAD's entry, as a rebuilt index holds it; add -A then decides as it would there.
-          updates.push(
-            newMode === "000000"
-              ? `0 ${oldOid}\t${entryPath}`
-              : `${newMode} ${newOid}\t${entryPath}`,
-          );
-        } else if (newMode === "000000") {
-          candidates.push({ path: entryPath, oid: oldOid });
-        } else {
-          kept.add(oldOid);
+      if (listingBytes > LISTING_MAX_BYTES) return undefined;
+      const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+      let pending = "";
+      while (chunks.length > 0) {
+        let part = pending;
+        while (chunks.length > 0 && part.length < LISTING_PART_BYTES) {
+          part += decoder.decode(chunks.shift(), { stream: true });
         }
-      }
-
-      if (candidates.length > 0) {
-        // Paths HEAD lacks are untracked to a rebuilt index: add -A skips them once ignored,
-        // unless the user staged them, and stages a directory that became a repository as one
-        // gitlink.
-        // ./ avoids leading : pathspec magic; check-ignore rejects --literal-pathspecs.
-        const stdin = candidates.map((entry) => `./${entry.path}\0`).join("");
-        const ignored = yield* execute({
-          operation,
-          cwd: input.topLevel,
-          args: ["check-ignore", "-z", "--stdin"],
-          stdin,
-          allowNonZeroExit: true,
-          maxOutputBytes: Buffer.byteLength(stdin),
-          outputMode: "error",
-        });
-        if (ignored.exitCode > 1) return undefined;
-        const ignoredPaths = new Set(
-          ignored.stdout.split("\0").map((entryPath) => entryPath.replace(/^\.\//, "")),
-        );
-        const directories = new Set<string>();
-        for (const entry of candidates) {
-          for (
-            let end = entry.path.lastIndexOf("/");
-            end > 0 && !directories.has(entry.path.slice(0, end));
-            end = entry.path.lastIndexOf("/", end - 1)
-          ) {
-            directories.add(entry.path.slice(0, end));
-          }
-        }
-        const repositories = new Set<string>();
-        yield* Effect.forEach(
-          directories,
-          (directory) =>
-            fileSystem.exists(path.join(input.topLevel, directory, ".git")).pipe(
-              Effect.map((exists) => {
-                if (exists) repositories.add(directory);
-              }),
-            ),
-          { concurrency: 64, discard: true },
-        );
-        const insideRepository = (entryPath: string) => {
-          for (
-            let end = entryPath.lastIndexOf("/");
-            end > 0;
-            end = entryPath.lastIndexOf("/", end - 1)
-          ) {
-            if (repositories.has(entryPath.slice(0, end))) return true;
-          }
-          return false;
-        };
-        const renamed = yield* respelled(
-          input.topLevel,
-          candidates.map((entry) => entry.path),
-          input.fingerprint,
-          input.head,
-        );
-        for (const entry of candidates) {
+        const fields = part.split("\0");
+        const complete = fields.length - 1 - ((fields.length - 1) % 2);
+        pending = fields.slice(complete).join("\0");
+        // Records are ":<old mode> <new mode> <old oid> <new oid> <status> NUL <path> NUL".
+        const updates: string[] = [];
+        const candidates: Array<{ path: string; oid: string }> = [];
+        const kept = new Set<string>();
+        for (let field = 0; field < complete; field += 2) {
+          const [oldMode = "", newMode = "", oldOid = "", newOid = ""] =
+            fields[field]!.slice(1).split(" ");
+          const entryPath = fields[field + 1]!;
+          // U+FFFD marks a name that is not UTF-8 and so cannot be fed back to Git from here.
+          if (entryPath.includes("�")) return undefined;
           if (
-            ignoredPaths.has(entry.path) ||
-            insideRepository(entry.path) ||
-            renamed.has(entry.path)
+            !staged(entryPath) ||
+            oldMode === "000000" ||
+            // add -A leaves an unpopulated submodule's entry as it finds it, and runs git status
+            // inside a nested checkout whose gitlink HEAD lacks.
+            oldMode === "160000" ||
+            newMode === "160000"
           ) {
-            updates.push(`0 ${entry.oid}\t${entry.path}`);
+            // HEAD's entry, as a rebuilt index holds it; add -A then decides as it would there.
+            updates.push(
+              newMode === "000000"
+                ? `0 ${oldOid}\t${entryPath}`
+                : `${newMode} ${newOid}\t${entryPath}`,
+            );
+          } else if (newMode === "000000") {
+            candidates.push({ path: entryPath, oid: oldOid });
           } else {
-            kept.add(entry.oid);
+            kept.add(oldOid);
           }
         }
-      }
 
-      if (kept.size > 0) {
-        // Only refs keep objects from gc; a blob whose checkpoint was deleted may be gone.
-        const objects = yield* execute({
-          operation,
-          cwd: input.topLevel,
-          args: ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
-          stdin: `${[...kept].join("\n")}\n`,
-          maxOutputBytes: kept.size * 128,
-          outputMode: "error",
-        });
-        const present = new Set(objects.stdout.split("\n"));
-        for (const oid of kept) if (!present.has(`${oid} blob`)) return undefined;
-      }
+        if (candidates.length > 0) {
+          const candidatePaths = candidates.map((entry) => entry.path);
+          const dropped = yield* noLongerStaged(input.topLevel, candidatePaths);
+          if (dropped === undefined) return undefined;
+          const renamed = yield* respelled(
+            input.topLevel,
+            candidatePaths,
+            input.fingerprint,
+            input.head,
+          );
+          for (const entry of candidates) {
+            if (dropped.has(entry.path) || renamed.has(entry.path)) {
+              updates.push(`0 ${entry.oid}\t${entry.path}`);
+            } else {
+              kept.add(entry.oid);
+            }
+          }
+        }
 
-      if (updates.length > 0) {
-        // Restore the timestamp Git's racy check reads; update-index advances it.
-        const { mtime } = yield* fileSystem.stat(input.indexFile);
-        const indexTime = Option.isSome(mtime) ? Math.floor(mtime.value.getTime() / 1000) : 0;
-        if (indexTime <= 0) return undefined;
-        yield* execute({
-          operation,
-          cwd: input.topLevel,
-          args: [...input.indexConfig, "update-index", "-z", "--index-info"],
-          stdin: `${updates.join("\0")}\0`,
-          env: input.env,
-        });
-        yield* fileSystem.utimes(input.indexFile, indexTime, indexTime);
+        if (kept.size > 0) {
+          // Only refs keep objects from gc; a blob whose checkpoint was deleted may be gone.
+          const objects = yield* execute({
+            operation,
+            cwd: input.topLevel,
+            args: ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+            stdin: `${[...kept].join("\n")}\n`,
+            maxOutputBytes: kept.size * 128,
+            outputMode: "error",
+          });
+          const present = new Set(objects.stdout.split("\n"));
+          for (const oid of kept) if (!present.has(`${oid} blob`)) return undefined;
+        }
+
+        if (updates.length > 0) {
+          // Restore the timestamp Git's racy check reads; update-index advances it.
+          const { mtime } = yield* fileSystem.stat(input.indexFile);
+          const indexTime = Option.isSome(mtime) ? Math.floor(mtime.value.getTime() / 1000) : 0;
+          if (indexTime <= 0) return undefined;
+          yield* execute({
+            operation,
+            cwd: input.topLevel,
+            args: [...input.indexConfig, "update-index", "-z", "--index-info"],
+            stdin: `${updates.join("\0")}\0`,
+            env: input.env,
+          });
+          yield* fileSystem.utimes(input.indexFile, indexTime, indexTime);
+        }
       }
+      // A record without its end is a cut listing; the paths after it were never checked.
+      if (pending + decoder.decode() !== "") return undefined;
       return meta.tree;
     },
-    Effect.orElseSucceed(() => undefined),
+    (effect, input) =>
+      effect.pipe(
+        Effect.orElseSucceed(() => undefined),
+        // Left behind, the link would let the rebuild write through to the saved index.
+        Effect.tap((claimed) =>
+          claimed === undefined
+            ? fileSystem.remove(input.indexFile, { force: true }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new VcsCheckpointStorageError({
+                      operation,
+                      cwd: input.location.cwd,
+                      stage: "isolate",
+                      cause,
+                    }),
+                ),
+              )
+            : Effect.void,
+        ),
+      ),
   );
 
   /** Throws a capture's index away when `git add` may have trusted stale conversion rules. */
@@ -495,9 +557,6 @@ export const make = (
       const { directory } = input.location;
       const root = path.dirname(directory);
       yield* fileSystem.makeDirectory(directory, { recursive: true });
-      // Named by its tree, so a racing save can never pair one capture's index with another's meta.
-      const indexName = `index.${input.tree}`;
-      yield* fileSystem.rename(input.indexFile, path.join(directory, indexName));
       const metaFile = path.join(directory, "meta.json");
       yield* fileSystem.writeFileString(
         `${metaFile}.tmp`,
@@ -508,6 +567,19 @@ export const make = (
           fingerprint: input.fingerprint,
         }),
       );
+      // The same tree reuses the index's name. Its old meta must not vouch for entries hashed
+      // under other conversion rules if the server stops between the two renames.
+      const previousMeta = yield* fileSystem
+        .readFileString(metaFile)
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("")));
+      const rulesChanged = yield* decodeMeta(previousMeta).pipe(
+        Effect.map((meta) => meta.fingerprint !== input.fingerprint),
+        Effect.orElseSucceed(() => false),
+      );
+      if (rulesChanged) yield* fileSystem.remove(metaFile);
+      // Named by its tree, so a racing save can never pair one capture's index with another's meta.
+      const indexName = `index.${input.tree}`;
+      yield* fileSystem.rename(input.indexFile, path.join(directory, indexName));
       yield* fileSystem.rename(`${metaFile}.tmp`, metaFile);
       yield* Effect.forEach(
         (yield* fileSystem.readDirectory(directory)).filter(

@@ -178,6 +178,8 @@ const openFxSession = Effect.fn("openFxSession")(function* (input: {
   readonly turnModel?: string;
   /** Stops the turn once a subagent runs, and expects every frame by the time Stop returns. */
   readonly stopRunningSubagent?: true;
+  /** A steer's own interrupt ends the turn before that Stop, and before fx reports a subagent. */
+  readonly steerBeforeStop?: true;
 }) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -294,12 +296,17 @@ const openFxSession = Effect.fn("openFxSession")(function* (input: {
             if (event.type === "provider_turn.updated") providerTurnId = event.providerTurn.id;
           }),
         ),
-        Stream.takeUntil(
-          (event) => event.type === "subagent.updated" && event.subagent.status === "running",
+        Stream.takeUntil((event) =>
+          input.steerBeforeStop === true
+            ? event.type === "turn_item.updated" && event.turnItem.type === "assistant_message"
+            : event.type === "subagent.updated" && event.subagent.status === "running",
         ),
         Stream.runDrain,
       );
       assert.isDefined(providerTurnId);
+      if (input.steerBeforeStop === true) {
+        yield* session.interruptTurn({ providerThread, providerTurnId: providerTurnId! });
+      }
       yield* session.interruptTurn({
         providerThread,
         providerTurnId: providerTurnId!,
@@ -307,6 +314,7 @@ const openFxSession = Effect.fn("openFxSession")(function* (input: {
       });
       // Stop has returned: fx must already have been told to end the subagent's work.
       yield* makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript);
+      assert.isTrue(session.closeSessionOnStop);
       return;
     }
     yield* session.events.pipe(
@@ -355,8 +363,13 @@ describe("FxAdapterV2", () => {
 
   // fx documents that `session/cancel` only stops waiting for subagent reports, while
   // `session/close` stops the work its subagents are running.
-  const stopAsyncSubagent = (scenario: string, closeAnswer: Frame) =>
+  const stopAsyncSubagent = (
+    scenario: string,
+    closeAnswer: Frame,
+    options: { readonly promptAnswer?: Frame; readonly steerBeforeStop?: true } = {},
+  ) =>
     openFxSession({
+      ...(options.steerBeforeStop === undefined ? {} : { steerBeforeStop: true }),
       scenario,
       runtimeMode: "full-access",
       turnModel: "default",
@@ -375,33 +388,42 @@ describe("FxAdapterV2", () => {
           fxConfig({ model: FX_DEFAULT_MODEL, modes: FX_MAIN_MODES, mode: "full-access" }),
         ),
         outbound("session/prompt"),
-        update({
-          sessionUpdate: "tool_call",
-          toolCallId: "parent_1",
-          name: "subagent",
-          title: "Subagent · writer",
-          kind: "other",
-          status: "pending",
-          rawInput: {
-            action: "message",
-            agent: "writer",
-            message: "Run sleep 20, then create after-stop.txt",
-          },
-        }),
-        update({
-          sessionUpdate: "tool_call_update",
-          toolCallId: "parent_1",
-          status: "completed",
-          content: [
-            {
-              type: "content",
-              content: {
-                type: "text",
-                text: '{"ok":true,"result":"Sent to writer, which works on it now. Do not call wait; its report arrives on its own."}',
-              },
-            },
-          ],
-        }),
+        ...(options.steerBeforeStop === true
+          ? [
+              update({
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Starting the writer." },
+              }),
+            ]
+          : [
+              update({
+                sessionUpdate: "tool_call",
+                toolCallId: "parent_1",
+                name: "subagent",
+                title: "Subagent · writer",
+                kind: "other",
+                status: "pending",
+                rawInput: {
+                  action: "message",
+                  agent: "writer",
+                  message: "Run sleep 20, then create after-stop.txt",
+                },
+              }),
+              update({
+                sessionUpdate: "tool_call_update",
+                toolCallId: "parent_1",
+                status: "completed",
+                content: [
+                  {
+                    type: "content",
+                    content: {
+                      type: "text",
+                      text: '{"ok":true,"result":"Sent to writer, which works on it now. Do not call wait; its report arrives on its own."}',
+                    },
+                  },
+                ],
+              }),
+            ]),
         {
           type: "expect_outbound",
           label: "session/cancel",
@@ -411,7 +433,7 @@ describe("FxAdapterV2", () => {
             params: { sessionId: SESSION_ID },
           },
         },
-        answer("session/prompt", { stopReason: "cancelled" }),
+        options.promptAnswer ?? answer("session/prompt", { stopReason: "cancelled" }),
         outbound("session/close", { sessionId: SESSION_ID }),
         closeAnswer,
       ],
@@ -419,6 +441,26 @@ describe("FxAdapterV2", () => {
 
   it.effect("Stop ends a subagent fx still runs after the parent's message call", () =>
     stopAsyncSubagent("stop-async-subagent", answer("session/close", {})),
+  );
+
+  it.effect("Stop closes the session a steer left open before fx reported its subagents", () =>
+    stopAsyncSubagent("stop-after-steer", answer("session/close", {}), {
+      steerBeforeStop: true,
+    }),
+  );
+
+  it.effect("Stop closes the session when fx answers the cancelled prompt with an error", () =>
+    stopAsyncSubagent("stop-async-subagent-prompt-rejected", answer("session/close", {}), {
+      promptAnswer: {
+        type: "emit_inbound",
+        label: "session/prompt.error",
+        frame: {
+          kind: "response",
+          method: "session/prompt",
+          error: { code: -32603, message: "prompt failed" },
+        },
+      },
+    }),
   );
 
   // The turn has already ended as stopped, so Stop ends the fx process instead of failing.
