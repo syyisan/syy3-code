@@ -1,3 +1,8 @@
+// Registers `inlineMath` in mdast for packages that never import remark-math themselves.
+/// <reference types="remark-math" />
+import type { ElementContent } from "hast";
+import type { PhrasingContent } from "mdast";
+import { decodeString } from "micromark-util-decode-string";
 import type { mediaKindFromPath } from "./mediaPreview.ts";
 import {
   isHostPath,
@@ -410,6 +415,32 @@ export function isMarkdownFileLinkLabel(label: string, href: string): boolean {
     destinationPath = destinationPath.toLowerCase();
   }
   return destinationPath === labelPath || destinationPath.endsWith(`/${labelPath}`);
+}
+
+/** Only a label that names its file takes precedence over math inside it, as in `$org-$repo.ts`. */
+export function literalFileLinkLabel(
+  source: string,
+  href: string,
+  children: ReadonlyArray<PhrasingContent | ElementContent>,
+): string | null {
+  if (!href.includes("$") && !href.includes("%24")) return null;
+  let label = "";
+  let hasMath = false;
+  for (const child of children) {
+    if (child.type === "text") {
+      label += child.value;
+      continue;
+    }
+    if (child.type !== "inlineMath" && !(child.type === "element" && child.tagName === "svg")) {
+      return null;
+    }
+    const start = child.position?.start.offset;
+    const end = child.position?.end.offset;
+    if (start === undefined || end === undefined || source[start] !== "$") return null;
+    label += decodeString(source.slice(start, end));
+    hasMath = true;
+  }
+  return hasMath && isMarkdownFileLinkLabel(label, href) ? label : null;
 }
 
 export function isRelativeFilePath(path: string): boolean {
