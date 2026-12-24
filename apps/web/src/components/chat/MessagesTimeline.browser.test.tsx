@@ -613,6 +613,54 @@ describe("MessagesTimeline work rows", () => {
     expect(screen.text()).toContain("Interim findings");
   });
 
+  it("lines compaction notices up with tool calls and keeps the failure text selectable", async () => {
+    const compaction = (id: string, item: Record<string, unknown>) =>
+      work(id, {
+        label: String(item.label),
+        runId: `run-${id}`,
+        sourceActivityKind: "context-compaction",
+        structuredPayload: { type: "compaction", ...item },
+      });
+    await using _screen = await render(
+      <MessagesTimeline
+        {...baseProps()}
+        timelineEntries={[
+          work("tool", { label: "Read file", itemType: "dynamic_tool_call" }),
+          compaction("done", {
+            label: "Context compacted 45.6K → 12.5K tokens",
+            status: "completed",
+            beforeTokenCount: 45_600,
+            afterTokenCount: 12_500,
+          }),
+          compaction("failed", {
+            label: "Context compaction failed",
+            status: "failed",
+            summary: "The provider rejected the request.",
+          }),
+        ]}
+      />,
+    );
+    await vi.waitFor(() => expect(document.querySelector('[role="separator"]')).not.toBeNull());
+    const [done, failed] = [...document.querySelectorAll('[role="separator"]')];
+    expect(done!.textContent).toContain("Context compacted (45.6K");
+    expect(failed!.getAttribute("aria-label")).toBe(
+      "Context compaction failed: The provider rejected the request.",
+    );
+    const reason = [...failed!.querySelectorAll("span")].find(
+      (span) => span.textContent === "The provider rejected the request.",
+    )!;
+    expect(getComputedStyle(reason).userSelect).toBe("text");
+    expect(done!.querySelector("svg")!.getBoundingClientRect().left).toBe(
+      failed!.querySelector("svg")!.getBoundingClientRect().left,
+    );
+    const tool = [...document.querySelectorAll('[class*="timeline-row"]')].find((row) =>
+      row.textContent?.includes("Read file"),
+    )!;
+    expect(done!.querySelector('[class*="timeline-row"]')!.getBoundingClientRect().left).toBe(
+      tool.getBoundingClientRect().left,
+    );
+  });
+
   it("pins the live end immediately when the timeline narrows or shrinks during a turn", async () => {
     const props = { ...baseProps(), isWorking: true };
     const runId = RunId.make("live-run");

@@ -1133,6 +1133,43 @@ it.effect("leaves a conversation another project already imported as it is", () 
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
+it.effect("does not import the conversation a thread left for its compacted copy", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const sourceId = "7a1c0c5e-5a53-4f0e-9a0e-0a4f6a1f0002";
+    const owner = candidate(
+      CLAUDE_MODEL_SELECTION,
+      "7a1c0c5e-5a53-4f0e-9a0e-0a4f6a1f0001",
+      "claudeAgent",
+    );
+    const ownerId = yield* seedOwner(owner);
+    const providerThread = (yield* projections.getThreadRecords(ownerId, ["providerThreads"]))
+      .providerThreads[0]!;
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make(`${ownerId}:compacted`),
+          type: "provider-thread.updated",
+          threadId: ownerId,
+          occurredAt: now,
+          payload: { ...providerThread, compactedFromNativeIds: ["earlier-source", sourceId] },
+        },
+      ],
+    });
+
+    const source = candidate(CLAUDE_MODEL_SELECTION, sourceId, "claudeAgent");
+    const unrelated = candidate(
+      CLAUDE_MODEL_SELECTION,
+      "7a1c0c5e-5a53-4f0e-9a0e-0a4f6a1f0003",
+      "claudeAgent",
+    );
+    expect((yield* (yield* makeImporter([source, unrelated])).run).importedCount).toBe(1);
+    expect(yield* Effect.option(projections.getThread(importId(source)))).toEqual(Option.none());
+    expect((yield* projections.getThread(importId(unrelated))).id).toBe(importId(unrelated));
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
 it.effect("does not certify new native history after a partial import retry", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

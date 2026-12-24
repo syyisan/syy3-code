@@ -1484,6 +1484,11 @@ export const OrchestrationV2ProviderThread = Schema.Struct({
   goal: Schema.optional(Schema.NullOr(OrchestrationV2ProviderGoal)).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /**
+   * Native sessions this thread left for a compacted copy. The provider still lists them, so
+   * session import must keep treating them as this thread's.
+   */
+  compactedFromNativeIds: Schema.optional(Schema.Array(Schema.String)),
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
 });

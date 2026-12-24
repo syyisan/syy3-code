@@ -5,7 +5,7 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
 import {
   CheckpointId,
@@ -71,6 +71,7 @@ import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMoc
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { withInlineContext } from "./ContextHandoffDelivery.ts";
 import * as EventSink from "./EventSink.ts";
@@ -197,6 +198,7 @@ function startWithMissingWorktree(
         Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({}),
         Layer.mock(EventSink.EventSinkV2)({ writeIfRunCurrent }),
         IdAllocator.layer,
+        BackgroundCompactionService.layer,
         Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
         FileSystem.layerNoop({
           exists: () => Effect.succeed(worktreeExists),
@@ -709,6 +711,18 @@ function makeLocalCommandHarness(input: {
     /** Puts the running turn on an attempt a steering restart superseded. */
     readonly supersededTurn?: boolean;
   };
+  /**
+   * A copy of the previous turn's session was compacted in the background and is ready to use.
+   * The effect is what the provider answers when this start asks to move to it.
+   */
+  readonly applyPreparedCompaction?: (during: {
+    readonly interruptRun: () => void;
+    readonly dropCopy: Effect.Effect<void>;
+    readonly moved: OrchestrationV2ThreadProjection["providerThreads"][number];
+  }) => Effect.Effect<
+    OrchestrationV2ThreadProjection["providerThreads"][number] | null,
+    ProviderAdapter.ProviderAdapterEventStreamError
+  >;
   /**
    * Run 1 completed and run 2 was rolled back; rollback replaced the native session with a fresh
    * one holding none of the kept turns, and the provider cannot roll its conversation back.
@@ -1276,7 +1290,45 @@ function makeLocalCommandHarness(input: {
           status: input.previousTurn.turnStatus,
           startedAt: now,
           completedAt: input.previousTurn.turnStatus === "running" ? null : now,
+          ...(input.applyPreparedCompaction === undefined
+            ? {}
+            : {
+                tokenUsage: {
+                  usedTokens: 95_000,
+                  maxTokens: 200_000,
+                  autoCompactThreshold: 100_000,
+                  updatedAt: DateTime.formatIso(now),
+                },
+              }),
         },
+      ],
+    };
+  }
+  if (input.applyPreparedCompaction !== undefined) {
+    // The copy applies once the next turn's growth reaches the compaction point.
+    const earlierRunId = RunId.make("earlier-run");
+    const earlierAttemptId = RunAttemptId.make("earlier-attempt");
+    projection = {
+      ...projection,
+      runs: [{ ...projection.runs[0]!, id: earlierRunId, ordinal: 0 }, ...projection.runs],
+      attempts: [
+        ...projection.attempts,
+        { ...projection.attempts[0]!, id: earlierAttemptId, runId: earlierRunId },
+      ],
+      providerTurns: [
+        {
+          ...projection.providerTurns[0]!,
+          id: ProviderTurnId.make("earlier-turn"),
+          runAttemptId: earlierAttemptId,
+          ordinal: 0,
+          tokenUsage: {
+            usedTokens: 85_000,
+            maxTokens: 200_000,
+            autoCompactThreshold: 100_000,
+            updatedAt: DateTime.formatIso(now),
+          },
+        },
+        ...projection.providerTurns,
       ],
     };
   }
@@ -1512,6 +1564,42 @@ function makeLocalCommandHarness(input: {
       : (input: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
           startTurn(ProviderAdapter.resumeTurnInput(input)),
   };
+  const compactedNativeThreadId = "compacted-copy";
+  let dropCopy: Effect.Effect<void> = Effect.void;
+  const discardPreparedCompaction = vi.fn(() => Effect.void);
+  const layerCompactions =
+    input.applyPreparedCompaction === undefined
+      ? BackgroundCompactionService.layer
+      : Layer.effect(
+          BackgroundCompactionService.BackgroundCompactions,
+          Effect.gen(function* () {
+            const compactions = yield* BackgroundCompactionService.BackgroundCompactions;
+            const start = { appThreadId: threadId, providerThreadId };
+            const source = {
+              ...start,
+              providerSessionId,
+              providerInstanceId: newInstanceId,
+              sourceNativeThreadId: "existing-native-conversation",
+              modelSelection: run.modelSelection,
+              requiresUnpinnedHead: false,
+              usedTokensAtCut: 90_000,
+            };
+            yield* compactions.reserve(start);
+            yield* compactions.begin(start, source);
+            yield* compactions.finish(
+              source,
+              {
+                nativeThreadId: compactedNativeThreadId,
+                sourceNativeThreadId: source.sourceNativeThreadId,
+                cutPoint: "cut",
+                afterTokenCount: 10_000,
+              },
+              { discardPreparedCompaction },
+            );
+            dropCopy = compactions.dropWhere(() => true).pipe(Effect.asVoid);
+            return compactions;
+          }),
+        ).pipe(Layer.provide(BackgroundCompactionService.layer));
   const open = vi.fn(() =>
     input.sideChat !== undefined
       ? Effect.succeed(sideChatSession as never)
@@ -1541,6 +1629,28 @@ function makeLocalCommandHarness(input: {
                     providerSession,
                     ensureThread: () => Effect.succeed(providerThread),
                     resumeThread: () => Effect.succeed(projection.providerThreads[0]),
+                    ...(input.applyPreparedCompaction === undefined
+                      ? {}
+                      : {
+                          discardPreparedCompaction,
+                          applyPreparedCompaction: ({
+                            providerThread: source,
+                          }: {
+                            readonly providerThread: typeof providerThread;
+                          }) =>
+                            input.applyPreparedCompaction!({
+                              interruptRun,
+                              dropCopy: Effect.suspend(() => dropCopy),
+                              moved: {
+                                ...source,
+                                nativeThreadRef: {
+                                  driver: source.driver,
+                                  nativeId: compactedNativeThreadId,
+                                  strength: "strong",
+                                },
+                              },
+                            }),
+                        }),
                   } as never)
                 : input.recoveryAfterRollback === true
                   ? Effect.succeed({
@@ -1588,7 +1698,7 @@ function makeLocalCommandHarness(input: {
   );
   const tryHandlePromptCommand = vi.fn(() =>
     input.logoutFailure === undefined
-      ? Effect.succeed(true)
+      ? Effect.succeed(input.applyPreparedCompaction === undefined)
       : Effect.fail(
           new ProviderSetupError({
             instanceId: oldInstanceId,
@@ -1669,14 +1779,16 @@ function makeLocalCommandHarness(input: {
   const getTurnStartHistory: ProjectionStore.ProjectionStoreV2Shape["getTurnStartHistory"] = () =>
     input.recoveryAfterRollback === true
       ? Effect.succeed(recoveryHistoryItems)
-      : input.sideChat !== undefined || input.previousTurn !== undefined
-        ? Effect.succeed([])
-        : Effect.fail(
-            new ProjectionStore.ProjectionStoreReadError({
-              threadId,
-              cause: input.historyReadFailureAfterFallback,
-            }),
-          );
+      : input.applyPreparedCompaction !== undefined
+        ? Effect.sync(() => projection.turnItems)
+        : input.sideChat !== undefined || input.previousTurn !== undefined
+          ? Effect.succeed([])
+          : Effect.fail(
+              new ProjectionStore.ProjectionStoreReadError({
+                threadId,
+                cause: input.historyReadFailureAfterFallback,
+              }),
+            );
   const getRuntimeRecoveryProjection = vi.fn<
     ProjectionStore.ProjectionStoreV2Shape["getRuntimeRecoveryProjection"]
   >(() =>
@@ -1724,6 +1836,7 @@ function makeLocalCommandHarness(input: {
             }),
         }),
         IdAllocator.layer,
+        layerCompactions,
         Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({
           allocate: () => Effect.sync(() => allocatedPositionCount++),
         }),
@@ -1747,6 +1860,9 @@ function makeLocalCommandHarness(input: {
             }),
         }),
         layerWorktreeLocation(input.worktreesDir, input.path),
+        input.applyPreparedCompaction === undefined
+          ? Layer.empty
+          : ServerSettings.layerTest({ backgroundCompactionEnabled: true }),
         layerNoTaskFolders,
         input.fileSystem === undefined
           ? FileSystem.layerNoop({ exists: () => Effect.succeed(true) })
@@ -1846,6 +1962,7 @@ function makeLocalCommandHarness(input: {
     forkThread,
     prepareProviderHandoff,
     interruptTurn,
+    discardPreparedCompaction,
     tryHandlePromptCommand,
     events,
     oldInstanceId,
@@ -2186,6 +2303,7 @@ effectIt.effect("preserves a replacement committed before exhausted start settle
           McpAppModelContext.layerEmpty,
           PreviewAgentActivity.layer,
           Layer.mock(CheckpointService.CheckpointServiceV2)({ captureBaseline: () => Effect.void }),
+          BackgroundCompactionService.layer,
           Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
           Layer.mock(EventSink.EventSinkV2)({
             consumeProviderEvents: (source, process, after) =>
@@ -4589,3 +4707,220 @@ effectIt.effect("rejects citation expansion before opening a provider session", 
     expect(harness.projection().messages[0]?.text).toBe(text);
   }),
 );
+
+describe("a compacted copy at turn start", () => {
+  const previousTurn = { runStatus: "completed", turnStatus: "completed" } as const;
+  const nativeIds = (harness: ReturnType<typeof makeLocalCommandHarness>) => ({
+    thread: harness.projection().providerThreads[0]?.nativeThreadRef?.nativeId,
+    started: harness.startRootRun.mock.calls.map(
+      ([started]) => started.providerThread.nativeThreadRef?.nativeId,
+    ),
+  });
+
+  effectIt.effect("moves the turn to the copy and records what the compaction removed", () =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        previousTurn,
+        applyPreparedCompaction: ({ moved }) => Effect.succeed(moved),
+      });
+      const before = harness.projection();
+      yield* harness.start;
+
+      expect(nativeIds(harness)).toEqual({ thread: "compacted-copy", started: ["compacted-copy"] });
+      expect(harness.projection().providerThreads[0]?.compactedFromNativeIds).toEqual([
+        "existing-native-conversation",
+      ]);
+      expect(harness.projection().turnItems).toMatchObject([
+        {
+          type: "compaction",
+          status: "completed",
+          beforeTokenCount: 95_000,
+          afterTokenCount: 15_000,
+        },
+      ]);
+      expect(harness.projection().messages).toEqual(before.messages);
+      expect(harness.projection().runs[0]).toEqual(before.runs[0]);
+      expect(harness.projection().providerTurns[0]).toEqual(before.providerTurns[0]);
+      expect(harness.discardPreparedCompaction).not.toHaveBeenCalled();
+    }),
+  );
+
+  effectIt.effect("does not send history the original session already received to the copy", () =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        previousTurn,
+        applyPreparedCompaction: ({ moved }) => Effect.succeed(moved),
+      });
+      const before = harness.projection();
+      const previous = before.runs.find((run) => run.ordinal === 1)!;
+      const missedRunId = RunId.make("missed-run");
+      const missedAttemptId = RunAttemptId.make("missed-attempt");
+      const missedMessage = {
+        ...before.messages[0]!,
+        id: MessageId.make("missed-message"),
+        runId: missedRunId,
+        text: "Request the provider missed",
+      };
+      const missedItem = {
+        id: TurnItemId.make("missed-item"),
+        type: "user_message" as const,
+        threadId: before.thread.id,
+        runId: missedRunId,
+        nodeId: null,
+        providerThreadId: previous.providerThreadId,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 0,
+        status: "completed" as const,
+        title: null,
+        startedAt: previous.requestedAt,
+        completedAt: previous.requestedAt,
+        updatedAt: previous.requestedAt,
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+        messageId: missedMessage.id,
+        inputIntent: "turn_start" as const,
+        text: missedMessage.text,
+        attachments: [],
+      };
+      harness.setProjection({
+        ...before,
+        runs: [
+          {
+            ...previous,
+            id: missedRunId,
+            ordinal: 0,
+            status: "failed",
+            userMessageId: missedMessage.id,
+            activeAttemptId: missedAttemptId,
+          },
+          ...before.runs,
+        ],
+        attempts: [
+          ...before.attempts,
+          {
+            ...before.attempts.find((attempt) => attempt.runId === previous.id)!,
+            id: missedAttemptId,
+            runId: missedRunId,
+            status: "failed",
+          },
+        ],
+        messages: [missedMessage, ...before.messages],
+        turnItems: [missedItem, ...before.turnItems],
+        contextHandoffs: [
+          {
+            id: ContextHandoffId.make("missed-history"),
+            transferId: null,
+            threadId: before.thread.id,
+            targetRunId: previous.id,
+            fromProviderThreadIds: [previous.providerThreadId!],
+            toProviderThreadId: previous.providerThreadId!,
+            coveredRunOrdinals: { from: 1, to: 1 },
+            strategy: "delta_since_target_last_seen",
+            status: "ready",
+            summaryMessageId: null,
+            summaryText: missedMessage.text,
+            createdByProviderInstanceId: null,
+            createdAt: previous.requestedAt,
+            updatedAt: previous.requestedAt,
+            delivery: {
+              nativeThreadId: "existing-native-conversation",
+              status: "inline",
+              itemIds: [missedItem.id],
+            },
+          },
+        ],
+      });
+      yield* harness.start;
+
+      expect(nativeIds(harness)).toEqual({ thread: "compacted-copy", started: ["compacted-copy"] });
+      expect(harness.prepareProviderHandoff).not.toHaveBeenCalled();
+      expect(harness.startRootRun.mock.calls[0]?.[0].message.text).toBe("Continue");
+      expect(harness.projection().contextHandoffs).toMatchObject([
+        { id: "missed-history", delivery: { nativeThreadId: "compacted-copy", status: "inline" } },
+      ]);
+    }),
+  );
+
+  effectIt.effect("finishes /compact with the copy, without a provider turn", () =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "/compact",
+        previousTurn,
+        previousMessages: ["Build it"],
+        applyPreparedCompaction: ({ moved }) => Effect.succeed(moved),
+      });
+      yield* harness.start;
+
+      expect(nativeIds(harness)).toEqual({ thread: "compacted-copy", started: [] });
+      expect(harness.projection().runs.at(-1)?.status).toBe("completed");
+    }),
+  );
+
+  effectIt.effect.each([
+    {
+      name: "the provider fails to move",
+      apply: ({ moved }) =>
+        Effect.fail(
+          new ProviderAdapter.ProviderAdapterEventStreamError({
+            driver: moved.driver,
+            providerSessionId: ProviderSessionId.make("new-provider-session"),
+            cause: "copy is unreadable",
+          }),
+        ),
+    },
+    { name: "the provider crashes while moving", apply: () => Effect.die("adapter bug") },
+    { name: "the provider finds the copy out of date", apply: () => Effect.succeed(null) },
+    {
+      name: "the copy is dropped while the provider moves",
+      apply: ({ dropCopy, moved }) => Effect.as(dropCopy, moved),
+    },
+  ] satisfies ReadonlyArray<{
+    name: string;
+    apply: NonNullable<Parameters<typeof makeLocalCommandHarness>[0]["applyPreparedCompaction"]>;
+  }>)("continues in the original session when $name", ({ apply }) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        previousTurn,
+        applyPreparedCompaction: apply,
+      });
+      const before = harness.projection();
+      yield* harness.start;
+
+      expect(nativeIds(harness)).toEqual({
+        thread: "existing-native-conversation",
+        started: ["existing-native-conversation"],
+      });
+      expect(harness.projection().runs.at(-1)?.status).toBe("running");
+      expect(harness.projection().turnItems).toEqual([]);
+      expect(harness.projection().messages).toEqual(before.messages);
+      expect(harness.discardPreparedCompaction).toHaveBeenCalledOnce();
+    }),
+  );
+
+  effectIt.effect(
+    "keeps the original session when the run is stopped while the provider moves",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeLocalCommandHarness({
+          text: "Continue",
+          previousTurn,
+          applyPreparedCompaction: ({ interruptRun, moved }) =>
+            Effect.sync(() => {
+              interruptRun();
+              return moved;
+            }),
+        });
+        yield* harness.start;
+
+        expect(nativeIds(harness)).toEqual({ thread: "existing-native-conversation", started: [] });
+        expect(harness.projection().runs.at(-1)?.status).toBe("interrupted");
+        expect(harness.projection().turnItems).toEqual([]);
+        expect(harness.discardPreparedCompaction).toHaveBeenCalledOnce();
+      }),
+  );
+});

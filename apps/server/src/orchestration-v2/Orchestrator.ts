@@ -259,6 +259,7 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
+import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
@@ -2053,6 +2054,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const providerAdapters = yield* ProviderAdapterRegistryV2;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const providerSessions = yield* ProviderSessionManagerV2;
+  const backgroundCompactions = yield* BackgroundCompactions;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimePolicy = yield* RuntimePolicyV2;
@@ -3535,6 +3537,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             nativeThreadRef: activeProviderThread.nativeThreadRef,
             nativeConversationHeadRef: activeProviderThread.nativeConversationHeadRef,
             nativeMetadata: activeProviderThread.nativeMetadata,
+            ...(activeProviderThread.compactedFromNativeIds === undefined
+              ? {}
+              : { compactedFromNativeIds: activeProviderThread.compactedFromNativeIds }),
           }
         : queuedProviderThread;
       const targetCapabilities = yield* targetAdapter.getCapabilities().pipe(
@@ -5504,6 +5509,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    origin: "direct" | "auto-settle" = "direct",
   ) {
     const thread = yield* projectionStore.getThread(command.threadId).pipe(
       Effect.mapError(
@@ -7268,6 +7274,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         liveSessions,
         (session) =>
           Effect.gen(function* () {
+            // Delegates auto-settle as soon as the parent receives their result. Keep the
+            // copy available until idle expiry, just as when releasing the finished task.
+            if (
+              origin === "auto-settle" &&
+              isDelegatedAppThread(thread) &&
+              !isProviderNativeSubagentThread(thread) &&
+              (yield* backgroundCompactions.forFollowUp(session.id, thread.activeProviderThreadId))
+            )
+              return;
             yield* emit(
               events,
               command,
@@ -9085,12 +9100,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
-    // The service checked eligibility on an earlier snapshot. Recheck it here so a Snooze, Settle,
-    // selection change or cache expiry that committed since drops the /compact instead of being
-    // undone; a run or a delegated result that landed since makes the thread busy.
+    // Eligibility came from an earlier snapshot, so a Snooze, Settle, selection change, cache expiry
+    // or new work since then drops the /compact. After a fresh-session schedule run it would
+    // continue the thread's conversation instead: a cold session, or a handoff to an empty one.
     if (
       command.idleCompaction === "beforeCacheExpires" &&
       (idleCompactionWindow(projection, DateTime.toEpochMillis(yield* DateTime.now)) === null ||
+        conversationProviderThread(projection)?.id !== projection.thread.activeProviderThreadId ||
         projection.runs.some(
           (run) =>
             run.status === "queued" ||
@@ -17807,6 +17823,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             // A native subagent that Claude resumed for its own finished background task is in
             // no roster; closing now kills it mid-turn. The idle timer releases the process later.
             if (yield* sessionHasBackgroundWork(session, child.providerThreads)) continue;
+            // A follow-up needs this process for its fork or installed summary. Idle expiry still applies.
+            if (
+              yield* backgroundCompactions.forFollowUp(
+                session.id,
+                child.thread.activeProviderThreadId,
+              )
+            )
+              continue;
             yield* dispatchWithReceiptEffect({
               type: "provider-session.detach",
               commandId: CommandId.make(
@@ -18906,6 +18930,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
           events,
           effects,
+          "auto-settle",
         );
         break;
       }
@@ -21062,6 +21087,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 export const layer: Layer.Layer<
   OrchestratorV2,
   never,
+  | BackgroundCompactions
   | CheckpointServiceV2
   | FileSystem.FileSystem
   | Path.Path

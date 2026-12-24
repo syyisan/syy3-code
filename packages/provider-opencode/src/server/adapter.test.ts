@@ -29,7 +29,9 @@ import * as Effect from "effect/Effect";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Digest from "effect/crypto/Digest";
 import * as Fiber from "effect/Fiber";
+import * as Ref from "effect/Ref";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
 import * as Layer from "effect/Layer";
@@ -227,6 +229,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     readonly options?: ReadonlyArray<ProviderOptionSelection>;
     readonly interactionMode?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["interactionMode"];
     readonly attachments?: ProviderAdapter.ProviderAdapterV2TurnInput["message"]["attachments"];
+    readonly backgroundCompaction?: boolean | Effect.Effect<boolean>;
   } = {},
 ) {
   const instanceId = ProviderInstanceId.make(`opencode-${suffix}`);
@@ -267,6 +270,9 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     providerSessionId: ProviderSessionId.make(`session-opencode-${suffix}`),
     modelSelection,
     runtimePolicy: policy,
+    backgroundCompaction: Effect.isEffect(turnSettings.backgroundCompaction)
+      ? turnSettings.backgroundCompaction
+      : Effect.succeed(turnSettings.backgroundCompaction ?? false),
   });
   const providerThread = yield* runtime.ensureThread({
     threadId,
@@ -326,6 +332,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     });
   return {
     ...trackProviderTurns(runtime),
+    modelSelection,
     nativeSessionId,
     now,
     policy,
@@ -336,6 +343,8 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     threadId,
   };
 });
+
+const layerSession = Layer.merge(IdAllocator.layer, McpProviderSessions.layer);
 
 /** One OpenCode turn fed by native events, with the text it publishes. */
 const openTextStreamHarness = Effect.fnUntraced(function* (suffix: string) {
@@ -423,6 +432,204 @@ const openTextStreamHarness = Effect.fnUntraced(function* (suffix: string) {
           : [],
       ),
   };
+});
+
+const NATIVE_MODEL = { providerID: "anthropic", modelID: "claude-sonnet" };
+
+function nativeUser(id: string, text: string, model = NATIVE_MODEL) {
+  return {
+    info: { id, role: "user", time: { created: 1 }, agent: "build", model },
+    parts: [{ type: "text", text }],
+  };
+}
+
+function nativeAssistant(
+  id: string,
+  parts: ReadonlyArray<Record<string, unknown>>,
+  info: Record<string, unknown> = {},
+) {
+  return { info: { id, role: "assistant", time: { created: 1, completed: 2 }, ...info }, parts };
+}
+
+function compactedCopy(prefix: string, copied: number, keptFrom?: number) {
+  return [
+    ...BACKGROUND_COMPACTION_SOURCE.slice(0, copied).map(({ info, parts }, index) => ({
+      info: { ...info, id: `${prefix}-${index}` },
+      parts,
+    })),
+    {
+      info: { id: `${prefix}-compaction`, role: "user", time: { created: 3 }, agent: "build" },
+      parts: [
+        {
+          type: "compaction",
+          auto: false,
+          ...(keptFrom === undefined ? {} : { tail_start_id: `${prefix}-${keptFrom}` }),
+        },
+      ],
+    },
+    nativeAssistant(`${prefix}-summary`, [{ type: "text", text: "summary" }], {
+      summary: true,
+      finish: "stop",
+      tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+    }),
+  ];
+}
+
+// Source with a completed step at msg-4; what follows it is the tail.
+const BACKGROUND_COMPACTION_SOURCE = [
+  nativeUser("msg-1", "remember the code"),
+  nativeAssistant("msg-2", [
+    { type: "text", text: "ok" },
+    { type: "file", mime: "image/png", url: "data:image/png;base64,AAAA" },
+  ]),
+  nativeUser("msg-3", "run the tests"),
+  nativeAssistant("msg-4", [{ type: "text", text: "running them" }]),
+];
+
+const makeBackgroundCompactionHarness = Effect.fn("makeBackgroundCompactionHarness")(function* (
+  suffix: string,
+  fixture: {
+    readonly source: ReadonlyArray<unknown>;
+    readonly copy: ReadonlyArray<unknown>;
+    readonly sourceRevert?: boolean;
+    readonly copyHasChild?: boolean;
+    readonly onCopyAbort?: (sessions: Map<string, ReadonlyArray<unknown>>, id: string) => void;
+    readonly onCopyDelete?: () => void;
+    readonly duringTurn?: boolean;
+    readonly onPrompt?: (
+      events: ReturnType<typeof asyncEventStream>,
+      part: { text: string; metadata?: unknown },
+    ) => Promise<unknown>;
+    readonly limit?: { readonly context: number; readonly output: number } | null;
+  },
+) {
+  const sourceId = `bg-${suffix}`;
+  const copyId = `bg-${suffix}-copy`;
+  const calls = {
+    fork: [] as Array<unknown>,
+    summarize: [] as Array<unknown>,
+    prompt: [] as Array<{ readonly sessionID: string; readonly [key: string]: unknown }>,
+    promptAsync: [] as Array<{ readonly sessionID: string }>,
+    abort: 0,
+  };
+  const sessions = new Map<string, ReadonlyArray<unknown>>([
+    [sourceId, fixture.duringTurn ? fixture.source : BACKGROUND_COMPACTION_SOURCE],
+    [copyId, fixture.copy.slice(0, -2)],
+  ]);
+  const nativeEvents = asyncEventStream();
+  const harness = yield* makeOpenCodeRuntimeHarness(
+    suffix,
+    sourceId,
+    {
+      event: { subscribe: async () => ({ stream: nativeEvents.stream }) },
+      config: { get: async () => ({ data: {} }) },
+      provider: {
+        list: async () => ({
+          data: {
+            all: [
+              {
+                id: NATIVE_MODEL.providerID,
+                models: {
+                  [NATIVE_MODEL.modelID]: {
+                    limit:
+                      fixture.limit === null
+                        ? undefined
+                        : (fixture.limit ?? { context: 200_000, output: 32_000 }),
+                  },
+                },
+              },
+            ],
+          },
+        }),
+      },
+      session: {
+        create: async () => ({ data: { id: sourceId, time: { created: 1, updated: 1 } } }),
+        get: async ({ sessionID }: { sessionID: string }) => ({
+          data: {
+            id: sessionID,
+            time: { created: 1, updated: 1 },
+            ...(sessionID === sourceId && calls.summarize.length > 0 && fixture.sourceRevert
+              ? { revert: { messageID: "msg-3" } }
+              : {}),
+          },
+        }),
+        update: async () => ({ data: {} }),
+        messages: async ({ sessionID }: { sessionID: string }) => ({
+          data: sessions.get(sessionID) ?? [],
+        }),
+        // The first fork is the compaction copy; later ones copy what precedes messageID.
+        fork: async (input: { readonly sessionID: string; readonly messageID?: string }) => {
+          calls.fork.push(input);
+          if (calls.summarize.length === 0) {
+            return { data: { id: copyId, time: { created: 1, updated: 1 } } };
+          }
+          const id = `${sourceId}-fork-${calls.fork.length}`;
+          const messages = (sessions.get(input.sessionID) ?? []) as ReadonlyArray<{
+            readonly info: { readonly id: string };
+          }>;
+          const end = messages.findIndex((message) => message.info.id === input.messageID);
+          const retained = end < 0 ? messages : messages.slice(0, end);
+          sessions.set(
+            id,
+            retained.map((message, i) => ({
+              ...message,
+              info: { ...message.info, id: `${id}-msg-${i}` },
+            })),
+          );
+          return { data: { id, time: { created: 1, updated: 1 } } };
+        },
+        delete: async ({ sessionID }: { sessionID: string }) => {
+          if (sessionID === copyId) fixture.onCopyDelete?.();
+          return { data: sessions.delete(sessionID) };
+        },
+        summarize: async (input: unknown) => {
+          calls.summarize.push(input);
+          sessions.set(copyId, fixture.copy);
+          return { data: true };
+        },
+        prompt: async (input: {
+          readonly sessionID: string;
+          readonly messageID: string;
+          readonly parts: ReadonlyArray<{ text: string; metadata?: unknown }>;
+        }) => {
+          calls.prompt.push(input);
+          await fixture.onPrompt?.(nativeEvents, input.parts[0]!);
+          sessions.set(input.sessionID, [
+            ...(sessions.get(input.sessionID) ?? []),
+            {
+              info: { id: input.messageID, role: "user", time: { created: 4 } },
+              parts: input.parts,
+            },
+          ]);
+          return { data: {} };
+        },
+        promptAsync: async (input: { readonly sessionID: string }) => {
+          calls.promptAsync.push(input);
+          return { data: true };
+        },
+        abort: async ({ sessionID }: { sessionID: string }) => {
+          calls.abort += 1;
+          if (sessionID === copyId) fixture.onCopyAbort?.(sessions, copyId);
+          return { data: true };
+        },
+        children: async ({ sessionID }: { sessionID: string }) => ({
+          data: sessionID === copyId && fixture.copyHasChild ? [{ id: "child" }] : [],
+        }),
+      },
+    },
+    {},
+    { backgroundCompaction: true },
+  );
+
+  if (fixture.duringTurn) yield* harness.startTurn("run the tests");
+  const prepared = yield* harness.runtime.prepareCompaction!({
+    providerThread: harness.providerThread,
+    modelSelection: harness.modelSelection,
+  });
+  assert.isNotNull(prepared);
+  sessions.set(sourceId, fixture.source);
+  if (!fixture.duringTurn) calls.fork.length = 0;
+  return { ...harness, calls, copyId, nativeEvents, prepared, sessions, sourceId };
 });
 
 describe("OpenCodeAdapterV2", () => {
@@ -1443,6 +1650,102 @@ describe("OpenCodeAdapterV2", () => {
           assert.equal(completed?.providerTurn.tokenUsage?.maxTokens, 200_000);
         }
       }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+  );
+
+  it.effect("stores no running usage once background compaction is off at the turn's end", () =>
+    Effect.gen(function* () {
+      const nativeEvents = asyncEventStream();
+      let promptId = "";
+      const enabled = yield* Ref.make(true);
+      const harness = yield* makeOpenCodeRuntimeHarness(
+        "usage-running",
+        "root",
+        {
+          event: { subscribe: async () => ({ stream: nativeEvents.stream }) },
+          provider: {
+            list: async () => ({
+              data: {
+                all: [
+                  {
+                    id: "anthropic",
+                    models: { "claude-sonnet": { limit: { context: 200_000, output: 8_000 } } },
+                  },
+                ],
+              },
+            }),
+          },
+          session: {
+            create: async () => ({ data: { id: "root", time: { created: 1, updated: 1 } } }),
+            promptAsync: async (input: { messageID: string }) => {
+              promptId = input.messageID;
+              return { data: true };
+            },
+            abort: async () => ({ data: true }),
+            children: async () => ({ data: [] }),
+          },
+        },
+        {},
+        { backgroundCompaction: Ref.get(enabled) },
+      );
+      yield* harness.startTurn();
+      const received = yield* harness.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      const push = (event: unknown) => Effect.promise(() => nativeEvents.push(event));
+      yield* push({
+        type: "message.updated",
+        properties: {
+          sessionID: "root",
+          info: { id: promptId, role: "user", time: { created: 1 } },
+        },
+      });
+      yield* push({
+        type: "message.updated",
+        properties: {
+          sessionID: "root",
+          info: { id: "assistant", role: "assistant", time: { created: 1 }, parentID: promptId },
+        },
+      });
+      yield* push({
+        type: "message.part.updated",
+        properties: {
+          part: {
+            type: "step-finish",
+            id: "one",
+            sessionID: "root",
+            messageID: "assistant",
+            reason: "stop",
+            cost: 0.01,
+            tokens: { input: 150_000, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+          },
+        },
+      });
+      // OpenCode compacts mid-turn, then the setting is turned off before the turn ends.
+      yield* push({ type: "session.compacted", properties: { sessionID: "root" } });
+      yield* Ref.set(enabled, false);
+      yield* push({
+        type: "session.status",
+        properties: { sessionID: "root", status: { type: "busy" } },
+      });
+      yield* push({
+        type: "session.status",
+        properties: { sessionID: "root", status: { type: "idle" } },
+      });
+      const events = yield* Fiber.join(received);
+      assert.isTrue(
+        events.some(
+          (event) =>
+            event.type === "provider_turn.updated" &&
+            event.providerTurn.status === "running" &&
+            event.providerTurn.tokenUsage !== undefined,
+        ),
+      );
+      const completed = events.findLast((event) => event.type === "provider_turn.updated");
+      assert.equal(completed?.providerTurn.status, "completed");
+      assert.isUndefined(completed?.providerTurn.tokenUsage);
+    }).pipe(Effect.provide(layerSession)),
   );
 
   // OpenCode 1.18.18 reports a context overflow as session.error, then auto-compacts and continues.
@@ -4145,6 +4448,502 @@ describe("OpenCodeAdapterV2", () => {
         events.some((event) => event.type === "turn.terminal" && event.status === "completed"),
       );
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+  );
+
+  it.effect("prepares a background compaction on a fork while the turn keeps running", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeBackgroundCompactionHarness("prepare", {
+        source: [
+          ...BACKGROUND_COMPACTION_SOURCE,
+          { info: { id: "msg-5", role: "assistant", time: { created: 3 } }, parts: [] },
+        ],
+        copy: compactedCopy("copy", 4),
+        duringTurn: true,
+      });
+      assert.equal(harness.prepared.nativeThreadId, harness.copyId);
+      assert.deepEqual(harness.calls.fork, [{ sessionID: harness.sourceId, messageID: "msg-5" }]);
+      assert.deepEqual(harness.calls.summarize, [
+        { sessionID: harness.copyId, ...NATIVE_MODEL, auto: false },
+      ]);
+      assert.equal(harness.calls.abort, 0);
+      assert.deepEqual(
+        harness.calls.promptAsync.map((call) => call.sessionID),
+        [harness.sourceId],
+      );
+      const again = yield* harness.startTurn("again").pipe(Effect.flip);
+      assert.propertyVal(again.cause, "reason", "previous_turn_active");
+
+      const continued = [...harness.sessions.get(harness.copyId)!, nativeUser("msg-7", "keep me")];
+      harness.sessions.set(harness.copyId, continued);
+      yield* harness.runtime.discardPreparedCompaction!(harness.prepared);
+      assert.deepEqual(harness.sessions.get(harness.copyId), continued);
+
+      const edited = yield* makeBackgroundCompactionHarness("edited-at-creation", {
+        source: BACKGROUND_COMPACTION_SOURCE,
+        copy: compactedCopy("copy", 4).with(0, nativeUser("copy-0", "edited")),
+      }).pipe(Effect.flip);
+      assert.propertyVal(edited, "detail", "OpenCode's copy does not match the cut");
+
+      const empty = yield* makeBackgroundCompactionHarness("empty-summary", {
+        source: BACKGROUND_COMPACTION_SOURCE,
+        copy: [
+          ...compactedCopy("copy", 4).slice(0, -1),
+          nativeAssistant("summary", [], { summary: true, finish: "stop" }),
+        ],
+      }).pipe(Effect.flip);
+      assert.propertyVal(empty, "detail", "OpenCode did not compact the copy");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each(["streaming", "completed", "edited", "replaced"])(
+    "retries a failed abort on close only for our own summary (%s)",
+    (outcome) =>
+      Effect.gen(function* () {
+        let attempts = 0;
+        let sessions: Map<string, ReadonlyArray<unknown>> | undefined;
+        const copy = [
+          ...compactedCopy("copy", 4).slice(0, -1),
+          nativeAssistant("summary", [], {
+            summary: true,
+            parentID: "copy-compaction",
+            time: { created: 4 },
+          }),
+        ];
+        yield* Effect.scoped(
+          makeBackgroundCompactionHarness("retry", {
+            source: BACKGROUND_COMPACTION_SOURCE,
+            copy,
+            onCopyAbort: (stored, id) => {
+              sessions = stored;
+              if (++attempts === 1) {
+                if (outcome === "edited") stored.set(id, [...copy, nativeUser("new", "keep this")]);
+                else {
+                  const completed = outcome === "completed";
+                  stored.set(id, [
+                    ...compactedCopy("copy", 4, completed ? 2 : undefined).slice(0, -1),
+                    nativeAssistant("summary", [{ type: "text", text: "new text" }], {
+                      summary: true,
+                      parentID: "copy-compaction",
+                      time: { created: 4, ...(completed ? { completed: 5 } : {}) },
+                    }),
+                  ]);
+                }
+                throw new Error("abort failed");
+              }
+              if (outcome === "replaced") {
+                stored.set(id, [
+                  ...copy.slice(0, -1),
+                  nativeAssistant("replacement", [], {
+                    summary: true,
+                    parentID: "copy-compaction",
+                  }),
+                ]);
+              }
+            },
+          }).pipe(Effect.flip),
+        );
+        const edited = outcome === "edited";
+        assert.equal(attempts, edited ? 1 : 2);
+        assert.isTrue(sessions?.has("bg-retry"));
+        assert.equal(sessions?.has("bg-retry-copy"), edited || outcome === "replaced");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("releases only unused compaction forks before the provider disconnects", () =>
+    Effect.gen(function* () {
+      for (const action of ["idle", "discard", "apply", "reject", "retry", "edited"]) {
+        const harness = yield* Effect.scoped(
+          Effect.gen(function* () {
+            let failDelete = action === "retry" || action === "edited";
+            const h = yield* makeBackgroundCompactionHarness("idle", {
+              source: BACKGROUND_COMPACTION_SOURCE,
+              copy: compactedCopy("copy", 4),
+              sourceRevert: action === "reject",
+              onCopyDelete: () => {
+                if (!failDelete) return;
+                failDelete = false;
+                throw new Error("delete failed");
+              },
+            });
+            if (action === "discard") {
+              yield* Effect.forkChild(h.runtime.discardPreparedCompaction!(h.prepared), {
+                startImmediately: true,
+              });
+            } else if (failDelete) {
+              yield* h.runtime.discardPreparedCompaction!(h.prepared);
+              assert.isTrue(h.sessions.has(h.copyId));
+              if (action === "edited")
+                h.sessions.set(h.copyId, [
+                  ...compactedCopy("copy", 4),
+                  nativeUser("new", "keep this"),
+                ]);
+            }
+            if (action === "apply" || action === "reject" || action === "retry") {
+              const moved = yield* h.runtime.applyPreparedCompaction!({
+                providerThread: h.providerThread,
+                prepared: h.prepared,
+                modelSelection: h.modelSelection,
+              });
+              if (action === "apply") assert.equal(moved?.nativeThreadRef?.nativeId, h.copyId);
+              else assert.isNull(moved);
+            }
+            return h;
+          }),
+        );
+        assert.isTrue(harness.sessions.has(harness.sourceId));
+        assert.equal(
+          harness.sessions.has(harness.copyId),
+          action === "apply" || action === "edited",
+        );
+      }
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("moves the thread to the compacted copy with the work done since the cut", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeBackgroundCompactionHarness("apply", {
+        source: [
+          ...BACKGROUND_COMPACTION_SOURCE,
+          nativeAssistant("msg-5", [
+            {
+              type: "tool",
+              tool: "bash",
+              callID: "call-1",
+              state: {
+                status: "completed",
+                input: { command: "echo TAIL" },
+                output: "TAIL-OUTPUT",
+                title: "echo",
+                metadata: {},
+                time: { start: 1, end: 2 },
+              },
+            },
+          ]),
+          nativeAssistant("msg-6", [{ type: "text", text: "The tests print TAIL-OUTPUT." }]),
+        ],
+        copy: compactedCopy("copy", 4),
+      });
+
+      const moved = yield* harness.runtime.applyPreparedCompaction!({
+        providerThread: harness.providerThread,
+        prepared: harness.prepared,
+        modelSelection: harness.modelSelection,
+      });
+
+      assert.equal(moved?.id, harness.providerThread.id);
+      assert.equal(moved?.nativeThreadRef?.nativeId, harness.copyId);
+      assert.equal(harness.calls.prompt.length, 1);
+      const [tail] = harness.calls.prompt;
+      assert.deepInclude(tail, {
+        sessionID: harness.copyId,
+        model: NATIVE_MODEL,
+        agent: "build",
+        noReply: true,
+      });
+      const [part] = (tail?.["parts"] ?? []) as ReadonlyArray<{
+        synthetic?: boolean;
+        text: string;
+        metadata?: unknown;
+      }>;
+      assert.isTrue(part?.synthetic);
+      assert.include(part?.text ?? "", 'Assistant called bash with {"command":"echo TAIL"}');
+      assert.include(part?.text ?? "", "bash returned: TAIL-OUTPUT");
+      assert.include(part?.text ?? "", "Assistant: The tests print TAIL-OUTPUT.");
+      assert.notInclude(part?.text ?? "", "running them");
+
+      // A late status from the original session must not switch the thread back.
+      for (const sessionID of [harness.sourceId, harness.copyId]) {
+        yield* Effect.promise(() =>
+          harness.nativeEvents.push({
+            type: "session.status",
+            properties: { sessionID, status: { type: "busy" } },
+          }),
+        );
+      }
+      const active = yield* harness.events.pipe(
+        Stream.filter((event) => event.type === "provider_thread.updated"),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+      assert.equal(active.providerThread.nativeThreadRef?.nativeId, harness.copyId);
+
+      // Turns from before the switch name the source's messages; it still holds them uncompacted.
+      const turns = [
+        providerTurn({ id: "turn-1", ordinal: 1, nativeId: "msg-1" }),
+        providerTurn({ id: "turn-2", ordinal: 2, nativeId: "msg-3" }),
+      ];
+      const original = harness.sessions.get(harness.sourceId)!;
+      harness.sessions.set(harness.sourceId, [...original, nativeUser("later", "more work")]);
+      const rewound = yield* harness.runtime.rollbackThread({
+        providerThread: moved!,
+        target: {
+          type: "provider_turn",
+          checkpointId: CheckpointId.make("bg-rewind"),
+          appRunOrdinal: 1,
+          providerTurn: turns[0]!,
+        },
+        providerThreadTurns: turns,
+      });
+      const forked = yield* harness.runtime.forkThread({
+        sourceProviderThread: moved!,
+        sourceProviderTurns: turns,
+        providerTurnId: turns[0]!.id,
+        targetThreadId: ThreadId.make("thread-opencode-bg-fork"),
+      });
+      assert.equal(rewound.providerThread.nativeThreadRef?.nativeId, `${harness.sourceId}-fork-1`);
+      assert.equal(forked.nativeThreadRef?.nativeId, `${harness.sourceId}-fork-2`);
+      const lost = yield* harness.runtime
+        .forkThread({
+          sourceProviderThread: moved!,
+          sourceProviderTurns: [
+            ...turns,
+            providerTurn({ id: "turn-3", ordinal: 3, nativeId: "msg-gone" }),
+          ],
+          providerTurnId: turns[1]!.id,
+          targetThreadId: ThreadId.make("thread-opencode-bg-lost"),
+        })
+        .pipe(Effect.flip);
+      assert.equal(lost._tag, "ProviderAdapterForkThreadError");
+      assert.deepEqual(harness.calls.fork, [
+        { sessionID: harness.sourceId, messageID: "msg-3" },
+        { sessionID: harness.sourceId, messageID: "msg-3" },
+      ]);
+
+      harness.sessions.set(harness.sourceId, original.with(0, nativeUser("msg-1", "edited")));
+      const stale = yield* harness.runtime
+        .forkThread({
+          sourceProviderThread: moved!,
+          sourceProviderTurns: turns,
+          providerTurnId: turns[0]!.id,
+          targetThreadId: ThreadId.make("thread-opencode-bg-edited"),
+        })
+        .pipe(Effect.flip);
+      assert.equal(stale._tag, "ProviderAdapterForkThreadError");
+      harness.sessions.set(harness.sourceId, original);
+
+      // Nine switches later the first source still holds the turn's boundary.
+      let head = harness.copyId;
+      for (let switches = 2; switches <= 9; switches += 1) {
+        const next = `${harness.copyId}-${switches}`;
+        const messages = harness.sessions.get(head)!;
+        const snapshot = yield* Digest.Digest.use((digest) =>
+          digest.digestHex(Digest.sha256, new TextEncoder().encode(encodeUnknownJson(messages))),
+        ).pipe(Effect.provide(Digest.layerWebCrypto));
+        const source = { id: head, count: messages.length, snapshot };
+        harness.sessions.set(next, [
+          {
+            info: { id: `${next}-tail`, role: "user", time: { created: 5 } },
+            parts: [
+              {
+                type: "text",
+                text: "since",
+                synthetic: true,
+                metadata: { t3CompactedFrom: source },
+              },
+            ],
+          },
+        ]);
+        head = next;
+      }
+      yield* harness.runtime.forkThread({
+        sourceProviderThread: {
+          ...moved!,
+          nativeThreadRef: { ...moved!.nativeThreadRef!, nativeId: head },
+        },
+        sourceProviderTurns: turns,
+        providerTurnId: turns[0]!.id,
+        targetThreadId: ThreadId.make("thread-opencode-bg-deep"),
+      });
+      assert.deepEqual(harness.calls.fork.at(-1), {
+        sessionID: harness.sourceId,
+        messageID: "msg-3",
+      });
+
+      yield* harness.startTurn("next", moved!);
+      assert.deepEqual(
+        harness.calls.promptAsync.map((call) => call.sessionID),
+        [harness.copyId],
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("forgets an applied copy that turn start did not commit", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeBackgroundCompactionHarness("uncommitted", {
+        source: BACKGROUND_COMPACTION_SOURCE,
+        copy: compactedCopy("copy", 4),
+      });
+      const moved = yield* harness.runtime.applyPreparedCompaction!({
+        providerThread: harness.providerThread,
+        prepared: harness.prepared,
+        modelSelection: harness.modelSelection,
+      });
+      assert.equal(moved?.nativeThreadRef?.nativeId, harness.copyId);
+      assert.isDefined(yield* harness.runtime.compactionThreshold!(harness.copyId));
+
+      yield* harness.runtime.discardPreparedCompaction!(harness.prepared);
+
+      assert.isFalse(harness.sessions.has(harness.copyId));
+      assert.isUndefined(yield* harness.runtime.compactionThreshold!(harness.copyId));
+      yield* harness.startTurn("next");
+      assert.deepEqual(
+        harness.calls.promptAsync.map((call) => call.sessionID),
+        [harness.sourceId],
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each([
+    "gains a message",
+    "rewrites a message",
+    "rewinds",
+    "rewrites the tail",
+    "drops the metadata",
+  ] as const)(
+    "keeps the source when a client or plugin %s while the copy is being written",
+    (change) =>
+      Effect.gen(function* () {
+        const tailMessage = nativeAssistant("msg-5", [{ type: "text", text: "first answer" }]);
+        const source = [...BACKGROUND_COMPACTION_SOURCE, tailMessage];
+        let changeSession = () => {};
+        const fixture = {
+          source,
+          copy: compactedCopy("copy", 4),
+          sourceRevert: false,
+          onPrompt: async (_events: unknown, part: { text: string; metadata?: unknown }) => {
+            if (change === "rewrites the tail") part.text = "edited";
+            else if (change === "drops the metadata") delete part.metadata;
+            else changeSession();
+          },
+        };
+        const harness = yield* makeBackgroundCompactionHarness(
+          `late-${change.replaceAll(" ", "-")}`,
+          fixture,
+        );
+        changeSession = () => {
+          if (change === "rewinds") fixture.sourceRevert = true;
+          else
+            harness.sessions.set(
+              harness.sourceId,
+              change === "gains a message"
+                ? [...source, nativeUser("msg-6", "one more thing")]
+                : [
+                    ...BACKGROUND_COMPACTION_SOURCE,
+                    { ...tailMessage, parts: [{ type: "text", text: "rewritten answer" }] },
+                  ],
+            );
+        };
+
+        const moved = yield* harness.runtime.applyPreparedCompaction!({
+          providerThread: harness.providerThread,
+          prepared: harness.prepared,
+          modelSelection: harness.modelSelection,
+        });
+
+        assert.equal(harness.calls.prompt.length, 1);
+        assert.isNull(moved);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("keeps the source when its work arrives while the copy is being written", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeBackgroundCompactionHarness("late-wake", {
+        source: BACKGROUND_COMPACTION_SOURCE,
+        copy: compactedCopy("copy", 4),
+        onPrompt: (events) =>
+          events.push({
+            type: "message.updated",
+            properties: {
+              sessionID: "bg-late-wake",
+              info: {
+                id: "msg-late",
+                sessionID: "bg-late-wake",
+                role: "user",
+                time: { created: 5 },
+              },
+            },
+          }),
+      });
+
+      const moved = yield* harness.runtime.applyPreparedCompaction!({
+        providerThread: harness.providerThread,
+        prepared: harness.prepared,
+        modelSelection: harness.modelSelection,
+      });
+
+      assert.isNull(moved);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each([
+    ["the source has a pending revert", { sourceRevert: true }],
+    ["the cut is gone from the source", { source: BACKGROUND_COMPACTION_SOURCE.slice(0, 3) }],
+    [
+      "an earlier message was edited in place",
+      { source: BACKGROUND_COMPACTION_SOURCE.with(2, nativeUser("msg-3", "cancel the tests")) },
+    ],
+    [
+      "the tail contains an attachment",
+      {
+        source: [
+          ...BACKGROUND_COMPACTION_SOURCE,
+          nativeAssistant("msg-5", [
+            { type: "file", mime: "image/png", url: "data:image/png;base64,AAAA" },
+          ]),
+        ],
+      },
+    ],
+    [
+      "the source compacted itself",
+      { source: [...BACKGROUND_COMPACTION_SOURCE, ...compactedCopy("source", 0)] },
+    ],
+    [
+      "the thread changed model since the cut",
+      {
+        source: [
+          ...BACKGROUND_COMPACTION_SOURCE,
+          nativeUser("msg-5", "go on", { providerID: "anthropic", modelID: "claude-opus" }),
+        ],
+      },
+    ],
+    [
+      "the copy was edited",
+      { changedCopy: compactedCopy("copy", 4).with(0, nativeUser("copy-0", "edited")) },
+    ],
+    ["a turn runs on the source", { startTurn: true }],
+    ["the copy has a child session", { copyHasChild: true }],
+    ["the copy keeps an attachment", { copy: compactedCopy("copy", 4, 0) }],
+    // The summary and empty tail fit under 45 tokens. The retained turns do not.
+    [
+      "the copy's kept turns leave no room",
+      { copy: compactedCopy("copy", 4, 2), limit: { context: 55, output: 10 } },
+    ],
+    ["OpenCode cannot say where it compacts", { limit: null }],
+  ] as const)("keeps the source when %s", ([, override]) =>
+    Effect.gen(function* () {
+      const harness = yield* makeBackgroundCompactionHarness("stale", {
+        source: "source" in override ? override.source : BACKGROUND_COMPACTION_SOURCE,
+        copy: "copy" in override ? override.copy : compactedCopy("copy", 4),
+        sourceRevert: "sourceRevert" in override,
+        copyHasChild: "copyHasChild" in override,
+        ...("limit" in override ? { limit: override.limit } : {}),
+      });
+      if ("changedCopy" in override) harness.sessions.set(harness.copyId, override.changedCopy);
+      if ("startTurn" in override) yield* harness.startTurn("still working");
+
+      const moved = yield* harness.runtime.applyPreparedCompaction!({
+        providerThread: harness.providerThread,
+        prepared: harness.prepared,
+        modelSelection: harness.modelSelection,
+      });
+
+      if ("copyHasChild" in override) {
+        yield* harness.runtime.discardPreparedCompaction!(harness.prepared);
+        assert.isTrue(harness.sessions.has(harness.copyId));
+      }
+      assert.isNull(moved);
+      assert.deepEqual(harness.calls.prompt, []);
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("ends a turn on the provider thread it started on", () =>

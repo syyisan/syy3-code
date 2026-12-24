@@ -4164,47 +4164,6 @@
   "9f53a68da14181e5": "Arbeit konnte nicht geladen werden. Klicke zum Wiederholen.",
   "2e5c8e3a72fe169b": "Arbeitsverlauf wird geladen",
   "70267e0b78c1df51": "Sende eine Nachricht, um die Unterhaltung zu beginnen.",
-  "fcb06624d70ce0f1": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    {
-      "i": 3,
-      "t": "ArrowRightIcon"
-    },
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " Tokens"
-  ],
-  "2f41c67ef702413b": [
-    "Kontext komprimiert: ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    {
-      "i": 2,
-      "t": "ArrowRightIcon"
-    },
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " Tokens"
-  ],
   "5e304d3afa0b58f1": "Durch Umlenken abgebrochen",
   "60a0764e22592973": "Neues Modell",
   "67daabe2b2e6e200": "Neu",
@@ -14065,5 +14024,27 @@
   "f505b62311ba6476": "Andere Umgebungen",
   "e2785467ac011d2a": "{label} loslösen",
   "d31be69e1822fc92": "{label} anheften",
-  "d8ce3f7287cadb41": "In Datei suchen"
+  "d8ce3f7287cadb41": "In Datei suchen",
+  "4fd62ecdaafad38f": "Komprimierung im Hintergrund",
+  "34cd7ecdba15034c": "Kontext komprimiert",
+  "0ef507551b6c4248": [
+    "(",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    {
+      "t": "ArrowRightIcon",
+      "i": 2
+    },
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " Tokens)"
+  ],
+  "372a8f2a46112c87": "Kontext vorbereiten, während der Agent mit {providers} arbeitet. Das verbraucht mehr Tokens, auch wenn der vorbereitete Kontext nie gebraucht wird. Für {openCode} werden Änderungen beim nächsten Start des Servers durch {appName} wirksam. In Codex-Tests sanken Pausen von 7–8 Sekunden auf etwa 20 ms. Codex benötigt Remote-Kompaktierung v2 und übernimmt Änderungen im nächsten Zug.",
+  "d47e410e79270e13": "beta komprimieren komprimierung kontext kontextfenster zusammenfassen pause compact codex claude opencode tokens verbrauch"
 }

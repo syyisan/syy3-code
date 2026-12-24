@@ -4162,47 +4162,6 @@
   "9f53a68da14181e5": "Impossible de charger le travail. Cliquez pour réessayer.",
   "2e5c8e3a72fe169b": "Chargement de l’historique du travail",
   "70267e0b78c1df51": "Envoyez un message pour démarrer la conversation.",
-  "fcb06624d70ce0f1": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    {
-      "i": 3,
-      "t": "ArrowRightIcon"
-    },
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " tokens"
-  ],
-  "2f41c67ef702413b": [
-    "Contexte compacté de ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    {
-      "i": 2,
-      "t": "ArrowRightIcon"
-    },
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " tokens"
-  ],
   "5e304d3afa0b58f1": "Interrompu par une réorientation",
   "60a0764e22592973": "Nouveau modèle",
   "67daabe2b2e6e200": "Nouveau",
@@ -14066,5 +14025,27 @@
   "f505b62311ba6476": "Autres environnements",
   "e2785467ac011d2a": "Désépingler {label}",
   "d31be69e1822fc92": "Épingler {label}",
-  "d8ce3f7287cadb41": "Rechercher dans le fichier"
+  "d8ce3f7287cadb41": "Rechercher dans le fichier",
+  "4fd62ecdaafad38f": "Compactage en arrière-plan",
+  "34cd7ecdba15034c": "Contexte compacté",
+  "0ef507551b6c4248": [
+    "(",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    {
+      "t": "ArrowRightIcon",
+      "i": 2
+    },
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " tokens)"
+  ],
+  "372a8f2a46112c87": "Prépare le contexte pendant que l’agent travaille avec {providers}. Cela consomme plus de jetons, même si le contexte préparé n’est jamais utilisé. Pour {openCode}, les changements prennent effet au prochain démarrage du serveur par {appName}. Lors des tests avec Codex, les pauses sont passées de 7 à 8 secondes à environ 20 ms. Codex nécessite la compaction à distance v2 et applique les changements au tour suivant.",
+  "d47e410e79270e13": "bêta compacter compactage contexte fenêtre de contexte résumer pause codex claude opencode jetons utilisation"
 }

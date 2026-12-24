@@ -902,6 +902,9 @@ export const layer: Layer.Layer<
                 // A rewind can replace the native session. Queued and starting runs still point at this row.
                 id: providerThread.id,
                 createdAt: providerThread.createdAt,
+                ...(providerThread.compactedFromNativeIds === undefined
+                  ? {}
+                  : { compactedFromNativeIds: providerThread.compactedFromNativeIds }),
                 ...(handoffBoundary ? { firstRunOrdinal: providerThread.firstRunOrdinal } : {}),
                 lastRunOrdinal: targetOrdinal === 0 ? null : targetOrdinal,
                 updatedAt: now,

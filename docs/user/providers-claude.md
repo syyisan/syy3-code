@@ -68,6 +68,14 @@ token count: tap it to keep the full history for that message. The cache lasts a
 subscription and 5 minutes with an API key, Bedrock, or Vertex. See [commands and skills](./composer.md#commands-and-skills) for using
 composer commands.
 
+**Settings → Labs → Background compaction** lets syy3code prepare a summary on a copy
+of the conversation while Claude works, and switch to it between turns. Each summary
+[counts toward Claude usage](https://code.claude.com/docs/en/settings-reference#precomputecompactionenabled),
+even if you never use it. Set `"precomputeCompactionEnabled": false` in Claude's settings
+to skip background summaries and keep automatic and manual compaction. While a server the
+agent started is running, such as a dev server or a database, Claude compacts the
+conversation in place, because switching to the copy would stop that server.
+
 **Compact idle threads** in **Settings > Providers > Advanced** controls this for threads
 over 200,000 tokens. Each Claude provider's settings can override it:
 
@@ -78,6 +86,8 @@ over 200,000 tokens. Each Claude provider's settings can override it:
   If the window is missed, such as when you enable this mode after the cache has
   expired or the server restarts before compaction runs, it falls back to
   **When you return**. Switch the chip to **Keep** to keep the full history for that message.
+  A scheduled task that continues the same thread sends `/compact` right after a run when
+  its next run comes after the cache expires.
 - **Never** skips idle compaction and Claude's resume prompt. **Auto-compact after**
   still applies, and you can still compact by hand.
 

@@ -624,6 +624,25 @@ const layerBase: Layer.Layer<
             `;
             if (owners.length > 0)
               return { committed: [] as ReadonlyArray<OrchestrationV2StoredEvent> };
+            // A thread that moved to a compacted copy still owns the session it left.
+            const leftBy = yield* sql`
+              SELECT 1
+              FROM orchestration_v2_projection_provider_threads
+              WHERE driver = ${imported.driver}
+                AND provider_instance_id = ${imported.providerInstanceId}
+                AND thread_id IS NOT ${imported.appThreadId}
+                AND instr(payload_json, '"compactedFromNativeIds"') > 0
+                AND ${imported.nativeThreadRef.nativeId} IN (
+                  SELECT value
+                  FROM json_each(
+                    CASE WHEN json_valid(payload_json) THEN payload_json END,
+                    '$.compactedFromNativeIds'
+                  )
+                )
+              LIMIT 1
+            `;
+            if (leftBy.length > 0)
+              return { committed: [] as ReadonlyArray<OrchestrationV2StoredEvent> };
           }
           // Checkpoint capture can finish after a cohort writer reads its parent run.
           // Merge in this transaction so the event log and projection keep that completion.
