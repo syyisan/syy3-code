@@ -308,10 +308,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
 
   const setDisconnected = Ref.set(awaitingCompletion, false).pipe(
     Effect.andThen(
-      SubscriptionRef.update(state, (current) => ({
-        ...current,
-        status: shellStatusForSnapshot(current.snapshot),
-      })),
+      SubscriptionRef.updateSome(state, (current) => {
+        const status = shellStatusForSnapshot(current.snapshot);
+        return current.status === status ? Option.none() : Option.some({ ...current, status });
+      }),
     ),
     Effect.andThen(flushLiveShellSnapshot.pipe(Effect.forkScoped)),
     Effect.asVoid,

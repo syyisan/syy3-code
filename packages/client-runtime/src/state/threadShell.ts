@@ -12,13 +12,13 @@ import type {
 import {
   isListedThreadLineage,
   isProviderNativeSubagentThread,
-  OrchestrationV2ThreadShell,
+  type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { sameData } from "./sameData.ts";
 
 import type { EnvironmentThreadShell, PendingSubagentRequest } from "./models.ts";
 import {
@@ -79,7 +79,10 @@ export function isShownUnderParent(
   lineage: OrchestrationV2ThreadShell["lineage"],
   delegatedUnderParent: ReadonlySet<string>,
 ): boolean {
-  return !isListedThreadLineage(lineage) || delegatedUnderParent.has(threadKey(ref));
+  return (
+    !isListedThreadLineage(lineage) ||
+    (delegatedUnderParent.size > 0 && delegatedUnderParent.has(threadKey(ref)))
+  );
 }
 
 /**
@@ -314,8 +317,6 @@ export function childThreadInputsTitle(
   );
 }
 
-const sameWireThreadShell = Schema.toEquivalence(OrchestrationV2ThreadShell);
-
 export interface ThreadWorkspace {
   readonly projectId: OrchestrationV2ThreadShell["projectId"];
   readonly worktreePath: OrchestrationV2ThreadShell["worktreePath"];
@@ -332,7 +333,7 @@ function sameRunningThread(
   return (
     before.itemCount > 0 === after.itemCount > 0 &&
     before.visibleItemCount > 0 === after.visibleItemCount > 0 &&
-    sameWireThreadShell(
+    sameData(
       {
         ...before,
         updatedAt: after.updatedAt,
@@ -1065,7 +1066,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     return next;
   }).pipe(Atom.withLabel("environment-delegated-under-parent"));
 
-  const navigationThreadShellsAtom = Atom.make((get): ReadonlyArray<EnvironmentThreadShell> => {
+  const liveNavigationThreadShellsAtom = Atom.make((get): ReadonlyArray<EnvironmentThreadShell> => {
     const next: EnvironmentThreadShell[] = [];
     const underParent = get(delegatedUnderParentAtom);
     const hidden = get(hiddenThreadKeysAtom);
@@ -1099,6 +1100,11 @@ export function createEnvironmentThreadShellAtoms(input: {
     return next;
   }).pipe(
     Atom.withEquality(arrayElementsEqual<EnvironmentThreadShell>),
+    Atom.withLabel("environment-live-navigation-thread-shells"),
+  );
+
+  // Lists that arrange threads read this, so a running thread's streaming ticks leave them alone.
+  const navigationThreadShellsAtom = quietThreadShellList(liveNavigationThreadShellsAtom).pipe(
     Atom.withLabel("environment-navigation-thread-shells"),
   );
 
@@ -1181,6 +1187,8 @@ export function createEnvironmentThreadShellAtoms(input: {
     anyEnvironmentHidingAtom,
     quietThreadShellsAtom,
     navigationThreadShellsAtom,
+    /** For a read that orders by current timestamps, such as a picker as it opens. */
+    liveNavigationThreadShellsAtom,
     listedThreadGroupsAtom,
     delegatedUnderParentAtom,
     pendingSubagentRequestsAtom,
