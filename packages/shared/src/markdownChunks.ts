@@ -1035,6 +1035,11 @@ export interface SplitMarkdown {
   readonly chunks: readonly MarkdownChunk[];
   readonly definitions: string;
   readonly footnotes?: MarkdownFootnotes | undefined;
+  /**
+   * Set instead of `footnotes` when a file cites too much to share them: the notes no piece would
+   * show, as ordinary text for the end of the document.
+   */
+  readonly plainFootnotes?: MarkdownFootnotesSection | undefined;
 }
 
 /**
@@ -1980,6 +1985,7 @@ function splitMarkdownBlocks(
   flush(sourceLines.length);
 
   let footnotes: MarkdownFootnotes | undefined;
+  let plainFootnotes: MarkdownFootnotesSection | null = null;
   if (
     isBodyLine !== null &&
     !footnoteCapExceeded &&
@@ -2047,7 +2053,19 @@ function splitMarkdownBlocks(
       return refs;
     });
     // Every later chunk repeats the references before it, so very many of them parse slowly.
-    if (anyRef && refChars < SHARED_FOOTNOTES_MAX_CHARS) {
+    if (refChars >= SHARED_FOOTNOTES_MAX_CHARS) {
+      plainFootnotes = plainFootnotesSection(
+        capturedFootnoteLabels.map((label, index) => ({
+          key: footnoteLabelKey(label),
+          text: footnoteDefs[index]!,
+          offset: footnoteDefSpans[index]![0],
+        })),
+        chunkRefs.map((refs, index) => ({
+          end: lineStarts[chunkLineRanges[index]![1]] ?? text.length,
+          keys: new Set(refs.map(footnoteLabelKey)),
+        })),
+      );
+    } else if (anyRef) {
       footnotes = {
         stubs: capturedFootnoteLabels.map((label) => `[^${label}]: .`).join("\n"),
         definitions: footnoteDefs.join("\n\n"),
@@ -2057,9 +2075,48 @@ function splitMarkdownBlocks(
     }
   }
 
-  return footnotes
-    ? { chunks, definitions: definitions.join("\n"), footnotes }
-    : { chunks, definitions: definitions.join("\n") };
+  return {
+    chunks,
+    definitions: definitions.join("\n"),
+    ...(footnotes ? { footnotes } : {}),
+    ...(plainFootnotes ? { plainFootnotes } : {}),
+  };
+}
+
+/** The cited notes whose own piece never cites them, which the renderer would leave out. */
+function plainFootnotesSection(
+  notes: readonly { readonly key: string; readonly text: string; readonly offset: number }[],
+  pieces: readonly { readonly end: number; readonly keys: ReadonlySet<string> }[],
+): MarkdownFootnotesSection | null {
+  const cited = new Set(pieces.flatMap(({ keys }) => [...keys]));
+  let text = "";
+  const lineSpans: Array<readonly [start: number, offset: number, length: number]> = [];
+  for (const note of notes) {
+    // Only a label's first definition counts.
+    if (!cited.delete(note.key)) continue;
+    if (pieces.find(({ end }) => note.offset < end)?.keys.has(note.key)) continue;
+    // The escape makes `[^label]:` text, as the same label reads in the pieces that cite it.
+    text += text === "" ? "\\" : "\n\n\\";
+    let offset = note.offset;
+    for (const [index, line] of note.text.split("\n").entries()) {
+      // A note's later blocks are indented into it, which alone would read as code.
+      const indent = index === 0 ? 0 : /^(?: {1,4}|\t)?/.exec(line)![0].length;
+      if (index > 0) text += "\n";
+      lineSpans.push([text.length, offset + indent, line.length - indent]);
+      text += line.slice(indent);
+      offset += line.length + 1;
+    }
+  }
+  if (text === "") return null;
+  return {
+    text,
+    fileOffset: (position) => {
+      const span = lineSpans.find(
+        ([start, , length]) => position >= start && position < start + length,
+      );
+      return span ? span[1] + position - span[0] : null;
+    },
+  };
 }
 
 export function joinMarkdownChunks(chunks: readonly MarkdownChunk[]): string {

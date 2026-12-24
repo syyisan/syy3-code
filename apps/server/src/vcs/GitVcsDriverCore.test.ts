@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - realpathSync.native resolves Windows 8.3 short names, which the Effect realPath does not.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -6978,6 +6979,17 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           ]);
           assert.include(dirty.diff, "-before");
           assert.include(dirty.diff, "+after!");
+          // A clean refresh at an older mtime must not hide an edit restoring that mtime.
+          yield* writeTextFile(cwd, "tracked.txt", "before\n");
+          yield* fileSystem.utimes(filePath, timestamp - 1, timestamp - 1);
+          yield* driver.getReviewDiffPreview({ cwd });
+          yield* writeTextFile(cwd, "tracked.txt", "edited\n");
+          yield* fileSystem.utimes(filePath, timestamp - 1, timestamp - 1);
+          const edited = yield* driver.getReviewDiffPreview({ cwd });
+          assert.include(
+            edited.sources.find((source) => source.kind === "working-tree")!.diff,
+            "+edited",
+          );
           assert.deepStrictEqual(yield* fileSystem.readFile(indexPath), originalIndex);
           assert.deepStrictEqual((yield* fileSystem.stat(indexPath)).mtime, originalIndexMtime);
         }),
@@ -7686,6 +7698,79 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           },
           { path: "new.txt", previousPath: null, changeType: "new", additions: 1, deletions: 0 },
         ]);
+
+        yield* git(cwd, ["add", "new.txt"]);
+        yield* writeTextFile(cwd, "later.txt", "later\n");
+        const staged = yield* driver.getReviewDiffPreview({ cwd, baseRef: initialBranch });
+        assert.deepStrictEqual(
+          sourceFiles(staged, "branch-range")?.map((file) => file.path),
+          ["README.md", "later.txt", "new.txt"],
+        );
+      }),
+    );
+
+    // The refreshed copy needs a local Linux filesystem and `--attr-source` from Git 2.41.
+    const itWithIndexCopies = it.effect.runIf(
+      HostProcess.Platform.defaultValue() === "linux" && gitAtLeast(41),
+    );
+
+    /** Reads Changes with `files` stat-dirty entries, and reports what each read has to re-hash. */
+    const makeStaleIndexReads = Effect.fnUntraced(function* (files: number, name: string) {
+      const cwd = yield* makeTmpDir();
+      yield* initRepoWithCommit(cwd);
+      const names = Array.from({ length: files }, (_, index) => `${name}-${index}.txt`);
+      for (const file of names) yield* writeTextFile(cwd, file, `${file}\n`);
+      yield* git(cwd, ["add", "."]);
+      yield* git(cwd, ["commit", "-qm", "add files"]);
+      yield* writeTextFile(cwd, "untracked.txt", "untracked\n");
+      for (const file of names) NodeFS.utimesSync(NodePath.join(cwd, file), 1e9, 1e9);
+      const stale: number[] = [];
+      let refreshes = 0;
+      const driver = yield* makeDriverWithGitInterleaving((command, phase) =>
+        Effect.gen(function* () {
+          if (phase !== "before") return;
+          if (command.args.includes("--refresh")) refreshes += 1;
+          const index = command.options.env?.GIT_INDEX_FILE;
+          if (typeof index !== "string" || !command.args.includes("--intent-to-add")) return;
+          const names = yield* git(cwd, ["diff-files", "--name-only"], { GIT_INDEX_FILE: index });
+          stale.push(names === "" ? 0 : names.split("\n").length);
+        }),
+      );
+      // A copy is kept only when its files last changed in an earlier second.
+      yield* TestClock.setTime(Date.UTC(2100, 0));
+      const read = Effect.gen(function* () {
+        stale.length = 0;
+        refreshes = 0;
+        const preview = yield* driver.getReviewDiffPreview({ cwd });
+        const changed = preview.sources.find((source) => source.kind === "working-tree")!.files;
+        return { stale: stale[0], refreshes, changed: changed?.map((file) => file.path) };
+      });
+      return { cwd, read };
+    });
+
+    itWithIndexCopies("a later read of Changes does not hash stale files again", () =>
+      Effect.gen(function* () {
+        const { cwd, read } = yield* makeStaleIndexReads(500, "資料");
+        const changed = ["untracked.txt"];
+        assert.deepStrictEqual(yield* read, { stale: 500, refreshes: 1, changed });
+        assert.deepStrictEqual(yield* read, { stale: 0, refreshes: 0, changed });
+        yield* git(cwd, ["add", "untracked.txt"]);
+        yield* writeTextFile(cwd, "later.txt", "later\n");
+        const staged = yield* read;
+        assert.strictEqual(staged.refreshes, 1);
+        assert.sameMembers([...staged.changed!], ["later.txt", "untracked.txt"]);
+      }),
+    );
+
+    itWithIndexCopies("a read of Changes with few stale files does not prepare an index copy", () =>
+      Effect.gen(function* () {
+        const { cwd, read } = yield* makeStaleIndexReads(3, "note");
+        for (let edit = 0; edit < 3; edit += 1) {
+          yield* writeTextFile(cwd, "note-0.txt", `edit ${edit}\n`);
+          const { refreshes, changed } = yield* read;
+          assert.strictEqual(refreshes, 0);
+          assert.sameMembers([...changed!], ["note-0.txt", "untracked.txt"]);
+        }
       }),
     );
 
@@ -8363,7 +8448,29 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         // Git rewrites an index with racily clean entries even if the refreshed bytes match.
         yield* fileSystem.utimes(indexPath, 1_000_000_000, 1_000_000_000);
         const before = NodeFS.statSync(indexPath, { bigint: true });
-        yield* driver.statusDetailsLocal(cwd, { includeBranchChanges: true });
+        // A slow project disk must hold up this read, not the server's event loop. The driver's
+        // node:fs calls follow this object.
+        const nodeFs: typeof NodeFS = NodeModule.createRequire(import.meta.url)("node:fs");
+        const syncCalls = yield* Effect.acquireUseRelease(
+          Effect.sync(() => {
+            const spies = [vi.spyOn(nodeFs, "statSync"), vi.spyOn(nodeFs, "utimesSync")];
+            NodeModule.syncBuiltinESMExports();
+            return spies;
+          }),
+          (spies) =>
+            driver
+              .statusDetailsLocal(cwd, { includeBranchChanges: true })
+              .pipe(Effect.map(() => spies.flatMap((spy) => spy.mock.calls.map(([file]) => file)))),
+          (spies) =>
+            Effect.sync(() => {
+              for (const spy of spies) spy.mockRestore();
+              NodeModule.syncBuiltinESMExports();
+            }),
+        );
+        assert.deepStrictEqual(
+          syncCalls.filter((file) => String(file).startsWith(indexPath)),
+          [],
+        );
         const after = NodeFS.statSync(indexPath, { bigint: true });
         assert.strictEqual(after.mtimeNs, before.mtimeNs);
         assert.strictEqual(after.ino, before.ino);

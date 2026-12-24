@@ -892,6 +892,12 @@ describe("wordsHast", () => {
     expect(html.match(/<svg /g)).toHaveLength(2);
   });
 
+  // Milliseconds when linear; rescanning from every delimiter takes far longer than the test timeout.
+  it.each(["(", "["])("reads a long paragraph of unclosed \\%s", (opener) => {
+    const source = Array.from({ length: 100_000 }, (_, index) => `\\${opener}${index}`).join(" ");
+    expect(wordsHtml(source, { math: true })).not.toContain("<svg");
+  });
+
   it("preserves linked and adjacent formulas after a price and a file link", () => {
     const source =
       "Pay $5 for [$org-$repo.ts](/r/$org-$repo.ts), then see [$[0,1)$](/r/$id.ts) and $[a,b](x)$.";
