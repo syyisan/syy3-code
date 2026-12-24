@@ -4974,9 +4974,9 @@ it.layer(
     }),
   );
 
-  it.effect("closing a terminal whose shell exited does not wait for more output", () =>
+  it.effect("reopening an evicted terminal whose shell exited does not wait for more output", () =>
     Effect.gen(function* () {
-      const { manager, ptyAdapter } = yield* createManager();
+      const { manager, ptyAdapter } = yield* createManager(5, { maxRetainedInactiveSessions: 0 });
       yield* manager.open(openInput());
       const exited = yield* Deferred.make<void>();
       const unsubscribe = yield* manager.subscribe((event) =>
@@ -4991,7 +4991,6 @@ it.layer(
       unsubscribe();
 
       // The test clock never moves, so waiting out the save debounce would hang here.
-      yield* manager.close({ threadId: "thread-1" });
       const reopened = yield* manager.open(openInput());
       const reopenedShell = ptyAdapter.processes[1]!;
       reopenedShell.onKill = () => reopenedShell.emitExit({ exitCode: 0, signal: 0 });
