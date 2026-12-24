@@ -4453,6 +4453,7 @@
   "767ee404e18c27cf": "Com um servidor SSH (não o Tailscale SSH), adicione a chave pública do computador que executa o seu editor ao arquivo {file} no host.",
   "41370dc3adaf8287": "Nenhum servidor SSH está escutando na porta 22 em um endereço acessível a outros computadores.",
   "0b68788e32ce25e9": "O Tailscale não está em execução, então o host não tem um nome de tailnet para oferecer.",
+  "095cc989ec10d2aa": "O Tailscale está em execução sem o MagicDNS, então o host não tem um nome de tailnet para oferecer. Ative o MagicDNS no console de administração do Tailscale.",
   "e110d5eec08b747e": "O Tailscale SSH está desativado.",
   "7521ddc18dc16159": "O Tailscale SSH não pode ser executado em um host Windows, então é necessário o OpenSSH Server.",
   "42c569e5ab5e2080": "Rota SSH encontrada: {host}. Agora você pode abrir este projeto no seu editor.",
@@ -10966,7 +10967,6 @@
   "c14b0386a7b5ea1e": "{count, plural, one {{count} máquina ainda roda {track}.} other {{count} máquinas ainda rodam {track}.}}",
   "d549b07e6da417d6": "Muda este app e todas as máquinas conectadas cujo banco de dados a versão de destino suporta.",
   "a7963e0a4a243657": "Canal de atualização",
-  "0dbc9c6e12b33a8f": "Muda o canal de versão do app hospedado.",
   "54249ccba9ceef5f": "Itens de navegação",
   "fe5ee6266a8106e0": "Tema",
   "3540317917c8f48b": "Seguir o sistema",
@@ -11131,7 +11131,6 @@
   "e39a57514be028e9": "Revisar",
   "7c0512387c3a42ea": "Estável",
   "3476687eaa175b32": "Nightly",
-  "0dde92a0e2d0258a": "Mais recente",
   "80a5a5cada75eaa6": "Aprovações, perguntas e falhas. Turnos concluídos ficam em silêncio.",
   "cbf6a6bbc17e75e1": "Mostra um aviso quando outra thread termina, falha ou precisa de uma resposta ou aprovação enquanto o app está em foco.",
   "83ca942c7163904f": "Combina repositórios correspondentes entre ambientes.",
@@ -14113,5 +14112,7 @@
   "f176841f32adda9c": "Direciona o turno atual quando ele pode receber novas instruções. Caso contrário, funciona como “Enfileirar”, que inicia um novo turno quando a thread está ociosa.",
   "fbc459a7d34b4986": "Na fila",
   "7f62a49b219003ce": "Entrega",
-  "86483cadbf3ff97f": "Funciona apenas com acesso total. Em qualquer outro modo, a execução falha."
+  "86483cadbf3ff97f": "Funciona apenas com acesso total. Em qualquer outro modo, a execução falha.",
+  "c16fdf82127754c1": "Acesso do agente 24 h",
+  "7fa3bb0cb95be789": "Oculto para o agente"
 }

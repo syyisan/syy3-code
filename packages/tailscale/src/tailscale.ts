@@ -5,6 +5,7 @@ import { isLocalLoopbackHost, normalizeHostname } from "@t3tools/shared/hostClas
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -151,6 +152,7 @@ const TailscaleStatusSelf = Schema.Struct({
 
 const TailscaleStatusJson = Schema.Struct({
   BackendState: Schema.optional(Schema.Unknown),
+  CurrentTailnet: Schema.optional(Schema.Unknown),
   Self: Schema.optional(TailscaleStatusSelf),
 });
 
@@ -162,7 +164,10 @@ export interface TailscaleStatus {
    * does not mean the tailnet is reachable. `null` when the CLI omits BackendState.
    */
   readonly running: boolean | null;
+  /** The node's full name, which Tailscale reports even with MagicDNS off. */
   readonly magicDnsName: string | null;
+  /** Whether the tailnet has MagicDNS on. `null` when the CLI does not say. */
+  readonly magicDnsEnabled: boolean | null;
   readonly tailnetIpv4Addresses: readonly string[];
   /**
    * `tailscale serve --https` needs the `https` capability, which the control
@@ -233,6 +238,11 @@ export const parseTailscaleStatus = (
       return {
         running: parsed.BackendState === undefined ? null : parsed.BackendState === "Running",
         magicDnsName: normalizeMagicDnsName(parsed),
+        magicDnsEnabled:
+          Predicate.hasProperty(parsed.CurrentTailnet, "MagicDNSEnabled") &&
+          typeof parsed.CurrentTailnet.MagicDNSEnabled === "boolean"
+            ? parsed.CurrentTailnet.MagicDNSEnabled
+            : null,
         tailnetIpv4Addresses,
         httpsServeEnabled:
           typeof capMap === "object" && capMap !== null && !Array.isArray(capMap)

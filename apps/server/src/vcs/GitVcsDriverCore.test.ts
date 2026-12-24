@@ -12934,7 +12934,12 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           path: pathService.join(worktreesRoot, "never-registered"),
         });
 
-        yield* driver.pruneWorktrees({ cwd, path: livePath, branch: "feature/stale" });
+        yield* driver.pruneWorktrees({ cwd, path: stalePath, branch: "feature/stale" });
+        const held = yield* driver
+          .pruneWorktrees({ cwd, path: stalePath, branch: "feature/away" })
+          .pipe(Effect.flip);
+        assert.equal(held._tag, "BranchHeldByWorktreeError");
+        assert.include(held.message, gitPath(awayPath));
 
         // Windows cannot delete a folder an agent has open, so an emptied one is used as it is.
         for (const entry of NodeFS.readdirSync(emptiedPath)) {

@@ -825,7 +825,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // Still running here, it was cut off by a shutdown or a killed process, neither a failure.
       // Counted at the next start, since a kill runs no handler, or a few restarts mid-cleanup
       // would use up its tries and leave it running. The sweep spaces out those starts.
-      yield* store.stepStarted(row.run_id, END_STEP, "step", true);
+      yield* store.stepStarted(row.run_id, END_STEP, "step", undefined, true);
       yield* cleanup;
     }).pipe(Effect.ensuring(Effect.sync(() => ending.delete(row.run_id))));
   });

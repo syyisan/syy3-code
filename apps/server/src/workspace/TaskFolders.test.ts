@@ -2839,32 +2839,41 @@ it.live("keeps the branch of a checkout whose folder is gone while only it holds
   ),
 );
 
-it.live("lets go of a deleted folder's branch when its checkout had been moved", () =>
-  withState((state) =>
-    Effect.gen(function* () {
-      const { fileSystem, path, tmp, run, repository, worktreeCount } = yield* fixture;
-      const shop = path.join(tmp, "shop");
-      const api = yield* repository("shop/api");
-      state.workspaceRoot = shop;
-      state.trackedFolders = tracked(api);
-      const { taskFolder } = yield* create("feature");
-      const moved = path.join(tmp, "moved");
-      yield* run(api, "worktree", "move", path.join(taskFolder.root, "api"), moved);
-      yield* fileSystem.remove(moved, { recursive: true });
-      assert.equal(yield* worktreeCount(api), 2);
+it.live.each([{ keepLocalWork: false }, { keepLocalWork: true }])(
+  "keeps a checkout moved to a drive that is away, and what it staged (keepLocalWork: $keepLocalWork)",
+  ({ keepLocalWork }) =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, run, repository, worktreeCount } = yield* fixture;
+        const shop = path.join(tmp, "shop");
+        const api = yield* repository("shop/api");
+        state.workspaceRoot = shop;
+        state.trackedFolders = tracked(api);
+        const { taskFolder } = yield* create("feature");
+        const drive = path.join(tmp, "drive");
+        const moved = path.join(drive, "moved");
+        yield* fileSystem.makeDirectory(drive);
+        yield* run(api, "worktree", "move", path.join(taskFolder.root, "api"), moved);
+        yield* fileSystem.writeFileString(path.join(moved, "staged.txt"), "staged");
+        yield* run(moved, "add", "staged.txt");
+        yield* fileSystem.rename(drive, `${drive}-away`);
 
-      const taskFolders = yield* TaskFolders.TaskFolders;
-      yield* taskFolders.remove({
-        root: taskFolder.root,
-        force: true,
-        forget: true,
-        deleteBranch: "feature",
-        projectCommands: "permitted",
-      });
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        yield* taskFolders.remove({
+          root: taskFolder.root,
+          force: true,
+          forget: true,
+          keepLocalWork,
+          deleteBranch: "feature",
+          projectCommands: "permitted",
+        });
 
-      assert.equal(yield* worktreeCount(api), 1);
-    }),
-  ),
+        assert.isFalse(yield* fileSystem.exists(taskFolder.root));
+        assert.equal(yield* worktreeCount(api), 2);
+        yield* fileSystem.rename(`${drive}-away`, drive);
+        assert.equal(yield* run(moved, "status", "--porcelain"), "A  staged.txt");
+      }),
+    ),
 );
 
 it.live("does not take a checkout it cannot look at for one that is gone", () =>

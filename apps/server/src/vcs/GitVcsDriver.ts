@@ -418,6 +418,15 @@ export interface PushHooks {
   readonly digest: string;
 }
 
+export class BranchHeldByWorktreeError extends Schema.TaggedError<BranchHeldByWorktreeError>()(
+  "BranchHeldByWorktreeError",
+  { branch: Schema.String, worktreePath: Schema.String },
+) {
+  override get message(): string {
+    return `Branch '${this.branch}' is still checked out in the worktree at "${this.worktreePath}". If that folder is on a drive that is away, reconnect the drive. If the folder was deleted, run: git worktree remove "${this.worktreePath}"`;
+  }
+}
+
 /** A push was about to run hooks other than the ones approved; `hooks` is what would run now. */
 export class PushHooksUnapprovedError extends Schema.TaggedError<PushHooksUnapprovedError>()(
   "PushHooksUnapprovedError",
@@ -646,14 +655,15 @@ export class GitVcsDriver extends Context.Service<
       input: VcsRemoveWorktreeInput & { readonly allowUntracked?: boolean },
     ) => Effect.Effect<void, GitCommandError>;
     /**
-     * Forgets the worktree at `path` when its folder is missing or empty, and the one on `branch`
-     * when its folder is missing.
+     * Forgets the worktree at `path` when its folder is missing or empty. With `branch`, fails when
+     * another worktree still holds that branch, even one whose folder is missing: it may be on a
+     * drive that is away, and its registration holds what was staged there.
      */
     readonly pruneWorktrees: (input: {
       readonly cwd: string;
       readonly path: string;
       readonly branch?: string;
-    }) => Effect.Effect<void, GitCommandError>;
+    }) => Effect.Effect<void, GitCommandError | BranchHeldByWorktreeError>;
     /** `include` skips registrations before their per-worktree Git probe. */
     readonly listWorktreePaths: (
       cwd: string,

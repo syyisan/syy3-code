@@ -25,13 +25,16 @@ does the same. Change these shortcuts in **Settings → Keybindings** under
 **Composer: Opposite Queue or Steer Action**, **Composer: Start in Background**,
 or **Composer: Send and Start New Thread**. In an idle thread, `mod+Enter` instead
 sends and goes to the next thread in the list (**Composer: Send and Go to Next
-Thread**); add `Shift` if your send shortcut already requires `mod+Enter`. These
+Thread**); add `Shift` if your send shortcut already requires `mod+Enter`. It
+stays in the thread for a draft you began while a turn was running, and while
+messages are queued or background work is still going. These
 bindings take priority over the send shortcut. Click the send button to use the configured follow-up behavior.
 
 When a thread has queued messages, `mod+Shift+Enter` sends the first one as a steer
 while a turn is running, or as a new turn when the thread is stopped. `Ctrl+Enter`
 does the same outside the terminal and other text fields: while typing in the
-composer on macOS, or when the composer is empty on Windows and Linux. Change them
+composer on macOS, or when the composer is empty on Windows and Linux. There it also
+sends the first queued message, and keeps your draft, once the thread is stopped. Change them
 under **Queue: Send First Queued Message** in Keybindings.
 
 Use `mod+shift+m` to choose a model and `mod+shift+h` to choose a host.

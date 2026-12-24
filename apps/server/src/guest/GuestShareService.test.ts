@@ -430,7 +430,7 @@ const writeItem = (
       >
     | Pick<
         Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>,
-        "type" | "status" | "toolName" | "input" | "output"
+        "type" | "status" | "toolName" | "input" | "output" | "outputExpired"
       >,
 ) =>
   Effect.gen(function* () {
@@ -508,12 +508,20 @@ it.effect("gives the guest a command's detail and output, but no file diffs", ()
     assert.deepEqual(frames, [
       { kind: "replace", text: "/work/src/auth.ts\n", truncated: false, running: false },
     ]);
-    // Only with a session, and only for an item of this thread.
+    const expired = yield* writeItem("item:expired", {
+      type: "dynamic_tool",
+      status: "completed",
+      toolName: "chart",
+      input: {},
+      outputExpired: true,
+    });
+    // Only with a session, only for an item of this thread, and only while its output is kept.
     const refused: ReadonlyArray<Effect.Effect<unknown, GuestShareService.GuestShareAccessError>> =
       [
         guestShares.item(credential, command),
         guestShares.commandOutput(credential, command),
         guestShares.item(session, "item:elsewhere"),
+        guestShares.item(session, expired),
       ];
     for (const request of refused) {
       assert.isTrue(Exit.isFailure(yield* Effect.exit(request)));

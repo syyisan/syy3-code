@@ -294,6 +294,10 @@ function useReasonText(): (reason: RemoteOpenUnavailableReason) => string {
         return gt("No SSH server is listening on port 22 at an address other computers can reach.");
       case "tailscale-not-running":
         return gt("Tailscale is not running, so the host has no tailnet name to offer.");
+      case "tailscale-magicdns-off":
+        return gt(
+          "Tailscale is running without MagicDNS, so the host has no tailnet name to offer. Turn on MagicDNS in the Tailscale admin console.",
+        );
       case "tailscale-ssh-disabled":
         return gt("Tailscale SSH is turned off.");
       case "tailscale-ssh-unsupported-on-windows":

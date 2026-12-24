@@ -4453,6 +4453,7 @@
   "767ee404e18c27cf": "Med en SSH-server (inte Tailscale SSH) lägger du till den publika nyckeln från datorn som kör din editor i {file} på värden.",
   "41370dc3adaf8287": "Ingen SSH-server lyssnar på port 22 på en adress som andra datorer kan nå.",
   "0b68788e32ce25e9": "Tailscale körs inte, så värden har inget tailnet-namn att erbjuda.",
+  "095cc989ec10d2aa": "Tailscale körs utan MagicDNS, så värden har inget tailnet-namn att erbjuda. Slå på MagicDNS i Tailscales administrationskonsol.",
   "e110d5eec08b747e": "Tailscale SSH är avstängt.",
   "7521ddc18dc16159": "Tailscale SSH kan inte köras på en Windows-värd, så OpenSSH Server behövs.",
   "42c569e5ab5e2080": "SSH-rutt hittad: {host}. Nu kan du öppna det här projektet i din editor.",
@@ -10975,7 +10976,6 @@
   "c14b0386a7b5ea1e": "{count, plural, one {{count} dator kör fortfarande {track}.} other {{count} datorer kör fortfarande {track}.}}",
   "d549b07e6da417d6": "Byter den här appen och varje ansluten dator vars databas målversionen stöder.",
   "a7963e0a4a243657": "Uppdateringsspår",
-  "0dbc9c6e12b33a8f": "Byter releasekanal för den webbaserade appen.",
   "54249ccba9ceef5f": "Navigeringsposter",
   "fe5ee6266a8106e0": "Tema",
   "3540317917c8f48b": "Följ systemet",
@@ -11140,7 +11140,6 @@
   "e39a57514be028e9": "Granska",
   "7c0512387c3a42ea": "Stable",
   "3476687eaa175b32": "Nightly",
-  "0dde92a0e2d0258a": "Senaste",
   "80a5a5cada75eaa6": "Godkännanden, frågor och fel. Avslutade turer förblir tysta.",
   "cbf6a6bbc17e75e1": "Visa ett popup-meddelande när en annan tråd blir klar, misslyckas eller behöver indata eller godkännande medan appen har fokus.",
   "83ca942c7163904f": "Slå ihop matchande repon från olika miljöer.",
@@ -14121,5 +14120,7 @@
   "f176841f32adda9c": "Styr om den aktuella omgången när den kan ta emot ny inmatning. Annars fungerar det som ”Köa”, som startar en ny omgång när tråden är inaktiv.",
   "fbc459a7d34b4986": "I kö",
   "7f62a49b219003ce": "Leverans",
-  "86483cadbf3ff97f": "Det fungerar bara med full åtkomst. I alla andra lägen misslyckas körningen."
+  "86483cadbf3ff97f": "Det fungerar bara med full åtkomst. I alla andra lägen misslyckas körningen.",
+  "c16fdf82127754c1": "Agentåtkomst i 24 h",
+  "7fa3bb0cb95be789": "Dolt för agenten"
 }

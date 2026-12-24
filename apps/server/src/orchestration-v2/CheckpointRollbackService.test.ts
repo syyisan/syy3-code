@@ -34,6 +34,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import { resolveCodexRollbackTurnCount } from "./Adapters/CodexAdapterV2.ts";
@@ -174,6 +175,11 @@ it.effect.each(["initial", "waiting"])(
   },
 );
 
+const layerRollbackGit = GitVcsDriver.layer.pipe(
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-rollback-git-" })),
+  Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+);
+
 it.effect.each([
   { order: "cleanup-first", restoreFiles: true },
   { order: "rollback-first", restoreFiles: true },
@@ -183,9 +189,19 @@ it.effect.each([
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, shared: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, createFails: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, openFails: true },
+  { order: "cleanup-first", restoreFiles: true, leavesFolder: true, movedAway: true },
 ])("locks rollback with %s", (row) =>
   Effect.gen(function* () {
-    const { order, restoreFiles, unmanaged, leavesFolder, shared, createFails, openFails } = row;
+    const {
+      order,
+      restoreFiles,
+      unmanaged,
+      leavesFolder,
+      shared,
+      createFails,
+      openFails,
+      movedAway,
+    } = row;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const workspaceRoot = yield* fileSystem.realPath(
@@ -230,6 +246,26 @@ it.effect.each([
       rootNodes: [],
       providerTurns: [],
     } as unknown as ProjectionStore.ProjectionCheckpointRollbackContext;
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    const run = (cwd: string, ...args: ReadonlyArray<string>) =>
+      git
+        .execute({ operation: "rollback-test", cwd, args })
+        .pipe(Effect.map(({ stdout }) => stdout.trim()));
+    const drive = path.join(workspaceRoot, "drive");
+    const moved = path.join(drive, "moved");
+    if (movedAway) {
+      yield* fileSystem.remove(worktreePath, { recursive: true });
+      yield* run(workspaceRoot, "init", "-b", "main");
+      yield* run(workspaceRoot, "config", "user.name", "Test");
+      yield* run(workspaceRoot, "config", "user.email", "test@example.com");
+      yield* run(workspaceRoot, "commit", "--allow-empty", "-m", "base");
+      yield* run(workspaceRoot, "worktree", "add", "-b", branch, worktreePath);
+      yield* fileSystem.makeDirectory(drive);
+      yield* run(workspaceRoot, "worktree", "move", worktreePath, moved);
+      yield* fileSystem.writeFileString(path.join(moved, "staged.txt"), "staged");
+      yield* run(moved, "add", "staged.txt");
+      yield* fileSystem.rename(drive, `${drive}-away`);
+    }
     const testLayer = CheckpointRollbackService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -249,7 +285,7 @@ it.effect.each([
               Effect.sync(() => {
                 assert.deepEqual(input, { cwd: workspaceRoot, path: worktreePath, branch });
                 calls.push("prune");
-              }),
+              }).pipe(Effect.andThen(movedAway ? git.pruneWorktrees(input) : Effect.void)),
             createWorktree: (input) =>
               Effect.gen(function* () {
                 assert.deepEqual(input, {
@@ -370,6 +406,18 @@ it.effect.each([
         }
         return;
       }
+      if (movedAway) {
+        const error = yield* Fiber.join(rollback).pipe(Effect.flip);
+        assert.include(
+          CheckpointRollbackService.rollbackFailureClientMessage(error),
+          "reconnect the drive",
+        );
+        assert.deepEqual(calls, ["cleanup", "prune"]);
+        assert.deepEqual(yield* fileSystem.readDirectory(worktreePath), ["unsaved.txt"]);
+        yield* fileSystem.rename(`${drive}-away`, drive);
+        assert.equal(yield* run(moved, "status", "--porcelain"), "A  staged.txt");
+        return;
+      }
       if (createFails || openFails) {
         yield* Fiber.join(rollback).pipe(Effect.exit);
         assert.deepEqual(calls, ["cleanup", "prune", "create"]);
@@ -396,7 +444,7 @@ it.effect.each([
         assert.isTrue(yield* fileSystem.exists(path.join(worktreePath, "unsaved.txt")));
       }
     }).pipe(Effect.provide(testLayer));
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(layerRollbackGit)),
 );
 
 it.effect.each([

@@ -419,6 +419,57 @@ describe("no SSH route", () => {
     await expect.element(guide).not.toBeInTheDocument();
   });
 
+  it("opens the guide from the shortcut while a terminal that keeps its keys has focus", async () => {
+    await using fixture = await setup();
+    const { renderPicker, primaryButton, click } = fixture;
+    state.remote = noRoute;
+    await renderPicker();
+    expect(primaryButton().disabled).toBe(true);
+
+    const terminalLike = document.createElement("div");
+    terminalLike.addEventListener("keydown", (event) => event.stopPropagation());
+    document.body.appendChild(terminalLike);
+    using _terminal = { [Symbol.dispose]: () => terminalLike.remove() };
+    const event = new KeyboardEvent("keydown", {
+      key: "o",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => terminalLike.dispatchEvent(event));
+
+    expect(event.defaultPrevented).toBe(true);
+    const guide = page.getByRole("dialog", { name: "Set up SSH for Test host" });
+    await expect.element(guide).toBeVisible();
+    await click(guide.getByRole("button", { name: "Close" }).last().element() as HTMLElement);
+    await expect.element(guide).not.toBeInTheDocument();
+  });
+
+  it("offers no setup on a phone or tablet, which has no editor to set up", async () => {
+    await using fixture = await setup();
+    const { screen, renderPicker, byLabel, menuItems, click, pressOpenFavorite } = fixture;
+    const { FavoriteEditorFallback } = fixture;
+    state.remote = noRoute;
+    state.clientEditors = [];
+    await renderPicker();
+    await click(byLabel("Choose editor"));
+    await vi.waitFor(() =>
+      expect(menuTexts(menuItems())).toEqual(["Open from a computer to edit on Test host"]),
+    );
+    expect((await pressOpenFavorite()).defaultPrevented).toBe(false);
+
+    await act(async () =>
+      screen.rerender(
+        <>
+          <FavoriteEditorFallback />
+          <RemoteOpenSetupDialogHost />
+        </>,
+      ),
+    );
+    expect((await pressOpenFavorite()).defaultPrevented).toBe(false);
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("offers no setup while the route is usable or the host has not answered", async () => {
     await using fixture = await setup();
     const { renderPicker, byLabel, menuItems, click, pressOpenFavorite } = fixture;
