@@ -89,6 +89,26 @@ control Auto-review, which is not represented as an interactive syy3code approva
 The existing Cursor binary path and API endpoint settings belong to the CLI/ACP integration. Cursor
 V2 execution does not launch that binary, and the SDK does not expose an API endpoint override.
 
+## Sandbox blocked on Ubuntu
+
+Ubuntu 23.10 and later use AppArmor to block the sandbox that restricted modes need, so turns fail with "Cursor could not start its command sandbox on this host". Allow it once on the machine that runs syy3code:
+
+1. Save this as `/etc/apparmor.d/syy3code-cursor-sandbox`:
+
+   ```text
+   abi <abi/4.0>,
+   include <tunables/global>
+
+   profile syy3code-cursor-sandbox /**/node_modules/@cursor/sdk-linux-*/bin/cursorsandbox flags=(unconfined) {
+     userns,
+   }
+   ```
+
+2. Load it: `sudo apparmor_parser -r /etc/apparmor.d/syy3code-cursor-sandbox`
+3. Restart syy3code. Until then, turns keep failing.
+
+The profile keeps working after syy3code updates and leaves Ubuntu's restriction on for other programs. It matches by path, so any program saved at a matching path is allowed too. To avoid the setup, use **Full access**, which runs without the sandbox.
+
 ## Replay And Live Testing
 
 Cursor replay fixtures preserve the SDK boundary: agent open/resume, sends, ordered `onDelta`

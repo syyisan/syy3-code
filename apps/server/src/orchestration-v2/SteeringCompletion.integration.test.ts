@@ -5989,19 +5989,31 @@ it.effect.each(["steer", "queue"] as const)("follows a %s send to completion", (
       assert.equal(replayed.run.id, accepted.run.id);
       assert.equal(replayed.run.status, "completed");
 
-      const fresh = yield* threadManagement
+      const restarted = yield* threadManagement
         .sendToThread({
           ...input,
-          commandId: CommandId.make("fresh-steer"),
-          messageId: MessageId.make("message:fresh-steer"),
+          mode: "restart",
+          commandId: CommandId.make("fresh-restart"),
+          messageId: MessageId.make("message:fresh-restart"),
         })
         .pipe(Effect.flip);
-      assert.equal(fresh._tag, "ThreadManagementNoSteerableRunError");
+      assert.equal(restarted._tag, "ThreadManagementNoSteerableRunError");
+      const freshSteer = {
+        ...input,
+        commandId: CommandId.make("fresh-steer"),
+        messageId: MessageId.make("message:fresh-steer"),
+      };
+      const fresh = yield* threadManagement.sendToThread(freshSteer);
+      assert.equal(fresh.delivery, "started");
+      assert.notEqual(fresh.run.id, accepted.run.id);
+      const freshReplay = yield* threadManagement.sendToThread(freshSteer);
+      assert.equal(freshReplay.dispatch.replayed, true);
+      assert.equal(freshReplay.run.id, fresh.run.id);
       yield* worker.drain();
       assert.deepEqual(steered, [
         `[App message: this message came through the app's tools, not from the user typing in this chat.]\n\n${input.text}`,
       ]);
-      assert.lengthOf(started, 1);
+      assert.lengthOf(started, 2);
     }).pipe(
       Effect.provide(
         ThreadManagementService.layer.pipe(

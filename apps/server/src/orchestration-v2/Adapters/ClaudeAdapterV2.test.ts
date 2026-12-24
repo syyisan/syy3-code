@@ -7617,6 +7617,317 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  const layerUpstreamFixes = Layer.mergeAll(
+    IdAllocator.layer,
+    McpProviderSessions.layer,
+    NodeServices.layer,
+    NodeCrypto.layer,
+  );
+
+  it.effect("tells the receiving thread when a cross-session message is held and expires", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const hold = (fields: Record<string, unknown>) =>
+        harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "peer_message_hold",
+            hold_id: "hold",
+            from: "uds:/tmp/sender.sock",
+            from_name: "Sender thread",
+            state: "held",
+            session_id: WAKE_NATIVE_SESSION,
+            ...fields,
+          }),
+        );
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("peer-message-hold"),
+          text: "Wait for a message.",
+          attachments: [],
+        }),
+      );
+      yield* hold({ cause: "mode-mismatch" });
+      yield* harness.offerAndWait(turnOneResult);
+      yield* Queue.take(harness.terminalReceipts);
+      // Only waits for room in Claude Code's queue, so it gets no notice.
+      yield* hold({ hold_id: "queued" });
+      yield* hold({ state: "dropped", outcome: "expired" });
+      const notices = () =>
+        harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
+            ? [[event.turnItem.message, event.sessionScoped]]
+            : [],
+        );
+      yield* harness.until(() => notices().length >= 2);
+      assert.deepEqual(notices(), [
+        [
+          "Cross-session message from Sender thread is held and has not been delivered: the sender runs in a different permission mode.",
+          undefined,
+        ],
+        ["Cross-session message from Sender thread expired before it was delivered.", true],
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerUpstreamFixes)),
+  );
+
+  it.effect("says once why a Fast request runs at standard speed", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      let turns = 0;
+      const turn = Effect.fnUntraced(function* (
+        frames: ReadonlyArray<SDKMessage>,
+        result: Record<string, unknown> = {},
+      ) {
+        turns += 1;
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`fast-mode-${turns}`),
+            providerTurnOrdinal: turns,
+            text: "Go.",
+            attachments: [],
+            modelSelection: {
+              instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+              model: "claude-opus-5-5",
+              options: [{ id: "fastMode", value: true }],
+            },
+          }),
+        );
+        for (const frame of frames) yield* harness.offerAndWait(frame);
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            ...makeResultFrame({ uuid: `fast-result-${turns}`, result: "Hi." }),
+            ...result,
+          }),
+        );
+        yield* Queue.take(harness.terminalReceipts);
+      });
+      let replies = 0;
+      // Real replies often leave the speed out.
+      const reply = (speed?: string) => {
+        replies += 1;
+        const frame = makeAssistantTextFrame({
+          uuid: `fast-reply-${replies}`,
+          text: "Hi.",
+          model: "claude-opus-5-5",
+        });
+        if (frame.type !== "assistant") throw new Error("Expected an assistant frame.");
+        return claudeSdkFrame({
+          ...frame,
+          message: { ...frame.message, usage: { ...frame.message.usage, speed } },
+        });
+      };
+      const refused = claudeSdkFrame({
+        type: "system",
+        subtype: "notification",
+        key: "fast-mode-overage-rejected",
+        text: "No credits",
+        uuid: "fast-refused",
+        session_id: WAKE_NATIVE_SESSION,
+      });
+      const cooldown = { fast_mode_state: "cooldown" };
+      const off = { fast_mode_state: "off", fast_mode_disabled_reason: "sdk_opt_in_required" };
+
+      yield* turn([refused, reply()]);
+      yield* turn([reply("standard")], cooldown);
+      yield* turn([reply("fast"), reply()], cooldown);
+      yield* turn([reply("fast"), reply()], off);
+      yield* turn([reply("fast")]);
+      assert.deepEqual(
+        harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
+            ? [event.turnItem.message]
+            : [],
+        ),
+        [
+          "No credits",
+          "Fast mode is cooling down after a rate limit. Claude is answering at standard speed.",
+          "Fast mode was not applied. Claude is answering at standard speed.",
+        ],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerUpstreamFixes)),
+  );
+
+  describe("stopping Claude mid-thinking", () => {
+    const TOOL_RESULT_UUID = "00000000-0000-4000-8000-000000034753";
+    const THINKING_UUID = "00000000-0000-4000-8000-000000034755";
+    const init = (version: string) =>
+      claudeSdkFrame({
+        type: "system",
+        subtype: "init",
+        claude_code_version: version,
+        uuid: "thinking-init",
+        session_id: WAKE_NATIVE_SESSION,
+      });
+    const rootAssistant = (
+      uuid: string,
+      content: ReadonlyArray<unknown>,
+      userMessageUuids?: ReadonlyArray<string>,
+    ) =>
+      claudeSdkFrame({
+        type: "assistant",
+        message: {
+          model: "claude-sonnet-4-6",
+          id: `msg_${uuid}`,
+          type: "message",
+          role: "assistant",
+          content,
+          stop_reason: null,
+          stop_sequence: null,
+          usage: {
+            input_tokens: 1,
+            output_tokens: 1,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 0,
+          },
+        },
+        parent_tool_use_id: null,
+        ...(userMessageUuids === undefined ? {} : { user_message_uuids: userMessageUuids }),
+        uuid,
+        session_id: WAKE_NATIVE_SESSION,
+      });
+    const thinking = (userMessageUuids?: ReadonlyArray<string>) =>
+      rootAssistant(
+        THINKING_UUID,
+        [{ type: "thinking", thinking: "Next step.", signature: "signature" }],
+        userMessageUuids,
+      );
+    const start = Effect.fnUntraced(function* (
+      harness: Effect.Success<ReturnType<typeof makeWakeHarnessWithOptions>>,
+    ) {
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const attemptId = RunAttemptId.make("stopped-thinking");
+      const input = makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId,
+        text: "Run the command, then think.",
+        attachments: [],
+      });
+      yield* harness.runtime.startTurn(input);
+      const providerTurnId = idAllocator.derive.providerTurn({
+        driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+        nativeTurnId: `turn:${attemptId}`,
+      });
+      let steers = 0;
+      return {
+        steer: (text: string) =>
+          harness.runtime.steerTurn({
+            threadId: harness.threadId,
+            runId: input.runId,
+            providerThread: harness.providerThread,
+            providerTurnId,
+            message: {
+              createdBy: "user",
+              creationSource: "web",
+              messageId: MessageId.make(`stopped-thinking-steer-${++steers}`),
+              text,
+              attachments: [],
+            },
+          }),
+        stop: Effect.gen(function* () {
+          yield* harness.runtime.interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId,
+          });
+          assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "interrupted");
+          return lastProviderTurn(harness.events);
+        }),
+      };
+    });
+    const toolCall = rootAssistant("thinking-tool-call", [
+      { type: "tool_use", id: "toolu_thinking", name: "Bash", input: { command: "echo hi" } },
+    ]);
+    const toolResult = claudeSdkFrame({
+      type: "user",
+      uuid: TOOL_RESULT_UUID,
+      session_id: WAKE_NATIVE_SESSION,
+      parent_tool_use_id: null,
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "toolu_thinking", content: "hi" }],
+      },
+    });
+
+    // Claude Code drops a reply holding only thinking when it loads the session, so it cannot resume there.
+    it.effect("rolls back to the tool result the thinking followed", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeRollbackHarness;
+        const turn = yield* start(harness);
+        yield* harness.offerAndWait(toolCall);
+        yield* harness.offerAndWait(toolResult);
+        yield* harness.offerAndWait(thinking());
+        const stopped = yield* turn.stop;
+        const providerThread = harness.events.findLast(
+          (event) => event.type === "provider_thread.updated",
+        );
+        if (providerThread?.type !== "provider_thread.updated") {
+          return assert.fail("Expected a provider thread update.");
+        }
+        const rolledBack = yield* harness.runtime.rollbackThread({
+          providerThread: providerThread.providerThread,
+          target: {
+            type: "provider_turn",
+            checkpointId: CheckpointId.make("cp-thinking-only"),
+            appRunOrdinal: 1,
+            providerTurn: stopped,
+          },
+          providerThreadTurns: [
+            stopped,
+            { ...stopped, id: ProviderTurnId.make("next"), ordinal: 2 },
+          ],
+        });
+        assert.equal(
+          rolledBack.providerThread.nativeConversationHeadRef?.nativeId,
+          TOOL_RESULT_UUID,
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerUpstreamFixes)),
+    );
+
+    // A steer read mid-tool sits between the tool result and the thinking, so only the thinking keeps it.
+    it.effect.each([
+      { version: "2.1.324", head: TOOL_RESULT_UUID },
+      { version: "2.1.326", head: THINKING_UUID },
+    ])("Claude Code $version resumes a steered, stopped turn at $head", ({ version, head }) =>
+      Effect.gen(function* () {
+        const harness = yield* makeRollbackHarness;
+        const turn = yield* start(harness);
+        yield* harness.offerAndWait(init(version));
+        yield* harness.offerAndWait(toolCall);
+        yield* turn.steer("Remember ORCHID731.");
+        yield* harness.offerAndWait(toolResult);
+        yield* harness.offerAndWait(thinking([harness.promptUuid(1)]));
+        assert.equal((yield* turn.stop).nativeTurnRef?.nativeId, head);
+      }).pipe(Effect.scoped, Effect.provide(layerUpstreamFixes)),
+    );
+
+    it.effect("resumes at the last of the steers sent together", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeRollbackHarness;
+        const turn = yield* start(harness);
+        yield* harness.offerAndWait(thinking([harness.promptUuid(0)]));
+        yield* turn.steer("Make it short.");
+        yield* turn.steer("Mention a lamp.");
+        const steers = [harness.promptUuid(1), harness.promptUuid(2)];
+        yield* harness.offerAndWait(makeAssistantTextFrame({ uuid: "once", text: "Once." }));
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            ...makeResultFrame({ uuid: "once-result", result: "Once." }),
+            user_message_uuid: harness.promptUuid(0),
+          }),
+        );
+        yield* harness.offerAndWait(thinking(steers));
+        assert.equal((yield* turn.stop).nativeTurnRef?.nativeId, steers[1]);
+      }).pipe(Effect.scoped, Effect.provide(layerUpstreamFixes)),
+    );
+  });
+
   // regression: #15475 MCP title arriving after the tool starts must survive to completion
   it.effect.each([
     { isError: false, title: "Check weather" },
@@ -7718,7 +8029,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         items.map((item) => item.status),
         ["running", "running", isError ? "failed" : "completed"],
       );
-      assert.isNull(items[0]?.title);
+      assert.equal(items[0]?.title, "get weather");
       for (const item of items.slice(1)) {
         assert.equal(item.title, title ?? "get weather");
         assert.deepEqual(item.toolIcon, {

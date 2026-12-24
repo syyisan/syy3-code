@@ -37,6 +37,13 @@ import { EventId } from "@t3tools/contracts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadPullRequestService from "./ThreadPullRequestService.ts";
 
+const listShellsOf =
+  (
+    projects: ReadonlyArray<OrchestrationProjectShell>,
+  ): ProjectStore.ProjectStoreV2["Service"]["listShells"] =>
+  (options) =>
+    Effect.succeed(projects.filter((project) => options?.projectIds?.includes(project.id) ?? true));
+
 describe("ThreadPullRequestServiceV2 project guard", () => {
   it("rejects a pull-request result when the project root changes before dispatch", () => {
     const currentProject = Option.some({
@@ -132,7 +139,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
             }),
         }),
         Layer.mock(ProjectStore.ProjectStoreV2)({
-          listShells: () => Effect.succeed([project]),
+          listShells: listShellsOf([project]),
           getShell: () => Effect.succeedSome(project),
         }),
         Layer.mock(GitManager.GitManager)({
@@ -254,7 +261,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
             }),
         }),
         Layer.mock(ProjectStore.ProjectStoreV2)({
-          listShells: () => Effect.succeed([project]),
+          listShells: listShellsOf([project]),
           getShell: () => Effect.succeedSome(project),
         }),
         Layer.mock(GitManager.GitManager)({
@@ -449,7 +456,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
             }),
         }),
         Layer.mock(ProjectStore.ProjectStoreV2)({
-          listShells: () => Effect.succeed([project]),
+          listShells: listShellsOf([project]),
           getShell: () => Effect.succeedSome(project),
         }),
         Layer.mock(GitManager.GitManager)({
@@ -581,7 +588,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
               ),
           }),
           Layer.mock(ProjectStore.ProjectStoreV2)({
-            listShells: () => Effect.succeed([project]),
+            listShells: listShellsOf([project]),
             getShell: () => Effect.succeedSome(project),
           }),
           Layer.mock(GitManager.GitManager)({
@@ -713,7 +720,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
                 }),
             }),
             Layer.mock(ProjectStore.ProjectStoreV2)({
-              listShells: () => Effect.succeed([project]),
+              listShells: listShellsOf([project]),
               getShell: () => Effect.succeedSome(project),
             }),
             Layer.mock(GitManager.GitManager)({
@@ -865,7 +872,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
                 ),
         }),
         Layer.mock(ProjectStore.ProjectStoreV2)({
-          listShells: () => Effect.succeed([project]),
+          listShells: listShellsOf([project]),
           getShell: () => Effect.succeedSome(project),
         }),
         Layer.mock(GitManager.GitManager)({
@@ -988,7 +995,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
             ),
         }),
         Layer.mock(ProjectStore.ProjectStoreV2)({
-          listShells: () => Effect.succeed([project]),
+          listShells: listShellsOf([project]),
           getShell: () => Effect.succeedSome(project),
         }),
         Layer.mock(GitManager.GitManager)({
@@ -1104,7 +1111,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
               }),
           }),
           Layer.mock(ProjectStore.ProjectStoreV2)({
-            listShells: () => Effect.succeed([project]),
+            listShells: listShellsOf([project]),
             getShell: () => Effect.succeedSome(project),
           }),
           Layer.mock(GitManager.GitManager)({
@@ -1247,7 +1254,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
               }),
           }),
           Layer.mock(ProjectStore.ProjectStoreV2)({
-            listShells: () => Effect.succeed([project]),
+            listShells: listShellsOf([project]),
             getShell: () => Effect.succeedSome(project),
           }),
           Layer.mock(GitManager.GitManager)({
@@ -1365,7 +1372,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
             }),
         }),
         Layer.mock(ProjectStore.ProjectStoreV2)({
-          listShells: () => Effect.succeed([project]),
+          listShells: listShellsOf([project]),
           getShell: () => Effect.succeedSome(project),
         }),
         Layer.mock(GitManager.GitManager)({
@@ -1503,7 +1510,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
             }),
         }),
         Layer.mock(ProjectStore.ProjectStoreV2)({
-          listShells: () => Effect.succeed([project]),
+          listShells: listShellsOf([project]),
           getShell: () => Effect.succeedSome(project),
         }),
         // Only the fresh read disagrees with the remembered detection.

@@ -952,6 +952,59 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+// it.live: removal waits between attempts, and leftovers are aged by the real clock.
+it.live("checkpoint capture clears scratch files that were locked or left behind", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const plainDriver = yield* GitVcsDriver.makeVcsDriverShape();
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-locked-scratch-" });
+    const { checkpointRef } = yield* makeCheckpointFixture(plainDriver, cwd);
+    const objects = path.join(cwd, ".git", "objects");
+    const now = yield* Clock.currentTimeMillis;
+    const hour = 60 * 60_000;
+    const oldIndex = path.join(cwd, ".git", `t3-checkpoint-index-t${now - 2 * hour}-gone`);
+    const recentIndex = path.join(cwd, ".git", `t3-checkpoint-index-t${now}-live`);
+    const oldObjects = path.join(objects, "tmp_objdir-t3-checkpoint-gone");
+    const recentObjects = path.join(objects, "tmp_objdir-t3-checkpoint-live");
+    yield* fs.makeDirectory(oldObjects);
+    yield* fs.makeDirectory(recentObjects);
+    yield* fs.writeFileString(path.join(recentObjects, "pack"), "still written");
+    for (const file of [oldIndex, recentIndex]) yield* fs.writeFileString(file, "");
+    // The live store's folder looks old, but a file in it does not.
+    for (const file of [oldIndex, recentIndex, oldObjects, recentObjects]) {
+      yield* fs.utimes(file, (now - 2 * hour) / 1000, (now - 2 * hour) / 1000);
+    }
+
+    const locked = new Set<string>();
+    const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        remove: (target, options) => {
+          const first = target.includes("tmp_objdir-t3-checkpoint-") && !locked.has(target);
+          locked.add(target);
+          return first && target !== oldObjects
+            ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "Busy",
+                  module: "FileSystem",
+                  method: "remove",
+                }),
+              )
+            : fs.remove(target, options);
+        },
+      }),
+    );
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+
+    const scratch = [
+      ...(yield* fs.readDirectory(path.join(cwd, ".git"))),
+      ...(yield* fs.readDirectory(objects)),
+    ].filter((name) => /^(?:t3-checkpoint-index-|tmp_objdir-)/.test(name));
+    assert.sameMembers(scratch, [path.basename(recentIndex), path.basename(recentObjects)]);
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("checkpoint capture ignores an inherited object directory", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

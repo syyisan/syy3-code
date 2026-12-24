@@ -164,6 +164,7 @@ without a sign-in:
 id=$(syy3code thread start . "Find why the tests are slow")
 syy3code thread send "$id" "Now fix it" --wait
 syy3code thread show "$id"
+syy3code thread settle "$id"
 syy3code thread list
 ```
 
@@ -180,6 +181,9 @@ that question instead of queuing a new turn. When the question takes several
 choices, name them separated by commas, or one per line. If the thread waits on more than
 one question, answer them in the app.
 
+`syy3code thread settle` moves a finished thread out of the active list, as Settle
+does in the app. A new message brings it back, or run `syy3code thread unsettle`.
+
 To choose the model, pass `--provider <instance-id> --model <slug>`. Add
 `--option id=value` for each model option. For reasoning effort, Codex uses
 `--option reasoningEffort=high`, while Claude uses `--option effort=high`.
@@ -189,6 +193,11 @@ reported by `orchestrator_capabilities`. `true` and `false` set on/off options.
 `--wait` prints the agent's reply. It exits 1 when the run fails or stops, and
 2 when the agent waits for an answer you give in the app. Add `--json` for a
 result that always includes the thread id.
+
+`syy3code thread show --json` also tells who sent each message: `createdBy` is
+`user`, `agent` or `system`, `creationSource` is how the message reached the
+thread, and `senderThreadId` names the thread that sent it. A `null` means that
+detail is unknown.
 
 ## Remove an agent
 

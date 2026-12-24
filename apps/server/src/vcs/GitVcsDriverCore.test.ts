@@ -8483,6 +8483,57 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect.each([
+      { scenario: "removes its index lock once another program lets go of it", replaced: false },
+      { scenario: "keeps a lock that replaced its own after a failed removal", replaced: true },
+    ])("$scenario", ({ replaced }) =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const lockPath = path.join(cwd, ".git", "index.lock");
+        yield* fileSystem.utimes(path.join(cwd, "README.md"), 1_000_000_000, 1_000_000_000);
+
+        const nodeFs: typeof NodeFS = NodeModule.createRequire(import.meta.url)("node:fs");
+        const sharingViolation = () =>
+          Object.assign(new Error("sharing violation"), { code: "EPERM" });
+        let retries = 0;
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => {
+            const { rmSync } = nodeFs;
+            const { rm } = nodeFs.promises;
+            const spies = [
+              vi.spyOn(nodeFs, "rmSync").mockImplementation((file, options) => {
+                if (file !== lockPath) return rmSync(file, options);
+                if (replaced) {
+                  nodeFs.renameSync(lockPath, `${lockPath}.original`);
+                  nodeFs.writeFileSync(lockPath, "another writer");
+                }
+                throw sharingViolation();
+              }),
+              vi.spyOn(nodeFs.promises, "rm").mockImplementation(async (file, options) => {
+                if (file !== lockPath || ++retries > 2) return rm(file, options);
+                throw sharingViolation();
+              }),
+            ];
+            NodeModule.syncBuiltinESMExports();
+            return spies;
+          }),
+          () => TestClock.withLive(driver.statusDetailsLocal(cwd)),
+          (spies) =>
+            Effect.sync(() => {
+              for (const spy of spies) spy.mockRestore();
+              NodeModule.syncBuiltinESMExports();
+            }),
+        );
+
+        assert.equal(retries, replaced ? 0 : 3);
+        assert.equal(yield* fileSystem.exists(lockPath), replaced);
+      }),
+    );
+
     it.effect("refreshes the index again only after it changes or a read turns slow", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
@@ -12853,7 +12904,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
-    it.effect("prunes stale registrations when removing an already-gone worktree", () =>
+    it.effect("forgets only the missing worktree it was asked about", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
         const { initialBranch } = yield* initRepoWithCommit(cwd);
@@ -12861,23 +12912,45 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const fileSystem = yield* FileSystem.FileSystem;
         const worktreesRoot = yield* makeTmpDir("git-worktrees-");
         const stalePath = pathService.join(worktreesRoot, "stale");
+        const livePath = pathService.join(worktreesRoot, "live");
+        const awayPath = pathService.join(worktreesRoot, "away");
+        const emptiedPath = pathService.join(worktreesRoot, "emptied");
         const driver = yield* GitVcsDriver.GitVcsDriver;
 
-        yield* driver.createWorktree({
-          cwd,
-          path: stalePath,
-          refName: initialBranch,
-          newRefName: "feature/stale",
-        });
+        for (const [path, name] of [
+          [stalePath, "feature/stale"],
+          [livePath, "feature/live"],
+          [awayPath, "feature/away"],
+          [emptiedPath, "feature/emptied"],
+        ] as const) {
+          yield* driver.createWorktree({ cwd, path, refName: initialBranch, newRefName: name });
+        }
         yield* fileSystem.remove(stalePath, { recursive: true });
+        // An unmounted drive takes its worktrees away the same way.
+        yield* fileSystem.rename(awayPath, `${awayPath}-unmounted`);
 
         yield* driver.removeWorktree({
           cwd,
           path: pathService.join(worktreesRoot, "never-registered"),
         });
 
+        yield* driver.pruneWorktrees({ cwd, path: livePath, branch: "feature/stale" });
+
+        // Windows cannot delete a folder an agent has open, so an emptied one is used as it is.
+        for (const entry of NodeFS.readdirSync(emptiedPath)) {
+          yield* fileSystem.remove(pathService.join(emptiedPath, entry), { recursive: true });
+        }
+        const { ino } = NodeFS.statSync(emptiedPath);
+        yield* driver.pruneWorktrees({ cwd, path: emptiedPath, branch: "feature/emptied" });
+        yield* driver.createWorktree({ cwd, path: emptiedPath, refName: "feature/emptied" });
+        assert.equal(NodeFS.statSync(emptiedPath).ino, ino);
+        assert.equal(yield* git(emptiedPath, ["status", "--porcelain"]), "");
+
         const registered = yield* git(cwd, ["worktree", "list", "--porcelain"]);
-        assert.notInclude(registered, "stale");
+        assert.notInclude(registered, "feature/stale");
+        assert.isTrue(NodeFS.existsSync(livePath));
+        yield* fileSystem.rename(`${awayPath}-unmounted`, awayPath);
+        assert.equal(yield* git(awayPath, ["status", "--porcelain"]), "");
       }),
     );
 
@@ -15284,6 +15357,40 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
     const formatExcludedFiles =
       "echo formatted > 'format[1].txt'\necho formatted > README.md\ngit --literal-pathspecs add -- 'format[1].txt' README.md";
 
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+      "commits when the folder of the hook trace cannot be removed",
+      () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          yield* initRepoWithCommit(cwd);
+          yield* writeTextFile(cwd, "a.txt", "a\n");
+          yield* git(cwd, ["add", "a.txt"]);
+          // A read-only folder with a file stands in for Git maintenance writing during the removal.
+          yield* writeTextFile(
+            cwd,
+            ".git/hooks/post-commit",
+            '#!/bin/sh\nkept="$(dirname "$GIT_TRACE2_EVENT")/kept"\nmkdir "$kept" && touch "$kept/file" && chmod 500 "$kept"\nprintf %s "$kept" > .git/kept-path\n',
+          );
+          NodeFS.chmodSync(`${cwd}/.git/hooks/post-commit`, 0o755);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+
+          const result = yield* driver
+            .commit(cwd, "Add a", "", { progress: { onHookStarted: () => Effect.void } })
+            .pipe(Effect.exit);
+
+          const kept = NodeFS.readFileSync(`${cwd}/.git/kept-path`, "utf8");
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              NodeFS.chmodSync(kept, 0o700);
+              NodeFS.rmSync(NodePath.dirname(kept), { recursive: true });
+            }),
+          );
+          assert.include(kept, "t3code-git-trace2-");
+          assert.isTrue(NodeFS.existsSync(kept));
+          assert.isTrue(Exit.isSuccess(result));
+        }),
+    );
+
     it.effect.each(["committed", "staged"] as const)(
       "reports incomplete index sync when the %s path list is truncated",
       (truncate) =>
@@ -16278,6 +16385,29 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             head,
           );
         }),
+    );
+
+    it.effect("republishes a no-upstream branch that was deleted on the remote", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const remote = yield* makeTmpDir("git-remote-");
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+        yield* git(cwd, ["checkout", "--no-track", "-b", "feature/push"]);
+        yield* git(cwd, ["push", "origin", "HEAD:refs/heads/feature/push"]);
+        yield* git(remote, ["--git-dir=.", "branch", "-D", "feature/push"]);
+
+        const pushed = yield* driver.pushCurrentBranch(cwd, null);
+
+        assert.deepInclude(pushed, { status: "pushed", branch: "feature/push" });
+        assert.equal(
+          yield* git(remote, ["--git-dir=.", "rev-parse", "refs/heads/feature/push"]),
+          yield* git(cwd, ["rev-parse", "HEAD"]),
+        );
+      }),
     );
 
     it.effect(
@@ -17569,6 +17699,8 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
       const path = yield* Path.Path;
       const cwd = yield* makeTmpDir("git-untracked-totals-");
       yield* initRepoWithCommit(cwd);
+      yield* git(cwd, ["branch", "-M", "main"]);
+      yield* git(cwd, ["checkout", "-b", "topic"]);
       const many = path.join(cwd, "many");
       yield* fs.makeDirectory(many);
       yield* Effect.forEach(
@@ -17577,10 +17709,13 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
         { concurrency: 64, discard: true },
       );
 
+      let mergeBases = 0;
       let listings = 0;
       const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
       const spawner = ChildProcessSpawner.make((command) =>
         Effect.suspend(() => {
+          if (ChildProcess.isStandardCommand(command) && command.args.includes("merge-base"))
+            mergeBases++;
           if (
             ChildProcess.isStandardCommand(command) &&
             command.args.includes("ls-files") &&
@@ -17598,9 +17733,11 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
 
       assert.strictEqual((yield* read).branchChanges, undefined, "too many files to count");
       assert.strictEqual(listings, 1);
+      assert.strictEqual(mergeBases, 1);
       yield* read;
       yield* read;
       assert.strictEqual(listings, 1, "the failed listing is not repeated within the backoff");
+      assert.strictEqual(mergeBases, 1, "the retry delay also skips merge-base resolution");
 
       yield* TestClock.adjust("1 minute");
       yield* read;
@@ -17614,7 +17751,11 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
       yield* writeTextFile(cwd, "notes.txt", "one\ntwo\n");
       const status = yield* read;
       assert.strictEqual(listings, 3);
-      assert.deepStrictEqual(status.branchChanges, { baseRef: null, insertions: 2, deletions: 0 });
+      assert.deepStrictEqual(status.branchChanges, {
+        baseRef: "main",
+        insertions: 2,
+        deletions: 0,
+      });
     }),
   );
 

@@ -39,6 +39,8 @@ const advertisedCommandNames = (process.env.T3_ACP_AVAILABLE_COMMANDS ?? "")
 // Agents that load their commands from disk advertise them after session/new answers.
 const advertisedCommandsDelayMs = Number(process.env.T3_ACP_AVAILABLE_COMMANDS_DELAY_MS ?? "");
 const loadedCommandNames = process.env.T3_ACP_LOADED_COMMANDS?.split(",").filter(Boolean);
+const modelChangeCommandNames =
+  process.env.T3_ACP_MODEL_CHANGE_COMMANDS?.split(",").filter(Boolean);
 // omp advertises a loaded session's commands only after it answers session/load.
 const loadedCommandsDelayMs = Number(process.env.T3_ACP_LOADED_COMMANDS_DELAY_MS ?? "");
 const emitToolCalls = process.env.T3_ACP_EMIT_TOOL_CALLS === "1";
@@ -958,6 +960,18 @@ const program = Effect.gen(function* () {
       }
       if (request.configId === "model" && typeof request.value === "string") {
         currentModelId = request.value;
+        if (modelChangeCommandNames !== undefined) {
+          yield* agent.client.sessionUpdate({
+            sessionId: request.sessionId,
+            update: {
+              sessionUpdate: "available_commands_update",
+              availableCommands: modelChangeCommandNames.map((name) => ({
+                name,
+                description: name,
+              })),
+            },
+          });
+        }
         if (antigravityProfile && antigravityThoughtLevel) {
           currentAntigravityThoughtLevel = request.value === "gemini-test-high" ? "medium" : "high";
         }

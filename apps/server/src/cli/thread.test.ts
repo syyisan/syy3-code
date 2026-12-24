@@ -491,6 +491,7 @@ it.effect(
         .makeTempDirectoryScoped({ prefix: "t3-thread-project-path-" })
         .pipe(Effect.flatMap((directory) => fs.realPath(directory)));
       const home = path.join(root, "home");
+      const homeId = ProjectId.make("00000000-0000-4000-8000-000000000001");
       const cwd = path.join(root, "current");
       const workspaceRoot = path.join(home, "My Project");
       const nestedRoot = path.join(workspaceRoot, "nested");
@@ -499,7 +500,7 @@ it.effect(
       yield* fs.makeDirectory(cwd);
       const projects = [
         { id: ProjectId.make("current-project"), title: "Current", workspaceRoot: cwd },
-        { id: ProjectId.make("home-project"), title: "Home", workspaceRoot: home },
+        { id: homeId, title: "Home", workspaceRoot: home },
         { id: ProjectId.make("intended-project"), title: "Intended", workspaceRoot },
         { id: ProjectId.make("nested-project"), title: "Nested", workspaceRoot: nestedRoot },
         { id: ProjectId.make("~/literal-id"), title: "Exact id", workspaceRoot: cwd },
@@ -530,12 +531,13 @@ it.effect(
 
       for (const [identifier, expectedProjectId] of [
         ["intended-project", "intended-project"],
+        [`${homeId}\r`, homeId],
         ["~/literal-id", "~/literal-id"],
         [workspaceRoot, "intended-project"],
         [path.relative(cwd, workspaceRoot), "intended-project"],
         [".", "current-project"],
         ["~/My Project", "intended-project"],
-        ["~", "home-project"],
+        ["~", homeId],
         ["~/My Project/nested", "nested-project"],
         ["~/My Project/missing", "intended-project"],
       ] as const) {
@@ -581,6 +583,32 @@ it.effect(
         ),
       ),
     ),
+);
+
+it.effect.each([
+  { args: ["list", "--project", ""] },
+  { args: ["list", "--project", "  "] },
+  { args: ["start", "", "Inspect this project"] },
+])("rejects a blank project before contacting the server: $args", ({ args }) =>
+  Effect.gen(function* () {
+    using session = vi
+      .spyOn(McpBridge, "mcpToolSession")
+      .mockReturnValue(Effect.die("no session should open"));
+    const error = yield* Command.runWith(threadCommand, { version: "0.0.0" })(args).pipe(
+      Effect.flip,
+    );
+    assert.strictEqual(error._tag, "ShowHelp");
+    assert.strictEqual(session.mock.calls.length, 0);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+      ),
+    ),
+  ),
 );
 
 it.effect("does not sign in to whatever took over a dead server's port", () =>
@@ -882,6 +910,52 @@ it.effect("--output-schema reads a ~/ path from the home directory", () =>
 
     assert.deepStrictEqual(output, { outputSchema: { type: "object" } });
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("settle and unsettle organize the named thread and report its new state", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-settle-" });
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const calls: Array<unknown> = [];
+    const run = Command.runWith(threadCommand, { version: "0.0.0" });
+    using _session = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(
+      Effect.succeed({
+        call: (tool, args) => {
+          if (tool !== "t3_thread_organize") return Effect.die(`unexpected ${tool} call`);
+          calls.push(args);
+          return Effect.succeed({ structuredContent: { sequence: calls.length } });
+        },
+      }),
+    );
+    yield* run(["settle", threadId, "--base-dir", baseDir]);
+    yield* run(["unsettle", threadId, "--json", "--base-dir", baseDir]);
+    assert.deepStrictEqual(calls, [
+      { threadId, action: "settle" },
+      { threadId, action: "unsettle" },
+    ]);
+    assert.deepStrictEqual((yield* TestConsole.logLines).slice(-2), [
+      "Settled.",
+      JSON.stringify({ threadId, settled: false }),
+    ]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+      ),
+    ),
+  ),
 );
 
 it.effect("show counts the replacement reply even when a withdrawn draft sorts last", () =>
@@ -1228,6 +1302,55 @@ it.live("resolves a file that does not exist yet through a linked folder to its 
     assert.strictEqual(yield* resolve("models/new.ts"), "intended-project");
     const error = yield* Effect.flip(resolve("outside/new.ts"));
     assert.strictEqual(error._tag, "ThreadProjectNotFoundError");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("does not pick between linked registrations of one folder by their order", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fileSystem
+      .makeTempDirectoryScoped({ prefix: "t3-thread-aliases-" })
+      .pipe(Effect.flatMap((directory) => fileSystem.realPath(directory)));
+    const physicalRoot = path.join(root, "physical");
+    const cwd = path.join(root, "current");
+    yield* fileSystem.makeDirectory(path.join(physicalRoot, "models"), { recursive: true });
+    yield* fileSystem.makeDirectory(cwd);
+    const link = (name: string) =>
+      fileSystem.symlink(physicalRoot, path.join(root, name)).pipe(
+        Effect.as({
+          id: ProjectId.make(name),
+          title: name,
+          workspaceRoot: path.join(root, name),
+        }),
+      );
+    const alias = yield* link("alias");
+    const other = yield* link("other");
+    const physical = {
+      id: ProjectId.make("physical"),
+      title: "Physical",
+      workspaceRoot: physicalRoot,
+    };
+    yield* fileSystem.symlink(path.join(physicalRoot, "models"), path.join(cwd, "models"));
+    const resolve = (projects: ReadonlyArray<typeof alias>, identifier: string) =>
+      resolveProject(
+        scriptedTools({ t3_project_list: [{ projects, nextCursor: null }] }).tools,
+        identifier,
+      ).pipe(
+        Effect.map((project) => project.id),
+        Effect.provideService(HostProcess.WorkingDirectory, cwd),
+      );
+
+    for (const identifier of ["models", "models/new.ts"]) {
+      assert.strictEqual(yield* resolve([alias, physical], identifier), physical.id);
+      const ambiguous = yield* Effect.flip(resolve([alias, other], identifier));
+      assert.strictEqual(ambiguous._tag, "ThreadUsageError");
+      assert.include(ambiguous.message, "alias (alias), other (other)");
+    }
+    assert.strictEqual(
+      yield* resolve([other, alias], path.join(alias.workspaceRoot, "models")),
+      alias.id,
+    );
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

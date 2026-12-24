@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -10,6 +10,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { PI_FLAVOR } from "./flavor.ts";
 import { makePiTextGeneration } from "./textGeneration.ts";
 
 const decodeJsonLine = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
@@ -80,6 +81,13 @@ const makeFakePi = (
     return { spawner, received };
   });
 
+const OMP_FLAVOR = {
+  ...PI_FLAVOR,
+  driverKind: ProviderDriverKind.make("omp"),
+  displayName: "OMP",
+  binaryName: "omp",
+};
+
 it.effect("sets the requested thinking level before prompting", () =>
   Effect.gen(function* () {
     const pi = yield* makeFakePi(JSON.stringify({ subject: "Update README", body: "" }));
@@ -104,6 +112,30 @@ it.effect("sets the requested thinking level before prompting", () =>
         .map(({ type, level }) => (level === undefined ? type : `${type}:${level}`)),
       ["get_available_models", "set_model", "set_thinking_level:low", "prompt"],
     );
+  }),
+);
+
+it.effect("names OMP when its text generation returns nothing", () =>
+  Effect.gen(function* () {
+    const pi = yield* makeFakePi("");
+    const textGeneration = yield* makePiTextGeneration(
+      { enabled: true, binaryPath: "omp", launchArgs: "", toolProfile: "auto", customModels: [] },
+      {},
+      undefined,
+      undefined,
+      OMP_FLAVOR,
+    ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, pi.spawner));
+
+    const error = yield* textGeneration
+      .generateCommitMessage({
+        cwd: process.cwd(),
+        branch: "main",
+        stagedSummary: "M README.md",
+        stagedPatch: "diff --git a/README.md b/README.md",
+        modelSelection: createModelSelection(ProviderInstanceId.make("omp"), "default"),
+      })
+      .pipe(Effect.flip);
+    assert.equal(error.detail, "OMP returned empty output.");
   }),
 );
 

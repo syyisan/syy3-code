@@ -283,6 +283,9 @@ describe("pi T3 MCP injection", () => {
       message: "Pi launch argument '--mode' is controlled by syy3code and cannot be overridden.",
     });
     assert.deepInclude(resolvePiLaunchArgs("--session old.jsonl"), { ok: false });
+    assert.deepInclude(resolvePiLaunchArgs("-- hello", "OMP"), {
+      message: "OMP launch arguments cannot include positional prompts.",
+    });
     assert.deepInclude(resolvePiLaunchArgs("prompt pi immediately"), { ok: false });
     assert.deepInclude(resolvePiLaunchArgs("--plan @instructions.md"), { ok: false });
   });
