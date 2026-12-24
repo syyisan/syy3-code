@@ -1,13 +1,13 @@
 import JSZip from "jszip";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { cdp, page as browserPage, userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { AttachmentFilePreview } from "./AttachmentFilePreview";
 import EpubViewer from "./EpubViewer";
 import OfficeViewer from "./OfficeViewer";
-import type { OfficeWorkerRequest, OfficeWorkerResult } from "./officePreviewProtocol";
+import type { EpubPage, OfficeWorkerRequest, OfficeWorkerResult } from "./officePreviewProtocol";
 import "~/index.css";
 
 type Book = Extract<OfficeWorkerResult, { type: "epub" }>;
@@ -80,48 +80,81 @@ it("opens a contents entry inside a chapter and lists right-to-left titles right
   await expect.element(screen.getByTitle("book.epub: Last")).toBeVisible();
 });
 
-it("stops a chapter that takes too long to open", async () => {
-  const workers: StalledWorker[] = [];
-  class StalledWorker extends EventTarget {
-    readonly requests: OfficeWorkerRequest[] = [];
-    readonly terminate = vi.fn();
-    constructor() {
-      super();
-      workers.push(this);
-    }
-    postMessage(request: OfficeWorkerRequest) {
-      this.requests.push(request);
-      if (request.type !== "open") return;
-      const data: OfficeWorkerResult = {
+class StubWorker extends EventTarget {
+  static workers: StubWorker[] = [];
+  readonly requests: OfficeWorkerRequest[] = [];
+  readonly terminate = vi.fn();
+  constructor() {
+    super();
+    StubWorker.workers.push(this);
+  }
+  reply(data: OfficeWorkerResult) {
+    this.dispatchEvent(new MessageEvent("message", { data }));
+  }
+  postMessage(request: OfficeWorkerRequest) {
+    this.requests.push(request);
+    if (request.type === "open")
+      this.reply({
         type: "epub",
         first: 0,
         rtl: false,
-        chapters: [{ title: "Endless", linear: true }],
+        chapters: [
+          { title: "Endless", linear: true },
+          { title: "Short", linear: true },
+        ],
         contents: [],
-      };
-      this.dispatchEvent(new MessageEvent("message", { data }));
-    }
+      });
+    if (request.type === "epub-page" && request.index === 1)
+      this.reply({ type: "epub-page", index: 1, result: { html: "<p>Short text</p>" } });
   }
-  using _worker = stubGlobal("Worker", StalledWorker);
+}
+
+it("gives up on a chapter that takes too long and still opens the others", async () => {
+  StubWorker.workers = [];
+  using _worker = stubGlobal("Worker", StubWorker);
   using _timers = fakeTimers();
   const src = URL.createObjectURL(new Blob(["book"]));
-  try {
-    await using screen = await render(<OfficeViewer src={src} name="book.epub" kind="epub" />);
-    await vi.waitFor(() =>
-      expect(workers.at(-1)?.requests.at(-1)).toEqual({ type: "epub-page", index: 0 }),
-    );
-    expect(workers.at(-1)?.terminate).not.toHaveBeenCalled();
-    await act(() => vi.advanceTimersByTime(30_000));
-    await expect
-      .element(screen.getByText("took too long to preview", { exact: false }))
-      .toBeVisible();
-    expect(workers.at(-1)?.terminate).toHaveBeenCalled();
-  } finally {
-    URL.revokeObjectURL(src);
-  }
+  using _src = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+  await using screen = await render(<OfficeViewer src={src} name="book.epub" kind="epub" />);
+  await vi.waitFor(() =>
+    expect(StubWorker.workers.at(-1)?.requests.at(-1)).toEqual({ type: "epub-page", index: 0 }),
+  );
+  const stuck = StubWorker.workers.at(-1)!;
+  expect(stuck.terminate).not.toHaveBeenCalled();
+  await act(() => vi.advanceTimersByTime(30_000));
+  await expect
+    .element(screen.getByText("took too long to preview", { exact: false }))
+    .toBeVisible();
+  expect(stuck.terminate).toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Next chapter" }));
+  await expect.element(screen.getByTitle("book.epub: Short")).toBeVisible();
+  expect(StubWorker.workers.at(-1)).not.toBe(stuck);
 });
 
-it("highlights EPUB narration cues during playback and pauses on chapter change", async () => {
+it("keeps a reader failure inside the preview", async () => {
+  StubWorker.workers = [];
+  using _worker = stubGlobal("Worker", StubWorker);
+  using _errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  const src = URL.createObjectURL(new Blob(["book"]));
+  using _src = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+  await using screen = await render(
+    <>
+      <p>The rest of the app</p>
+      <OfficeViewer src={src} name="book.epub" kind="epub" />
+    </>,
+  );
+  await vi.waitFor(() =>
+    expect(StubWorker.workers.at(-1)?.requests.at(-1)).toEqual({ type: "epub-page", index: 0 }),
+  );
+  const broken = { html: "", styles: 1 } as unknown as EpubPage;
+  await act(() =>
+    StubWorker.workers.at(-1)!.reply({ type: "epub-page", index: 0, result: broken }),
+  );
+  await expect.element(screen.getByText("No preview for this file")).toBeVisible();
+  await expect.element(screen.getByText("The rest of the app")).toBeVisible();
+});
+
+function silentWav() {
   const sampleRate = 8_000;
   const pcm = new Uint8Array(44 + sampleRate * 2 * 8);
   const header = new DataView(pcm.buffer);
@@ -138,6 +171,10 @@ it("highlights EPUB narration cues during playback and pauses on chapter change"
   header.setUint16(32, 2, true);
   header.setUint16(34, 16, true);
   header.setUint32(40, pcm.length - 44, true);
+  return pcm;
+}
+
+it("highlights EPUB narration cues during playback and pauses on chapter change", async () => {
   const file = await new JSZip()
     .file(
       "META-INF/container.xml",
@@ -163,7 +200,7 @@ it("highlights EPUB narration cues during playback and pauses on chapter change"
       <par><text src="chapter.xhtml#second"/><audio src="audio.wav" clipBegin="4s" clipEnd="8s"/></par>
     </body></smil>`,
     )
-    .file("audio.wav", pcm)
+    .file("audio.wav", silentWav())
     .generateAsync({ type: "blob" });
   await using screen = await render(
     <div className="flex h-[480px] w-[360px]">
@@ -217,4 +254,163 @@ it("says when narration cannot play and lets the reader try again", async () => 
   await userEvent.click(screen.getByRole("button", { name: "Read aloud" }));
   await expect.element(screen.getByText("Could not play narration.")).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Read aloud" })).toBeEnabled();
+});
+
+function Chapter(props: { readonly result: EpubPage; readonly contents?: Book["contents"] }) {
+  return (
+    <div className="flex h-[400px] w-[400px]">
+      <EpubViewer
+        name="book.epub"
+        book={{
+          type: "epub",
+          first: 0,
+          rtl: false,
+          chapters: [{ title: "First", linear: true }],
+          contents: props.contents ?? [],
+        }}
+        response={{ type: "epub-page", index: 0, result: props.result }}
+        sizeBytes={undefined}
+        loadPage={() => {}}
+      />
+    </div>
+  );
+}
+
+async function chapterDocument(container: HTMLElement) {
+  const frame = await vi.waitFor(() => {
+    const element = container.querySelector("iframe");
+    expect(element?.contentDocument?.querySelector("[data-ready]")).toBeTruthy();
+    return element!;
+  });
+  return { frame, doc: frame.contentDocument! };
+}
+
+it("follows contents entries when elements are named after members of the document", async () => {
+  await using screen = await render(
+    <Chapter
+      contents={[
+        { index: 0, title: "Start" },
+        { index: 0, anchor: "part", title: "Part" },
+      ]}
+      result={{
+        html:
+          '<img name="getElementById"><img name="body"><img name="querySelectorAll"><img name="defaultView">' +
+          '<img name="documentElement"><img name="addEventListener"><div style="height:2000px"></div>' +
+          '<form id="part"><input name="scrollIntoView">Part</form><p data-ready>End</p>',
+      }}
+    />,
+  );
+  const { frame } = await chapterDocument(screen.container);
+  await userEvent.click(screen.getByRole("combobox", { name: "Chapter" }));
+  await userEvent.click(screen.getByRole("option", { name: "Part" }));
+  await vi.waitFor(() => expect(frame.contentWindow!.scrollY).toBeGreaterThan(500));
+});
+
+it("blocks addresses in the chapter's styles that the sanitizer did not remove", async () => {
+  await using screen = await render(<Chapter result={{ html: "<p data-ready>Text</p>" }} />);
+  const { doc } = await chapterDocument(screen.container);
+  const policy = doc.querySelector('meta[http-equiv="Content-Security-Policy"]');
+  expect(policy?.getAttribute("content")).toBe(
+    "default-src 'none'; img-src blob:; font-src data:; media-src blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+  );
+  const blocked: string[] = [];
+  doc.addEventListener("securitypolicyviolation", (event) => blocked.push(event.blockedURI));
+  const style = doc.createElement("style");
+  style.textContent = `body { background-image: image-set("https://example.test/set.png" 1x) }
+    p { background-image: u\\72l(https://example.test/escaped.png) }`;
+  doc.head.append(style);
+  await vi.waitFor(() =>
+    expect(blocked.toSorted()).toEqual([
+      "https://example.test/escaped.png",
+      "https://example.test/set.png",
+    ]),
+  );
+});
+
+it("handles links itself and never lets the frame leave the chapter", async () => {
+  const open = vi.fn();
+  using _open = stubGlobal("open", open);
+  await using screen = await render(
+    <Chapter
+      result={{
+        html:
+          '<p><a href="#" data-epub-index="0" data-epub-anchor="end">Inside</a></p>' +
+          '<p><a href="#" title="https://bank.example/" data-epub-external="https://example.test/real"><b title="Bank">Outside</b></a></p>' +
+          '<svg width="100" height="100" viewBox="0 0 100 100"><defs><g id="copy"><a href="#" data-epub-external="https://example.test/svg"><rect width="100" height="100"/></a></g></defs><use href="#copy"/></svg>' +
+          '<div style="height:2000px"></div><p id="end" data-ready>End</p>',
+      }}
+    />,
+  );
+  const { frame, doc } = await chapterDocument(screen.container);
+  const prevented: boolean[] = [];
+  doc.addEventListener("click", (event) => prevented.push(event.defaultPrevented));
+  const chapter = browserPage.frameLocator(screen.getByTitle("book.epub: First"));
+  const outside = chapter.getByText("Outside");
+  await outside.click();
+  expect(open).toHaveBeenCalledWith("https://example.test/real", "_blank", "noopener,noreferrer");
+  expect(doc.querySelector("a[data-epub-external]")?.getAttribute("title")).toBe(
+    "https://example.test/real\nhttps://bank.example/",
+  );
+  expect(doc.querySelector("b")?.hasAttribute("title")).toBe(false);
+  expect(doc.querySelector("svg a > title")?.textContent).toBe("https://example.test/svg");
+  const { left, top } = doc.querySelector("use")!.getBoundingClientRect();
+  await browserPage.frameLocator(screen.getByTitle("book.epub: First")).getByText("Inside").click();
+  await vi.waitFor(() => expect(frame.contentWindow!.scrollY).toBeGreaterThan(500));
+  frame.contentWindow!.scrollTo(0, 0);
+  const box = frame.getBoundingClientRect();
+  await cdp().send("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    x: box.left + left + 50,
+    y: box.top + top + 50,
+    button: "left",
+    clickCount: 1,
+  });
+  await cdp().send("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    x: box.left + left + 50,
+    y: box.top + top + 50,
+    button: "left",
+    clickCount: 1,
+  });
+  await vi.waitFor(() => expect(prevented).toEqual([true, true, true]));
+  expect(frame.contentDocument).toBe(doc);
+  expect(frame.contentWindow!.location.href).toBe("about:srcdoc");
+});
+
+it("plays one thing at a time and stops when its panel is no longer shown", async () => {
+  const src = URL.createObjectURL(new Blob([silentWav()], { type: "audio/wav" }));
+  using _src = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+  const panel = (shown: boolean) => (
+    <div inert={!shown} className={shown ? "contents" : "invisible absolute inset-0"}>
+      <Chapter
+        result={{
+          html: `<p id="first" data-ready>First</p><audio id="a" muted controls src="${src}"></audio><audio id="b" muted controls src="${src}"></audio>`,
+          narration: [{ src, begin: 0, anchor: "first" }],
+        }}
+      />
+    </div>
+  );
+  await using screen = await render(panel(true));
+  const { doc } = await chapterDocument(screen.container);
+  const [first, second] = doc.querySelectorAll("audio");
+  const narration = screen.container.querySelector("audio")!;
+  narration.muted = true;
+  const playing = () => [first!, second!, narration].map((player) => !player.paused);
+
+  await screen.getByRole("button", { name: "Read aloud" }).click();
+  await vi.waitFor(() => expect(playing()).toEqual([false, false, true]));
+  await first!.play();
+  await vi.waitFor(() => expect(playing()).toEqual([true, false, false]));
+  await second!.play();
+  await vi.waitFor(() => expect(playing()).toEqual([false, true, false]));
+  await screen.getByRole("button", { name: "Read aloud" }).click();
+  await vi.waitFor(() => expect(playing()).toEqual([false, false, true]));
+
+  await screen.rerender(panel(false));
+  await vi.waitFor(() => expect(playing()).toEqual([false, false, false]));
+  await screen.rerender(panel(true));
+  await expect.element(screen.getByRole("button", { name: "Read aloud" })).toBeVisible();
+  await first!.play();
+  await screen.rerender(panel(false));
+  await vi.waitFor(() => expect(playing()).toEqual([false, false, false]));
 });

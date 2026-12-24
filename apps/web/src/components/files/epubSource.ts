@@ -2,6 +2,7 @@ import type { EpubPage } from "./officePreviewProtocol";
 import template from "./epubPage.html?raw";
 import css from "./epubPage.css?inline";
 import { previewHtml } from "./previewHtml";
+import { elementsMatching } from "./epubDocument";
 
 const mathNamespace = "http://www.w3.org/1998/Math/MathML";
 
@@ -31,23 +32,46 @@ export function epubSource(page: EpubPage, dark: boolean) {
   });
 }
 
+const htmlNamespace = "http://www.w3.org/1999/xhtml";
+const createElement = (doc: Document, name: string, namespace = htmlNamespace) =>
+  Document.prototype.createElementNS.call(doc, namespace, name);
+
+/** Shows where a link outside the book leads, ahead of whatever title the book gives it. */
+function labelExternalLink(doc: Document, link: Element) {
+  const url = link.getAttribute("data-epub-external")!;
+  const svg = link.namespaceURI !== htmlNamespace;
+  const authored = svg
+    ? Array.from(link.children).find((child) => child.localName === "title")?.textContent
+    : link.getAttribute("title");
+  // A title on something inside the link would show in place of the address.
+  for (const inner of link.querySelectorAll("[title]")) inner.removeAttribute("title");
+  for (const inner of link.querySelectorAll("title")) inner.remove();
+  const label = authored?.trim() ? `${url}\n${authored.trim()}` : url;
+  if (!svg) return link.setAttribute("title", label);
+  const title = createElement(doc, "title", link.namespaceURI!);
+  title.textContent = label;
+  link.prepend(title);
+}
+
 export function prepareEpubDocument(doc: Document) {
   // XHTML can contain nested links, which the HTML parser would split and truncate.
-  for (const placeholder of doc.querySelectorAll("epub-nested-link")) {
-    const link = doc.createElement("a");
+  for (const placeholder of elementsMatching(doc, "epub-nested-link")) {
+    const link = createElement(doc, "a");
     for (const { name, value } of placeholder.attributes) link.setAttribute(name, value);
     while (placeholder.firstChild) link.append(placeholder.firstChild);
     placeholder.replaceWith(link);
   }
+  for (const link of elementsMatching(doc, "a[data-epub-external]")) labelExternalLink(doc, link);
   // HTML inserts tbody around direct rows. XHTML styles can target those rows as table children.
-  for (const body of doc.querySelectorAll(
+  for (const body of elementsMatching(
+    doc,
     "table[data-epub-direct-rows] > tbody:not([data-epub-authored])",
   )) {
-    const rows = doc.createDocumentFragment();
+    const rows = Document.prototype.createDocumentFragment.call(doc);
     while (body.firstChild) rows.append(body.firstChild);
     body.replaceWith(rows);
   }
-  const expressions = doc.getElementsByTagNameNS(mathNamespace, "mfenced");
+  const expressions = Document.prototype.getElementsByTagNameNS.call(doc, mathNamespace, "mfenced");
   const fences = Array.from(expressions).flatMap((expression) => expandMathFences(doc, expression));
   // WebKit can drop a stretchy fence if the available math font lacks a glyph for it.
   const missing = fences.filter((fence) => fence.getBoundingClientRect().width === 0);
@@ -55,7 +79,7 @@ export function prepareEpubDocument(doc: Document) {
 }
 
 function expandMathFences(doc: Document, expression: Element) {
-  const row = doc.createElementNS(mathNamespace, "mrow");
+  const row = createElement(doc, "mrow", mathNamespace);
   for (const { name, value } of expression.attributes) row.setAttribute(name, value);
   const appendOperator = (
     target: Element,
@@ -64,7 +88,7 @@ function expandMathFences(doc: Document, expression: Element) {
     form: string,
   ) => {
     if (!text) return;
-    const operator = doc.createElementNS(mathNamespace, "mo");
+    const operator = createElement(doc, "mo", mathNamespace);
     operator.setAttribute(kind, "true");
     operator.setAttribute("form", form);
     operator.textContent = text;
@@ -76,7 +100,7 @@ function expandMathFences(doc: Document, expression: Element) {
   const separators = [...(expression.getAttribute("separators") ?? ",").replace(/[\t\n\r ]/g, "")];
   const opening = appendOperator(row, open, "fence", "prefix");
   const args = Array.from(expression.children);
-  const contents = args.length > 1 ? doc.createElementNS(mathNamespace, "mrow") : row;
+  const contents = args.length > 1 ? createElement(doc, "mrow", mathNamespace) : row;
   for (const [index, child] of args.entries()) {
     const separator = separators[Math.min(index - 1, separators.length - 1)];
     if (separator) appendOperator(contents, separator, "separator", "infix");

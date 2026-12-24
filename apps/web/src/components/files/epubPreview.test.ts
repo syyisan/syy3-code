@@ -529,6 +529,139 @@ describe("openEpub", () => {
     expect((await book.page(1)).html).not.toContain("href=");
   });
 
+  const svg = (content: string) =>
+    `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">${content}</svg>`;
+  const levels = (count: number, level: (previous: string, id: string) => string) =>
+    Array.from({ length: count }, (_, i) => level(`l${i}`, `l${i + 1}`)).join("");
+  const shape = '<path d="M0 0h1h1h1h1h1h1h1h1h1h1"/>';
+  const uses = (href: string) => `<use href="${href}"/>`.repeat(10);
+  async function chapter(body: string, files: Record<string, string> = {}, head = "") {
+    const archive = oneChapter().file(
+      "one.xhtml",
+      `<html><head>${head}</head><body>${body}</body></html>`,
+    );
+    for (const [name, content] of Object.entries(files)) archive.file(name, content);
+    const page = await (await openEpub(archive)).page(0);
+    for (const url of page.assets) URL.revokeObjectURL(url);
+    return page;
+  }
+
+  it.each<[string, string]>([
+    [
+      "percent-encoded references",
+      `<g id="l0">${shape}</g>${levels(8, (from, to) => `<g id="${to}">${uses(`#%6c${from.slice(1)}`)}</g>`)}`,
+    ],
+    [
+      "references with a line break",
+      `<g id="l0">${shape}</g>${levels(8, (from, to) => `<g id="${to}">${uses(`#l&#10;${from.slice(1)}`)}</g>`)}`,
+    ],
+    ["malformed references", `<g id="l0\ufffd">${shape}</g>${uses("#l0%ff")}`],
+    [
+      "IDs repeated on elements the page leaves out",
+      `${levels(9, (from) => `<script id="${from}"/><unknown id="${from}"/>`)}<g id="l0">${shape}</g>${levels(8, (from, to) => `<g id="${to}">${uses(`#${from}`)}</g>`)}`,
+    ],
+    [
+      "nested markers",
+      `<marker id="l0">${shape}</marker>${levels(8, (from, to) => `<marker id="${to}"><path d="M0 0h1h1h1h1h1h1h1h1h1h1" marker-mid="url(#${from})"/></marker>`)}<path d="M0 0h1h1" marker-mid="url(#l8)"/>`,
+    ],
+    [
+      "markers a group passes on",
+      `<marker id="l0">${shape}</marker>${levels(8, (from, to) => `<marker id="${to}"><g style="marker:URL('#${from}')">${shape}</g></marker>`)}<path d="M0 0h1h1" marker-mid="url(#l8)"/>`,
+    ],
+    ...["mask", "clip-path", "fill"].map((property): [string, string] => {
+      const tag = { mask: "mask", "clip-path": "clipPath", fill: "pattern" }[property]!;
+      return [
+        `nested ${tag} references`,
+        `<${tag} id="l0">${shape}</${tag}>${levels(8, (from, to) => `<${tag} id="${to}">${`<path d="M0 0h1" ${property}="u\\72l(#${from})"/>`.repeat(10)}</${tag}>`)}<path d="M0 0h1" ${property}="url(#l8)"/>`,
+      ];
+    }),
+    [
+      "marker rules in a style sheet",
+      `<style>${levels(8, (from, to) => `.${to} path{marker-mid:url(#${from})} .p${to}{marker-mid:url(#${from})}`)}</style><marker id="l0">${shape}</marker>${levels(8, (_, to) => `<marker id="${to}"><path class="p${to}" d="M0 0h1h1h1h1h1h1h1h1h1h1"/></marker>`)}<path d="M0 0h1h1" marker-mid="url(#l8)"/>`,
+    ],
+  ])("leaves out SVG copies hidden behind %s", async (_, content) => {
+    const inline = await chapter(svg(content));
+    expect(inline.html).toContain("<path");
+    expect(inline.html).not.toMatch(/<use href|url\(#|72l/);
+    expect(inline.styles?.map((style) => style.css).join("") ?? "").not.toContain("url(#");
+    const archive = oneChapter()
+      .file("one.xhtml", '<html><body><img src="a.svg" alt="a"/></body></html>')
+      .file("a.svg", svg(content));
+    const page = await (await openEpub(archive)).page(0);
+    const image = await (await fetch(page.assets[0]!)).text();
+    for (const url of page.assets) URL.revokeObjectURL(url);
+    expect(image).toContain("<path");
+    expect(image).not.toMatch(/<use href|url\(#|72l/);
+  });
+
+  it("limits the SVG copies of a whole chapter, across its images", async () => {
+    const heavy = svg(
+      `<g id="l0">${shape}</g>${levels(4, (from, to) => `<g id="${to}">${uses(`#${from}`)}</g>`)}`,
+    );
+    const files = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`${i}.svg`, heavy]));
+    const images = Object.keys(files).map((name) => `<img src="${name}" alt="${name}"/>`);
+    const archive = oneChapter().file("one.xhtml", `<html><body>${images.join("")}</body></html>`);
+    for (const [name, content] of Object.entries(files)) archive.file(name, content);
+    const page = await (await openEpub(archive)).page(0);
+    const sources = await Promise.all(page.assets.map(async (url) => (await fetch(url)).text()));
+    for (const url of page.assets) URL.revokeObjectURL(url);
+    expect(sources).toHaveLength(30);
+    expect(sources.join("")).not.toContain("<use href");
+  });
+
+  it("shows a large SVG image once when a chapter repeats it too often", async () => {
+    const large = svg("<g/>".repeat(5_000));
+    const image = '<img src="a.svg" alt="again"/>';
+    const page = await chapter(
+      image.repeat(100),
+      { "a.svg": large },
+      "<style>p{background:url(a.svg)}</style>",
+    );
+    expect(page.html.match(/<img /g)).toHaveLength(1);
+    expect(page.html.match(/again/g)).toHaveLength(100);
+    expect(page.styles?.[0]?.css).toBe("p{background:url(about:blank)}");
+  });
+
+  it("keeps the clip paths, gradients, markers and repeated images of ordinary drawings", async () => {
+    const ids = Array.from({ length: 60 }, (_, i) => i);
+    const drawing = svg(
+      `<defs><style>${ids.map((i) => `.c${i}{clip-path:url(#clip${i})}`).join("")} .g{fill:url(#shade)}</style>` +
+        `<linearGradient id="shade"><stop offset="0"/></linearGradient><marker id="arrow">${shape}</marker>` +
+        `${ids.map((i) => `<clipPath id="clip${i}"><rect width="1" height="1"/></clipPath>`).join("")}</defs>` +
+        ids
+          .map(
+            (i) => `<g class="c${i}"><path class="g" d="M0 0h1h1" marker-end="url(#arrow)"/></g>`,
+          )
+          .join(""),
+    );
+    const page = await chapter(`${drawing}${'<img src="a.svg" alt=""/>'.repeat(100)}`, {
+      "a.svg": svg(`<g id="dot">${shape}</g><use href="#dot"/>`),
+    });
+    expect(page.html.match(/marker-end="url\(#arrow\)"/g)).toHaveLength(60);
+    expect(page.html.match(/<img /g)).toHaveLength(100);
+    expect(page.styles?.map((style) => style.css).join("")).toContain(
+      ".c59{clip-path:url(#clip59)}",
+    );
+  });
+
+  it("keeps names only on links and shows a form as plain content", async () => {
+    const page = await chapter(
+      '<a name="note">n</a><p name="body">p</p><form id="t" name="forms"><input name="scrollIntoView"/></form><video name="defaultView"/>',
+    );
+    expect(page.html).toBe(
+      '<a name="note">n</a><p>p</p><div id="t"><input disabled></div><video controls playsinline></video>',
+    );
+  });
+
+  it("removes remote addresses whose url() is spelled with escapes", async () => {
+    const page = await chapter(
+      '<p style="background:u\\72l(https://example.test/a.png)">p</p>',
+      {},
+      "<style>p{background:\\75\\000072 \\6C(https://example.test/b.png)}</style>",
+    );
+    expect(`${page.html}${page.styles?.[0]?.css}`).not.toContain("example.test");
+  });
+
   it("shows chapters whose embedded fonts are larger than the markup limit", async () => {
     const font = new Uint8Array(13 * 1024 * 1024);
     font.set(new TextEncoder().encode("OTTO"));

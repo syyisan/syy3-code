@@ -8,6 +8,7 @@ import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "rea
 import { m } from "~/i18n/messages";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { RenderErrorBoundary } from "../RenderErrorBoundary";
 import VirtualTablePreview from "./VirtualTablePreview";
 
 import {
@@ -87,6 +88,9 @@ function ExtendedOfficeViewer(props: {
     { type: "epub-page" }
   > | null>(null);
   const requestedEpubPage = useRef<number | null>(null);
+  // A chapter that never finishes leaves its worker stuck, so the next chapter opens the book again.
+  const [epubAttempt, setEpubAttempt] = useState(0);
+  const openedAttempt = useRef<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sheetPages, setSheetPages] = useState(new Map<string, string[][]>());
   const pendingPages = useRef(new Set<string>());
@@ -122,6 +126,7 @@ function ExtendedOfficeViewer(props: {
       type: "module",
     });
     workerRef.current = worker;
+    openedAttempt.current = null;
     const fail = (message: string) => {
       if (!controller.signal.aborted) setError(message);
       controller.abort();
@@ -130,10 +135,15 @@ function ExtendedOfficeViewer(props: {
     };
     const startTimeout = () => {
       if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(
-        () => fail(m(msg("This document took too long to preview. Open it in another app."))),
-        30_000,
-      );
+      timerRef.current = setTimeout(() => {
+        const message = m(msg("This document took too long to preview. Open it in another app."));
+        const index = requestedEpubPage.current;
+        if (index === null) return fail(message);
+        controller.abort();
+        worker.terminate();
+        workerRef.current = null;
+        setEpubPage({ type: "epub-page", index, result: { message } });
+      }, 30_000);
     };
     startTimeoutRef.current = startTimeout;
     startTimeout();
@@ -148,6 +158,11 @@ function ExtendedOfficeViewer(props: {
       else if (result.type === "epub") {
         if (timerRef.current) clearTimeout(timerRef.current);
         setEpub(result);
+        openedAttempt.current = epubAttempt;
+        if (requestedEpubPage.current !== null) {
+          startTimeout();
+          worker.postMessage({ type: "epub-page", index: requestedEpubPage.current }, []);
+        }
       } else if (result.type === "epub-page") {
         // The worker skips chapters the reader already left, so only the last one ends the wait.
         if (result.index !== requestedEpubPage.current) return;
@@ -195,7 +210,7 @@ function ExtendedOfficeViewer(props: {
       startTimeoutRef.current = null;
       if (timerRef.current) clearTimeout(timerRef.current);
     };
-  }, [props.src, props.kind, props.sizeBytes]);
+  }, [props.src, props.kind, props.sizeBytes, epubAttempt]);
   const selectPage = (index: number) => {
     if (workbook && index !== selectedSheet.current) {
       selectedSheet.current = index;
@@ -204,8 +219,10 @@ function ExtendedOfficeViewer(props: {
     setPage(index);
   };
   const loadEpubPage = useStableCallback((index: number) => {
-    if (!workerRef.current) return;
     requestedEpubPage.current = index;
+    if (!workerRef.current) return setEpubAttempt((attempt) => attempt + 1);
+    // Opening the book again asks for the last requested chapter itself.
+    if (openedAttempt.current === null) return;
     startTimeoutRef.current?.();
     workerRef.current.postMessage({ type: "epub-page", index }, []);
   });
@@ -231,15 +248,29 @@ function ExtendedOfficeViewer(props: {
     );
   if (epub)
     return (
-      <Suspense fallback={<FileSurfaceLoading />}>
-        <EpubViewer
-          name={props.name}
-          book={epub}
-          response={epubPage}
-          sizeBytes={fileSize}
-          loadPage={loadEpubPage}
-        />
-      </Suspense>
+      <RenderErrorBoundary
+        resetKeys={[props.src]}
+        fallback={
+          <div
+            role="alert"
+            className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 px-6 text-center"
+          >
+            <p className="text-sm font-medium">
+              <T>No preview for this file</T>
+            </p>
+          </div>
+        }
+      >
+        <Suspense fallback={<FileSurfaceLoading />}>
+          <EpubViewer
+            name={props.name}
+            book={epub}
+            response={epubPage}
+            sizeBytes={fileSize}
+            loadPage={loadEpubPage}
+          />
+        </Suspense>
+      </RenderErrorBoundary>
     );
   const sheet = workbook?.sheets[page];
   const copyText = sheetCopy?.sheet === page ? sheetCopy.text : undefined;

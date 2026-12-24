@@ -22,6 +22,14 @@ import { FileSurfaceAction, FileSurfaceLoading } from "./fileSurfaceChrome";
 import type { EpubLocation, EpubPage, OfficeWorkerResult } from "./officePreviewProtocol";
 import { epubSource, prepareEpubDocument } from "./epubSource";
 import { EpubNarration } from "./EpubNarration";
+import {
+  documentMember,
+  elementById,
+  elementsMatching,
+  isShown,
+  pauseBookMedia,
+  scrollToElement,
+} from "./epubDocument";
 import { hasRightToLeftLetter, textDirection } from "~/textDirection";
 import { previewFailureText } from "./previewFailureMessages";
 
@@ -29,8 +37,18 @@ type Book = Extract<OfficeWorkerResult, { type: "epub" }>;
 type PageResponse = Extract<OfficeWorkerResult, { type: "epub-page" }>;
 
 function goToAnchor(doc: Document, anchor: string | undefined) {
-  if (anchor) (doc.getElementById(anchor) ?? doc.getElementsByName(anchor)[0])?.scrollIntoView();
-  else doc.defaultView?.scrollTo(0, 0);
+  if (!anchor) return documentMember(doc, "defaultView")?.scrollTo(0, 0);
+  const target =
+    elementById(doc, anchor) ??
+    Array.from(elementsMatching(doc, "a[name]")).find(
+      (link) => link.getAttribute("name") === anchor,
+    );
+  if (target) scrollToElement(target);
+}
+
+function setReadingSize(doc: Document | null | undefined, zoom: number) {
+  const root = doc && documentMember(doc, "documentElement");
+  root?.style.setProperty("zoom", String(zoom), "important");
 }
 
 function ReadingFrame(props: {
@@ -43,6 +61,7 @@ function ReadingFrame(props: {
   const { resolvedTheme } = useTheme();
   const container = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
+  const narration = useRef<HTMLDivElement>(null);
   const fixed = props.page.fixed;
   const [size, setSize] = useState({ width: 0, height: 0 });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fit the authored viewport to its container as the preview resizes.
@@ -58,25 +77,22 @@ function ReadingFrame(props: {
     : 1;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Change the sandboxed document's reading size without reloading or losing position.
   useEffect(() => {
-    if (!fixed)
-      frame.current?.contentDocument?.documentElement?.style.setProperty(
-        "zoom",
-        String(props.zoom),
-        "important",
-      );
+    if (!fixed) setReadingSize(frame.current?.contentDocument, props.zoom);
   }, [fixed, props.zoom]);
   const anchor = props.location.anchor;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A table-of-contents entry can change the anchor within the current document.
   useEffect(() => {
     const doc = frame.current?.contentDocument;
-    if (doc?.body) goToAnchor(doc, anchor);
+    if (doc && documentMember(doc, "body")) goToAnchor(doc, anchor);
   }, [anchor]);
   const darkPage = resolvedTheme === "dark" && !props.page.styles?.length && !fixed;
   const srcDoc = epubSource(props.page, darkPage);
   return (
     <>
       {props.page.narration?.length ? (
-        <EpubNarration cues={props.page.narration} frame={frame} />
+        <div ref={narration} className="contents">
+          <EpubNarration cues={props.page.narration} frame={frame} />
+        </div>
       ) : null}
       <div ref={container} className="min-h-0 flex-1 overflow-auto scrollbar-gutter-both">
         <div
@@ -99,17 +115,33 @@ function ReadingFrame(props: {
                 : undefined
             }
             onLoad={(event) => {
-              const doc = event.currentTarget.contentDocument;
-              if (!doc?.body) return;
+              const element = event.currentTarget;
+              const doc = element.contentDocument;
+              if (!doc || !documentMember(doc, "body")) return;
               prepareEpubDocument(doc);
-              if (!fixed)
-                doc.documentElement.style.setProperty("zoom", String(props.zoom), "important");
+              if (!fixed) setReadingSize(doc, props.zoom);
               goToAnchor(doc, props.location.anchor);
-              doc.onclick = (click) => {
-                const target = click.target;
-                if (!(target instanceof doc.defaultView!.Element)) return;
-                const link = target.closest("a[href]");
-                if (!link) return;
+              const listen = (type: string, listener: (event: Event) => void) =>
+                EventTarget.prototype.addEventListener.call(doc, type, listener, true);
+              const stopIfHidden = (playback: Event) => {
+                if (!isShown(element)) pauseBookMedia(doc);
+                else if (playback.type === "play") {
+                  narration.current?.querySelector("audio")?.pause();
+                  pauseBookMedia(doc, playback.target);
+                }
+              };
+              // Media events do not bubble. A playing file reports its time several times a second.
+              listen("play", stopIfHidden);
+              listen("timeupdate", stopIfHidden);
+              listen("click", (click) => {
+                const target = click.target as Node | null;
+                if (target?.nodeType !== Node.ELEMENT_NODE) return;
+                const link = Element.prototype.closest.call(target, "a[href]");
+                if (!link) {
+                  // A link in a copy drawn by `use` stays hidden behind it, and would load the app here.
+                  if ((target as Element).localName === "use") click.preventDefault();
+                  return;
+                }
                 click.preventDefault();
                 const href = link.getAttribute("data-epub-external");
                 if (href !== null) {
@@ -123,7 +155,7 @@ function ReadingFrame(props: {
                 const anchor = link.getAttribute("data-epub-anchor") ?? undefined;
                 if (index === props.location.index) goToAnchor(doc, anchor);
                 props.navigate({ index, ...(anchor ? { anchor } : {}) });
-              };
+              });
             }}
           />
         </div>

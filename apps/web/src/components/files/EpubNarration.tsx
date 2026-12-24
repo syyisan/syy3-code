@@ -3,6 +3,13 @@ import { HeadphonesIcon, PauseIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
 import { Button } from "~/components/ui/button";
 import type { EpubNarrationCue } from "./officePreviewProtocol";
+import {
+  documentMember,
+  elementById,
+  isShown,
+  pauseBookMedia,
+  scrollToElement,
+} from "./epubDocument";
 
 export function EpubNarration(props: {
   readonly cues: readonly EpubNarrationCue[];
@@ -19,15 +26,16 @@ export function EpubNarration(props: {
 
   function mark(cue: EpubNarrationCue | undefined) {
     const doc = props.frame.current?.contentDocument;
-    const target = cue?.anchor ? doc?.getElementById(cue.anchor) : null;
+    const target = cue?.anchor && doc ? elementById(doc, cue.anchor) : null;
     if (target === highlight.current) return;
     highlight.current?.classList.remove("t3-epub-narration-active");
     highlight.current = target ?? null;
-    if (!target || !doc?.defaultView) return;
+    const view = doc && documentMember(doc, "defaultView");
+    if (!target || !view) return;
     target.classList.add("t3-epub-narration-active");
     const rect = target.getBoundingClientRect();
-    if (rect.top < 0 || rect.bottom > doc.defaultView.innerHeight)
-      target.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (rect.top < 0 || rect.bottom > view.innerHeight)
+      scrollToElement(target, { block: "nearest", inline: "nearest" });
   }
 
   function pause() {
@@ -85,6 +93,7 @@ export function EpubNarration(props: {
     const player = audio.current;
     const cue = props.cues[index.current];
     if (!active.current || !player || !cue) return;
+    if (!isShown(player.parentElement!)) return pause();
     if (!player.seeking && cue.end !== undefined && player.currentTime >= cue.end) {
       advance();
     }
@@ -141,6 +150,11 @@ export function EpubNarration(props: {
       <audio
         ref={audio}
         preload="none"
+        onPlay={() => pauseBookMedia(props.frame.current?.contentDocument)}
+        onPause={({ currentTarget: player }) => {
+          // Anything else that pauses the audio ends the narration too; the end of a file does not.
+          if (active.current && player.paused && !player.ended && !player.error) pause();
+        }}
         onTimeUpdate={synchronize}
         onError={({ currentTarget: player }) => {
           if (!active.current || !player.error) return;

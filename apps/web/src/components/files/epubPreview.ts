@@ -17,18 +17,19 @@ import {
 } from "./documentPreviewXml";
 import { officeXmlDecoder } from "./officeArchive";
 import { externalUrl } from "./office/links";
+import { cssUnescape, epubCost, fragmentIds, plainUrlNames } from "./epubCost";
 import { mediaFragment, mediaTime, ttmlCaptions } from "./epubMedia";
 import type { EpubLocation, EpubNarrationCue, EpubPage } from "./officePreviewProtocol";
 import { isPreviewError, PreviewError } from "./previewFailure";
 
 const htmlTags = new Set(
-  "a abbr acronym address article aside audio b bdi bdo big blockquote canvas caption center cite code col colgroup dd del details dfn div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hgroup i ins kbd li main mark nav ol p pre q rp rt ruby s samp section small span strike strong sub summary sup table tbody td tfoot th thead time tr tt u ul var video".split(
+  "a abbr acronym address article aside audio b bdi bdo big blockquote canvas caption center cite code col colgroup dd del details dfn div dl dt em figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup i ins kbd li main mark nav ol p pre q rp rt ruby s samp section small span strike strong sub summary sup table tbody td tfoot th thead time tr tt u ul var video".split(
     " ",
   ),
 );
 const voidTags = new Set(["br", "hr", "wbr", "img", "col", "input", "source", "track"]);
 const formTags = new Set(
-  "button datalist fieldset form input label legend meter optgroup option output progress select textarea".split(
+  "button datalist fieldset input label legend meter optgroup option output progress select textarea".split(
     " ",
   ),
 );
@@ -83,7 +84,6 @@ const htmlAttrs = [
   "frame",
   "rules",
   "valign",
-  "name",
   "colspan",
   "rowspan",
   "span",
@@ -492,18 +492,6 @@ async function readXmlText(archive: JSZip, path: string) {
   }
 }
 
-function cssUnescape(value: string) {
-  return value.replace(
-    /\\(?:([\da-f]{1,6})(?:\r\n|[ \t\r\n\f])?|\r\n|[\r\n\f]|([\s\S]))/gi,
-    (_, hex: string | undefined, char: string | undefined) => {
-      if (!hex) return char ?? "";
-      const code = Number.parseInt(hex, 16);
-      const valid = code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
-      return String.fromCodePoint(valid ? code : 0xfffd);
-    },
-  );
-}
-
 // An @import condition is an optional layer, an optional supports() and a media query list.
 function importCondition(condition: string) {
   const layer = /^layer(?:\(\s*([^\s(){};]+)\s*\)|(?![\w(-]))\s*/i.exec(condition);
@@ -568,35 +556,11 @@ function svgViewport(node: XmlNode) {
   );
 }
 
-// `use` draws a copy of what it names, so a few nested levels can ask the browser for billions of
-// elements. Past the limit for one document, its copies are left out.
-function copiesTooMuch(root: XmlNode) {
-  const named = new Map<string, XmlNode>();
-  const pending = [root];
-  for (let node = pending.pop(); node; node = pending.pop()) {
-    const id = node.attrs.id;
-    if (id && !named.has(id)) named.set(id, node);
-    for (let i = node.children.length - 1; i >= 0; i--) pending.push(node.children[i]!);
-  }
-  const sizes = new Map<XmlNode, number>();
-  function size(node: XmlNode, depth: number): number {
-    const known = sizes.get(node);
-    if (known !== undefined) return known;
-    if (depth > 1_000) return Infinity;
-    // A copy inside itself draws nothing.
-    sizes.set(node, 0);
-    let total = 1;
-    for (const child of node.children) total += size(child, depth + 1);
-    if (tagName(node) === "use") {
-      const href = (node.attrs.href ?? node.attrs["xlink:href"])?.trim();
-      const target = href?.startsWith("#") ? named.get(href.slice(1)) : undefined;
-      if (target) total += size(target, depth + 1);
-    }
-    sizes.set(node, total);
-    return total;
-  }
-  return size(root, 0) > 100_000;
-}
+// How many elements the references of one chapter, with its SVG images, may add to what it holds.
+const MAX_COPIES = 100_000;
+// Each step leaves out more until a chapter fits: first copies inside documents, then SVG images
+// used again or used inside other images and style sheets.
+const chapterDetails = ["full", "no-copies", "single-images"] as const;
 
 function toBase64(bytes: Uint8Array & { toBase64?: () => string }) {
   if (bytes.toBase64) return bytes.toBase64();
@@ -818,6 +782,17 @@ export async function openEpub(archive: JSZip) {
     : undefined;
 
   async function page(index: number): Promise<EpubPage & { assets: string[] }> {
+    for (const detail of chapterDetails) {
+      const result = await pageAt(index, detail);
+      if (result) return result;
+    }
+    throw new PreviewError({ code: "rendered-too-large" });
+  }
+
+  async function pageAt(
+    index: number,
+    detail: (typeof chapterDetails)[number],
+  ): Promise<(EpubPage & { assets: string[] }) | undefined> {
     const chapter = chapters[index];
     if (!chapter) throw new PreviewError({ code: "epub-no-chapters" });
     const { path, mime, fixed, narrationPath } = chapter;
@@ -827,10 +802,44 @@ export async function openEpub(archive: JSZip) {
     let resourceCount = 0;
     let svgDepth = 0;
     const withoutCopies = new Set<string>();
+    const svgWeights = new Map<string, { own: number; cost: number }>();
+    const svgTargets = new Map<string, string>();
+    let pageRoot: XmlNode | undefined;
     const resources = new Map<string, string>();
     const assets: string[] = [];
     let imagePageSize: EpubPage["fixed"];
     let linkBase: string | undefined;
+
+    const keepsCopies = (base: string) => detail === "full" && !withoutCopies.has(base);
+    function weigh(root: XmlNode, base: string, css: readonly string[]) {
+      const weightOf = (target: string | null | undefined) =>
+        (target && svgWeights.get(target)?.cost) || 0;
+      return epubCost({
+        root,
+        styles: css,
+        copies: keepsCopies(base),
+        image: (node) => {
+          const { src, href, data, poster } = node.attrs;
+          const tag = tagName(node);
+          const source =
+            tag === "object"
+              ? data
+              : tag === "video"
+                ? poster
+                : /^(?:img|image|input)$/.test(tag)
+                  ? (src ?? href ?? node.attrs["xlink:href"])
+                  : undefined;
+          return source && !/^\s*data:/i.test(source)
+            ? weightOf(localPath(archive, base, source))
+            : 0;
+        },
+        url: (url) => {
+          const embedded = svgTargets.get(url.split("#", 1)[0]!);
+          if (embedded) return weightOf(embedded);
+          return /^(?:data|blob|about):/i.test(url) ? 0 : weightOf(localPath(archive, base, url));
+        },
+      });
+    }
 
     function asset(bytes: Uint8Array<ArrayBuffer>, mime: string) {
       if (resourceSize + bytes.length > 32 * 1024 * 1024) return "";
@@ -904,34 +913,56 @@ export async function openEpub(archive: JSZip) {
       return url;
     }
 
-    async function resource(target: string | null): Promise<string> {
+    async function resource(target: string | null, fromStyle = false): Promise<string> {
       if (!target) return "";
+      const ext = extension(target);
+      const type = media.get(target);
+      const isSvg = ext === "svg" || type === "image/svg+xml";
+      if (
+        isSvg &&
+        detail === "single-images" &&
+        (svgDepth || fromStyle || resources.has(`blob:${target}`))
+      )
+        return "";
       const cacheKey = `${svgDepth ? "embedded:" : "blob:"}${target}`;
       const existing = resources.get(cacheKey);
       if (existing !== undefined) return existing;
       if (++resourceCount > 2048 || resourceSize >= 32 * 1024 * 1024) return "";
       // Mark the resource before descending into an SVG so references cannot cycle.
       resources.set(cacheKey, "");
-      const ext = extension(target);
       const imageType = Object.hasOwn(images, ext) ? images[ext] : undefined;
       const fontType = Object.hasOwn(fonts, ext) ? fonts[ext] : undefined;
-      const type = media.get(target);
-      if (ext === "svg" || type === "image/svg+xml") {
+      if (isSvg) {
         if (svgDepth >= 8) return "";
         const svg = (await optionalXml(target))?.children.find((node) => tagName(node) === "svg");
         if (!svg) return "";
-        if (copiesTooMuch(svg)) withoutCopies.add(target);
+        const sheets = find(svg, "svg:style")
+          .map((style) => ({
+            source: plainUrlNames(text(style).replace(/^\uFEFF/, "")),
+            media: style.attrs.media,
+          }))
+          .filter(({ source }) => source.length <= 256 * 1024);
+        const authored = weigh(
+          svg,
+          target,
+          sheets.map((sheet) => sheet.source),
+        );
+        if (authored.cost - authored.own > MAX_COPIES) withoutCopies.add(target);
         svgDepth++;
         let markup = await render(svg, target);
         let css = "";
-        for (const style of find(svg, "svg:style")) {
-          const source = text(style).replace(/^\uFEFF/, "");
-          if (source.length <= 256 * 1024)
-            css += `<style${attr("media", style.attrs.media)}>${escape(await cssUrls(source, target))}</style>`;
+        const styles: string[] = [];
+        for (const sheet of sheets) {
+          const source = await cssUrls(sheet.source, target);
+          styles.push(source);
+          css += `<style${attr("media", sheet.media)}>${escape(source)}</style>`;
         }
         svgDepth--;
+        // Weighed again now that the images inside it are known.
+        svgWeights.set(target, weigh(svg, target, styles));
         if (css) markup = `${markup.slice(0, -6)}${css}</svg>`;
         const url = asset(new TextEncoder().encode(markup), "image/svg+xml");
+        if (url) svgTargets.set(url, target);
         resources.set(cacheKey, url);
         return url;
       }
@@ -1032,7 +1063,8 @@ export async function openEpub(archive: JSZip) {
       return cues;
     }
 
-    async function cssUrls(css: string, base: string) {
+    async function cssUrls(authored: string, base: string) {
+      const css = plainUrlNames(authored);
       let result = "";
       let end = 0;
       for (const match of css.matchAll(
@@ -1041,13 +1073,15 @@ export async function openEpub(archive: JSZip) {
         const raw = match[1] ?? match[2] ?? match[3];
         if (raw === undefined) continue;
         const href = /^data:/i.test(raw) ? raw : cssUnescape(raw);
-        if (href.startsWith("#")) continue;
+        if (href.startsWith("#") && keepsCopies(base)) continue;
         const asset = /^data:/i.test(href)
           ? embeddedAsset(
               href.replace(/\\(?:\r\n|[\r\n\f])/g, ""),
               /^data:image\//i.test(href) ? "raster" : "font",
             )
-          : await resource(localPath(archive, base, href));
+          : href.startsWith("#")
+            ? ""
+            : await resource(localPath(archive, base, href), true);
         const data = inlined(asset);
         const fragment = /^data:/i.test(href)
           ? ""
@@ -1163,7 +1197,7 @@ export async function openEpub(archive: JSZip) {
                 })
               : rawAttrs[key];
           if (value === undefined) continue;
-          result += attr(key, value.includes("url(") ? await cssUrls(value, base) : value);
+          result += attr(key, /url\(|\\/i.test(value) ? await cssUrls(value, base) : value);
         }
       }
       if (rawAttrs.style) result += attr("style", await cssUrls(rawAttrs.style, base));
@@ -1266,7 +1300,8 @@ export async function openEpub(archive: JSZip) {
         ["use", "textPath", "linearGradient", "radialGradient", "pattern"].includes(tag)
       ) {
         const href = node.attrs.href ?? node.attrs["xlink:href"];
-        if (href?.startsWith("#") && !(tag === "use" && withoutCopies.has(base)))
+        const copies = tag === "use" || tag === "pattern";
+        if (href?.startsWith("#") && (!copies || (keepsCopies(base) && fragmentIds(href))))
           props += attr("href", href);
       }
       if (namespace === undefined && (tag === "video" || tag === "audio" || tag === "source")) {
@@ -1299,6 +1334,8 @@ export async function openEpub(archive: JSZip) {
         if (node.attrs.default !== undefined) props += " default";
       }
       if (tag === "a") {
+        // Only links may keep a name. On an image or a form it would replace a member of the document.
+        if (namespace === undefined) props += attr("name", node.attrs.name);
         const href = node.attrs.href ?? node.attrs["xlink:href"];
         const target = href && linkBase && base === path ? parseUrl(href, linkBase)?.href : href;
         const location = target
@@ -1320,7 +1357,12 @@ export async function openEpub(archive: JSZip) {
       for (const child of node.children)
         children += await render(child, base, namespace, insideLink || htmlLink);
       if (!allowed) return children;
-      const element = htmlLink && insideLink ? "epub-nested-link" : tag;
+      const element =
+        htmlLink && insideLink
+          ? "epub-nested-link"
+          : namespace === undefined && tag === "form"
+            ? "div"
+            : tag;
       // The HTML parser removes a leading line break that XHTML keeps.
       const lineBreak =
         (tag === "pre" || tag === "textarea") && /^[\r\n]/.test(children) ? "\n" : "";
@@ -1335,7 +1377,7 @@ export async function openEpub(archive: JSZip) {
         return { html: `<img src="${data}" alt="">`, imagePage: true, fixed: imagePageSize };
       }
       const root = parseXml(await readXmlText(archive, path));
-      if (copiesTooMuch(root)) withoutCopies.add(path);
+      pageRoot = root;
       if (mime === "image/svg+xml") {
         const svg = root.children.find((node) => tagName(node) === "svg");
         if (!svg) throw new PreviewError({ code: "xml-invalid" });
@@ -1403,6 +1445,19 @@ export async function openEpub(archive: JSZip) {
     }
     try {
       const page = await renderPage();
+      if (pageRoot && detail !== "single-images") {
+        const total = weigh(
+          pageRoot,
+          path,
+          styles.map((style) => style.css),
+        );
+        let own = total.own;
+        for (const weight of svgWeights.values()) own += weight.own;
+        if (total.cost - own > MAX_COPIES) {
+          for (const url of assets) URL.revokeObjectURL(url);
+          return;
+        }
+      }
       const cues = await narration();
       return { ...page, ...(cues.length ? { narration: cues } : {}), assets };
     } catch (cause) {
