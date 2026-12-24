@@ -1,4 +1,5 @@
 import { backgroundWorkStoppedMessage } from "@t3tools/shared/backgroundWorkStopped";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -396,6 +397,8 @@ interface LiveSessionEntry {
   readonly idleThreadUnloads: ReadonlyMap<ProviderThreadId, IdleThreadUnload>;
   /** Scopes of the starts and rollbacks using this session, which do not count as busy turns. */
   readonly openScopes: Set<Scope.Scope>;
+  /** The machine's address each thread's connection was opened from, to notice that it is dead. */
+  readonly internetAddressByThread: Map<ThreadId, string | undefined>;
 }
 
 interface IdleThreadUnload {
@@ -539,6 +542,8 @@ export const layerWithOptions = (
       const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
       const agentScope = yield* AgentScope;
+      const internetAddress = yield* HostProcess.InternetAddress;
+      const networkInterfaces = yield* HostProcess.NetworkInterfaces;
       const portDiscovery = yield* Effect.serviceOption(PortScanner.PortDiscovery);
       const hasListeningAgentServerFor = (threadIds: ReadonlySet<ThreadId>) =>
         Option.isNone(portDiscovery) || threadIds.size === 0
@@ -2034,6 +2039,50 @@ export const layerWithOptions = (
         },
       );
 
+      // An open connection dies when its network is gone, or when a tunnel (an interface without a
+      // hardware address) takes over or ends. It usually lives on between two network cards.
+      // A sandbox can forbid the list, and then no connection counts as dead.
+      const areOnNetworkCards = (...addresses: ReadonlyArray<string | undefined>) =>
+        Effect.sync(() => {
+          const entries = Object.values(networkInterfaces()).flat();
+          const cards = entries.filter((entry) => entry?.mac !== "00:00:00:00:00:00");
+          return addresses.every((address) => cards.some((card) => card?.address === address));
+        }).pipe(Effect.catchCause(() => Effect.succeed(true)));
+
+      /** Whether a start or rollback other than the caller's uses this session. */
+      const isOpenedElsewhere = (entry: LiveSessionEntry, openScope: Scope.Scope) =>
+        [...entry.openScopes].some((scope) => scope !== openScope);
+
+      // After a network change an agent waits minutes for an answer on its dead connection. This runs
+      // the idle release now, with its guards for background work and dev servers, but never waits
+      // for them: the turn that asks for it is held up meanwhile.
+      const dropIdleConnection = Effect.fn("ProviderSessionManager.dropIdleConnection")(function* (
+        providerSessionId: ProviderSessionId,
+        threadId: ThreadId,
+        openScope: Scope.Scope,
+      ) {
+        const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
+        if (entry === undefined) return;
+        if (!entry.supportsMultipleProviderThreads) {
+          if (isOpenedElsewhere(entry, openScope)) return;
+          return yield* releaseIfStillIdle({
+            providerSessionId,
+            generation: entry.idleGeneration,
+            keepIfPending: true,
+          });
+        }
+        for (const [providerThreadId, { threadId: owner, generation }] of entry.idleThreadUnloads) {
+          if (owner !== threadId) continue;
+          yield* unloadIdleThread({
+            providerSessionId,
+            threadId,
+            providerThreadId,
+            generation,
+            keepIfPending: true,
+          });
+        }
+      });
+
       const withActivityError = <A, E, R>(
         providerSessionId: ProviderSessionId,
         effect: Effect.Effect<A, E, R>,
@@ -2458,6 +2507,9 @@ export const layerWithOptions = (
           return [previous, updated] as const;
         });
 
+      // Never repeats, so a timer of an earlier load cannot unload a later one.
+      let unloadGeneration = 0;
+
       /**
        * Called before the thread is resumed or given a turn, so an unload
        * cannot land between a resume that found the thread loaded and the turn
@@ -2481,10 +2533,10 @@ export const layerWithOptions = (
           const previous = yield* updateIdleThreadUnload(
             input.providerSessionId,
             input.providerThread.id,
-            (current) => ({
+            () => ({
               threadId: input.threadId,
               providerThread: input.providerThread,
-              generation: (current?.generation ?? 0) + 1,
+              generation: ++unloadGeneration,
               fiber: null,
             }),
           );
@@ -2498,7 +2550,7 @@ export const layerWithOptions = (
           if (entry === undefined || hasBusyTurn(entry, providerThreadId)) return;
           const pending = entry.idleThreadUnloads.get(providerThreadId);
           if (pending === undefined) return;
-          const generation = pending.generation + 1;
+          const generation = ++unloadGeneration;
           const fiber = yield* Effect.sleep(Duration.millis(idleTimeoutFor(entry.runtime))).pipe(
             Effect.andThen(
               unloadIdleThread({
@@ -2563,6 +2615,8 @@ export const layerWithOptions = (
           readonly generation: number;
           /** Session release unloads only the threads it would archive, and never waits. */
           readonly archiveOnly?: boolean;
+          /** For a caller that waits: keeps a thread with pending work instead of checking again. */
+          readonly keepIfPending?: true;
         }): Effect.fn.Return<void> {
           const outcome = yield* threadAttachment.withLock(
             threadAttachmentKey(input),
@@ -2587,7 +2641,7 @@ export const layerWithOptions = (
                   ? false
                   : yield* entry.runtime
                       .hasPendingBackgroundWorkForThread(pending.providerThread)
-                      .pipe(Effect.catchCause(() => Effect.succeed(false)));
+                      .pipe(Effect.catchCause(() => Effect.succeed(input.keepIfPending === true)));
               if (
                 hasPendingWork ||
                 (input.archiveOnly !== true &&
@@ -2670,6 +2724,7 @@ export const layerWithOptions = (
                       );
                     const attachedThreadIds = new Set(latest.attachedThreadIds);
                     if (detach) attachedThreadIds.delete(input.threadId);
+                    if (detach) latest.internetAddressByThread.delete(input.threadId);
                     return [
                       detach,
                       new Map(current).set(key, {
@@ -2702,7 +2757,11 @@ export const layerWithOptions = (
             }),
           );
           // Wait outside the lock so the next attach is not blocked.
-          if (typeof outcome === "object" && input.archiveOnly !== true) {
+          if (
+            typeof outcome === "object" &&
+            input.archiveOnly !== true &&
+            input.keepIfPending !== true
+          ) {
             yield* Effect.sleep(Duration.millis(outcome.retryAfterMs));
             return yield* unloadIdleThread(input);
           }
@@ -3708,10 +3767,7 @@ export const layerWithOptions = (
               if (existing?.runtime.programReplaced && (yield* existing.runtime.programReplaced)) {
                 // Read again: a turn or activity can have changed the entry during the file check.
                 const latest = (yield* Ref.get(sessions)).get(key);
-                const openedElsewhere = [...(latest?.openScopes ?? [])].some(
-                  (scope) => scope !== openScope,
-                );
-                if (latest !== undefined && !openedElsewhere) {
+                if (latest !== undefined && !isOpenedElsewhere(latest, openScope)) {
                   yield* releaseIfStillIdle({
                     providerSessionId: input.providerSessionId,
                     generation: latest.idleGeneration,
@@ -3719,6 +3775,17 @@ export const layerWithOptions = (
                   });
                 }
                 existing = (yield* Ref.get(sessions)).get(key);
+              }
+              if (existing?.runtime.releaseOnNetworkChange) {
+                const now = yield* internetAddress;
+                const last = existing.internetAddressByThread.get(input.threadId) ?? now;
+                const dead = now && last !== now && !(yield* areOnNetworkCards(last, now));
+                if (dead && (yield* existing.runtime.releaseOnNetworkChange)) {
+                  yield* dropIdleConnection(input.providerSessionId, input.threadId, openScope);
+                  existing = (yield* Ref.get(sessions)).get(key);
+                }
+                // A session that is kept waits this once, then has a new connection.
+                existing?.internetAddressByThread.set(input.threadId, dead ? now : last);
               }
               // An exclusive runtime can capture its launch directory for later native restarts.
               // Shared sessions may legitimately serve threads in different directories.
@@ -3927,6 +3994,7 @@ export const layerWithOptions = (
                 pinnedSinceMs: null,
                 idleThreadUnloads: new Map(),
                 openScopes: new Set(),
+                internetAddressByThread: new Map(),
               };
               // Publish the entry and its generation in one step, so an interruption cannot leave a
               // live replacement whose release still looks stale.
@@ -3966,6 +4034,8 @@ export const layerWithOptions = (
               yield* startEventPump(entry, sessionClosed);
               yield* scheduleIdleRelease(input.providerSessionId);
               yield* holdOpen(entry);
+              if (runtime.releaseOnNetworkChange)
+                entry.internetAddressByThread.set(input.threadId, yield* internetAddress);
               return exposedRuntime;
             }),
           ),
@@ -4204,6 +4274,7 @@ export const layerWithOptions = (
               }
               const attachedThreadIds = new Set(entry.attachedThreadIds);
               attachedThreadIds.delete(input.threadId);
+              entry.internetAddressByThread.delete(input.threadId);
               const loadedProviderThreadKeyByThread = new Map(
                 entry.loadedProviderThreadKeyByThread,
               );

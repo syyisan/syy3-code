@@ -664,10 +664,14 @@ function mergeSkippedEntries(
   ]);
 }
 
-/** Re-attaches skipped raw entries on write so migrations and saves do not erase them. */
+/**
+ * Re-attaches skipped raw entries on write so migrations and saves do not erase them. A project
+ * missing from `settings` was reset, so its entries go with it.
+ */
 function restoreSkippedProviderInstances(
   encoded: unknown,
   skipped: SkippedProviderInstances,
+  settings: ServerSettings,
 ): unknown {
   if (skipped.ids.length === 0 || !isPlainRecord(encoded)) return encoded;
   const next: Record<string, unknown> = { ...encoded };
@@ -681,6 +685,7 @@ function restoreSkippedProviderInstances(
       ),
     );
     for (const [projectId, entries] of skipped.projectProviderInstances) {
+      if (!Object.hasOwn(settings.projectSettingsOverrides, projectId)) continue;
       const existing = mergedProjects.get(projectId);
       const overrides = isPlainRecord(existing) ? existing : {};
       mergedProjects.set(projectId, {
@@ -1290,6 +1295,7 @@ const make = Effect.gen(function* () {
               restoreSkippedProviderInstances(
                 yield* encodeSparseServerSettings(sparseSettings),
                 skippedProviderInstances,
+                settings,
               ),
             );
 

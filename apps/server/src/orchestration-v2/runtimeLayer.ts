@@ -479,6 +479,8 @@ export const layerProduction = Layer.mergeAll(
     ),
   ),
   layerProviderContinuationWorkerProvided,
+  // MCP tools wait on this queue's runs. Its default is a stub, so leaving it out fails silently.
+  ProviderContinuationRequests.layer,
   layerAgentSessionScannerProvided,
   layerAgentSessionImporterProvided,
   // Terminal launch restores through it, so turn start still runs setup.
