@@ -161,6 +161,7 @@ export const migrationManifest = [
   [181, "CleanMessageSearchIndex"],
   [186, "DropUnusedNodeAndTurnItemIndexes"],
   [187, "EffectClaimIndex"],
+  [188, "TurnItemUserMessageRunIndex"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
