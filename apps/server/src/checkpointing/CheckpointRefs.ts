@@ -3,7 +3,11 @@
  * repository: a ref name carries the home's environment id. Older names do not, so such a ref is
  * this home's only when a checkpoint row here names it.
  */
-import { CheckpointRef, CheckpointScopeId } from "@t3tools/contracts";
+import {
+  CheckpointRef,
+  CheckpointScopeId,
+  type OrchestrationV2Checkpoint,
+} from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -35,15 +39,21 @@ export class CheckpointRefs extends Context.Service<
       readonly scopeId: CheckpointScopeId;
       readonly ordinalWithinScope: number;
     }) => Effect.Effect<CheckpointRef | undefined, SqlError.SqlError>;
-    /** The old-name refs that this database's checkpoints record, by scope. */
+    /** The old-name refs that this database's ready checkpoints record, by scope. */
     readonly recordedLegacy: (
       scopeIds: ReadonlyArray<CheckpointScopeId>,
     ) => Effect.Effect<
       ReadonlyMap<CheckpointScopeId, ReadonlyArray<CheckpointRef>>,
       SqlError.SqlError
     >;
-    /** False for a name another home made, which a copied database also records. */
-    readonly mayDelete: (scopeId: CheckpointScopeId, ref: CheckpointRef) => Effect.Effect<boolean>;
+    /**
+     * This home's names, whatever became of the capture, and older names a capture here wrote.
+     * Not a name another home made, which a copied database also records.
+     */
+    readonly mayDelete: (
+      scopeId: CheckpointScopeId,
+      checkpoint: Pick<OrchestrationV2Checkpoint, "ref" | "status">,
+    ) => Effect.Effect<boolean>;
   }
 >()("t3/checkpointing/CheckpointRefs") {}
 
@@ -83,7 +93,8 @@ export const layer = Layer.effect(
       recordedLegacy: Effect.fn("CheckpointRefs.recordedLegacy")(function* (scopeIds) {
         const found = new Map<CheckpointScopeId, ReadonlyArray<CheckpointRef>>();
         for (let start = 0; start < scopeIds.length; start += SCOPE_BATCH_SIZE) {
-          // A capture that failed recorded a name without ever writing the ref.
+          // A capture that failed recorded a name without ever writing the ref. A rewind marks it
+          // `stale` like any other, so a stale row does not show that this home wrote it either.
           const rows = yield* sql<{
             readonly scopeId: CheckpointScopeId;
             readonly ref: CheckpointRef | null;
@@ -91,7 +102,7 @@ export const layer = Layer.effect(
             SELECT scope_id AS "scopeId", json_extract(payload_json, '$.ref') AS ref
             FROM orchestration_v2_projection_checkpoints
             WHERE ${sql.in("scope_id", scopeIds.slice(start, start + SCOPE_BATCH_SIZE))}
-              AND status IN ('ready', 'stale')
+              AND status = 'ready'
           `.pipe(NodeSqliteClient.readOnly);
           for (const [scopeId, recorded] of Map.groupBy(rows, (row) => row.scopeId)) {
             const prefix = `${yield* legacyScopePrefix(scopeId)}/ordinal/`;
@@ -101,12 +112,9 @@ export const layer = Layer.effect(
         }
         return found;
       }),
-      mayDelete: Effect.fnUntraced(function* (scopeId, ref) {
-        return (
-          !ref.startsWith(`${CHECKPOINT_REFS_PREFIX}/`) ||
-          ref.startsWith(`${yield* scopePrefix(scopeId)}/`) ||
-          ref.startsWith(`${yield* legacyScopePrefix(scopeId)}/`)
-        );
+      mayDelete: Effect.fnUntraced(function* (scopeId, { ref, status }) {
+        if (ref.startsWith(`${yield* scopePrefix(scopeId)}/`)) return true;
+        return status === "ready" && ref.startsWith(`${yield* legacyScopePrefix(scopeId)}/`);
       }),
     });
   }),

@@ -186,7 +186,7 @@ it.effect("clearing a deleted thread in one home keeps the other home's snapshot
     yield* first.run(1, repository.write("first home's agent\n"));
     // Left by the first home before names carried it, and by a rewind of its that failed.
     for (const cwd of [root, nested]) {
-      for (const name of ["ordinal/0", "ordinal/7", "pre-rewind"])
+      for (const name of ["ordinal/0", "ordinal/7", "ordinal/8", "pre-rewind"])
         yield* git(cwd, ["update-ref", at(name), "HEAD"]);
       yield* git(cwd, [
         "update-ref",
@@ -215,6 +215,12 @@ it.effect("clearing a deleted thread in one home keeps the other home's snapshot
       ordinalWithinScope: 7,
       status: "error",
       ref: `${at("ordinal/7")}` as OrchestrationV2Checkpoint["ref"],
+    });
+    // A rewind marked this failed capture stale.
+    yield* second.record({
+      ordinalWithinScope: 8,
+      status: "stale",
+      ref: `${at("ordinal/8")}` as OrchestrationV2Checkpoint["ref"],
     });
     yield* second.run(3, repository.write("second home's agent\n"));
 
@@ -263,6 +269,36 @@ it.effect("a thread from before names carried the home goes on from its recorded
       scopes: [home.scope],
     });
     assert.deepEqual(yield* repository.read, Array(2).fill("after the first turn\n"));
+  }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
+);
+
+it.effect("rolling back a failed capture keeps the other home's ref of the same old name", () =>
+  Effect.gen(function* () {
+    const { root, nested, git, refs } = yield* makeRepository;
+    const home = yield* openHome("home", root);
+    const oldPrefix = yield* home.refs.legacyScopePrefix(home.scope.id);
+    const { checkpoint } = yield* home.run(1, Effect.void);
+    const old = (ordinal: number) =>
+      `${oldPrefix}/ordinal/${ordinal}` as OrchestrationV2Checkpoint["ref"];
+    for (const cwd of [root, nested]) {
+      yield* git(cwd, ["update-ref", old(2), "HEAD"]);
+      yield* git(cwd, ["update-ref", old(3), "HEAD"]);
+    }
+    yield* home.checkpoints.deleteStaleRefs({
+      scope: home.scope,
+      checkpoints: [
+        // A later turn would take a ref with this home's name for its start, so it always goes.
+        { ...checkpoint, status: "error" },
+        { ...checkpoint, ordinalWithinScope: 2, ref: old(2), status: "ready" },
+        { ...checkpoint, ordinalWithinScope: 3, ref: old(3), status: "error" },
+      ],
+    });
+    for (const cwd of [root, nested]) {
+      const left = (yield* refs(cwd)).map((line) => line.split(" ")[0]!);
+      assert.include(left, old(3));
+      assert.notInclude(left, old(2));
+      assert.notInclude(left, checkpoint.ref);
+    }
   }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
 );
 

@@ -992,13 +992,15 @@ describe("checkpoint ref cleanup", () => {
           `${oldPrefix}/ordinal/4-start`,
           `${oldPrefix}/ordinal/5`,
           `${oldPrefix}/pre-rewind`,
+          `${oldPrefix}/ordinal/7`,
         ];
         for (const ref of retained) yield* command(repo, ["update-ref", ref, "HEAD"]);
         // A failed capture records a name without writing it, so the ref is not this home's.
-        // A copied database also records names the home it came from made.
+        // A rewind marks such a row stale. A copied database also records names the home it came from made.
         for (const [ordinal, status, ref] of [
           [5, "error", retained[4]],
           [6, "ready", retained[0]],
+          [7, "stale", retained[6]],
         ] as const) {
           yield* sql`INSERT INTO orchestration_v2_projection_checkpoints ${sql.insert({
             checkpoint_id: `checkpoint:deleted:${ordinal}`,

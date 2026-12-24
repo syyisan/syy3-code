@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  CheckpointRef,
   CommandId,
   EventId,
   MessageId,
@@ -23,6 +24,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as CheckpointRefs from "../checkpointing/CheckpointRefs.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
@@ -803,6 +805,41 @@ it.live("a rewind marks a discarded turn's failed repository snapshot stale", ()
       yield* thread.rewind(1);
 
       assert.equal((yield* thread.recorded).checkpoints.web?.[2], "stale");
+    }),
+  ),
+);
+
+it.live("a rewind past failed captures keeps the refs another home gave the same old names", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, folders, write, run } = thread;
+      const names = yield* CheckpointRefs.CheckpointRefs.pipe(
+        Effect.provide(CheckpointRefsTestkit.layerCheckpointRefs()),
+      );
+      yield* thread.turn(1, write(path.join(folders.web, "a.txt"), "1"));
+      yield* thread.turn(2, write(path.join(folders.web, "a.txt"), "2"));
+      const { checkpoints, checkpointScopes } = yield* thread.records;
+      const others: Array<readonly [cwd: string, ref: string]> = [];
+      for (const scope of checkpointScopes.filter(({ cwd }) => cwd !== folders.api)) {
+        const failed = checkpoints.find(
+          (checkpoint) => checkpoint.scopeId === scope.id && checkpoint.ordinalWithinScope === 2,
+        )!;
+        const ref = CheckpointRef.make(`${yield* names.legacyScopePrefix(scope.id)}/ordinal/2`);
+        yield* run(scope.cwd, "update-ref", ref, "HEAD");
+        yield* thread.apply({
+          type: "checkpoint.captured",
+          nodeId: failed.nodeId,
+          payload: { ...failed, ref, status: "error" },
+        });
+        others.push([scope.cwd, ref]);
+      }
+      assert.lengthOf(others, 2);
+
+      yield* thread.rewind(1);
+
+      assert.equal((yield* thread.recorded).checkpoints.web?.[2], "stale");
+      for (const [cwd, ref] of others)
+        assert.equal(yield* run(cwd, "for-each-ref", "--format=%(refname)", ref), ref);
     }),
   ),
 );

@@ -1320,19 +1320,12 @@ export const layer: Layer.Layer<
               scope.cwd,
               Effect.gen(function* () {
                 repositoryStates.delete(scope.id);
-                const legacy = (yield* checkpointRefs.recordedLegacy([scope.id])).get(scope.id);
-                const legacyPrefix = yield* checkpointRefs.legacyScopePrefix(scope.id);
-                const discarded = new Set(
-                  input.ordinals.map((ordinal) => `${legacyPrefix}/ordinal/${ordinal}`),
-                );
                 yield* checkpointStore.deleteCheckpointRefs({
                   cwd: scope.cwd,
-                  checkpointRefs: [
-                    ...(yield* Effect.forEach(input.ordinals, (ordinalWithinScope) =>
-                      checkpointRefFor({ scopeId: scope.id, ordinalWithinScope }),
-                    )),
-                    ...(legacy ?? []).filter((ref) => discarded.has(ref)),
-                  ],
+                  // An old name is never read again once its row is stale, so it can stay.
+                  checkpointRefs: yield* Effect.forEach(input.ordinals, (ordinalWithinScope) =>
+                    checkpointRefFor({ scopeId: scope.id, ordinalWithinScope }),
+                  ),
                 });
               }),
             ).pipe(
@@ -1463,12 +1456,14 @@ export const layer: Layer.Layer<
     const deleteStaleRefs: CheckpointServiceV2Shape["deleteStaleRefs"] = (input) =>
       withWorkspaceLock(
         input.scope.cwd,
-        Effect.filter(
-          input.checkpoints.map((checkpoint) => checkpoint.ref),
-          (ref) => checkpointRefs.mayDelete(input.scope.id, ref),
+        Effect.filter(input.checkpoints, (checkpoint) =>
+          checkpointRefs.mayDelete(input.scope.id, checkpoint),
         ).pipe(
-          Effect.flatMap((refs) =>
-            checkpointStore.deleteCheckpointRefs({ cwd: input.scope.cwd, checkpointRefs: refs }),
+          Effect.flatMap((deletable) =>
+            checkpointStore.deleteCheckpointRefs({
+              cwd: input.scope.cwd,
+              checkpointRefs: deletable.map((checkpoint) => checkpoint.ref),
+            }),
           ),
         ),
       ).pipe(
