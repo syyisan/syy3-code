@@ -2748,59 +2748,47 @@ describe("EnvironmentSupervisor routes", () => {
     }),
   );
 
-  it.effect("checks a LAN route that refuses sign-in less often until credentials change", () =>
+  it.effect("stays on the first of two LAN routes when the second answers a bit sooner", () =>
     Effect.gen(function* () {
-      const lanPreflights = yield* Ref.make(0);
+      const [work, home] = [
+        ["work", "10.0.0.60"],
+        ["home", "192.168.1.60"],
+      ].map(([connectionId, address]) => ({
+        target: new BearerConnectionTarget({
+          environmentId: TARGET.environmentId,
+          label: "Remote Server",
+          connectionId: connectionId!,
+        }),
+        profile: Option.some(
+          new BearerConnectionProfile({
+            connectionId: connectionId!,
+            environmentId: TARGET.environmentId,
+            label: "Remote Server",
+            httpBaseUrl: `http://${address}:3773`,
+            wsBaseUrl: `ws://${address}:3773`,
+          }),
+        ),
+      }));
       const harness = yield* makeHarness({
         checkRoute: (route) =>
-          Effect.succeed(route.target._tag === "BearerConnectionTarget" ? "silent" : "unchecked"),
-        preflight: (route) =>
-          route.target._tag === "BearerConnectionTarget"
-            ? Ref.update(lanPreflights, (count) => count + 1).pipe(Effect.as("refused" as const))
-            : Effect.succeed("unchecked"),
+          Effect.sleep(route.target === work!.target ? 30 : 20).pipe(
+            Effect.as("answered" as const),
+          ),
+        preflight: () => Effect.succeed("ready"),
         prepare: (_attempt, target) => Effect.succeed(preparedFor(target)),
       });
-      const supervisor = yield* EnvironmentSupervisor.make(LAN_THEN_RELAY_ENTRY, {
-        initiallyDesired: true,
-      }).pipe(Effect.provide(harness.dependencies));
-      yield* awaitState(
-        supervisor.state,
-        (state) => state.phase === "connected" && state.generation === 1,
-      );
-      for (let minute = 0; minute < 25; minute += 1) yield* TestClock.adjust("60 seconds");
-      const checks = yield* Ref.get(lanPreflights);
-      expect(checks).toBeLessThanOrEqual(5);
-
-      yield* harness.wake("credentials-changed");
-      yield* TestClock.adjust("2 minutes");
-      expect(yield* Ref.get(lanPreflights)).toBeGreaterThan(checks);
-    }),
-  );
-
-  it.effect("yields a LAN route that keeps opening and dropping to the next route", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeHarness({
-        checkRoute: () => Effect.succeed("answered"),
-        prepare: (_attempt, target) => Effect.succeed(preparedFor(target)),
+      const supervisor = yield* EnvironmentSupervisor.make(
+        { ...work!, enabled: true, alternateRoutes: [home!] },
+        { initiallyDesired: true },
+      ).pipe(Effect.provide(harness.dependencies));
+      for (let second = 0; second < 130; second += 1) yield* TestClock.adjust("1 second");
+      expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
+        phase: "connected",
+        generation: 1,
       });
-      const supervisor = yield* EnvironmentSupervisor.make(LAN_THEN_RELAY_ENTRY, {
-        initiallyDesired: true,
-      }).pipe(Effect.provide(harness.dependencies));
-      const activeTag = SubscriptionRef.get(supervisor.prepared).pipe(
-        Effect.map((prepared) => Option.getOrUndefined(prepared)?.target._tag),
+      expect(Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target).toBe(
+        work!.target,
       );
-      let drops = 0;
-      for (let second = 0; second < 600; second += 1) {
-        yield* TestClock.adjust("1 second");
-        const { phase } = yield* SubscriptionRef.get(supervisor.state);
-        if (phase === "connected" && (yield* activeTag) === "BearerConnectionTarget") {
-          drops += 1;
-          yield* harness.closeLatestSession();
-        }
-      }
-      expect(drops).toBeLessThanOrEqual(4);
-      expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({ phase: "connected" });
-      expect(yield* activeTag).toBe("RelayConnectionTarget");
     }),
   );
 

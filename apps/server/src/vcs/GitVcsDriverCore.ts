@@ -148,6 +148,10 @@ const REVIEW_METADATA_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const REVIEW_UNTRACKED_MAX_FILES = 5_000;
 const REVIEW_TRACKED_PREVIEW_CAPACITY = 16;
 const REVIEW_INDEX_COPY_CAPACITY = 8;
+// Preparing a copy takes about as long as hashing this many small files, or this many bytes.
+// Below both, a read that follows an edit would pay for a copy that the next edit throws away.
+const REVIEW_INDEX_COPY_MIN_FILES = 500;
+const REVIEW_INDEX_COPY_MIN_BYTES = 64 * 1024 * 1024;
 const REVIEW_CONVERSION_CONFIG_MAX_OUTPUT_BYTES = 128 * 1024;
 // Linux statfs magic numbers for ext, XFS, Btrfs and tmpfs. The refresh guard needs
 // local ctime. FAT derives it from mtime and a network server can have a different clock.
@@ -7246,16 +7250,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       });
       if (device === null) return null;
       const stamp = yield* readIndexStamp(cwd, indexPath);
-      // Only pass unquoted Git paths to lstat. Decoding arbitrary bytes as display text
-      // and encoding them again could select a different file.
-      const quotePaths = ["-c", "core.quotePath=true"];
       const paths = yield* executeGit(
         "GitVcsDriver.review.stalePaths",
         cwd,
         [
           ...WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
-          ...quotePaths,
           "diff-files",
+          "-z",
           "--name-status",
           "--no-renames",
           "--ignore-submodules=all",
@@ -7264,36 +7265,46 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ],
         { maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
       );
-      if (
-        !paths.stdout ||
-        paths.stdoutTruncated ||
-        paths.stdout.includes("\uFFFD") ||
-        paths.stdout.includes('"')
-      )
-        return null;
+      // A path that is not UTF-8 could select a different file when it is encoded again.
+      if (!paths.stdout || paths.stdoutTruncated || paths.stdout.includes("\uFFFD")) return null;
       // Keep deletions in the stamp so restoring a file invalidates the copy.
       // Only existing files can have their stat data refreshed.
       const modified: string[] = [];
-      for (const line of paths.stdout.split("\n")) {
-        if (!line || line.startsWith("D\t")) continue;
-        if (!line.startsWith("M\t")) return null;
-        modified.push(line.slice(2));
+      const changes = paths.stdout.split("\0");
+      for (let index = 0; index + 1 < changes.length; index += 2) {
+        if (changes[index] === "D") continue;
+        if (changes[index] !== "M") return null;
+        modified.push(changes[index + 1]!);
       }
       if (modified.length === 0) return null;
-      const stdin = modified.join("\n") + "\n";
+      if (modified.length < REVIEW_INDEX_COPY_MIN_FILES) {
+        const sizes = yield* Effect.tryPromise({
+          try: () =>
+            Promise.all(
+              modified.map(
+                async (file) => (await NodeFS.promises.lstat(path.join(cwd, file))).size,
+              ),
+            ),
+          catch: (cause) =>
+            new GitCommandError({
+              operation: "GitVcsDriver.review.indexStamp",
+              command: "lstat",
+              cwd,
+              detail: "Failed to read the size of a changed file.",
+              cause,
+            }),
+        });
+        if (sizes.reduce((total, size) => total + size, 0) < REVIEW_INDEX_COPY_MIN_BYTES)
+          return null;
+      }
+      const stdin = modified.join("\0") + "\0";
       const [config, attrs] = yield* Effect.all(
         [
           readReviewConversionInputs(cwd),
           executeGitWithStableDiagnostics(
             "GitVcsDriver.review.indexAttributes",
             cwd,
-            [
-              ...WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
-              ...quotePaths,
-              "check-attr",
-              "--all",
-              "--stdin",
-            ],
+            [...WORKSPACE_GIT_HARDENED_CONFIG_ARGS, "check-attr", "-z", "--all", "--stdin"],
             { stdin, maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
           ),
         ],
@@ -7304,10 +7315,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         config.stdout.includes("\uFFFD") ||
         attrs.stdoutTruncated ||
         attrs.stderr ||
-        /: (filter|ident|crlf|working-tree-encoding): |: text: unset$/m.test(attrs.stdout) ||
         attrs.stdout.includes("\uFFFD")
       )
         return null;
+      // Each record is a path, an attribute and its value.
+      const attributes = attrs.stdout.split("\0");
+      const textSet = new Set<string>();
+      const eolSet = new Set<string>();
+      for (let index = 0; index + 2 < attributes.length; index += 3) {
+        const [file, name, value] = attributes.slice(index, index + 3) as [string, string, string];
+        if (/^(filter|ident|crlf|working-tree-encoding)$/.test(name)) return null;
+        if (name === "text" && value === "unset") return null;
+        if (name === "text" && value === "set") textSet.add(file);
+        if (name === "eol" && (value === "lf" || value === "crlf")) eolSet.add(file);
+      }
       // With weaker stat checks, an in-place edit restoring size and mtime can match the
       // refreshed entry even though the real index would still recheck it.
       if (
@@ -7322,14 +7343,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return null;
       // check-attr prints both boolean text and literal text=set as "set". Only an
       // explicit eol makes their conversion equivalent in the absence of crlf.
-      if (attrs.stdout.includes(": text: set")) {
-        const lines = new Set(attrs.stdout.split("\n"));
-        for (const line of lines) {
-          if (!line.endsWith(": text: set")) continue;
-          const file = line.slice(0, -": text: set".length);
-          if (!lines.has(`${file}: eol: lf`) && !lines.has(`${file}: eol: crlf`)) return null;
-        }
-      }
+      for (const file of textSet) if (!eolSet.has(file)) return null;
       const conversions = yield* sha256Hex(
         config.stdout + "\0" + paths.stdout + "\0" + attrs.stdout,
       );
@@ -7432,7 +7446,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const attrs = yield* executeGitWithStableDiagnostics(
         "GitVcsDriver.review.pinnedAttributes",
         cwd,
-        [...pinned, "-c", "core.quotePath=true", "check-attr", "--all", "--stdin"],
+        [...pinned, "check-attr", "-z", "--all", "--stdin"],
         { env: pinnedEnv, stdin: inputs.stdin, maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
       );
       if (attrs.stderr || attrs.stdoutTruncated || attrs.stdout !== inputs.attributes) return;

@@ -238,37 +238,29 @@ describe("ConnectionDriver", () => {
         return { dialed, result };
       });
 
-    it.effect("a silent LAN does not hold back another LAN that answered", () =>
+    it.effect("a silent LAN holds back another LAN that answered only briefly", () =>
       Effect.gen(function* () {
         const { dialed, result } = yield* connect([work, home], { home: 20 });
         expect(dialed).toEqual(["home"]);
-        expect(Result.getOrThrow(result).session).toEqual({ connectedAtMs: 20 });
+        expect(Result.getOrThrow(result).session).toEqual({ connectedAtMs: 120 });
       }),
     );
 
-    it.effect("a switch target is dialed before a faster route of the same kind", () =>
+    it.effect("the saved order wins when a later route of the same kind answers a bit sooner", () =>
       Effect.gen(function* () {
-        const { dialed } = yield* connect(
-          [work, home],
-          { work: 50, home: 20 },
-          { prioritizedRouteId: "work" },
-        );
-        expect(dialed).toEqual(["work"]);
+        const lan = yield* connect([work, home], { work: 30, home: 20 });
+        expect(lan.dialed).toEqual(["work"]);
+        const reordered = yield* connect([home, work], { work: 20, home: 30 });
+        expect(reordered.dialed).toEqual(["home"]);
       }),
     );
 
-    it.effect("a cooled-down route is dialed only after the others fail", () =>
+    it.effect("a switch target does not give way to a faster route of the same kind", () =>
       Effect.gen(function* () {
-        const cooledDownRouteIds = new Set(["home"]);
-        const reachable = yield* connect(
-          [home, tailnet],
-          { home: 5, tailnet: 20 },
-          { cooledDownRouteIds },
-        );
-        expect(reachable.dialed).toEqual(["tailnet"]);
-        const fallback = yield* connect([home, tailnet], { home: 5 }, { cooledDownRouteIds });
-        expect(fallback.dialed).toEqual(["tailnet", "home"]);
-        expect(Result.getOrThrow(fallback.result).attemptedRouteIds).toEqual(["tailnet", "home"]);
+        const answers = { work: 200, home: 20 };
+        expect((yield* connect([work, home], answers)).dialed).toEqual(["home"]);
+        const switching = yield* connect([work, home], answers, { prioritizedRouteId: "work" });
+        expect(switching.dialed).toEqual(["work"]);
       }),
     );
 
