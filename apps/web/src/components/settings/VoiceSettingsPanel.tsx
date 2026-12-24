@@ -1261,6 +1261,7 @@ function TranscriptionTest(props: {
               state={speech.state}
               progress={null}
               level={speech.level}
+              recordingLimitSeconds={speech.recordingLimitSeconds}
               onStart={() => void speech.start()}
               onStop={() => void speech.stop()}
               onCancel={() => speech.cancel()}

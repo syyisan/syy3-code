@@ -1170,6 +1170,34 @@ it.each([true, false])(
   },
 );
 
+it.each([
+  ["a cloud provider", true, true, "0:00 / 13:00"],
+  ["an older environment", false, false, "0:00 / 4:55"],
+  ["this environment", false, true, "0:00"],
+])("shows when a recording for %s ends by itself", async (_name, cloud, longRecordings, time) => {
+  setup({ destination: "env-a" });
+  mocks.longRecordings = longRecordings;
+  if (cloud) {
+    mocks.cloudVoiceCapable.add("env-a");
+    chooseAudioDestination({
+      kind: "cloud",
+      provider: "openai",
+      environmentId: EnvironmentId.make("env-a"),
+    });
+  }
+  const view = (ownerKey: string) => (
+    <>
+      <Probe ownerKey={ownerKey} persistent />
+      <GlobalVoiceInputIndicator />
+    </>
+  );
+  await using screen = await render(view("thread-a"));
+  using _timers = fakeTimers();
+  await act(() => mocks.voice.start());
+  await screen.rerender(view("thread-b"));
+  expect(screen.getByText(time, { exact: true }).query()).not.toBeNull();
+});
+
 it("reports a refused transcript and drops the send queued behind it", async () => {
   setup({ destination: "env-a" });
   const submit = vi.fn();

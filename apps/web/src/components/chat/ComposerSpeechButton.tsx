@@ -57,7 +57,7 @@ function RecordingStatus(props: {
   level: number;
   preparing: boolean;
   recordingStartedAt?: number | null | undefined;
-  recordingLimitSeconds?: number | undefined;
+  recordingLimitSeconds?: number | null | undefined;
 }) {
   const { preparing, recordingStartedAt } = props;
   const [elapsedSeconds, setElapsedSeconds] = useState(() =>
@@ -86,7 +86,7 @@ function RecordingStatus(props: {
       />
       <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
         {formatElapsed(preparing ? 0 : elapsedSeconds)}
-        {props.recordingLimitSeconds !== undefined
+        {props.recordingLimitSeconds != null
           ? ` / ${formatElapsed(props.recordingLimitSeconds)}`
           : ""}
       </span>
@@ -152,7 +152,7 @@ export function ComposerSpeechRecordingPill(props: {
   cancelShortcutLabel?: string | null;
   level: number;
   recordingStartedAt?: number | null | undefined;
-  recordingLimitSeconds?: number | undefined;
+  recordingLimitSeconds?: number | null | undefined;
   /** Compact matches the `xs` buttons beside text-field editors. */
   size?: "default" | "compact";
   onStart(): void;

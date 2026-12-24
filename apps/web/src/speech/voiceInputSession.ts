@@ -73,6 +73,8 @@ export type VoiceInputSessionSnapshot = {
   readonly target: VoiceInputTarget | null;
   /** Wall-clock start of the current recording, so every view shows the same elapsed time. */
   readonly recordingStartedAt: number | null;
+  /** When the recording finishes by itself; null when nothing limits it. */
+  readonly recordingLimitSeconds: number | null;
   readonly sendPending: boolean;
 };
 
@@ -128,6 +130,7 @@ export class VoiceInputSession {
     state: IDLE_VOICE_STATE,
     target: null,
     recordingStartedAt: null,
+    recordingLimitSeconds: null,
     sendPending: false,
   };
   private activity = SILENT_ACTIVITY;
@@ -136,7 +139,6 @@ export class VoiceInputSession {
   private disposed = false;
   private prepared: PreparedConnection | null = null;
   private acceptsLongRecordings = false;
-  private recordingLimitSeconds: number | null = null;
   private limitTimer: ReturnType<typeof setTimeout> | undefined;
   private onSpeechStatus: ((status: EnvironmentSpeechStatus) => void) | undefined;
 
@@ -272,10 +274,10 @@ export class VoiceInputSession {
       onStateChange: (state) => {
         clearTimeout(this.limitTimer);
         if (this.disposed) return;
-        if (state.phase === "recording" && this.recordingLimitSeconds !== null)
+        if (state.phase === "recording" && this.snapshot.recordingLimitSeconds !== null)
           this.limitTimer = setTimeout(
             () => void this.controller.stop(),
-            this.recordingLimitSeconds * 1_000,
+            this.snapshot.recordingLimitSeconds * 1_000,
           );
         const recordingStartedAt =
           state.phase !== "recording" ? null : (this.snapshot.recordingStartedAt ?? Date.now());
@@ -347,9 +349,12 @@ export class VoiceInputSession {
     this.pendingSubmission = null;
     this.target = target;
     this.onSpeechStatus = onSpeechStatus;
-    this.recordingLimitSeconds = this.readRecordingLimitSeconds();
     this.publishActivity(SILENT_ACTIVITY);
-    this.publish({ ...this.snapshot, target });
+    this.publish({
+      ...this.snapshot,
+      target,
+      recordingLimitSeconds: this.readRecordingLimitSeconds(),
+    });
     return this.controller.start();
   }
 
@@ -523,6 +528,7 @@ const IDLE_SNAPSHOT: VoiceInputSessionSnapshot = {
   state: IDLE_VOICE_STATE,
   target: null,
   recordingStartedAt: null,
+  recordingLimitSeconds: null,
   sendPending: false,
 };
 const noSubscription = () => () => {};

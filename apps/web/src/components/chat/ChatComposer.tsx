@@ -5022,6 +5022,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           cancelShortcutLabel="Esc"
                           level={speechInput.level}
                           recordingStartedAt={speechInput.recordingStartedAt}
+                          recordingLimitSeconds={speechInput.recordingLimitSeconds}
                           disabled={dictationDisabled}
                           onStart={() => void speechInput.start()}
                           onStop={() => void speechInput.stop()}

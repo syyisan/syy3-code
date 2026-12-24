@@ -87,6 +87,7 @@ export function TextFieldSpeechControls({
         state={speech.state}
         progress={null}
         level={speech.level}
+        recordingLimitSeconds={speech.recordingLimitSeconds}
         finishShortcutLabel={speech.shortcutLabel}
         cancelShortcutLabel="Esc"
         disabled={disabled}
