@@ -62,6 +62,7 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import {
   absolutePathLeadsToForeignShare,
   leadsToForeignShare,
+  workspacePathLeadsToForeignShare,
 } from "../workspace/foreignShareLinks.ts";
 import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
@@ -454,6 +455,39 @@ const readImageDimensionsFromHeader = (filePath: string) =>
     Effect.orElseSucceed((): ImageDimensions | null => null),
   );
 
+/**
+ * Whether a link sends an absolute path onto a share it may not reach. Only a thread's own folder,
+ * which the server recorded, may be a link onto one: a draft's `cwd` comes from the client.
+ */
+const mediaPathLeadsToForeignShare = Effect.fnUntraced(function* (input: {
+  readonly requestedPath: string;
+  readonly workspaceRoot: string | undefined;
+  readonly resource: AssetResource;
+}) {
+  if (!(yield* absolutePathLeadsToForeignShare(input.requestedPath, input.workspaceRoot))) {
+    return false;
+  }
+  if (
+    input.resource._tag !== "media-file" ||
+    input.workspaceRoot === undefined ||
+    isNetworkPath(input.workspaceRoot)
+  ) {
+    return true;
+  }
+  const path = yield* Path.Path;
+  const workspaceRoot = path.resolve(input.workspaceRoot);
+  const target = path.resolve(input.requestedPath);
+  if (!isWithinRoot(path, target, workspaceRoot)) return true;
+  const canonicalRoot = yield* canonicalPath(workspaceRoot).pipe(Effect.option);
+  return Option.isNone(canonicalRoot)
+    ? true
+    : yield* workspacePathLeadsToForeignShare({
+        target,
+        workspaceRoot,
+        canonicalRoot: canonicalRoot.value,
+      });
+});
+
 const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMediaFileAsset")(
   function* (input: {
     readonly requestedPath: string;
@@ -472,8 +506,7 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
       (isNetworkPath(input.requestedPath) &&
         (input.workspaceRoot === undefined ||
           !isWithinRoot(path, requestedPath, path.resolve(input.workspaceRoot)))) ||
-      (input.expectedCanonicalPath === undefined &&
-        (yield* absolutePathLeadsToForeignShare(input.requestedPath, input.workspaceRoot)))
+      (input.expectedCanonicalPath === undefined && (yield* mediaPathLeadsToForeignShare(input)))
     ) {
       return yield* new AssetWorkspaceAssetNotFoundError({
         resource: input.resource,
