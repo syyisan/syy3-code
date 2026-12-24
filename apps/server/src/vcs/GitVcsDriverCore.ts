@@ -597,14 +597,34 @@ function commitPathspecs(filePaths: readonly string[], fromStdin: boolean) {
     : { args: ["--", ...pathspecs], stdin: undefined };
 }
 
+// Git output decodes a name that is not UTF-8 to text another name may spell in UTF-8, so only an
+// ASCII name read back from it is certain to be the one that was asked for.
+const PRINTABLE_ASCII = /^[ -~]*$/;
+
 /** Whether Git takes this pathspec byte for byte, so comparing it with a listed path is the same. */
 const isPlainRepositoryPath = (file: string) =>
-  !file.includes("\ufffd") &&
+  PRINTABLE_ASCII.test(file) &&
   !file.includes("\\") &&
   !/^[a-z]:/i.test(file) &&
-  // Git for macOS composes the names it is given.
-  file === file.normalize("NFC") &&
   file.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+
+/** Paths split so the pathspecs of each chunk stay well below Windows' command-line limit. */
+function chunkPathspecs(filePaths: readonly string[]) {
+  const chunks: Array<Array<string>> = [];
+  let chunkLength = 0;
+  for (const repoPath of filePaths) {
+    const length = `:(top,literal)${repoPath}`.length;
+    const chunk = chunks.at(-1);
+    if (chunk === undefined || chunkLength + length > 8_000) {
+      chunks.push([repoPath]);
+      chunkLength = length;
+    } else {
+      chunk.push(repoPath);
+      chunkLength += length + 1;
+    }
+  }
+  return chunks;
+}
 
 /**
  * The fewest directories that hold everything in `chunks`, "" being the root. Each is what Git
@@ -1373,8 +1393,9 @@ const decodeGitText = (bytes: Uint8Array, truncated = false): string => {
     for (const [groupIndex, lines] of groups.entries()) {
       const isTruncated = (index: number) =>
         truncated && groupIndex === groups.length - 1 && index === lines.length - 1;
-      if (lines.length === 1 && isUtf8Line(lines[0]!, isTruncated(0))) {
-        text += decodeStrictUtf8(lines[0]!, isTruncated(0));
+      if (lines.every((line, index) => isUtf8Line(line, isTruncated(index)))) {
+        for (const [index, line] of lines.entries())
+          text += decodeStrictUtf8(line, isTruncated(index));
         continue;
       }
       // The old and new file versions in a diff section may use different encodings.
@@ -5661,32 +5682,29 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const selection = commitPathspecs(filePaths, fromStdin);
       // read-tree and reset drop force-added ignored files, and add -A then refuses them.
       const readStagedIgnored = Effect.fnUntraced(function* () {
-        // ls-files takes no pathspecs on stdin; stay well below Windows' command-line limit.
-        const chunks: Array<Array<string>> = [];
-        let chunkLength = 0;
-        for (const repoPath of filePaths) {
-          const length = `:(top,literal)${repoPath}`.length;
-          const chunk = chunks.at(-1);
-          if (chunk === undefined || chunkLength + length > 8_000) {
-            chunks.push([repoPath]);
-            chunkLength = length;
-          } else {
-            chunk.push(repoPath);
-            chunkLength += length + 1;
-          }
-        }
+        // ls-files takes no pathspecs on stdin.
+        const chunks = chunkPathspecs(filePaths);
         // Too many paths for one command: list the directories they are in and pick them out here.
-        const selected =
-          chunks.length > 1 && filePaths.every(isPlainRepositoryPath)
-            ? new Set(filePaths)
-            : undefined;
+        // Names Git's output cannot tell apart are still asked for by pathspec.
+        const plain = chunks.length > 1 ? filePaths.filter(isPlainRepositoryPath) : [];
+        const plainChunks = chunkPathspecs(plain);
+        const selected = plainChunks.length > 1 ? new Set(plain) : undefined;
         const listings =
           selected === undefined
-            ? chunks
-            : commonChunkDirectories(chunks).map((directory) => [directory]);
+            ? chunks.map((paths) => ({ paths, picks: false }))
+            : [
+                ...commonChunkDirectories(plainChunks).map((directory) => ({
+                  paths: [directory],
+                  picks: true,
+                })),
+                ...chunkPathspecs(filePaths.filter((file) => !selected.has(file))).map((paths) => ({
+                  paths,
+                  picks: false,
+                })),
+              ];
         const outputs = yield* Effect.forEach(
           listings,
-          (paths) =>
+          ({ paths }) =>
             runGitStdoutWithOptions(
               "GitVcsDriver.commit.stagedIgnored",
               cwd,
@@ -5706,9 +5724,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           { concurrency: 4 },
         );
         const entries = new Map<string, string>();
-        for (const stdout of outputs) {
+        for (const [index, stdout] of outputs.entries()) {
+          const picks = listings[index]!.picks;
           for (const [filePath, record] of indexEntriesByPath(stdout)) {
             if (
+              picks &&
               selected !== undefined &&
               !selected.has(filePath) &&
               // A selected directory selects what is below it.
@@ -8926,8 +8946,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   /** What `readConfigValue` returns for each key a branch's base is kept under, in one read. */
   const readConfiguredBranchBase = Effect.fnUntraced(function* (cwd: string, branch: string) {
-    // Decoded output cannot tell a real U+FFFD in a name from a byte that is not UTF-8.
-    if (branch.includes("\ufffd")) {
+    // Listed names outside ASCII are ambiguous once decoded, and a locale can hide them.
+    if (!PRINTABLE_ASCII.test(branch)) {
       const [baseRef, base, legacyBase] = yield* Effect.all(
         [
           readConfigValue(cwd, branchBaseRefConfigKey(branch)),

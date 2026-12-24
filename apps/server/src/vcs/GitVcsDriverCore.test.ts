@@ -3985,24 +3985,34 @@ it.effect("keeps cached branch occupancy when Git cannot rescan worktrees", () =
   ),
 );
 
-const makeRecordingDriver = Effect.gen(function* () {
-  const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const spawned: Array<ReadonlyArray<string>> = [];
-  const driver = yield* makeGitVcsDriverCore().pipe(
-    Effect.provideService(
-      ChildProcessSpawner.ChildProcessSpawner,
-      ChildProcessSpawner.make((command) => {
-        if (ChildProcess.isStandardCommand(command)) spawned.push(command.args.map(String));
-        return delegate.spawn(command);
-      }),
-    ),
-  );
-  return { driver, spawned };
-});
+/** `中文` as a file or branch name written by a GBK system. */
+const GBK_CHINESE = Buffer.from([0xd6, 0xd0, 0xce, 0xc4]);
+
+const makeRecordingDriver = (env: Record<string, string> = {}) =>
+  Effect.gen(function* () {
+    const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const spawned: Array<ReadonlyArray<string>> = [];
+    const driver = yield* makeGitVcsDriverCore().pipe(
+      Effect.provideService(
+        ChildProcessSpawner.ChildProcessSpawner,
+        ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command)) return delegate.spawn(command);
+          spawned.push(command.args.map(String));
+          return delegate.spawn(
+            ChildProcess.make(command.command, command.args, {
+              ...command.options,
+              env: { ...command.options.env, ...env },
+            }),
+          );
+        }),
+      ),
+    );
+    return { driver, spawned };
+  });
 
 it.effect("reads a branch's base in one Git command as reading each key would", () =>
   Effect.gen(function* () {
-    const { driver, spawned } = yield* makeRecordingDriver;
+    const { driver, spawned } = yield* makeRecordingDriver();
     const cwd = yield* makeTmpDir();
     yield* initRepoWithCommit(cwd);
     const linked = `${yield* makeTmpDir()}/linked`;
@@ -4022,7 +4032,8 @@ it.effect("reads a branch's base in one Git command as reading each key would", 
     yield* set("spaced", "t3-merge-base", "  main\n");
     yield* set("Case", "t3-merge-base", "upper");
     yield* set("case", "t3-merge-base", "lower");
-    const special = 'a.b/c+(d|e)$[f]{2}"é日本.t3-merge-base';
+    const special = 'a.b/c+(d|e)$[f]{2}".t3-merge-base';
+    yield* set("é日本", "t3-merge-base", "other script");
     yield* set(special, "t3-merge-base", "special");
     yield* set("real\ufffd", "t3-merge-base", "replacement");
     yield* git(linked, ["config", "--worktree", "branch.both.t3-merge-base", "worktree"]);
@@ -4056,6 +4067,7 @@ it.effect("reads a branch's base in one Git command as reading each key would", 
       Case: "upper",
       case: "lower",
       [special]: "special",
+      é日本: "other script",
       "a.b": null,
       valueless: null,
       missing: null,
@@ -4063,13 +4075,34 @@ it.effect("reads a branch's base in one Git command as reading each key would", 
     };
     for (const [branch, base] of Object.entries(expected)) {
       assert.equal(yield* compare(cwd, branch), base, branch);
-      assert.lengthOf(spawned, 1);
+      assert.lengthOf(spawned, /^[ -~]*$/.test(branch) ? 1 : 3);
     }
     assert.equal(yield* compare(linked, "both"), "worktree");
     assert.equal(yield* compare(cwd, "real\ufffd"), "replacement");
 
     NodeFS.appendFileSync(`${cwd}/.git/config`, "[broken\n");
     assert.isNull(yield* compare(cwd, "both"));
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("does not take the base of a branch whose name only decodes to the same text", () =>
+  Effect.gen(function* () {
+    // This locale lets the pattern match names that are not UTF-8.
+    const { driver } = yield* makeRecordingDriver({ LC_ALL: "C" });
+    const cwd = yield* makeTmpDir();
+    yield* initRepoWithCommit(cwd);
+    NodeFS.appendFileSync(
+      `${cwd}/.git/config`,
+      Buffer.concat([
+        Buffer.from('[branch "'),
+        GBK_CHINESE,
+        Buffer.from('"]\n\tt3-merge-base = other\n[branch "plain"]\n\tt3-merge-base = main\n'),
+      ]),
+    );
+    assert.isNull(yield* driver.readBranchBase(cwd, "中文"));
+    assert.equal(yield* driver.readBranchBase(cwd, "plain"), "main");
+    yield* git(cwd, ["config", "branch.中文.gh-merge-base", "legacy"]);
+    assert.equal(yield* driver.readBranchBase(cwd, "中文"), "legacy");
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
@@ -4085,7 +4118,7 @@ it.effect.each(["plain", "special"] as const)(
   (names) =>
     Effect.gen(function* () {
       if (names === "special" && (yield* HostProcess.Platform) === "win32") return;
-      const { driver, spawned } = yield* makeRecordingDriver;
+      const { driver, spawned } = yield* makeRecordingDriver();
       const cwd = yield* makeTmpDir();
       yield* initRepoWithCommit(cwd);
       yield* writeTextFile(cwd, ".git/info/exclude", "*.log\n");
@@ -4100,11 +4133,14 @@ it.effect.each(["plain", "special"] as const)(
           : []),
         ...many("two"),
         "two/Kept.log",
+        "two/folder/inner/kept.log",
+        "two/folder/text.txt",
       ];
       const unselected = [
         "one/deep/other.log",
         "one/a.log",
         "two/kept-not.log",
+        "two/folder-not/kept.log",
         "three/kept.log",
         ...(names === "special" ? ["two/kept.log"] : []),
       ];
@@ -4113,7 +4149,12 @@ it.effect.each(["plain", "special"] as const)(
       const ignored = selected.filter((file) => file.endsWith(".log"));
       yield* git(cwd, ["--literal-pathspecs", "add", "-f", "--", ...ignored]);
 
-      yield* driver.commit(cwd, "Selected", "", { stage: { filePaths: selected } });
+      // Everything below a selected folder is selected with it.
+      const filePaths = [
+        ...selected.filter((file) => !file.startsWith("two/folder/")),
+        "two/folder",
+      ];
+      yield* driver.commit(cwd, "Selected", "", { stage: { filePaths } });
 
       const lines = (stdout: string) => stdout.split("\0").filter(Boolean).toSorted();
       assert.deepEqual(
@@ -4125,13 +4166,58 @@ it.effect.each(["plain", "special"] as const)(
         unselected.toSorted(),
       );
       const listings = spawned.filter((args) => args.includes("--ignored"));
-      assert.isAtMost(listings.length, 2);
+      assert.isAtMost(listings.length, names === "special" ? 3 : 2);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("does not mistake a file of a long selection for one whose name is not UTF-8", () =>
+  Effect.gen(function* () {
+    // Other systems' file systems refuse such names.
+    if ((yield* HostProcess.Platform) !== "linux") return;
+    const { driver } = yield* makeRecordingDriver();
+    const long = "x".repeat(150);
+    const text = Array.from({ length: 120 }, (_, index) => `one/${index}-${long}.txt`);
+    const ignored = "one/中文.log";
+    const legacy = Buffer.concat([Buffer.from("one/"), GBK_CHINESE, Buffer.from(".log")]);
+    const prepare = Effect.gen(function* () {
+      const cwd = yield* makeTmpDir();
+      yield* initRepoWithCommit(cwd);
+      yield* writeTextFile(cwd, ".git/info/exclude", "*.log\n");
+      for (const file of [...text, ignored]) yield* writeTextFile(cwd, file, "text\n");
+      NodeFS.writeFileSync(Buffer.concat([Buffer.from(`${cwd}/`), legacy]), "legacy\n");
+      NodeChildProcess.execFileSync(
+        "git",
+        ["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"],
+        { cwd, input: legacy },
+      );
+      return cwd;
+    });
+    const commit = (cwd: string) =>
+      driver.commit(cwd, "Selected", "", { stage: { filePaths: [...text, ignored] } });
+    const names = (cwd: string, args: ReadonlyArray<string>) =>
+      git(cwd, ["diff", "--name-only", "-z", ...args]).pipe(
+        Effect.map((stdout) => stdout.split("\0").filter(Boolean).toSorted()),
+      );
+
+    const both = yield* prepare;
+    yield* git(both, ["add", "-f", "--", ignored]);
+    yield* commit(both);
+    assert.deepEqual(yield* names(both, ["HEAD~1", "HEAD"]), [...text, ignored].toSorted());
+    assert.equal(yield* git(both, ["show", `HEAD:${ignored}`]), "text");
+    // The other file stays staged; its name decodes to the same text.
+    assert.deepEqual(yield* names(both, ["--cached"]), [ignored]);
+
+    // Only the other one was force-added: the selected file is still an ignored, untracked one.
+    const untracked = yield* prepare;
+    const head = yield* git(untracked, ["rev-parse", "HEAD"]);
+    yield* Effect.flip(commit(untracked));
+    assert.equal(yield* git(untracked, ["rev-parse", "HEAD"]), head);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
 it.effect("finds the repository once to drop what is cached for it", () =>
   Effect.gen(function* () {
-    const { driver, spawned } = yield* makeRecordingDriver;
+    const { driver, spawned } = yield* makeRecordingDriver();
     const cwd = yield* makeTmpDir();
     yield* initRepoWithCommit(cwd);
     yield* driver.invalidateRefs(cwd);
@@ -4149,6 +4235,25 @@ it.effect("finds the repository once to drop what is cached for it", () =>
     NodeFS.writeFileSync(`${cwd}/.git`, `gitdir: ${gitPath(moved)}/.git\n`);
     yield* driver.invalidateRefs(cwd);
     assert.isTrue((yield* driver.listRefs({ cwd })).hasPrimaryRemote);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("drops what status keeps for the repository that took a folder's place", () =>
+  Effect.gen(function* () {
+    const { driver } = yield* makeRecordingDriver();
+    const cwd = yield* makeTmpDir();
+    yield* initRepoWithCommit(cwd);
+    const moved = yield* makeTmpDir();
+    yield* initRepoWithCommit(moved);
+    yield* git(moved, ["remote", "add", "origin", moved]);
+    assert.isTrue((yield* driver.statusDetailsLocal(moved)).hasOriginRemote);
+    // The first repository's layout is still cached for the folder.
+    assert.isFalse((yield* driver.statusDetailsLocal(cwd)).hasOriginRemote);
+    NodeFS.rmSync(`${cwd}/.git`, { recursive: true, force: true, maxRetries: 10 });
+    NodeFS.writeFileSync(`${cwd}/.git`, `gitdir: ${gitPath(moved)}/.git\n`);
+    yield* git(moved, ["remote", "remove", "origin"]);
+    yield* driver.createRef({ cwd, refName: "topic" });
+    assert.isFalse((yield* driver.statusDetailsLocal(cwd)).hasOriginRemote);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
