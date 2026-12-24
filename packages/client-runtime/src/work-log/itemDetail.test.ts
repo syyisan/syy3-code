@@ -86,6 +86,27 @@ describe("fileReadExcerpt", () => {
     expect(fileReadExcerpt(item)).toEqual(excerpt);
   });
 
+  const cut = "\n… output truncated for transport";
+  it.each([
+    { name: "an object", output: `{"type":"text","file":{"content":"const a${cut}` },
+    { name: "an array", output: `[{"type":"text","text":"const a${cut}` },
+    {
+      name: "an object beside images",
+      output: [
+        { type: "text", text: `{"content":"const a${cut}` },
+        { type: "image", mimeType: "image/png" },
+      ],
+    },
+  ])("does not show $name the server cut as the file's content", ({ output }) => {
+    const item = { ...toolItem(output), toolName: "Read", input: { file_path: path } };
+    expect(fileReadExcerpt(item)).toBeNull();
+  });
+
+  it("keeps plain file text the server cut", () => {
+    const item = { ...toolItem(`const a${cut}`), toolName: "Read", input: { file_path: path } };
+    expect(fileReadExcerpt(item)?.lines[0]).toBe("const a");
+  });
+
   const body = "  const rows = [\n\n\t];";
   it.each([
     { name: "Cursor SDK", output: { content: body + "\n", totalLines: 4, fileSize: 22 } },

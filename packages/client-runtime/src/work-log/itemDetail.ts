@@ -305,6 +305,9 @@ function numberedFileReadLines(lines: ReadonlyArray<string>, prefix: RegExp, sta
   return code;
 }
 
+/** Ends text that the server's wire projection cut; image markers may follow. */
+const TRANSPORT_TRUNCATION_MARKER = "\n… output truncated for transport";
+
 const COLON_READ_LINE = /^ *(\d+): ?(.*)$/s;
 const TAB_READ_LINE = /^ *(\d+) *\t(.*)$/s;
 
@@ -375,6 +378,8 @@ export function fileReadExcerpt(item: OrchestrationV2TurnItem): FileReadExcerpt 
   }
 
   const raw = textFromBlocks(item.output, 0, []);
+  // The server cuts a large structured result as JSON text, which is not the file's content.
+  if (raw && /^[{[]/.test(raw) && raw.includes(TRANSPORT_TRUNCATION_MARKER)) return null;
   const envelope =
     /^<file name="([^"\r\n]+)"(?: language="[^"\r\n]+")?[ \t]*>\r?\n<content>\r?\n([\s\S]*)\r?\n<\/content>\r?\n<\/file>\r?\n?$/.exec(
       typeof output?.message === "string" ? output.message : (raw ?? ""),

@@ -144,7 +144,10 @@ export function BackgroundWorkDetails(props: {
     setOutputSeenFor(probedItemId);
   }
   const repeatsLine =
-    !!only && !only.addsToLine && (!only.outputItemId || only.outputItemId !== outputSeenFor);
+    !!only &&
+    !only.addsToLine &&
+    !probe.error &&
+    (!only.outputItemId || only.outputItemId !== outputSeenFor);
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger
