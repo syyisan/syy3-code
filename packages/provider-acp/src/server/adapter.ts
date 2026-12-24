@@ -5538,6 +5538,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 runId: context.input.runId,
                 parentNodeId: context.input.rootNodeId,
                 status: "running",
+                // A settled child unsettles only when its work started after the settle.
+                startedAt: acpSubagentStatusIsTerminal(subagent.task.status)
+                  ? yield* DateTime.now
+                  : subagent.task.startedAt,
                 completedAt: null,
               };
               subagent.providerTurnId = context.providerTurnId;
@@ -5969,6 +5973,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   ...subagent.task,
                   status: "running",
                   result: null,
+                  // A settled child unsettles only when its work started after the settle.
+                  startedAt: yield* DateTime.now,
                   completedAt: null,
                 };
                 subagent.terminalStatusProjected = false;

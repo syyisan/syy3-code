@@ -33,7 +33,7 @@ import { APP_HOME_DIR_NAME } from "@t3tools/shared/appIdentity";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { isBareGitConfig, parseOriginUrlFromGitConfig } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import { isAbsolutePath, normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { repositoryPathFromRemoteUrl } from "@t3tools/source-control-core/server/SourceControlProvider";
 
 import * as ServerConfig from "../config.ts";
@@ -137,6 +137,14 @@ const TranscriptRecord = Schema.Struct({
   isMeta: Schema.optional(Schema.Boolean),
   isCompactSummary: Schema.optional(Schema.Boolean),
   message: Schema.optional(TranscriptMessage),
+  attachment: Schema.optional(
+    Schema.Struct({
+      type: Schema.optional(Schema.String),
+      prompt: TranscriptMessage.fields.content,
+      commandMode: Schema.optional(Schema.String),
+      isMeta: Schema.optional(Schema.Boolean),
+    }),
+  ),
   payload: Schema.optional(
     Schema.Struct({
       id: Schema.optional(Schema.String),
@@ -194,6 +202,15 @@ const decodeCodexHistoryBase = Schema.decodeUnknownOption(
 // Original rollouts end in their thread ID, rewound ones in `<thread ID>_<rollout ID>`.
 const CODEX_ROLLOUT_ID_PATTERN =
   /-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?\.jsonl(?:\.zst)?$/i;
+const codexThreadId = (filePath: string) => CODEX_ROLLOUT_ID_PATTERN.exec(filePath)?.[1];
+// Newest first. On an mtime tie the later path wins: Codex rollout paths sort by their
+// start time, and a rewound rollout's `_<rollout ID>` sorts after its original's `.jsonl`.
+const compareTranscriptsNewestFirst = (
+  left: { readonly mtimeMs: number; readonly filePath: string },
+  right: { readonly mtimeMs: number; readonly filePath: string },
+) =>
+  right.mtimeMs - left.mtimeMs ||
+  (left.filePath < right.filePath ? 1 : left.filePath > right.filePath ? -1 : 0);
 // Codex zstd-compresses older rollouts; their byte limits and offsets count decompressed bytes.
 const COMPRESSED_TRANSCRIPT_SUFFIX = ".jsonl.zst";
 const isCompressedTranscript = (filePath: string) =>
@@ -353,7 +370,13 @@ function codexTurnId(metadata: unknown): string | null {
 }
 
 function isHiddenClaudeRecord(record: DecodedTranscriptRecord): boolean {
-  return record.isSidechain === true || record.isMeta === true || record.isCompactSummary === true;
+  return (
+    record.isSidechain === true ||
+    record.isMeta === true ||
+    record.isCompactSummary === true ||
+    // Claude flags a message another agent sent mid-turn on the attachment, not the record.
+    record.attachment?.isMeta === true
+  );
 }
 
 // Claude repeats session fields on records that need not be retained.
@@ -466,8 +489,17 @@ function claudeCommand(text: string): { readonly text: string; readonly titleTex
   return { text: args.length === 0 ? name : `${name} ${args}`, titleText: args };
 }
 
+// Claude Desktop injects this reminder into sessions without a chosen folder.
+const CLAUDE_DESKTOP_SCRATCH_REMINDER =
+  /^<system-reminder>\s*The user started this session without choosing a project folder, so your working directory is a scratch workspace the app created for it:[\s\S]*?<\/system-reminder>(?:\r?\n)?/;
+
 /** What a Claude user turn shows the user typed, and the part of it that may name the thread. */
 function claudeUserText(text: string): { readonly text: string; readonly titleText: string } {
+  const reminder = CLAUDE_DESKTOP_SCRATCH_REMINDER.exec(text);
+  if (reminder !== null) {
+    const request = text.slice(reminder[0].length);
+    return { text: request, titleText: request };
+  }
   const outputEnd = claudeUiOutputEnd(text);
   if (
     outputEnd === text.length ||
@@ -488,9 +520,21 @@ function claudeUserText(text: string): { readonly text: string; readonly titleTe
   );
 }
 
+// Claude Code saves a prompt the user sent during a turn as a queued command, not a user turn.
+function claudeRole(record: DecodedTranscriptRecord): "user" | "assistant" | undefined {
+  if (record.type === "user" || record.type === "assistant") return record.type;
+  return record.type === "attachment" &&
+    record.attachment?.type === "queued_command" &&
+    record.attachment.commandMode === "prompt"
+    ? "user"
+    : undefined;
+}
+
 function claudeVisibleText(record: DecodedTranscriptRecord) {
-  const text = extractText(record.message?.content);
-  return record.type === "user" ? claudeUserText(text) : { text, titleText: text };
+  const text = extractText(
+    record.type === "attachment" ? record.attachment?.prompt : record.message?.content,
+  );
+  return claudeRole(record) === "user" ? claudeUserText(text) : { text, titleText: text };
 }
 
 /** Saved titles can be the raw markup of a user turn, such as the command that opened the session. */
@@ -504,11 +548,46 @@ function claudeTitle(title: string | undefined): string | undefined {
 // envelope; title them after the prompt inside it.
 const WAKE_ENVELOPE = /^\s*<wake(?:\s[^>]*)?>([\s\S]*?)(?:<\/wake>|$)/;
 
+// Pi stores `/skill:name request` as the skill file in a `<skill>` block, then the request.
+// Same pattern as Pi's own parseSkillBlock.
+const PI_SKILL_BLOCK =
+  /^<skill name="([^"]+)" location="[^"]+">\n[\s\S]*?\n<\/skill>(?:\n\n([\s\S]+))?$/;
+
+// Pi expands `@file` arguments ahead of the request: text as `<file name="/abs">\n…\n</file>\n`,
+// images with an empty body or `[Image …]` hints. Contents are unescaped, so a text file
+// ends at its first line that is exactly `</file>`.
+const PI_FILE_BLOCK = /<file name="([^"\n]+)">(?:\n[\s\S]*?\n|\[Image[^<]*)?<\/file>(?:\n|$)/y;
+
+function piFilesEnd(text: string): number {
+  let end = 0;
+  while (true) {
+    PI_FILE_BLOCK.lastIndex = end;
+    const path = PI_FILE_BLOCK.exec(text)?.[1];
+    if (!path || !isAbsolutePath(path)) return end;
+    end = PI_FILE_BLOCK.lastIndex;
+  }
+}
+
+function piRequestText(text: string): string {
+  const request = text.slice(piFilesEnd(text));
+  const skill = PI_SKILL_BLOCK.exec(request);
+  return skill ? skill[2]?.trim() || `/skill:${skill[1]}` : request;
+}
+
+// Claude Desktop project context can precede the actual request.
+const CLAUDE_PROJECT_TITLE_PREAMBLE =
+  /^<project id="chan_[^"\s]+" type="project">(?:[\s\S]*?<\/project>\s*|$)/;
+
 function deriveTitle(source: AgentSessionSource, text: string): string | undefined {
-  const request = (source === "codex" ? text.replace(CODEX_TITLE_PREAMBLE, "") : text).replace(
-    WAKE_ENVELOPE,
-    "$1",
-  );
+  const request = (
+    source === "codex"
+      ? text.replace(CODEX_TITLE_PREAMBLE, "")
+      : source === "claudeAgent"
+        ? text.replace(CLAUDE_PROJECT_TITLE_PREAMBLE, "")
+        : source === "pi"
+          ? piRequestText(text)
+          : text
+  ).replace(WAKE_ENVELOPE, "$1");
   const line = request.trim().split("\n")[0] ?? "";
   return line.slice(0, splitsSurrogatePair(line, 100) ? 99 : 100).trim() || undefined;
 }
@@ -697,18 +776,18 @@ function parseAgentSessionRecords(
       continue;
     }
     if (input.source === "claudeAgent") {
-      if (isHiddenClaudeRecord(record)) continue;
-      if (record.type !== "user" && record.type !== "assistant") continue;
+      const role = claudeRole(record);
+      if (isHiddenClaudeRecord(record) || role === undefined) continue;
       const { text, titleText } = claudeVisibleText(record);
       if (text.length === 0) continue;
-      if (record.type === "assistant") {
+      if (role === "assistant") {
         if (record.message?.model?.trim() === CLAUDE_SYNTHETIC_MODEL)
           hasClaudeSyntheticReply = true;
         else hasClaudeModelReply = true;
       }
       retainMessage(
         {
-          role: record.type,
+          role,
           text,
           createdAt: normalizeTimestamp(record.timestamp, fallbackTimestamp),
           codexResponseUser: false,
@@ -813,9 +892,12 @@ function parseAgentSessionRecords(
   };
 }
 
+const nonBlankCwd = (value: unknown): string | null =>
+  typeof value === "string" && value.trim().length > 0 ? value : null;
+
 function extractDecodedCwd(record: DecodedTranscriptRecord): string | null {
-  const cwd = record.cwd?.trim() || record.payload?.cwd?.trim();
-  return cwd && cwd.length > 0 ? cwd : null;
+  // A recorded working directory is a literal path, not a pasted form value.
+  return nonBlankCwd(record.cwd) ?? nonBlankCwd(record.payload?.cwd);
 }
 
 function shouldRetainDecodedRecord(
@@ -825,7 +907,7 @@ function shouldRetainDecodedRecord(
   // Any Pi entry can be a link on the active branch.
   if (source === "pi") return true;
   if (source === "claudeAgent") {
-    if (isHiddenClaudeRecord(record) || (record.type !== "user" && record.type !== "assistant")) {
+    if (isHiddenClaudeRecord(record) || claudeRole(record) === undefined) {
       return false;
     }
     // Same rule as the parser, so Claude Code's own output never takes a history window slot.
@@ -851,7 +933,7 @@ function createClaudeHistoryWindow() {
   return {
     // Takes a record shouldRetainDecodedRecord kept; returns the bytes it released.
     push: (record: DecodedTranscriptRecord, bytes: number): number => {
-      if (firstUser === undefined && record.type === "user") firstUser = record;
+      if (firstUser === undefined && claudeRole(record) === "user") firstUser = record;
       recent.push({ record, bytes });
       if (recent.length <= MAX_IMPORTED_MESSAGES) return 0;
       const evicted = recent.shift();
@@ -1685,7 +1767,7 @@ export const make = Effect.gen(function* () {
     projectRoots: ReadonlyArray<string> | undefined,
   ) {
     if (projectRoots === undefined) return cwd;
-    const resolved = path.resolve(expandHomePath(cwd.trim(), homeDir));
+    const resolved = path.resolve(expandHomePath(cwd, homeDir));
     if (!isScratchPath(resolved) || isT3OwnedPath(resolved)) return cwd;
     const realCwd = yield* realPathOf(resolved);
     return isT3OwnedPath(realCwd, realT3Dirs) ? cwd : projectRoots[0]!;
@@ -1760,7 +1842,7 @@ export const make = Effect.gen(function* () {
       const projectRoots = yield* readCodexProjectRoots(homePath);
       return {
         transcripts: transcripts.map((transcript) => {
-          const threadId = CODEX_ROLLOUT_ID_PATTERN.exec(transcript.filePath)?.[1];
+          const threadId = codexThreadId(transcript.filePath);
           const roots = threadId === undefined ? undefined : projectRoots.get(threadId);
           return roots === undefined ? transcript : { ...transcript, projectRoots: roots };
         }),
@@ -1880,7 +1962,11 @@ export const make = Effect.gen(function* () {
       source,
       providerInstanceId: group.providerInstanceId,
       homePath: group.homePath,
-      threadCount: group.transcripts.length,
+      threadCount:
+        source === "codex"
+          ? new Set(group.transcripts.map(({ filePath }) => codexThreadId(filePath) ?? filePath))
+              .size
+          : group.transcripts.length,
       lastActiveAtMs: group.lastActiveAtMs,
       transcripts: group.transcripts,
     }));
@@ -1954,10 +2040,12 @@ export const make = Effect.gen(function* () {
             instance.environment,
             hostEnvironment,
           ).pipe(Effect.provideService(HostProcess.HomeDirectory, homeDir));
-          homePath = resolvePiSessionsDir(
+          homePath = yield* resolvePiSessionsDir(
             environment,
             piHome(environment, homeDir, platform),
-            path,
+          ).pipe(
+            Effect.provideService(Path.Path, path),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
           );
         } else if (source === "claudeAgent") {
           const config = decodeClaudeSettings(instance.config ?? {});
@@ -2033,10 +2121,7 @@ export const make = Effect.gen(function* () {
         transcriptCandidates.push(...result.transcripts);
       }
 
-      transcriptCandidates.sort(
-        (left, right) =>
-          right.mtimeMs - left.mtimeMs || left.filePath.localeCompare(right.filePath),
-      );
+      transcriptCandidates.sort(compareTranscriptsNewestFirst);
       if (transcriptCandidates.length > MAX_TRANSCRIPTS_PER_SOURCE) {
         truncated = true;
       }
@@ -2079,13 +2164,13 @@ export const make = Effect.gen(function* () {
     >();
     const directoryProjects = yield* resolveDirectoryProjects(
       raw.flatMap((candidate) => {
-        const expanded = expandHomePath(candidate.cwd.trim(), homeDir);
+        const expanded = expandHomePath(candidate.cwd, homeDir);
         return path.isAbsolute(expanded) ? [path.resolve(expanded)] : [];
       }),
     );
 
     for (const candidate of raw) {
-      const expanded = expandHomePath(candidate.cwd.trim(), homeDir);
+      const expanded = expandHomePath(candidate.cwd, homeDir);
       if (!path.isAbsolute(expanded)) continue;
       const project = directoryProjects.get(path.resolve(expanded));
       if (project === undefined || project === null) continue;
@@ -2101,6 +2186,7 @@ export const make = Effect.gen(function* () {
         });
         continue;
       }
+      if (existing.path !== existing.path.trim()) existing.path = project.path;
       if (!existing.sources.includes(candidate.source)) {
         existing.sources.push(candidate.source);
       }
@@ -2128,9 +2214,14 @@ export const make = Effect.gen(function* () {
 
     const candidates: Array<AgentSessionProjectCandidate> = [];
     for (const [key, entry] of merged.entries()) {
+      // Project roots trim edge whitespace on the wire, so only an identity match can
+      // associate an otherwise unrepresentable path with an existing project.
+      const storedPath = entry.path === entry.path.trim();
       const importedProject =
-        importedProjectsByRoot.get(normalizeProjectPathForComparison(entry.path)) ??
-        importedProjectsByRoot.get(key);
+        (storedPath
+          ? importedProjectsByRoot.get(normalizeProjectPathForComparison(entry.path))
+          : undefined) ?? importedProjectsByRoot.get(key);
+      if (!storedPath && importedProject === undefined) continue;
       const candidatePath = importedProject?.workspaceRoot ?? entry.path;
       candidates.push({
         path: candidatePath,
@@ -2182,7 +2273,7 @@ export const make = Effect.gen(function* () {
 
     // The scan counts a linked worktree's sessions toward its main checkout, so import them with it.
     const candidateDirectories = candidates.flatMap((candidate) => {
-      const expanded = expandHomePath(candidate.cwd.trim(), homeDir);
+      const expanded = expandHomePath(candidate.cwd, homeDir);
       return path.isAbsolute(expanded) ? [path.resolve(expanded)] : [];
     });
     const directoryProjects = yield* resolveDirectoryProjects(candidateDirectories);
@@ -2224,7 +2315,7 @@ export const make = Effect.gen(function* () {
       readonly transcript: RawCandidate["transcripts"][number] & { readonly mtimeMs: number };
     }> = [];
     for (const candidate of candidates) {
-      const expanded = expandHomePath(candidate.cwd.trim(), homeDir);
+      const expanded = expandHomePath(candidate.cwd, homeDir);
       if (!path.isAbsolute(expanded)) continue;
       const resolved = path.resolve(expanded);
       if (!(yield* belongsToRoot(resolved))) continue;
@@ -2244,12 +2335,9 @@ export const make = Effect.gen(function* () {
       }
     }
 
-    eligibleTranscripts.sort((left, right) => {
-      if (left.transcript.mtimeMs !== right.transcript.mtimeMs) {
-        return right.transcript.mtimeMs - left.transcript.mtimeMs;
-      }
-      return left.transcript.filePath.localeCompare(right.transcript.filePath);
-    });
+    eligibleTranscripts.sort((left, right) =>
+      compareTranscriptsNewestFirst(left.transcript, right.transcript),
+    );
 
     const completedByFile = Map.groupBy(
       completedSources,
@@ -2344,6 +2432,14 @@ export const make = Effect.gen(function* () {
     return Stream.fromIteratorSucceed(eligibleTranscripts.values(), 1).pipe(
       Stream.mapEffect(({ candidate, transcript }) =>
         Effect.gen(function* () {
+          // A rewind leaves the older rollouts on disk. Keep them for history_base,
+          // but don't spend another import slot on a thread we've already read.
+          if (candidate.source === "codex") {
+            const id = codexThreadId(transcript.filePath);
+            if (id && importedSessions.has(`${candidate.providerInstanceId}\0${id}`)) {
+              return Option.none<AgentSessionRecentThread>();
+            }
+          }
           const completed = completedByFile.get(
             `${candidate.providerInstanceId}\0${transcript.filePath}`,
           );
@@ -2392,7 +2488,7 @@ export const make = Effect.gen(function* () {
             return Option.some<AgentSessionRecentThread>({ _tag: "Skipped" });
           }
           const expandedCwd = expandHomePath(
-            (yield* projectCwd(snapshot.cwd.value, transcript.projectRoots)).trim(),
+            yield* projectCwd(snapshot.cwd.value, transcript.projectRoots),
             homeDir,
           );
           if (!path.isAbsolute(expandedCwd) || !(yield* belongsToRoot(path.resolve(expandedCwd)))) {

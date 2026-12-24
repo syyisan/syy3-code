@@ -638,7 +638,10 @@ export function restartContinuationBlockReason(
       >
     >;
     readonly providerTurns: ReadonlyArray<
-      Pick<OrchestrationV2ProviderTurn, "id" | "runAttemptId" | "ordinal" | "status">
+      Pick<
+        OrchestrationV2ProviderTurn,
+        "id" | "runAttemptId" | "ordinal" | "status" | "promptDropped"
+      >
     >;
     readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
   },
@@ -656,6 +659,7 @@ export function restartContinuationBlockReason(
   if (
     !settled &&
     turn !== undefined &&
+    isDeliveredProviderTurn(turn) &&
     (turn.status === "completed" || turn.status === "failed" || turn.status === "interrupted")
   )
     return "provider-turn-ended";

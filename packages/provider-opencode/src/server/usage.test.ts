@@ -380,6 +380,132 @@ describe("readOpenCodeUsage", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("gives NVIDIA-provider models a rate model LiteLLM prices", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "usage-reader-test-" });
+      const db = yield* openDatabase(path.join(dir, "opencode.db"));
+      yield* db.unsafe(
+        "CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT)",
+      );
+      const created = 1780000000000;
+      const models = [
+        "z-ai/glm-5.3-flash",
+        "minimaxai/minimax-m3.1-flash",
+        "moonshotai/kimi-k3.1-pro",
+      ];
+      for (const [seq, id] of models.entries()) {
+        yield* db.unsafe("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)", [
+          `assistant-${seq}`,
+          "session-1",
+          "assistant",
+          seq,
+          created + seq,
+          JSON.stringify({
+            time: { created: created + seq },
+            agent: "build",
+            model: { id, providerID: "nvidia", variant: "default" },
+            content: [],
+            finish: "stop",
+            cost: 0,
+            tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+          }),
+        ]);
+      }
+
+      const result = yield* readOpenCodeUsage(dir, 0);
+      // LiteLLM's nvidia_nim entries carry no prices and bare names are ambiguous across resellers.
+      assert.deepStrictEqual(
+        result.files.flatMap((file) => file.records).map((record) => record.rateModel),
+        ["zai/glm-5.3-flash", "minimax/minimax-m3.1-flash", "moonshot/kimi-k3.1-pro"],
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "trusts zero cost from OpenCode gateway models that are free without a -free suffix",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "usage-reader-free-test-",
+        });
+        const db = yield* openDatabase(path.join(dir, "opencode.db"));
+        yield* db.unsafe("CREATE TABLE message (id TEXT, session_id TEXT, data TEXT)");
+        const models = [
+          ["msg-pickle", "opencode", "big-pickle"],
+          ["msg-beam", "opencode-go", "beam-contributor"],
+          ["msg-paid", "opencode-go", "deepseek-v4.1-flash"],
+        ] as const;
+        for (const [id, providerID, modelID] of models) {
+          yield* db.unsafe("INSERT INTO message VALUES (?, ?, ?)", [
+            id,
+            "session-1",
+            JSON.stringify({
+              id,
+              sessionID: "session-1",
+              role: "assistant",
+              providerID,
+              modelID,
+              time: { created: 1780000000000 },
+              cost: 0,
+              tokens: { input: 5007, output: 12, reasoning: 15, cache: { read: 4096, write: 0 } },
+            }),
+          ]);
+        }
+        const result = yield* readOpenCodeUsage(dir, 0);
+        assert.isFalse(result.error);
+        const costs = Object.fromEntries(
+          result.files
+            .flatMap((file) => file.records)
+            .map((record) => [record.model, record.reportedCostUsd]),
+        );
+        assert.deepStrictEqual(costs, {
+          "big-pickle": 0,
+          "beam-contributor": 0,
+          "deepseek-v4.1-flash": null,
+        });
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps reported spend on messages that recorded no tokens", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "usage-reader-cost-only-" });
+      const db = yield* openDatabase(path.join(dir, "opencode.db"));
+      yield* db.unsafe("CREATE TABLE message (id TEXT, session_id TEXT, data TEXT)");
+      for (const [id, cost] of [
+        ["msg-paid", 0.4],
+        ["msg-empty", 0],
+      ] as const) {
+        yield* db.unsafe("INSERT INTO message VALUES (?, ?, ?)", [
+          id,
+          "session-1",
+          JSON.stringify({
+            id,
+            sessionID: "session-1",
+            role: "assistant",
+            modelID: "claude-sonnet-4-5",
+            time: { created: 1780000000000 },
+            cost,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          }),
+        ]);
+      }
+      const result = yield* readOpenCodeUsage(dir, 0);
+      assert.isFalse(result.error);
+      assert.deepStrictEqual(
+        result.files
+          .flatMap((file) => file.records)
+          .map((record) => [record.dedupeKey, record.reportedCostUsd]),
+        [["opencode:msg-paid", 0.4]],
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("counts an OpenCode reply once across the sessions forked from it", () =>
     Effect.gen(function* () {
       const { dir, db } = yield* recordedForkDatabase(openCodeForkSessions);

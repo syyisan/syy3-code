@@ -326,7 +326,7 @@ export function useComposerMenuItems({
       );
       const providerSlashCommandItems = getProviderSlashCommandsForSlashMenu(
         selectedProviderSlashCommands,
-        slashMenuSkills,
+        selectedProviderSkills,
         selectedProvider,
       ).map((command) => ({
         id: `provider-slash-command:${selectedProvider}:${command.name}`,
