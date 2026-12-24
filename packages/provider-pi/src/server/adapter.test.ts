@@ -2589,11 +2589,17 @@ describe("PiAdapterV2", () => {
       const forkFake = yield* makeFakePi;
       const forkFile = "/fake/forked-into-worktree.jsonl";
       const { runtime } = yield* openRuntime(fake, "default", THREAD_ID, SESSION_ID, forkFake);
+      // A relative --session-dir makes Pi report a cwd-relative file; another cwd must not reread it.
+      fake.queueState({ sessionFile: ".pi-sessions/source.jsonl" });
       const providerThread = yield* runtime.ensureThread({
         threadId: THREAD_ID,
         modelSelection: modelSelection("default"),
         runtimePolicy,
       });
+      assert.equal(
+        providerThread.nativeThreadRef?.nativeId,
+        (yield* Path.Path).resolve(host.paths.cwd, ".pi-sessions/source.jsonl"),
+      );
       const dir = yield* fileSystem.makeTempDirectoryScoped();
       const sessionAt = (sessionCwd: string) =>
         Effect.gen(function* () {
