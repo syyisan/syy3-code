@@ -77,7 +77,7 @@ it("counts every match of a file, not only the rendered ones", async () => {
   const matches = search.matches;
   search.matches = Array.from({ length: 150 }, (_, index) => ({
     path: "big.ts",
-    lineNumber: index + 1,
+    lineNumber: index + 1001,
     lineContent: "計画",
     matchRanges: [],
   }));
