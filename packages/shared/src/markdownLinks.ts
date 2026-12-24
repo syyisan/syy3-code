@@ -545,10 +545,10 @@ function markdownRunEndFinder(markdown: string, delimiter: RegExp) {
 
 function markdownLinkTailScanner(markdown: string) {
   // A blank line ends the paragraph, so no part of a link's tail runs past one.
-  const whitespaceEnd = markdownRunEndFinder(markdown, /\S|\n[ \t\r]*\n/g);
+  const whitespaceEnd = markdownRunEndFinder(markdown, /[^ \t\r\n\f\v]|\n[ \t\r]*\n/g);
   const doubleQuoteEnd = markdownRunEndFinder(markdown, /"|\n[ \t\r]*\n/g);
   const singleQuoteEnd = markdownRunEndFinder(markdown, /'|\n[ \t\r]*\n/g);
-  const titleWhitespaceEnd = markdownRunEndFinder(markdown, /\S|\n[ \t\r]*\n/g);
+  const titleWhitespaceEnd = markdownRunEndFinder(markdown, /[^ \t\r\n\f\v]|\n[ \t\r]*\n/g);
   return (start: number) => {
     const end = whitespaceEnd(start);
     const quote = markdown[end];
@@ -566,7 +566,7 @@ function markdownLinkTailScanner(markdown: string) {
 const MAX_BARE_DESTINATION_PAREN_DEPTH = 32;
 
 function bareMarkdownLinkDestinationEnd(markdown: string, start: number): number | null {
-  const delimiter = /[\s()\\]/g;
+  const delimiter = /[ \t\r\n\f\v()\\]/g;
   delimiter.lastIndex = start;
   let depth = 0;
   while (true) {
@@ -586,7 +586,7 @@ function bareMarkdownLinkDestinationEnd(markdown: string, start: number): number
 }
 
 export function markdownLinkDestinationScanner(markdown: string) {
-  const whitespaceEnd = markdownRunEndFinder(markdown, /\S/g);
+  const whitespaceEnd = markdownRunEndFinder(markdown, /[^ \t\r\n\f\v]/g);
   const angleEnd = markdownRunEndFinder(markdown, /[>\n]/g);
   // Separate caches keep scans moving forward when angle destinations fall back to bare ones.
   const angleTail = markdownLinkTailScanner(markdown);
@@ -637,7 +637,9 @@ function visitLinkTails(
       // A link cannot contain a link, so the brackets still open around it become text.
       openBrackets = 0;
       bracket.lastIndex = destination.end;
-      const href = markdown.slice(destination.hrefStart, destination.hrefEnd).trim();
+      const href = markdown
+        .slice(destination.hrefStart, destination.hrefEnd)
+        .replace(/^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g, "");
       visit(href, match.index + 1, destination.end);
     }
   }
