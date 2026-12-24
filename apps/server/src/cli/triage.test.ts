@@ -152,8 +152,10 @@ it.live(
       await using setup = await fixture(["agy", "codex"]);
       const result = await setup.run([]);
       expect(result.code).toBe(1);
-      expect(result.stdout + result.stderr).toContain("--agent antigravity");
-      expect(result.stdout + result.stderr).toContain("--agent codex");
+      // Windows quotes every argument of the suggested command.
+      const commands = (result.stdout + result.stderr).replaceAll('"', "");
+      expect(commands).toContain("--agent antigravity");
+      expect(commands).toContain("--agent codex");
       expect(result.stdout + result.stderr).not.toContain("Starting");
       await expect(NodeFSP.stat(setup.record)).rejects.toMatchObject({ code: "ENOENT" });
     }),
