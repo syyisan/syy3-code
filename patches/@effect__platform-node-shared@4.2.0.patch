@@ -32,7 +32,7 @@ index 8d4fbd9ac654d24110de00a3a50ed6b8668f8cb1..cebce918b00077ee7c7505bd80aead6f
      readonly currentPid: Effect.Effect<Option.Option<ProcessId>>;
  }>;
 diff --git a/dist/NodeChildProcessSpawner.js b/dist/NodeChildProcessSpawner.js
-index 3f8f1f1d151de7f87f23afebe74ca017d13e2fe9..4ecce2093977538686d806b58412aa53570e7ed8 100644
+index 3f8f1f1d151de7f87f23afebe74ca017d13e2fe9..ee2af37c75e957d9f3a568f4552b8a37f03b8abe 100644
 --- a/dist/NodeChildProcessSpawner.js
 +++ b/dist/NodeChildProcessSpawner.js
 @@ -103,14 +103,30 @@ const isProcessAlive = (command, childProcess) => {
@@ -95,15 +95,99 @@ index 3f8f1f1d151de7f87f23afebe74ca017d13e2fe9..4ecce2093977538686d806b58412aa53
  export const layerProxyProcess = options => Layer.effectContext(Effect.gen(function* () {
    if (globalThis.process.platform === "win32") {
      return yield* Effect.fail(PlatformError.systemError({
+@@ -868,7 +885,7 @@ export const layerProxyProcess = options => Layer.effectContext(Effect.gen(funct
+     args: options?.args,
+     env: options?.env,
+     responseTimeoutMillis: Duration.toMillis(options?.responseTimeout ?? "10 seconds")
+-  })), proxy => proxy.close);
++  }, spawnDirect)), proxy => proxy.close);
+   yield* proxy.ready;
+   const spawner = yield* makeWith(proxy.prepareSpawn, false);
+   return Context.make(ChildProcessSpawner, spawner).pipe(Context.add(ProxyProcess, ProxyProcess.of({
 diff --git a/dist/internal/proxyProcess.js b/dist/internal/proxyProcess.js
-index aa481514522573c3d707c362e8bce49ac43af1fa..e20e49e4cdd26feefe52a28bc5e293a5bb259ebb 100644
+index aa481514522573c3d707c362e8bce49ac43af1fa..42688df5a50887515ea5c9eed6741c750514939e 100644
 --- a/dist/internal/proxyProcess.js
 +++ b/dist/internal/proxyProcess.js
-@@ -168,11 +168,16 @@ class Proxy {
+@@ -20,9 +20,22 @@ const deserializeError = ({
+   message,
+   ...props
+ }) => Object.assign(new Error(message), props);
++// The state and start time of a process, from Linux's /proc
++const readStat = pid => {
++  try {
++    const stat = Fs.readFileSync(`/proc/${pid}/stat`, "latin1");
++    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
++    return { state: fields[0], startTime: fields[19] };
++  } catch (error) {
++    return error.code === "ENOENT" || error.code === "ESRCH" ? "gone" : undefined;
++  }
++};
+ /** @internal */
+ export class ProxiedProcess extends EventEmitter {
+   pid = undefined;
++  startTime = undefined;
++  detached = false;
++  seenDead = false;
+   lost = false;
+   exitCode = null;
+   signalCode = null;
+@@ -88,8 +101,9 @@ export class ProxiedProcess extends EventEmitter {
+     this.emitSpawn();
+     return true;
+   }
+-  onSpawned(pid) {
++  onSpawned(pid, startTime) {
+     this.pid = pid;
++    this.startTime = startTime;
+     if (this.pendingKill !== undefined) this.kill(this.pendingKill);
+     this.emitSpawn();
+   }
+@@ -124,6 +138,36 @@ export class ProxiedProcess extends EventEmitter {
+     this.finish();
+     return () => this.emit("lost", error);
+   }
++  /** Whether the process has certainly ended, even if its exit was not reported. */
++  isDead() {
++    if (this.pid === undefined || this.startTime === undefined) return false;
++    const stat = readStat(this.pid);
++    if (stat === undefined) return false;
++    return stat === "gone" || stat.state === "Z" || stat.state === "X" || stat.startTime !== this.startTime;
++  }
++  /**
++   * Its proxy process is gone, so nothing can report its exit or stop it later.
++   * Kills it unless its ID may now belong to another process, and closes its
++   * stdio. An unreferenced command may outlive the application, so it is left.
++   */
++  orphan() {
++    if (this.done || !this.referenced) return;
++    let killed = false;
++    if (this.pid !== undefined && this.startTime !== undefined) {
++      const stat = readStat(this.pid);
++      if (typeof stat === "object" && stat.startTime === this.startTime) {
++        try {
++          globalThis.process.kill(this.detached ? -this.pid : this.pid, "SIGKILL");
++          killed = true;
++        } catch {
++          // ignored
++        }
++      }
++    }
++    // The output that a killed command has already written can still be read
++    if (killed) this.stdin?.destroy();
++    else for (const socket of this.stdio) socket?.destroy();
++  }
+   emitSpawn() {
+     if (this.spawned || this.pid === undefined) return;
+     if (this.pipes.some((pipe, fd) => pipe && this.stdio[fd] === null)) return;
+@@ -168,11 +212,20 @@ class Proxy {
    child;
    // Bounds the wait for `Ready`, and for the reply to each sent request
    timers = /*#__PURE__*/new Map();
 +  heard = 0;
++  // Finds commands whose exit a hung proxy process never reports
++  monitor = undefined;
++  heardByMonitor = 0;
++  closing = false;
 +  // Spawns failed for a late reply, whose command is killed if it starts after all
 +  abandoned = /*#__PURE__*/new Set();
 +  socketPath;
@@ -116,7 +200,7 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..e20e49e4cdd26feefe52a28bc5e293a5
        if (Buffer.byteLength(socketPath) > maxSocketPathLength) {
          throw new Error(`The proxy process socket path ${socketPath} exceeds ${maxSocketPathLength} bytes; set TMPDIR to a shorter directory`);
        }
-@@ -190,7 +195,7 @@ class Proxy {
+@@ -190,7 +243,7 @@ class Proxy {
        }
        this.child = NodeChildProcess.spawn(options.executable ?? globalThis.process.execPath, options.args ?? ["--input-type=module", "-e", source], {
          env,
@@ -125,7 +209,52 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..e20e49e4cdd26feefe52a28bc5e293a5
          windowsHide: true
        });
        this.pid = this.child.pid;
-@@ -299,26 +304,50 @@ class Proxy {
+@@ -226,6 +279,7 @@ class Proxy {
+     this.nextId = (this.nextId + 1) % 0x1_0000_0000;
+     const stdio = options.stdio.map(mode => mode === undefined || mode === "overlapped" ? "pipe" : mode);
+     const child = new ProxiedProcess(this, id, stdio.map(mode => mode === "pipe"), halfOpen);
++    child.detached = options.detached === true;
+     this.commands.set(id, child);
+     this.startTimer(id);
+     this.send({
+@@ -249,7 +303,35 @@ class Proxy {
+   }
+   release(id) {
+     this.commands.delete(id);
+-    if (this.retired && this.commands.size === 0) this.disconnect();
++    if (this.commands.size > 0) return;
++    if (this.retired) this.disconnect();
++    else if (this.closing) this.expire();
++  }
++  /** A disconnected proxy process without commands exits at once, unless it hangs. */
++  expire() {
++    if (this.exited || !this.ready) return;
++    setTimeout(() => {
++      if (!this.exited && this.commands.size === 0) this.stop(new Error("The proxy process did not exit"));
++    }, this.options.responseTimeoutMillis).unref();
++  }
++  /**
++   * Reports the commands that have ended without the proxy process saying so for
++   * a whole interval. Otherwise stopping one of them would wait forever.
++   */
++  checkCommands() {
++    const silent = this.heard === this.heardByMonitor;
++    this.heardByMonitor = this.heard;
++    const ended = [];
++    for (const command of this.commands.values()) {
++      const dead = command.isDead();
++      if (dead && command.seenDead && silent) ended.push(command);
++      command.seenDead = dead;
++    }
++    const lost = new Error("The proxy process did not report the command's exit status");
++    // A zombie still holds its ID, so what is left of its process group can be stopped safely
++    for (const command of ended) command.orphan();
++    const reports = ended.map(command => command.onLost(lost));
++    for (const report of reports) report();
+   }
+   /**
+    * Stops taking spawns, and disconnects once the running commands have
+@@ -299,26 +381,52 @@ class Proxy {
    }
    startTimer(key) {
      const millis = this.options.responseTimeoutMillis;
@@ -186,11 +315,13 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..e20e49e4cdd26feefe52a28bc5e293a5
 +      // Tells the proxy process this is a deliberate close, not the application's death
 +      if (this.ready) this.child.send({ _tag: "Close" });
 +      this.child.disconnect();
++      this.closing = true;
++      if (this.commands.size === 0) this.expire();
 +    }
      this.closeServer();
    }
    updateRef() {
-@@ -331,9 +360,19 @@ class Proxy {
+@@ -331,13 +439,23 @@ class Proxy {
      }
    }
    receive(message) {
@@ -211,7 +342,48 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..e20e49e4cdd26feefe52a28bc5e293a5
      switch (message._tag) {
        case "Spawned":
          this.stopTimer(message.id);
-@@ -439,9 +478,11 @@ export const make = options => {
+-        return command.onSpawned(message.pid);
++        return command.onSpawned(message.pid, message.startTime);
+       case "Exit":
+         return command.onExit(message.code, message.signal);
+       case "Error":
+@@ -349,6 +467,9 @@ class Proxy {
+     if (this.ready || this.exited) return;
+     this.ready = true;
+     this.stopTimer("ready");
++    // Like the reply timers, runs after the I/O poll so that a queued exit is read first
++    this.monitor = setInterval(() => setImmediate(() => this.checkCommands()), this.options.responseTimeoutMillis);
++    this.monitor.unref();
+     this.unref();
+     Deferred.doneUnsafe(this.started, Exit.void);
+   }
+@@ -395,6 +516,7 @@ class Proxy {
+     this.exited = true;
+     for (const timer of this.timers.values()) clearTimeout(timer);
+     this.timers.clear();
++    clearInterval(this.monitor);
+     if (!this.ready) this.unref();
+     const unacknowledged = new Error("The proxy process stopped after the command was sent to it but before it replied, so the command may have started", {
+       cause
+@@ -402,6 +524,7 @@ class Proxy {
+     const lost = new Error("The proxy process exited before the command's exit status was received", {
+       cause
+     });
++    for (const command of this.commands.values()) command.orphan();
+     // Every command is marked lost before anything else can run
+     const reports = Array.from(this.commands.values(), command => command.onLost(command.pid !== undefined ? lost : unacknowledged));
+     this.disconnect();
+@@ -431,17 +554,20 @@ const toStartError = options => error => {
+  *
+  * @internal
+  */
+-export const make = options => {
++export const make = (options, spawnDirect) => {
+   let closed = false;
++  let directUntil = 0;
+   let current = new Proxy(options);
+   // Retired proxy processes still running commands
+   const retired = new Set();
    const get = () => {
      if (current.exited) {
        current = new Proxy(options);
@@ -226,32 +398,74 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..e20e49e4cdd26feefe52a28bc5e293a5
        const previous = current;
        current = new Proxy(options);
        retired.add(previous);
+@@ -469,8 +595,18 @@ export const make = options => {
+     // Retired by a credential change while starting, so wait for its replacement
+     Effect.catch(error => proxy.retired ? ready : Effect.fail(toError(error))));
+   });
++  const prepareProxied = Effect.map(ready, proxy => (command, args, options, halfOpen) => proxy.spawn(command, args, options, halfOpen));
+   return {
+-    prepareSpawn: Effect.map(ready, proxy => (command, args, options, halfOpen) => proxy.spawn(command, args, options, halfOpen)),
++    // Nothing was sent to a proxy process that did not start, so the command can start directly.
++    // Later commands skip the wait for another one for a minute.
++    prepareSpawn: Effect.suspend(() => {
++      if (!closed && Date.now() < directUntil) return Effect.succeed(spawnDirect);
++      return Effect.catch(prepareProxied, error => {
++        if (closed) return Effect.fail(error);
++        directUntil = Date.now() + 60_000;
++        return Effect.as(Effect.logWarning("The proxy process did not restart; commands start directly for a minute.", error), spawnDirect);
++      });
++    }),
+     /** Waits for the first proxy process to be ready. */
+     ready: Effect.suspend(() => Effect.mapError(Deferred.await(current.started), toError)),
+     currentPid: Effect.sync(() => !closed && current.ready && !current.exited && current.pid !== undefined ? Option.some(ProcessId(current.pid)) : Option.none()),
 diff --git a/dist/internal/proxyProcessSource.js b/dist/internal/proxyProcessSource.js
-index 3cd0dabe30e9f90ac854462cdb65440d9acd5c83..3d11435f1ba567d0929505e85f54aa5e2d427560 100644
+index 3cd0dabe30e9f90ac854462cdb65440d9acd5c83..9f62ba198ad06e533ecb13df131a6575db899dfa 100644
 --- a/dist/internal/proxyProcessSource.js
 +++ b/dist/internal/proxyProcessSource.js
-@@ -54,6 +54,8 @@ export const run = ()       => {
+@@ -16,6 +16,7 @@ export const source = `/**
+  * @internal
+  */
+ import * as ChildProcess from "node:child_process"
++import * as Fs from "node:fs"
+ import * as Net from "node:net"
+ import * as Util from "node:util"
+ 
+@@ -54,6 +55,17 @@ export const run = ()       => {
          socket.write(header, (error) => error ? reject(error) : resolve(socket))
        })
      })
++  // Tells a command from a later process that reuses its ID. Read before Node can reap the command.
++  const startTimeOf = (pid) => {
++    try {
++      const stat = Fs.readFileSync(\`/proc/\${pid}/stat\`, "latin1")
++      return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]
++    } catch {
++      return undefined
++    }
++  }
 +  // Each spawned command, with the process or group that kills it
 +  const running = new Map()
    const spawn = async (socketPath        , token        , { args, command, id, options }         ) => {
      const stdio = await Promise.allSettled(
        options.stdio.map((mode, fd) => mode === "pipe" ? connect(socketPath, token, id, fd) : mode)
-@@ -71,6 +73,8 @@ export const run = ()       => {
+@@ -71,8 +83,10 @@ export const run = ()       => {
          if (errno) throw new Error(\`setBlocking failed: \${Util.getSystemErrorName(errno)}\`)
        }
        const child = ChildProcess.spawn(command, args, { ...options, stdio: values                                  })
 +      child.on("spawn", () => running.set(child, options.detached ? -child.pid : child.pid))
 +      child.on("exit", () => running.delete(child))
        child.on("error", (error) => send({ _tag: "Error", id, error: serializeError(error) }))
-       child.on("spawn", () => send({ _tag: "Spawned", id, pid: child.pid }))
+-      child.on("spawn", () => send({ _tag: "Spawned", id, pid: child.pid }))
++      child.on("spawn", () => send({ _tag: "Spawned", id, pid: child.pid, startTime: startTimeOf(child.pid) }))
        child.on("exit", (code, signal) => send({ _tag: "Exit", id, code, signal }))
-@@ -85,8 +89,19 @@ export const run = ()       => {
+     } catch (error) {
+       send({ _tag: "Error", id, error: serializeError(error                         ) })
+@@ -85,8 +99,21 @@ export const run = ()       => {
    // the proxy process exits when its commands have exited.
    process.on("SIGINT", () => {})
    process.on("SIGTERM", () => {})
++  // A closed terminal ends the application too, and \`disconnect\` then has to stop the commands
++  process.on("SIGHUP", () => {})
 +  // An application that was killed never stops its commands, so they die with its channel.
 +  // A deliberate close leaves them, so an unreferenced command can outlive the application.
 +  let closing = false
@@ -270,19 +484,36 @@ index 3cd0dabe30e9f90ac854462cdb65440d9acd5c83..3d11435f1ba567d0929505e85f54aa5e
    })
  }
 diff --git a/dist/internal/proxyProcessWorker.js b/dist/internal/proxyProcessWorker.js
-index 6694313fefcd21da1d020c46e616a2cb9c318bfd..92dd0a180952127c04f1ef6fcea4d35809c83f38 100644
+index 6694313fefcd21da1d020c46e616a2cb9c318bfd..d85da2f6bf5f67f083f151610ed9a4839e140544 100644
 --- a/dist/internal/proxyProcessWorker.js
 +++ b/dist/internal/proxyProcessWorker.js
-@@ -49,6 +49,8 @@ export const run = () => {
+@@ -14,6 +14,7 @@
+  * @internal
+  */
+ import * as ChildProcess from "node:child_process";
++import * as Fs from "node:fs";
+ import * as Net from "node:net";
+ import * as Util from "node:util";
+ /** @internal */
+@@ -49,6 +50,17 @@ export const run = () => {
        socket.write(header, error => error ? reject(error) : resolve(socket));
      });
    });
++  // Tells a command from a later process that reuses its ID. Read before Node can reap the command.
++  const startTimeOf = pid => {
++    try {
++      const stat = Fs.readFileSync(`/proc/${pid}/stat`, "latin1");
++      return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
++    } catch {
++      return undefined;
++    }
++  };
 +  // Each spawned command, with the process or group that kills it
 +  const running = new Map();
    const spawn = async (socketPath, token, {
      args,
      command,
-@@ -72,6 +74,8 @@ export const run = () => {
+@@ -72,6 +84,8 @@ export const run = () => {
          ...options,
          stdio: values
        });
@@ -291,10 +522,22 @@ index 6694313fefcd21da1d020c46e616a2cb9c318bfd..92dd0a180952127c04f1ef6fcea4d358
        child.on("error", error => send({
          _tag: "Error",
          id,
-@@ -103,11 +107,22 @@ export const run = () => {
+@@ -80,7 +94,8 @@ export const run = () => {
+       child.on("spawn", () => send({
+         _tag: "Spawned",
+         id,
+-        pid: child.pid
++        pid: child.pid,
++        startTime: startTimeOf(child.pid)
+       }));
+       child.on("exit", (code, signal) => send({
+         _tag: "Exit",
+@@ -103,11 +118,24 @@ export const run = () => {
    // the proxy process exits when its commands have exited.
    process.on("SIGINT", () => {});
    process.on("SIGTERM", () => {});
++  // A closed terminal ends the application too, and `disconnect` then has to stop the commands
++  process.on("SIGHUP", () => {});
 +  // An application that was killed never stops its commands, so they die with its channel.
 +  // A deliberate close leaves them, so an unreferenced command can outlive the application.
 +  let closing = false;
