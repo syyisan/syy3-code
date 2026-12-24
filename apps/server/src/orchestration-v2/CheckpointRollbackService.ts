@@ -117,8 +117,8 @@ const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingErro
 
 /**
  * The message clients see when a rollback fails. Only a held Git index lock, a worktree folder in
- * use, a branch another worktree holds and a snapshot another home replaced get their own
- * explanation; other reasons carry internal ids or raw Git output, so they fall back to the
+ * use, a branch another worktree holds, a snapshot another home replaced and a folder in a
+ * worktree's place get their own explanation; other reasons carry internal ids or raw Git output, so they fall back to the
  * generic message.
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
@@ -132,6 +132,8 @@ function rollbackFailureReason(error: CheckpointRollbackExecutionError): string 
   if (error.reason === "workspace-in-use") return error.message;
   if (isRuntimePolicyAboveCeilingError(error.cause)) return error.cause.message;
   if (isBranchHeldByWorktreeError(error.cause)) return error.cause.message;
+  const refusal = TaskFolders.taskFolderRefusal(error.cause);
+  if (refusal !== undefined) return refusal;
   const restoreCause = isCheckpointRestoreError(error.cause) ? error.cause.cause : undefined;
   if (isCheckpointReplacedError(restoreCause)) return restoreCause.message;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL

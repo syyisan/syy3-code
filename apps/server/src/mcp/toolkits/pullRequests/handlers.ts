@@ -99,6 +99,7 @@ const decodeListCursorsJson = Schema.decodeUnknownEffect(ListCursorsJson);
 
 const decodeCursorText = (cursor: string) =>
   Effect.fromResult(Base64Url.decodeString(cursor)).pipe(
+    // oxlint-disable-next-line t3code/require-error-cause -- tool failure is encoded to the agent; a malformed cursor's decode detail adds nothing
     Effect.mapError(() => new PullRequestCursorInvalidError({})),
   );
 
@@ -107,6 +108,7 @@ const readCursors = {
   decode: (cursor: string) =>
     decodeCursorText(cursor).pipe(
       Effect.flatMap(decodeReadCursorJson),
+      // oxlint-disable-next-line t3code/require-error-cause -- tool failure is encoded to the agent; a malformed cursor's decode detail adds nothing
       Effect.mapError(() => new PullRequestCursorInvalidError({})),
     ),
 };
@@ -116,6 +118,7 @@ const listCursors = {
   decode: (cursor: string) =>
     decodeCursorText(cursor).pipe(
       Effect.flatMap(decodeListCursorsJson),
+      // oxlint-disable-next-line t3code/require-error-cause -- tool failure is encoded to the agent; a malformed cursor's decode detail adds nothing
       Effect.mapError(() => new PullRequestCursorInvalidError({})),
     ),
 };
@@ -1173,6 +1176,7 @@ const make = Effect.gen(function* () {
             state: input.state ?? "open",
             involvement: input.involvement ?? "all",
             limit: input.limit ?? 30,
+            brief: true,
             ...(input.query === undefined ? {} : { query: input.query }),
             ...(input.cursor === undefined
               ? {}
@@ -1404,33 +1408,30 @@ const make = Effect.gen(function* () {
           });
         }
         const { target, ref } = yield* locate(input);
-        const reviewThreadId = input.reviewThreadId;
-        if (input.body !== undefined) {
-          yield* (
-            reviewThreadId === undefined
-              ? pullRequests.comment({ ...ref, body: input.body })
-              : pullRequests.replyToThread({ ...ref, threadId: reviewThreadId, body: input.body })
-          ).pipe(Effect.mapError(forgeFailure));
-        }
-        if (reviewThreadId !== undefined && input.resolved !== undefined) {
-          yield* pullRequests
-            .setThreadResolution({ ...ref, threadId: reviewThreadId, resolved: input.resolved })
-            .pipe(
-              Effect.mapError((error) =>
-                input.body === undefined
-                  ? forgeFailure(error)
-                  : new PullRequestForgeError({
-                      // A retry with the body would post the reply twice.
-                      detail: `The reply was posted, but setting resolved failed: ${error.message} Retry without body.`,
-                      cause: error,
-                    }),
-              ),
-            );
+        const { body, resolved, reviewThreadId } = input;
+        if (reviewThreadId !== undefined) {
+          const { resolutionError } = yield* pullRequests
+            .respondToThread({
+              ...ref,
+              threadId: reviewThreadId,
+              ...(body === undefined ? {} : { body }),
+              ...(resolved === undefined ? {} : { resolved }),
+            })
+            .pipe(Effect.mapError(forgeFailure));
+          if (resolutionError !== undefined) {
+            return yield* new PullRequestForgeError({
+              // A retry with the body would post the reply twice.
+              detail: `The reply was posted, but setting resolved failed: ${resolutionError.message} Retry without body.`,
+              cause: resolutionError,
+            });
+          }
+        } else if (body !== undefined) {
+          yield* pullRequests.comment({ ...ref, body }).pipe(Effect.mapError(forgeFailure));
         }
         return {
           ...identityOf(target),
-          replied: input.body !== undefined,
-          resolved: input.resolved ?? null,
+          replied: body !== undefined,
+          resolved: resolved ?? null,
         };
       }),
     ),

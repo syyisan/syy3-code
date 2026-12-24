@@ -198,6 +198,14 @@ describe("resolveCitationPhase", () => {
     ).toEqual({ _tag: "ready", rowId: messageId });
   });
 
+  it("finds an HTML preview by its item id", () => {
+    const htmlRender = { attachmentId: "attachment", title: "Report", height: 200 };
+    const preview = { kind: "html-render", id: messageId, createdAt: at, htmlRender } as const;
+    const entries = [{ ...preview, runId }];
+    expect(phase({ entries })).toEqual({ _tag: "expanding" });
+    expect(phase({ entries, rows: [preview] })).toEqual({ _tag: "ready", rowId: messageId });
+  });
+
   it("fails for a citation that names a user message", () => {
     const userEntry: TimelineEntry = {
       ...entry,

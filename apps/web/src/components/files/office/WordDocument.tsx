@@ -4,7 +4,7 @@ import { Tooltip, TooltipTrigger, TooltipPopup } from "~/components/ui/tooltip";
 import { msg } from "gt-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { m } from "~/i18n/messages";
-import { FileSurfaceLoading } from "../fileSurfaceChrome";
+import { FileSurfaceLoading, selectRenderedContentOnSelectAll } from "../fileSurfaceChrome";
 import { OfficePages, type PaintPage } from "./OfficePages";
 import { rasterize } from "./vector-pictures";
 import { createWorkerClient } from "./worker-rpc";
@@ -31,9 +31,22 @@ export default function WordDocument(props: {
   const { onError, bytes, onDetails } = props;
   const [opened, setOpened] = useState<Opened>();
   const scroll = useRef<((index: number, y?: number) => void) | null>(null);
+  const view = useRef<HTMLDivElement>(null);
+  // The latest followed bookmark; one followed before layout reaches its page is retried once layout finishes,
+  // unless the reader moves from where they followed it (`top`), even if they later return there.
+  const following = useRef<{
+    request: number;
+    laidOut: boolean;
+    pending?: string | undefined;
+    top?: number | undefined;
+  }>({ request: 0, laidOut: false });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the document worker and cancel its layout and painting requests when the document changes or unmounts.
   useEffect(() => {
     const controller = new AbortController();
+    const bookmarks = following.current;
+    bookmarks.request++;
+    bookmarks.laidOut = false;
+    bookmarks.pending = undefined;
     const worker = new Worker(new URL("./document.worker.ts", import.meta.url), { type: "module" });
     const engine = createWorkerClient<WordMethods>(worker);
     const fail = (error: unknown) => {
@@ -92,6 +105,7 @@ export default function WordDocument(props: {
                 }),
               ),
         );
+        bookmarks.laidOut = !first.loading;
         if (!first.loading) return;
         await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         while (!controller.signal.aborted) {
@@ -106,6 +120,13 @@ export default function WordDocument(props: {
               }),
             ),
           );
+          bookmarks.laidOut = true;
+          const { pending, request } = bookmarks;
+          bookmarks.pending = undefined;
+          if (pending === undefined) break;
+          const target = await engine.call("bookmark", { name: pending });
+          if (target && request === bookmarks.request && bookmarks.top === scrollTop(view.current))
+            scroll.current?.(target.index, target.y);
           break;
         }
       })
@@ -121,31 +142,62 @@ export default function WordDocument(props: {
       window.open(link.url, "_blank", "noopener,noreferrer");
       return;
     }
-    void opened.engine
-      .call("bookmark", { name: link.bookmark })
-      .then((target) => {
-        if (target) scroll.current?.(target.index, target.y);
+    const bookmarks = following.current;
+    const request = ++bookmarks.request;
+    bookmarks.pending = undefined;
+    bookmarks.top = scrollTop(view.current);
+    const find = () => opened.engine.call("bookmark", { name: link.bookmark });
+    const laidOut = bookmarks.laidOut;
+    void find()
+      .then(async (found) => {
+        if (request !== bookmarks.request) return;
+        if (!found && !bookmarks.laidOut) {
+          bookmarks.pending = link.bookmark;
+          return;
+        }
+        // Layout finished while this lookup waited, so the destination may be laid out now.
+        const target = found ?? (laidOut ? undefined : await find());
+        if (target && request === bookmarks.request && bookmarks.top === scrollTop(view.current))
+          scroll.current?.(target.index, target.y);
       })
       .catch(onError);
   };
+  // Scroll events reach this capture listener from the pages scroller, including native scrollbar drags.
+  const cancelFollowingOnMove = () => {
+    const bookmarks = following.current;
+    if (scrollTop(view.current) === bookmarks.top) return;
+    bookmarks.request++;
+    bookmarks.pending = undefined;
+  };
   return (
-    <OfficePages
-      pages={opened.pages}
-      paint={opened.paint}
-      kind="page"
-      scrollRef={scroll}
-      onError={onError}
-      overlay={(index) => (
-        <WordTextLayer
-          engine={opened.engine}
-          index={index}
-          page={opened.pages[index]}
-          follow={follow}
-        />
-      )}
-    />
+    <div
+      ref={view}
+      tabIndex={-1}
+      className="flex min-h-0 flex-1 flex-col outline-none"
+      onKeyDown={selectRenderedContentOnSelectAll}
+      onScrollCapture={cancelFollowingOnMove}
+    >
+      <OfficePages
+        pages={opened.pages}
+        paint={opened.paint}
+        kind="page"
+        scrollRef={scroll}
+        onError={onError}
+        overlay={(index) => (
+          <WordTextLayer
+            engine={opened.engine}
+            index={index}
+            page={opened.pages[index]}
+            follow={follow}
+          />
+        )}
+      />
+    </div>
   );
 }
+
+const scrollTop = (view: HTMLElement | null) =>
+  view?.querySelector("[data-office-pages]")?.scrollTop;
 
 function WordTextLayer(props: {
   engine: Opened["engine"];

@@ -621,9 +621,14 @@ export const make = Effect.gen(function* () {
         findForeignShareLink({
           path,
           platform,
-          from: path.resolve(input.cwd),
-          target: target.absolutePath,
-          trustedRoots: [path.resolve(input.cwd), realWorkspaceRoot],
+          // Windows resolves a relative link from where the workspace really is.
+          from: realWorkspaceRoot,
+          target: path.join(
+            realWorkspaceRoot,
+            path.relative(path.resolve(input.cwd), target.absolutePath),
+          ),
+          trustedRoots: [realWorkspaceRoot],
+          linkedRoot: { written: path.resolve(input.cwd), real: realWorkspaceRoot },
         }),
       catch: toTargetError,
     });

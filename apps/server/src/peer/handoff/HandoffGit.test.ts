@@ -20,6 +20,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
+import { gitTemplate, pointOriginAt, REMOTE_URL } from "../../vcs/testing/gitFixtures.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 
 // A thread's git work moves from the laptop's checkout to the box's clone of
@@ -74,28 +75,48 @@ const status = (cwd: string) =>
   );
 
 /** An origin with one commit on main, and the laptop's and the box's clones of it. */
+const buildRepos = (root: string) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const origin = path.join(root, "origin.git");
+    const seed = path.join(root, "seed");
+    yield* fileSystem.makeDirectory(seed);
+    yield* sh(root, ["init", "--quiet", "--bare", "--initial-branch=main", origin]);
+    yield* sh(seed, ["init", "--quiet", "--initial-branch=main"]);
+    yield* fileSystem.writeFileString(path.join(seed, "app.ts"), "export const version = 1;\n");
+    yield* fileSystem.writeFileString(path.join(seed, "old.ts"), "export const gone = true;\n");
+    yield* sh(seed, ["add", "."]);
+    yield* sh(seed, ["commit", "--quiet", "-m", "start"]);
+    yield* sh(seed, ["remote", "add", "origin", origin]);
+    yield* sh(seed, ["push", "--quiet", "origin", "main"]);
+    for (const clone of ["laptop", "box"]) {
+      yield* sh(root, ["clone", "--quiet", origin, path.join(root, clone)]);
+    }
+    for (const checkout of ["seed", "laptop", "box"]) {
+      yield* sh(path.join(root, checkout), ["remote", "set-url", "origin", REMOTE_URL]);
+    }
+    yield* fileSystem.makeDirectory(path.join(root, "out"));
+  });
+
+let reposTemplate: string | undefined;
+
+/** The repositories of `buildRepos`, copied from a set made once. */
 const repos = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  if (reposTemplate === undefined) {
+    const template = gitTemplate("handoff", () => {});
+    yield* buildRepos(template);
+    reposTemplate = template;
+  }
   const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-handoff-git-" });
+  yield* fileSystem.copy(reposTemplate, root, { overwrite: true });
   const origin = path.join(root, "origin.git");
-  const seed = path.join(root, "seed");
-  yield* fileSystem.makeDirectory(seed);
-  yield* sh(root, ["init", "--quiet", "--bare", "--initial-branch=main", origin]);
-  yield* sh(seed, ["init", "--quiet", "--initial-branch=main"]);
-  yield* fileSystem.writeFileString(path.join(seed, "app.ts"), "export const version = 1;\n");
-  yield* fileSystem.writeFileString(path.join(seed, "old.ts"), "export const gone = true;\n");
-  yield* sh(seed, ["add", "."]);
-  yield* sh(seed, ["commit", "--quiet", "-m", "start"]);
-  yield* sh(seed, ["remote", "add", "origin", origin]);
-  yield* sh(seed, ["push", "--quiet", "origin", "main"]);
   const laptop = path.join(root, "laptop");
   const box = path.join(root, "box");
-  yield* sh(root, ["clone", "--quiet", origin, laptop]);
-  yield* sh(root, ["clone", "--quiet", origin, box]);
-  const outDir = path.join(root, "out");
-  yield* fileSystem.makeDirectory(outDir);
-  return { root, origin, laptop, box, outDir };
+  for (const checkout of [path.join(root, "seed"), laptop, box]) pointOriginAt(checkout, origin);
+  return { root, origin, laptop, box, outDir: path.join(root, "out") };
 });
 
 /** The laptop's thread: an unpushed commit on a branch, then uncommitted work. */
@@ -2060,6 +2081,10 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         const path = yield* Path.Path;
         const handoff = yield* HandoffGit.HandoffGit;
         const { laptop, box, outDir, root } = yield* repos;
+        // Git for Windows checks out links as files unless a config says otherwise.
+        for (const checkout of [laptop, box]) {
+          yield* sh(checkout, ["config", "core.symlinks", "true"]);
+        }
         yield* sh(laptop, ["checkout", "--quiet", "-b", "fix/force-added-links"]);
         yield* fileSystem.writeFileString(
           path.join(laptop, ".gitignore"),

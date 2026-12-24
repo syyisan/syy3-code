@@ -212,6 +212,7 @@ const layer = it.layer(
         get: (host) =>
           mockedCredential(host).pipe(
             Effect.map((held) => ({ source: "gh" as const, ...held, host })),
+            // oxlint-disable-next-line t3code/require-error-cause -- test stub; any failed mocked credential stands for a missing gh
             Effect.mapError(() => new GitHubCredentials.GitHubCliMissingError({ host })),
           ),
         saved: () => Effect.succeedNone,
@@ -522,6 +523,12 @@ function route(...routes: ReadonlyArray<readonly [needle: string, body: unknown]
   });
 }
 
+/** The three documents a github.com detail is read from, each answered with the whole of it. */
+const detailRoutes = (answer: unknown) =>
+  ["PullRequestOverview", "PullRequestMergeState", "query PullRequestCheckContexts"].map(
+    (document) => [document, answer] as const,
+  );
+
 function mutationAnswer(query: string) {
   const root = /\)\{(\w+)(?:\(|\{|@)/.exec(query)?.[1];
   return { data: root === undefined ? {} : { [root]: null } };
@@ -569,6 +576,7 @@ const checkContextsPage = (
     data: {
       repository: {
         pullRequest: {
+          state: "OPEN",
           headRefOid,
           commits: {
             nodes: [
@@ -626,7 +634,7 @@ const workflowRuns = (ids: ReadonlyArray<number>) => ({
 });
 
 function workflowApprovalRoutes(
-  detail: () => unknown,
+  detail: (document: string | undefined) => unknown,
   headsAnswer: unknown,
   runsAnswer: unknown,
 ): void {
@@ -639,7 +647,7 @@ function workflowApprovalRoutes(
             : encodeJson(runsAnswer)
           : call.operationName === "PullRequestHeads"
             ? encodeJson(headsAnswer)
-            : encodeJson(detail()),
+            : encodeJson(detail(call.operationName)),
       ),
     ),
   );
@@ -2332,6 +2340,60 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  // An agent sees the same rows in the same order, however they were read.
+  it.effect("reads a large brief page in slices, and whole where they do not meet", () =>
+    Effect.gen(function* () {
+      const matching = rows(130, 1, () => ({ repository: { nameWithOwner: "acme/web" } }));
+      let offsetOf = (cursor: string) => Number(atob(cursor).slice("cursor:".length));
+      mockedExecute.mockImplementation((call) => {
+        const variables = call.kind === "graphql" ? (call.variables ?? {}) : {};
+        const start = variables["after"] == null ? 0 : offsetOf(String(variables["after"]));
+        const end = start + Number(variables["first"]);
+        const hasNextPage = end < matching.length;
+        return Effect.succeed(
+          output(
+            encodeJson({
+              data: {
+                search: {
+                  pageInfo: { hasNextPage, endCursor: hasNextPage ? btoa(`cursor:${end}`) : null },
+                  nodes: matching.slice(start, end),
+                },
+              },
+            }),
+          ),
+        );
+      });
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const page = (options: { readonly host?: string; readonly brief?: boolean }) =>
+        cli.searchPullRequests({
+          cwd: "/w",
+          host: "github.com",
+          repositories: ["acme/web"],
+          state: "open",
+          involvement: "all",
+          viewer: "bilal",
+          limit: 100,
+          ...options,
+        });
+      const whole = yield* page({});
+      expect(mockedExecute).toHaveBeenCalledTimes(1);
+      expect(whole.truncated).toBe(true);
+      expect(whole.items.map((item) => item.number)).toEqual(
+        Array.from({ length: 100 }, (_, index) => index + 1),
+      );
+      for (const requests of [4, 5]) {
+        mockedExecute.mockClear();
+        expect(yield* page({ brief: true })).toEqual(whole);
+        expect(mockedExecute).toHaveBeenCalledTimes(requests);
+        offsetOf = () => 3;
+      }
+      mockedExecute.mockClear();
+      yield* page({ brief: true, host: "acme.ghe.com" });
+      expect(mockedExecute).toHaveBeenCalledTimes(1);
+      expect(variablesOf("PullRequestSearch")).toMatchObject([{ brief: true, after: null }]);
+    }),
+  );
+
   it.effect("answers a search that found nothing with nothing, not with the whole repository", () =>
     Effect.gen(function* () {
       mockedExecute.mockReturnValueOnce(Effect.succeed(emptySearch()));
@@ -2649,7 +2711,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
           expected,
         );
         expect(variablesOf("ViewerPermissions")).toHaveLength(1);
-        expect(variablesOf("PullRequestCore")).toHaveLength(1);
+        expect(variablesOf("PullRequestOverview")).toHaveLength(1);
       }),
   );
 
@@ -3294,8 +3356,13 @@ layer("GitHubPullRequestApi.layer", (it) => {
       Effect.gen(function* () {
         let detailReads = 0;
         workflowApprovalRoutes(
-          () =>
-            workflowApprovalDetail(++detailReads === 1 ? "abc123" : "def456", isCrossRepository),
+          (document) => {
+            if (document === "PullRequestOverview") detailReads += 1;
+            return workflowApprovalDetail(
+              detailReads === 1 ? "abc123" : "def456",
+              isCrossRepository,
+            );
+          },
           heads([7], isCrossRepository),
           workflowRuns([10]),
         );
@@ -3494,7 +3561,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
 
   it.effect("refuses workflow approval when GitHub omits the head repository", () =>
     Effect.gen(function* () {
-      mockedExecute.mockReturnValueOnce(
+      mockedExecute.mockReturnValue(
         Effect.succeed(
           output(
             encodeJson(
@@ -3530,7 +3597,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
         _tag: "GitHubWorkflowApprovalHeadUnavailableError",
         number: 7,
       });
-      expect(mockedExecute).toHaveBeenCalledTimes(1);
+      expect(mockedExecute).toHaveBeenCalledTimes(3);
     }),
   );
 
@@ -4188,6 +4255,64 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect("reads the viewer's access and whether a thread is on the pull request together", () =>
+    Effect.gen(function* () {
+      const answer = (threadPullRequest: string) => ({
+        data: {
+          repository: {
+            mergeCommitAllowed: true,
+            squashMergeAllowed: true,
+            rebaseMergeAllowed: true,
+            autoMergeAllowed: true,
+            viewerPermission: "WRITE",
+            pullRequest: {
+              id: "PR_thisOne",
+              headRefOid: "abc123",
+              viewerCanUpdate: true,
+              viewerDidAuthor: true,
+              headRepository: null,
+            },
+          },
+          node: {
+            __typename: "PullRequestReviewThread",
+            id: "PRRT_1",
+            threadPullRequest: { id: threadPullRequest },
+          },
+        },
+      });
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const target = {
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+        threadId: "PRRT_1",
+      };
+      route(["query SubjectPermissions", answer("PR_thisOne")]);
+      const access = yield* cli.getViewerAccess(target);
+      expect(access).toMatchObject({ canWrite: true, threadVerified: true });
+      expect(mockedExecute).toHaveBeenCalledOnce();
+      route(["query SubjectPermissions", answer("PR_someOtherOne")]);
+      expect((yield* cli.getViewerAccess(target)).threadVerified).toBe(false);
+
+      // A thread GitHub cannot show leaves the access readable, and the thread unverified.
+      route(
+        [
+          "query SubjectPermissions",
+          {
+            data: { ...answer("").data, node: null },
+            errors: [
+              { type: "NOT_FOUND", path: ["node"], message: "Could not resolve to a node." },
+            ],
+          },
+        ],
+        ["query ViewerPermissions", answer("")],
+      );
+      const { threadVerified: _, ...rest } = access;
+      expect(yield* cli.getViewerAccess(target)).toEqual(rest);
+    }),
+  );
+
   // regression: #19564 only a refused reviewer path is retried; other failures surface as-is
   it.effect.each([
     {
@@ -4270,7 +4395,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
 
   it.effect("decodes reviewers, labels and workflow checks without another detail read", () =>
     Effect.gen(function* () {
-      mockedExecute.mockReturnValueOnce(
+      mockedExecute.mockReturnValue(
         Effect.succeed(
           output(
             encodeJson(
@@ -4344,7 +4469,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
         host: "github.com",
         number: 7,
       });
-      expect(mockedExecute).toHaveBeenCalledOnce();
+      expect(mockedExecute).toHaveBeenCalledTimes(3);
       expect(detail.comparison).toBeNull();
       expect(detail.reviewRequestLogins).toEqual(["reviewer"]);
       expect(detail.hasTeamReviewRequest).toBe(true);
@@ -4369,10 +4494,10 @@ layer("GitHubPullRequestApi.layer", (it) => {
     { host: "github.acme.dev", required: false, deployments: false },
   ])("asks $host only for the check fields it answers", ({ host, required, deployments }) =>
     Effect.gen(function* () {
-      mockedExecute.mockReturnValueOnce(Effect.succeed(output(encodeJson(coreResponse({})))));
+      mockedExecute.mockReturnValue(Effect.succeed(output(encodeJson(coreResponse({})))));
       const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
       yield* cli.getPullRequestDetail({ ...pullRequestInput, host });
-      expect(variablesOf("PullRequestCore")).toMatchObject([{ required, deployments }]);
+      expect(variablesOf("contexts(")).toMatchObject([{ required, deployments }]);
     }),
   );
 
@@ -4394,13 +4519,23 @@ layer("GitHubPullRequestApi.layer", (it) => {
     "reads a pull request without a pull ref, its comparison unknown ($description)",
     ({ answers, requestedReviewers }) =>
       Effect.gen(function* () {
-        for (const answer of answers)
-          mockedExecute.mockReturnValueOnce(Effect.succeed(output(encodeJson(answer))));
+        const overviews = [...answers];
+        mockedExecute.mockImplementation((call) =>
+          Effect.sync(() =>
+            output(
+              encodeJson(
+                call.kind === "graphql" && call.query.includes("query PullRequestOverview")
+                  ? overviews.shift()
+                  : coreResponse(),
+              ),
+            ),
+          ),
+        );
         const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
         const detail = yield* cli.getPullRequestDetail(pullRequestInput);
         expect(detail.number).toBe(7);
         expect(detail.comparison).toBeNull();
-        expect(variablesOf("PullRequestCore").map((v) => v["requestedReviewers"])).toEqual(
+        expect(variablesOf("PullRequestOverview").map((v) => v["requestedReviewers"])).toEqual(
           requestedReviewers,
         );
       }),
@@ -4408,15 +4543,14 @@ layer("GitHubPullRequestApi.layer", (it) => {
 
   it.effect("fails a missing pull ref beside another error, in GitHub's words", () =>
     Effect.gen(function* () {
-      const refusedChecks = {
+      const refusedLabels = {
         type: "FORBIDDEN",
         message: "Resource not accessible by integration",
-        path: ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup"],
+        path: ["repository", "pullRequest", "labels"],
       };
-      mockedExecute.mockReturnValueOnce(
-        Effect.succeed(
-          output(encodeJson({ ...unresolvedCore, errors: [unresolvedPullRef, refusedChecks] })),
-        ),
+      route(
+        ["PullRequestOverview", { ...unresolvedCore, errors: [unresolvedPullRef, refusedLabels] }],
+        ...detailRoutes(coreResponse()),
       );
       const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
       const error = yield* Effect.flip(cli.getPullRequestDetail(pullRequestInput));
@@ -4425,7 +4559,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
         status: 200,
         githubErrors: [
           "Could not resolve head ref 'refs/pull/7/head'. (at repository.pullRequest.baseRef.compare)",
-          "Resource not accessible by integration (at repository.pullRequest.commits.nodes.0.commit.statusCheckRollup)",
+          "Resource not accessible by integration (at repository.pullRequest.labels)",
         ],
       });
     }),
@@ -4434,7 +4568,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
   it.effect("still reads a pull request GitHub cannot find as missing, in GitHub's words", () =>
     Effect.gen(function* () {
       const { data } = coreResponse();
-      mockedExecute.mockReturnValueOnce(
+      mockedExecute.mockReturnValue(
         Effect.succeed(
           output(
             encodeJson({
@@ -4462,39 +4596,37 @@ layer("GitHubPullRequestApi.layer", (it) => {
   );
 
   it.effect.each([false, true])(
-    "continues after the core check page without reading it twice (reviewer refusal: %s)",
+    "continues after the first check page without reading it twice (reviewer refusal: %s)",
     (refused) =>
       Effect.gen(function* () {
-        if (refused) mockedExecute.mockReturnValueOnce(refusedReviewerResponse());
-        mockedExecute.mockReturnValueOnce(
-          Effect.succeed(
-            output(
-              encodeJson(
-                coreResponse({
-                  commits: {
-                    nodes: [
-                      {
-                        commit: {
-                          statusCheckRollup: {
-                            contexts: {
-                              nodes: [checkRun({ name: "first", conclusion: "SUCCESS" })],
-                              pageInfo: { hasNextPage: true, endCursor: "c1" },
-                            },
-                          },
-                        },
-                      },
-                    ],
+        const answer = coreResponse({
+          commits: {
+            nodes: [
+              {
+                commit: {
+                  statusCheckRollup: {
+                    contexts: {
+                      nodes: [checkRun({ name: "first", conclusion: "SUCCESS" })],
+                      pageInfo: { hasNextPage: true, endCursor: "c1" },
+                    },
                   },
-                }),
-              ),
+                },
+              },
+            ],
+          },
+        });
+        mockedExecute.mockImplementation((call) => {
+          const variables = call.kind === "graphql" ? call.variables : undefined;
+          if (variables?.["requestedReviewers"] === 100 && refused)
+            return refusedReviewerResponse();
+          return Effect.succeed(
+            output(
+              variables?.["after"] === "c1"
+                ? checkContextsPage([checkRun({ name: "last", conclusion: "FAILURE" })], null)
+                : encodeJson(answer),
             ),
-          ),
-        );
-        mockedExecute.mockReturnValueOnce(
-          Effect.succeed(
-            output(checkContextsPage([checkRun({ name: "last", conclusion: "FAILURE" })], null)),
-          ),
-        );
+          );
+        });
         const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
         const read = cli.getPullRequestDetail({
           ...pullRequestInput,
@@ -4504,24 +4636,17 @@ layer("GitHubPullRequestApi.layer", (it) => {
         expect(detail.reviewRequestLogins).toEqual([]);
         expect(detail.reviewRequestTeams).toEqual([]);
         expect(detail.hasTeamReviewRequest).toBe(false);
-        if (refused)
-          expect(variablesOf("PullRequestCore").map((v) => v["requestedReviewers"])).toEqual([
-            100, 0,
-          ]);
         expect(detail.checks.map((check) => check.name).sort()).toEqual(["first", "last"]);
         expect(detail.checksState).toBe("failing");
         expect(detail.checksTruncated).toBe(false);
-        expect(variablesOf("CheckContexts")).toEqual([
-          expect.objectContaining({ number: 7, after: "c1" }),
-        ]);
-        expect(mockedExecute).toHaveBeenCalledTimes(refused ? 3 : 2);
-
-        if (refused) {
-          mockedExecute.mockReturnValueOnce(Effect.succeed(output(encodeJson(coreResponse()))));
-          yield* read;
-          expect(variablesOf("PullRequestCore").at(-1)).toMatchObject({ requestedReviewers: 0 });
-          expect(mockedExecute).toHaveBeenCalledTimes(4);
-        }
+        expect(variablesOf("CheckContexts").map((v) => v["after"])).toEqual([null, "c1"]);
+        expect(variablesOf("PullRequestOverview").map((v) => v["requestedReviewers"])).toEqual(
+          refused ? [100, 0] : [100],
+        );
+        yield* read;
+        expect(variablesOf("PullRequestOverview").at(-1)).toMatchObject({
+          requestedReviewers: refused ? 0 : 100,
+        });
       }),
   );
 
@@ -4529,7 +4654,6 @@ layer("GitHubPullRequestApi.layer", (it) => {
     "refuses to combine checks from different head revisions (reviewer refusal: %s)",
     (refused) =>
       Effect.gen(function* () {
-        if (refused) mockedExecute.mockReturnValueOnce(refusedReviewerResponse());
         const response = coreResponse({
           commits: {
             nodes: [
@@ -4546,10 +4670,18 @@ layer("GitHubPullRequestApi.layer", (it) => {
             ],
           },
         });
-        mockedExecute.mockReturnValueOnce(Effect.succeed(output(encodeJson(response))));
-        mockedExecute.mockReturnValueOnce(
-          Effect.succeed(output(checkContextsPage([], null, "new-head"))),
-        );
+        mockedExecute.mockImplementation((call) => {
+          const variables = call.kind === "graphql" ? call.variables : undefined;
+          if (variables?.["requestedReviewers"] === 100 && refused)
+            return refusedReviewerResponse();
+          return Effect.succeed(
+            output(
+              variables?.["after"] === "c1"
+                ? checkContextsPage([], null, "new-head")
+                : encodeJson(response),
+            ),
+          );
+        });
         const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
         const error = yield* Effect.flip(
           cli.getPullRequestDetail({
@@ -4561,6 +4693,94 @@ layer("GitHubPullRequestApi.layer", (it) => {
         );
         expect(error._tag).toBe("GitHubPullRequestReadError");
       }),
+  );
+
+  const headAnswer = (headRefOid: string, name: string, suites?: unknown) =>
+    coreResponse({
+      headRefOid,
+      commits: {
+        nodes: [
+          {
+            commit: {
+              ...(suites === undefined ? {} : { checkSuites: suites }),
+              statusCheckRollup: {
+                contexts: {
+                  nodes: [checkRun({ name, conclusion: "SUCCESS" })],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          },
+        ],
+      },
+    });
+
+  // Agents pin approvals and merges to this head, so its checks must be of the same commit.
+  it.effect("reads one document when a push lands between the parallel ones", () =>
+    Effect.gen(function* () {
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      route(...detailRoutes(headAnswer("pushed", "new")));
+      const together = yield* cli.getPullRequestDetail(pullRequestInput);
+      const [overview, mergeState] = detailRoutes(headAnswer("pushed", "new"));
+      route(
+        overview!,
+        mergeState!,
+        ["query PullRequestCheckContexts", headAnswer("replaced", "old")],
+        ["query PullRequestCore", headAnswer("pushed", "new")],
+      );
+      const detail = yield* cli.getPullRequestDetail(pullRequestInput);
+      expect(detail.headSha).toBe("pushed");
+      expect(detail.checks.map((check) => check.name)).toEqual(["new"]);
+      expect(detail.workflowRuns).toBeUndefined();
+      // Three documents or one, the reader sees the same pull request.
+      expect(together).toEqual(detail);
+    }),
+  );
+
+  it.effect("keeps the checks when the credential may not read check suites", () =>
+    Effect.gen(function* () {
+      const refused = {
+        ...headAnswer("abc123", "ci/status", null),
+        errors: [
+          {
+            type: "FORBIDDEN",
+            message: "Resource not accessible by personal access token",
+            path: ["repository", "pullRequest", "commits", "nodes", 0, "commit", "checkSuites"],
+          },
+        ],
+      };
+      route(
+        ["query PullRequestCheckContexts", refused],
+        ...detailRoutes(headAnswer("abc123", "ci/status")),
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const detail = yield* cli.getPullRequestDetail(pullRequestInput);
+      expect(detail.checks.map((check) => check.name)).toEqual(["ci/status"]);
+      // Unread runs send the provider to the runs API, as before.
+      expect(detail.workflowRuns).toBeUndefined();
+      expect(yield* cli.getPullRequestChecks(pullRequestInput)).toBeNull();
+    }),
+  );
+
+  it.effect("reads the checks alone on github.com only, and only when one page holds them", () =>
+    Effect.gen(function* () {
+      const none = { totalCount: 0, nodes: [] };
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      route(["query PullRequestCheckContexts", headAnswer("abc123", "build", none)]);
+      expect(yield* cli.getPullRequestChecks(pullRequestInput)).toMatchObject({
+        state: "open",
+        headSha: "abc123",
+        checks: [{ name: "build" }],
+        workflowRuns: { awaitingApproval: false, unfinished: [] },
+      });
+      expect(mockedExecute).toHaveBeenCalledOnce();
+      expect(
+        yield* cli.getPullRequestChecks({ ...pullRequestInput, host: "acme.ghe.com" }),
+      ).toBeNull();
+      expect(mockedExecute).toHaveBeenCalledOnce();
+      route(["query PullRequestCheckContexts", { ...JSON.parse(checkContextsPage([], "c1")) }]);
+      expect(yield* cli.getPullRequestChecks(pullRequestInput)).toBeNull();
+    }),
   );
 
   it.effect("preserves the reserve for automatic detail reads and allows manual checks", () =>

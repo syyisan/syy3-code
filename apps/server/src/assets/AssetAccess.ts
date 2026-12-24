@@ -62,9 +62,11 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import { canonicalPath } from "../workspace/canonicalPath.ts";
 import {
   absolutePathLeadsToForeignShare,
   leadsToForeignShare,
+  projectFileLeadsToForeignShare,
   workspacePathLeadsToForeignShare,
 } from "../workspace/foreignShareLinks.ts";
 import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
@@ -76,7 +78,6 @@ import {
   mediaFileRevision,
   openMediaFile,
   readMediaFileHeader,
-  realPathWithoutNativeResolver,
   type OpenMediaFile,
 } from "./MediaFile.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
@@ -319,25 +320,6 @@ const projectFaviconAsset = Effect.fn("AssetAccess.projectFaviconAsset")(functio
     : null;
 });
 
-// Windows' native realpath returns ENOENT on drives without a mount-manager name
-// (some USB and RAM-disk drivers), and UNKNOWN on some FUSE drives (rclone over
-// WinFsp), although the file is readable.
-const canonicalPath = Effect.fn("AssetAccess.canonicalPath")(function* (filePath: string) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  return yield* fileSystem.realPath(filePath).pipe(
-    Effect.catchIf(
-      (error) => error.reason._tag === "NotFound" || error.reason._tag === "Unknown",
-      (error) =>
-        realPathWithoutNativeResolver(filePath).pipe(
-          Effect.filterOrFail(
-            (resolved): resolved is string => resolved !== null,
-            () => error,
-          ),
-        ),
-    ),
-  );
-});
-
 const resolveCanonicalFile = Effect.fn("AssetAccess.resolveCanonicalFile")(function* (
   filePath: string,
 ) {
@@ -379,11 +361,10 @@ const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanonicalWor
     const path = yield* Path.Path;
     // Realpath would already sign in to a share, so links are read first.
     const workspaceRoot = path.resolve(input.workspaceRoot);
-    const trustedRoots = [workspaceRoot, canonicalRoot.value];
-    const linksToShare = yield* leadsToForeignShare({
-      from: workspaceRoot,
+    const linksToShare = yield* workspacePathLeadsToForeignShare({
       target: resolved.value.absolutePath,
-      trustedRoots,
+      workspaceRoot,
+      canonicalRoot: canonicalRoot.value,
     });
     if (linksToShare) return null;
     const canonicalFile = yield* ProjectFaviconResolver.optionOnNotFound(
@@ -396,10 +377,10 @@ const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanonicalWor
 
     if (input.previewBaseRelativePath !== undefined) {
       const previewBase = path.join(canonicalRoot.value, input.previewBaseRelativePath);
-      const baseLinksToShare = yield* leadsToForeignShare({
-        from: canonicalRoot.value,
-        target: previewBase,
-        trustedRoots,
+      const baseLinksToShare = yield* workspacePathLeadsToForeignShare({
+        target: path.join(workspaceRoot, input.previewBaseRelativePath),
+        workspaceRoot,
+        canonicalRoot: canonicalRoot.value,
       });
       if (baseLinksToShare) return null;
       // The opened entry's own folder may be hidden; nothing below it may.
@@ -673,11 +654,14 @@ const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileA
       // A link out of the root gets the single-file grant an absolute path would,
       // unless it leads onto a share.
       const root = path.resolve(input.workspaceRoot);
-      const linksToShare = yield* leadsToForeignShare({
-        from: root,
-        target: resolved.absolutePath,
-        trustedRoots: [root],
-      });
+      const canonicalRoot = yield* canonicalPath(root).pipe(Effect.option);
+      const linksToShare =
+        Option.isNone(canonicalRoot) ||
+        (yield* workspacePathLeadsToForeignShare({
+          target: resolved.absolutePath,
+          workspaceRoot: root,
+          canonicalRoot: canonicalRoot.value,
+        }));
       const linkedFile = linksToShare
         ? null
         : yield* resolveCanonicalFile(resolved.absolutePath).pipe(
@@ -967,7 +951,11 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       const canonicalFaviconPath = sourceFaviconPath
         ? yield* (
             isExternalOverride
-              ? resolveCanonicalFile(sourceFaviconPath)
+              ? projectFileLeadsToForeignShare({ workspaceRoot, target: sourceFaviconPath }).pipe(
+                  Effect.flatMap((linksToShare) =>
+                    linksToShare ? Effect.succeed(null) : resolveCanonicalFile(sourceFaviconPath),
+                  ),
+                )
               : resolveCanonicalWorkspaceFile({ workspaceRoot, relativePath: sourceFaviconPath })
           ).pipe(
             Effect.mapError(
@@ -1208,6 +1196,14 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   }
 
   if (claims.kind === "project-favicon-external") {
+    // The signed path held no links; a folder on it can have become one since.
+    const path = yield* Path.Path;
+    const linksToShare = yield* leadsToForeignShare({
+      from: path.parse(claims.filePath).root,
+      target: claims.filePath,
+      trustedRoots: [],
+    });
+    if (linksToShare) return null;
     const faviconPath = yield* resolveCanonicalFile(claims.filePath).pipe(
       Effect.tapError((cause) =>
         Effect.logError("Failed to resolve canonical asset path.", {
@@ -1268,6 +1264,15 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   const path = yield* Path.Path;
   if (claims.kind === "media-file-exact") {
     if (decodedPath !== path.basename(claims.filePath)) return null;
+    // The signed path held no links. Since then a folder on it can have become one onto another
+    // share, and realpath would already sign in there.
+    const { root } = path.parse(claims.filePath);
+    const linksToShare = yield* leadsToForeignShare({
+      from: root,
+      target: claims.filePath,
+      trustedRoots: [],
+    });
+    if (linksToShare) return null;
     const canonicalFile = yield* resolveCanonicalFile(claims.filePath).pipe(
       Effect.tapError((cause) =>
         Effect.logError("Failed to resolve canonical media path.", {

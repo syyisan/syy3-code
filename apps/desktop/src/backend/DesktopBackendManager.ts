@@ -744,7 +744,14 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
                 logBackendProcessWarning(
                   "WSL localhost forwarding is not yet reachable; waiting before enabling Tailscale HTTPS",
                   { localPort: options.bootstrap.port, servePort: hostServe.tailscaleServePort },
-                ).pipe(Effect.andThen(loopbackReady.pipe(Effect.retry({ while: () => true })))),
+                ).pipe(
+                  Effect.andThen(
+                    loopbackReady.pipe(
+                      // oxlint-disable-next-line t3code/no-unbounded-retry -- each probe waits up to 10 seconds; stopping the backend interrupts it
+                      Effect.retry({ while: () => true }),
+                    ),
+                  ),
+                ),
             }),
           );
           yield* manageTailscaleServe({

@@ -737,6 +737,39 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         }),
     );
 
+    // Elsewhere `//tmp/x` opens `/tmp/x` while reading as a share, so a real link stands in for one.
+    it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
+      "follows a relative link from where a linked workspace really is",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const repository = yield* makeTempDir;
+          const share = yield* makeTempDir;
+          const cwd = path.join(yield* makeTempDir, "linked");
+          yield* writeTextFile(share, "t3.json", "from the share\n");
+          yield* writeTextFile(repository, "packages/app/notes.md", "inside\n");
+          yield* writeTextFile(repository, "packages/shared.md", "beside\n");
+          const app = path.join(repository, "packages", "app");
+          yield* fs.symlink(app, cwd);
+          yield* fs.symlink(`/${share}`, path.join(repository, "packages", "brand"));
+          yield* fs.symlink("../brand/t3.json", path.join(app, "t3.json"));
+          yield* fs.symlink("../shared.md", path.join(app, "shared.md"));
+          yield* fs.symlink(path.join(cwd, "notes.md"), path.join(app, "named.md"));
+          const read = (relativePath: string) =>
+            workspaceFileSystem
+              .readFile({ cwd, relativePath, allowMissing: true })
+              .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+
+          expect(yield* read("t3.json").pipe(Effect.flip)).toBeInstanceOf(
+            WorkspaceFileSystem.WorkspaceFilePathEscapeError,
+          );
+          expect((yield* read("shared.md")).contents).toBe("beside\n");
+          expect((yield* read("named.md")).contents).toBe("inside\n");
+        }),
+    );
+
     it.effect.skipIf(!symlinksSupported)(
       "refuses a Windows network share link before absolute reads, metadata, and writes follow it",
       () =>

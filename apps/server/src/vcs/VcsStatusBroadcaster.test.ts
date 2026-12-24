@@ -100,6 +100,8 @@ function layerTestFor(state: {
   beforeLocalStatus?: Effect.Effect<void>;
   beforeCurrentBranch?: Effect.Effect<void>;
   beforeInvalidate?: Effect.Effect<void>;
+  /** Runs after the counts are read, so a gate here hands back counts that have since moved. */
+  afterDivergenceRead?: () => Effect.Effect<void>;
   branchRead?: () => Effect.Effect<string | null, GitCommandError>;
   fileSystem?: FileSystem.FileSystem;
   autoPullDefaultBranch?: GitWorkflowService.GitWorkflowService["Service"]["autoPullDefaultBranch"];
@@ -212,7 +214,7 @@ function layerTestFor(state: {
                 aheadOfDefaultCount: aheadCount,
               },
             };
-          }),
+          }).pipe(Effect.tap(() => state.afterDivergenceRead?.() ?? Effect.void)),
         remoteStatus: (_input, options) =>
           Effect.suspend(() => {
             return (state.beforeRemoteStatus ?? Effect.void).pipe(
@@ -2995,6 +2997,187 @@ describe("VcsStatusBroadcaster", () => {
       }).pipe(Effect.provide(layerTestFor(state)), Effect.scoped);
     }),
   );
+
+  describe("a branch or counts that move during a read", () => {
+    const watchedCheckout = Effect.fnUntraced(function* () {
+      const events = yield* Queue.unbounded<FileSystem.WatchEvent>();
+      const state: Parameters<typeof layerTestFor>[0] = {
+        currentLocalStatus: baseLocalStatus,
+        currentRemoteStatus: remoteStatusWithPr,
+        localStatusCalls: 0,
+        remoteStatusCalls: 0,
+        localInvalidationCalls: 0,
+        remoteInvalidationCalls: 0,
+        headPath: "/repo/.git/HEAD",
+        fileSystem: FileSystem.makeNoop({
+          realPath: (target) => Effect.succeed(target),
+          exists: () => Effect.succeed(true),
+          watch: (_target, options) =>
+            Stream.fromQueue(events).pipe(Stream.onStart(Effect.sync(() => options?.onReady?.()))),
+        }),
+      };
+      return {
+        state,
+        emit: (name: string) => Queue.offer(events, { _tag: "Update", path: name }),
+      };
+    });
+    const subscribe = Effect.fnUntraced(function* () {
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      yield* broadcaster.getStatus({ cwd: "/repo" });
+      const updates = yield* Queue.unbounded<VcsStatusStreamEvent>();
+      yield* broadcaster.streamStatus({ cwd: "/repo", includeRemote: false }).pipe(
+        Stream.runForEach((event) => Queue.offer(updates, event)),
+        Effect.forkScoped,
+      );
+      let status: VcsStatusResult | null = null;
+      const waitFor = Effect.fnUntraced(function* (ready: (status: VcsStatusResult) => boolean) {
+        while (true) {
+          status = applyGitStatusStreamEvent(status, yield* Queue.take(updates));
+          if (ready(status)) return status;
+        }
+      });
+      yield* waitFor((current) => current.pr !== null);
+      return { broadcaster, waitFor };
+    });
+    /** Holds the first run only, and says when it got there. */
+    const holdOnce = Effect.fnUntraced(function* () {
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let held = false;
+      const hold = Effect.suspend(() => {
+        if (held) return Effect.void;
+        held = true;
+        return Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release)));
+      });
+      return {
+        hold,
+        started: Deferred.await(started),
+        release: Deferred.succeed(release, undefined),
+      };
+    });
+    const nextPr = { ...remoteStatusWithPr.pr!, number: 2979 };
+    const checkOut = (state: Parameters<typeof layerTestFor>[0], refName: string) => {
+      state.currentLocalStatus = { ...baseLocalStatus, refName };
+      state.currentRemoteStatus = { ...remoteStatusWithPr, pr: nextPr };
+    };
+
+    it.effect("reads the new branch's PR when the lookup ends before its HEAD event", () =>
+      Effect.gen(function* () {
+        const { state, emit } = yield* watchedCheckout();
+        yield* Effect.gen(function* () {
+          const { waitFor } = yield* subscribe();
+          const lookup = yield* holdOnce();
+          state.beforeRemoteStatus = lookup.hold;
+          yield* emit("index");
+          yield* lookup.started;
+          checkOut(state, "feature/next");
+          yield* lookup.release;
+
+          const status = yield* waitFor(({ pr }) => pr?.number === nextPr.number);
+          assert.strictEqual(status.refName, "feature/next");
+        }).pipe(Effect.provide(layerTestFor(state)), Effect.scoped);
+      }),
+    );
+
+    it.effect("a HEAD event reads the PR that a turn's dropped lookup left out", () =>
+      Effect.gen(function* () {
+        const { state, emit } = yield* watchedCheckout();
+        yield* Effect.gen(function* () {
+          const { broadcaster, waitFor } = yield* subscribe();
+          const lookup = yield* holdOnce();
+          state.beforeRemoteStatus = lookup.hold;
+          const turnEnd = yield* broadcaster
+            .refreshPullRequestStatus("/repo")
+            .pipe(Effect.forkScoped);
+          yield* lookup.started;
+          checkOut(state, "feature/next");
+          yield* lookup.release;
+          assert.isNull(yield* Fiber.join(turnEnd));
+
+          yield* emit("HEAD");
+          const status = yield* waitFor(({ pr }) => pr?.number === nextPr.number);
+          assert.strictEqual(status.refName, "feature/next");
+        }).pipe(Effect.provide(layerTestFor(state)), Effect.scoped);
+      }),
+    );
+
+    it.effect(
+      "stops rereading a branch that moves during every lookup until HEAD moves again",
+      () =>
+        Effect.gen(function* () {
+          const { state, emit } = yield* watchedCheckout();
+          yield* Effect.gen(function* () {
+            const { broadcaster, waitFor } = yield* subscribe();
+            const first = yield* holdOnce();
+            const callsBefore = state.remoteStatusCalls;
+            let moves = 0;
+            // Ends by itself, so a missing bound fails the count below instead of hanging.
+            state.beforeRemoteStatus = first.hold.pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  if (moves < 20) checkOut(state, `feature/${++moves}`);
+                }),
+              ),
+            );
+            yield* emit("index");
+            yield* first.started;
+            // Waits for the rereads, which hold the same lock, then looks up once itself.
+            const afterRereads = yield* broadcaster
+              .refreshPullRequestStatus("/repo")
+              .pipe(Effect.forkScoped({ startImmediately: true }));
+            yield* first.release;
+            yield* Fiber.join(afterRereads);
+            assert.strictEqual(state.remoteStatusCalls - callsBefore, 3 + 1);
+
+            delete state.beforeRemoteStatus;
+            yield* emit("HEAD");
+            const status = yield* waitFor(({ pr }) => pr?.number === nextPr.number);
+            assert.strictEqual(status.refName, `feature/${moves}`);
+          }).pipe(Effect.provide(layerTestFor(state)), Effect.scoped);
+        }),
+    );
+
+    it.effect("counts published during a local refresh survive its older divergence", () =>
+      Effect.gen(function* () {
+        const { state } = yield* watchedCheckout();
+        yield* Effect.gen(function* () {
+          const { broadcaster } = yield* subscribe();
+          const divergence = yield* holdOnce();
+          state.afterDivergenceRead = () => divergence.hold;
+          state.currentDivergence = { aheadCount: 1, behindCount: 0 };
+          const older = yield* broadcaster.refreshLocalStatus("/repo").pipe(Effect.forkScoped);
+          yield* divergence.started;
+          state.currentDivergence = { aheadCount: 2, behindCount: 0 };
+          yield* broadcaster.refreshLocalStatus("/repo");
+          yield* divergence.release;
+          yield* Fiber.join(older);
+
+          assert.strictEqual((yield* broadcaster.getStatus({ cwd: "/repo" })).aheadCount, 2);
+        }).pipe(Effect.provide(layerTestFor(state)), Effect.scoped);
+      }),
+    );
+
+    it.effect("counts published as a lookup starts survive the older counts it returns", () =>
+      Effect.gen(function* () {
+        const { state } = yield* watchedCheckout();
+        yield* Effect.gen(function* () {
+          const { broadcaster } = yield* subscribe();
+          const branch = yield* holdOnce();
+          state.beforeCurrentBranch = branch.hold;
+          const turnEnd = yield* broadcaster
+            .refreshPullRequestStatus("/repo")
+            .pipe(Effect.forkScoped);
+          yield* branch.started;
+          state.currentRemoteStatus = { ...remoteStatusWithPr, aheadCount: 1 };
+          state.currentDivergence = { aheadCount: 2, behindCount: 0 };
+          yield* broadcaster.refreshLocalStatus("/repo");
+          yield* branch.release;
+
+          assert.strictEqual((yield* Fiber.join(turnEnd))?.aheadCount, 2);
+        }).pipe(Effect.provide(layerTestFor(state)), Effect.scoped);
+      }),
+    );
+  });
 
   it.effect("subscribers share one HEAD watch and branch check until the last leaves", () =>
     Effect.gen(function* () {

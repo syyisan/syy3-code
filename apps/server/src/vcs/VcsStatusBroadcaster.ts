@@ -360,6 +360,8 @@ export const make = Effect.gen(function* () {
   // Upstream details refreshLocalStatus just read, handed once to the PR lookup that
   // follows it so the same no-fetch read is not repeated. Any remote write in between drops them.
   const upstreamReads = new Map<string, GitVcsDriver.GitRemoteStatusDetails>();
+  /** Checkouts whose last remote read was for a branch they had left, so none is cached. */
+  const droppedRemoteReads = new Set<string>();
   // Belongs to the repository, so it outlives the cached remote a checkout clears.
   const polledRefsRevisions = new Map<string, number>();
   const localRefreshResults = new Map<
@@ -386,6 +388,7 @@ export const make = Effect.gen(function* () {
       // mistake an older result for a later request.
       localRefreshResults.delete(candidate);
       upstreamReads.delete(candidate);
+      droppedRemoteReads.delete(candidate);
       polledRefsRevisions.delete(candidate);
     }
     return cache;
@@ -478,14 +481,16 @@ export const make = Effect.gen(function* () {
   const updateCachedRemoteStatus = Effect.fn("VcsStatusBroadcaster.updateCachedRemoteStatus")(
     function* (cwd: string, remote: CachedRemoteStatus | null, options?: { publish?: boolean }) {
       upstreamReads.delete(cwd);
-      const [changed, value] = yield* Ref.modify(cacheRef, (cache) => {
+      const [changed, value, dropped] = yield* Ref.modify(cacheRef, (cache) => {
         const previous = cache.get(cwd) ?? { local: null, remote: null };
         const next = remote?.branch === previous.local?.value.refName ? remote : null;
         return [
-          [previous.remote?.fingerprint !== next?.fingerprint, next?.value ?? null],
+          [previous.remote?.fingerprint !== next?.fingerprint, next?.value ?? null, next === null],
           retainCachedStatus(cache, cwd, { ...previous, remote: next }),
         ] as const;
       });
+      if (dropped) droppedRemoteReads.add(cwd);
+      else droppedRemoteReads.delete(cwd);
       if (options?.publish && changed) {
         yield* publishChange(cwd, { _tag: "remoteUpdated", remote: value });
       }
@@ -1240,7 +1245,12 @@ export const make = Effect.gen(function* () {
     function* (cwd: string, remoteReads: CheckedOutRemoteReads) {
       if (!detailedSubscribers.has(cwd)) return;
       // Decided before the local read, which clears the remote of a branch that was left.
-      if ((yield* getCachedStatus(cwd))?.remote || remoteReads.finished !== remoteReads.requested) {
+      // A dropped read left no remote either, and its checkout's HEAD event can arrive after it.
+      if (
+        (yield* getCachedStatus(cwd))?.remote ||
+        droppedRemoteReads.has(cwd) ||
+        remoteReads.finished !== remoteReads.requested
+      ) {
         remoteReads.requested += 1;
         // A remote read starting now settles this request, so it must not reuse older details.
         upstreamReads.delete(cwd);
@@ -1255,10 +1265,15 @@ export const make = Effect.gen(function* () {
       yield* withRemoteWriteLock(
         cwd,
         Effect.gen(function* () {
-          const requested = remoteReads.requested;
-          if (remoteReads.finished === requested) return;
-          yield* publishRemoteWithoutFetch(cwd);
-          remoteReads.finished = requested;
+          // Bounded, as a rebase can move HEAD during every read; its next HEAD event asks again.
+          for (let reads = 0; reads < 3; reads += 1) {
+            const requested = remoteReads.requested;
+            if (remoteReads.finished === requested) return;
+            yield* publishRemoteWithoutFetch(cwd);
+            if (droppedRemoteReads.has(cwd)) continue;
+            remoteReads.finished = requested;
+            return;
+          }
         }),
       );
     },
@@ -1266,6 +1281,7 @@ export const make = Effect.gen(function* () {
 
   const retryCheckedOutRef = <E>(cwd: string, refresh: Effect.Effect<unknown, E>) =>
     refresh.pipe(
+      // oxlint-disable-next-line t3code/no-unbounded-retry -- a held index.lock fails the read and nothing triggers another; ends when the read succeeds or the head watcher is interrupted
       Effect.retry(CHECKOUT_REFRESH_RETRY),
       Effect.catchCause((cause) =>
         Effect.logWarning("VCS checked-out ref refresh failed", {

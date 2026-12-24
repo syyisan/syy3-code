@@ -128,7 +128,7 @@ export class HandoffMissingBaseError extends Schema.TaggedError<HandoffMissingBa
 /** The uploaded bundle is damaged or missing; another upload of the same move may be whole. */
 export class HandoffBundleUnreadableError extends Schema.TaggedError<HandoffBundleUnreadableError>()(
   "HandoffBundleUnreadableError",
-  {},
+  { cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message(): string {
     return "The handoff bundle could not be read. Send it again.";
@@ -2383,7 +2383,7 @@ const make = Effect.gen(function* () {
           ...(extras.length ? [`+${fetchedBranches}:${fetchedBranches}`] : []),
         ],
         { env: noHooksEnv },
-      ).pipe(Effect.mapError(() => new HandoffBundleUnreadableError()));
+      ).pipe(Effect.mapError((cause) => new HandoffBundleUnreadableError({ cause })));
       if ((yield* out(repoRoot, ["rev-parse", fetched])) !== input.snapshot) {
         return yield* new HandoffGitStepError({
           step: "fetch",

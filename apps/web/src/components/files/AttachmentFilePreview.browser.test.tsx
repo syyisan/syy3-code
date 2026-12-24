@@ -1940,10 +1940,12 @@ describe("document output sanitization", () => {
 
   it("preserves table content and raster data while removing scripts and network resources", () => {
     const html = sanitizeDocumentHtml(
-      '<script>alert(1)</script><style>@import "https://example.com/style.css";</style><iframe src="https://example.com"></iframe><img src="https://example.com/tracker.png" onerror="alert(1)"><img src="data:image/png;base64,iVBORw0KGgo="><table><tr><td>Research</td></tr></table><a href="https://example.com">Results</a>',
+      '<script>alert(1)</script><style>@import "https://example.com/style.css";</style><iframe src="https://example.com"></iframe><img src="https://example.com/tracker.png" onerror="alert(1)"><img src="data:image/png;base64,iVBORw0KGgo="><table><tr><td>Research</td></tr></table><div hidden>Parameters</div><ruby>漢<rt>かん</rt></ruby><a href="https://example.com">Results</a>',
     );
     const doc = new DOMParser().parseFromString(html, "text/html");
     expect(doc.querySelector("td")?.textContent).toBe("Research");
+    expect(doc.querySelector("div[hidden]")?.textContent).toBe("Parameters");
+    expect(doc.querySelector("ruby > rt")?.textContent).toBe("かん");
     expect(doc.images).toHaveLength(1);
     expect(doc.images[0]!.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
     expect(doc.querySelector("script,style,iframe,a,[onerror]")).toBeNull();
@@ -2742,6 +2744,45 @@ function nextPdfLoad() {
     );
   });
 }
+
+it("retries a failed workspace PDF with a URL renewed after the retry", async () => {
+  const { WorkspaceBrowserPreview } = await import("./FilePreviewPanel");
+  using _native = vi.spyOn(navigator, "pdfViewerEnabled", "get").mockReturnValue(false);
+  const expired = URL.createObjectURL(planningPdf());
+  URL.revokeObjectURL(expired);
+  const renewed = URL.createObjectURL(planningPdf());
+  const preview = (src: string) => {
+    assetUrlState.mockReturnValue({
+      _tag: "Success",
+      url: `${src}#preview`,
+      fileRevision: "same-file",
+      expiresAt: Number.MAX_SAFE_INTEGER,
+    });
+    const environmentId = EnvironmentId.make("test");
+    return (
+      <WorkspaceBrowserPreview
+        environmentId={environmentId}
+        threadRef={{ environmentId, threadId: ThreadId.make("pdf-renewal") }}
+        draft={false}
+        absolutePath="/repo/planning.pdf"
+        workspaceRoot="/repo"
+        title="Planning PDF"
+        workspaceMutationId={null}
+      />
+    );
+  };
+  try {
+    await using screen = await render(preview(expired));
+    const retry = screen.getByRole("button", { name: "Try again", exact: true });
+    await expect.element(retry).toBeVisible();
+    await retry.click();
+    await expect.element(retry).toBeVisible();
+    await screen.rerender(preview(renewed));
+    await expect.element(screen.getByText("1 / 3 pages")).toBeVisible();
+  } finally {
+    URL.revokeObjectURL(renewed);
+  }
+});
 
 it("keeps a workspace PDF's page, offset and zoom when a new revision reloads it", async () => {
   assetUrlState.mockReset();

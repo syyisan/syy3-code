@@ -17,6 +17,7 @@ import {
   Tooltip,
   TooltipPopup,
   TooltipTrigger,
+  setAriaDescribedBy,
   type TooltipVariant,
   useTooltipScrollTracker,
 } from "./tooltip";
@@ -50,17 +51,6 @@ interface SharedTooltipApi {
   /** An unmounting trigger drops its own pending open and closes the popup only if it is its. */
   release(anchor: HTMLElement): void;
   holdOpen(): void;
-}
-
-function setAriaDescribedBy(element: HTMLElement, id: string, present: boolean) {
-  const tokens = (element.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);
-  const next = present
-    ? tokens.includes(id)
-      ? tokens
-      : [...tokens, id]
-    : tokens.filter((token) => token !== id);
-  if (next.length > 0) element.setAttribute("aria-describedby", next.join(" "));
-  else element.removeAttribute("aria-describedby");
 }
 
 const SharedTooltipContext = createContext<SharedTooltipApi | null>(null);

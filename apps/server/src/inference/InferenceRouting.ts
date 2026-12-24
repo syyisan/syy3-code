@@ -131,6 +131,7 @@ const make = Effect.gen(function* () {
         Effect.map((value) => value.trim()),
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- this message is relayed to the API caller; the secret store's error stays out of it
             new InferenceRoutingError({
               reason: "secret_unreadable",
               message: "Could not read the server's API key.",

@@ -530,14 +530,16 @@ export const make = Effect.gen(function* () {
         const { entries, throughSymlink, nestedGitRoots } = yield* Effect.tryPromise({
           try: async () => {
             const root = await NodeFSP.realpath(normalizedCwd);
-            // Realpath would already sign in to a share, so links are read first.
+            // Realpath would already sign in to a share, so links are read first. Windows
+            // resolves a relative one from where the workspace really is.
             const leadsToShare = async (from: string, linked: string) =>
               (await findForeignShareLink({
                 path,
                 platform,
                 from,
                 target: linked,
-                trustedRoots: [normalizedCwd, root],
+                trustedRoots: [root],
+                linkedRoot: { written: normalizedCwd, real: root },
               })) !== null;
             const isSameOrInside = (parent: string, child: string) => {
               const relativeChild = path.relative(parent, child);
@@ -556,7 +558,11 @@ export const make = Effect.gen(function* () {
                 ? !hasGitMetadata(path.relative(root, resolved).split(path.sep))
                 : !isNetworkPath(resolved) && !hasGitMetadata(resolved.split(path.sep));
             const refusal = "Directory must not be a network share or inside .git.";
-            if (await leadsToShare(normalizedCwd, target.absolutePath)) throw new Error(refusal);
+            const targetFromRoot = path.join(
+              root,
+              path.relative(normalizedCwd, target.absolutePath),
+            );
+            if (await leadsToShare(root, targetFromRoot)) throw new Error(refusal);
             const directory = await NodeFSP.realpath(target.absolutePath);
             const relative = path.relative(root, directory);
             if (!isListable(directory) || hasGitMetadata(target.relativePath.split("/"))) {

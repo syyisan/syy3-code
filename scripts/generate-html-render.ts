@@ -27,7 +27,7 @@ class HtmlRenderBuildError extends Schema.TaggedError<HtmlRenderBuildError>()(
 const targets = [
   {
     directory: "../packages/shared/src/htmlRender/",
-    entryPoints: ["base.css", "bootstrap.js", "escape.js", "filePreviewScroll.js"],
+    entryPoints: ["base.css", "bootstrap.js", "escape.js", "filePreviewScroll.js", "selection.js"],
     output: "assets.generated.ts",
   },
   {
