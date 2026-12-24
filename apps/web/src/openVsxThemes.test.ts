@@ -313,7 +313,18 @@ describe("Open VSX themes", () => {
       }),
     );
 
+    const digest = vi.spyOn(globalThis.crypto.subtle, "digest");
     const { themes, movedIds } = await importOpenVsxThemeExtension(extension);
+    expect(digest).toHaveBeenCalledOnce();
+    digest.mockRestore();
+    const webCrypto = globalThis.crypto;
+    vi.stubGlobal("crypto", {});
+    try {
+      checksum = checksum.toUpperCase();
+      expect((await importOpenVsxThemeExtension(extension)).themes).toEqual(themes);
+    } finally {
+      vi.stubGlobal("crypto", webCrypto);
+    }
 
     expect(themes).toHaveLength(2);
     expect(new Set(themes.map((theme) => theme.id)).size).toBe(2);

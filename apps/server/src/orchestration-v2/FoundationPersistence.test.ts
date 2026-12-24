@@ -1234,16 +1234,13 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         occurredAt: now,
         payload,
       });
+      const otherRun = { ...run, id: RunId.make("run:filtered-worker-other"), threadId: other.id };
       const history = yield* sink.write({
         events: [
           threadCreatedEvent({ id: "event:filtered-worker:created", thread, now }),
           threadCreatedEvent({ id: "event:filtered-worker:other", thread: other, now }),
           runEvent("event:filtered-worker:history", run),
-          runEvent("event:filtered-worker:other-history", {
-            ...run,
-            id: RunId.make("run:filtered-worker-other"),
-            threadId: other.id,
-          }),
+          runEvent("event:filtered-worker:other-history", otherRun),
         ],
       });
       const original = yield* sql<{ readonly payload_json: string }>`
@@ -1268,6 +1265,10 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         (yield* pull).map((stored) => stored.sequence),
         [history[2]!.sequence],
       );
+      // Closing a viewer must leave the worker subscribed to the same thread.
+      yield* sink
+        .stream({ threadId: thread.id, afterSequence: history[0]!.sequence, bounded: true })
+        .pipe(Stream.runHead);
       yield* sink.write({
         events: Array.from({ length: LIVE_STREAM_MAX_ITEMS + 1 }, (_, index) => ({
           id: EventId.make(`event:filtered-worker:output:${index}`),
@@ -1280,13 +1281,69 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       const live = yield* sink.write({
         events: [
           runEvent("event:filtered-worker:live:1", { ...run, status: "interrupted" }),
+          runEvent("event:filtered-worker:other-live", { ...otherRun, status: "interrupted" }),
           runEvent("event:filtered-worker:live:2", { ...run, status: "failed" }),
         ],
       });
       assert.deepEqual(
         (yield* pull).map((stored) => stored.sequence),
-        live.map((stored) => stored.sequence),
+        [live[0]!.sequence, live[2]!.sequence],
       );
+    }),
+  );
+
+  it.effect("a thread's live stream never receives another thread's events", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const thread = makeThread(ThreadId.make("thread:live-routing"), now);
+      const other = makeThread(ThreadId.make("thread:live-routing-other"), now);
+      const [created] = yield* sink.write({
+        events: [
+          threadCreatedEvent({ id: "event:live-routing:created", thread, now }),
+          threadCreatedEvent({ id: "event:live-routing:other", thread: other, now }),
+        ],
+      });
+      const updates = (target: typeof thread, label: string, count: number) =>
+        Array.from({ length: count }, (_, index) => ({
+          id: EventId.make(`event:live-routing:${label}:${index}`),
+          type: "thread.metadata-updated" as const,
+          threadId: target.id,
+          occurredAt: now,
+          payload: { ...target, title: `${label} ${index}` },
+        }));
+      // The stream compares its thread id with every event it receives, so the reads count them.
+      let threadIdReads = 0;
+      const pull = yield* Stream.toPull(
+        sink.stream({
+          get threadId() {
+            threadIdReads += 1;
+            return thread.id;
+          },
+          afterSequence: created!.sequence,
+        }),
+      );
+      const readsToReceive = Effect.fnUntraced(function* (label: string, others: number) {
+        const before = threadIdReads;
+        const written = yield* sink.write({
+          events: [...updates(other, `${label}-other`, others), ...updates(thread, label, 1)],
+        });
+        assert.deepEqual(
+          (yield* pull).map((stored) => stored.sequence),
+          [written.at(-1)!.sequence],
+        );
+        return threadIdReads - before;
+      });
+
+      // The first pull also subscribes and replays, so its reads are not compared.
+      const subscribed = yield* sink.write({ events: updates(thread, "subscribe", 1) });
+      assert.deepEqual(
+        (yield* pull).map((stored) => stored.sequence),
+        [subscribed[0]!.sequence],
+      );
+      const alone = yield* readsToReceive("alone", 0);
+      assert.isAbove(alone, 0);
+      assert.equal(yield* readsToReceive("busy", 50), alone);
     }),
   );
 
