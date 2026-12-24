@@ -1896,7 +1896,9 @@ export const layerWithOptions = (
             { discard: true },
           );
           // Adapter probes yield; guard busyTurns and idleGeneration atomically when removing the entry.
-          yield* releaseEntry({
+          // Once the entry is gone only this release can end its process, so it outlives a caller
+          // that is stopped; the caller itself stops without waiting for the process to close.
+          const release = yield* releaseEntry({
             providerSessionId: input.providerSessionId,
             reason: "idle_timeout",
             // The idle timer is the caller unless another start asked; left alone, it could later
@@ -1910,7 +1912,10 @@ export const layerWithOptions = (
                 cause,
               }),
             ),
+            Effect.uninterruptible,
+            Effect.forkIn(layerScope),
           );
+          yield* Fiber.join(release);
         },
       );
 

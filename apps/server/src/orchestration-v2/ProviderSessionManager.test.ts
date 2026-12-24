@@ -275,6 +275,35 @@ const layerGatedToolCallSweepProjectionStore = (sweeps: ToolCallSweepGate) =>
     }),
   ).pipe(Layer.provide(layerTestStores));
 
+interface ReleaseReadGate {
+  readonly armed: Ref.Ref<boolean>;
+  readonly reached: Deferred.Deferred<void>;
+  readonly resume: Deferred.Deferred<void>;
+}
+
+// Holds the read a release makes after it removed the session and before it ends the process.
+const layerGatedReleaseReadProjectionStore = (gate: ReleaseReadGate) =>
+  Layer.effect(
+    ProjectionStore.ProjectionStoreV2,
+    Effect.gen(function* () {
+      const delegate = yield* ProjectionStore.ProjectionStoreV2;
+      return ProjectionStore.ProjectionStoreV2.of({
+        ...delegate,
+        getThreadRecords: (threadId, fields, filter) =>
+          Effect.gen(function* () {
+            if (
+              fields.some((field) => field === "providerThreads") &&
+              (yield* Ref.get(gate.armed))
+            ) {
+              yield* Deferred.succeed(gate.reached, undefined);
+              yield* Deferred.await(gate.resume);
+            }
+            return yield* delegate.getThreadRecords(threadId, fields, filter);
+          }),
+      });
+    }),
+  ).pipe(Layer.provide(layerTestStores));
+
 const CodexCapabilities: OrchestrationV2ProviderCapabilities = CodexProviderCapabilitiesV2;
 const ExclusiveCapabilities: OrchestrationV2ProviderCapabilities = {
   ...CodexCapabilities,
@@ -806,6 +835,7 @@ function layerTest(input: {
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
   readonly toolCallSweepGate?: ToolCallSweepGate;
+  readonly releaseReadGate?: ReleaseReadGate;
 }) {
   const layerConfiguredEventSink =
     input.flakyReleaseWrites !== undefined
@@ -913,6 +943,9 @@ function layerTest(input: {
           ...(input.toolCallSweepGate === undefined
             ? []
             : [layerGatedToolCallSweepProjectionStore(input.toolCallSweepGate)]),
+          ...(input.releaseReadGate === undefined
+            ? []
+            : [layerGatedReleaseReadProjectionStore(input.releaseReadGate)]),
         ),
       ),
     ),
@@ -1728,6 +1761,49 @@ describe("ProviderSessionManagerV2 after an outside update replaced the program"
             idleTimeoutMs: 60_000,
             programReplaced: Ref.get(replaced),
             hasPendingBackgroundWork: Ref.get(pending),
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("ends the replaced process when the start is stopped mid-release", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const replaced = yield* Ref.make(false);
+      const closes = yield* Queue.unbounded<string>();
+      const releaseReadGate: ReleaseReadGate = {
+        armed: yield* Ref.make(false),
+        reached: yield* Deferred.make<void>(),
+        resume: yield* Deferred.make<void>(),
+      };
+      yield* Effect.gen(function* () {
+        const { manager, open, providerSessionId } = yield* setup;
+        const openFirst = Effect.scoped(yield* open("first"));
+        yield* openFirst;
+        yield* Ref.set(replaced, true);
+        yield* Ref.set(releaseReadGate.armed, true);
+        const starting = yield* Effect.forkChild(openFirst);
+        yield* Deferred.await(releaseReadGate.reached);
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        // The read is still held, so this would hang if Stop waited for the release.
+        yield* Fiber.interrupt(starting);
+        assert.deepInclude(yield* Ref.get(state), { openCount: 1, closeCount: 0 });
+        yield* Ref.set(releaseReadGate.armed, false);
+        yield* Deferred.succeed(releaseReadGate.resume, undefined);
+        yield* Queue.take(closes);
+        assert.deepInclude(yield* Ref.get(state), { openCount: 1, closeCount: 1 });
+        yield* Ref.set(replaced, false);
+        yield* openFirst;
+        assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 1 });
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            programReplaced: Ref.get(replaced),
+            unloads: closes,
+            releaseReadGate,
           }),
         ),
       );
