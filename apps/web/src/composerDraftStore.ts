@@ -63,7 +63,10 @@ import type {
   EnvironmentShellState,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import { countPreparingComposerImages } from "./components/chat/preparingComposerImages";
+import {
+  countPreparingComposerImages,
+  movePreparingComposerImagesToThread,
+} from "./components/chat/preparingComposerImages";
 import { subscribeMovedThreadDrafts } from "@t3tools/client-runtime/state/peerLinks";
 import { waitForDraftHeroTransition } from "./components/chat/draftHeroTransition";
 import { getLocalStorageItem } from "./hooks/useLocalStorage";
@@ -5034,10 +5037,19 @@ export function subscribeMovedComposerDrafts(
     ...input,
     draftKeysAtom,
     move: (from, to) => {
-      const { unsettledSendsByThreadKey, moveComposerContent } = composerDraftStore.getState();
+      const store = composerDraftStore.getState();
       // The composer looks empty during a send, but a failed send needs it to restore the message.
-      if (unsettledSendsByThreadKey[scopedThreadKey(to)]) return;
-      moveComposerContent(from, to);
+      if (
+        store.unsettledSendsByThreadKey[scopedThreadKey(to)] ||
+        composerDraftHasUserContent(store.getComposerDraft(to)) ||
+        countPreparingComposerImages(composerTargetKey(to)) > 0
+      ) {
+        return;
+      }
+      store.moveComposerContent(from, to);
+      // A finished image joining the draft can trigger this move while its placeholder is still
+      // listed; the intake drops that one in the same tick, and only the unfinished ones follow.
+      queueMicrotask(() => movePreparingComposerImagesToThread(composerTargetKey(from), to));
     },
   });
   return () => {
