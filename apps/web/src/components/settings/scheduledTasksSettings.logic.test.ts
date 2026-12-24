@@ -508,6 +508,40 @@ describe("scheduled task model defaults", () => {
       resolve({ ...config, settings: { ...config.settings, defaultModelSelection: null } }, null),
     ).toEqual({ instanceId, model: "catalog-default" });
   });
+  it("skips models the user hid, unless the saved default is a custom model", () => {
+    const hiding = (hiddenModels: ReadonlyArray<string>, isCustom = false) => {
+      const [provider] = config.providers;
+      const other = {
+        ...provider,
+        instanceId: ProviderInstanceId.make("other"),
+        models: [{ slug: "other-default", name: "Other", isDefault: true, isCustom: false }],
+      };
+      return {
+        settings: {
+          ...config.settings,
+          providerModelPreferences: { [instanceId]: { hiddenModels, modelOrder: [] } },
+        },
+        providers: [
+          other,
+          {
+            ...provider,
+            models: provider!.models.map((model) =>
+              model.slug === "environment-model" ? { ...model, isCustom } : model,
+            ),
+          },
+        ],
+      } as unknown as ServerConfig;
+    };
+    expect(resolve(hiding(["environment-model"]), null)).toEqual({
+      instanceId,
+      model: "catalog-default",
+    });
+    expect(resolve(hiding(["environment-model", "catalog-default"]), null)).toEqual({
+      instanceId,
+      model: "first-model",
+    });
+    expect(resolve(hiding(["environment-model"], true), null)).toEqual(environmentSelection);
+  });
   it("falls back to the environment default when the project provider is unavailable", () => {
     expect(
       resolve(config, {
