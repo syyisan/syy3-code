@@ -103,11 +103,9 @@ effectIt.layer(NodeServices.layer)("log rotation recovery", (it) => {
       }),
   );
 
-  it.effect.each(
-    modes.flatMap((mode) => (["stage", "publish"] as const).map((phase) => ({ mode, phase }))),
-  )(
-    "$mode sink preserves every backup when $phase fails and writes after it clears",
-    ({ mode, phase }) =>
+  it.effect.each((["stage", "publish"] as const).map((phase) => ({ phase })))(
+    "preserves every backup when $phase fails and writes after it clears",
+    ({ phase }) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -121,7 +119,7 @@ effectIt.layer(NodeServices.layer)("log rotation recovery", (it) => {
         for (const [name, content] of history) yield* fs.writeFileString(name, content);
         let denials = 0;
         const sink = yield* openSink(
-          mode,
+          "synchronous",
           filePath,
           6,
           2,
@@ -151,7 +149,7 @@ effectIt.layer(NodeServices.layer)("log rotation recovery", (it) => {
       }),
   );
 
-  it.effect.each(modes)("%s sink retries blocked recovery before writing after reopen", (mode) =>
+  it.effect("retries blocked recovery before writing after reopen", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -165,10 +163,10 @@ effectIt.layer(NodeServices.layer)("log rotation recovery", (it) => {
         locked &&
         target === `${filePath}.1` &&
         (source === `${filePath}.rotating` || source === `${filePath}.2`);
-      const sink = yield* openSink(mode, filePath, 9, 2, deny);
+      const sink = yield* openSink("synchronous", filePath, 9, 2, deny);
       expect(yield* sink.write("next").pipe(Effect.flip)).toMatchObject({ operation: "rotate" });
 
-      const reopened = yield* openSink(mode, filePath, 9, 2, deny);
+      const reopened = yield* openSink("synchronous", filePath, 9, 2, deny);
       expect(yield* reopened.write("ok").pipe(Effect.flip)).toMatchObject({ operation: "rotate" });
       expect(yield* fs.exists(filePath)).toBe(false);
       expect(yield* fs.readFileString(`${filePath}.rotating`)).toBe("active");
@@ -217,7 +215,7 @@ effectIt.layer(NodeServices.layer)("log rotation recovery", (it) => {
       }),
   );
 
-  it.effect("best-effort writes continue while rollback is blocked", () =>
+  it.effect.each(modes)("%s best-effort writes continue while rollback is blocked", (mode) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -231,9 +229,9 @@ effectIt.layer(NodeServices.layer)("log rotation recovery", (it) => {
         target === `${filePath}.1` &&
         (source === `${filePath}.rotating` || source === `${filePath}.2`);
       const options = { throwOnError: false };
-      const sink = yield* openSink("synchronous", filePath, 9, 2, deny, options);
+      const sink = yield* openSink(mode, filePath, 9, 2, deny, options);
       yield* sink.write("next");
-      const reopened = yield* openSink("synchronous", filePath, 9, 2, deny, options);
+      const reopened = yield* openSink(mode, filePath, 9, 2, deny, options);
       yield* reopened.write("ok");
       expect(yield* fs.readFileString(filePath)).toBe("nextok");
       expect(yield* fs.readFileString(`${filePath}.rotating`)).toBe("active");
@@ -266,5 +264,71 @@ effectIt.layer(NodeServices.layer)("log rotation recovery", (it) => {
         expect(yield* fs.readFileString(`${filePath}.1`)).toBe("active");
         expect(yield* fs.readFileString(`${filePath}.2`)).toBe("one");
       }),
+  );
+
+  it.effect.each(modes)("%s best-effort writes continue while the active file is locked", (mode) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const filePath = path.join(yield* fs.makeTempDirectoryScoped(), "provider.log");
+      yield* fs.writeFileString(filePath, "active");
+      let locked = true;
+      const sink = yield* openSink(
+        mode,
+        filePath,
+        6,
+        2,
+        (source) => locked && source === filePath,
+        {
+          throwOnError: false,
+        },
+      );
+      yield* sink.write("one");
+      yield* sink.write("two");
+      expect(yield* fs.readFileString(filePath)).toBe("activeonetwo");
+
+      locked = false;
+      yield* sink.write("three");
+      expect(yield* fs.readFileString(filePath)).toBe("three");
+      expect(yield* fs.readFileString(`${filePath}.1`)).toBe("activeonetwo");
+    }),
+  );
+
+  // A power loss after each step of rotating [active, one, two], with the plan never flushed.
+  it.effect.each(
+    modes.flatMap((mode) =>
+      ["", "{"].flatMap((plan) =>
+        [
+          { files: { "1": "one", "2": "two" } },
+          { files: { "1": "one", "rotating.oldest": "two" } },
+          { files: { "2": "one", "rotating.oldest": "two" } },
+        ].map(({ files }) => ({ mode, plan, files })),
+      ),
+    ),
+  )("$mode sink recovers from the unreadable plan '$plan' over $files", ({ mode, plan, files }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped();
+      const filePath = path.join(directory, "provider.log");
+      yield* fs.writeFileString(`${filePath}.rotating`, "active");
+      yield* fs.writeFileString(`${filePath}.rotating.json`, plan);
+      for (const [suffix, content] of Object.entries(files)) {
+        yield* fs.writeFileString(`${filePath}.${suffix}`, content);
+      }
+
+      const sink = yield* openSink(mode, filePath, 8, 2);
+      yield* sink.write("ok");
+      expect(yield* fs.readFileString(filePath)).toBe("activeok");
+      expect(yield* fs.readFileString(`${filePath}.1`)).toBe("one");
+      expect(yield* fs.readFileString(`${filePath}.2`)).toBe("two");
+      yield* sink.write("next");
+      expect(yield* fs.readFileString(`${filePath}.1`)).toBe("activeok");
+      expect((yield* fs.readDirectory(directory)).toSorted()).toEqual([
+        "provider.log",
+        "provider.log.1",
+        "provider.log.2",
+      ]);
+    }),
   );
 });

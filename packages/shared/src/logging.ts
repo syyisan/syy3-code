@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
 
@@ -79,13 +80,32 @@ function makeRotation<E>(fs: RotationFileSystem<E>, filePath: string, maxFiles: 
   const parked = `${staged}.oldest`;
   const target = (index: number, oldest: number) => (index === oldest ? parked : backup(index + 1));
 
+  // A power loss can leave the plan empty. The shift runs from the oldest backup down, so while a
+  // backup is parked, the first free slot marks how far it got: move the later ones back.
+  const closeGap = Effect.gen(function* () {
+    if (!(yield* fs.exists(parked))) return;
+    let free = 1;
+    while (yield* fs.exists(backup(free))) free++;
+    while (yield* fs.exists(backup(free + 1))) {
+      yield* fs.rename(backup(free + 1), backup(free));
+      free++;
+    }
+    yield* fs.rename(parked, backup(free));
+  });
+
   const settle = Effect.gen(function* () {
     if (!(yield* fs.exists(journal))) return true;
     if (!(yield* fs.exists(staged))) {
       // Publication committed. Cleanup may wait, but the parked slot cannot be reused yet.
       return yield* Effect.andThen(fs.remove(parked), fs.remove(journal)).pipe(Effect.isSuccess);
     }
-    const { oldest, backups } = yield* decodeRotationPlan(yield* fs.read(journal));
+    const plan = yield* decodeRotationPlan(yield* fs.read(journal)).pipe(Effect.option);
+    if (Option.isNone(plan)) {
+      yield* closeGap;
+      yield* fs.remove(journal);
+      return true;
+    }
+    const { oldest, backups } = plan.value;
     // Undo in reverse order. An occupied source means that move has not run or was already undone.
     for (const index of [...backups].reverse()) {
       const moved = target(index, oldest);
@@ -364,14 +384,33 @@ export const makeAsyncRotatingFileSink = Effect.fnUntraced(function* (
   );
   let currentSize = yield* readSize;
   const semaphore = yield* Semaphore.make(1);
+  let rotationBlocked = false;
+  // Another program can hold the file open on Windows. Records keep going to the active file, past
+  // its size limit, until a later write can rotate it.
   const runRotation = (operation: typeof rotation.rotate) =>
     operation.pipe(
-      Effect.mapError(failure("rotate")),
-      Effect.tapError(() =>
+      Effect.tap((ready) => (ready ? pruneOverflowBackups : Effect.void)),
+      Effect.tap((ready) =>
         Effect.sync(() => {
-          needsRecovery = true;
+          needsRecovery = !ready;
+          rotationBlocked = false;
         }),
       ),
+      Effect.catch((cause) => {
+        const reported = rotationBlocked;
+        needsRecovery = true;
+        rotationBlocked = true;
+        return reported
+          ? Effect.void
+          : Effect.logWarning("Could not rotate a log file; appending past its size limit", {
+              filePath: options.filePath,
+              cause,
+            });
+      }),
+      Effect.andThen(readSize),
+      Effect.map((size) => {
+        currentSize = size;
+      }),
     );
   const write = (chunk: string | Buffer) =>
     semaphore
@@ -379,15 +418,9 @@ export const makeAsyncRotatingFileSink = Effect.fnUntraced(function* (
         Effect.gen(function* () {
           const buffer = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
           if (buffer.length === 0) return;
-          if (needsRecovery) {
-            const recovered = yield* runRotation(rotation.recover);
-            if (recovered) yield* pruneOverflowBackups;
-            currentSize = yield* readSize;
-            needsRecovery = !recovered;
-          }
+          if (needsRecovery) yield* runRotation(rotation.recover);
           if (!needsRecovery && currentSize > 0 && currentSize + buffer.length > options.maxBytes) {
-            needsRecovery = !(yield* runRotation(rotation.rotate));
-            currentSize = 0;
+            yield* runRotation(rotation.rotate);
           }
           yield* fs
             .writeFile(options.filePath, buffer, { flag: "a" })
