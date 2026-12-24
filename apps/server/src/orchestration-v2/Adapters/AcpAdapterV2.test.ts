@@ -9205,9 +9205,39 @@ describe("AcpAdapterV2", () => {
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const instanceId = ProviderInstanceId.make("acp-test-rollback-background");
+      const shownCommands: Array<string> = [];
       const makeRuntime = makeMockRuntime({
         childProcessSpawner,
         mockAgentPath: yield* bundledMockAgentPath,
+        wrapRuntime: (runtime, runtimeOrdinal) => {
+          let sessionUpdate: Parameters<(typeof runtime)["handleSessionUpdate"]>[0] | undefined;
+          return {
+            ...runtime,
+            handleSessionUpdate: (handler) =>
+              Effect.sync(() => {
+                sessionUpdate = handler;
+              }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
+            newSession: (options) =>
+              runtime
+                .newSession(options)
+                .pipe(Effect.map((started) => ({ ...started, sessionId: "mock-session-2" }))),
+            // The second process numbers its sessions from 1 again, and lists its commands early.
+            start: () =>
+              runtime.start().pipe(
+                Effect.tap((started) =>
+                  runtimeOrdinal === 1
+                    ? Effect.void
+                    : sessionUpdate!({
+                        sessionId: started.sessionId,
+                        update: {
+                          sessionUpdate: "available_commands_update",
+                          availableCommands: [{ name: "early-command", description: "Early" }],
+                        },
+                      }).pipe(Effect.orDie),
+                ),
+              ),
+          };
+        },
       });
       let closedRuntimes = 0;
       let applyBackgroundTaskMutation:
@@ -9221,6 +9251,10 @@ describe("AcpAdapterV2", () => {
           driver: ACP_TEST_DRIVER,
           capabilities: AcpProviderCapabilitiesV2,
           enablePostSettleContinuation: true,
+          onAvailableCommandsUpdate: (commands) =>
+            Effect.sync(() => {
+              shownCommands.push(...commands.map((command) => command.name));
+            }),
           registerExtensions: (context) =>
             Effect.sync(() => {
               applyBackgroundTaskMutation ??= context.applyBackgroundTaskMutation;
@@ -9251,23 +9285,33 @@ describe("AcpAdapterV2", () => {
         modelSelection,
         runtimePolicy,
       });
+      const target = {
+        type: "thread_start",
+        checkpointId: CheckpointId.make("checkpoint-acp-rollback-background"),
+        appRunOrdinal: 0,
+      } as const;
+      const first = yield* runtime.rollbackThread({
+        providerThread,
+        providerThreadTurns: [],
+        target,
+      });
+      assert.equal(first.providerThread.nativeThreadRef?.nativeId, "mock-session-2");
+      assert.equal(closedRuntimes, 0);
       yield* applyBackgroundTaskMutation!({
-        sessionId: "mock-session-1",
+        sessionId: "mock-session-2",
         taskId: "background-writer",
         status: "running",
       });
       assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
 
-      yield* runtime.rollbackThread({
-        providerThread,
+      const second = yield* runtime.rollbackThread({
+        providerThread: first.providerThread,
         providerThreadTurns: [],
-        target: {
-          type: "thread_start",
-          checkpointId: CheckpointId.make("checkpoint-acp-rollback-background"),
-          appRunOrdinal: 0,
-        },
+        target,
       });
       assert.equal(closedRuntimes, 1);
+      assert.equal(second.providerThread.nativeThreadRef?.nativeId, "mock-session-1");
+      assert.deepEqual(shownCommands, ["early-command"]);
       assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
     }).pipe(Effect.provide(layerTest)),
   );

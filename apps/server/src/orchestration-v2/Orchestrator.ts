@@ -1873,9 +1873,8 @@ function missingSelections(
 ): number | null {
   if (question.multiSelect !== true || question.options.length === 0) return null;
   const optionValues = new Set<unknown>(question.options.map(({ label, value }) => value ?? label));
-  const entries = userInputAnswerEntries(answers, freeformAnswers, question.id).filter(
-    ({ value }) => typeof value === "string" && value.trim() !== "",
-  );
+  const entries = userInputAnswerEntries(answers, freeformAnswers, question.id);
+  // An option's value may be blank; only typed text has to say something.
   const selected = new Set(
     entries
       .filter(({ value, typed }) => typed !== true && optionValues.has(value))
@@ -1885,7 +1884,9 @@ function missingSelections(
   if (selected > 0) return selected < minimum ? minimum : null;
   if (question.required !== true) return null;
   const customAnswer =
-    question.allowCustomAnswer !== false && (entries.length > 0 || hasAttachments);
+    question.allowCustomAnswer !== false &&
+    (hasAttachments ||
+      entries.some(({ value }) => typeof value === "string" && value.trim() !== ""));
   return customAnswer && question.minSelections === undefined ? null : minimum;
 }
 
