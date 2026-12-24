@@ -15,6 +15,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as TestClock from "effect/testing/TestClock";
 
 import { retireAntigravityHostTempDirs } from "./AntigravityHostTemp.ts";
+import { isPlainWindowsDirectory, WindowsFileAttributes } from "./windowsFileAttributes.ts";
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
   "retireAntigravityHostTempDirs",
@@ -61,9 +62,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           yield* seedDir(tempRoot, "_MEI1003", ["other_app"], oldAt);
           yield* seedDir(tempRoot, "_MEI1004", ["google3", "other_tool"], oldAt);
           yield* seedDir(tempRoot, "ordinary-folder", markerSegments, oldAt);
-          yield* fs.makeDirectory(path.join(tempRoot, "t3-antigravity-mei-retired-unfinished"), {
-            recursive: true,
-          });
+          yield* fs.makeDirectory(
+            path.join(tempRoot, "t3-antigravity-mei-retired-00000000-0000-4000-8000-000000000001"),
+            {
+              recursive: true,
+            },
+          );
 
           const expectedKept = ["_MEI1002", "_MEI1003", "_MEI1004", "ordinary-folder"];
           let externalTarget: string | undefined;
@@ -222,7 +226,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         );
         const unreadableRetired = yield* seedStaleDir(
           fs,
-          path.join(tempRoot, "t3-antigravity-mei-retired-denied"),
+          path.join(tempRoot, "t3-antigravity-mei-retired-00000000-0000-4000-8000-000000000002"),
           markerSegments,
           oldAt,
         );
@@ -300,7 +304,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         yield* fs.utimes(nestedJunctionDir, oldAt, oldAt);
         yield* makeJunction(
           externalTarget,
-          path.join(tempRoot, "t3-antigravity-mei-retired-junction"),
+          path.join(tempRoot, "t3-antigravity-mei-retired-00000000-0000-4000-8000-000000000003"),
         );
 
         const removeRetired = yield* retireAntigravityHostTempDirs(tempRoot);
@@ -310,7 +314,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         expect((yield* fs.readDirectory(tempRoot)).toSorted()).toEqual([
           "_MEI5001",
           "_MEI5002",
-          "t3-antigravity-mei-retired-junction",
+          "t3-antigravity-mei-retired-00000000-0000-4000-8000-000000000003",
         ]);
       }),
     );
@@ -371,8 +375,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         expect(yield* fs.exists(path.join(externalTarget, ...markerSegments, "payload.bin"))).toBe(
           true,
         );
-        // The junction itself was renamed aside and deleted without following it.
-        expect(yield* fs.exists(victim)).toBe(false);
+        // What took the folder's place is not ours to delete, so it is back under its name.
+        expect(yield* fs.readDirectory(tempRoot)).toEqual(["_MEI6001"]);
+        expect(yield* fs.readLink(victim)).toBe(externalTarget);
       }),
     );
 
@@ -479,7 +484,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         );
         const unreadableRetired = yield* seedStaleDir(
           fs,
-          path.join(tempRoot, "t3-antigravity-mei-retired-reparse"),
+          path.join(tempRoot, "t3-antigravity-mei-retired-00000000-0000-4000-8000-000000000004"),
           markerSegments,
           oldAt,
         );
@@ -547,6 +552,110 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         expect(yield* fs.exists(stale)).toBe(false);
         expect(calls[0]).toBe(`readDirectory:${tempRoot}`);
       }),
+    );
+
+    it.effect("deletes a retired folder only when it is one this server made", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-host-temp-owned-" });
+        const at = DateTime.toDate(DateTime.makeUnsafe("2026-12-02T12:00:00.000Z"));
+        const prefix = "t3-antigravity-mei-retired-";
+        const seed = (name: string, segments: ReadonlyArray<string>) =>
+          seedStaleDir(fs, path.join(tempRoot, name), segments, at);
+        yield* seed(`${prefix}00000000-0000-4000-8000-000000000011`, markerSegments);
+        // Deletions cut short: the marker goes last, so nothing else is left beside it.
+        yield* seed(`${prefix}00000000-0000-4000-8000-000000000012`, ["google3"]);
+        yield* fs.makeDirectory(
+          path.join(tempRoot, `${prefix}00000000-0000-4000-8000-000000000013`),
+        );
+
+        const kept = [
+          `${prefix}00000000-0000-4000-8000-000000000021`,
+          `${prefix}00000000-0000-4000-8000-000000000022`,
+          `${prefix}backup`,
+        ] as const;
+        yield* seed(kept[0], ["notes"]);
+        yield* fs.writeFileString(path.join(tempRoot, kept[1]), "a file");
+        yield* seed(kept[2], markerSegments);
+
+        const removeRetired = yield* retireAntigravityHostTempDirs(tempRoot);
+        expect(yield* removeRetired).toBe(true);
+        expect((yield* fs.readDirectory(tempRoot)).toSorted()).toEqual(kept);
+      }),
+    );
+
+    it.effect("keeps a folder that took a retired folder's path before the deletion", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const outer = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-host-temp-late-" });
+        const tempRoot = path.join(outer, "temp");
+        const at = DateTime.toDate(DateTime.makeUnsafe("2026-12-02T12:00:00.000Z"));
+        const retired = yield* seedStaleDir(
+          fs,
+          path.join(tempRoot, "t3-antigravity-mei-retired-00000000-0000-4000-8000-000000000031"),
+          markerSegments,
+          at,
+        );
+        const removeRetired = yield* retireAntigravityHostTempDirs(tempRoot);
+        yield* fs.rename(retired, path.join(outer, "moved"));
+        yield* seedStaleDir(fs, retired, markerSegments, at);
+        yield* removeRetired;
+        expect(yield* fs.exists(path.join(retired, ...markerSegments, "payload.bin"))).toBe(true);
+      }),
+    );
+
+    it.effect("on Windows, keeps a folder whose attributes do not show a plain directory", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const now = DateTime.makeUnsafe("2026-12-02T12:00:00.000Z");
+        yield* TestClock.setTime(DateTime.toEpochMillis(now));
+        const oldAt = DateTime.toDate(DateTime.subtract(now, { hours: 2 }));
+        const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-host-temp-attrs-" });
+        for (const name of ["_MEI7001", "_MEI7002", "_MEI7003", "_MEI7004"]) {
+          yield* seedStaleDir(fs, path.join(tempRoot, name), markerSegments, oldAt);
+        }
+        const attributes = new Map<string, number | null>([
+          [path.join(tempRoot, "_MEI7001"), 0x410],
+          [path.join(tempRoot, "_MEI7002"), null],
+          [path.join(tempRoot, "_MEI7003", "google3"), 0x410],
+        ]);
+        const removeRetired = yield* retireAntigravityHostTempDirs(tempRoot).pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.provideService(WindowsFileAttributes, (target) =>
+            attributes.has(target) ? attributes.get(target)! : 0x10,
+          ),
+        );
+        yield* removeRetired.pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.provideService(WindowsFileAttributes, () => 0x10),
+        );
+        expect((yield* fs.readDirectory(tempRoot)).toSorted()).toEqual([
+          "_MEI7001",
+          "_MEI7002",
+          "_MEI7003",
+        ]);
+      }),
+    );
+
+    it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")(
+      "reads real Windows attributes without following a junction",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-attributes-" });
+          const folder = path.join(root, "フォルダー");
+          const junction = path.join(root, "junction");
+          yield* fs.makeDirectory(folder);
+          yield* makeJunction(folder, junction);
+          const read = yield* WindowsFileAttributes;
+          expect(isPlainWindowsDirectory(read(folder))).toBe(true);
+          expect(isPlainWindowsDirectory(read(junction))).toBe(false);
+          expect(read(path.join(root, "missing"))).toBeNull();
+        }),
     );
 
     const renameFailure = (
