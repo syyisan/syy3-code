@@ -133,11 +133,14 @@ describe("startsNoHooks", () => {
     return /"event":"(?:child_start|exec)"/.test(events);
   };
 
-  it.each(HOOKLESS)("knows that Git starts no program for: %s %s %s %s %s %s", (...args) => {
-    expect(startsNoHooks(args)).toBe(true);
-    expect(startsNoHooks(["--git-dir", NodePath.join(clone, ".git"), ...args])).toBe(true);
-    expect(startsPrograms(args)).toBe(false);
-  });
+  it.each(HOOKLESS.map((args) => ({ args })))(
+    "knows Git starts no program for $args",
+    ({ args }) => {
+      expect(startsNoHooks(args)).toBe(true);
+      expect(startsNoHooks(["--git-dir", NodePath.join(clone, ".git"), ...args])).toBe(true);
+      expect(startsPrograms(args)).toBe(false);
+    },
+  );
 
   it("sees the programs that a lookup of a missing commit starts", () => {
     expect(startsPrograms(["rev-parse", "--verify", "refs/heads/absent^{commit}"])).toBe(true);
