@@ -1,5 +1,5 @@
 import { Debouncer } from "@tanstack/react-pacer";
-import { PullRequestMergeMethod } from "@t3tools/contracts";
+import { EnvironmentId, PullRequestMergeMethod } from "@t3tools/contracts";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
@@ -7,6 +7,7 @@ import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state
 
 export const PERSISTED_STATE_KEY = "t3code:ui-state:v1";
 const TAB_PROJECT_SCOPE_KEY = "t3code:sidebar-project-scope:v1";
+const isEnvironmentId = Schema.is(EnvironmentId);
 const LEGACY_PERSISTED_STATE_KEYS = [
   "t3code:renderer-state:v8",
   "t3code:renderer-state:v7",
@@ -30,6 +31,7 @@ export interface PersistedUiState {
   defaultAdvertisedEndpointKey?: string | null;
   sidebarProjectScopeKey?: string | null;
   sidebarProjectScopeKeys?: string[];
+  sidebarExcludedEnvironmentIds?: string[];
   pullRequestMergeMethod?: string;
 }
 
@@ -37,6 +39,7 @@ export interface UiProjectState {
   projectExpandedById: Record<string, boolean>;
   projectOrder: string[];
   sidebarProjectScopeKeys: string[];
+  sidebarExcludedEnvironmentIds: EnvironmentId[];
 }
 
 export interface UiThreadState {
@@ -58,6 +61,7 @@ const initialState: UiState = {
   projectExpandedById: {},
   projectOrder: [],
   sidebarProjectScopeKeys: [],
+  sidebarExcludedEnvironmentIds: [],
   threadLastVisitedAtById: {},
   defaultAdvertisedEndpointKey: null,
   pullRequestMergeMethod: "merge",
@@ -143,6 +147,9 @@ export function parsePersistedState(parsed: PersistedUiState): UiState {
     projectOrder,
     threadLastVisitedAtById: sanitizeTimestampRecord(parsed.threadLastVisitedAtById),
     defaultAdvertisedEndpointKey: sanitizeOptionalKey(parsed.defaultAdvertisedEndpointKey),
+    sidebarExcludedEnvironmentIds: sanitizeStringArray(parsed.sidebarExcludedEnvironmentIds).filter(
+      isEnvironmentId,
+    ),
     sidebarProjectScopeKeys: sanitizeStringArray(
       parsed.sidebarProjectScopeKeys ?? [parsed.sidebarProjectScopeKey],
     ),
@@ -215,6 +222,7 @@ export function persistState(state: UiState): boolean {
         threadLastVisitedAtById: state.threadLastVisitedAtById,
         defaultAdvertisedEndpointKey: state.defaultAdvertisedEndpointKey,
         sidebarProjectScopeKeys: state.sidebarProjectScopeKeys,
+        sidebarExcludedEnvironmentIds: state.sidebarExcludedEnvironmentIds,
         // Older clients read only this field.
         sidebarProjectScopeKey:
           state.sidebarProjectScopeKeys.length === 1
@@ -352,6 +360,31 @@ type ProjectOrderGroup = {
   }>;
 };
 
+/**
+ * The move that puts `dragged` beside `target` as the sidebar shows it, in `groups`, which also
+ * holds what an environment filter hides. A group is matched by a member the filter left in it.
+ */
+export function resolveProjectMove(
+  groups: readonly ProjectOrderGroup[],
+  shown: readonly ProjectOrderGroup[],
+  dragged: ProjectOrderGroup,
+  target: ProjectOrderGroup,
+): { readonly from: number; readonly to: number } | null {
+  const indexOf = (group: ProjectOrderGroup) => {
+    const keys = new Set(group.memberProjects.map((member) => member.physicalProjectKey));
+    return groups.findIndex((candidate) =>
+      candidate.memberProjects.some((member) => keys.has(member.physicalProjectKey)),
+    );
+  };
+  const from = indexOf(dragged);
+  const targetIndex = indexOf(target);
+  if (from < 0 || targetIndex < 0 || from === targetIndex) return null;
+  const movesDown = shown.indexOf(dragged) < shown.indexOf(target);
+  // `to` counts positions once the dragged group is taken out.
+  const landing = targetIndex > from ? targetIndex - 1 : targetIndex;
+  return { from, to: movesDown ? landing + 1 : landing };
+}
+
 export function reorderProjects(
   state: UiState,
   groups: readonly ProjectOrderGroup[],
@@ -359,7 +392,7 @@ export function reorderProjects(
   to: number,
 ): UiState {
   const dragged = groups[from];
-  if (from === to || !dragged || !groups[to]) return state;
+  if (!dragged || !groups[to]) return state;
   const members = groups
     .toSpliced(from, 1)
     .toSpliced(to, 0, dragged)
@@ -484,6 +517,9 @@ useUiStateStore.subscribe((state, previous) => {
   }
   if (state.projectOrder !== previous.projectOrder) {
     pendingPreferences.projectOrder = state.projectOrder;
+  }
+  if (state.sidebarExcludedEnvironmentIds !== previous.sidebarExcludedEnvironmentIds) {
+    pendingPreferences.sidebarExcludedEnvironmentIds = state.sidebarExcludedEnvironmentIds;
   }
   if (state.sidebarProjectScopeKeys !== previous.sidebarProjectScopeKeys) {
     pendingPreferences.sidebarProjectScopeKeys = state.sidebarProjectScopeKeys;

@@ -1404,7 +1404,7 @@ export const layer = Layer.effect(
         Effect.flatMap((scanBase) =>
           // An installer must not start while a scan holds the provider's executable, nor the reverse.
           Effect.map(
-            installationGate.execute(input.instanceId, snapshotForCwd(scanCwd)),
+            installationGate.scan(input.instanceId, snapshotForCwd(scanCwd)),
             (scopedSnapshot) => ({
               scanBase,
               scopedSnapshot,
@@ -1503,11 +1503,23 @@ export const layer = Layer.effect(
       }
       return yield* Fiber.join(claim.scan);
     });
-    yield* Stream.runForEach(Stream.fromQueue(workspaceRescans), ({ instance, cwd }) =>
-      refreshWorkspaceSnapshot({ instanceId: instance.instanceId, cwd, rescan: instance }).pipe(
-        Effect.ignoreCause({ log: true }),
+    // One at a time per instance: a provider being updated holds up only its own rescans.
+    yield* Stream.fromQueue(workspaceRescans).pipe(
+      Stream.groupByKey(({ instance }) => instance.instanceId),
+      Stream.mapEffect(
+        ([, rescans]) =>
+          Stream.runForEach(rescans, ({ instance, cwd }) =>
+            refreshWorkspaceSnapshot({
+              instanceId: instance.instanceId,
+              cwd,
+              rescan: instance,
+            }).pipe(Effect.ignoreCause({ log: true })),
+          ),
+        { concurrency: "unbounded" },
       ),
-    ).pipe(Effect.forkScoped);
+      Stream.runDrain,
+      Effect.forkScoped,
+    );
     const rescanWorkspace = Effect.fn("ProviderRegistry.rescanWorkspace")(function* (cwd: string) {
       const instances = yield* instanceRegistry.listInstances;
       yield* Queue.offerAll(

@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -19,7 +20,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { removeWorktreeContents } from "./worktreeContentsWorker.ts";
-import { removeLinkedWorktree } from "./worktreeRemoval.ts";
+import { removeLinkedWorktree, worktreeIdentity } from "./worktreeRemoval.ts";
 
 const layerTest = GitVcsDriver.layer.pipe(
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-worktree-removal-" })),
@@ -53,6 +54,7 @@ const holdFolder = async (folder: string) => {
 const removeHeldWorktree = Effect.fn("removeHeldWorktree")(function* (input: {
   readonly force: boolean;
   readonly changedBefore?: boolean;
+  readonly retryChanged?: boolean;
   readonly afterFirstAttempt?: (worktreePath: string) => Promise<unknown>;
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -74,8 +76,11 @@ const removeHeldWorktree = Effect.fn("removeHeldWorktree")(function* (input: {
   yield* command(repo, ["add", "."]);
   yield* command(repo, ["commit", "-m", "initial"]);
   yield* command(repo, ["worktree", "add", "-b", "held", worktreePath]);
-  if (input.changedBefore)
-    yield* fileSystem.writeFileString(path.join(worktreePath, "draft.txt"), "draft");
+  if (input.changedBefore) {
+    yield* fileSystem.makeDirectory(path.join(worktreePath, "drafts"));
+    yield* fileSystem.writeFileString(path.join(worktreePath, "drafts", "one.txt"), "draft");
+  }
+  const identity = yield* worktreeIdentity(worktreePath);
 
   const release = yield* Effect.acquireRelease(
     Effect.promise(() => holdFolder(path.join(worktreePath, "build"))),
@@ -111,6 +116,8 @@ const removeHeldWorktree = Effect.fn("removeHeldWorktree")(function* (input: {
     cwd: repo,
     worktreePath,
     force: input.force,
+    retryChanged: input.retryChanged ?? false,
+    identity,
     execute: git.execute,
     run: (args) => command(repo, [...args]),
   }).pipe(
@@ -302,6 +309,43 @@ it.live.skipIf(!holdsFolders)("keeps a worktree locked before a removal is tried
     assert.equal(result.attempts, 1);
     assert.isTrue(result.registered);
     assert.match(result.cause, /Not tried again: [^]*lock reason: mine/);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live.skipIf(!holdsFolders)("keeps another worktree made in its place between two tries", () =>
+  Effect.gen(function* () {
+    const result = yield* removeHeldWorktree({
+      force: true,
+      afterFirstAttempt: async (worktreePath) => {
+        const repo = NodePath.join(NodePath.dirname(worktreePath), "repo");
+        const git = (...args: string[]) =>
+          NodeChildProcess.execFileSync("git", args, { cwd: repo, stdio: "ignore" });
+        git("worktree", "remove", "--force", worktreePath);
+        git("worktree", "add", worktreePath, "held");
+      },
+    });
+
+    assert.isFalse(result.removed);
+    assert.equal(result.attempts, 1);
+    assert.deepEqual(result.beside, ["repo", "worktree"]);
+    assert.isTrue(result.registered);
+    assert.match(result.cause, /is not the working tree to remove/);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live.skipIf(!holdsFolders)("keeps a file added to an untracked folder between two tries", () =>
+  Effect.gen(function* () {
+    const result = yield* removeHeldWorktree({
+      force: true,
+      changedBefore: true,
+      retryChanged: true,
+      afterFirstAttempt: async (worktreePath) =>
+        NodeFS.writeFileSync(NodePath.join(worktreePath, "drafts", "two.txt"), "new work"),
+    });
+
+    assert.isFalse(result.removed);
+    assert.equal(result.attempts, 1);
+    assert.match(result.cause, /Not tried again: the worktree changed/);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 

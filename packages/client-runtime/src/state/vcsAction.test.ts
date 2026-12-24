@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -629,6 +630,112 @@ describe("vcsActionState", () => {
       expect(registry.get(manager.stateAtom(targetKey))).toEqual(EMPTY_VCS_ACTION_STATE);
       expect(registry.get(state).revision).toBe(3);
       expect(removed).toEqual([`${environmentId}:*`, `${environmentId}:*`, `${environmentId}:*`]);
+    }),
+  );
+
+  it.effect("stopping a push leaves later and other checkouts' actions running", () =>
+    Effect.gen(function* () {
+      const other = { environmentId, cwd: "/other" };
+      const here = { environmentId, cwd };
+      const finish = yield* Deferred.make<void>();
+      const stopped = new Array<string>();
+      const finished = (input: GitRunStackedActionInput) =>
+        progress({
+          kind: "action_finished",
+          actionId: input.actionId,
+          cwd: input.cwd,
+          action: input.action,
+          result,
+        });
+      const client = {
+        [WS_METHODS.gitRunStackedAction]: (input: GitRunStackedActionInput) =>
+          input.action === "push"
+            ? Stream.fromEffect(
+                Deferred.await(finish).pipe(
+                  Effect.as(finished(input)),
+                  Effect.onInterrupt(() => Effect.sync(() => stopped.push(input.cwd))),
+                ),
+              )
+            : Stream.make(finished(input)),
+      } as unknown as WsRpcProtocolClient;
+      const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+        target,
+        state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+          ...AVAILABLE_CONNECTION_STATE,
+          desired: true,
+          network: "online",
+          phase: "connected",
+          attempt: 1,
+          generation: 1,
+        }),
+        session: yield* SubscriptionRef.make(Option.some(session(client))),
+        prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
+        connect: Effect.void,
+        disconnect: Effect.void,
+        retryNow: Effect.void,
+      });
+      const runtime = Atom.runtime(
+        Layer.merge(
+          Layer.succeed(
+            EnvironmentRegistry.EnvironmentRegistry,
+            EnvironmentRegistry.EnvironmentRegistry.of({
+              run: (_id: EnvironmentId, effect: Effect.Effect<unknown>) =>
+                Effect.provideService(
+                  effect,
+                  EnvironmentSupervisor.EnvironmentSupervisor,
+                  supervisor,
+                ),
+              runStream: (_id: EnvironmentId, stream: Stream.Stream<unknown>) =>
+                Stream.provideService(
+                  stream,
+                  EnvironmentSupervisor.EnvironmentSupervisor,
+                  supervisor,
+                ),
+            } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+          ),
+          Layer.succeed(
+            Persistence.EnvironmentCacheStore,
+            cacheStore(() => {}),
+          ),
+        ),
+      );
+      const manager = createVcsActionManager(runtime);
+      const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (registry) =>
+        Effect.sync(() => registry.dispose()),
+      );
+      const start = (
+        at: typeof here,
+        id: string,
+        gitAction: "push" | "commit",
+      ): Promise<AtomCommandResult<GitRunStackedActionResult, unknown>> =>
+        runAtomCommand(
+          registry,
+          manager.runStackedAction(at),
+          { actionId: id, action: gitAction },
+          { reportFailure: false, reportDefect: false },
+        );
+      const push = start(here, "push", "push");
+      const otherPush = start(other, "other-push", "push");
+      const queued = start(here, "queued", "commit");
+      yield* Effect.promise(() =>
+        vi.waitFor(() => {
+          expect(registry.get(manager.stateAtom(here)).cancel).toBeDefined();
+          expect(registry.get(manager.stateAtom(other)).cancel).toBeDefined();
+        }),
+      );
+
+      registry.get(manager.stateAtom(here)).cancel?.();
+
+      const pushResult = yield* Effect.promise(() => push);
+      expect(AsyncResult.isFailure(pushResult) && Cause.hasInterruptsOnly(pushResult.cause)).toBe(
+        true,
+      );
+      expect(AsyncResult.isSuccess(yield* Effect.promise(() => queued))).toBe(true);
+      expect(registry.get(manager.stateAtom(here))).toEqual(EMPTY_VCS_ACTION_STATE);
+      expect(registry.get(manager.stateAtom(other)).isRunning).toBe(true);
+      yield* Deferred.succeed(finish, undefined);
+      expect(AsyncResult.isSuccess(yield* Effect.promise(() => otherPush))).toBe(true);
+      expect(stopped).toEqual([cwd]);
     }),
   );
 });
