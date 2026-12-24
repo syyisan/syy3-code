@@ -22,6 +22,7 @@ import {
 
 import { act, render, stubGlobal } from "../../test/render";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
+import { toastManager } from "../components/ui/toast";
 import { AppRouteModal } from "../components/AppRouteModal";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
 import { VoiceInputSetup } from "../components/chat/VoiceInputSetup";
@@ -276,6 +277,7 @@ function setup(options: { readonly destination?: string | null } = {}) {
   mocks.draft = "";
   mocks.appleSpeech = false;
   mocks.storedDraft = "";
+  vi.mocked(toastManager.add).mockClear();
 }
 
 function setDestination(environmentId: string | null) {
@@ -1116,4 +1118,16 @@ it("drops a queued submission for a non-persistent draft when switching owners",
   });
   await vi.waitFor(() => expect(mocks.voice.state.phase).toBe("idle"));
   expect(submit).not.toHaveBeenCalled();
+  expect(toastManager.add).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ type: "warning", title: "Voice input stopped" }),
+  );
+});
+
+it("stays quiet when the person cancels the recording", async () => {
+  setup({ destination: "env-a" });
+  await using _screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.cancel());
+  expect(mocks.voice.state.phase).toBe("idle");
+  expect(toastManager.add).not.toHaveBeenCalled();
 });

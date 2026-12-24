@@ -361,8 +361,24 @@ export class VoiceInputSession {
   /** The editor for `ownerKey` now shows another draft; only a persistent target keeps going. */
   ownerChanged(ownerKey: string): void {
     if (this.target?.ownerKey !== ownerKey || this.target.persistent) return;
-    this.pendingSubmission = null;
-    this.controller.ownerChanged();
+    this.abandon();
+  }
+
+  /** Stops because the editor went away, not because the person cancelled, so it says so. */
+  abandon(): void {
+    const { phase } = this.controller.currentState;
+    this.cancel();
+    if (phase === "recording" || phase === "transcribing" || phase === "post-processing") {
+      toastManager.add({
+        type: "warning",
+        title: m(msg("Voice input stopped")),
+        description: m(
+          msg(
+            "The recording was discarded because its text field was closed or became unavailable.",
+          ),
+        ),
+      });
+    }
   }
 
   dispose(): void {

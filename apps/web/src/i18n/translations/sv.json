@@ -13956,5 +13956,7 @@
   "caaba3154aaea948": "Ärende",
   "cf3b3edcc97810fb": "Mappnamnet slutar med ett blanktecken som inte kan bevaras i en projektsökväg. Byt namn på mappen och välj den igen.",
   "8e88c79246f9b4a5": "Den här enheten är inte längre tillgänglig. Öppna den igen för att fortsätta.",
-  "6fa081a65a3eed5a": "Kopiera annat"
+  "6fa081a65a3eed5a": "Kopiera annat",
+  "1f215f3a4f65e4ac": "Röstinmatningen stoppades",
+  "35dcb68ee66168d6": "Inspelningen kasserades eftersom textfältet stängdes eller blev otillgängligt."
 }

@@ -13948,5 +13948,7 @@
   "caaba3154aaea948": "Ticket",
   "cf3b3edcc97810fb": "Le nom de ce dossier se termine par un caractère d’espacement, que les chemins de projet ne peuvent pas conserver. Renommez le dossier, puis sélectionnez-le de nouveau.",
   "8e88c79246f9b4a5": "Cet appareil n’est plus disponible. Rouvrez-le pour continuer.",
-  "6fa081a65a3eed5a": "Copier autre chose"
+  "6fa081a65a3eed5a": "Copier autre chose",
+  "1f215f3a4f65e4ac": "Saisie vocale arrêtée",
+  "35dcb68ee66168d6": "L’enregistrement a été abandonné car son champ de texte a été fermé ou n’est plus disponible."
 }

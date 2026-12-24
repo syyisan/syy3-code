@@ -13947,5 +13947,7 @@
   "caaba3154aaea948": "Issue",
   "cf3b3edcc97810fb": "Der Ordnername endet mit einem Leerzeichen oder einem anderen Leerraumzeichen. Projektpfade können diese Zeichen am Ende nicht beibehalten. Benenne den Ordner um und wähle ihn erneut aus.",
   "8e88c79246f9b4a5": "Dieses Gerät ist nicht mehr verfügbar. Öffne es erneut, um fortzufahren.",
-  "6fa081a65a3eed5a": "Anderes kopieren"
+  "6fa081a65a3eed5a": "Anderes kopieren",
+  "1f215f3a4f65e4ac": "Spracheingabe beendet",
+  "35dcb68ee66168d6": "Die Aufnahme wurde verworfen, weil ihr Textfeld geschlossen wurde oder nicht mehr verfügbar ist."
 }
