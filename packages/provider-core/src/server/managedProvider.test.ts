@@ -619,6 +619,42 @@ describe("makeManagedServerProvider", () => {
     ),
   );
 
+  it.effect("drops the first usage read when the account changes while it runs", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const reading = yield* Deferred.make<void>();
+        const answer = yield* Deferred.make<void>();
+        // The first account names no workspace, so its answer alone does not show the switch.
+        let auth: ServerProvider["auth"] = { status: "authenticated" };
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          ...noFullCheckWhenReady,
+          checkProvider: Effect.sync(() => ({
+            ...refreshedSnapshot,
+            auth,
+            usageLimits: weekly(0, auth.workspaceId === undefined ? 10 : 20),
+          })),
+          pollUsage: () =>
+            Deferred.succeed(reading, undefined).pipe(
+              Effect.andThen(Deferred.await(answer)),
+              Effect.as(weekly(60, 90)),
+            ),
+        });
+        yield* TestClock.adjust("1 hour");
+        const poll = yield* provider.refreshStaleUsage!("read").pipe(Effect.forkScoped);
+        yield* Deferred.await(reading);
+        auth = { status: "authenticated", workspaceId: "second-workspace" };
+        yield* provider.refresh;
+        yield* Deferred.succeed(answer, undefined);
+        yield* Fiber.join(poll);
+        assert.strictEqual((yield* provider.getSnapshot).usageLimits?.windows[0]?.usedPercent, 20);
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(layerProviderHost({ runBackgroundWork: false }), TestClock.layer()),
+      ),
+    ),
+  );
+
   it.effect("turning health checks off stops polls for turns, not for a reader", () =>
     Effect.scoped(
       Effect.gen(function* () {
