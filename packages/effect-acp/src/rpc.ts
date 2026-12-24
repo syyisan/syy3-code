@@ -252,13 +252,18 @@ const CompatResumeSessionRpc = Rpc.make(AGENT_METHODS.session_resume, {
     }),
     AcpSchema.ResumeSessionResponse,
     Schema.Struct({ ...AcpSchemaV1.ResumeSessionResponse.fields, ...lenientV1SessionSetupFields }),
+    V1NullResponse,
   ]),
   error: AcpSchema.Error,
 });
 
 const CompatCloseSessionRpc = Rpc.make(AGENT_METHODS.session_close, {
   payload: Schema.Union([AcpSchema.CloseSessionRequest, AcpSchemaV1.CloseSessionRequest]),
-  success: Schema.Union([AcpSchema.CloseSessionResponse, AcpSchemaV1.CloseSessionResponse]),
+  success: Schema.Union([
+    AcpSchema.CloseSessionResponse,
+    AcpSchemaV1.CloseSessionResponse,
+    V1NullResponse,
+  ]),
   error: AcpSchema.Error,
 });
 

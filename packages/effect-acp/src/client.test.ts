@@ -1959,6 +1959,41 @@ it.effect("marks v1 subagent session content next to a diff as unread", () =>
   }).pipe(Effect.scoped),
 );
 
+it.effect.each([
+  ["a null entry", null, "unknown"],
+  ["an entry without its block", { type: "content" }, "content"],
+  ["an entry whose block is null", { type: "content", content: null }, "content"],
+] as const)("keeps reading v1 updates after a tool call with %s", ([, entry, originalType]) =>
+  Effect.gen(function* () {
+    const { stdio, input, output } = yield* makeInMemoryStdio();
+    const acp = yield* AcpClient.make(stdio);
+    yield* answerWith(input, output)(acp.agent.initialize({ protocolVersion: 2 }), {
+      protocolVersion: 1,
+    });
+    const received = yield* Queue.unbounded<unknown>();
+    yield* acp.handleSessionUpdate((notification) => Queue.offer(received, notification.update));
+    const call = { sessionUpdate: "tool_call", toolCallId: "tool-1", title: "Edit" };
+    const next = {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "still here" },
+    };
+    for (const update of [{ ...call, content: [entry] }, next]) {
+      yield* Queue.offer(
+        input,
+        yield* encodeJsonl(jsonRpcNotification("session/update", Schema.Unknown), {
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: "session-1", update },
+        }),
+      );
+    }
+    assert.deepEqual(yield* Queue.takeN(received, 2), [
+      { ...call, content: [{ type: "_t3_unknown", originalType, raw: entry }] },
+      next,
+    ]);
+  }).pipe(Effect.scoped),
+);
+
 const answerWith = (input: Queue.Enqueue<Uint8Array>, output: Queue.Dequeue<string>) =>
   Effect.fn(function* <A, E>(call: Effect.Effect<A, E>, result: unknown) {
     const fiber = yield* Effect.forkChild(call);
@@ -2024,6 +2059,8 @@ it.effect("reads null as an empty answer from v1 agents", () =>
     for (const call of [
       acp.agent.authenticate({ methodId: "login" }),
       acp.agent.loadSession({ sessionId, cwd: "/repo", mcpServers: [] }),
+      acp.agent.resumeSession({ sessionId, cwd: "/repo", mcpServers: [] }),
+      acp.agent.closeSession({ sessionId }),
       acp.agent.setSessionMode({ sessionId, modeId: "ask" }),
       acp.agent.setSessionModel({ sessionId, modelId: "a" }),
       acp.agent.logout({}),
