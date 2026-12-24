@@ -326,7 +326,10 @@ export const updateEnvironmentSpeechAcceleration = (
     prepared,
     method: "POST",
     path: (urls) => urls.updateAcceleration(),
-    run: ({ client, headers }) => client.updateAcceleration({ headers, payload: { acceleration } }),
+    run: ({ client, headers }) => {
+      prewarms.delete(prepared);
+      return client.updateAcceleration({ headers, payload: { acceleration } });
+    },
   });
 
 export const updateEnvironmentSpeechModelUnloadTimeout = (

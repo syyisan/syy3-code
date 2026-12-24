@@ -23,6 +23,7 @@ import {
   speechModelDownloadErrorDetail,
   transcribeCloudPcm,
   transcribeEnvironmentPcm,
+  updateEnvironmentSpeechAcceleration,
 } from "./environment.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
@@ -240,6 +241,16 @@ describe("prewarmEnvironmentSpeech", () => {
       yield* hover(prepared);
       expect(requests).toEqual(["/api/voice/status", "/api/voice/models/prepare"]);
       yield* selectEnvironmentSpeechModel(prepared, "other");
+      yield* hover(prepared);
+      expect(requests.filter((path) => path.endsWith("/prepare"))).toHaveLength(2);
+    }).pipe(Effect.provide(http));
+  });
+
+  it.effect("loads the model again after its hardware is changed", () => {
+    const { requests, prepared, http } = environment();
+    return Effect.gen(function* () {
+      yield* hover(prepared);
+      yield* Effect.exit(updateEnvironmentSpeechAcceleration(prepared, "cpu"));
       yield* hover(prepared);
       expect(requests.filter((path) => path.endsWith("/prepare"))).toHaveLength(2);
     }).pipe(Effect.provide(http));
