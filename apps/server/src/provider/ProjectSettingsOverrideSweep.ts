@@ -37,10 +37,14 @@ export const sweep = Effect.gen(function* () {
       return [[projectId, patch] as const];
     },
   );
-  if (overrides.length === 0) return;
+  const approvals = settings.codexMcpToolApprovals.filter(
+    ({ projectId }) => projectsById.get(projectId)?.deletedAt !== null,
+  );
+  if (overrides.length === 0 && approvals.length === 0) return;
 
   yield* serverSettings.updateSettings({
     projectSettingsOverrides: Object.fromEntries(overrides),
+    revokeCodexMcpToolApprovals: approvals,
   });
 }).pipe(
   Effect.asVoid,
