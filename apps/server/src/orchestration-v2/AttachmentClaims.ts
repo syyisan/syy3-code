@@ -2,6 +2,7 @@ import * as FileSystem from "effect/FileSystem";
 import {
   ChatAttachmentId,
   getProviderAttachmentLimitError,
+  PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type ChatAttachment,
 } from "@t3tools/contracts";
@@ -71,6 +72,29 @@ const noSpaceError = (attachment: ChatAttachment, cause?: unknown) =>
     ...(cause === undefined ? {} : { cause }),
   });
 
+/**
+ * An older client drops the size field it does not know and sends a stored large file back held
+ * at the usual cap, so that exact size is read from the file instead.
+ */
+const withStoredSize = Effect.fn("AttachmentClaims.withStoredSize")(function* (
+  attachmentsDir: string,
+  attachment: ChatAttachment,
+) {
+  if (attachment.type !== "file" || attachment.sizeBytes !== PROVIDER_SEND_TURN_MAX_FILE_BYTES) {
+    return attachment;
+  }
+  const path = resolveAttachmentPath({ attachmentsDir, attachment });
+  if (path === null) return attachment;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const sizeBytes = yield* fileSystem.stat(path).pipe(
+    Effect.map((info) => Number(info.size)),
+    Effect.orElseSucceed(() => attachment.sizeBytes),
+  );
+  return sizeBytes > attachment.sizeBytes && sizeBytes <= PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES
+    ? { ...attachment, sizeBytes }
+    : attachment;
+});
+
 /** Copies preserve the pending retry source after failed bootstrap; the pending sweep reclaims it. */
 export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingAttachments")(
   function* (input: {
@@ -110,7 +134,7 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
       (attachment) =>
         Effect.gen(function* () {
           if (!attachmentIsPendingUpload(attachment)) {
-            return attachment;
+            return yield* withStoredSize(serverConfig.attachmentsDir, attachment);
           }
           const claim = planAttachmentClaim({
             attachmentsDir: serverConfig.attachmentsDir,

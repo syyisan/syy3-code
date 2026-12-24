@@ -204,6 +204,20 @@ describe("AttachmentClaims", () => {
     );
   });
 
+  it.effect("keeps the size of a stored large file that an older client sends back", () =>
+    Effect.gen(function* () {
+      const sizeBytes = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1;
+      const stored = yield* stageLargeFile("thread-old-client-00000000", "disk.img", sizeBytes);
+      const resent = { ...stored, sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES };
+      const claim = (attachment: ChatAttachment) =>
+        claimPendingAttachments({ threadId: "thread-old-client", attachments: [attachment] });
+      expect((yield* claim(resent)).attachments).toEqual([stored]);
+      // A file whose bytes are gone keeps what the client said.
+      const missing = { ...resent, id: ChatAttachmentId.make("thread-old-client-11111111") };
+      expect((yield* claim(missing)).attachments).toEqual([missing]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("rejects oversized image batches before copying a pending upload", () =>
     Effect.gen(function* () {
       const pending = yield* stagePendingUpload({
