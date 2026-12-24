@@ -103,6 +103,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#352 の区切り 1: プロジェクトと作業フォルダーの表示・選択を正しく行う](upstream-ledger/syy3-352-1.md)
 - [#352 の区切り 2: 初回に正しいプロジェクトと実行環境を選ぶ](upstream-ledger/syy3-352-2.md)
 - [#353 の区切り 1: 端末セッションの表示・入力・復元を安定させる](upstream-ledger/syy3-353-1.md)
+- [#353 の区切り 1 の続き: 端末のリンクを、上流の汎用パターンにそろえる](upstream-ledger/syy3-353-1b.md)
 - [#354 ショートカット・右クリック・支援技術での操作を直す（区切り 1）](upstream-ledger/syy3-354-1.md)
 - [#362 レビュー専用のスレッドを PR のマージ後に片付ける](upstream-ledger/362.md)
 - [#369 T3 Code v0.1.17 までの DB の引き取り](upstream-ledger/syy3-369.md)
