@@ -4241,10 +4241,11 @@ export const make = Effect.gen(function* () {
     refreshAfterTurn,
     detail: credentialCached(detail),
     checks: credentialCached((input) => Cache.get(checksCache, refCacheKey(input))),
-    pollsChecks: Effect.fn("PullRequestService.pollsChecks")(function* (kind) {
-      const api = registry.get(kind);
-      return api?.changeRequestEvents === undefined && api?.getChangeRequestChecks !== undefined;
-    }),
+    pollsChecks: (kind) =>
+      Effect.sync(() => {
+        const api = registry.get(kind);
+        return api?.changeRequestEvents === undefined && api?.getChangeRequestChecks !== undefined;
+      }),
     watchFingerprint: credentialCached((input) =>
       Cache.get(watchFingerprintCache, refCacheKey(input)),
     ),
