@@ -1,9 +1,14 @@
 import type { FileDiffMetadata, SelectedLineRange, SelectionSide } from "@pierre/diffs";
-import { PullRequestContextMetadata, type PullRequestReviewPosition } from "@t3tools/contracts";
+import {
+  COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS,
+  PullRequestContextMetadata,
+  type PullRequestReviewPosition,
+} from "@t3tools/contracts";
 import { trimMessageText } from "@t3tools/shared/model";
 import * as Schema from "effect/Schema";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import {
+  DIFF_EXCERPT_TRUNCATION_MARKER,
   type DiffExcerptLine,
   diffChangeMarker,
   findDiffExcerpt,
@@ -66,6 +71,37 @@ export function formatReviewCommentFence(language: string, contents: string): st
 
 export { inferReviewCommentFenceLanguage };
 
+/**
+ * The leading whole lines a sent record can hold, ending in the marker a cut record always had.
+ * Cutting here, not on send, keeps the draft small enough to save and its range true.
+ */
+function boundedFileExcerpt(lines: ReadonlyArray<string>): { diff: string; lineCount: number } {
+  const max = COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS;
+  const cutMax = max - DIFF_EXCERPT_TRUNCATION_MARKER.length;
+  let length = -1;
+  let cutCount = 0;
+  for (const line of lines) {
+    length += line.length + 1;
+    if (length > max) break;
+    if (length <= cutMax) cutCount += 1;
+  }
+  if (length <= max) return { diff: lines.join("\n"), lineCount: lines.length };
+  if (cutCount > 0) {
+    return {
+      diff: `${lines.slice(0, cutCount).join("\n")}${DIFF_EXCERPT_TRUNCATION_MARKER}`,
+      lineCount: cutCount,
+    };
+  }
+  // The first line alone is too long. Never end on a lone high surrogate.
+  const head = lines[0]!.slice(0, cutMax).replace(/[\uD800-\uDBFF]$/, "");
+  return { diff: `${head}${DIFF_EXCERPT_TRUNCATION_MARKER}`, lineCount: 1 };
+}
+
+/** Whether `buildFileReviewComment` left out part of the lines it was given. */
+export function isCutFileReviewComment(comment: ReviewCommentContext): boolean {
+  return comment.diff.endsWith(DIFF_EXCERPT_TRUNCATION_MARKER);
+}
+
 export function buildFileReviewComment(input: {
   id: string;
   filePath: string;
@@ -75,11 +111,14 @@ export function buildFileReviewComment(input: {
   contents: string;
 }): ReviewCommentContext {
   const startLine = Math.max(1, Math.min(input.startLine, input.endLine));
-  const endLine = Math.max(startLine, Math.max(input.startLine, input.endLine));
+  const lastLine = Math.max(startLine, Math.max(input.startLine, input.endLine));
   // Lines break where the editor breaks them: at `\n`, `\r\n` and a lone `\r`.
   const selectedLines = input.contents
-    .split(/\r\n|\r|\n/, Math.min(endLine, 0xffffffff))
+    .split(/\r\n|\r|\n/, Math.min(lastLine, 0xffffffff))
     .slice(startLine - 1);
+  const excerpt = boundedFileExcerpt(selectedLines);
+  const endLine =
+    excerpt.lineCount < selectedLines.length ? startLine + excerpt.lineCount - 1 : lastLine;
   return {
     id: input.id,
     sectionId: `file:${input.filePath}`,
@@ -91,7 +130,7 @@ export function buildFileReviewComment(input: {
     // oxlint-disable-next-line t3code/no-untranslated-copy -- stored in the review comment record sent to the agent
     rangeLabel: startLine === endLine ? `L${startLine}` : `L${startLine} to L${endLine}`,
     text: trimMessageText(input.text),
-    diff: selectedLines.join("\n"),
+    diff: excerpt.diff,
     fenceLanguage: inferReviewCommentFenceLanguage(input.filePath),
   };
 }

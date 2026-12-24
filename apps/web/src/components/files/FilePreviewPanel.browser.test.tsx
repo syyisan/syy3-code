@@ -14,7 +14,7 @@ import { act, fakeTimers, render } from "../../../test/render";
 import appCss from "~/index.css?inline";
 import { isMacPlatform } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
-import { ToastProvider } from "~/components/ui/toast";
+import { toastManager, ToastProvider } from "~/components/ui/toast";
 import {
   createWorkspaceFocusController,
   startWorkspaceFocus,
@@ -2391,6 +2391,54 @@ describe("source file highlight quoting", () => {
       });
       expect(screen.container.querySelector("[data-diff-comment-annotation]")).toBeNull();
     });
+  });
+
+  it("says which lines were added when a quote is too long to keep whole", async () => {
+    using _settings = setup();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+    const longThread = { environmentId, threadId: ThreadId.make("quote-long-thread") };
+    const contents = ["a", "b", "c", "d"].map((letter) => letter.repeat(15_000)).join("\n");
+    state.file = {
+      relativePath: "notes/long.txt",
+      contents,
+      byteLength: contents.length,
+      truncated: false,
+    };
+    using addToast = vi.spyOn(toastManager, "add");
+
+    await using screen = await render(
+      <div className="flex h-[500px] w-[800px] flex-col">
+        {filePreview("notes/long.txt", null, null, longThread)}
+      </div>,
+    );
+    const root = await vi.waitFor(() => {
+      const shadowRoot = screen.container.querySelector("diffs-container")?.shadowRoot;
+      expect(shadowRoot?.querySelector('[data-line="1"]')).not.toBeNull();
+      return shadowRoot!;
+    });
+    await userEvent.click(root.querySelector<HTMLElement>('[data-line="1"]')!);
+    await vi.waitFor(() => expect(root.querySelector("[data-caret]")).not.toBeNull());
+    await userEvent.keyboard("{Control>}a{/Control}");
+    const quoteButton = await vi.waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>(
+        '[data-file-selection-toolbar] button[aria-label="Quote selection in composer"]',
+      );
+      expect(button).not.toBeNull();
+      return button!;
+    });
+    await userEvent.click(quoteButton);
+
+    await vi.waitFor(() => {
+      const [comment] =
+        useComposerDraftStore.getState().getComposerDraft(longThread)?.reviewComments ?? [];
+      expect(comment?.rangeLabel).toBe("L1 to L2");
+    });
+    expect(addToast).toHaveBeenCalledWith(
+      expect.objectContaining({ description: "Only the start was added: L1 to L2." }),
+    );
   });
 
   it("dismisses the floating toolbar on Escape and when the file reloads from disk", async () => {

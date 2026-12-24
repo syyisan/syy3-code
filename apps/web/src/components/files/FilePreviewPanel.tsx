@@ -95,7 +95,11 @@ import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
-import { buildFileReviewComment, type ReviewCommentContext } from "~/reviewCommentContext";
+import {
+  buildFileReviewComment,
+  isCutFileReviewComment,
+  type ReviewCommentContext,
+} from "~/reviewCommentContext";
 import { assetEnvironment } from "~/state/assets";
 import { useFileDownload } from "./useFileDownload";
 import { usePreviewAvailable } from "~/browser/previewRuntime";
@@ -1076,6 +1080,25 @@ interface FileSelectionOverride {
   range: SelectedLineRange | null;
 }
 
+/** Adds a file excerpt to the composer and says so when only its first lines fit. */
+function useAddFileExcerpt(composerDraftTarget: ScopedThreadRef | DraftId) {
+  const gt = useGT();
+  const messages = useMessages();
+  const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
+  return (input: Parameters<typeof buildFileReviewComment>[0]) => {
+    const comment = buildFileReviewComment(input);
+    addReviewComment(composerDraftTarget, comment);
+    if (!isCutFileReviewComment(comment)) return;
+    toastManager.add({
+      type: "warning",
+      title: gt("Selection too long"),
+      description: gt("Only the start was added: {range}.", {
+        range: formatFileCommentRange(comment.startIndex + 1, comment.endIndex + 1, messages),
+      }),
+    });
+  };
+}
+
 function EditableFileSurface({
   environmentId,
   projectId,
@@ -1094,6 +1117,7 @@ function EditableFileSurface({
 }: EditableFileSurfaceProps) {
   const gt = useGT();
   const messages = useMessages();
+  const addFileExcerpt = useAddFileExcerpt(composerDraftTarget);
   const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
   const removeReviewComment = useComposerDraftStore((store) => store.removeReviewComment);
   const promptCommentIds = new Set(
@@ -1216,17 +1240,14 @@ function EditableFileSurface({
       .flatMap((annotation) => annotation.metadata.entries)
       .find((candidate) => candidate.id === entryId);
     if (entry) {
-      addReviewComment(
-        composerDraftTarget,
-        buildFileReviewComment({
-          id: entry.id,
-          filePath: relativePath,
-          startLine: entry.startLine,
-          endLine: entry.endLine,
-          text,
-          contents: currentContents(),
-        }),
-      );
+      addFileExcerpt({
+        id: entry.id,
+        filePath: relativePath,
+        startLine: entry.startLine,
+        endLine: entry.endLine,
+        text,
+        contents: currentContents(),
+      });
     }
     clearFileCommentDraft(commentDraftKey);
     setLineAnnotations((current) =>
@@ -1253,17 +1274,14 @@ function EditableFileSurface({
       .flatMap((annotation) => annotation.metadata.entries)
       .find((candidate) => candidate.id === entryId);
     if (entry) {
-      addReviewComment(
-        composerDraftTarget,
-        buildFileReviewComment({
-          id: entry.id,
-          filePath: relativePath,
-          startLine: entry.startLine,
-          endLine: entry.endLine,
-          text: "",
-          contents: currentContents(),
-        }),
-      );
+      addFileExcerpt({
+        id: entry.id,
+        filePath: relativePath,
+        startLine: entry.startLine,
+        endLine: entry.endLine,
+        text: "",
+        contents: currentContents(),
+      });
     }
     clearFileCommentDraft(commentDraftKey);
     setLineAnnotations((current) =>
@@ -1361,17 +1379,14 @@ function EditableFileSurface({
     return placement ? { range, placement } : null;
   };
   const quoteSelectedRange = ({ startLine, endLine }: FileLineSelectionRange) => {
-    addReviewComment(
-      composerDraftTarget,
-      buildFileReviewComment({
-        id: nextFileCommentId(),
-        filePath: relativePath,
-        startLine,
-        endLine,
-        text: "",
-        contents: currentContents(),
-      }),
-    );
+    addFileExcerpt({
+      id: nextFileCommentId(),
+      filePath: relativePath,
+      startLine,
+      endLine,
+      text: "",
+      contents: currentContents(),
+    });
     editorRef.current?.setSelections([]);
     surfaceRef.current?.ownerDocument.defaultView?.getSelection()?.removeAllRanges();
   };
@@ -1602,19 +1617,16 @@ export default function FilePreviewPanel({
   const relativePath =
     attachment === undefined ? resolveFilePreviewPath(requestedPath, cwd) : requestedPath;
   const draft = typeof composerDraftTarget === "string";
-  const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
+  const addFileExcerpt = useAddFileExcerpt(composerDraftTarget);
   const quoteReadOnlySelection = (filePath: string, selection: ReadOnlySourceQuoteSelection) => {
-    addReviewComment(
-      composerDraftTarget,
-      buildFileReviewComment({
-        id: nextFileCommentId(),
-        filePath,
-        startLine: selection.startLine,
-        endLine: selection.endLine,
-        text: "",
-        contents: selection.contents,
-      }),
-    );
+    addFileExcerpt({
+      id: nextFileCommentId(),
+      filePath,
+      startLine: selection.startLine,
+      endLine: selection.endLine,
+      text: "",
+      contents: selection.contents,
+    });
   };
   const gt = useGT();
   const m = useMessages();
