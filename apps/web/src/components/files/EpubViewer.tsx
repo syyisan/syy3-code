@@ -7,7 +7,8 @@ import {
   RotateCcwIcon,
 } from "lucide-react";
 import { T, useGT, useMessages } from "gt-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { Button } from "~/components/ui/button";
 import {
   Select,
   SelectItem,
@@ -18,51 +19,52 @@ import {
 import { observeResize } from "~/lib/observeResize";
 import { externalUrl } from "./office/links";
 import { useTheme } from "~/hooks/useTheme";
+import { randomUUID } from "~/lib/utils";
 import { FileSurfaceAction, FileSurfaceLoading } from "./fileSurfaceChrome";
 import type { EpubLocation, EpubPage, OfficeWorkerResult } from "./officePreviewProtocol";
-import { epubSource, prepareEpubDocument } from "./epubSource";
-import { safeId } from "./epubIds";
-import { EpubNarration } from "./EpubNarration";
+import { epubShell, epubSource } from "./epubSource";
 import {
-  documentMember,
-  elementById,
-  elementsMatching,
-  isShown,
-  pauseBookMedia,
-  scrollToElement,
-} from "./epubDocument";
+  type EpubFrameCommand,
+  type EpubFrameReport,
+  readEpubFrameReport,
+} from "./epubFrameProtocol";
+import { EpubNarration } from "./EpubNarration";
+import { isShown } from "./epubDocument";
+import { isUnfinished, setUnfinished } from "./epubUnfinished";
 import { hasRightToLeftLetter, textDirection } from "~/textDirection";
 import { previewFailureText } from "./previewFailureMessages";
 
 type Book = Extract<OfficeWorkerResult, { type: "epub" }>;
 type PageResponse = Extract<OfficeWorkerResult, { type: "epub-page" }>;
 
-function goToAnchor(doc: Document, anchor: string | undefined) {
-  if (!anchor) return documentMember(doc, "defaultView")?.scrollTo(0, 0);
-  const target =
-    elementById(doc, safeId(anchor)) ??
-    Array.from(elementsMatching(doc, "a[name]")).find(
-      (link) => link.getAttribute("name") === anchor,
-    );
-  if (target) scrollToElement(target);
-}
-
-function setReadingSize(doc: Document | null | undefined, zoom: number) {
-  const root = doc && documentMember(doc, "documentElement");
-  root?.style.setProperty("zoom", String(zoom), "important");
-}
+const PING_MS = 1_000;
+/** Pings in a row the frame may leave unanswered: a long chapter takes seconds to lay out. */
+const MAX_MISSED = 10;
+/** Answers in a row after which the chapter counts as drawn. Painting follows the first of them. */
+const SETTLED = 3;
 
 function ReadingFrame(props: {
+  readonly bookId: string;
   readonly page: EpubPage;
   readonly name: string;
   readonly location: EpubLocation;
   readonly zoom: number;
+  readonly dark: boolean;
   readonly navigate: (location: EpubLocation) => void;
+  readonly onStalled: () => void;
 }) {
-  const { resolvedTheme } = useTheme();
+  const { bookId, location } = props;
   const container = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const narration = useRef<HTMLDivElement>(null);
+  const [key] = useState(randomUUID);
+  const [srcDoc] = useState(() => epubShell(key, props.dark));
+  // Built while rendering, so a page it cannot build ends in the error boundary.
+  const html = epubSource(props.page, props.dark);
+  /** Pages that loaded in the frame, and how many of them were ours. */
+  const loads = useRef(0);
+  const openings = useRef(0);
+  const waiting = useRef(true);
   const fixed = props.page.fixed;
   const [size, setSize] = useState({ width: 0, height: 0 });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fit the authored viewport to its container as the preview resizes.
@@ -76,23 +78,111 @@ function ReadingFrame(props: {
   const scale = fixed
     ? Math.min(size.width / fixed.width, size.height / fixed.height) * props.zoom
     : 1;
+  // The frame has an opaque origin, which no target origin can name.
+  const post = (command: EpubFrameCommand) =>
+    frame.current?.contentWindow?.postMessage({ key, command }, "*");
+  const send = (command: EpubFrameCommand) => {
+    if (openings.current) post(command);
+  };
+  const stall = useEffectEvent(props.onStalled);
+  const ping = useEffectEvent(() => {
+    waiting.current = true;
+    send({ type: "ping" });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Watches the frame's process, which a hostile book can hang or crash without any event here.
+  useEffect(() => {
+    let missed = 0;
+    let answered = 0;
+    setUnfinished(bookId, true);
+    // Counting ticks rather than time keeps a computer's sleep from looking like a hang.
+    const timer = window.setInterval(() => {
+      // Something else loaded in the place of the book.
+      if (loads.current > openings.current) missed = MAX_MISSED;
+      if (!waiting.current && missed < MAX_MISSED) {
+        missed = 0;
+        answered += 1;
+        if (answered === SETTLED) setUnfinished(bookId, false);
+        ping();
+      } else {
+        answered = 0;
+        missed += 1;
+        if (missed < MAX_MISSED) return;
+        window.clearInterval(timer);
+        setUnfinished(bookId, true);
+        stall();
+      }
+    }, PING_MS);
+    // Leaving a chapter that still answers is no failure, even before it settles.
+    const leave = () => {
+      if (missed < 2) setUnfinished(bookId, false);
+    };
+    window.addEventListener("pagehide", leave);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", leave);
+      leave();
+    };
+  }, [bookId]);
+  const resize = useEffectEvent((zoom: number) => send({ type: "zoom", zoom }));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Change the sandboxed document's reading size without reloading or losing position.
   useEffect(() => {
-    if (!fixed) setReadingSize(frame.current?.contentDocument, props.zoom);
+    if (!fixed) resize(props.zoom);
   }, [fixed, props.zoom]);
-  const anchor = props.location.anchor;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A table-of-contents entry can change the anchor within the current document.
-  useEffect(() => {
-    const doc = frame.current?.contentDocument;
-    if (doc && documentMember(doc, "body")) goToAnchor(doc, anchor);
-  }, [anchor]);
-  const darkPage = resolvedTheme === "dark" && !props.page.styles?.length && !fixed;
-  const srcDoc = epubSource(props.page, darkPage);
+  const go = useEffectEvent((anchor: string | undefined) => send({ type: "go", anchor }));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A link or a table-of-contents entry can lead within the current document.
+  useEffect(() => go(location.anchor), [location]);
+  const onReport = useEffectEvent((element: HTMLIFrameElement, report: EpubFrameReport) => {
+    if (report.type === "ready") {
+      openings.current++;
+      post({
+        type: "open",
+        html,
+        files: props.page.files ?? new Map(),
+        zoom: fixed ? undefined : props.zoom,
+        anchor: location.anchor,
+      });
+      post({ type: "ping" });
+    } else if (report.type === "pong") {
+      waiting.current = false;
+    } else if (report.type === "playing") {
+      if (!isShown(element)) send({ type: "pause" });
+      else if (report.started) narration.current?.querySelector("audio")?.pause();
+    } else if (report.type === "go") {
+      const { index, anchor } = report;
+      props.navigate({ index, ...(anchor ? { anchor } : {}) });
+    } else {
+      const { ownerDocument } = element;
+      const view = ownerDocument.defaultView ?? window;
+      if (ownerDocument.activeElement !== element) return;
+      if (view.navigator.userActivation?.isActive === false) return;
+      const url = externalUrl(report.url);
+      if (url) window.open(url, "_blank", "noopener,noreferrer");
+    }
+  });
+  // Attach at commit, before the frame's script can say it is ready.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Listens for the reports of the frame's own script.
+  useLayoutEffect(() => {
+    const element = frame.current;
+    if (!element) return;
+    // A frame in a thread pop-out posts to the pop-out's window.
+    const view = element.ownerDocument.defaultView ?? window;
+    const listen = (event: MessageEvent) => {
+      if (event.source === null || event.source !== element.contentWindow) return;
+      const report = readEpubFrameReport(event.data, key);
+      if (report) onReport(element, report);
+    };
+    view.addEventListener("message", listen);
+    return () => view.removeEventListener("message", listen);
+  }, [key]);
   return (
     <>
       {props.page.narration?.length ? (
         <div ref={narration} className="contents">
-          <EpubNarration cues={props.page.narration} frame={frame} />
+          <EpubNarration
+            cues={props.page.narration}
+            mark={(anchor) => send({ type: "mark", anchor })}
+            pauseBook={() => send({ type: "pause" })}
+          />
         </div>
       ) : null}
       <div ref={container} className="min-h-0 flex-1 overflow-auto scrollbar-gutter-both">
@@ -108,56 +198,17 @@ function ReadingFrame(props: {
             ref={frame}
             title={props.name}
             srcDoc={srcDoc}
-            sandbox="allow-same-origin"
-            className={`block border-0 ${fixed ? "origin-top-left" : "size-full"} ${darkPage ? "" : "bg-white"}`}
+            // Never allow-same-origin: the opaque origin is what gives the book its own process.
+            sandbox="allow-scripts"
+            // Lets a video in the book take the screen.
+            allow="fullscreen"
+            className={`block border-0 ${fixed ? "origin-top-left" : "size-full"} ${props.dark ? "" : "bg-white"}`}
             style={
               fixed
                 ? { width: fixed.width, height: fixed.height, transform: `scale(${scale})` }
                 : undefined
             }
-            onLoad={(event) => {
-              const element = event.currentTarget;
-              const doc = element.contentDocument;
-              if (!doc || !documentMember(doc, "body")) return;
-              prepareEpubDocument(doc);
-              if (!fixed) setReadingSize(doc, props.zoom);
-              goToAnchor(doc, props.location.anchor);
-              const listen = (type: string, listener: (event: Event) => void) =>
-                EventTarget.prototype.addEventListener.call(doc, type, listener, true);
-              const stopIfHidden = (playback: Event) => {
-                if (!isShown(element)) pauseBookMedia(doc);
-                else if (playback.type === "play") {
-                  narration.current?.querySelector("audio")?.pause();
-                  pauseBookMedia(doc, playback.target);
-                }
-              };
-              // Media events do not bubble. A playing file reports its time several times a second.
-              listen("play", stopIfHidden);
-              listen("timeupdate", stopIfHidden);
-              listen("click", (click) => {
-                const target = click.target as Node | null;
-                if (target?.nodeType !== Node.ELEMENT_NODE) return;
-                const link = Element.prototype.closest.call(target, "a[href]");
-                if (!link) {
-                  // A link in a copy drawn by `use` stays hidden behind it, and would load the app here.
-                  if ((target as Element).localName === "use") click.preventDefault();
-                  return;
-                }
-                click.preventDefault();
-                const href = link.getAttribute("data-epub-external");
-                if (href !== null) {
-                  const url = externalUrl(href);
-                  if (url && click.isTrusted) window.open(url, "_blank", "noopener,noreferrer");
-                  return;
-                }
-                const linkIndex = link.getAttribute("data-epub-index");
-                if (linkIndex === null) return;
-                const index = Number(linkIndex);
-                const anchor = link.getAttribute("data-epub-anchor") ?? undefined;
-                if (index === props.location.index) goToAnchor(doc, anchor);
-                props.navigate({ index, ...(anchor ? { anchor } : {}) });
-              });
-            }}
+            onLoad={() => loads.current++}
           />
         </div>
       </div>
@@ -176,12 +227,22 @@ export default function EpubViewer(props: {
   const messages = useMessages();
   const [location, setLocation] = useState<EpubLocation>({ index: props.book.first });
   const [zoom, setZoom] = useState(1);
+  const { resolvedTheme } = useTheme();
+  const bookId = props.book.id;
+  const [stopped, setStopped] = useState(() => isUnfinished(bookId));
   const { index, anchor } = location;
   const loadPage = props.loadPage;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Request the selected section from the EPUB worker.
   useEffect(() => loadPage(index), [index, loadPage]);
   const result = props.response?.index === index ? props.response.result : undefined;
   const page = result && "html" in result ? result : undefined;
+  const dark = resolvedTheme === "dark" && !page?.styles?.length && !page?.fixed;
+  // Choosing where to read is a request to draw it, also in a book that stopped before.
+  const navigate = (target: EpubLocation) => {
+    if (!props.book.chapters[target.index]) return;
+    setStopped(false);
+    setLocation(target);
+  };
   const chapterLabel = (i: number) =>
     props.book.chapters[i]?.title ??
     (i === index ? page?.title : undefined) ??
@@ -210,7 +271,7 @@ export default function EpubViewer(props: {
         (chapter, i) => chapter.linear && (forward ? i > target : i < target),
       ),
     );
-    setLocation({ index: target });
+    navigate({ index: target });
   };
   const changeZoom = (value: number, limit: number) => {
     keepFocusIf(value === limit);
@@ -238,7 +299,7 @@ export default function EpubViewer(props: {
             <Select
               value={selected < 0 ? null : selected}
               onValueChange={(value) => {
-                if (value !== null && options[value]) setLocation(options[value]);
+                if (value !== null && options[value]) navigate(options[value]);
               }}
             >
               <SelectTrigger
@@ -321,14 +382,34 @@ export default function EpubViewer(props: {
         tabIndex={-1}
         className="flex min-h-0 flex-1 flex-col outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
-        {page ? (
+        {stopped ? (
+          <div
+            role="alert"
+            className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center max-sm:[&_button]:min-h-11"
+          >
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-medium">
+                <T>This book can’t be displayed</T>
+              </p>
+              <p className="max-w-sm text-xs text-muted-foreground">
+                <T>It stopped responding while it was being drawn.</T>
+              </p>
+            </div>
+            <Button size="sm" variant="outline" onClick={() => setStopped(false)}>
+              <T>Open it again</T>
+            </Button>
+          </div>
+        ) : page ? (
           <ReadingFrame
-            key={index}
+            key={`${index}:${dark}`}
+            bookId={bookId}
+            dark={dark}
+            onStalled={() => setStopped(true)}
             page={page}
             name={`${props.name}: ${chapterLabel(index)}`}
             location={location}
             zoom={zoom}
-            navigate={setLocation}
+            navigate={navigate}
           />
         ) : result && "message" in result ? (
           <div

@@ -3,6 +3,7 @@ import { act, fakeTimers, render, stubGlobal, type Screen } from "../../../test/
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
+import { inFrame } from "../../../test/inFrame";
 import { ToastProvider } from "~/components/ui/toast";
 import "~/index.css";
 
@@ -2967,16 +2968,19 @@ it.each(["rtf", "epub", "ods"] as const)(
       </div>,
     );
     await vi.waitFor(
-      () => {
+      async () => {
         if (kind === "ods") {
           expect(screen.container.textContent).toContain("North");
           expect(screen.container.textContent).toContain("150");
           expect(screen.container.textContent).not.toContain("private note");
           expect(screen.container.textContent).toContain("1 row · 2 columns");
           expect(screen.container.textContent).not.toContain("Limited to 500");
+        } else if (kind === "epub") {
+          expect(
+            await inFrame("report.epub: Handbook", () => document.querySelector("p")?.innerHTML),
+          ).toBe("first<br>second<br>third");
         } else {
-          const frame = screen.container.querySelector("iframe");
-          expect(frame?.srcdoc).toContain(kind === "rtf" ? "10–20" : "first<br>second<br>third");
+          expect(screen.container.querySelector("iframe")?.srcdoc).toContain("10–20");
         }
         // The viewer runs its own conversion worker behind lazy chunks.
       },
@@ -3081,109 +3085,125 @@ it("renders EPUB publisher styles and follows an anchored link to a fixed-layout
   function frame() {
     return screen.container.querySelector("iframe");
   }
-  // The cold worker parse takes most of a second; wait for the frame's onLoad pass before asserting.
-  await vi.waitFor(
-    () => {
-      const doc = frame()?.contentDocument;
-      expect(doc?.body.dir).toBe("rtl");
-      expect(doc?.querySelector("epub-nested-link")).toBeNull();
-    },
-    { timeout: 10_000 },
-  );
-  expect(frame()?.getAttribute("sandbox")).toBe("allow-same-origin");
-  expect(frame()?.srcdoc).toContain("default-src 'none'; img-src blob:; font-src data:;");
-  await vi.waitFor(() => {
-    const doc = frame()?.contentDocument;
-    expect(doc?.querySelector("pre")?.textContent).toBe("\n      npm test");
-    expect(doc?.getElementById("pagebreak")?.textContent).toBe("");
-    const caption = doc?.querySelector("#caption > a");
-    expect(caption?.textContent).toBe("Figure See table for details.");
-    expect(caption?.querySelector("big")?.textContent).toBe("Figure");
-    expect(caption?.querySelector("a")?.getAttribute("data-epub-anchor")).toBe("figure");
-    expect(doc?.querySelector('a[href="#"][aria-disabled="true"]')?.textContent).toBe(
-      "Legacy link",
-    );
-    const table = doc?.querySelector("table");
-    const cell = table?.querySelector("td");
-    expect(table?.querySelector(":scope > tr > td")).toBe(cell);
-    expect(doc!.defaultView!.getComputedStyle(table!).borderSpacing).toBe("0px");
-    const cellStyle = doc!.defaultView!.getComputedStyle(cell!);
-    expect(cellStyle.paddingTop).toBe("0px");
-    expect(cellStyle.textAlign).toMatch(/center$/);
-    expect(cellStyle.verticalAlign).toBe("top");
-    expect(doc?.querySelector("mfrac")?.namespaceURI).toBe("http://www.w3.org/1998/Math/MathML");
-    expect(
-      Array.from(doc?.querySelectorAll("#interval mo") ?? [], (operator) => operator.textContent),
-    ).toEqual(["[", ";", ";", "]"]);
-    const tupleFences = Array.from(doc?.querySelectorAll("#tuple > mo") ?? []);
-    expect(tupleFences.map((operator) => operator.textContent)).toEqual(["⟨", "⟩"]);
-    for (const fence of tupleFences) expect(fence.getBoundingClientRect().width).toBeGreaterThan(0);
-    expect(doc?.querySelector("object")).toBeNull();
-    expect(doc?.querySelector("#object-fallback")?.textContent).toBe("Fallback text");
-    const illustration = doc?.querySelector<HTMLImageElement>("img#illustrated-object");
-    expect(illustration?.alt).toBe("Illustration");
-    expect(illustration?.naturalWidth).toBeGreaterThan(0);
-    const workbook = doc?.querySelector<HTMLFormElement>("#workbook");
-    expect(workbook?.querySelector("legend")?.textContent).toBe("Worksheet");
-    expect(workbook?.hasAttribute("action")).toBe(false);
-    expect(workbook?.hasAttribute("onsubmit")).toBe(false);
-    const answer = workbook?.querySelector<HTMLInputElement>("#answer");
-    expect(answer?.labels?.[0]?.textContent).toBe("Answer");
-    expect(answer?.checked).toBe(true);
-    expect(answer?.autofocus).toBe(false);
-    expect(workbook?.querySelector("textarea")?.value).toBe("\nExample");
-    expect(workbook?.querySelector("select")?.value).toBe("Second");
-    expect(workbook?.querySelector("button")?.hasAttribute("formaction")).toBe(false);
-    expect(workbook?.querySelector<HTMLInputElement>('input[type="image"]')?.src).toMatch(/^blob:/);
-    expect(workbook?.querySelector("meter")?.value).toBe(75);
-    expect(
-      workbook?.querySelectorAll(
-        "input:disabled, textarea:disabled, select:disabled, button:disabled",
+  // The cold worker parse takes most of a second; wait for the chapter before asserting.
+  const first = "illustrated.epub: Chapter 1";
+  await vi.waitFor(async () => expect(await inFrame(first, () => document.body.dir)).toBe("rtl"), {
+    timeout: 10_000,
+  });
+  expect(frame()?.getAttribute("sandbox")).toBe("allow-scripts");
+  expect(frame()?.srcdoc).toContain("img-src blob:; font-src data:;");
+  const read = () => {
+    const text = (selector: string) => document.querySelector(selector)?.textContent;
+    const style = (selector: string) => getComputedStyle(document.querySelector(selector)!);
+    const field = (selector: string) => document.querySelector<HTMLInputElement>(selector)!;
+    const illustration = document.querySelector<HTMLImageElement>("img#illustrated-object");
+    const cell = style("table > tr > td");
+    return {
+      pre: text("pre"),
+      pagebreak: text("#pagebreak"),
+      caption: text("#caption > a"),
+      big: text("#caption > a big"),
+      nested: document.querySelector("#caption > a a")?.getAttribute("data-epub-anchor"),
+      disabled: text('a[href="#"][aria-disabled="true"]'),
+      cell: [style("table").borderSpacing, cell.paddingTop, cell.verticalAlign],
+      align: cell.textAlign.endsWith("center"),
+      fraction: document.querySelector("mfrac")?.namespaceURI,
+      interval: Array.from(document.querySelectorAll("#interval mo"), (mo) => mo.textContent),
+      tuple: Array.from(document.querySelectorAll("#tuple > mo"), (mo) => [
+        mo.textContent,
+        mo.getBoundingClientRect().width > 0,
+      ]),
+      object: document.querySelector("object"),
+      fallback: text("#object-fallback"),
+      illustration: [illustration?.alt, illustration!.naturalWidth > 0],
+      legend: text("#workbook legend"),
+      submits: document.querySelector("#workbook[action], #workbook[onsubmit], [formaction]"),
+      answer: [
+        field("#answer").labels?.[0]?.textContent,
+        field("#answer").checked,
+        field("#answer").autofocus,
+      ],
+      values: [field("textarea").value, field("select").value, field("meter").value],
+      imageButton: field('input[type="image"]').src.startsWith("blob:"),
+      controls: document.querySelectorAll("#workbook :is(input, textarea, select, button):disabled")
+        .length,
+      external: text('a[data-epub-external][href="#"]'),
+      followable: document.querySelector(
+        'a[href="https://example.invalid/"],a[href^="javascript:"]',
       ),
-    ).toHaveLength(5);
-    expect(doc?.querySelector('a[data-epub-external][href="#"]')?.textContent).toBe("External");
+      colors: [style("#opening").color, style("#swatch").fill],
+      background: style("section").backgroundImage.includes("blob:"),
+    };
+  };
+  await vi.waitFor(async () =>
+    expect(await inFrame(first, read)).toEqual({
+      pre: "\n      npm test",
+      pagebreak: "",
+      caption: "Figure See table for details.",
+      big: "Figure",
+      nested: "figure",
+      disabled: "Legacy link",
+      cell: ["0px", "0px", "top"],
+      align: true,
+      fraction: "http://www.w3.org/1998/Math/MathML",
+      interval: ["[", ";", ";", "]"],
+      tuple: [
+        ["⟨", true],
+        ["⟩", true],
+      ],
+      object: null,
+      fallback: "Fallback text",
+      illustration: ["Illustration", true],
+      legend: "Worksheet",
+      submits: null,
+      answer: ["Answer", true, false],
+      values: ["\nExample", "Second", 75],
+      imageButton: true,
+      controls: 5,
+      external: "External",
+      followable: null,
+      colors: ["rgb(30, 45, 60)", "rgb(0, 0, 255)"],
+      background: true,
+    }),
+  );
+  await page.frameLocator(screen.getByTitle(first)).getByText("See illustration").click();
+  const second = "illustrated.epub: Illustration";
+  await vi.waitFor(async () =>
     expect(
-      doc?.querySelector('a[href="https://example.invalid/"],a[href^="javascript:"]'),
-    ).toBeNull();
-    expect(doc!.defaultView!.getComputedStyle(doc!.querySelector("#opening")!).color).toBe(
-      "rgb(30, 45, 60)",
-    );
-    expect(doc!.defaultView!.getComputedStyle(doc!.querySelector("#swatch")!).fill).toBe(
-      "rgb(0, 0, 255)",
-    );
-    expect(
-      doc!.defaultView!.getComputedStyle(doc!.querySelector("section")!).backgroundImage,
-    ).toContain("blob:");
-  });
-  const link = frame()!.contentDocument!.querySelector<HTMLAnchorElement>("a[href]")!;
-  link.click();
-  await vi.waitFor(() => {
-    const doc = frame()?.contentDocument;
-    expect(doc?.querySelector("svg#figure rect")).toBeTruthy();
-    expect(doc?.querySelector("base")).toBeNull();
-    expect(doc?.querySelector('a[href="#"]')?.getAttribute("data-epub-external")).toBe(
-      "https://publisher.example/illustrations",
-    );
-    expect(frame()?.contentWindow?.innerWidth).toBe(1000);
-    expect(frame()?.getBoundingClientRect().width).toBeGreaterThan(0);
-    expect(frame()?.getBoundingClientRect().width).toBeLessThan(1000);
-  });
+      await inFrame(second, () => ({
+        figure: document.querySelector("svg#figure rect") !== null,
+        base: document.querySelector("base"),
+        link: document.querySelector('a[href="#"]')?.getAttribute("data-epub-external"),
+        width: window.innerWidth,
+      })),
+    ).toEqual({
+      figure: true,
+      base: null,
+      link: "https://publisher.example/illustrations",
+      width: 1000,
+    }),
+  );
+  expect(frame()?.getBoundingClientRect().width).toBeGreaterThan(0);
+  expect(frame()?.getBoundingClientRect().width).toBeLessThan(1000);
   await screen.getByRole("button", { name: "Next chapter" }).click();
-  await vi.waitFor(() => {
-    const doc = frame()?.contentDocument;
-    const poster = doc?.querySelector("#poster");
-    expect(poster).toBeTruthy();
-    expect(doc!.defaultView!.getComputedStyle(poster!).fill).toBe("rgb(230, 200, 12)");
-    expect(doc?.querySelector("marker#arrow")?.getAttribute("orient")).toBe("auto");
-    expect(doc?.querySelector("line")?.getAttribute("marker-end")).toBe("url(#arrow)");
-    expect(doc?.scrollingElement?.scrollHeight).toBe(100);
-  });
-  await screen.getByRole("button", { name: "Previous chapter" }).click();
-  await vi.waitFor(() =>
-    expect(frame()?.contentDocument?.querySelector("svg#figure")).toBeTruthy(),
+  await vi.waitFor(async () =>
+    expect(
+      await inFrame("illustrated.epub: Chapter 3", () => ({
+        fill: getComputedStyle(document.querySelector("#poster")!).fill,
+        orient: document.querySelector("marker#arrow")?.getAttribute("orient"),
+        end: document.querySelector("line")?.getAttribute("marker-end"),
+        height: document.scrollingElement?.scrollHeight,
+      })),
+    ).toEqual({ fill: "rgb(230, 200, 12)", orient: "auto", end: "url(#arrow)", height: 100 }),
   );
   await screen.getByRole("button", { name: "Previous chapter" }).click();
-  await vi.waitFor(() => expect(frame()?.contentDocument?.querySelector("#opening")).toBeTruthy());
+  await vi.waitFor(async () =>
+    expect(await inFrame(second, () => document.querySelector("svg#figure") !== null)).toBe(true),
+  );
+  await screen.getByRole("button", { name: "Previous chapter" }).click();
+  await vi.waitFor(async () =>
+    expect(await inFrame(first, () => document.querySelector("#opening") !== null)).toBe(true),
+  );
 });
 
 it.each(["epub", "odt", "ipynb", "html", "encoded-html"] as const)(

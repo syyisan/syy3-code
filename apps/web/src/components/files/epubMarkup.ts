@@ -18,9 +18,11 @@ export interface EpubElement {
 export type EpubNode = EpubElement | string;
 export interface EpubReference {
   readonly name: string;
-  readonly id: string;
+  /** Nothing once the drawing turned out to be missing or too much, which paints nothing. */
+  readonly id: string | undefined;
   /** Written as a style, over what the sheets say, rather than as an attribute. */
   readonly styled: boolean;
+  readonly important?: boolean;
 }
 
 export const voidTags = new Set(["br", "hr", "wbr", "img", "col", "input", "source", "track"]);
@@ -77,6 +79,33 @@ function eachElement(nodes: readonly EpubNode[], visit: (element: EpubElement) =
   }
 }
 
+const definitions = new Set(["pattern", "marker", "mask", "clipPath"]);
+const isPaint = (name: string) => name === "fill" || name === "stroke";
+
+/**
+ * What a definition holds inherits the paint around the definition, and is then drawn wherever the
+ * definition is used. Elements around one may only keep colors and gradients.
+ */
+function dropInheritedDrawings(
+  element: EpubElement,
+  drops: (reference: EpubReference) => boolean,
+): boolean {
+  let around = false;
+  for (const child of element.children)
+    if (typeof child !== "string") {
+      const inside = dropInheritedDrawings(child, drops);
+      around ||= inside || (child.namespace === "svg" && definitions.has(child.tag));
+    }
+  if (around) dropReferences(element, drops);
+  return around;
+}
+function dropReferences(element: EpubElement, drops: (reference: EpubReference) => boolean) {
+  element.references = element.references.flatMap((reference) => {
+    if (reference.id !== undefined && !drops(reference)) return [reference];
+    return isPaint(reference.name) ? [{ ...reference, id: undefined }] : [];
+  });
+}
+
 /**
  * Keeps only references that lead to an element of the right kind, through at most three levels and
  * without cycles, and only while what they add stays within `limit`. Returns what they add and what
@@ -101,6 +130,16 @@ export function limitCopies(
       if (element.namespace === "svg") ids.set(element.id, element);
     }
   });
+
+  const targetOf = ({ id }: EpubReference) => (id === undefined ? undefined : ids.get(id));
+  for (const node of nodes)
+    if (typeof node !== "string")
+      dropInheritedDrawings(
+        node,
+        (reference) =>
+          reference.name.startsWith("marker") ||
+          (isPaint(reference.name) && targetOf(reference)?.tag === "pattern"),
+      );
 
   type Weight = { count: number; points: number; cost: number; level: number };
   function measure() {
@@ -131,18 +170,20 @@ export function limitCopies(
       const ordered = element.references.toSorted(
         (a, b) => Number(b.name === "href") - Number(a.name === "href"),
       );
-      element.references = ordered.filter(({ name, id }) => {
-        const target = ids.get(id);
-        if (!target || !accepts(element, name, target) || active.has(target)) return false;
+      element.references = ordered;
+      dropReferences(element, (reference) => {
+        const { name } = reference;
+        const target = targetOf(reference);
+        if (!target || !accepts(element, name, target) || active.has(target)) return true;
         const weight = visit(target);
         const level = weight.level + (drawsTarget(element, name, target) ? 1 : 0);
-        if (level > MAX_LEVELS) return false;
+        if (level > MAX_LEVELS) return true;
         total.level = Math.max(total.level, level);
         if (name === "href") include(weight);
         else if (name === "fill" || name === "stroke") total.cost += total.count * weight.cost;
         else if (name.startsWith("marker")) total.cost += total.points * weight.cost;
         else total.cost += weight.cost;
-        return true;
+        return false;
       });
       active.delete(element);
       known.set(element, total);
@@ -156,15 +197,15 @@ export function limitCopies(
   let cost = measure();
   if (cost - own - images > limit) {
     eachElement(nodes, (element) => {
-      element.references = element.references.filter(
-        ({ name, id }) => !drawsTarget(element, name, ids.get(id)!),
+      dropReferences(element, (reference) =>
+        drawsTarget(element, reference.name, targetOf(reference)!),
       );
     });
     cost = measure();
   }
   if (cost - own - images > limit) {
     eachElement(nodes, (element) => {
-      element.references = [];
+      dropReferences(element, () => true);
     });
     cost = own + images;
   }
@@ -268,9 +309,11 @@ export function printMarkup(nodes: readonly EpubNode[]): string {
     const styles = node.style ? [node.style] : [];
     let props = node.id === undefined ? "" : ` id="${node.id}"`;
     props += node.props;
-    for (const { name, id, styled } of node.references)
-      if (styled) styles.push(`${name}:url(#${id})`);
-      else props += name === "href" ? ` href="#${id}"` : ` ${name}="url(#${id})"`;
+    for (const { name, id, styled, important } of node.references) {
+      const value = id === undefined ? "none" : `url(#${id})`;
+      if (styled) styles.push(`${name}:${value}${important ? "!important" : ""}`);
+      else props += name === "href" ? ` href="#${id}"` : ` ${name}="${value}"`;
+    }
     if (styles.length) props += ` style="${styles.join(";")}"`;
     const tag = node.held ? "epub-element" : node.tag;
     if (node.held) props += ` data-epub-element="${node.tag}"`;

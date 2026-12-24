@@ -1,20 +1,15 @@
 import { useGT } from "gt-react";
 import { HeadphonesIcon, PauseIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
-import { safeId } from "./epubIds";
 import type { EpubNarrationCue } from "./officePreviewProtocol";
-import {
-  documentMember,
-  elementById,
-  isShown,
-  pauseBookMedia,
-  scrollToElement,
-} from "./epubDocument";
+import { isShown } from "./epubDocument";
 
 export function EpubNarration(props: {
   readonly cues: readonly EpubNarrationCue[];
-  readonly frame: RefObject<HTMLIFrameElement | null>;
+  /** Shows which passage is being read, or none. */
+  readonly mark: (anchor: string | undefined) => void;
+  readonly pauseBook: () => void;
 }) {
   const gt = useGT();
   const audio = useRef<HTMLAudioElement>(null);
@@ -23,20 +18,12 @@ export function EpubNarration(props: {
   const active = useRef(false);
   const index = useRef(0);
   const request = useRef(0);
-  const highlight = useRef<Element | null>(null);
+  const highlight = useRef<string | undefined>(undefined);
 
   function mark(cue: EpubNarrationCue | undefined) {
-    const doc = props.frame.current?.contentDocument;
-    const target = cue?.anchor && doc ? elementById(doc, safeId(cue.anchor)) : null;
-    if (target === highlight.current) return;
-    highlight.current?.classList.remove("t3-epub-narration-active");
-    highlight.current = target ?? null;
-    const view = doc && documentMember(doc, "defaultView");
-    if (!target || !view) return;
-    target.classList.add("t3-epub-narration-active");
-    const rect = target.getBoundingClientRect();
-    if (rect.top < 0 || rect.bottom > view.innerHeight)
-      scrollToElement(target, { block: "nearest", inline: "nearest" });
+    if (cue?.anchor === highlight.current) return;
+    highlight.current = cue?.anchor;
+    props.mark(cue?.anchor);
   }
 
   function pause() {
@@ -123,7 +110,6 @@ export function EpubNarration(props: {
       player.removeEventListener("playing", start);
       player.removeEventListener("pause", stop);
       player.pause();
-      highlight.current?.classList.remove("t3-epub-narration-active");
     };
   }, []);
 
@@ -151,7 +137,7 @@ export function EpubNarration(props: {
       <audio
         ref={audio}
         preload="none"
-        onPlay={() => pauseBookMedia(props.frame.current?.contentDocument)}
+        onPlay={props.pauseBook}
         onPause={({ currentTarget: player }) => {
           // Anything else that pauses the audio ends the narration too; the end of a file does not.
           if (active.current && player.paused && !player.ended && !player.error) pause();

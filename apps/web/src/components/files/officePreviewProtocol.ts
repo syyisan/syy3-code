@@ -46,11 +46,15 @@ export type EpubPage = {
   readonly fixed?: { width: number; height: number } | undefined;
   readonly imagePage?: boolean;
   readonly narration?: readonly EpubNarrationCue[];
+  /** The images and media behind the `blob:` addresses, for a frame that cannot read those. */
+  readonly files?: ReadonlyMap<string, Blob>;
 };
 
 export type OfficeWorkerResult =
   | {
       readonly type: "epub";
+      /** The same for the same file wherever it is opened from. */
+      readonly id: string;
       readonly first: number;
       readonly rtl: boolean;
       readonly chapters: readonly { title: string | undefined; linear: boolean }[];

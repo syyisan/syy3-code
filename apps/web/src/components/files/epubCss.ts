@@ -255,7 +255,17 @@ const print = (tokens: readonly Token[]) => tokens.map((token) => token.raw).joi
 export interface DrawingReference {
   readonly name: string;
   readonly id: string;
+  readonly important: boolean;
 }
+/** Any value a rule gives one of the drawing properties; without an `id` it names no drawing. */
+interface DrawingValue {
+  readonly name: string;
+  readonly id: string | undefined;
+  readonly important: boolean;
+}
+const markers = ["marker-start", "marker-mid", "marker-end"];
+/** What the functions that hide an address, or bring one in from elsewhere, are called. */
+const indirect = /^(?:if|src|type|inherit|image|image-set|-webkit-image-set|--.*)$/;
 
 interface Resolver {
   /** Replaces an address; `uses` bounds how many elements can draw it, and 0 allows no drawing. */
@@ -266,7 +276,7 @@ interface Resolver {
 
 async function declaration(
   authored: readonly Token[],
-  options: Resolver & { readonly uses: number; readonly refer: (found: DrawingReference) => void },
+  options: Resolver & { readonly uses: number; readonly refer: (found: DrawingValue) => void },
 ): Promise<{ readonly name: string; readonly css: string | undefined } | undefined> {
   const start = authored.findIndex((token) => !isBlank(token));
   const property = authored[start];
@@ -289,20 +299,28 @@ async function declaration(
   // Substituted text could bring back what is removed here.
   const isIndirect = (token: Token) =>
     token.type === "function" &&
-    (token.value.startsWith("--") ||
-      /^(?:if|src|type|inherit)$/.test(token.value) ||
-      (token.value === "attr" && name !== "content"));
+    (indirect.test(token.value) || (token.value === "attr" && name !== "content"));
   if (value.some(isIndirect) || (custom && urls.length)) return removed;
   if (notInherited.test(name) && names.has("inherit")) return removed;
+  const written = value.filter((token) => !isBlank(token));
+  const important =
+    written.at(-1)?.value.toLowerCase() === "important" && written.at(-2)?.raw === "!";
+  const refer = (id?: string) => {
+    if (drawingProperties.has(name))
+      for (const part of name === "marker" ? markers : [name])
+        options.refer({ name: part, id, important });
+  };
   if (urls.some((token) => token.value.trim().startsWith("#"))) {
-    const [first] = value.filter((token) => !isBlank(token));
-    if (urls.length === 1 && first?.type === "url" && drawingProperties.has(name)) {
-      const id = referenceId(first.value);
-      const parts = name === "marker" ? ["marker-start", "marker-mid", "marker-end"] : [name];
-      for (const part of parts) options.refer({ name: part, id });
-    }
-    return removed;
+    const [first, ...rest] = written;
+    if (urls.length > 1 || first?.type !== "url" || !drawingProperties.has(name)) return removed;
+    refer(referenceId(first.value));
+    if (name !== "fill" && name !== "stroke") return removed;
+    // Without the drawing, a shape shows the color the book names after it, and never black.
+    const color = important ? rest.slice(0, -2) : rest;
+    const shown = color.length ? color.map((token) => token.raw).join("") : "none";
+    return { name, css: `${name}:${shown}${important ? "!important" : ""}` };
   }
+  refer();
   let css = print(authored.slice(0, colon + 1));
   for (const token of value)
     if (token.type === "url") {
@@ -320,19 +338,23 @@ async function declaration(
 export async function rewriteDeclarations(css: string, resolver: Resolver) {
   const references: DrawingReference[] = [];
   const names = new Set<string>();
+  const important = new Set<string>();
   const kept: string[] = [];
   for (const item of parse(css)) {
     if (item.items) continue;
     const result = await declaration(item.tokens, {
       ...resolver,
       uses: 1,
-      refer: (found) => references.push(found),
+      refer: ({ id, ...found }) => {
+        if (id !== undefined) references.push({ ...found, id });
+        if (found.important) important.add(found.name);
+      },
     });
     if (!result) continue;
     names.add(result.name);
     if (result.css !== undefined) kept.push(result.css);
   }
-  return { css: kept.join(";"), references, names };
+  return { css: kept.join(";"), references, names, important };
 }
 
 /** The drawing a presentation attribute refers to, or the text it may keep. */
@@ -346,7 +368,7 @@ export function readPresentation(name: string, value: string) {
   const unsafe = tokens.some(
     (token) =>
       token.type === "bad" ||
-      (token.type === "function" && /^(?:if|src|attr|inherit|--.*)$/.test(token.value)) ||
+      (token.type === "function" && (token.value === "attr" || indirect.test(token.value))) ||
       (token.type === "ident" &&
         (/^context-/i.test(token.value) ||
           (notInherited.test(name) && token.value.toLowerCase() === "inherit"))),
@@ -354,73 +376,167 @@ export function readPresentation(name: string, value: string) {
   return unsafe ? {} : { text: value };
 }
 
-/** Splits a selector list, and names the class, ID or tag that every match of each part must have. */
-function selectors(prelude: readonly Token[]) {
-  const parts: Token[][] = [[]];
+interface Compound {
+  /** How it relates to the part before it. */
+  readonly combinator: " " | ">" | "+" | "~";
+  readonly tag: string;
+  readonly id: string;
+  readonly classes: readonly string[];
+}
+interface Selector {
+  /** The class, ID or tag that every match has. */
+  readonly key: string;
+  /** Its parts from the last to the first, or nothing when it asks for more than names. */
+  readonly parts: readonly Compound[] | undefined;
+  readonly specificity: number;
+}
+
+function selectors(prelude: readonly Token[]): Selector[] {
+  const list: Token[][] = [[]];
   let depth = 0;
   for (const token of prelude) {
     if (token.type === "function" || token.raw === "(" || token.raw === "[") depth++;
-    if (!depth && token.raw === ",") parts.push([]);
+    if (!depth && token.raw === ",") list.push([]);
     else if (token.type !== "comment")
-      parts.at(-1)!.push(depth ? { type: "bad", raw: "", value: "" } : token);
+      list.at(-1)!.push(depth ? { type: "bad", raw: "", value: "" } : token);
     if (token.raw === ")" || token.raw === "]") depth--;
   }
-  return parts.map((part) => {
-    while (part[0]?.type === "space") part.shift();
-    while (part.at(-1)?.type === "space") part.pop();
-    const combinator = part.findLastIndex(
-      (token) => token.type === "space" || /^[>+~]$/.test(token.raw),
-    );
-    const compound = part.slice(combinator + 1);
-    let tag = "";
-    let mark = "";
-    let simple = combinator < 0;
-    for (const [i, token] of compound.entries()) {
-      const before = compound[i - 1]?.raw;
-      if (token.type === "ident" && i === 0) tag = token.value.toLowerCase();
-      else if (token.type === "ident" && before === ".") {
-        if (mark) simple = false;
-        else mark = `.${token.value}`;
-      } else if (token.type === "hash") {
-        if (mark) simple = false;
-        else mark = `#${token.value}`;
-      } else if (token.raw !== "." && !(token.raw === "*" && i === 0)) simple = false;
+  return list.map((authored) => {
+    const parts: (Compound & { classes: string[] })[] = [];
+    let known = true;
+    let unclear = false;
+    let next: Compound["combinator"] | undefined = " ";
+    let last = { combinator: " " as Compound["combinator"], tag: "", id: "", classes: [""] };
+    let specificity = 0;
+    for (let i = 0; i < authored.length; i++) {
+      const token = authored[i]!;
+      const combinator = token.type === "space" ? " " : /^[>+~]$/.test(token.raw) && token.raw;
+      if (combinator) {
+        // A selector cannot start with one, and spaces around another one mean nothing.
+        if (combinator !== " " && (!parts.length || (next && next !== " "))) known = false;
+        if (!next || next === " ") next = combinator as Compound["combinator"];
+        continue;
+      }
+      if (next) {
+        last = { combinator: next, tag: "", id: "", classes: [] };
+        parts.push(last);
+        next = undefined;
+        unclear = false;
+        if (token.type === "ident") {
+          last.tag = token.value.toLowerCase();
+          specificity += 1;
+          continue;
+        }
+        if (token.raw === "*") continue;
+      }
+      const name = authored[i + 1];
+      if (token.raw === "." && name?.type === "ident") {
+        last.classes.push(name.value);
+        specificity += 1_000;
+        i++;
+      } else if (token.type === "hash" && !last.id) {
+        last.id = token.value;
+        specificity += 1_000_000;
+      } else {
+        known = false;
+        if (token.raw === "&" || token.raw === "|") unclear = true;
+      }
     }
-    const unclear = compound.some((token) => token.raw === "&" || token.raw === "|");
-    return { key: unclear ? "" : mark || tag, simple: simple && !unclear, exact: tag + mark };
+    if (next && next !== " ") known = false;
+    const [className] = last.classes;
+    const mark = last.id ? `#${last.id}` : className ? `.${className}` : last.tag;
+    return {
+      key: unclear ? "" : mark,
+      parts: known && parts.length ? parts.toReversed() : undefined,
+      specificity,
+    };
   });
+}
+
+/** An element as selectors see it. */
+export interface StyledElement {
+  readonly tags: readonly string[];
+  readonly classes: readonly string[];
+  readonly id: string | undefined;
+  readonly parent: StyledElement | undefined;
+  /** The element before it with the same parent. */
+  readonly previous: StyledElement | undefined;
+}
+interface DrawingRule extends DrawingValue {
+  readonly parts: readonly Compound[];
+  /** Greater wins, from the first number on. */
+  readonly rank: readonly number[];
+}
+const MAX_MATCH_STEPS = 5_000_000;
+function compareRanks(a: readonly number[], b: readonly number[]) {
+  const i = a.findIndex((rank, at) => rank !== b[at]);
+  return i < 0 ? 0 : a[i]! - b[i]!;
 }
 
 /** What selectors can match in one document, and the drawings its rules give to elements. */
 export class StyleIndex {
   readonly #counts = new Map<string, number>();
-  readonly #references = new Map<string, Map<string, { id: string; order: number }>>();
+  readonly #rules = new Map<string, DrawingRule[]>();
   #order = 0;
+  #steps = 0;
   total = 0;
 
-  add(tags: readonly string[], classes: readonly string[], id: string | undefined) {
+  add(element: StyledElement) {
     this.total++;
-    const keys = [...tags, ...classes.map((name) => `.${name}`), ...(id ? [`#${id}`] : [])];
-    for (const key of new Set(keys)) this.#counts.set(key, (this.#counts.get(key) ?? 0) + 1);
+    for (const key of this.#keys(element)) this.#counts.set(key, (this.#counts.get(key) ?? 0) + 1);
+  }
+  #keys({ tags, classes, id }: StyledElement) {
+    return new Set([...tags, ...classes.map((name) => `.${name}`), ...(id ? [`#${id}`] : [])]);
   }
   count(key: string) {
     return key ? (this.#counts.get(key) ?? 0) : this.total;
   }
-  refer(selector: string, { name, id }: DrawingReference) {
-    const found = this.#references.get(selector) ?? new Map();
-    found.set(name, { id, order: this.#order++ });
-    this.#references.set(selector, found);
+  refer({ key, parts, specificity }: Selector, layered: boolean, value: DrawingValue) {
+    if (!parts) return;
+    const { important } = value;
+    const rules = this.#rules.get(key) ?? [];
+    // Layers give way to other rules, except among important ones.
+    const rank = [Number(important), Number(layered === important), specificity, this.#order++];
+    rules.push({ ...value, parts, rank });
+    this.#rules.set(key, rules);
   }
-  references(tag: string, classes: readonly string[], id: string | undefined) {
-    const found = new Map<string, { id: string; order: number }>();
-    if (!this.#references.size) return found;
-    for (const mark of ["", ...classes.map((name) => `.${name}`), ...(id ? [`#${id}`] : [])])
-      for (const key of mark ? [mark, tag + mark] : ["", tag])
-        for (const [name, reference] of this.#references.get(key) ?? [])
-          if ((found.get(name)?.order ?? -1) < reference.order) found.set(name, reference);
-    return found;
+  #matches(element: StyledElement, parts: readonly Compound[], at = 0): boolean {
+    if (this.#steps++ > MAX_MATCH_STEPS) return false;
+    const { tag, id, classes, combinator } = parts[at]!;
+    if (
+      (tag && !element.tags.includes(tag)) ||
+      (id && element.id !== id) ||
+      !classes.every((name) => element.classes.includes(name))
+    )
+      return false;
+    if (at + 1 === parts.length) return true;
+    const direction = combinator === " " || combinator === ">" ? "parent" : "previous";
+    for (let other = element[direction]; other; other = other[direction]) {
+      if (this.#matches(other, parts, at + 1)) return true;
+      if (combinator === ">" || combinator === "+") return false;
+    }
+    return false;
+  }
+  /** The drawings the winning rules name. A winning rule that names none leaves the CSS to say so. */
+  references(element: StyledElement): DrawingReference[] {
+    if (!this.#rules.size) return [];
+    const winners = new Map<string, DrawingRule>();
+    for (const key of ["", ...this.#keys(element)])
+      for (const rule of this.#rules.get(key) ?? []) {
+        if (this.#steps++ > MAX_MATCH_STEPS) return [];
+        const winner = winners.get(rule.name);
+        const outranked = winner && !(compareRanks(rule.rank, winner.rank) > 0);
+        if (!outranked && this.#matches(element, rule.parts)) winners.set(rule.name, rule);
+      }
+    return [...winners.values()].flatMap(({ name, id, important }) =>
+      id === undefined ? [] : [{ name, id, important }],
+    );
   }
 }
+
+/** Whether a media query holds for every screen. */
+export const coversScreen = (media: string | undefined) =>
+  !media || /^\s*(?:(?:only\s+)?screen|all)?\s*$/i.test(media);
 
 export async function rewriteCss(
   css: string,
@@ -435,9 +551,10 @@ export async function rewriteCss(
   async function write(
     items: readonly Item[],
     uses: number,
-    targets: readonly string[],
+    targets: readonly Selector[],
     applies: boolean,
     insideRule: boolean,
+    layered: boolean,
   ): Promise<string> {
     let result = "";
     let open = false;
@@ -455,7 +572,9 @@ export async function rewriteCss(
           continue;
         }
         if (item.tokens.some((token) => token.type === "url")) continue;
-        const keeps = first.value === "layer";
+        const layer = first.value === "layer";
+        const query = item.tokens.slice(item.tokens.indexOf(first) + 1);
+        const keeps = layer || (first.value === "media" && coversScreen(print(query)));
         const drawn = first.value !== "font-face" && first.value !== "counter-style";
         const block = await write(
           item.items,
@@ -463,6 +582,7 @@ export async function rewriteCss(
           keeps ? targets : [],
           applies && keeps,
           insideRule,
+          layered || layer,
         );
         append(`${print(item.tokens)}{${block}}`);
       } else if (item.items) {
@@ -481,9 +601,10 @@ export async function rewriteCss(
         const block = await write(
           item.items,
           matches,
-          applies && !insideRule ? parts.flatMap((part) => (part.simple ? [part.exact] : [])) : [],
+          applies && !insideRule ? parts : [],
           applies,
           true,
+          layered,
         );
         append(`${prelude.join("")}{${block}}`);
       } else {
@@ -492,7 +613,7 @@ export async function rewriteCss(
           total: uses ? index.total : 0,
           uses,
           refer: (found) => {
-            for (const target of targets) index.refer(target, found);
+            for (const target of targets) index.refer(target, layered, found);
           },
         });
         if (kept?.css !== undefined) append(kept.css, true);
@@ -500,5 +621,5 @@ export async function rewriteCss(
     }
     return result;
   }
-  return write(parse(css), 0, [], options.applies, false);
+  return write(parse(css), 0, [], options.applies, false, false);
 }

@@ -2,7 +2,7 @@ import JSZip from "jszip";
 import { describe, expect, it } from "vite-plus/test";
 
 import { parseXml, type XmlNode } from "./documentPreviewXml";
-import { openEpub } from "./epubPreview";
+import { epubId, openEpub } from "./epubPreview";
 
 const container = () =>
   new JSZip().file(
@@ -533,34 +533,56 @@ describe("openEpub", () => {
   function drawn(markup: string) {
     let total = 0;
     for (const [drawing] of markup.matchAll(/<svg[\s\S]*?<\/svg>/g)) {
-      const root = parseXml(drawing);
-      const ids = new Map<string, XmlNode>();
-      const index = (node: XmlNode) => {
-        if (node.attrs.id !== undefined) ids.set(node.attrs.id, node);
-        node.children.forEach(index);
+      const root = parseXml(drawing.replace(/\r\n?/g, "\n"));
+      type Paint = Record<string, string | undefined>;
+      const ids = new Map<string, { node: XmlNode; around: Paint }>();
+      const references = (node: XmlNode) =>
+        Object.entries(node.attrs).flatMap(([name, value]) =>
+          Array.from(`${name}:${value}`.matchAll(/([\w-]+):(?:url\()?#([^)"]+)/g), (match) => ({
+            name: match[1]!,
+            id: decodeURIComponent(match[2]!),
+          })),
+        );
+      const inherits = /^(?:fill|stroke|marker.*)$/;
+      const paint = (node: XmlNode, around: Paint) => {
+        const own: Paint = { ...around };
+        for (const { name, id } of references(node)) if (inherits.test(name)) own[name] = id;
+        return own;
       };
-      index(root);
-      const count = (node: XmlNode): number => {
-        if (total > 1_000_000) return 0;
+      const index = (node: XmlNode, around: Paint) => {
+        if (node.attrs.id !== undefined) ids.set(node.attrs.id, { node, around });
+        const own = paint(node, around);
+        for (const child of node.children) index(child, own);
+      };
+      index(root, {});
+      // `use` hands its paint on; anything else is painted as the place it stands in says.
+      const count = (node: XmlNode, around: Paint, hidden = true) => {
+        if (total > 1_000_000) return;
+        const tag = node.name.replace(/^.*:/, "");
+        if (hidden && /^(?:pattern|marker|mask|clipPath|symbol)$/.test(tag)) return;
         total++;
-        const own = node.attrs.d?.match(/[a-z]/gi)?.length ?? 0;
-        let below = own;
-        for (const child of node.children) below += count(child);
-        const text = Object.entries(node.attrs).map(([name, value]) => `${name}:${value}`);
-        for (const value of text)
-          for (const [, name, id] of value.matchAll(/([\w-]+):(?:url\()?#([^)"]+)/g)) {
-            const target = ids.get(id!);
-            const times = name!.startsWith("marker") ? below : 1;
-            if (target) for (let i = 0; i < times; i++) count(target);
-          }
-        return below;
+        const own = paint(node, around);
+        for (const child of node.children) count(child, own);
+        for (const { name, id } of references(node)) {
+          const target = inherits.test(name) ? undefined : ids.get(id);
+          if (target) count(target.node, name === "href" ? own : target.around, false);
+        }
+        if (tag !== "path") return;
+        const vertices = node.attrs.d?.match(/[a-z]/gi)?.length ?? 0;
+        for (const [name, id] of Object.entries(own)) {
+          const target = ids.get(id!);
+          if (!target) continue;
+          const times = name.startsWith("marker") ? vertices : 1;
+          for (let i = 0; i < times; i++) count(target.node, target.around, false);
+        }
       };
-      count(root);
+      count(root, {});
     }
     return total;
   }
   const svg = (content: string) =>
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">${content}</svg>`;
+  const drawings = '<linearGradient id="rg"/><clipPath id="c"/><mask id="m"/>';
   const levels = (count: number, level: (previous: string, id: string) => string) =>
     Array.from({ length: count }, (_, i) => level(`l${i}`, `l${i + 1}`)).join("");
   const shape = '<path d="M0 0h1h1h1h1h1h1h1h1h1h1"/>';
@@ -630,6 +652,14 @@ describe("openEpub", () => {
       `<style>${levels(8, (from, to) => `.x{content:"\n} .p${to}{mask:url(#${from})} .y{content:"\n}`)}</style><mask id="l0">${shape}</mask>${levels(8, (_, to) => `<mask id="${to}">${`<path class="p${to}" d="M0 0h1"/>`.repeat(10)}</mask>`)}<path d="M0 0h1" mask="url(#l8)"/>`,
     ],
     [
+      "paint that definitions inherit from around them",
+      `<pattern id="l0" width="1" height="1">${shape.repeat(10)}</pattern>${levels(9, (from, to) => `<g fill="url(#${from})"><pattern id="${to}" width="1" height="1">${shape.repeat(10)}</pattern></g>`)}<path d="M0 0h1" fill="url(#l9)"/>`,
+    ],
+    [
+      "markers that definitions inherit from the page",
+      `<g style="marker:url(#l0)"><g><marker id="l0">${shape}</marker>${levels(9, (from, to) => `<g marker-mid="url(#${from})"><mask id="m${to}"/><marker id="${to}">${shape}</marker></g>`)}</g></g><path d="M0 0h1h1" marker-mid="url(#l9)"/>`,
+    ],
+    [
       "shapes given in styles",
       `<style>.a{d:\\70 ath("M0 0${"h1".repeat(50_000)}")}</style><marker id="m">${shape.repeat(50)}</marker><path class="a" d="M0 0h1" marker-mid="url(#m)"/><path style="d:path('M0 0${"h1".repeat(50_000)}')" d="M0 0h1" marker-mid="url(#m)"/>`,
     ],
@@ -646,8 +676,114 @@ describe("openEpub", () => {
       expect(markup).toContain("<path");
       expect(drawn(markup)).toBeLessThan(110_000);
       expect(markup).not.toMatch(/--l0:|["; ]d:|72l|url\(#[^)]*"/);
+      // An ID or a reference with anything else in it could mean something different to a browser.
+      const ids = Array.from(markup.matchAll(/\sid="([^"]*)"/g), ([, id]) => id!);
+      for (const id of ids) expect(id).toMatch(/^[\w-]+$/);
+      for (const [, id] of markup.matchAll(/(?:url\(|href=")#([^)"]+)/g)) expect(ids).toContain(id);
     }
     expect(`${css}${/<style[\s\S]*<\/style>/.exec(image)?.[0] ?? ""}`).not.toMatch(/url\(#|ath\(/);
+  });
+
+  it("lets definitions inherit gradients but no other drawings", async () => {
+    const definitions = ["pattern", "marker", "mask", "clipPath"];
+    const { html } = await chapter(
+      svg(
+        `<linearGradient id="g"/><pattern id="p"/><marker id="m"/>${definitions
+          .map(
+            (tag) =>
+              `<g class="${tag}" fill="url(#p)" stroke="url(#g)" marker-end="url(#m)"><g fill="url(#p)"><${tag} id="in-${tag}"/></g></g>`,
+          )
+          .join("")}<g fill="url(#p)" marker-end="url(#m)"><path d="M0 0h1"/></g>`,
+      ),
+    );
+    for (const tag of definitions)
+      expect(html).toContain(
+        `<g class="${tag}" fill="none" stroke="url(#g)"><g fill="none"><${tag} id="in-${tag}">`,
+      );
+    expect(html).toContain('<g fill="url(#p)" marker-end="url(#m)"><path');
+  });
+
+  it.each<[string, string, string]>([
+    ["svg .a{fill:url(#rg)}", '<rect class="a"/>', "fill:url(#rg)"],
+    ["@media screen{.a{fill:url(#rg)}}", '<rect class="a"/>', "fill:url(#rg)"],
+    ["@media all{ @media only screen {.a{fill:url(#rg)}}}", '<rect class="a"/>', "fill:url(#rg)"],
+    ["g > .a{clip-path:url(#c)}", '<g><rect class="a"/></g>', "clip-path:url(#c)"],
+    [".f rect.a{mask:url(#m)}", '<g class="f"><g><rect class="b a"/></g></g>', "mask:url(#m)"],
+    ["rect#x.a.b{fill:url(#rg)}", '<rect id="x" class="b a"/>', "fill:url(#rg)"],
+    ["circle ~ g + rect{fill:url(#rg)}", "<circle/><path/><g/><rect/>", "fill:url(#rg)"],
+    [".a{fill:url(#rg)} rect{fill:red}", '<rect class="a"/>', "fill:url(#rg)"],
+    ["rect{fill:url(#rg)!important} .a{fill:red}", '<rect class="a"/>', "fill:url(#rg)!important"],
+    [
+      "rect{fill:url(#rg)!important}",
+      '<rect style="fill:red"/>',
+      "fill:red;fill:url(#rg)!important",
+    ],
+    [".a{fill:url(#rg)} @layer x{#x{fill:red}}", '<rect id="x" class="a"/>', "fill:url(#rg)"],
+  ])("applies the drawing in %s to the element", async (css, content, style) => {
+    const page = await chapter(svg(drawings + content), {}, `<style>${css}</style>`);
+    expect(/<rect[^>]* style="([^"]*)"/.exec(page.html)?.[1]).toBe(style);
+    expect(page.styles?.map((sheet) => sheet.css).join("")).not.toContain("url(");
+  });
+
+  it.each<[string, string]>([
+    ["svg > .a{fill:url(#rg)}", '<g><rect class="a"/></g>'],
+    [".f + .a{fill:url(#rg)}", '<g class="f"/><path/><rect class="a"/>'],
+    ["#x{fill:red} .a{fill:url(#rg)}", '<rect id="x" class="a"/>'],
+    [".a{fill:red!important} .a{fill:url(#rg)}", '<rect class="a"/>'],
+    ["rect{fill:url(#rg)}", '<rect style="fill:red"/>'],
+    ["@layer x{#x{fill:url(#rg)}} .a{fill:red}", '<rect id="x" class="a"/>'],
+    ["@media print{.a{fill:url(#rg)}}", '<rect class="a"/>'],
+  ])("leaves the element alone when %s does not win", async (css, content) => {
+    const { html } = await chapter(svg(drawings + content), {}, `<style>${css}</style>`);
+    expect(html).toContain("<rect");
+    expect(html).not.toContain("url(");
+  });
+
+  it("shows no black shape for a drawing it cannot give to an element", async () => {
+    const { html, styles } = await chapter(
+      svg(`${drawings}<rect class="a" fill="url(#missing)" style="stroke:url(#c)"/>`),
+      {},
+      `<style>.a:first-child{fill:url(#rg)}.a:hover{stroke:url(#rg) red}
+        @media (min-width:1px){.a{fill:url(#rg)!important}}</style>`,
+    );
+    const css = styles?.map((sheet) => sheet.css).join("") ?? "";
+    expect(css).toContain(".a:first-child{fill:none}");
+    expect(css).toContain(".a:hover{stroke:red}");
+    expect(css).toContain("@media (min-width:1px){.a{fill:none!important}}");
+    expect(html).toMatch(/ fill="none" style="(?:stroke:none;?)+"/);
+  });
+
+  it("matches selectors in a bounded number of steps", async () => {
+    const css = Array.from(
+      { length: 4_000 },
+      (_, i) => `${"g ".repeat(30)}.x${i} rect{fill:url(#rg)}`,
+    ).join("");
+    const { styles } = await chapter(
+      svg(`${"<g>".repeat(60)}${"<rect/>".repeat(4_000)}${"</g>".repeat(60)}`),
+      {},
+      `<style>${css}</style>`,
+    );
+    expect(styles?.[0]?.css).toContain("fill:none");
+  });
+
+  it("knows a book again by its content, not by where it came from", async () => {
+    const bytes = (text: string) =>
+      oneChapter()
+        .file("one.xhtml", text, { date: new Date(0) })
+        .generateAsync({ type: "arraybuffer" });
+    const first = await bytes("<html/>");
+    expect(epubId(first.slice(0))).toBe(epubId(first));
+    expect(epubId(await bytes("<html><body/></html>"))).not.toBe(epubId(first));
+  });
+
+  it("removes addresses that image functions take as strings", async () => {
+    const { html, styles } = await chapter(
+      `<p style='background:image-set("https://a.test/1" 1x)'>a</p><p style='background:-webkit-image-set("https://a.test/2" 1x)'>b</p>`,
+      {},
+      `<style>p{background:IMAGE-SET("https://a.test/3" 1x);color:red} b{content:-webkit-image-set("https://a.test/4" 1x)}</style>`,
+    );
+    expect(html + JSON.stringify(styles)).not.toContain("a.test");
+    expect(JSON.stringify(styles)).toContain("color:red");
   });
 
   it("leaves out references that lead through too many others or back to themselves", async () => {

@@ -78,11 +78,12 @@ async function handle(input: OfficeWorkerRequest) {
     return;
   }
   if (input.kind === "epub") {
-    const { openEpub } = await import("./epubPreview");
+    const { epubId, openEpub } = await import("./epubPreview");
+    const id = epubId(input.bytes);
     const { archive } = await boundedArchive(input);
     const { page, ...book } = await openEpub(archive);
     epub = { page, ...book };
-    reply({ type: "epub", ...book });
+    reply({ type: "epub", id, ...book });
     return;
   }
   const { openDocument, openNotebook, openRtf } = await import("./extendedDocumentPreview");

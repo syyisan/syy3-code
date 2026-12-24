@@ -18,12 +18,14 @@ import {
 import { officeXmlDecoder } from "./officeArchive";
 import { externalUrl } from "./office/links";
 import {
+  coversScreen,
   cssUnescape,
   isDrawingProperty,
   readPresentation,
   rewriteCss,
   rewriteDeclarations,
   StyleIndex,
+  type StyledElement,
 } from "./epubCss";
 import { referenceId, safeId } from "./epubIds";
 import {
@@ -582,9 +584,13 @@ function svgViewport(node: XmlNode) {
 // How many elements the references of one chapter, with its SVG images, may add to what it holds.
 const MAX_COPIES = 100_000;
 
+interface DocumentStyles {
+  readonly index: StyleIndex;
+  readonly elements: ReadonlyMap<XmlNode, StyledElement>;
+}
 interface SourceDocument {
   readonly path: string;
-  readonly styles: StyleIndex;
+  readonly styles: DocumentStyles;
 }
 const classNames = (node: XmlNode) => node.attrs.class?.split(/[ \t\n\r\f]+/).filter(Boolean) ?? [];
 // Elements the sanitizer or the HTML parser can make from an authored one.
@@ -595,19 +601,35 @@ const derivedTags: Record<string, readonly string[]> = {
   col: ["colgroup"],
   mfenced: ["mrow", "mo"],
 };
-function indexStyles(root: XmlNode) {
-  const styles = new StyleIndex();
+function indexStyles(root: XmlNode): DocumentStyles {
+  const index = new StyleIndex();
+  const elements = new Map<XmlNode, StyledElement>();
+  function add(node: XmlNode, parent?: StyledElement, previous?: StyledElement) {
+    const tag = tagName(node).toLowerCase();
+    const element = {
+      tags: [tag, ...(derivedTags[tag] ?? [])],
+      classes: classNames(node),
+      id: node.attrs.id,
+      parent,
+      previous,
+    };
+    index.add(element);
+    elements.set(node, element);
+    return element;
+  }
+  add(root);
   const pending = [root];
   for (let node = pending.pop(); node; node = pending.pop()) {
-    if (node.name === "#text") continue;
-    const tag = tagName(node).toLowerCase();
-    styles.add([tag, ...(derivedTags[tag] ?? [])], classNames(node), node.attrs.id);
-    for (const child of node.children) pending.push(child);
+    const parent = elements.get(node);
+    let previous: StyledElement | undefined;
+    for (const child of node.children) {
+      if (child.name === "#text") continue;
+      previous = add(child, parent, previous);
+      pending.push(child);
+    }
   }
-  return styles;
+  return { index, elements };
 }
-const coversScreen = (media: string | undefined) =>
-  !media || /^\s*(?:all|screen)?\s*$/i.test(media);
 const idLists = new Set(["aria-labelledby", "aria-describedby", "headers", "for", "list"]);
 
 function toBase64(bytes: Uint8Array & { toBase64?: () => string }) {
@@ -620,6 +642,10 @@ function toBase64(bytes: Uint8Array & { toBase64?: () => string }) {
 
 const idpfObfuscation = "http://www.idpf.org/2008/embedding";
 const adobeObfuscation = "http://ns.adobe.com/pdf/enc#RC";
+
+/** A ZIP file ends with its directory, which has the name, size and checksum of every entry. */
+export const epubId = (bytes: ArrayBuffer) =>
+  `${bytes.byteLength}-${toBase64(sha1(new Uint8Array(bytes).slice(-256 * 1024)))}`;
 
 export async function openEpub(archive: JSZip) {
   if (archive.file("META-INF/license.lcpl")) throw new PreviewError({ code: "epub-drm" });
@@ -842,6 +868,7 @@ export async function openEpub(archive: JSZip) {
     const svgWeights = new Map<string, number>();
     const resources = new Map<string, string>();
     const assets: string[] = [];
+    const files = new Map<string, Blob>();
     let imagePageSize: EpubPage["fixed"];
     let linkBase: string | undefined;
 
@@ -856,8 +883,10 @@ export async function openEpub(archive: JSZip) {
       resourceSize += bytes.length;
       // SVG images need self-contained assets. The desktop font policy also allows data fonts.
       if (svgDepth || mime.startsWith("font/")) return `data:${mime};base64,${toBase64(bytes)}`;
-      const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      const file = new Blob([bytes], { type: mime });
+      const url = URL.createObjectURL(file);
       assets.push(url);
+      files.set(url, file);
       return url;
     }
     // Repeating one inlined font or image could still multiply it, so its copies share a budget.
@@ -1079,7 +1108,7 @@ export async function openEpub(archive: JSZip) {
     ) {
       return bounded(
         await rewriteCss(css, {
-          index: styles,
+          index: styles.index,
           applies: coversScreen(media),
           resolve: async (href, uses) => {
             const url = await cssAsset(href, base, uses);
@@ -1180,14 +1209,21 @@ export async function openEpub(archive: JSZip) {
       }
       if (!rawAttrs.lang) props += attr("lang", rawAttrs["xml:lang"]);
       const inline = await rewriteDeclarations(rawAttrs.style ?? "", {
-        total: styles.total,
+        total: styles.index.total,
         resolve: (href, uses) => cssAsset(href, base, uses),
       });
       for (const reference of inline.references) references.push({ ...reference, styled: true });
-      const matched = styles.references(tagName(node).toLowerCase(), classNames(node), rawAttrs.id);
-      for (const [name, { id }] of matched)
-        if (!inline.names.has(name) && !(name.startsWith("marker") && inline.names.has("marker")))
-          references.push({ name, id, styled: true });
+      const element = styles.elements.get(node);
+      for (const found of element ? styles.index.references(element) : []) {
+        const { name } = found;
+        const same = (names: ReadonlySet<string>) =>
+          names.has(name) || (name.startsWith("marker") && names.has("marker"));
+        if (found.important ? same(inline.important) : same(inline.names)) continue;
+        // An important rule wins over the element's own style.
+        const own = references.findIndex((reference) => reference.name === name);
+        if (own >= 0) references.splice(own, 1);
+        references.push({ ...found, styled: true });
+      }
       const keys = Object.keys(rawAttrs)
         .filter((key) => !commonAttrSet.has(key) && order.has(key))
         .sort((a, b) => order.get(a)! - order.get(b)!);
@@ -1516,7 +1552,7 @@ export async function openEpub(archive: JSZip) {
     try {
       const page = await renderPage();
       const cues = await narration();
-      return { ...page, ...(cues.length ? { narration: cues } : {}), assets };
+      return { ...page, ...(cues.length ? { narration: cues } : {}), files, assets };
     } catch (cause) {
       for (const url of assets) URL.revokeObjectURL(url);
       throw cause;
