@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vite-plus/test";
+import { formatHeadlessServeOutput } from "@t3tools/shared/pairingOutput";
 import { rememberPrivateNames, setBroadcastMask, startBroadcastMask } from "~/broadcastMask";
 import { maskBroadcastText } from "./useBroadcastMode";
 
@@ -110,4 +111,28 @@ it("redacts tooltips and placeholders the browser draws, and puts them back", as
   stop?.();
   expect(field.title).toBe("/home/alice/other");
   expect(field.placeholder).toBe("demo@example.org");
+});
+
+it("covers the code and links a pairing command left in a conversation", async () => {
+  const output = formatHeadlessServeOutput({
+    connectionString: "http://192.0.2.7:3773",
+    token: "ABCDEFGH2345",
+    pairingUrl: "http://192.0.2.7:3773/pair#token=ABCDEFGH2345",
+  });
+  const pre = document.createElement("pre");
+  pre.innerHTML = "<code></code>";
+  pre.firstElementChild!.textContent = output;
+  document.body.append(pre);
+  using _pre = { [Symbol.dispose]: () => pre.remove() };
+  const stop = maskBroadcastText(document);
+  using _mask = { [Symbol.dispose]: () => stop?.() };
+  await vi.waitFor(() => {
+    let shown = output;
+    const ranges = Array.from(CSS.highlights.get("broadcast") ?? []);
+    for (const range of ranges.toSorted((a, b) => b.startOffset - a.startOffset)) {
+      shown = shown.slice(0, range.startOffset) + shown.slice(range.endOffset);
+    }
+    expect(shown).toContain("App link: \n");
+    expect(shown).not.toMatch(/[▀▄█]|192|ABCD|pairingUrl/);
+  });
 });

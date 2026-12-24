@@ -14016,5 +14016,7 @@
   "2f7254c76e87ea0b": "Broadcast Mode: Toggle",
   "8a5b3b3f16cddfd0": "Turn on broadcast mode",
   "5b413206473938d2": "streaming screen sharing privacy secrets",
-  "763177f6c5ba29fc": "Hide emails, account, machine and home folder names, IP addresses, pairing details, costs and API keys on screen. Some details may still be visible. Sent and copied text stays unchanged."
+  "763177f6c5ba29fc": "Hide emails, account, machine and home folder names, IP addresses, pairing details, costs and API keys on screen. Some details may still be visible. Sent and copied text stays unchanged.",
+  "b80c7e9a50e2e5ab": "Hidden by broadcast mode",
+  "4e1df6d9ca73d94f": "Broadcast mode hides who these are. Turn it off to revoke access."
 }

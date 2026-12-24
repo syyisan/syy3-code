@@ -171,6 +171,7 @@ export function McpSignInAction({
                   <Input
                     // Browsers can hide `http://`, which the environment adds back.
                     inputMode="url"
+                    data-broadcast-field
                     autoComplete="off"
                     spellCheck={false}
                     value={callbackUrl}

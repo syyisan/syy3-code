@@ -12,28 +12,47 @@ import {
  * and notifications. Free of settings and connection imports, so any of them can use it.
  */
 
-// Values whose shape gives them away, in either letter case.
-const SHAPES = new RegExp(
-  [
-    /[\w.+%-]{1,64}@[\w.-]+\.[a-z]{2,}/,
-    /\b(?:\d{1,3}\.){3}\d{1,3}\b/,
-    /(?:[\da-f]{0,4}:){3,7}[\da-f]{0,4}|[\da-f]{0,4}::[\da-f]{1,4}\b/,
-    // Names only a private network resolves. `.env.local` and `app.local.json` are files.
-    /\b[\w-]+(?:\.[\w-]+)*\.ts\.net\b/,
-    /(?<![\w./\\-])[\w-]+(?:\.[\w-]+)*\.(?:local|lan|internal|home\.arpa)(?![\w-]|\.\w)/,
-    /(?<=:\/\/)[\w-]+(?:\.[\w-]+)*\.(?:local|lan|internal|home\.arpa)(?![\w-]|\.\w)/,
-    // Shell prompts: `user@host:~`, `user@host:/path` and `[user@host dir]$`.
-    /\b[a-z_][\w.-]{0,63}@[a-z][\w.-]{0,253}(?=:[~/])/,
-    /(?<=\[)[a-z_][\w.-]{0,63}@[a-z][\w.-]{0,253}(?=\s[^\]\n]{0,256}\][$#])/,
-    /\b(?:sk[-_]|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|xai-|gsk_|AIza|AKIA|ASIA|npm_|hf_)[\w-]{8,}/,
-    /\beyJ[\w-]{8,}(?:\.[\w-]+){0,2}/,
-    /\b(?:bearer\s+|[\w-]{0,64}(?:api[_-]?key|token|password|secret)\b["']?\s*[:=]\s*["']?)[\w.+/%=~-]{6,}/,
-    /(?:US\$|[$€£¥])\s?\d[\d,.\u00a0\u202f]*(?:[KMB]\b)?|\b\d[\d,.\u00a0\u202f]{0,32}\s?(?:US\$|\$US\b|[$€£¥]|USD\b)/,
-  ]
-    .map((pattern) => pattern.source)
-    .join("|"),
-  "gi",
-);
+// What a secret's name or a sign-in scheme is followed by. Types and placeholders in code are no value.
+const VALUE =
+  /(?!(?:string|number|boolean|unknown|undefined|object|buffer|symbol|required|optional|redacted|process\.env)(?![\w+/%=~-]))[\w.+/%=~-]{6,}/
+    .source;
+
+// Values whose shape gives them away, in either letter case. Any page text runs through these, so
+// every repeat that can be retried from many places has a limit: a long line must stay linear.
+const PRIVATE_SHAPES: ReadonlyArray<RegExp> = [
+  // Links that pair a device, whole: their address is encoded inside.
+  /\b[a-z][a-z\d+.-]{0,31}:\/\/pair\/?\?[^\s"'<>`]+/,
+  /\bpairingUrl(?:=|%3D)[^\s"'<>`]+/,
+  // `user:password@` and `token@` in front of a URL's host. Everyone's Git user is `git`.
+  /(?<=:\/\/)(?!git@)[^\s/@?#"'<>`]{1,512}@/,
+  /[\w.+%-]{1,64}(?:@|%40)[\w.-]{1,253}\.[a-z]{2,63}/,
+  /(?:(?<!\w)|(?<=%[\da-f]{2}))(?:\d{1,3}\.){3}\d{1,3}\b/,
+  // IPv6 in full or with `::`. Times (`10:11:12:`) and paths in code (`std::add`) are neither.
+  /(?<!\w)(?:[\da-f]{1,4}:){7}[\da-f]{1,4}(?!\w)/,
+  /(?<!\w)(?=[a-f:]{0,40}\d)(?:[\da-f]{1,4}(?::[\da-f]{1,4}){0,6})?::(?:[\da-f]{1,4}(?::[\da-f]{1,4}){0,6})?(?!\w|:[\da-f:])/,
+  // Network card addresses.
+  /(?<![\w:])(?:[\da-f]{2}:){5}[\da-f]{2}(?![\w:])/,
+  // Names only a private network resolves. `.env.local` and `app.local.json` are files.
+  /(?<![\w.-])[\w-]{1,63}(?:\.[\w-]{1,63}){0,8}\.ts\.net\b/,
+  /(?:(?<![\w./\\-])|(?<=:\/\/))[\w-]{1,63}(?:\.[\w-]{1,63}){0,8}\.(?:local|lan|internal|home\.arpa)(?![\w-]|\.\w)/,
+  // Shell prompts: `user@host:~`, `user@host:/path` and `[user@host dir]$`.
+  /\b[a-z_][\w.-]{0,63}@[a-z][\w.-]{0,253}(?=:[~/])/,
+  /(?<=\[)[a-z_][\w.-]{0,63}@[a-z][\w.-]{0,253}(?=\s[^\]\n]{0,256}\][$#])/,
+  /\b(?:sk[-_]|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|xai-|gsk_|AIza|AKIA|ASIA|npm_|hf_)[\w-]{8,}/,
+  /\beyJ[\w-]{8,}(?:\.[\w-]+){0,2}/,
+  /\bbearer\s{1,8}[\w.+/%=~-]{6,}/,
+  new RegExp(
+    `authorization["']?\\s{0,8}[:=]\\s{0,8}["']?(?:basic|bearer|digest|token)\\s{1,8}${VALUE}`,
+  ),
+  new RegExp(
+    `(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|secret[_-]?key|private[_-]?key|token|password|passwd|passphrase|secret|pairing[ _-]?code)["']?\\s{0,8}(?:[:=]|%3[AD])\\s{0,8}["']?${VALUE}`,
+  ),
+  // `$1` and `$10` are a regular expression's groups or a script's arguments.
+  /\$\s?(?:\d+(?:[,.\u00a0\u202f]\d+)+(?:[KMB]\b)?|\d{3,}(?:[KMB]\b)?|\d{1,2}[KMB]\b)/,
+  /(?:US\$|[€£¥])\s?\d[\d,.\u00a0\u202f]*(?:[KMB]\b)?/,
+  /(?<![\w$.,])\d[\d,.\u00a0\u202f]{0,32}\s?(?:US\$|\$US\b|\$(?![\w{(])|[€£¥]|USD\b)/,
+];
+const SHAPES = new RegExp(PRIVATE_SHAPES.map((pattern) => pattern.source).join("|"), "gi");
 
 // The user name in a home folder's path. Case matters (`/users/42` is an API route), and a `home`
 // inside a project (`src/home/page.tsx`) is no home folder. Windows names may contain spaces.
@@ -45,16 +64,33 @@ const StoredNames = Schema.Array(Schema.String);
 
 /** Too common, or too public, to say anything about the user. */
 const PUBLIC_NAMES = new Set(
-  ["localhost", "root", "user", "home", ...Object.values(PROVIDER_DISPLAY_NAMES)].map((name) =>
-    name?.toLowerCase(),
+  [
+    "localhost",
+    "root",
+    "user",
+    "home",
+    "git",
+    "admin",
+    "ubuntu",
+    "debian",
+    "ec2-user",
+    ...Object.values(PROVIDER_DISPLAY_NAMES),
+  ].map((name) => name?.toLowerCase()),
+);
+/** First labels that say what a host does. Hiding them would hide ordinary words. */
+const COMMON_LABELS = new Set(
+  "api app apps auth backend chat cloud code data demo dev git host http https login mail main proxy server ssh staging test web work www".split(
+    " ",
   ),
 );
+const PUBLIC_HOST =
+  /(?:^|\.)(?:github\.com|gitlab\.com|bitbucket\.org|codeberg\.org|dev\.azure\.com|visualstudio\.com|openai\.com|chatgpt\.com|anthropic\.com|claude\.ai|googleapis\.com|google\.com|openrouter\.ai)$/i;
 const MIN_NAME_LENGTH = 3;
 
 let broadcasting = false;
 let keepsNames = false;
 let namePattern: RegExp | null = null;
-// Only ever grows: a machine that disconnects or is renamed stays on screen in older messages.
+// Only grows while the mode is on: a machine that disconnects or is renamed stays on screen in older messages.
 const names = new Set<string>();
 const listeners = new Set<() => void>();
 
@@ -92,24 +128,40 @@ function storeNames() {
   }
 }
 
-/** A host as it is written, in lower case as URLs write it, and its first label alone. */
+/** Whether everyone uses this host, so its name says nothing about the user. */
+export const isPublicHost = (host: string): boolean => PUBLIC_HOST.test(host);
+
+/** A host as it is written, and in lower case as URLs write it. */
+export function fullHostNames(host: string | null | undefined): ReadonlyArray<string> {
+  // An address is hidden by its shape.
+  if (!host || /^[\d.]+$|:/.test(host) || isPublicHost(host)) return [];
+  return [host, host.toLowerCase()];
+}
+
+/** A machine of the user's own: its first label alone is its name too. */
 export function hostNames(host: string | null | undefined): ReadonlyArray<string> {
-  // An address is hidden by its shape, and its first number names nothing.
-  if (!host || /^[\d.]+$|:/.test(host)) return [];
-  const first = host.split(".", 1)[0]!;
-  return [host, host.toLowerCase(), first, first.toLowerCase()];
+  const full = fullHostNames(host);
+  const first = full[0]?.split(".", 1)[0];
+  if (first === undefined || COMMON_LABELS.has(first.toLowerCase())) return full;
+  return [...full, first, first.toLowerCase()];
 }
 
-export function urlHostNames(url: string | null | undefined): ReadonlyArray<string> {
-  if (!url || !URL.canParse(url)) return [];
-  return hostNames(new URL(url).hostname);
-}
+const urlHostname = (url: string | null | undefined): string | null =>
+  url && URL.canParse(url) ? new URL(url).hostname : null;
 
-/** Names of this user's machines, accounts and folders, hidden wherever they appear. */
+export const urlHostNames = (url: string | null | undefined) => hostNames(urlHostname(url));
+
+/** A service's address, such as an API's: `api.example.com` must not hide every `api`. */
+export const urlFullHostNames = (url: string | null | undefined) => fullHostNames(urlHostname(url));
+
+/**
+ * Names of this user's machines, accounts and folders, hidden wherever they appear. Forgotten when
+ * the mode is turned off, so whoever knows names hands them over again when it is turned on.
+ */
 export function rememberPrivateNames(values: Iterable<string | null | undefined>): void {
-  if (!addNames(values)) return;
+  if (!broadcasting || !addNames(values)) return;
   if (keepsNames) storeNames();
-  if (broadcasting) notify();
+  notify();
 }
 
 /** Hides from here on, with the names an earlier session stored while it was hiding. */
@@ -132,6 +184,8 @@ export function setBroadcastMask(enabled: boolean): void {
   if (enabled) {
     storeNames();
   } else {
+    names.clear();
+    namePattern = null;
     try {
       removeLocalStorageItem(NAMES_STORAGE_KEY);
     } catch {
@@ -158,9 +212,50 @@ export interface PrivateRange {
   readonly end: number;
 }
 
+/**
+ * QR codes drawn with block characters, as `syy3code pair` prints them, line by line. One line is
+ * enough to tell: it can scroll in alone, and lines seen one after another make up the code. Its
+ * neighbours made of the same characters belong to it, such as the short end of a wrapped line.
+ */
+export function qrRanges(text: string): ReadonlyArray<PrivateRange> {
+  if (!/[▀▄█]/.test(text)) return [];
+  const lines: Array<{ start: number; end: number; code: boolean } | null> = [];
+  let offset = 0;
+  for (const line of text.split("\n")) {
+    const drawn = /[▀▄█](?:[▀▄█ \u00a0]*[▀▄█])?/g;
+    let longest: RegExpExecArray | null = null;
+    for (const match of line.matchAll(drawn)) {
+      if (longest === null || match[0].length > longest[0].length) longest = match;
+    }
+    if (longest === null) lines.push(null);
+    else {
+      let changes = 0;
+      for (let index = 1; index < longest[0].length; index += 1) {
+        if (longest[0][index] !== longest[0][index - 1]) changes += 1;
+      }
+      const start = offset + longest.index;
+      // A progress bar or a border repeats one character.
+      const code = longest[0].length >= 15 && changes >= 5;
+      lines.push({ start, end: start + longest[0].length, code });
+    }
+    offset += line.length + 1;
+  }
+  const spread = (index: number, step: 1 | -1) => {
+    for (let next = index + step; lines[next] && !lines[next]!.code; next += step) {
+      lines[next]!.code = true;
+    }
+  };
+  for (const [index, line] of lines.entries()) {
+    if (!line?.code) continue;
+    spread(index, -1);
+    spread(index, 1);
+  }
+  return lines.flatMap((line) => (line?.code ? [{ start: line.start, end: line.end }] : []));
+}
+
 /** The parts of `text` to hide, in order and without overlaps, whatever the mode is. */
 export function privateRanges(text: string): ReadonlyArray<PrivateRange> {
-  const found: Array<{ start: number; end: number }> = [];
+  const found = qrRanges(text).map((range) => ({ ...range }));
   for (const pattern of [SHAPES, HOME_FOLDER, namePattern]) {
     if (pattern === null) continue;
     for (const match of text.matchAll(pattern)) {

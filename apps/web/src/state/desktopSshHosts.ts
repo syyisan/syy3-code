@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 import { Atom } from "effect/reactivity";
 import { msg } from "gt-react";
 
-import { hostNames, rememberPrivateNames } from "../broadcastMask";
+import { fullHostNames, isPublicHost, rememberPrivateNames } from "../broadcastMask";
 import { m } from "../i18n/messages";
 
 type DesktopSshDiscoveryBridge = Pick<DesktopBridge, "discoverSshHosts">;
@@ -51,6 +51,14 @@ class DesktopSshDiscoveryError extends Schema.TaggedError<DesktopSshDiscoveryErr
   }
 }
 
+let discoveredHosts: ReadonlyArray<DesktopDiscoveredSshHost> = [];
+
+/** What broadcast mode hides of the SSH hosts found so far. Many are services, not machines. */
+export const discoveredSshNames = () =>
+  discoveredHosts.flatMap(({ alias, hostname, username }) =>
+    isPublicHost(hostname) ? [] : [...fullHostNames(alias), ...fullHostNames(hostname), username],
+  );
+
 function getDesktopSshDiscoveryBridge(): DesktopSshDiscoveryBridge | undefined {
   return typeof window === "undefined" ? undefined : window.desktopBridge;
 }
@@ -65,13 +73,8 @@ function createDesktopSshHostsStateAtom(getBridge: () => DesktopSshDiscoveryBrid
       try: (): Promise<ReadonlyArray<DesktopDiscoveredSshHost>> => bridge.discoverSshHosts(),
       catch: (cause) => new DesktopSshDiscoveryError({ cause }),
     });
-    rememberPrivateNames(
-      hosts.flatMap(({ alias, hostname, username }) => [
-        ...hostNames(alias),
-        ...hostNames(hostname),
-        username,
-      ]),
-    );
+    discoveredHosts = hosts;
+    rememberPrivateNames(discoveredSshNames());
     return hosts;
   });
 

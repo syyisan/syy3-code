@@ -14012,5 +14012,7 @@
   "2f7254c76e87ea0b": "Sändningsläge: Växla",
   "8a5b3b3f16cddfd0": "Slå på sändningsläget",
   "5b413206473938d2": "strömning skärmdelning integritet hemligheter",
-  "763177f6c5ba29fc": "Dölj e-postadresser, namn på konton, datorer och hemmappar, IP-adresser, parkopplingsuppgifter, kostnader och API-nycklar på skärmen. Vissa uppgifter kan fortfarande synas. Text som skickas och kopieras förblir oförändrad."
+  "763177f6c5ba29fc": "Dölj e-postadresser, namn på konton, datorer och hemmappar, IP-adresser, parkopplingsuppgifter, kostnader och API-nycklar på skärmen. Vissa uppgifter kan fortfarande synas. Text som skickas och kopieras förblir oförändrad.",
+  "b80c7e9a50e2e5ab": "Dolt av sändningsläget",
+  "4e1df6d9ca73d94f": "Sändningsläget döljer vilka dessa är. Stäng av det för att återkalla åtkomst."
 }

@@ -14004,5 +14004,7 @@
   "2f7254c76e87ea0b": "Mode diffusion : Basculer",
   "8a5b3b3f16cddfd0": "Activer le mode diffusion",
   "5b413206473938d2": "streaming partage écran confidentialité secrets",
-  "763177f6c5ba29fc": "Masquer à l’écran les adresses e-mail, les noms de comptes, de machines et de dossiers personnels, les adresses IP, les informations d’association, les coûts et les clés API. Certaines informations peuvent rester visibles. Le texte envoyé et copié reste inchangé."
+  "763177f6c5ba29fc": "Masquer à l’écran les adresses e-mail, les noms de comptes, de machines et de dossiers personnels, les adresses IP, les informations d’association, les coûts et les clés API. Certaines informations peuvent rester visibles. Le texte envoyé et copié reste inchangé.",
+  "b80c7e9a50e2e5ab": "Masqué par le mode diffusion",
+  "4e1df6d9ca73d94f": "Le mode diffusion masque de qui il s’agit. Désactivez-le pour révoquer l’accès."
 }

@@ -25,7 +25,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 
-import { useBroadcastModeEnabled } from "../../hooks/useBroadcastMode";
+import { useBroadcastModeEnabled, useBroadcastModeShown } from "../../hooks/useBroadcastMode";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { cn } from "../../lib/utils";
 import { formatElapsedDurationLabel, formatExpiresInLabel } from "../../timestampFormat";
@@ -919,9 +919,17 @@ export const PairingClientsList = memo(function PairingClientsList({
   serverIdentityKey,
 }: PairingClientsListProps) {
   const broadcasting = useBroadcastModeEnabled();
+  const broadcastModeShown = useBroadcastModeShown();
   const canRevokeRow = canRevoke && !broadcasting;
   return (
     <>
+      {broadcastModeShown && canRevoke && (pairingLinks.length > 0 || clientSessions.length > 0) ? (
+        <div className={ITEM_ROW_CLASSNAME}>
+          <p className="text-xs text-muted-foreground">
+            <T>Broadcast mode hides who these are. Turn it off to revoke access.</T>
+          </p>
+        </div>
+      ) : null}
       {pairingLinks.map((pairingLink) => (
         <PairingLinkListRow
           key={pairingLink.id}

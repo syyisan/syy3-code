@@ -1,3 +1,4 @@
+import { useBroadcastModeShown } from "~/hooks/useBroadcastMode";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useCloudAuth as useAuth } from "../../cloud/managedAuth";
 import { Link } from "@tanstack/react-router";
@@ -157,7 +158,7 @@ function BoringSidebarMultilineRow() {
 
 function BroadcastModeRow() {
   const searchableSetting = useSearchableSetting();
-  const settings = useScopedSettings();
+  const broadcastMode = useBroadcastModeShown();
   const updateSettings = useUpdateScopedSettings();
   const gt = useGT();
   return (
@@ -169,7 +170,7 @@ function BroadcastModeRow() {
       )}
       control={
         <Switch
-          checked={settings.broadcastMode}
+          checked={broadcastMode}
           onCheckedChange={(broadcastMode) => updateSettings({ broadcastMode })}
           aria-label={searchableSetting("broadcast-mode").title}
         />

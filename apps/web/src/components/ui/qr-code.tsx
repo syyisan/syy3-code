@@ -1,4 +1,7 @@
+import { T } from "gt-react";
 import { memo } from "react";
+import { useBroadcastModeEnabled } from "~/hooks/useBroadcastMode";
+import { cn } from "~/lib/utils";
 import { QrCode } from "@t3tools/shared/qrCode";
 
 type QRCodeSvgProps = {
@@ -59,12 +62,25 @@ export const QRCodeSvg = memo(function QRCodeSvg({
   foregroundColor = "#000",
   backgroundColor = "#fff",
 }: QRCodeSvgProps) {
+  const broadcasting = useBroadcastModeEnabled();
+  if (broadcasting) {
+    return (
+      <div
+        className={cn(
+          "grid place-items-center rounded-md bg-muted p-2 text-center text-xs text-muted-foreground",
+          className,
+        )}
+        style={{ width: size, height: size }}
+      >
+        <T>Hidden by broadcast mode</T>
+      </div>
+    );
+  }
   const qrCode = QrCode.encodeText(value, ERROR_CORRECTION_LEVELS[level]);
   const viewBoxSize = qrCode.size + marginSize * 2;
 
   return (
     <svg
-      data-broadcast-private
       xmlns="http://www.w3.org/2000/svg"
       viewBox={`0 0 ${viewBoxSize} ${viewBoxSize}`}
       width={size}

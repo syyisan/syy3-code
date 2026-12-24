@@ -462,6 +462,7 @@ export function ProviderAuthenticationSection({
                   <Input
                     size="sm"
                     type={field.secret ? "password" : "text"}
+                    data-broadcast-field
                     autoComplete="off"
                     value={values[field.name] ?? ""}
                     disabled={disabled}
@@ -502,6 +503,7 @@ export function ProviderAuthenticationSection({
                 <Input
                   size="sm"
                   id={`provider-callback-${instanceId}`}
+                  data-broadcast-field
                   type="url"
                   autoComplete="off"
                   value={values.callback ?? ""}

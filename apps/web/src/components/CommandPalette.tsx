@@ -135,6 +135,7 @@ import {
   promptLinkRepositoryOf,
 } from "./promptLinks/copyPromptLink";
 import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
+import { useBroadcastModeShown } from "../hooks/useBroadcastMode";
 import { toggleBroadcastMode } from "../shortcuts/broadcastModeCommand";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
@@ -546,7 +547,7 @@ function OpenCommandPaletteDialog(props: {
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
   const addProjectAtPath = useAddProjectAtPath();
   const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
-  const broadcastMode = useClientSettings((settings) => settings.broadcastMode);
+  const broadcastMode = useBroadcastModeShown();
   const moveWorkspace = useAtomCommand(projectEnvironment.moveThreadWorkspace, {
     reportFailure: false,
   });
@@ -1961,7 +1962,7 @@ function OpenCommandPaletteDialog(props: {
     ],
     icon: <EyeOffIcon className={ITEM_ICON_CLASS} />,
     shortcutCommand: "broadcastMode.toggle",
-    run: async () => toggleBroadcastMode(),
+    run: toggleBroadcastMode,
   });
 
   if (environments.some((environment) => environment.serverConfig !== null)) {

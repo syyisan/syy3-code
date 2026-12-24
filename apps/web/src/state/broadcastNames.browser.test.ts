@@ -74,8 +74,13 @@ it("hides from the first paint and keeps the names it learned until the mode is 
   expect(broadcastSafeText("Lighthouse")).toBe("Lighthouse");
   expect(localStorage.getItem("t3code:broadcast-names:v1")).toBeNull();
 
+  // Turned on again, it learns the names of the machines connected now.
+  appAtomRegistry.set(
+    machinesAtom,
+    new Map([["one", machine("Observatory", "http://192.0.2.7:3773", "/srv")]]),
+  );
   await updateClientSettings({ broadcastMode: true });
-  expect(broadcastSafeText("Lighthouse")).toBe("•••");
+  expect(broadcastSafeText("Lighthouse Observatory")).toBe("Lighthouse •••");
 });
 
 it("reads no machine while the mode is off, so a guest page opens no connection", async () => {

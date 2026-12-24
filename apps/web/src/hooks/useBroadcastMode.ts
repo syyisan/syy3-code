@@ -7,7 +7,11 @@ import {
 } from "~/broadcastMask";
 import { isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { useLayoutEffect } from "react";
-import { useClientSettings, useClientSettingsHydrated } from "./useSettings";
+import {
+  useClientSettings,
+  useClientSettingsHydrated,
+  useClientSettingsHydrationStatus,
+} from "./useSettings";
 
 // Syntax and search highlighting outside rich text marks its lines with `data-broadcast-line`.
 const textBlock =
@@ -236,6 +240,13 @@ export function useBroadcastModeEnabled() {
   return !hydrated || enabled;
 }
 
+/** Whether to say the mode is on: also when the setting cannot be read and details stay hidden. */
+export function useBroadcastModeShown() {
+  const status = useClientSettingsHydrationStatus();
+  const enabled = useClientSettings((settings) => settings.broadcastMode);
+  return enabled || status === "failed" || status === "retrying";
+}
+
 export function useBroadcastMode(view: Window) {
   const enabled = useBroadcastModeEnabled();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- register highlights in each window before it paints
@@ -246,6 +257,9 @@ export function useBroadcastMode(view: Window) {
 /** Hides names only this part of the app reads, such as machines another machine links to. */
 export function usePrivateNames(names: ReadonlyArray<string>) {
   const key = JSON.stringify(names);
+  const enabled = useBroadcastModeEnabled();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands the names to the masks outside React before they paint
-  useLayoutEffect(() => rememberPrivateNames(JSON.parse(key) as Array<string>), [key]);
+  useLayoutEffect(() => {
+    if (enabled) rememberPrivateNames(JSON.parse(key) as Array<string>);
+  }, [enabled, key]);
 }

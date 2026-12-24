@@ -7,6 +7,7 @@ import {
   rememberPrivateNames,
   setBroadcastMask,
   startBroadcastMask,
+  urlFullHostNames,
   urlHostNames,
 } from "../broadcastMask";
 import {
@@ -16,6 +17,7 @@ import {
   subscribeClientSettingsHydration,
 } from "../hooks/useSettings";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { discoveredSshNames } from "./desktopSshHosts";
 import { environmentPresentations } from "./presentation";
 
 /** The user name a path under a home folder carries. */
@@ -28,7 +30,7 @@ const accountName = (instance: Pick<ProviderInstanceConfig, "driver" | "displayN
   instance.driver === "acpRegistry" ? null : instance.displayName;
 
 function collectNames(): Array<string | null | undefined> {
-  const names: Array<string | null | undefined> = [];
+  const names: Array<string | null | undefined> = [...discoveredSshNames()];
   const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
   for (const { entry, serverConfig } of presentations.values()) {
     for (const route of connectionRoutes(entry)) {
@@ -55,7 +57,7 @@ function collectNames(): Array<string | null | undefined> {
       ...Object.values(serverConfig.settings.providerInstances).map(accountName),
       ...(serverConfig.usageLimitSources ?? []).flatMap((source) => [
         source.label,
-        ...urlHostNames(source.origin),
+        ...urlFullHostNames(source.origin),
         ...source.accounts.map((account) => account.workspaceId),
         ...(source.quotaAccounts ?? []).map((account) => account.label),
       ]),
@@ -70,7 +72,7 @@ function collectNames(): Array<string | null | undefined> {
         accountName(provider),
         auth.email,
         auth.workspaceId,
-        ...urlHostNames(auth.endpoint),
+        ...urlFullHostNames(auth.endpoint),
       );
     }
   }
@@ -100,9 +102,9 @@ export function startBroadcastNames(): void {
   const apply = () => {
     if (!isClientSettingsHydrated()) return;
     const { broadcastMode } = getClientSettings();
+    setBroadcastMask(broadcastMode);
     if (broadcastMode) watch();
     else stopWatching?.();
-    setBroadcastMask(broadcastMode);
   };
   startBroadcastMask();
   subscribeClientSettings(apply);

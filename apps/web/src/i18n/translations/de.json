@@ -14003,5 +14003,7 @@
   "2f7254c76e87ea0b": "Übertragungsmodus: Umschalten",
   "8a5b3b3f16cddfd0": "Übertragungsmodus einschalten",
   "5b413206473938d2": "Streaming Bildschirmfreigabe Datenschutz Geheimnisse",
-  "763177f6c5ba29fc": "E-Mail-Adressen, Namen von Konten, Rechnern und Home-Ordnern, IP-Adressen, Kopplungsdaten, Kosten und API-Schlüssel auf dem Bildschirm ausblenden. Einige Details können sichtbar bleiben. Gesendeter und kopierter Text bleibt unverändert."
+  "763177f6c5ba29fc": "E-Mail-Adressen, Namen von Konten, Rechnern und Home-Ordnern, IP-Adressen, Kopplungsdaten, Kosten und API-Schlüssel auf dem Bildschirm ausblenden. Einige Details können sichtbar bleiben. Gesendeter und kopierter Text bleibt unverändert.",
+  "b80c7e9a50e2e5ab": "Durch den Übertragungsmodus ausgeblendet",
+  "4e1df6d9ca73d94f": "Der Übertragungsmodus blendet aus, wer das ist. Schalte ihn aus, um den Zugriff zu widerrufen."
 }

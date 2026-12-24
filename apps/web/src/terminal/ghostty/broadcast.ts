@@ -1,4 +1,4 @@
-import { privateRanges } from "../../broadcastMask";
+import { type PrivateRange, privateRanges, qrRanges } from "../../broadcastMask";
 import {
   GHOSTTY_CELL_WIDE,
   type GhosttyCell,
@@ -29,13 +29,30 @@ export function maskGhosttySnapshot(snapshot: GhosttySnapshot): GhosttySnapshot 
   const { rowData } = snapshot;
   const masked = new Map<number, GhosttyCell[]>();
   const dirtyRows = new Set(snapshot.dirtyRows);
+  type Origin = { readonly row: number; readonly column: number };
+  const cover = (ranges: ReadonlyArray<PrivateRange>, cells: ReadonlyArray<Origin | null>) => {
+    for (const { start, end } of ranges) {
+      for (const origin of cells.slice(start, end)) {
+        if (origin === null) continue;
+        const { row, column } = origin;
+        const columns = masked.get(row) ?? [...rowData[row]!.cells];
+        masked.set(row, columns);
+        columns[column] = maskedCell(columns[column]!);
+        // A wide glyph's second cell.
+        const tail = columns[column + 1];
+        if (tail?.wide === GHOSTTY_CELL_WIDE.spacerTail) columns[column + 1] = maskedCell(tail);
+      }
+    }
+  };
+  let screen = "";
+  const screenCells: Array<Origin | null> = [];
   let first = 0;
   while (first < rowData.length) {
     let last = first;
     while (last + 1 < rowData.length && rowData[last]!.wrapsToNext) last += 1;
     let text = "";
     // The cell each UTF-16 unit of `text` came from.
-    const cells: Array<{ readonly row: number; readonly column: number }> = [];
+    const cells: Origin[] = [];
     for (let row = first; row <= last; row += 1) {
       if (snapshot.dirtyRows.has(row)) {
         for (let other = first; other <= last; other += 1) dirtyRows.add(other);
@@ -47,17 +64,17 @@ export function maskGhosttySnapshot(snapshot: GhosttySnapshot): GhosttySnapshot 
         for (let unit = 0; unit < drawn.length; unit += 1) cells.push({ row, column });
       }
     }
-    for (const { start, end } of privateRanges(text)) {
-      for (const { row, column } of cells.slice(start, end)) {
-        const columns = masked.get(row) ?? [...snapshot.rowData[row]!.cells];
-        masked.set(row, columns);
-        columns[column] = maskedCell(columns[column]!);
-        // A wide glyph's second cell.
-        const tail = columns[column + 1];
-        if (tail?.wide === GHOSTTY_CELL_WIDE.spacerTail) columns[column + 1] = maskedCell(tail);
-      }
-    }
+    cover(privateRanges(text), cells);
+    screen += `${text}\n`;
+    for (const cell of cells) screenCells.push(cell);
+    screenCells.push(null);
     first = last + 1;
+  }
+  // A QR code spans lines, and a line that changes can decide about the others.
+  const codes = qrRanges(screen);
+  if (codes.length > 0) {
+    cover(codes, screenCells);
+    if (dirtyRows.size > 0) for (const row of masked.keys()) dirtyRows.add(row);
   }
   return {
     ...snapshot,

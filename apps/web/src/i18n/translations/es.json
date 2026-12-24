@@ -14000,5 +14000,7 @@
   "2f7254c76e87ea0b": "Modo de transmisión: Alternar",
   "8a5b3b3f16cddfd0": "Activar el modo de transmisión",
   "5b413206473938d2": "streaming compartir pantalla privacidad secretos",
-  "763177f6c5ba29fc": "Oculta en pantalla los correos electrónicos, los nombres de cuentas, equipos y carpetas personales, las direcciones IP, los datos de vinculación, los costes y las claves de API. Algunos datos podrían seguir visibles. El texto enviado y copiado no cambia."
+  "763177f6c5ba29fc": "Oculta en pantalla los correos electrónicos, los nombres de cuentas, equipos y carpetas personales, las direcciones IP, los datos de vinculación, los costes y las claves de API. Algunos datos podrían seguir visibles. El texto enviado y copiado no cambia.",
+  "b80c7e9a50e2e5ab": "Oculto por el modo de transmisión",
+  "4e1df6d9ca73d94f": "El modo de transmisión oculta de quién se trata. Desactívalo para revocar el acceso."
 }

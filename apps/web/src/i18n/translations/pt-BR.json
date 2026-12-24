@@ -14004,5 +14004,7 @@
   "2f7254c76e87ea0b": "Modo de transmissão: Alternar",
   "8a5b3b3f16cddfd0": "Ativar o modo de transmissão",
   "5b413206473938d2": "streaming compartilhamento de tela privacidade segredos",
-  "763177f6c5ba29fc": "Oculta na tela e-mails, nomes de contas, máquinas e pastas pessoais, endereços IP, dados de pareamento, custos e chaves de API. Alguns detalhes podem continuar visíveis. O texto enviado e copiado permanece inalterado."
+  "763177f6c5ba29fc": "Oculta na tela e-mails, nomes de contas, máquinas e pastas pessoais, endereços IP, dados de pareamento, custos e chaves de API. Alguns detalhes podem continuar visíveis. O texto enviado e copiado permanece inalterado.",
+  "b80c7e9a50e2e5ab": "Oculto pelo modo de transmissão",
+  "4e1df6d9ca73d94f": "O modo de transmissão oculta de quem se trata. Desative-o para revogar o acesso."
 }

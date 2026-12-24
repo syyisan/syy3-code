@@ -1,5 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
+import { formatHeadlessServeOutput } from "@t3tools/shared/pairingOutput";
 import { maskGhosttySnapshot } from "./broadcast";
 import type { GhosttyCell, GhosttyRow, GhosttySnapshot } from "./core";
 
@@ -60,4 +61,22 @@ it("covers a value that wraps, and repaints the row that was already on screen",
   );
   expect(drawn(masked)).toEqual(["mail #########", "####### done", "next"]);
   expect([...masked.dirtyRows].toSorted()).toEqual([0, 1]);
+});
+
+it.each([200, 40])("covers the pairing output of a server in %i columns", (columns) => {
+  const output = formatHeadlessServeOutput({
+    connectionString: "http://192.0.2.7:3773",
+    token: "ABCDEFGH2345",
+    pairingUrl: "http://192.0.2.7:3773/pair#token=ABCDEFGH2345",
+  });
+  const rows = output.split("\n").flatMap((line) => {
+    const parts = line.match(new RegExp(`.{1,${columns}}`, "g")) ?? [""];
+    return parts.map((part, index) => row(part, index < parts.length - 1));
+  });
+  // Any part of it can be in view.
+  for (let first = 0; first < rows.length; first += 1) {
+    const shown = drawn(maskGhosttySnapshot(snapshot(rows.slice(first), [0]))).join("\n");
+    expect(shown).not.toMatch(/[▀▄█]/);
+    if (first === 0) expect(shown).not.toMatch(/192|ABCD|2345|pairingUrl/);
+  }
 });
