@@ -3,6 +3,7 @@ import {
   EnvironmentId,
   ProjectId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   RuntimeRequestId,
   ThreadId,
@@ -814,6 +815,115 @@ it("falls back to local file paths when files exceed attachment limits", async (
     threadId,
     "'huge.png' is too large to attach, even after compression.",
   );
+});
+
+it("adds a file past the usual cap by its path, and uploads it when the path cannot be used", async () => {
+  const target = DraftId.make("intake-large-file");
+  const store = useComposerDraftStore.getState();
+  using _draft = { [Symbol.dispose]: () => store.clearComposerContent(target) };
+  const path = "/Users/test/disk.img";
+  const disk = oversizedFile("disk.img", PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1);
+  const resolvePath = vi.fn<(file: File, replacesUpload: boolean) => string | null>(() => path);
+  const insertPaths = vi.fn<NonNullable<IntakeInput["insertLocalFileFallbackPaths"]>>();
+  const insertAttachmentReferences = vi.fn(() => true);
+  const setThreadError = vi.fn();
+  const composerFilesRef: IntakeInput["composerFilesRef"] = { current: [] };
+  let intake!: Intake;
+  await using _screen = await render(
+    <Harness
+      input={{
+        activeThreadId: ThreadId.make("thread"),
+        activePendingProgress: null,
+        activePendingIsResponding: false,
+        pendingUserInputs: [],
+        supportsQuestionAttachments: false,
+        isLiteralPendingAnswer: false,
+        projectSelectionRequired: false,
+        questionAttachmentTarget: null,
+        attachmentTargetKey: target,
+        attachmentDraftTarget: target,
+        fileStagingLimit: 2 * 1024 ** 3,
+        indirectUploadRoute: false,
+        promptRef: { current: "" },
+        composerImagesRef: { current: [] },
+        composerFilesRef,
+        composerEditorRef: { current: null },
+        isRevertingCheckpointRef: { current: false },
+        setThreadError,
+        countReservedAttachments: () => 0,
+        addComposerImage: (image) => [image.id],
+        addComposerImagesToDraft: () => [],
+        addComposerFilesToDraft: (files, options) => store.addFiles(target, files, options),
+        removeComposerImageFromDraft: () => {},
+        insertAttachmentReferences,
+        createLocalFileFallbackPathResolver: () => resolvePath,
+        insertLocalFileFallbackPaths: insertPaths,
+      }}
+      ready={(value) => {
+        intake = value;
+      }}
+    />,
+  );
+  const draftFiles = () => store.getComposerDraft(target)?.files.map((file) => file.file) ?? [];
+  const reset = () => {
+    for (const file of store.getComposerDraft(target)?.files ?? []) {
+      store.removeFile(target, file.id);
+    }
+    insertPaths.mockClear();
+    insertAttachmentReferences.mockClear();
+  };
+
+  insertPaths.mockImplementation(async (entries) => ({
+    insertedCount: entries.length,
+    failedEntries: [],
+  }));
+  await act(() => intake.addComposerAttachments([disk]));
+  expect(resolvePath).toHaveBeenLastCalledWith(disk, true);
+  expect(insertPaths.mock.lastCall?.[0]).toEqual([expect.objectContaining({ path, file: disk })]);
+  expect(draftFiles()).toEqual([]);
+
+  // The path could not be used, such as one in another WSL distro.
+  reset();
+  insertPaths.mockImplementation(async (entries) => ({ insertedCount: 0, failedEntries: entries }));
+  await act(() => intake.addComposerAttachments([disk]));
+  expect(draftFiles()).toEqual([disk]);
+  expect(insertAttachmentReferences).toHaveBeenCalledOnce();
+
+  // The editor moved on, so the file joins its own draft and no chip goes into the open one.
+  reset();
+  insertPaths.mockImplementation(async (entries) => ({
+    insertedCount: 0,
+    failedEntries: entries,
+    draftLeft: true,
+  }));
+  await act(() => intake.addComposerAttachments([disk]));
+  expect(draftFiles()).toEqual([disk]);
+  expect(insertAttachmentReferences).not.toHaveBeenCalled();
+
+  // The backend does not share this disk.
+  reset();
+  resolvePath.mockReturnValue(null);
+  await act(() => intake.addComposerAttachments([disk]));
+  expect(insertPaths).not.toHaveBeenCalled();
+  expect(draftFiles()).toEqual([disk]);
+
+  // Restoring a file that lost its bytes uploads it, or its chip would stay broken.
+  reset();
+  resolvePath.mockReset().mockReturnValue(path);
+  composerFilesRef.current = [
+    {
+      type: "file",
+      id: "lost",
+      name: disk.name,
+      mimeType: disk.type,
+      sizeBytes: disk.size,
+      file: null,
+    },
+  ];
+  await act(() => intake.addComposerAttachments([disk]));
+  expect(resolvePath).not.toHaveBeenCalled();
+  expect(draftFiles()).toEqual([disk]);
+  expect(setThreadError.mock.calls.every(([, error]) => error === null)).toBe(true);
 });
 
 it("adds a pasted file whose held match was removed while a path fallback ran", async () => {
