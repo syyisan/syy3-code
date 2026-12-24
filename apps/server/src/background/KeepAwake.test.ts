@@ -1,15 +1,29 @@
+import {
+  EventId,
+  MessageId,
+  NodeId,
+  ProviderInstanceId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as FfiRs from "ffi-rs";
 
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as KeepAwake from "./KeepAwake.ts";
 import {
@@ -19,7 +33,7 @@ import {
   holdWindowsSleepInhibitorNative,
 } from "./windowsKeepAwake.ts";
 
-const holdsAwake = Effect.map(KeepAwake.activeWork, ({ active }) => active);
+const holdsAwake = Effect.map(KeepAwake.hasActiveWork, ({ active }) => active);
 
 describe("KeepAwake.holdWhileWanted", () => {
   it.effect("keeps one hold across a gap shorter than the grace and releases after it", () =>
@@ -106,7 +120,7 @@ describe("holdWindowsSleepInhibitorNative", () => {
 
 it.effect("work that expires ends on its own unless a later read replaces it", () =>
   Effect.gen(function* () {
-    const reads = yield* Queue.unbounded<Effect.Success<typeof KeepAwake.activeWork>>();
+    const reads = yield* Queue.unbounded<Effect.Success<typeof KeepAwake.hasActiveWork>>();
     const wanted = yield* Queue.unbounded<boolean>();
     yield* KeepAwake.untilExpired(Stream.fromQueue(reads)).pipe(
       Stream.runForEach((active) => Queue.offer(wanted, active)),
@@ -242,15 +256,15 @@ it.effect(
 
       // Checks can stay pending for good, so a watch holds only for hours after it last moved.
       const limit = Duration.toMillis("6 hours");
-      expect(yield* KeepAwake.activeWork).toEqual({ active: true, until: limit });
+      expect(yield* KeepAwake.hasActiveWork).toEqual({ active: true, until: limit });
       yield* TestClock.adjust("6 hours");
-      expect(yield* KeepAwake.activeWork).toEqual({ active: false, until: null });
+      expect(yield* KeepAwake.hasActiveWork).toEqual({ active: false, until: null });
       yield* insertThread("pushed", {
         startedAt,
         headMovedAt: "1970-01-01T01:00:00.000Z",
         checksPending: true,
       });
-      expect(yield* KeepAwake.activeWork).toEqual({
+      expect(yield* KeepAwake.hasActiveWork).toEqual({
         active: true,
         until: limit + Duration.toMillis("1 hour"),
       });
@@ -261,9 +275,111 @@ it.effect(
         run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json
       ) VALUES ('run-1', 'checks-running', 1, 'codex', 'completed',
         '1970-01-01T01:00:00.000Z', '1970-01-01T08:00:00.000Z', '{}')`;
-      expect(yield* KeepAwake.activeWork).toEqual({
+      expect(yield* KeepAwake.hasActiveWork).toEqual({
         active: true,
         until: limit + Duration.toMillis("8 hours"),
       });
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a large unrelated event between work changes does not overflow the work stream", () =>
+  Effect.gen(function* () {
+    const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const at = DateTime.formatIso(now);
+    const threadId = ThreadId.make("thread-1");
+    const streamFailed = yield* Deferred.make<void>();
+    const signals = yield* Queue.unbounded<boolean>();
+    yield* (yield* KeepAwake.activeWork(KeepAwake.hasActiveWork)).pipe(
+      Stream.runForEach((busy) => Queue.offer(signals, busy)),
+      Effect.provide(
+        Logger.layer(
+          [
+            Logger.make(
+              ({ logLevel }) =>
+                logLevel === "Warn" && Deferred.doneUnsafe(streamFailed, Effect.void),
+            ),
+          ],
+          { mergeWithExisting: false },
+        ),
+      ),
+      Effect.forkScoped,
+    );
+    expect(yield* Queue.take(signals)).toBe(false);
+
+    // Over the live buffer's byte budget on its own.
+    const [streaming] = yield* store.appendAgentEvents({
+      events: [
+        {
+          id: EventId.make("event:large-tool-output"),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make("tool:large"),
+            type: "command_execution",
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "running",
+            title: "Large command",
+            input: "x".repeat(9 * 1024 * 1024),
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+          },
+        },
+      ],
+    });
+    const runId = RunId.make("run-1");
+    const [runCreated] = yield* store.appendAgentEvents({
+      events: [
+        {
+          id: EventId.make("event:run-created"),
+          type: "run.created",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: runId,
+            threadId,
+            ordinal: 1,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+            providerThreadId: null,
+            userMessageId: MessageId.make("message-1"),
+            rootNodeId: NodeId.make("node-1"),
+            activeAttemptId: RunAttemptId.make("attempt-1"),
+            status: "running",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        },
+      ],
+    });
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runs (
+        run_id, thread_id, ordinal, provider, status, requested_at, payload_json
+      ) VALUES (${runId}, ${threadId}, 1, 'codex', 'running', ${at}, '{}')
+    `;
+    yield* store.publishCommitted([streaming!, runCreated!]);
+
+    const next = yield* Effect.raceFirst(
+      Queue.take(signals),
+      Deferred.await(streamFailed).pipe(Effect.as("stream failed" as const)),
+    );
+    expect(next).toBe(true);
+  }).pipe(
+    Effect.provide(
+      OrchestrationEventStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+    ),
+  ),
 );

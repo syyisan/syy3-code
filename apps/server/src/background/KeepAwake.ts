@@ -166,7 +166,7 @@ class KeepAwakeInhibitorExited extends Schema.TaggedError<KeepAwakeInhibitorExit
 // watch with checks running resumes its thread with no run in between, so it holds too, but only so
 // long after it last moved. One waiting on a person must not hold: it can stay open for days. The
 // payload filters match partial indexes; json_each throws on a payload that is not JSON.
-export const activeWork = Effect.gen(function* () {
+export const hasActiveWork = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql<{ readonly active: number }>`
     SELECT (
@@ -235,7 +235,9 @@ export const activeWork = Effect.gen(function* () {
 });
 
 /** Whether work is active: `reads` as it arrives, and false once a read's `until` passes. */
-export const untilExpired = <E, R>(reads: Stream.Stream<Effect.Success<typeof activeWork>, E, R>) =>
+export const untilExpired = <E, R>(
+  reads: Stream.Stream<Effect.Success<typeof hasActiveWork>, E, R>,
+) =>
   reads.pipe(
     Stream.switchMap(({ active, until }) =>
       until === null
@@ -252,6 +254,41 @@ export const untilExpired = <E, R>(reads: Stream.Stream<Effect.Success<typeof ac
     ),
   );
 
+/** Whether this server has active work, read again on every event that can change it. */
+export const activeWork = Effect.fn("KeepAwake.activeWork")(function* (
+  check: typeof hasActiveWork,
+) {
+  const events = yield* OrchestrationEventStore.OrchestrationEventStore;
+  const sql = yield* SqlClient.SqlClient;
+  const hasWork = check.pipe(
+    Effect.provideService(SqlClient.SqlClient, sql),
+    retryWithBackoff("keep-awake could not read active work"),
+  );
+  // Read the cursor before the snapshot so work changing in between is replayed, not missed.
+  return Stream.unwrap(
+    events.latestApplicationSequence.pipe(
+      retryWithBackoff("keep-awake could not read the event cursor"),
+      Effect.map((afterSequence) =>
+        Stream.concat(
+          Stream.succeed(undefined),
+          // Filter before the live buffer so streaming message updates are never queued or sized.
+          events.streamProjectedApplicationEvents({
+            afterSequence,
+            filter: (stored) => "event" in stored && workEvents.has(stored.event.type),
+            project: ({ sequence }) => ({ sequence }),
+          }),
+        ),
+      ),
+    ),
+  ).pipe(
+    Stream.mapEffect(() => hasWork),
+    untilExpired,
+    // A failed subscription resubscribes, which re-reads the cursor and the snapshot.
+    Stream.tapCause((cause) => Effect.logWarning("keep-awake work event stream failed", { cause })),
+    Stream.retry(backoff),
+  );
+});
+
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const platform = yield* HostProcess.Platform;
@@ -266,39 +303,9 @@ export const layer = Layer.effectDiscard(
     const command = inhibitorCommand(platform, process.pid, isWsl, yield* HostProcess.Environment);
     if (command === undefined) return;
     const settings = yield* Settings.ServerSettingsService;
-    const events = yield* OrchestrationEventStore.OrchestrationEventStore;
-    const sql = yield* SqlClient.SqlClient;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const active = yield* activeWork(hasActiveWork);
 
-    // Read the cursor before the snapshot so work changing in between is replayed, not missed.
-    const active = Stream.unwrap(
-      events.latestApplicationSequence.pipe(
-        retryWithBackoff("keep-awake could not read the event cursor"),
-        Effect.map((afterSequence) =>
-          Stream.concat(
-            Stream.succeed(undefined),
-            events
-              .streamApplicationEvents({ afterSequence })
-              .pipe(
-                Stream.filter((stored) => "event" in stored && workEvents.has(stored.event.type)),
-              ),
-          ),
-        ),
-      ),
-    ).pipe(
-      Stream.mapEffect(() =>
-        activeWork.pipe(
-          Effect.provideService(SqlClient.SqlClient, sql),
-          retryWithBackoff("keep-awake could not read active work"),
-        ),
-      ),
-      untilExpired,
-      // A failed subscription resubscribes, which re-reads the cursor and the snapshot.
-      Stream.tapCause((cause) =>
-        Effect.logWarning("keep-awake work event stream failed", { cause }),
-      ),
-      Stream.retry(backoff),
-    );
     const enabled = Stream.unwrap(
       Effect.gen(function* () {
         const changes = yield* settings.subscribeChanges;

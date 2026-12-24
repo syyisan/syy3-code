@@ -292,15 +292,29 @@ export function ReviewThreadCard({
   const [savingEdit, setSavingEdit] = useState(false);
   const sendingRef = useRef(false);
   const replyRef = useRef<HTMLTextAreaElement>(null);
+  // A kept draft reopens its field on remount, while the reader may be typing somewhere else.
+  const [justOpened, setJustOpened] = useState<"edit" | "reply" | null>(null);
   const [loadedPage, setLoadedPage] = useState<
-    (PullRequestThreadCommentsResult & { readonly threadId: string }) | null
+    | (PullRequestThreadCommentsResult & {
+        readonly threadId: string;
+        readonly countWhenRead: number;
+      })
+    | null
   >(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const currentPage = loadedPage?.threadId === thread.id ? loadedPage : null;
   const comments = mergePullRequestThreadComments(thread.comments, currentPage?.comments ?? []);
-  const nextCommentsCursor =
-    currentPage === null ? (thread.nextCommentsCursor ?? null) : currentPage.nextCursor;
   const commentCount = thread.commentCount ?? comments.length;
+  // The count can include comments the host hides, so being short of it is not enough on its own.
+  const grewSinceLastPage =
+    currentPage !== null &&
+    currentPage.nextCursor === null &&
+    commentCount > currentPage.countWhenRead &&
+    commentCount > comments.length;
+  const nextCommentsCursor =
+    currentPage === null || grewSinceLastPage
+      ? (thread.nextCommentsCursor ?? null)
+      : currentPage.nextCursor;
 
   const saveEdit = async (commentId: string, body: string) => {
     if (savingEdit) return;
@@ -359,6 +373,7 @@ export function ReviewThreadCard({
         page.comments,
       ),
       nextCursor: page.nextCursor,
+      countWhenRead: commentCount,
     }));
   };
 
@@ -368,6 +383,7 @@ export function ReviewThreadCard({
     <div
       className={cn(CARD_CLASS, !expanded && "py-1")}
       contentEditable={false}
+      onFocus={() => setJustOpened(null)}
       onPointerDown={(event) => event.stopPropagation()}
     >
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -450,6 +466,7 @@ export function ReviewThreadCard({
                 {editingId === comment.id ? (
                   <PullRequestMarkdownEditor
                     className="mt-1"
+                    autoFocus={justOpened === "edit"}
                     value={edit?.text ?? comment.body}
                     onDraftChange={(text) => setEdit({ id: comment.id, text })}
                     cwd={workspaceRoot}
@@ -471,7 +488,10 @@ export function ReviewThreadCard({
                     {canEditComment(comment) ? (
                       <PullRequestEditButton
                         aria-label={gt("Edit comment")}
-                        onClick={() => setEdit({ id: comment.id, text: comment.body })}
+                        onClick={() => {
+                          setJustOpened("edit");
+                          setEdit({ id: comment.id, text: comment.body });
+                        }}
                       />
                     ) : null}
                   </div>
@@ -508,7 +528,7 @@ export function ReviewThreadCard({
                     <PullRequestMarkdownTextarea
                       ref={replyRef}
                       readOnly={speech.freezesEditor}
-                      autoFocus
+                      autoFocus={justOpened === "reply"}
                       size="sm"
                       completionScope={completionScope}
                       value={reply}
@@ -545,7 +565,15 @@ export function ReviewThreadCard({
                 )}
               </SpeechTextField>
             ) : (
-              <Button size="xs" variant="ghost" className="mt-2" onClick={() => setReplying(true)}>
+              <Button
+                size="xs"
+                variant="ghost"
+                className="mt-2"
+                onClick={() => {
+                  setJustOpened("reply");
+                  setReplying(true);
+                }}
+              >
                 <T context="verb, button">Reply</T>
               </Button>
             )

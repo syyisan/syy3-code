@@ -104,6 +104,7 @@ layer("GitLabCli.layer", (it) => {
         "authentication",
       );
       assert.strictEqual(classifyFailure?.("glab: 404 Project Not Found (HTTP 404)"), "not-found");
+      assert.strictEqual(classifyFailure?.("glab: HTTP 404"), "not-found");
       assert.strictEqual(
         classifyFailure?.(
           'Get "https://127.0.0.1:1/api/v4/projects/team404%2Frepo/merge_requests/404": dial tcp 127.0.0.1:1: connect: connection refused',
@@ -453,13 +454,69 @@ layer("GitLabCli.layer", (it) => {
       withheld: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
     },
     {
+      remote: "https://gitlab.example.com/a b/project.git",
+      reference: "42",
+      withheld: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
+    },
+    {
+      remote: "https://gitlab.example.com/a\tb/project.git",
+      reference: "42",
+      withheld: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
+    },
+    {
+      remote: "x https://gitlab.example.com/group/project.git",
+      reference: "42",
+      withheld: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
+    },
+    {
+      remote: "git@gitlab.example.com:-group/project.git",
+      reference: "42",
+      withheld: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
+    },
+    {
+      remote: "ssh://git@gitlab.example.com/-group/project.git",
+      reference: "42",
+      withheld: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
+    },
+    {
+      remote: "-gitlab.example.com:group/project.git",
+      reference: "42",
+      withheld: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
+    },
+    {
+      remote: "//gitlab.example.com/group/project.git",
+      reference: "42",
+      withheld: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
+    },
+    {
+      remote: "file://gitlab.example.com/group/project.git",
+      reference: "42",
+      withheld: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
+    },
+    {
+      remote: "https://gitlab.com:8443/group/project.git",
+      reference: "42",
+      withheld: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
+    },
+    { remote: "https://gitlab.com/group/project.git", reference: "42", withheld: {} },
+    { remote: "ssh://git@gitlab.com:2222/group/project.git", reference: "42", withheld: {} },
+    { remote: "/srv/git/project.git", reference: "42", withheld: {} },
+    { remote: "../project.git", reference: "42", withheld: {} },
+    { remote: "file:///srv/git/project.git", reference: "42", withheld: {} },
+    {
+      remoteName: "team\u00a0remote",
+      remote: "https://gitlab.example.com/group/project.git",
+      reference: "42",
+      withheld: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
+    },
+    {
       remote: "git@gitlab.com:group/project.git",
       reference: "https://gitlab.example.com/group/project/-/merge_requests/42",
       withheld: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
     },
   ])(
     "keeps the environment token from the host glab picks for $reference in a $remote checkout",
-    ({ remote, reference, withheld }) =>
+    ({ remoteName = "origin", remote, reference, withheld }) =>
       Effect.gen(function* () {
         const environments: Array<unknown> = [];
         const glab = yield* GitLabCli.make.pipe(
@@ -468,7 +525,7 @@ layer("GitLabCli.layer", (it) => {
               process: {
                 run: (input) => {
                   if (input.command === "git")
-                    return Effect.succeed(processOutput(`origin\t${remote} (fetch)\n`));
+                    return Effect.succeed(processOutput(`${remoteName}\t${remote} (fetch)\n`));
                   environments.push(input.env);
                   return Effect.succeed(processOutput("{}"));
                 },
@@ -480,6 +537,110 @@ layer("GitLabCli.layer", (it) => {
         yield* glab.checkoutMergeRequest({ cwd: "/repo", reference });
 
         assert.deepStrictEqual(environments, [withheld]);
+      }),
+  );
+
+  const sentToken = (options: {
+    readonly remotes: string;
+    readonly truncated?: boolean;
+    readonly gitLabHost?: string;
+    readonly platform?: NodeJS.Platform;
+    readonly host?: string;
+  }) =>
+    Effect.gen(function* () {
+      let sent = false;
+      const glab = yield* GitLabCli.make.pipe(
+        Effect.provide(
+          TestSourceControlHost.layer({
+            process: {
+              run: (input) => {
+                if (input.command === "git") {
+                  return Effect.succeed({
+                    ...processOutput(options.remotes),
+                    stdoutTruncated: options.truncated ?? false,
+                  });
+                }
+                sent = input.env?.GITLAB_TOKEN === undefined;
+                return Effect.succeed(processOutput("{}"));
+              },
+            },
+          }),
+        ),
+        Effect.provideService(HostProcess.Platform, options.platform ?? "linux"),
+        Effect.provideService(HostProcess.Environment, {
+          GITLAB_TOKEN: "default-host-token",
+          ...(options.gitLabHost === undefined ? {} : { GITLAB_HOST: options.gitLabHost }),
+        }),
+      );
+      yield* glab.execute({ cwd: "/repo", host: options.host, args: ["api", "user"] });
+      return sent;
+    });
+  const origin = "origin\thttps://gitlab.com/group/project.git (fetch)\n";
+
+  it.effect("withholds the environment token when the list of remotes was cut off", () =>
+    Effect.gen(function* () {
+      expect(yield* sentToken({ remotes: origin })).toBe(true);
+      expect(yield* sentToken({ remotes: origin, truncated: true })).toBe(false);
+    }),
+  );
+
+  it.effect.each([
+    ["linux", "/home/me/my repo.git", true],
+    ["linux", "/home/me/a https://gitlab.example.com/group/project.git", false],
+    ["linux", "/home/me/a //gitlab.example.com/group/project.git", false],
+    ["linux", "/home/me/a git@gitlab.example.com:group/project.git", false],
+    ["linux", "C:/work/project.git", false],
+    ["win32", "C:/work/project.git", true],
+    ["win32", "C:\\work\\my project.git", true],
+    ["win32", "\\\\server\\share\\project.git", true],
+    ["linux", "\\\\server\\share\\project.git", false],
+    ["win32", "//server/share/project.git", false],
+    ["linux", "", true],
+    ["linux", "origin", true],
+  ] as const)(
+    "on %s, a remote at %j leaves the environment token usable: %s",
+    ([platform, url, usable]) =>
+      Effect.gen(function* () {
+        expect(yield* sentToken({ platform, remotes: `${origin}local\t${url} (fetch)\n` })).toBe(
+          usable,
+        );
+      }),
+  );
+
+  it.effect.each([
+    ["local\t\n", true],
+    ["a https://gitlab.example.com/group/project.git\t (fetch)\n", false],
+    ["a https://gitlab.example.com/group/project.git (fetch)\t\n", false],
+  ] as const)("reads a remote without a URL as glab does: %j", ([remotes, usable]) =>
+    Effect.gen(function* () {
+      expect(yield* sentToken({ remotes })).toBe(usable);
+    }),
+  );
+
+  it.effect.each([
+    ["gitlab.example.com:443", "https://gitlab.example.com/g/p.git", true],
+    ["https://gitlab.example.com:443", "https://gitlab.example.com:443/g/p.git", true],
+    ["http://gitlab.example.com:80", "http://gitlab.example.com/g/p.git", true],
+    ["gitlab.example.com:80", "http://gitlab.example.com/g/p.git", true],
+    ["gitlab.example.com:80", "https://gitlab.example.com/g/p.git", false],
+    ["gitlab.example.com:8443", "https://gitlab.example.com/g/p.git", false],
+  ] as const)(
+    "compares GITLAB_HOST %s with a remote at %s without default ports",
+    ([gitLabHost, url, usable]) =>
+      Effect.gen(function* () {
+        expect(yield* sentToken({ gitLabHost, remotes: `origin\t${url} (fetch)\n` })).toBe(usable);
+      }),
+  );
+
+  it.effect.each([
+    ["gitlab.example.com:443", "gitlab.example.com", true],
+    ["http://gitlab.example.com:80", "gitlab.example.com", true],
+    ["gitlab.example.com:8443", "gitlab.example.com", false],
+  ] as const)(
+    "compares GITLAB_HOST %s with the named host %s without default ports",
+    ([gitLabHost, host, usable]) =>
+      Effect.gen(function* () {
+        expect(yield* sentToken({ gitLabHost, host, remotes: "" })).toBe(usable);
       }),
   );
 
@@ -514,6 +675,33 @@ layer("GitLabCli.layer", (it) => {
             : undefined,
         );
       }),
+  );
+
+  it.effect.each([
+    ["glab: Failed to merge (HTTP 400)\n", 400],
+    ["glab: HTTP 502\n", 502],
+    ["Post https://gitlab.com/api/v4: connection reset by peer\n", undefined],
+  ] as const)("reads the status GitLab answered with from %j", ([stderr, httpStatus]) =>
+    Effect.gen(function* () {
+      mockedRun.mockImplementationOnce((input) => {
+        input.classifyFailure?.(stderr);
+        return Effect.fail(
+          new VcsProcessExitError({
+            operation: "GitLabCli.execute",
+            command: "glab",
+            cwd: "/repo",
+            exitCode: 1,
+            detail: "Process exited with a non-zero status.",
+            failureKind: "command-failed",
+          }),
+        );
+      });
+      const glab = yield* GitLabCli.GitLabCli;
+      const error = yield* glab.execute({ cwd: "/repo", args: ["api", "x"] }).pipe(Effect.flip);
+
+      expect(error).toMatchObject({ _tag: "GitLabCliCommandError" });
+      expect("httpStatus" in error ? error.httpStatus : undefined).toBe(httpStatus);
+    }),
   );
 
   it.effect("preserves rate-limit failures as a distinct error", () =>
