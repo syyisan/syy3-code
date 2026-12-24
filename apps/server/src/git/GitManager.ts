@@ -1434,7 +1434,8 @@ export const make = Effect.gen(function* () {
 
   // The checkout's own SSH access says nothing about the other forge's, so a head SSH cannot
   // reach is read over HTTPS, which serves a public repository to anyone. Like clone and publish,
-  // the remote then moves to HTTPS, or every later fetch from it would fail first.
+  // the remote moves to HTTPS only when SSH was refused: offline or behind a VPN, it still works
+  // later, and an HTTPS remote could ask for a login on the next push.
   const fetchChangeRequestHead = Effect.fn("GitManager.fetchChangeRequestHead")(function* <A, E, R>(
     cwd: string,
     pullRequest: { readonly number: number; readonly url: string },
@@ -1457,7 +1458,7 @@ export const make = Effect.gen(function* () {
       Effect.catch((sshError) =>
         fetch({ ref, remoteName: cloneUrls.url }).pipe(
           Effect.mapError(() => sshError),
-          Effect.tap(() => switchToHttps),
+          Effect.tap(() => (GitVcsDriver.isSshRejection(sshError) ? switchToHttps : Effect.void)),
         ),
       ),
     );
