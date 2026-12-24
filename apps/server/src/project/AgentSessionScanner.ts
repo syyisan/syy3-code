@@ -202,6 +202,15 @@ const decodeCodexHistoryBase = Schema.decodeUnknownOption(
 // Original rollouts end in their thread ID, rewound ones in `<thread ID>_<rollout ID>`.
 const CODEX_ROLLOUT_ID_PATTERN =
   /-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?\.jsonl(?:\.zst)?$/i;
+const codexThreadId = (filePath: string) => CODEX_ROLLOUT_ID_PATTERN.exec(filePath)?.[1];
+// Newest first. On an mtime tie the later path wins: Codex rollout paths sort by their
+// start time, and a rewound rollout's `_<rollout ID>` sorts after its original's `.jsonl`.
+const compareTranscriptsNewestFirst = (
+  left: { readonly mtimeMs: number; readonly filePath: string },
+  right: { readonly mtimeMs: number; readonly filePath: string },
+) =>
+  right.mtimeMs - left.mtimeMs ||
+  (left.filePath < right.filePath ? 1 : left.filePath > right.filePath ? -1 : 0);
 // Codex zstd-compresses older rollouts; their byte limits and offsets count decompressed bytes.
 const COMPRESSED_TRANSCRIPT_SUFFIX = ".jsonl.zst";
 const isCompressedTranscript = (filePath: string) =>
@@ -1833,7 +1842,7 @@ export const make = Effect.gen(function* () {
       const projectRoots = yield* readCodexProjectRoots(homePath);
       return {
         transcripts: transcripts.map((transcript) => {
-          const threadId = CODEX_ROLLOUT_ID_PATTERN.exec(transcript.filePath)?.[1];
+          const threadId = codexThreadId(transcript.filePath);
           const roots = threadId === undefined ? undefined : projectRoots.get(threadId);
           return roots === undefined ? transcript : { ...transcript, projectRoots: roots };
         }),
@@ -1953,7 +1962,11 @@ export const make = Effect.gen(function* () {
       source,
       providerInstanceId: group.providerInstanceId,
       homePath: group.homePath,
-      threadCount: group.transcripts.length,
+      threadCount:
+        source === "codex"
+          ? new Set(group.transcripts.map(({ filePath }) => codexThreadId(filePath) ?? filePath))
+              .size
+          : group.transcripts.length,
       lastActiveAtMs: group.lastActiveAtMs,
       transcripts: group.transcripts,
     }));
@@ -2108,10 +2121,7 @@ export const make = Effect.gen(function* () {
         transcriptCandidates.push(...result.transcripts);
       }
 
-      transcriptCandidates.sort(
-        (left, right) =>
-          right.mtimeMs - left.mtimeMs || left.filePath.localeCompare(right.filePath),
-      );
+      transcriptCandidates.sort(compareTranscriptsNewestFirst);
       if (transcriptCandidates.length > MAX_TRANSCRIPTS_PER_SOURCE) {
         truncated = true;
       }
@@ -2325,12 +2335,9 @@ export const make = Effect.gen(function* () {
       }
     }
 
-    eligibleTranscripts.sort((left, right) => {
-      if (left.transcript.mtimeMs !== right.transcript.mtimeMs) {
-        return right.transcript.mtimeMs - left.transcript.mtimeMs;
-      }
-      return left.transcript.filePath.localeCompare(right.transcript.filePath);
-    });
+    eligibleTranscripts.sort((left, right) =>
+      compareTranscriptsNewestFirst(left.transcript, right.transcript),
+    );
 
     const completedByFile = Map.groupBy(
       completedSources,
@@ -2425,6 +2432,14 @@ export const make = Effect.gen(function* () {
     return Stream.fromIteratorSucceed(eligibleTranscripts.values(), 1).pipe(
       Stream.mapEffect(({ candidate, transcript }) =>
         Effect.gen(function* () {
+          // A rewind leaves the older rollouts on disk. Keep them for history_base,
+          // but don't spend another import slot on a thread we've already read.
+          if (candidate.source === "codex") {
+            const id = codexThreadId(transcript.filePath);
+            if (id && importedSessions.has(`${candidate.providerInstanceId}\0${id}`)) {
+              return Option.none<AgentSessionRecentThread>();
+            }
+          }
           const completed = completedByFile.get(
             `${candidate.providerInstanceId}\0${transcript.filePath}`,
           );

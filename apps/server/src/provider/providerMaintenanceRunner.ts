@@ -702,6 +702,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                         // On Windows an idle session's process keeps the binary locked.
                         sessionsStillOpen =
                           yield* providerSessions.releaseIdleInstances(sharingInstances);
+                        yield* providerRegistry.prepareUpdate(sharingInstances);
                         yield* setRunningMessage(`Running ${describeCommand(command)}`);
                         return yield* runMaintenanceCommand(command, setRunningMessage);
                       }),
