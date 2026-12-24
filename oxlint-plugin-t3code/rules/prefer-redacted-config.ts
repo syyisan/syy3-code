@@ -16,8 +16,7 @@ export default defineRule({
   create(context) {
     return {
       CallExpression(node) {
-        const reader = effectCallName(context.sourceCode, node, "Config");
-        if (reader === undefined || !PLAIN_READERS.has(reader)) return;
+        if (effectCallName(context.sourceCode, node, "Config", PLAIN_READERS) === undefined) return;
         const [name] = node.arguments;
         if (name?.type !== "Literal" || typeof name.value !== "string") return;
         if (!SECRET_NAME.test(name.value)) return;

@@ -4,6 +4,8 @@ import { defineRule, type ESTree } from "@oxlint/plugins";
 import { effectCallName, effectMemberName, previousPipeStep } from "../effectImports.ts";
 
 const REPLACING_OPERATORS = new Set(["mapError", "catch", "catchCause", "orElse"]);
+const FAIL = new Set(["fail"]);
+const GEN = new Set(["gen"]);
 const TAP_OPERATORS = new Set(["tapError", "tapCause"]);
 
 const MESSAGE =
@@ -74,12 +76,13 @@ export default defineRule({
         }
         if (
           (parent.type === "YieldExpression" && parent.delegate) ||
-          effectCallName(sourceCode, parent, "Effect") === "fail"
+          effectCallName(sourceCode, parent, "Effect", FAIL) !== undefined
         ) {
           failed = true;
         } else if (parent.type === "ReturnStatement") {
           returned = true;
         } else if (
+          !returned &&
           !failed &&
           parent.type !== "ConditionalExpression" &&
           parent.type !== "LogicalExpression" &&
@@ -102,7 +105,7 @@ export default defineRule({
           result.owner.type === "FunctionExpression" &&
           result.owner.generator &&
           result.owner.parent !== null &&
-          effectCallName(sourceCode, result.owner.parent, "Effect") === "gen"
+          effectCallName(sourceCode, result.owner.parent, "Effect", GEN) !== undefined
         ) {
           const outer = resultOf(result.owner.parent);
           result = outer && { owner: outer.owner, failed: true };
@@ -112,16 +115,13 @@ export default defineRule({
 
         const call = owner.parent;
         if (call?.type !== "CallExpression" || call.arguments.at(-1) !== owner) return;
-        const operator = effectCallName(sourceCode, call, "Effect");
-        if (operator === undefined || !REPLACING_OPERATORS.has(operator)) return;
+        if (effectCallName(sourceCode, call, "Effect", REPLACING_OPERATORS) === undefined) return;
 
         const previous = previousPipeStep(call);
-        const tap =
-          previous === undefined
-            ? undefined
-            : (effectCallName(sourceCode, previous, "Effect") ??
-              effectMemberName(sourceCode, previous, "Effect"));
-        const alreadyTapped = tap !== undefined && TAP_OPERATORS.has(tap);
+        const alreadyTapped =
+          previous !== undefined &&
+          (effectCallName(sourceCode, previous, "Effect", TAP_OPERATORS) ??
+            effectMemberName(sourceCode, previous, "Effect", TAP_OPERATORS)) !== undefined;
         if (alreadyTapped) return;
 
         context.report({ node, message: MESSAGE });

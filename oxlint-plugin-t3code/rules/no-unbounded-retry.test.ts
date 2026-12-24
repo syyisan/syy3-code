@@ -80,4 +80,58 @@ describe("t3code/no-unbounded-retry", () => {
       );
     `,
   );
+
+  rule.invalid(
+    "reports a predicate with no schedule, which retries at once",
+    `
+      import * as Effect from "effect/Effect";
+
+      declare const connect: Effect.Effect<void, Error>;
+
+      export const program = connect.pipe(Effect.retry({ while: () => true }));
+    `,
+  );
+
+  rule.valid(
+    "allows a predicate with a count",
+    `
+      import * as Effect from "effect/Effect";
+
+      declare const connect: Effect.Effect<void, Error>;
+
+      export const program = connect.pipe(Effect.retry({ while: () => true, times: 3 }));
+    `,
+  );
+
+  rule.invalid(
+    "follows a const schedule through a pipe",
+    `
+      import * as Effect from "effect/Effect";
+      import * as Schedule from "effect/Schedule";
+
+      declare const connect: Effect.Effect<void, Error>;
+      const BACKOFF = Schedule.exponential("100 millis");
+
+      export const program = connect.pipe(
+        Effect.retry({ schedule: BACKOFF.pipe(Schedule.jittered) }),
+      );
+    `,
+  );
+
+  rule.valid(
+    "allows a const schedule bounded where it is defined or where it is piped",
+    `
+      import * as Effect from "effect/Effect";
+      import * as Schedule from "effect/Schedule";
+
+      declare const connect: Effect.Effect<void, Error>;
+      const BACKOFF = Schedule.exponential("100 millis");
+      const BOUNDED = BACKOFF.pipe(Schedule.upTo({ duration: "1 minute" }));
+
+      export const here = connect.pipe(
+        Effect.retry(BACKOFF.pipe(Schedule.upTo({ duration: "1 minute" }))),
+      );
+      export const there = connect.pipe(Effect.retry(BOUNDED.pipe(Schedule.jittered)));
+    `,
+  );
 });

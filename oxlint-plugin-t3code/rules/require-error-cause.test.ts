@@ -121,4 +121,20 @@ describe("t3code/require-error-cause", () => {
       export const program = read.pipe(Effect.catch(() => Effect.succeed(new Map())));
     `,
   );
+
+  rule.invalid(
+    "reports a handler that returns the new error from a block",
+    `
+      import * as Effect from "effect/Effect";
+
+      declare const read: Effect.Effect<string, Error>;
+      class ReadFailed {}
+
+      export const program = read.pipe(
+        Effect.mapError(() => {
+          return new ReadFailed();
+        }),
+      );
+    `,
+  );
 });

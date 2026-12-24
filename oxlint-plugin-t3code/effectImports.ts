@@ -29,35 +29,39 @@ function importedEffectModule(
   }
 }
 
-/** The member name of `Module.member`, when `Module` is that Effect module. */
+/** The member name of `Module.member`, when it is one of `names` and `Module` is that Effect module. */
 export function effectMemberName(
   sourceCode: SourceCode,
   node: ESTree.Node,
   module: string,
+  names: ReadonlySet<string>,
 ): string | undefined {
   if (
     node.type !== "MemberExpression" ||
     node.computed ||
     node.object.type !== "Identifier" ||
-    node.property.type !== "Identifier"
+    node.property.type !== "Identifier" ||
+    // Before the scope walk, which would otherwise run for every member call in every file.
+    !names.has(node.property.name)
   ) {
     return undefined;
   }
   return importedEffectModule(sourceCode, node.object) === module ? node.property.name : undefined;
 }
 
-/** The member name of a `Module.member(...)` call, when `Module` is that Effect module. */
+/** The member name of a `Module.member(...)` call, as `effectMemberName` reads it. */
 export function effectCallName(
   sourceCode: SourceCode,
   node: ESTree.Node,
   module: string,
+  names: ReadonlySet<string>,
 ): string | undefined {
   return node.type === "CallExpression"
-    ? effectMemberName(sourceCode, node.callee, module)
+    ? effectMemberName(sourceCode, node.callee, module, names)
     : undefined;
 }
 
-const isPipeCall = (node: ESTree.Node | null): node is ESTree.CallExpression => {
+export const isPipeCall = (node: ESTree.Node | null): node is ESTree.CallExpression => {
   if (node?.type !== "CallExpression") return false;
   const callee = node.callee;
   return (
