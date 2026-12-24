@@ -30,6 +30,9 @@ menu in **Settings → Environments**, or run `syy3code environment name "Big Bo
 (`--reset` goes back to the machine name). Connected devices show the new name right away. An
 environment on an older syy3code cannot be renamed until you update it.
 
+Pin the environments you use most to keep them at the top of every environment list. Pins belong to
+the device you set them on, and stay until you unpin or remove the environment.
+
 ### Scripts and agents
 
 `syy3code up` asks nothing when you name a choice: `--lan` or `--no-lan`. Choices you
