@@ -15,6 +15,7 @@ import {
   ProviderSessionId,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
   ProjectId,
   ProviderInstanceId,
@@ -2424,6 +2425,52 @@ it.effect.each([
     }
     yield* Fiber.join(fiber);
     expect(dispatched).toEqual(settles ? ["thread.settle"] : []);
+  }),
+);
+
+it.effect("an agent's repeated settles leave only the newest one waiting for its turn", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:thread-management:repeated-settle");
+    const threadId = ThreadId.make("thread:thread-management:repeated-settle");
+    const runId = RunId.make("run:thread-management:repeated-settle");
+    const waiting = yield* Queue.unbounded<void>();
+    const stopped = yield* Queue.unbounded<void>();
+    const layerTest = ThreadManagementService.layer.pipe(
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadShell: () =>
+            Effect.succeed({
+              id: threadId,
+              projectId,
+              activeRunId: runId,
+            } as OrchestrationV2ThreadShell),
+          getThreadEventSequence: () =>
+            Queue.offer(waiting, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.onInterrupt(() => Queue.offer(stopped, undefined)),
+            ),
+        }),
+      ),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(layerReceiptsTest),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ThreadManagementService.ThreadManagementService;
+      const settle = (id: string) =>
+        service.closeThread({
+          action: "settle",
+          threadId,
+          commandId: CommandId.make(id),
+          byOwnAgent: true,
+        });
+      yield* settle("settle-1");
+      yield* Queue.take(waiting);
+      yield* settle("settle-2");
+      yield* Queue.take(waiting);
+      yield* Queue.take(stopped);
+      expect(yield* Queue.size(stopped)).toBe(0);
+    }).pipe(Effect.provide(layerTest));
   }),
 );
 

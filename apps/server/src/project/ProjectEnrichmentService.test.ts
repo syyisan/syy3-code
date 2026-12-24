@@ -261,6 +261,45 @@ it.effect("deduplicates requests, bounds pending work, and reloads invalidated r
   }),
 );
 
+it.effect("waits longer after each failed lookup until the folder is invalidated", () =>
+  Effect.gen(function* () {
+    const calls = yield* Ref.make(0);
+    const layerMetadata = Layer.merge(
+      Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+        resolve: (cwd) =>
+          Ref.update(calls, (count) => count + 1).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new RepositoryIdentityResolver.RepositoryIdentityUnavailableError({ cwd }),
+              ),
+            ),
+          ),
+      }),
+      Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+        invalidate: () => Effect.void,
+        resolvePath: () => Effect.succeed(null),
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ProjectEnrichment.ProjectEnrichmentService;
+      const lookupsAfter = Effect.fnUntraced(function* (seconds: number) {
+        yield* TestClock.adjust(Duration.seconds(seconds));
+        yield* service.request("/dead");
+        // A clock step lets the forked lookup, if any, run to its end.
+        yield* TestClock.adjust(0);
+        return yield* Ref.get(calls);
+      });
+      assert.equal(yield* lookupsAfter(0), 1);
+      assert.equal(yield* lookupsAfter(6), 2);
+      assert.equal(yield* lookupsAfter(6), 2);
+      assert.equal(yield* lookupsAfter(5), 3);
+      yield* service.invalidate(["/dead"]);
+      assert.equal(yield* lookupsAfter(0), 4);
+      assert.equal(yield* lookupsAfter(6), 5);
+    }).pipe(Effect.provide(layer(layerMetadata)));
+  }),
+);
+
 it.effect("keeps the last repository identity when Git times out on a later lookup", () =>
   Effect.gen(function* () {
     const resolveCalls = yield* Ref.make(0);

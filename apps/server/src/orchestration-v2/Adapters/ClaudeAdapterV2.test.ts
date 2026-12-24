@@ -27671,6 +27671,93 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect("keeps a remotely launched subagent running until its task notification", () =>
+    Effect.gen(function* () {
+      const taskId = "agent-remote-launch";
+      const toolUseId = "toolu-remote-launch";
+      const harness = yield* makeWakeHarness;
+      const latest = () =>
+        harness.events
+          .flatMap((event) => (event.type === "subagent.updated" ? [event.subagent] : []))
+          .at(-1);
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-claude-remote-launch"),
+          text: "Run a remote agent.",
+          attachments: [],
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "assistant",
+          uuid: "00000000-0000-4000-8000-000000000a01",
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          message: {
+            id: "remote-launch-message",
+            type: "message",
+            role: "assistant",
+            model: "claude-sonnet-4-6",
+            content: [
+              {
+                type: "tool_use",
+                id: toolUseId,
+                name: "Agent",
+                input: { description: "Remote work", prompt: "Work.", isolation: "remote" },
+              },
+            ],
+          },
+        }),
+      );
+      yield* harness.offerAndWait(
+        makeSubagentTaskStartedFrame({
+          taskId,
+          toolUseId,
+          uuid: "00000000-0000-4000-8000-000000000a02",
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "user",
+          message: {
+            role: "user",
+            content: [
+              { type: "tool_result", tool_use_id: toolUseId, content: "Remote agent launched." },
+            ],
+          },
+          tool_use_result: { status: "remote_launched", taskId, description: "Remote work" },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000a03",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* harness.offerAndWait(turnOneResult);
+      yield* harness.awaitTerminal(1);
+      assert.equal(latest()?.status, "running");
+      yield* harness.offerAndWait(
+        makeSubagentNotificationFrame({
+          taskId,
+          toolUseId,
+          summary: "Remote work done.",
+          uuid: "00000000-0000-4000-8000-000000000a04",
+        }),
+      );
+      yield* harness.until(() => latest()?.status === "completed");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("releases the idle pin when a post-settle subagent stops without completing", () =>
     Effect.gen(function* () {
       const SUBAGENT_TASK_ID = "task-wake-subagent-stopped";
