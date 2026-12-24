@@ -1,13 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { ComposerContextId, GuestMessageId, ScheduledTaskId } from "@t3tools/contracts";
-import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
+import {
+  ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+  formatComposerContextReference,
+} from "@t3tools/shared/composerContextReferences";
 
 import {
+  fileQuotePreview,
   resolveUserMessageFileCards,
   resolveUserMessageGrouping,
   resolveUserMessageDelivery,
   resolveUserMessagePresentation,
+  splitUserMessageFileQuotes,
 } from "./userMessage.ts";
 
 describe("resolveUserMessageGrouping", () => {
@@ -250,5 +255,47 @@ describe("resolveUserMessageDelivery", () => {
     expect(delivery("steer", "cancelled", true)).toEqual({ isSteer: true, state: "cancelled" });
     expect(delivery("turn_start", "failed")).toEqual({ isSteer: false, state: "failed" });
     expect(delivery("turn_start", "cancelled")).toBeNull();
+  });
+});
+
+describe("splitUserMessageFileQuotes", () => {
+  const record = (id: string, text: string) => ({
+    version: 1 as const,
+    kind: "review-comment" as const,
+    contextId: ComposerContextId.make(id),
+    label: "a.ts L3 to L5",
+    sectionId: "file:a.ts",
+    sectionTitle: "File comment",
+    filePath: "a.ts",
+    startIndex: 2,
+    endIndex: 4,
+    rangeLabel: "L3 to L5",
+    text,
+    diff: "three\nfour\nfive",
+    fenceLanguage: "ts",
+  });
+
+  it("moves quotes out of the text and leaves comments in it", () => {
+    const quote = record("review-comment_quote", "");
+    const comment = record("review-comment_note", "Why?");
+    const noted = formatComposerContextReference(comment);
+    expect(
+      splitUserMessageFileQuotes(`See ${formatComposerContextReference(quote)} and ${noted}`, [
+        quote,
+        comment,
+      ]),
+    ).toEqual({ text: `See and ${noted}`, quotes: [{ record: quote, start: 4 }] });
+  });
+
+  it("numbers a quote's first lines from its range and leaves very long lines unhighlighted", () => {
+    const quote = record("review-comment_quote", "");
+    expect(fileQuotePreview(quote)).toEqual({
+      lines: [
+        { number: 3, text: "three" },
+        { number: 4, text: "four" },
+      ],
+      code: "three\nfour",
+    });
+    expect(fileQuotePreview({ ...quote, diff: "x".repeat(1_001) }).code).toBeNull();
   });
 });
