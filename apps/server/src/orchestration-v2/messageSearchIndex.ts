@@ -501,8 +501,8 @@ export const recreateMessageSearchThreadTriggers = Effect.fn(
         SELECT messages.rowid, ${stored}
         FROM orchestration_v2_projection_messages AS messages
         WHERE messages.thread_id = new.thread_id
-          AND ${isStored}
-          AND ${indexedMessageCondition(sql)};
+          AND ${indexedMessageCondition(sql)}
+          AND ${isStored};
       END
     `;
   }

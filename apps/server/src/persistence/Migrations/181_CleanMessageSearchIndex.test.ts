@@ -133,5 +133,18 @@ it.effect("takes threads search no longer lists out of an older index, however o
       SET payload_json = json_remove(payload_json, '$.handoff') WHERE thread_id = 'moved'
     `;
     yield* assertFound(["listed", "moved", "returning"]);
+
+    // One unreadable message must not keep its thread from coming back.
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_messages (
+        message_id, thread_id, role, streaming, created_at, updated_at, payload_json
+      ) VALUES ('message:unreadable', 'delegated', 'user', 0, ${at}, ${at}, '{')
+    `;
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_remove(payload_json, '$.delegatedFrom') WHERE thread_id = 'delegated'
+    `;
+    assert.include((yield* stored).trigrams, "delegated");
+    assert.include((yield* stored).pairs, "delegated");
   }).pipe(Effect.provide(layer)),
 );
