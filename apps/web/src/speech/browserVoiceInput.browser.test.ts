@@ -383,6 +383,74 @@ it.each([
 });
 
 it.each([
+  ["keeps a recording whose connection drops as it starts", 503, "recording"],
+  ["stops at once when the environment cannot transcribe", 200, "error"],
+] as const)("%s", async (_name, firstStatus, phase) => {
+  using microphone = capture();
+  const answers = [Promise.withResolvers<Response>()];
+  const pcm: number[][] = [];
+  const fetch = globalThis.fetch;
+  using _network = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = new Request(input, init);
+    if (request.url.endsWith("/api/voice/status")) {
+      const answer = answers.shift();
+      return answer ? answer.promise : Response.json(status);
+    }
+    if (request.url.endsWith("/api/voice/transcribe")) {
+      const body = decodeSpeechPcmRequest(new Uint8Array(await request.arrayBuffer()));
+      pcm.push([...new Float32Array(body.pcm.slice().buffer)]);
+      return Response.json({ text: "all of it" });
+    }
+    return fetch(input, init);
+  });
+  const [answer] = answers;
+  const controllerRef: { current: VoiceInputController | null } = { current: null };
+  const platform = createBrowserVoiceInputPlatform({
+    prepared,
+    hasAudioConsent: () => true,
+    getStreamingEnabled: () => true,
+    getTranscriptionOptions: () => DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+    getMicrophoneId: () => "",
+    onLevel() {},
+    onText() {},
+    onError: (message) => void controllerRef.current?.interruptRecording(message),
+  });
+  const commitDraft = vi.fn();
+  const controller = new VoiceInputController({
+    recorder: platform.recorder,
+    retryFailedRecording: true,
+    getTranscriber: () => platform.transcriber,
+    requestPermission: async () => ({ granted: true, canAskAgain: true }),
+    configureRecording: async () => {},
+    releaseRecording: async () => platform.cancelRecording(),
+    deleteRecording: platform.deleteRecording,
+    readDraft: () => ({ ownerKey: "draft", text: "", selection: { start: 0, end: 0 } }),
+    commitDraft,
+    onStateChange() {},
+  });
+  controllerRef.current = controller;
+  using _controller = { [Symbol.dispose]: () => controller.dispose() };
+  await controller.start();
+  microphone.feed(new Float32Array([0.25]));
+  const settled = vi.spyOn(controller, "interruptRecording");
+  answer!.resolve(
+    firstStatus === 200
+      ? Response.json({ supported: false, reason: "No local transcription here" })
+      : new Response(null, { status: firstStatus }),
+  );
+  if (phase === "error") {
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
+    expect(controller.currentState).toMatchObject({ phase, error: "No local transcription here" });
+    return;
+  }
+  microphone.feed(new Float32Array([0.5]));
+  await controller.stop();
+  expect(settled).not.toHaveBeenCalled();
+  expect(commitDraft).toHaveBeenCalledExactlyOnceWith("all of it", { start: 9, end: 9 });
+  expect(pcm).toEqual([[0.25, 0.5]]);
+});
+
+it.each([
   { native: true, enabled: true, buffered: true, live: true },
   { native: true, enabled: false, buffered: true, live: false },
   { native: false, enabled: false, buffered: true, live: true },

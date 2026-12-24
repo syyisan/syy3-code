@@ -47,7 +47,7 @@ export function createBrowserVoiceInputPlatform(input: {
   const connection = () => {
     if (input.prepared) return input.prepared;
     throw new VoiceTranscriptionError({
-      code: "unavailable",
+      code: "transcription-failed",
       message: m(msg("The environment is not connected.")),
     });
   };
