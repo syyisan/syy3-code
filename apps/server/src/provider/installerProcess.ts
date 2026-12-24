@@ -81,7 +81,11 @@ const follow = (fd: number, exited: Deferred.Deferred<void>) => {
 export const spawnInstaller = Effect.fn("installerProcess.spawnInstaller")(function* (
   input: InstallerCommand,
   /** @internal */
-  spawn = NodeChildProcess.spawn,
+  spawn: (
+    command: string,
+    args: ReadonlyArray<string>,
+    options: NodeChildProcess.SpawnOptions,
+  ) => NodeChildProcess.ChildProcess = NodeChildProcess.spawn,
 ) {
   const platform = yield* HostProcess.Platform;
   const directory = yield* Effect.acquireRelease(
@@ -101,7 +105,9 @@ export const spawnInstaller = Effect.fn("installerProcess.spawnInstaller")(funct
     const err = yield* open("stderr", "a");
     const child = yield* attempt(() =>
       spawn(input.command, input.args, {
-        detached: platform !== "win32",
+        // Its own process group on POSIX. On Windows, libuv ends other children with the server.
+        detached: true,
+        windowsHide: true,
         shell: input.shell,
         env: { ...process.env, ...input.env },
         // Nothing answers an update command, so one that reads stdin must see EOF, not wait.

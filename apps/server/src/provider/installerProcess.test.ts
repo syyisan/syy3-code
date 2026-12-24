@@ -125,3 +125,20 @@ it.live("lets an installer that keeps printing finish after its server is gone",
     assert.strictEqual(yield* Deferred.await(reported), "finished");
   }).pipe(Effect.scoped),
 );
+
+it.live(
+  "detaches the installer on Windows, where the server would end it, and shows no console",
+  () =>
+    Effect.gen(function* () {
+      let options: NodeChildProcess.SpawnOptions | undefined;
+      const child = yield* spawnInstaller(
+        { command: process.execPath, args: ["-e", ""], shell: false, env: {} },
+        (command, args, given) => {
+          options = given;
+          return NodeChildProcess.spawn(command, args, given);
+        },
+      );
+      assert.strictEqual(yield* child.exitCode, 0);
+      assert.deepInclude(options, { detached: true, windowsHide: true });
+    }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "win32")),
+);
