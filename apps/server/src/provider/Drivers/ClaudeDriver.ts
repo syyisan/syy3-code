@@ -454,7 +454,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv),
       onChanged: Cache.invalidateAll(capabilitiesProbeCache).pipe(
         Effect.andThen(snapshot.refresh),
-        Effect.ignore,
+        // A failed re-check is a defect; the sign-in itself already worked.
+        Effect.ignoreCause({ log: true }),
       ),
     });
 
