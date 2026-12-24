@@ -37,8 +37,12 @@ import {
   readEnvironmentSettings,
   useClientSettingsHydrated,
 } from "../hooks/useSettings";
-import { environmentPresentations } from "../state/presentation";
-import { useEnvironmentScope, usePreparedConnection } from "../state/session";
+import { environmentPresentations, environmentUnreachableAtom } from "../state/presentation";
+import {
+  useEnvironmentScope,
+  useEnvironmentScopeDenied,
+  usePreparedConnection,
+} from "../state/session";
 import { useAppleSpeechLocales } from "./appleSpeech";
 import { preferredSpeechLanguages } from "./preferredSpeechLanguages";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
@@ -85,6 +89,13 @@ type DraftInput = {
   readonly selection: { readonly start: number; readonly end: number };
 };
 
+type VoiceInputPersistentDraft = {
+  readonly readStoredText: () => string | null;
+  /** Returns false when the stored draft could not take the text. */
+  readonly commitStoredText: (text: string) => boolean;
+  readonly open: () => void;
+};
+
 type HookInput = {
   /** The draft's own environment. Optional transcript cleanup runs there, never on the audio destination. */
   readonly environmentId: EnvironmentId;
@@ -92,7 +103,10 @@ type HookInput = {
   readonly projectId?: ProjectId | null | undefined;
   readonly projectName?: string | null | undefined;
   readonly ownerKey: string;
+  /** The draft can no longer take text, so its recording is abandoned. */
   readonly disabled?: boolean | undefined;
+  /** Blocks a new recording but keeps the running one, for a draft whose environment is offline. */
+  readonly startDisabled?: boolean | undefined;
   /**
    * Until a destination is chosen, voice input is offered and its first gesture opens Voice
    * settings. False hides it instead, for editors whose draft would not survive the navigation.
@@ -116,20 +130,13 @@ type HookInput = {
    * A draft that is stored outside its editor keeps recording when the editor shows another
    * owner or unmounts; the transcript lands in the stored draft instead.
    */
-  readonly persistentDraft?:
-    | {
-        readonly readStoredText: () => string | null;
-        readonly commitStoredText: (text: string) => boolean;
-        readonly open: () => void;
-      }
-    | undefined;
+  readonly persistentDraft?: VoiceInputPersistentDraft | undefined;
 };
 
 /**
- * Microphone audio leaves this device only for the environment the person chose in
- * Voice settings. Nothing is inferred from the primary or the draft's environment, and
- * the recording is abandoned the moment that choice changes or its connection drops.
- * Apple Speech ("device") keeps audio on this Mac and needs no environment.
+ * Microphone audio goes only to the environment chosen in Voice settings, never one inferred from
+ * the primary or the draft. Changing that choice, or losing access to that environment,
+ * abandons the recording; a dropped connection keeps it for the next connection to the same environment. Apple Speech needs no environment.
  */
 export function useVoiceTranscriptionDestination() {
   const gt = useGT();
@@ -152,6 +159,8 @@ export function useVoiceTranscriptionDestination() {
   );
   const connection = Option.getOrNull(usePreparedConnection(environmentId));
   const canDictate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const scopeDenied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
+  const removed = useAtomValue(environmentUnreachableAtom(environmentId));
   const cloud = grant?.destination.kind === "cloud" ? grant.destination : undefined;
   const provider = cloud?.provider;
   const model = cloud?.provider === "openrouter" ? cloud.model : undefined;
@@ -161,6 +170,11 @@ export function useVoiceTranscriptionDestination() {
       presentation?.serverConfig?.environment.capabilities[
         provider ? "cloudVoiceTranscription" : "voiceTranscription"
       ] === true,
+  );
+  const acceptsLongRecordings = useAtomValue(
+    environmentPresentationAtom,
+    (presentation) =>
+      presentation?.serverConfig?.environment.capabilities.longVoiceRecordings === true,
   );
   return {
     ...(hydrated && choice === null ? { offerFirstRunSetup: true } : {}),
@@ -178,6 +192,8 @@ export function useVoiceTranscriptionDestination() {
           })
         : environmentLabel,
     prepared: supported && canDictate ? connection : null,
+    ...(scopeDenied || removed ? { accessLost: true } : {}),
+    ...(acceptsLongRecordings ? { acceptsLongRecordings } : {}),
   };
 }
 
@@ -221,9 +237,11 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const session = useRetainedVoiceInputSession({
     prepared,
     grantId,
-    onDevice,
+    onDevice: destination.onDevice,
     cloudProvider,
     cloudModel,
+    acceptsLongRecordings: destination.acceptsLongRecordings,
+    accessLost: destination.accessLost,
   });
   const snapshot = useVoiceInputSessionSnapshot(session);
   const owns = snapshot.target?.ownerKey === input.ownerKey;
@@ -248,6 +266,13 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       session?.ownerChanged(latestRef.current.input.ownerKey);
     };
   }, [session]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops setup and status requests made over a connection that is gone
+  useEffect(
+    () => () => {
+      startRequestRef.current += 1;
+    },
+    [prepared],
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the global indicator this draft is on screen
   useEffect(
     () => (input.presented === false ? undefined : presentVoiceOwner(input.ownerKey)),
@@ -405,7 +430,12 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   );
 
   const start = useStableCallback(async () => {
-    if (latestRef.current.input.disabled || (setup.open && setup.downloading)) return;
+    if (
+      latestRef.current.input.disabled ||
+      latestRef.current.input.startDisabled ||
+      (setup.open && setup.downloading)
+    )
+      return;
     if (!grantId) {
       if (destination.offerFirstRunSetup && latestRef.current.input.offerSetup !== false)
         await navigate({ to: "/settings/voice", hash: "voice-transcription-destination" });
@@ -547,12 +577,14 @@ export function useEnvironmentSpeechInput(input: HookInput) {
           (cloudProvider !== undefined ||
             (status?.prepared === prepared && status.value?.supported !== false)));
   return {
+    /** Stays true for this draft's running recording, so losing the connection leaves its controls. */
     available:
-      destinationReady &&
-      !busyElsewhere &&
-      typeof navigator !== "undefined" &&
-      Boolean(navigator.mediaDevices?.getUserMedia) &&
-      typeof AudioWorkletNode !== "undefined",
+      state.phase !== "idle" ||
+      (destinationReady &&
+        !busyElsewhere &&
+        typeof navigator !== "undefined" &&
+        Boolean(navigator.mediaDevices?.getUserMedia) &&
+        typeof AudioWorkletNode !== "undefined"),
     status: currentStatus,
     transcriptionEnvironmentId: destination.environmentId,
     transcriptionEnvironmentLabel: destination.label,
@@ -581,13 +613,25 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       state.phase === "recording" || state.phase === "transcribing" ? activity.preview : null,
     level: activity.level,
     recordingStartedAt: owns ? snapshot.recordingStartedAt : null,
+    recordingLimitSeconds: owns ? snapshot.recordingLimitSeconds : null,
     preparing: state.phase === "preparing",
+    busyElsewhere,
     blocksSubmission: voiceInputBlocksSubmission(state),
     freezesEditor:
       voiceInputBlocksSubmission(state) && (!input.allowDraftEdits || snapshot.sendPending),
     start,
     submitAfterDictation,
     stop: useStableCallback(() => (owns && session ? session.stop() : Promise.resolve())),
+    /** Controls this draft's recording later, even once the editor shows another draft. */
+    bindRecording: useStableCallback(() => {
+      const owner = latestRef.current.input.ownerKey;
+      return {
+        stop: () => (session?.ownerKey === owner ? session.stop() : Promise.resolve()),
+        cancel: () => {
+          if (session?.ownerKey === owner) session.cancel();
+        },
+      };
+    }),
     cancel: useStableCallback(() => {
       startRequestRef.current += 1;
       setSetup(INITIAL_SETUP);

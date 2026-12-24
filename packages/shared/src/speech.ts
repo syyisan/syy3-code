@@ -193,6 +193,9 @@ export function resolveSpeechVocabulary(input: {
   return { speechCustomWords, speechHints };
 }
 
+/** Length of 16 kHz mono Float32 PCM. */
+export const speechPcmDurationMs = (byteLength: number) => byteLength / 64;
+
 /** Binary requests contain a four-byte JSON length, UTF-8 options, then unencoded PCM. */
 export function encodeSpeechPcmRequest(
   pcm: Uint8Array,

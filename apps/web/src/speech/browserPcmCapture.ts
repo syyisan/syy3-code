@@ -13,9 +13,21 @@ import { msg } from "gt-react";
 import { m } from "../i18n/messages";
 
 const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
+/** A request that failed on the way, unlike a destination that answered it cannot transcribe. */
+const isTransientFailure = (cause: unknown) =>
+  !isVoiceTranscriptionError(cause) || cause.code === "transcription-failed";
 
 /** A track can mute for a moment (a device renegotiating) and recover with the take intact. */
 const MUTE_GRACE_MS = 1_000;
+
+const preparationError = (code: "preparation-failed" | "transcription-failed", cause: unknown) =>
+  new VoiceTranscriptionError({
+    code,
+    message: isVoiceTranscriptionError(cause)
+      ? cause.message
+      : m(msg("Could not prepare voice transcription.")),
+    cause,
+  });
 
 type PreparedBrowserTranscription = PreparedVoiceTranscription & {
   readonly streaming?: VoiceStreamingSession & { readonly feed: (pcm: Float32Array) => void };
@@ -25,12 +37,13 @@ export function createBrowserPcmCapture(
   input: {
     readonly getMicrophoneId: () => string | Promise<string>;
     readonly onLevel: (level: number) => void;
-    readonly onDurationLimit: () => void;
     readonly onError: (message: string, code?: VoiceInputErrorCode) => void;
   },
   prepare: (
     options: VoiceTranscriptionOptions,
     canStream: () => boolean,
+    /** Settles once audio flows, or once it never will; `canStream` tells which. */
+    recording: Promise<void>,
   ) => Promise<PreparedBrowserTranscription>,
 ) {
   let stream: MediaStream | undefined;
@@ -38,18 +51,17 @@ export function createBrowserPcmCapture(
   let chunks: Float32Array<ArrayBuffer>[] = [];
   let audioContext: AudioContext | undefined;
   let worklet: AudioWorkletNode | undefined;
-  let durationTimer: ReturnType<typeof setTimeout> | undefined;
   let signal: AbortSignal | undefined;
   let stopAcceptingAudio: (() => void) | undefined;
   let feed: ((pcm: Float32Array) => void) | undefined;
   let muteTimeout: ReturnType<typeof setTimeout> | undefined;
+  let recordingStarted: (() => void) | undefined;
+  let hasRecorded = false;
   let stopped:
     | { readonly resolve: () => void; readonly reject: (error: Error) => void }
     | undefined;
 
   const cleanupCapture = () => {
-    if (durationTimer) clearTimeout(durationTimer);
-    durationTimer = undefined;
     clearTimeout(muteTimeout);
     muteTimeout = undefined;
     worklet?.disconnect();
@@ -65,6 +77,8 @@ export function createBrowserPcmCapture(
     stopAcceptingAudio?.();
     stopAcceptingAudio = undefined;
     feed = undefined;
+    recordingStarted?.();
+    recordingStarted = undefined;
     input.onLevel(0);
   };
 
@@ -132,22 +146,19 @@ export function createBrowserPcmCapture(
         worklet = node;
         node.port.onmessage = ({
           data,
-        }: MessageEvent<Float32Array<ArrayBuffer> | number | "stopped" | "limit">) => {
+        }: MessageEvent<Float32Array<ArrayBuffer> | number | "stopped">) => {
           if (captureSignal.aborted) return;
           if (data === "stopped") {
             stopped?.resolve();
-            return;
-          }
-          if (data === "limit") {
-            input.onDurationLimit();
             return;
           }
           if (typeof data === "number") {
             input.onLevel(data);
             return;
           }
-          if (feed) feed(data);
-          else chunks.push(data);
+          // Kept even while streaming, so a stream that breaks does not lose the recording.
+          chunks.push(data);
+          feed?.(data);
         };
         node.onprocessorerror = () => {
           stopped?.reject(new Error(m(msg("Microphone processing failed."))));
@@ -171,10 +182,12 @@ export function createBrowserPcmCapture(
         throw error;
       }
     },
-    record: ({ forDuration }) => {
+    record: () => {
       // oxlint-disable-next-line unicorn/require-post-message-target-origin -- AudioWorklet MessagePorts do not accept a target origin
       worklet?.port.postMessage("start");
-      durationTimer = setTimeout(input.onDurationLimit, forDuration * 1_000);
+      hasRecorded = true;
+      recordingStarted?.();
+      recordingStarted = undefined;
     },
     stop: async () => {
       if (!worklet) return;
@@ -193,7 +206,7 @@ export function createBrowserPcmCapture(
       worklet.port.postMessage("stop");
       try {
         await pending;
-        if (!feed && chunks.length) {
+        if (chunks.length) {
           const blob = new Blob(chunks, { type: "application/octet-stream" });
           recordingUri = URL.createObjectURL(blob);
         }
@@ -214,34 +227,47 @@ export function createBrowserPcmCapture(
     transcriber: {
       prepare: async (options: VoiceTranscriptionOptions): Promise<PreparedVoiceTranscription> => {
         signal = options.signal;
+        hasRecorded = false;
         let acceptingAudio = true;
         stopAcceptingAudio = () => {
           acceptingAudio = false;
         };
         const canStream = () => acceptingAudio && !options.signal.aborted;
+        const recording = Promise.withResolvers<void>();
+        recordingStarted = recording.resolve;
+        options.signal.addEventListener("abort", () => recording.resolve(), { once: true });
         let streaming: VoiceStreamingSession | undefined;
         let destination: PreparedBrowserTranscription | undefined;
-        const pending = prepare(options, canStream)
+        const pending = prepare(options, canStream, recording.promise)
           .then((prepared) => {
             options.signal.throwIfAborted();
             destination = prepared;
             if (canStream() && prepared.streaming) {
-              streaming = prepared.streaming;
-              feed = prepared.streaming.feed;
+              const live = prepared.streaming;
+              streaming = {
+                finish: async (finishOptions) => {
+                  try {
+                    return await live.finish(finishOptions);
+                  } catch (error) {
+                    if (finishOptions.signal.aborted || !recordingUri) throw error;
+                    // Cleared first: the controller keeps a failed recording only when not streaming.
+                    streaming = undefined;
+                    return prepared.transcribe(recordingUri, finishOptions);
+                  }
+                },
+              };
+              feed = live.feed;
               for (const chunk of chunks) feed(chunk);
-              chunks = [];
             }
             return prepared;
           })
           .catch((cause: unknown) => {
-            const error = new VoiceTranscriptionError({
-              code: "preparation-failed",
-              message: isVoiceTranscriptionError(cause)
-                ? cause.message
-                : m(msg("Could not prepare voice transcription.")),
+            const kept = hasRecorded && isTransientFailure(cause);
+            const error = preparationError(
+              kept ? "transcription-failed" : "preparation-failed",
               cause,
-            });
-            if (canStream()) input.onError(error.message);
+            );
+            if (canStream() && !kept) input.onError(error.message);
             throw error;
           });
         void pending.catch(() => {});
@@ -253,7 +279,20 @@ export function createBrowserPcmCapture(
             return streaming;
           },
           async transcribe(uri, transcriptionOptions) {
-            const prepared = await pending;
+            const prepared = await pending.catch(async (error: VoiceTranscriptionError) => {
+              if (error.code === "preparation-failed" || transcriptionOptions.signal.aborted)
+                throw error;
+              // The recording outlived a dropped connection, so ask the destination again.
+              return prepare(transcriptionOptions, () => false, Promise.resolve()).catch(
+                (cause: unknown) => {
+                  throw preparationError(
+                    isTransientFailure(cause) ? "transcription-failed" : "preparation-failed",
+                    cause,
+                  );
+                },
+              );
+            });
+            destination = prepared;
             return prepared.transcribe(uri, transcriptionOptions);
           },
         };

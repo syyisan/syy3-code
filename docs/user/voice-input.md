@@ -21,8 +21,10 @@ authenticated connection, transcribed there, and discarded. The choice is saved
 on this device only, so every computer and browser you use asks for it once.
 Set it back to **Off** at any time; a recording in progress is discarded.
 
-If the chosen environment goes offline, voice input waits for it. syy3code never
-substitutes another environment.
+If the chosen environment goes offline, voice input waits for it. A recording in progress
+continues; if the connection is still down when you finish, retry once it is back.
+It is discarded if you remove the environment or lose permission to use it.
+syy3code never substitutes another environment.
 
 In the desktop app on macOS 26 or later, you can instead choose **Apple Speech**
 under **On this Mac**. Audio stays on the Mac and macOS transcribes it. The first
@@ -92,8 +94,10 @@ while you record; models with built-in long-form support transcribe when you sto
 
 Press the microphone in the composer, or `mod+shift+d` (`mod` is Command on
 macOS and Ctrl elsewhere). Press again, or the check mark, to finish; `Esc`
-discards the recording and keeps your draft. Recordings last up to
-five minutes. Text is inserted at the cursor or replaces the selection you had
+discards the recording and keeps your draft. There is no time limit, except that
+recordings for a cloud provider finish by themselves after 13 minutes, because
+providers refuse larger uploads, and recordings for an environment that runs an older
+version finish just before 5 minutes. The limit then shows next to the elapsed time. Text is inserted at the cursor or replaces the selection you had
 when recording started. In the chat composer you can keep typing, paste text, or
 mention files while you dictate; the other editors are read-only until dictation ends.
 Changes that reach the draft meanwhile are kept, and the text then goes after your

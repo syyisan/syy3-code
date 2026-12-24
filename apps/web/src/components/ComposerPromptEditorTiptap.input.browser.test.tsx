@@ -427,6 +427,7 @@ function RecordingComposer({
       state: { phase: "recording", error: null, errorAction: null },
       start: async () => {},
       stop: async () => {},
+      bindRecording: () => ({ stop: async () => {}, cancel }),
       cancel,
     },
     disabled: false,
