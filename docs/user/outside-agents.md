@@ -172,7 +172,8 @@ started in the app are. `send` never interrupts: a busy thread gets the message
 as its next turn. Pass `-` as the message to read it from stdin.
 
 `list` shows a thread that asked a question as `needs input`. `send` answers
-that question instead of queuing a new turn. If the thread waits on more than
+that question instead of queuing a new turn. When the question takes several
+choices, name them separated by commas, or one per line. If the thread waits on more than
 one question, answer them in the app.
 
 To choose the model, pass `--provider <instance-id> --model <slug>`. Add

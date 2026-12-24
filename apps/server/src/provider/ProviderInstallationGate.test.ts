@@ -1,6 +1,7 @@
 import { ProviderInstanceId } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
@@ -75,5 +76,48 @@ it.effect("releases the gate on drain timeout and never times out a started inst
       .pipe(Effect.forkScoped({ startImmediately: true }));
     yield* TestClock.adjust("1 minute");
     assert.strictEqual(yield* Fiber.join(install), "installed");
+  }).pipe(Effect.provide(ProviderInstallationGate.layer)),
+);
+
+it.effect("an update outwaits a slow scan, which never overlaps the install", () =>
+  Effect.gen(function* () {
+    const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
+    const log: Array<string> = [];
+    const scan = (name: string, length: Duration.Input) =>
+      gate
+        .scan(
+          INSTANCE_ID,
+          Effect.sleep(length).pipe(Effect.andThen(Effect.sync(() => log.push(name)))),
+        )
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+    const update = gate
+      .update(
+        [INSTANCE_ID],
+        Effect.sleep("1 minute").pipe(Effect.andThen(Effect.sync(() => log.push("installed")))),
+        {
+          drainTimeout: "5 seconds",
+          onTimeout: Effect.sync(() => log.push("timed out")),
+        },
+      )
+      .pipe(Effect.forkScoped({ startImmediately: true }));
+
+    yield* scan("first scan", "20 seconds");
+    const updating = yield* update;
+    const later = yield* scan("later scan", 0);
+    yield* TestClock.adjust("90 seconds");
+    yield* Fiber.join(updating);
+    yield* Fiber.join(later);
+    assert.deepStrictEqual(log, ["first scan", "installed", "later scan"]);
+
+    // A scan that hangs must not hold new work for good.
+    yield* scan("stuck scan", "1 hour");
+    const givingUp = yield* update;
+    const work = yield* gate
+      .execute(INSTANCE_ID, Effect.succeed("ran"))
+      .pipe(Effect.forkScoped({ startImmediately: true }));
+    yield* TestClock.adjust("1 minute");
+    yield* Fiber.join(givingUp);
+    assert.strictEqual(log.at(-1), "timed out");
+    assert.strictEqual(yield* Fiber.join(work), "ran");
   }).pipe(Effect.provide(ProviderInstallationGate.layer)),
 );

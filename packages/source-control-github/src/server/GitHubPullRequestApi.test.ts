@@ -4320,6 +4320,19 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect.each([
+    { host: "github.com", required: true, deployments: true },
+    { host: "acme.ghe.com", required: false, deployments: true },
+    { host: "github.acme.dev", required: false, deployments: false },
+  ])("asks $host only for the check fields it answers", ({ host, required, deployments }) =>
+    Effect.gen(function* () {
+      mockedExecute.mockReturnValueOnce(Effect.succeed(output(encodeJson(coreResponse({})))));
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      yield* cli.getPullRequestDetail({ ...pullRequestInput, host });
+      expect(variablesOf("PullRequestCore")).toMatchObject([{ required, deployments }]);
+    }),
+  );
+
   const unresolvedCore = {
     ...coreResponse({ baseRef: { compare: null } }),
     errors: [unresolvedPullRef],

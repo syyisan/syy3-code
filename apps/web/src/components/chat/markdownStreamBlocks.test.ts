@@ -182,6 +182,23 @@ describe("splitMarkdownBlocks", () => {
     expect(splitMarkdownBlocks(text)).toBeNull();
   });
 
+  it("stays whole from a streamed reply's first footnote marker, and splits the next reply", () => {
+    const opening = "Intro.\n\nBody.\n\n";
+    const reply = `${opening}Cited[^1] here.\n\nMore.\n\n[^1]: Note.\n\n    Second paragraph.\n`;
+    const marker = reply.indexOf("[^") + 2;
+    // One character at a time, so each scan can resume from the blocks cached before the marker.
+    for (let end = 1; end <= reply.length; end++) {
+      const blocks = splitMarkdownBlocks(reply.slice(0, end));
+      if (end < marker) expect(blocks?.join("")).toBe(reply.slice(0, end));
+      else expect(blocks).toBeNull();
+    }
+    expect(splitMarkdownBlocks(`${opening}Plain tail.`)).toEqual([
+      "Intro.\n\n",
+      "Body.\n\n",
+      "Plain tail.",
+    ]);
+  });
+
   it("keeps earlier blocks split while an empty dash item streams in", () => {
     const intro = "## Review notes\n\n";
     const paragraph = "Preserve this sentence.\n\n";

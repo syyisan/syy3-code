@@ -9,6 +9,7 @@ import {
   NodeId,
   ProviderInstanceId,
   RuntimeRequestId,
+  ServerProvider,
   TurnItemId,
   type HostPressure,
   type ThreadId,
@@ -16,6 +17,7 @@ import {
 import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { commands, page, userEvent } from "vite-plus/test/browser";
@@ -30,6 +32,7 @@ import { getRouter, type AppRouter } from "~/router";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { vcsEnvironment } from "~/state/vcs";
 import {
+  CODEX_PROVIDER,
   ENVIRONMENT_ID,
   PROJECT_ID,
   assistantItem,
@@ -74,6 +77,7 @@ const TYPED_TEXT = "fix the flaky tests!";
 const TERMINAL_UPDATES = 20;
 const PRESSURE_SAMPLES = 20;
 const SETTINGS_UPDATES = 10;
+const PROVIDER_CHECKS = 10;
 const TOOL_CALLS = 10;
 // The stream scenarios leave a turn on their thread, so each streams into one no other opens.
 const THREADS = ["thread-warm", "thread-a", "thread-b", "thread-live", "thread-tools"].map((name) =>
@@ -156,10 +160,11 @@ installFakeEnvironment([...THREADS, SIDE_CHAT, QUESTION]);
 // Desktop-sized, so the sidebar, composer and right panel lay out as they do in the app.
 await page.viewport(1400, 900);
 // A returning user: the first-run gate would otherwise wait on onboarding evidence.
-__setClientSettingsForTests({
+const CLIENT_SETTINGS = {
   ...DEFAULT_CLIENT_SETTINGS,
   onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-});
+};
+__setClientSettingsForTests(CLIENT_SETTINGS);
 
 async function quiet(interval = 100) {
   let seen = -1;
@@ -444,6 +449,62 @@ it("app-host-pressure-samples", async () => {
   await expect.element(page.getByRole("button", { name: "Dismiss notice" })).toBeInTheDocument();
   await sample({});
   await expect.element(culprit).not.toBeInTheDocument();
+});
+
+const decodeProvider = Schema.decodeUnknownSync(ServerProvider);
+
+it("app-provider-status-checks", async () => {
+  using _clock = frozenClock();
+  __setClientSettingsForTests({ ...CLIENT_SETTINGS, threadDetailsItems: { usage: true } });
+  using _settings = { [Symbol.dispose]: () => __setClientSettingsForTests(CLIENT_SETTINGS) };
+  await using _app = (await openThread(A)).screen;
+  const check = (minute: number, name = "GPT-5.4", usedPercent = 40) => {
+    const checkedAt = `2026-03-18T08:${String(minute).padStart(2, "0")}:00.000Z`;
+    return act(() =>
+      emitServerConfig({
+        version: 1,
+        type: "providerStatuses",
+        payload: {
+          providers: [
+            decodeProvider({
+              ...CODEX_PROVIDER,
+              checkedAt,
+              models: CODEX_PROVIDER.models.map((model) =>
+                model.slug === "gpt-5.4" ? { ...model, name } : model,
+              ),
+              usageLimits: {
+                checkedAt,
+                windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent }],
+              },
+            }),
+          ],
+        },
+      }),
+    );
+  };
+  await check(0);
+  await expect.element(page.getByRole("link", { name: "Weekly: 60% left" })).toBeVisible();
+  const counted = await measure(async () => {
+    for (let minute = 1; minute <= PROVIDER_CHECKS; minute++) await check(minute);
+  });
+  // Only the check times moved, and nothing in the chat shows them.
+  expect(counted.components.ChatView).toBeUndefined();
+  expect(counted.components.ConversationTimeline).toBeUndefined();
+  await report("app-provider-status-checks", [counted]);
+  await check(20, "GPT-5.4 Renamed");
+  await expect.element(page.getByRole("button", { name: /^GPT-5\.4 Renamed/ })).toBeVisible();
+  await check(21, "GPT-5.4 Renamed", 75);
+  await expect.element(page.getByRole("link", { name: "Weekly: 25% left" })).toBeVisible();
+  await act(() =>
+    emitServerConfig({
+      version: 1,
+      type: "providerStatuses",
+      payload: { providers: [decodeProvider(CODEX_PROVIDER)] },
+    }),
+  );
+  await expect
+    .element(page.getByRole("link", { name: "Weekly: 25% left" }))
+    .not.toBeInTheDocument();
 });
 
 it("app-server-settings-updates", async () => {

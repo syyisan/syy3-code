@@ -181,6 +181,7 @@ import Migration174 from "./Migrations/174_WorkflowRunsByWorkflowIndex.ts";
 import Migration175 from "./Migrations/175_WorkflowExpiryIndexes.ts";
 import Migration176 from "./Migrations/176_WorkflowRunningStepIndex.ts";
 import Migration177 from "./Migrations/177_WorkflowRunsParentWaitIndex.ts";
+import Migration178 from "./Migrations/178_RefreshReadableMessageSearch.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -343,6 +344,8 @@ const migrationEntries = [
   [175, "WorkflowExpiryIndexes", Migration175],
   [176, "WorkflowRunningStepIndex", Migration176],
   [177, "WorkflowRunsParentWaitIndex", Migration177],
+  // Stands for upstream's 130, 134, 180 and 181, which each rebuild or rewrite the search index.
+  [178, "RefreshReadableMessageSearch", Migration178],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

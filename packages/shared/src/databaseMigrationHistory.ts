@@ -155,6 +155,7 @@ export const migrationManifest = [
   [175, "WorkflowExpiryIndexes"],
   [176, "WorkflowRunningStepIndex"],
   [177, "WorkflowRunsParentWaitIndex"],
+  [178, "RefreshReadableMessageSearch"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -178,7 +179,8 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [130, "CleanMessageSearchIndex"],
   // Only drops idx_orch_command_receipts_sequence, which no query here uses.
   [132, "DropCommandReceiptSequenceIndex"],
-  // Stored search_text with more of a link label's escapes undone; search here reads what is stored.
+  // Stored search_text with more of a link label's escapes undone, which migration 178 has the
+  // refresh check in every database.
   [134, "RefreshLinkLabelSearchText"],
   // 136 and 137 drop or redefine indexes that no query here names with INDEXED BY.
   [136, "DropUnusedNodeAndTurnItemIndexes"],
@@ -213,6 +215,10 @@ const upstreamOnlyMigrations = new Map<number, string>([
   // scheduled_tasks.created_from_json, null for every task saved here.
   [178, "ScheduledTaskCreatedFrom"],
   [179, "ContextHandoffWindowIndex"],
+  // Recreated 130's thread triggers. Upstream then stopped writing updatedAt into a thread's payload.
+  [180, "ScopedMessageSearchThreadTriggers"],
+  // Stored search_text as migration 178's refresh does here.
+  [181, "RefreshEscapeSearchText"],
 ]);
 
 // Upstream gave these the id they have here, so finding one in place does not tell whose ledger it is.

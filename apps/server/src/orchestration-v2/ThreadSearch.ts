@@ -26,6 +26,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 import { CHAT_MARKDOWN_SANITIZE_SCHEMA } from "@t3tools/shared/markdownHast";
+import { visitMarkdownLines } from "@t3tools/shared/markdownLines";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import {
   EXACT_PHRASE_GAP,
@@ -45,6 +46,8 @@ import {
   indexedMessageCondition,
   isCjkWord,
   nonPlaceholderMessageCondition,
+  pendingMessageSearchRefresh,
+  plainSearchText,
   searchableThreadCondition,
 } from "./messageSearchIndex.ts";
 import { loadOlderSettledThreadsPage } from "./ShellStream.ts";
@@ -108,6 +111,8 @@ const SearchRequest = Schema.Struct({
   projectIds: Schema.NullOr(TokenList),
   /** Threads the caller already lists, left out before the hit limit. */
   excludedThreadIds: TokenList,
+  /** The highest message rowid whose search_text may be out of date, or 0. */
+  refreshThrough: Schema.Number,
 });
 const SearchRow = Schema.Struct({
   messageId: MessageId,
@@ -115,6 +120,7 @@ const SearchRow = Schema.Struct({
   projectId: ProjectId,
   source: OrchestrationThreadSearchSource,
   text: Schema.String,
+  hasSearchText: Schema.Number,
   messageCreatedAt: Schema.NullOr(IsoDateTime),
 });
 
@@ -226,7 +232,7 @@ function buildMessageSearch(
   query: string,
   hasIndex: boolean,
   hasCjkIndex: boolean,
-): Omit<typeof SearchRequest.Type, "projectIds" | "excludedThreadIds"> | null {
+): Omit<typeof SearchRequest.Type, "projectIds" | "excludedThreadIds" | "refreshThrough"> | null {
   const { long, short, words, exact } = messageSearchTokens(query);
   if (long.length === 0) return null;
   const phrase = (token: string) => `"${token.replaceAll('"', '""')}"`;
@@ -294,10 +300,6 @@ function buildMessageSearch(
   };
 }
 
-// A thread shows a link as its text, so in-thread find cannot reach a match
-// in the address; messages are matched as they read.
-const MARKDOWN_LINK = /!?\[([^\]\n]*)\]\([^)\s]*\)/g;
-
 // Result rows show one line, so the match must sit near the start to be seen.
 const SNIPPET_LEAD = 24;
 // Script numbers, comments and tags never hold a backtick, so code spans pair as if they were
@@ -342,6 +344,13 @@ function sliceWithoutMarks(text: string, start: number, end: number): string {
     script: found[1] && scriptNumber(found[1], found[2]!),
     tag: found[3],
   }));
+  const codeLines: Array<{ start: number; end: number }> = [];
+  if (/ {4}|\t|```|~~~/.test(text)) {
+    visitMarkdownLines(text.slice(0, to), (line, lineStart, code) => {
+      if (code && lineStart + line.length > from)
+        codeLines.push({ start: lineStart - from, end: lineStart - from + line.length });
+    });
+  }
   const codeClosers = new Map<number, number>();
   const laterRuns = new Map<string, number>();
   for (let index = marks.length - 1; index >= 0; index--) {
@@ -357,10 +366,14 @@ function sliceWithoutMarks(text: string, start: number, end: number): string {
   const hidden = new Map<number, string>();
   const openTags = new Map<string, number[]>();
   let opener: number | undefined;
+  let codeLine = 0;
   for (let index = 0; index < marks.length; index++) {
     const { at, mark, script, tag } = marks[index]!;
+    while (codeLine < codeLines.length && codeLines[codeLine]!.end <= at) codeLine++;
     if (mark.startsWith("\n")) {
       opener = undefined;
+    } else if (!mark.startsWith("```") && (codeLines[codeLine]?.start ?? Infinity) <= at) {
+      continue;
     } else if (mark.startsWith("`")) {
       const closer = codeClosers.get(index);
       if (closer !== undefined) {
@@ -507,8 +520,19 @@ export const messageHitsQuery = (
     hitLimit,
     projectIds,
     excludedThreadIds,
+    refreshThrough,
   }: typeof SearchRequest.Encoded,
 ) => {
+  // A message the refresh has not reached is read as it was written, so it shows no stale text.
+  const storedText = sql`json_extract(messages.payload_json, '$.text')`;
+  const readText =
+    refreshThrough === 0
+      ? sql`COALESCE(messages.search_text, ${storedText}) AS text,
+            messages.search_text IS NOT NULL AS "hasSearchText"`
+      : sql`CASE WHEN messages.rowid <= ${refreshThrough} THEN ${storedText}
+              ELSE COALESCE(messages.search_text, ${storedText}) END AS text,
+            messages.rowid > ${refreshThrough} AND messages.search_text IS NOT NULL
+              AS "hasSearchText"`;
   const index = sql.literal(
     cjkMatch === null ? "orchestration_v2_message_search" : "orchestration_v2_message_cjk_search",
   );
@@ -595,7 +619,7 @@ export const messageHitsQuery = (
             messages.thread_id AS "threadId",
             eligible.project_id AS "projectId",
             messages.role AS source,
-            COALESCE(messages.search_text, json_extract(messages.payload_json, '$.text')) AS text,
+            ${readText},
             messages.created_at AS "messageCreatedAt"
           FROM orchestration_v2_projection_messages AS messages
           INNER JOIN eligible ON eligible.thread_id = messages.thread_id
@@ -622,7 +646,7 @@ export const messageHitsQuery = (
             messages.thread_id AS "threadId",
             eligible.project_id AS "projectId",
             messages.role AS source,
-            COALESCE(messages.search_text, json_extract(messages.payload_json, '$.text')) AS text,
+            ${readText},
             messages.created_at AS "messageCreatedAt"
           FROM fts_hits
           CROSS JOIN orchestration_v2_projection_messages AS messages
@@ -1040,6 +1064,7 @@ export const make = Effect.gen(function* () {
         return yield* searchRows({
           ...messageSearch,
           projectIds: input.projectIds,
+          refreshThrough: yield* pendingMessageSearchRefresh(sql),
           excludedThreadIds: [...(input.excludedThreadIds ?? [])],
         });
       }),
@@ -1054,7 +1079,7 @@ export const make = Effect.gen(function* () {
     for (const row of rows) {
       // A thread shows a link as its text, so messages are matched as they read. Webhook URL
       // tokens are withheld before matching, so a snippet cut inside the URL has none.
-      const readable = row.text.replace(MARKDOWN_LINK, "$1");
+      const readable = row.hasSearchText === 1 ? row.text : plainSearchText(row.text);
       const text = readable.includes("/hooks/") ? withoutWebhookUrlToken(readable) : readable;
       const match = matchMessage(text);
       if (match === null) continue;
