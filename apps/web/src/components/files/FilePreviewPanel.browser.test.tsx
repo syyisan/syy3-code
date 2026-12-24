@@ -1399,7 +1399,7 @@ describe("rendered Markdown select all", () => {
     let changed = selectionChange();
     selection.setBaseAndExtent(start, 5, start, 6);
     await changed;
-    const scroller = document.querySelector<HTMLElement>("[data-file-content-focus]")!;
+    const scroller = start.parentElement!.closest<HTMLElement>(".scrollbar-gutter-both")!;
     // A drag that scrolls the list moves the selection's end onto each newly shown row.
     let focus: Node = start;
     let end = paragraphText(1000);
