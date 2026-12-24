@@ -13973,6 +13973,8 @@
   "cf3b3edcc97810fb": "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
   "8e88c79246f9b4a5": "This device is no longer available. Open it again to continue.",
   "6fa081a65a3eed5a": "Copy other",
+  "bb2392ace5755e54": "The connection dropped before this finished.",
+  "4a0fe8fbac74b25f": "Could not mark thread unread",
   "ab8db0a9891286d5": "Checking access on {target}…",
   "c3d18bfa6be7085f": "{target} is turned off in this app.",
   "9e6d1e8da566a787": "Turn it on to link without a pairing code.",

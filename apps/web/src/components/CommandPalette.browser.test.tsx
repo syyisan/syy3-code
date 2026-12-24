@@ -1,4 +1,5 @@
 import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -13,6 +14,7 @@ import type { Project, Thread } from "../types";
 import type { RemoteOpenState } from "../remoteOpen";
 import { RemoteOpenSetupDialogHost } from "./chat/RemoteOpenSetup";
 import { CommandPalette } from "./CommandPalette";
+import { filterCommandPaletteGroups } from "./CommandPalette.logic";
 
 const entities = vi.hoisted(() => ({
   projects: [] as ReadonlyArray<Project>,
@@ -22,6 +24,7 @@ const entities = vi.hoisted(() => ({
   handleNewThread: vi.fn(async () => undefined),
   remoteOpen: { mode: "local-exec" } as RemoteOpenState,
 }));
+vi.mock("./CommandPalette.logic", { spy: true });
 vi.mock("../remoteOpen", async (original) => ({
   ...(await original<typeof import("../remoteOpen")>()),
   useRemoteOpenState: () => entities.remoteOpen,
@@ -54,7 +57,17 @@ vi.mock("../hooks/useHandleNewThread", async (original) => {
 vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
   useProjects: () => entities.projects,
-  useVisibleThreadShells: () => entities.threads,
+  usePaletteThreadShells: () => entities.threads,
+  readListedThreadShells: () =>
+    entities.threads.filter(
+      (thread) =>
+        !isShownUnderParent(
+          { environmentId: thread.environmentId, threadId: thread.id },
+          thread.lineage,
+          entities.delegatedUnderParent,
+        ),
+    ),
+  readVisibleThreadShells: () => entities.threads,
   useDelegatedUnderParent: () => entities.delegatedUnderParent,
 }));
 
@@ -83,6 +96,18 @@ function makeProject(title: string): Project {
     updatedAt: "2026-03-01T00:00:00.000Z",
     scripts: [],
   };
+}
+
+/** Newest first, so `alpha N` is the Nth search result. */
+function makeSearchableThreads(count: number) {
+  return Array.from({ length: count }, (_, index) =>
+    makeThreadFixture({
+      id: ThreadId.make(`alpha-${index}`),
+      environmentId: EnvironmentId.make("local"),
+      title: `alpha ${index}`,
+      updatedAt: new Date(Date.UTC(2026, 2, 1, 0, count - index)).toISOString(),
+    }),
+  );
 }
 
 describe("CommandPalette open intents", () => {
@@ -513,5 +538,32 @@ describe("CommandPalette open intents", () => {
 
     await userEvent.keyboard("{Escape}");
     await expect.element(palette).not.toBeInTheDocument();
+  });
+
+  it("moves the highlight without filtering again, and Enter opens the row it reached", async () => {
+    setup({ threads: makeSearchableThreads(20) });
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    // Typing would leave a debounced message search to land among the moves.
+    openCommandPalette({ query: "alpha" });
+    const rows = page.getByRole("option", { name: /alpha/ });
+    // The first move also records that the user reached the results.
+    await rows.nth(1).hover();
+    await expect.element(rows.nth(1)).toHaveAttribute("data-active");
+
+    const filterPasses = vi.mocked(filterCommandPaletteGroups);
+    filterPasses.mockClear();
+    await rows.nth(2).hover();
+    await expect.element(rows.nth(2)).toHaveAttribute("data-active");
+    await userEvent.keyboard("{ArrowDown>15/}");
+
+    const active = page.getByRole("option", { name: /alpha 17/ });
+    await expect.element(active).toHaveAttribute("data-active");
+    await expect.element(active).toBeInViewport();
+    expect(document.querySelectorAll('[role="option"][data-active]')).toHaveLength(1);
+    expect(filterPasses.mock.calls.length, "redundant palette filter passes").toBe(0);
+
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/local/alpha-17"));
   });
 });

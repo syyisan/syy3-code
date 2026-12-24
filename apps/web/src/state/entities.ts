@@ -55,7 +55,7 @@ import {
 import { environmentThreadDetails, environmentThreadShells, threadFamilies } from "./threads";
 import { waitForAtomValue } from "./waitForAtomValue";
 import { m } from "../i18n/messages";
-import { quietThreadShellList } from "@t3tools/client-runtime/state/threads";
+import { isShownUnderParent, quietThreadShellList } from "@t3tools/client-runtime/state/threads";
 
 const EMPTY_THREAD_REFS: ReadonlyArray<ScopedThreadRef> = Object.freeze([]);
 const EMPTY_VISIBLE_TURN_ITEMS: ReadonlyArray<OrchestrationV2ProjectedTurnItem> = Object.freeze([]);
@@ -201,6 +201,17 @@ export function useDestinationThreadShells(
   enabled: boolean,
 ): ReadonlyArray<EnvironmentThreadShell> {
   return useAtomValue(enabled ? destinationThreadShellsAtom : EMPTY_THREAD_SHELLS_ATOM);
+}
+
+// Only the command palette reads this, and it mounts only while open, so it reseeds from live
+// rows on each open.
+const paletteThreadShellsAtom = quietThreadShellList(
+  environmentThreadShells.visibleThreadShellsAtom,
+);
+
+/** Visible thread shells held through streaming ticks while mounted. */
+export function usePaletteThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
+  return useAtomValue(paletteThreadShellsAtom);
 }
 
 export function useAllEnvironmentShellsBootstrapped(): boolean {
@@ -536,6 +547,22 @@ export function readEnvironmentThreadRefs(
 
 export function readThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
+}
+
+/**
+ * Visible threads now, without those the sidebar shows under their parent, so opening a project
+ * never lands on one.
+ */
+export function readListedThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
+  const delegatedUnderParent = readDelegatedUnderParent();
+  return readVisibleThreadShells().filter(
+    (thread) =>
+      !isShownUnderParent(
+        { environmentId: thread.environmentId, threadId: thread.id },
+        thread.lineage,
+        delegatedUnderParent,
+      ),
+  );
 }
 
 export function readDelegatedUnderParent(): ReadonlySet<string> {

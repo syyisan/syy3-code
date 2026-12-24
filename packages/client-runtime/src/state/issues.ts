@@ -1,4 +1,5 @@
 import {
+  IssueListResult,
   WS_METHODS,
   type EnvironmentId,
   type IssueAssigneeCandidate,
@@ -9,7 +10,6 @@ import {
   type IssueLabelCandidate,
   type IssueListEntry,
   type IssueListInput,
-  type IssueListResult,
   type IssueRef,
   type IssueScopeRef,
 } from "@t3tools/contracts";
@@ -27,9 +27,23 @@ import {
   createEnvironmentQueryAtomFamily,
 } from "./runtime.ts";
 import { createLinkedThreadRefreshesAtomFamily } from "./pullRequests.ts";
+import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { request } from "../rpc/client.ts";
+
+const savedList = persistQuery(IssueListResult);
+
+/** A cold start shows this until the trackers answer, so it must not continue from an old cursor. */
+export const issueListPersistence: QueryPersistence<IssueListResult> = {
+  load: (environmentId, key) =>
+    Effect.map(
+      savedList.load(environmentId, key),
+      Option.map((list) => ({ ...list, saved: true })),
+    ),
+  save: (environmentId, key, value) =>
+    savedList.save(environmentId, key, { ...value, errors: [], nextCursors: {} }),
+};
 
 /** One row's identity across list pages and detail reads; hosts compare case-insensitively. */
 export function issueEntryKey(
@@ -194,6 +208,7 @@ export function createIssueEnvironmentAtoms<R, E>(
   type ListRequest = ReturnType<typeof request<typeof WS_METHODS.issuesList>>;
   const list = createEnvironmentQueryAtomFamily(runtime, {
     label: "environment-data:issues:list",
+    persistence: issueListPersistence,
     staleTimeMs: 30_000,
     execute: Effect.fnUntraced(function* (
       input: IssueListInput,

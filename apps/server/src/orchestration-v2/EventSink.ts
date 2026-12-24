@@ -284,28 +284,43 @@ export interface EventSinkV2Shape {
   }) => Stream.Stream<OrchestrationV2StoredEvent, EventSinkV2Error>;
 }
 
-/**
- * `withTurnItems` drops message and node streaming updates; `lifecycle` also drops
- * turn-item updates. Both keep every other event in commit order.
- */
-export type ReactorEventStream = "withTurnItems" | "lifecycle";
+/** The streaming progress each reactor stream drops. Both keep every other event in commit order. */
+interface ReactorSkippedEventTypes {
+  readonly withTurnItems: "message.updated" | "node.updated";
+  readonly lifecycle: "message.updated" | "node.updated" | "turn-item.updated";
+}
 
-const reactorEventStreamIncludes = (
-  reactor: ReactorEventStream,
-  stored: OrchestrationV2StoredEvent,
-) =>
-  stored.event.type !== "message.updated" &&
-  stored.event.type !== "node.updated" &&
-  (reactor === "withTurnItems" || stored.event.type !== "turn-item.updated");
+export type ReactorEventStream = keyof ReactorSkippedEventTypes;
+
+/** The events of a reactor stream, so reading a type the stream drops is a type error. */
+export type ReactorEvent<Reactor extends ReactorEventStream> = Reactor extends unknown
+  ? Exclude<OrchestrationV2DomainEvent, { readonly type: ReactorSkippedEventTypes[Reactor] }>
+  : never;
+
+const isReactorEvent = <Reactor extends ReactorEventStream>(
+  reactor: Reactor,
+  event: OrchestrationV2DomainEvent,
+): event is ReactorEvent<Reactor> =>
+  event.type !== "message.updated" &&
+  event.type !== "node.updated" &&
+  (reactor === "withTurnItems" || event.type !== "turn-item.updated");
+
+/** Reads one source of domain events as any reactor stream of it. */
+export const reactorEventsOf =
+  <E, R>(
+    source: (reactor: ReactorEventStream) => Stream.Stream<OrchestrationV2DomainEvent, E, R>,
+  ) =>
+  <Reactor extends ReactorEventStream>(reactor: Reactor) =>
+    source(reactor).pipe(Stream.filter((event) => isReactorEvent(reactor, event)));
 
 // Reuses the batch when nothing is skipped, the common case outside streaming.
 const reactorBatch = (
   reactor: ReactorEventStream,
   events: ReadonlyArray<OrchestrationV2StoredEvent>,
 ) =>
-  events.every((stored) => reactorEventStreamIncludes(reactor, stored))
+  events.every((stored) => isReactorEvent(reactor, stored.event))
     ? events
-    : events.filter((stored) => reactorEventStreamIncludes(reactor, stored));
+    : events.filter((stored) => isReactorEvent(reactor, stored.event));
 
 export class EventSinkV2 extends Context.Service<EventSinkV2, EventSinkV2Shape>()(
   "t3/orchestration-v2/EventSink/EventSinkV2",
@@ -1226,7 +1241,7 @@ const layerBase: Layer.Layer<
       const matches = (stored: OrchestrationV2StoredEvent) =>
         (input?.threadId === undefined || stored.event.threadId === input.threadId) &&
         (input?.eventType === undefined || stored.event.type === input.eventType) &&
-        (reactor === undefined || reactorEventStreamIncludes(reactor, stored));
+        (reactor === undefined || isReactorEvent(reactor, stored.event));
       const replay = (throughSequence: number) =>
         catchUp({
           afterSequence,

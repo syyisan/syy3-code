@@ -35,6 +35,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EnvironmentKeys from "../cloud/environmentKeys.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import {
@@ -282,7 +283,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     streamStoredEvents: Stream.empty,
     streamStoredEventsFrom: () => Stream.empty,
     streamDomainEvents: Stream.empty,
-    streamReactorEvents: () => options.domainEvents ?? Stream.empty,
+    streamReactorEvents: EventSink.reactorEventsOf(() => options.domainEvents ?? Stream.empty),
     streamDomainEventsFrom: () => Stream.empty,
   });
   const publications: Array<{

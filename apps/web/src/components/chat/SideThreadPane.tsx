@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useOpenSurfaceInMainView } from "../../hooks/useOpenSurfaceInMainView";
 import { serverEnvironment } from "../../state/server";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import {
@@ -300,7 +301,7 @@ export default function SideThreadPane(props: {
       toastManager.add({
         type: "error",
         title: gt("Failed to archive thread"),
-        ...(error instanceof Error ? { description: error.message } : {}),
+        description: thrownErrorMessage(error, m),
       });
     }
   };

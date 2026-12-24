@@ -73,7 +73,14 @@ export function composerPromptLink(input: {
   });
 }
 
-export async function copyPromptLink(link: string): Promise<void> {
+/** `null` is a link that could not be built, which is reported like a failed copy. */
+export async function copyPromptLink(link: string | null): Promise<void> {
+  if (link === null) {
+    toastManager.add(
+      stackedThreadToast({ type: "error", title: m(msg("Could not copy the prompt link")) }),
+    );
+    return;
+  }
   try {
     await writeTextToClipboard(link);
   } catch (error) {

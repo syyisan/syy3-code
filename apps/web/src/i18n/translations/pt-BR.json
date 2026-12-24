@@ -13961,6 +13961,8 @@
   "cf3b3edcc97810fb": "O nome desta pasta termina com um caractere em branco que os caminhos de projeto não podem manter. Renomeie a pasta e selecione-a novamente.",
   "8e88c79246f9b4a5": "Este dispositivo não está mais disponível. Abra-o novamente para continuar.",
   "6fa081a65a3eed5a": "Copiar outros",
+  "bb2392ace5755e54": "A conexão caiu antes de isto terminar.",
+  "4a0fe8fbac74b25f": "Não foi possível marcar a thread como não lida",
   "ab8db0a9891286d5": "Verificando o acesso em {target}…",
   "c3d18bfa6be7085f": "{target} está desativado neste app.",
   "9e6d1e8da566a787": "Ative-o para vincular sem um código de pareamento.",
