@@ -1147,7 +1147,7 @@ describe("CodexAdapterV2 process exit", () => {
   it.effect("retries SDK loading before tracking the app-server as a running agent", () => {
     let runningAgents = 0;
     const factoryLayer = CodexAdapterV2.layerAppServerClientFactory.pipe(
-      Layer.provide(NodeServices.layer),
+      Layer.provide(FileSystem.layerNoop({})),
       Layer.provide(
         Layer.mock(PortScanner.PortDiscovery)({
           trackAgent: () => {
@@ -1281,7 +1281,7 @@ describe("CodexAdapterV2 process exit", () => {
       clear: () => Effect.void,
     };
     const factoryLayer = CodexAdapterV2.layerAppServerClientFactory.pipe(
-      Layer.provide(NodeServices.layer),
+      Layer.provide(FileSystem.layerNoop({})),
       Layer.provide(Layer.mock(PortScanner.PortDiscovery)({ trackAgent: () => () => {} })),
       Layer.provide(
         Layer.succeed(ProviderEventLoggers.ProviderEventLoggers, {
