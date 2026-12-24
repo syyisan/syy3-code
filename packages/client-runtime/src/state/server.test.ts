@@ -66,6 +66,7 @@ import {
   resolveServerUpdateProgressResult,
   serverUpdateStateForProgressEvent,
   serverUpdateStateAtom,
+  splitMoreInfoLink,
   serverUpdateFailureText,
   serverUpdateStateForServerVersion,
   validateServerUpdateReadyEvent,
@@ -1243,6 +1244,35 @@ describe("server state projection", () => {
       );
     }),
   );
+
+  it("splits a trailing docs More info link and rejects other or unsafe URLs", () => {
+    const url =
+      "https://github.com/syyisan/syy3-code/blob/HEAD/docs/user/updating.md#update-refused-old-service-launcher";
+    expect(splitMoreInfoLink(`Server update failed: Restart first. More info: ${url}`)).toEqual({
+      text: "Server update failed: Restart first.",
+      moreInfoUrl: url,
+    });
+    expect(splitMoreInfoLink("Server update failed: Disk full.")).toEqual({
+      text: "Server update failed: Disk full.",
+      moreInfoUrl: null,
+    });
+    expect(splitMoreInfoLink("Failed. More info: javascript:alert(1)")).toEqual({
+      text: "Failed. More info: javascript:alert(1)",
+      moreInfoUrl: null,
+    });
+    expect(splitMoreInfoLink("Failed. More info: https://example.com/phish")).toEqual({
+      text: "Failed. More info: https://example.com/phish",
+      moreInfoUrl: null,
+    });
+    expect(
+      splitMoreInfoLink(
+        "Failed. More info: https://github.com/syyisan/syy3-code/blob/HEAD/docs/../../evil",
+      ),
+    ).toEqual({
+      text: "Failed. More info: https://github.com/syyisan/syy3-code/blob/HEAD/docs/../../evil",
+      moreInfoUrl: null,
+    });
+  });
 
   it("prefers an active session config over cache until a live event arrives", () => {
     const config = (source: string, serverVersion: string) =>
