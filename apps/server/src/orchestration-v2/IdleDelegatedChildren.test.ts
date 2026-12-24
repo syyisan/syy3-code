@@ -1,6 +1,7 @@
 import { assert, expect, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   type ModelSelection,
@@ -463,5 +464,84 @@ it.effect("stopDelegatedTasks reads no finished child on its own", () =>
     const one = yield* stopFamily(1);
     expect(one).toBeGreaterThan(0);
     expect(yield* stopFamily(20)).toBe(one);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("stopDelegatedTasks stops a finished child that starts again during the stop", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+    const now = yield* DateTime.now;
+    const parentId = ThreadId.make("thread:stop-restarted");
+    const childId = ThreadId.make("thread:stop-restarted:child");
+    const task = {
+      threadId: parentId,
+      runId: null,
+      parentNodeId: NodeId.make("parent-node"),
+      origin: "app_owned" as const,
+      createdBy: "agent" as const,
+      driver,
+      providerInstanceId,
+      providerThreadId: null,
+      nativeTaskRef: null,
+      prompt: "Do child work",
+      title: null,
+      model: null,
+      startedAt: now,
+      updatedAt: now,
+    };
+    const finishedTask = {
+      ...task,
+      id: NodeId.make("task:restarted"),
+      childThreadId: childId,
+      status: "completed" as const,
+      result: "Done",
+      completedAt: now,
+    };
+    const remoteTask = {
+      ...task,
+      id: NodeId.make("task:remote"),
+      childThreadId: null,
+      remoteChild: {
+        environmentId: EnvironmentId.make("env:remote"),
+        threadId: ThreadId.make("thread:remote"),
+        label: "Remote",
+      },
+      status: "running" as const,
+      result: null,
+      completedAt: null,
+    };
+    for (const event of [
+      threadCreatedEvent("parent", makeThread(parentId, now)),
+      threadCreatedEvent("child", makeThread(childId, now)),
+      runEvent("run", "run.created", makeRun(childId, RunId.make("run:child"), now)),
+      ...[finishedTask, remoteTask].map((payload) => ({
+        id: EventId.make(payload.id),
+        type: "subagent.updated" as const,
+        threadId: parentId,
+        occurredAt: now,
+        payload,
+      })),
+    ] satisfies ReadonlyArray<OrchestrationV2DomainEvent>) {
+      yield* store.apply(event);
+    }
+    const commandId = CommandId.make("stop-restarted");
+    yield* threads.stopDelegatedTasks({
+      threadId: parentId,
+      commandId,
+      remoteDispatch: () =>
+        store
+          .apply(
+            runEvent(
+              "restarted",
+              "run.created",
+              makeRun(childId, RunId.make("run:restarted"), now, { ordinal: 2, status: "running" }),
+            ),
+          )
+          .pipe(Effect.orDie, Effect.as({ sequence: 1, storedEvents: [], sessionEvents: [] })),
+    });
+    const stopped = yield* receipts.getByCommandId(CommandId.make(`${commandId}:stop:${childId}`));
+    expect(Option.isSome(stopped)).toBe(true);
   }).pipe(Effect.provide(layerTest)),
 );

@@ -35,6 +35,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as Persistence from "../platform/persistence.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
+import { EnvironmentQueryStore } from "./queryPersistence.ts";
 import { createServerEnvironmentAtoms } from "./server.ts";
 
 const TARGET = new PrimaryConnectionTarget({
@@ -82,6 +83,7 @@ const makeHarness = Effect.fn("ServerUsageTest.makeHarness")(function* (
     input: UsageSummaryInput,
   ) => Effect.Effect<void, UsageReadError> = () => Effect.void,
   sources: (input: UsageSummaryInput) => readonly UsageSource[] = () => [],
+  queryStore: typeof EnvironmentQueryStore.Service = null,
 ) {
   const events = yield* Queue.unbounded<ServerConfigStreamEvent>();
   let settings = DEFAULT_SERVER_SETTINGS;
@@ -173,9 +175,10 @@ const makeHarness = Effect.fn("ServerUsageTest.makeHarness")(function* (
     clear: () => Effect.void,
   });
   const runtime = Atom.runtime(
-    Layer.merge(
+    Layer.mergeAll(
       Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environments),
       Layer.succeed(Persistence.EnvironmentCacheStore, cache),
+      Layer.succeed(EnvironmentQueryStore, queryStore),
     ),
   );
   const initialConfigValueAtom = Atom.make(CONFIG);
@@ -333,5 +336,73 @@ it.effect("reads usage in full when the saved answer cannot be read", () =>
     yield* settledSummary(harness.registry, summary);
     expect(harness.inputs().map(({ provisional }) => provisional)).toEqual([true, undefined]);
     unmount();
+  }),
+);
+
+const makeQueryStore = Effect.sync(() => {
+  const saved = new Map<string, string>();
+  const store: NonNullable<typeof EnvironmentQueryStore.Service> = {
+    load: (_environmentId, key) => Effect.succeed(Option.fromUndefinedOr(saved.get(key))),
+    save: (_environmentId, key, payload) => Effect.sync(() => void saved.set(key, payload)),
+  };
+  return { saved, store };
+});
+
+it.effect("shows the saved daily usage after a reload while the exact read runs", () =>
+  Effect.gen(function* () {
+    const { saved, store } = yield* makeQueryStore;
+    const first = yield* makeHarness(undefined, undefined, store);
+    const firstSummary = first.summary();
+    const unmountFirst = first.registry.mount(firstSummary);
+    yield* settledSummary(first.registry, firstSummary);
+    yield* Effect.yieldNow;
+    expect(saved.size).toBe(1);
+    unmountFirst();
+
+    const readStarted = yield* Deferred.make<void>();
+    const releaseRead = yield* Deferred.make<void>();
+    const second = yield* makeHarness(
+      () =>
+        Deferred.succeed(readStarted, undefined).pipe(Effect.andThen(Deferred.await(releaseRead))),
+      undefined,
+      store,
+    );
+    const secondSummary = second.summary();
+    const unmountSecond = second.registry.mount(secondSummary);
+    const shown = yield* AtomRegistry.toStream(second.registry, secondSummary).pipe(
+      Stream.filter(AsyncResult.isSuccess),
+      Stream.runHead,
+      Effect.map(Option.getOrThrow),
+    );
+    expect(shown.value.sinceDay).toBe(INPUT.sinceDay);
+    yield* Deferred.await(readStarted);
+    yield* Deferred.succeed(releaseRead, undefined);
+    yield* settledSummary(second.registry, secondSummary);
+    // The saved answer replaces the server's provisional one, not the exact read.
+    expect(second.inputs().map(({ provisional }) => provisional)).toEqual([undefined]);
+    unmountSecond();
+  }),
+);
+
+it.effect("does not save hourly usage or usage whose sources are still refreshing", () =>
+  Effect.gen(function* () {
+    const { saved, store } = yield* makeQueryStore;
+    const hourly = yield* makeHarness(undefined, undefined, store);
+    const hourlySummary = hourly.summary({
+      ...INPUT,
+      resolution: "hour",
+      sinceTime: "2026-09-03T12:00:00.000Z",
+      untilTime: "2026-09-04T12:00:00.000Z",
+    });
+    const unmountHourly = hourly.registry.mount(hourlySummary);
+    yield* settledSummary(hourly.registry, hourlySummary);
+    const refreshing = yield* makeHarness(undefined, () => [cursorSource(true)], store);
+    const refreshingSummary = refreshing.summary();
+    const unmountRefreshing = refreshing.registry.mount(refreshingSummary);
+    yield* settledSummary(refreshing.registry, refreshingSummary);
+    yield* Effect.yieldNow;
+    expect(saved.size).toBe(0);
+    unmountHourly();
+    unmountRefreshing();
   }),
 );
