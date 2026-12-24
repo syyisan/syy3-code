@@ -4456,6 +4456,7 @@
   "767ee404e18c27cf": "Bei einem SSH-Server (nicht Tailscale SSH) fügst du den öffentlichen Schlüssel des Computers, auf dem dein Editor läuft, auf dem Host zu {file} hinzu.",
   "41370dc3adaf8287": "Auf Port 22 lauscht kein SSH-Server unter einer Adresse, die andere Computer erreichen können.",
   "0b68788e32ce25e9": "Tailscale läuft nicht, daher kann der Host keinen Tailnet-Namen anbieten.",
+  "095cc989ec10d2aa": "Tailscale läuft ohne MagicDNS, daher kann der Host keinen Tailnet-Namen anbieten. Aktiviere MagicDNS in der Tailscale-Verwaltungskonsole.",
   "e110d5eec08b747e": "Tailscale SSH ist deaktiviert.",
   "7521ddc18dc16159": "Tailscale SSH kann auf einem Windows-Host nicht laufen, daher wird OpenSSH Server benötigt.",
   "42c569e5ab5e2080": "SSH-Route gefunden: {host}. Du kannst dieses Projekt jetzt in deinem Editor öffnen.",

@@ -4436,6 +4436,7 @@
   "767ee404e18c27cf": "SSH サーバーを使う場合（Tailscale SSH ではない場合）は、エディターを動かす側のコンピューターの公開鍵を、ホストの {file} に追加します。",
   "41370dc3adaf8287": "ほかのコンピューターからつなげるアドレスのポート 22 で待ち受けている SSH サーバーがありません。",
   "0b68788e32ce25e9": "Tailscale が動いていないため、ホストには案内できる tailnet の名前がありません。",
+  "095cc989ec10d2aa": "Tailscale は動いていますが MagicDNS がオフのため、ホストには案内できる tailnet の名前がありません。Tailscale の管理コンソールで MagicDNS をオンにしてください。",
   "e110d5eec08b747e": "Tailscale SSH がオフになっています。",
   "7521ddc18dc16159": "Tailscale SSH は Windows のホストでは動かないため、OpenSSH Server が必要です。",
   "42c569e5ab5e2080": "SSH ルートが見つかりました: {host}。このプロジェクトをエディターで開けるようになりました。",

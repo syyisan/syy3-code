@@ -301,6 +301,9 @@ do not need to reconnect or restart.
   `sudo apt install openssh-server` and `sudo systemctl enable --now ssh`, or
   turn on Tailscale SSH with `sudo tailscale set --ssh`.
 
+Over Tailscale, the link uses the machine's tailnet name, so your tailnet needs MagicDNS
+turned on. Phones and tablets have no editor to open, so the menu asks you to use a computer.
+
 The desktop app uses a `Host` entry from your `~/.ssh/config` when its alias or
 `HostName` is a full name the machine reports, such as its `.local` or tailnet
 name, so that entry's `User` and `IdentityFile` apply. The machine's short name
