@@ -265,7 +265,10 @@ export interface GitFetchRefInput {
   cwd: string;
   /** A ref on the primary remote, or on `remoteName`, such as a host's change request head ref. */
   ref: string;
+  /** A configured remote, or a URL to fetch from without one. */
   remoteName?: string;
+  /** Fails rather than ask for a password, passphrase or host key, for a caller with a fallback. */
+  neverPrompts?: boolean;
 }
 
 export interface GitResolveCommitInput {
