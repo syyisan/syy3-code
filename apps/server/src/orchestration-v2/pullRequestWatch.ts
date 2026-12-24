@@ -617,10 +617,6 @@ export function pullRequestWatchEndMessage(input: {
   };
 }
 
-/** Watch updates reach the model as user input, so a predicted next prompt can imitate one. */
-export const imitatesPullRequestWatchUpdate = (text: string): boolean =>
-  /^Update on pull request #\d+(?: \(|[,:])/i.test(text);
-
 function watchText(number: number, url: string, lines: readonly string[], exhausted = false) {
   return [
     `Update on pull request #${number} (${url}), which ${APP_NAME} is watching for you:`,
