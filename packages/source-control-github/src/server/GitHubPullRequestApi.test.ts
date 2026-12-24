@@ -4710,20 +4710,34 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
-  it.effect("keeps the checks when the credential may not read check suites", () =>
+  const suitesPath = ["repository", "pullRequest", "commits", "nodes", 0, "commit", "checkSuites"];
+  const blankedSuite = {
+    status: "COMPLETED",
+    conclusion: null,
+    workflowRun: {
+      __typename: "WorkflowRun",
+      id: "WFR_1",
+      url: "https://github.com/acme/web/actions/runs/1",
+      workflow: { name: "CI" },
+    },
+  };
+  it.effect.each([
+    { name: "a refusal", suites: null, error: { type: "FORBIDDEN", path: suitesPath } },
+    { name: "an untyped failure", suites: null, error: { path: suitesPath } },
+    {
+      // The blanked conclusion could be a run held for approval.
+      name: "a blanked field",
+      suites: { totalCount: 1, nodes: [blankedSuite] },
+      error: { type: "SERVICE_UNAVAILABLE", path: [...suitesPath, "nodes", 0, "conclusion"] },
+    },
+  ])("keeps the checks and leaves the runs unread after $name of the check suites", (failure) =>
     Effect.gen(function* () {
-      const refused = {
-        ...headAnswer("abc123", "ci/status", null),
-        errors: [
-          {
-            type: "FORBIDDEN",
-            message: "Resource not accessible by personal access token",
-            path: ["repository", "pullRequest", "commits", "nodes", 0, "commit", "checkSuites"],
-          },
-        ],
+      const answer = {
+        ...headAnswer("abc123", "ci/status", failure.suites),
+        errors: [{ message: "Could not read check suites", ...failure.error }],
       };
       route(
-        ["query PullRequestCheckContexts", refused],
+        ["query PullRequestCheckContexts", answer],
         ...detailRoutes(headAnswer("abc123", "ci/status")),
       );
       const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
@@ -5314,6 +5328,28 @@ layer("GitHubPullRequestApi.layer", (it) => {
       }
 
       assert.strictEqual(lookupsOf.get(HOT), 1);
+    }),
+  );
+});
+
+// Its own layer: only github.com reads the suites, and the limit pauses that host for other tests.
+layer("GitHubPullRequestApi.layer check suite rate limit", (it) => {
+  it.effect("reports the limit instead of passing over the unread suites", () =>
+    Effect.gen(function* () {
+      const path = ["repository", "pullRequest", "commits", "nodes", 0, "commit", "checkSuites"];
+      mockedExecute.mockReturnValue(
+        Effect.succeed(
+          output(
+            encodeJson({
+              ...coreResponse(),
+              errors: [{ type: "RATE_LIMITED", message: "Slow down", path }],
+            }),
+          ),
+        ),
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const error = yield* Effect.flip(cli.getPullRequestChecks(pullRequestInput));
+      expect(error._tag).toBe("GitHubApiRateLimitError");
     }),
   );
 });

@@ -378,9 +378,9 @@ const isRefusedRequestedReviewersOnly = (error: unknown): boolean =>
     );
   });
 
-// Check suites need access to checks, which a pull request with only commit statuses does not.
-const isRefusedCheckSuites = ({ path, type }: GraphQLClientError.GraphQLError) =>
-  type === "FORBIDDEN" &&
+// The runs API can stand in for the check suites, so no error there may fail the checks. A rate
+// limit never gets here: the client reports it as its own error.
+const isCheckSuitesError = ({ path }: GraphQLClientError.GraphQLError) =>
   path?.[0] === "repository" &&
   path[1] === "pullRequest" &&
   path[2] === "commits" &&
@@ -411,10 +411,26 @@ const tolerating =
  * fails only the comparison against it. The rest of that answer stands, its comparison unknown.
  */
 const toleratingMissingPullRef = tolerating(isMissingPullRef);
-const toleratingRefusedCheckSuites = tolerating(isRefusedCheckSuites);
+const toleratingCheckSuitesErrors = tolerating(isCheckSuitesError);
 const decodePullRequestCore = Schema.decodeUnknownEffect(PullRequestCore.result);
 const decodePullRequestOverview = Schema.decodeUnknownEffect(PullRequestOverview.result);
 const decodePullRequestCheckContexts = Schema.decodeUnknownEffect(PullRequestCheckContexts.result);
+/** Drops the suites whole: an error can blank one field and leave the rest looking finished. */
+const decodeWithoutCheckSuites = (data: unknown) =>
+  decodePullRequestCheckContexts(data).pipe(
+    Effect.map((result): PullRequestCheckContexts.Result => {
+      const pullRequest = result.repository?.pullRequest;
+      if (pullRequest == null) return result;
+      const nodes = pullRequest.commits.nodes?.map(
+        (node) => node && { commit: { ...node.commit, checkSuites: null } },
+      );
+      return {
+        repository: {
+          pullRequest: { ...pullRequest, commits: { nodes: nodes ?? null } },
+        },
+      };
+    }),
+  );
 const decodePullRequestActionState = Schema.decodeUnknownEffect(PullRequestActionState.result);
 
 /** A large pull request can produce a multi-megabyte patch; past this it is truncated. */
@@ -1708,7 +1724,7 @@ export const make = Effect.gen(function* () {
         after: null,
         workflowRuns: true,
       })
-      .pipe(toleratingRefusedCheckSuites(decodePullRequestCheckContexts));
+      .pipe(toleratingCheckSuitesErrors(decodeWithoutCheckSuites));
 
   const getPullRequestChecks: GitHubPullRequestApi["Service"]["getPullRequestChecks"] = Effect.fn(
     "GitHubPullRequestApi.getPullRequestChecks",
