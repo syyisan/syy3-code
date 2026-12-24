@@ -934,10 +934,11 @@ export function createEnvironmentThreadShellAtoms(input: {
 
   // Point reads and threadShellsAtom stay complete, so code that asks whether a thread
   // exists (outboxes, drafts, removals) never mistakes a hidden thread for a missing one.
+  // Switched-off environments count too: their saved threads still open by URL.
   let previousHiddenThreadKeys: ReadonlySet<string> = NO_HIDDEN_THREADS;
   const hiddenThreadKeysAtom = Atom.make((get) => {
     const environments = Array.from(
-      enabledEnvironmentIds(get(input.catalogValueAtom)),
+      get(input.catalogValueAtom).entries.keys(),
       (environmentId) => ({
         environmentId,
         hiddenTags: get(input.hiddenThreadTagsAtom(environmentId)),
@@ -1014,7 +1015,7 @@ export function createEnvironmentThreadShellAtoms(input: {
   }).pipe(Atom.withLabel("environment-moved-copy-keys"));
 
   const anyEnvironmentHidingAtom = Atom.make((get) =>
-    Array.from(enabledEnvironmentIds(get(input.catalogValueAtom))).some(
+    Array.from(get(input.catalogValueAtom).entries.keys()).some(
       (environmentId) => get(input.hiddenThreadTagsAtom(environmentId)) !== null,
     ),
   ).pipe(Atom.withLabel("environment-any-hiding-thread-tags"));
