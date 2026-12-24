@@ -4454,6 +4454,7 @@
   "767ee404e18c27cf": "With an SSH server (not Tailscale SSH), add the public key of the computer that runs your editor to {file} on the host.",
   "41370dc3adaf8287": "No SSH server is listening on port 22 at an address other computers can reach.",
   "0b68788e32ce25e9": "Tailscale is not running, so the host has no tailnet name to offer.",
+  "095cc989ec10d2aa": "Tailscale is running without MagicDNS, so the host has no tailnet name to offer. Turn on MagicDNS in the Tailscale admin console.",
   "e110d5eec08b747e": "Tailscale SSH is turned off.",
   "7521ddc18dc16159": "Tailscale SSH cannot run on a Windows host, so it needs OpenSSH Server.",
   "42c569e5ab5e2080": "SSH route found: {host}. You can open this project in your editor now.",
@@ -10977,7 +10978,6 @@
   "c14b0386a7b5ea1e": "{count, plural, one {{count} machine still runs {track}.} other {{count} machines still run {track}.}}",
   "d549b07e6da417d6": "Switches this app and every connected machine whose database the target release supports.",
   "a7963e0a4a243657": "Update track",
-  "0dbc9c6e12b33a8f": "Switches the hosted app release channel.",
   "54249ccba9ceef5f": "Navigation entries",
   "fe5ee6266a8106e0": "Theme",
   "3540317917c8f48b": "Follow system",
@@ -11142,7 +11142,6 @@
   "e39a57514be028e9": "Review",
   "7c0512387c3a42ea": "Stable",
   "3476687eaa175b32": "Nightly",
-  "0dde92a0e2d0258a": "Latest",
   "80a5a5cada75eaa6": "Approvals, questions and failures. Finished turns stay quiet.",
   "cbf6a6bbc17e75e1": "Show a toast when another thread finishes, fails, or needs input or approval while this app has focus.",
   "83ca942c7163904f": "Combine matching repositories across environments.",
@@ -14125,5 +14124,7 @@
   "f176841f32adda9c": "Steers the current turn when it can take new input. Otherwise works like Queue, which starts a new turn when the thread is idle.",
   "fbc459a7d34b4986": "Queued",
   "7f62a49b219003ce": "Delivery",
-  "86483cadbf3ff97f": "It works only in Full access. In any other mode, the run fails."
+  "86483cadbf3ff97f": "It works only in Full access. In any other mode, the run fails.",
+  "c16fdf82127754c1": "Agent access for 24h",
+  "7fa3bb0cb95be789": "Hidden from agent"
 }

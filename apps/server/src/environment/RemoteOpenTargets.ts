@@ -24,6 +24,8 @@ const SSH_PORT = 22;
 // Host addresses carry no zone, so dialing one leaves through an arbitrary interface.
 const IPV6_LINK_LOCAL = /^fe[89ab][0-9a-f]:/i;
 const TARGETS_CACHE_TTL = "60 seconds";
+/** Any client may ask for a probe, which dials sshd and spawns `tailscale`. */
+const REFRESH_COOLDOWN = "3 seconds";
 // sshd's default MaxStartups 10:30:100 drops connections past 10 unauthenticated
 // ones; Docker hosts list a gateway address per running bridge network.
 const SSH_PROBE_BATCH = 4;
@@ -88,8 +90,11 @@ export const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => null),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );
+    // Tailscale reports the node's name even when MagicDNS is off and no peer can resolve it.
     const magicDnsName =
-      tailscaleStatus?.running === false ? null : (tailscaleStatus?.magicDnsName ?? null);
+      tailscaleStatus?.running === false || tailscaleStatus?.magicDnsEnabled === false
+        ? null
+        : (tailscaleStatus?.magicDnsName ?? null);
     // Interfaces only: the hostname can resolve to a stale record that is another machine's address.
     const interfaces = Object.values((yield* HostProcess.NetworkInterfaces)()).flatMap(
       (entries) => entries ?? [],
@@ -147,11 +152,15 @@ export const make = Effect.gen(function* () {
     }
     if (targets.length > 0) return { targets, unavailableReasons: [] };
 
-    const unavailableReasons: Array<RemoteOpenUnavailableReason> = ["sshd-not-listening"];
-    // A running tailscaled without MagicDNS is up, just nameless, so say nothing about it.
-    if (magicDnsName === null && tailscaleStatus?.running !== true) {
+    const unavailableReasons: Array<RemoteOpenUnavailableReason> = [];
+    if (magicDnsName === null && tailscaleStatus?.running === true) {
+      unavailableReasons.push("tailscale-magicdns-off");
+      // Peers reach this sshd already; only the name to dial is missing.
+      if (yield* sshdListensOnAny(tailnetAddresses)) return { targets, unavailableReasons };
+    } else if (magicDnsName === null) {
       unavailableReasons.push("tailscale-not-running");
     }
+    unavailableReasons.unshift("sshd-not-listening");
     if (isWindows) unavailableReasons.push("tailscale-ssh-unsupported-on-windows");
     else if (magicDnsName !== null) unavailableReasons.push("tailscale-ssh-disabled");
     return { targets, unavailableReasons };
@@ -166,7 +175,11 @@ export const make = Effect.gen(function* () {
 
   // Advertised on every client connect; probing sshd and tailscaled is slow
   // on a loaded host, so serve the last result while it refreshes.
-  const cached = yield* makeRefreshableStaleWhileRevalidate(discoverAndPublish, TARGETS_CACHE_TTL);
+  const cached = yield* makeRefreshableStaleWhileRevalidate(
+    discoverAndPublish,
+    TARGETS_CACHE_TTL,
+    REFRESH_COOLDOWN,
+  );
 
   return RemoteOpenTargets.of({
     resolve: Effect.fn("RemoteOpenTargets.resolve")(function () {

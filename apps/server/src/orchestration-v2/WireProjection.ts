@@ -222,7 +222,7 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
         ...projected,
         input: summarizeDynamicValue(item.input),
         ...(output === undefined ? {} : { output }),
-        ...(hasDynamicValue(rawOutput) ? { outputOmitted: true } : {}),
+        ...(hasDynamicValue(rawOutput) || item.outputExpired ? { outputOmitted: true } : {}),
       };
     }
     default:
@@ -327,6 +327,10 @@ function boundMcpAppResult(result: unknown): unknown {
   }
   return { ...rest, content: bounded };
 }
+
+/** A detail request for one of these gets no item, which clients show as no longer available. */
+export const isToolOutputExpired = (item: OrchestrationV2TurnItem): boolean =>
+  item.type === "dynamic_tool" && item.outputExpired === true;
 
 export function projectTurnItemForDetail(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
