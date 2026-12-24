@@ -192,6 +192,33 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
+  it.effect("names the forge a rewrite reaches without the login in the rewrite", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-repository-identity-instead-of-login-test-",
+      });
+      yield* git(cwd, ["init"]);
+      yield* git(cwd, ["remote", "add", "origin", "github:acme/web.git"]);
+      yield* git(cwd, [
+        "config",
+        "url.https://user:secret@gitlab.example.test/.insteadOf",
+        "github:",
+      ]);
+      const rewritten = yield* git(cwd, ["remote", "-v"]);
+      expect(rewritten.stdout).toContain("user:secret@gitlab.example.test/acme/web.git (fetch)");
+
+      const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+      const identity = yield* resolver.resolve(cwd);
+
+      // Requests and their login follow this host, so it must be the one Git connects to.
+      expect(identity?.canonicalKey).toBe("gitlab.example.test/acme/web");
+      expect(identity?.provider).toBe("gitlab");
+      expect(JSON.stringify(identity)).not.toContain("secret");
+      expect(identity?.locator.remoteUrl).toBe("https://gitlab.example.test/acme/web.git");
+    }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
+
   it.effect("keeps a literal .git in an Azure DevOps repository name", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

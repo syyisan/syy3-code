@@ -454,13 +454,19 @@ layer("GitLabCli.layer", (it) => {
       withheld: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
     },
     {
+      remoteName: "team\u00a0remote",
+      remote: "https://gitlab.example.com/group/project.git",
+      reference: "42",
+      withheld: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
+    },
+    {
       remote: "git@gitlab.com:group/project.git",
       reference: "https://gitlab.example.com/group/project/-/merge_requests/42",
       withheld: { GITLAB_TOKEN: "", GITLAB_ACCESS_TOKEN: "", OAUTH_TOKEN: "" },
     },
   ])(
     "keeps the environment token from the host glab picks for $reference in a $remote checkout",
-    ({ remote, reference, withheld }) =>
+    ({ remoteName = "origin", remote, reference, withheld }) =>
       Effect.gen(function* () {
         const environments: Array<unknown> = [];
         const glab = yield* GitLabCli.make.pipe(
@@ -469,7 +475,7 @@ layer("GitLabCli.layer", (it) => {
               process: {
                 run: (input) => {
                   if (input.command === "git")
-                    return Effect.succeed(processOutput(`origin\t${remote} (fetch)\n`));
+                    return Effect.succeed(processOutput(`${remoteName}\t${remote} (fetch)\n`));
                   environments.push(input.env);
                   return Effect.succeed(processOutput("{}"));
                 },

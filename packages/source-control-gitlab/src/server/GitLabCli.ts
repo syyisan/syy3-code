@@ -543,7 +543,8 @@ export const make = Effect.gen(function* () {
       .pipe(
         Effect.map((result) =>
           result.stdout.split("\n").some((line) => {
-            const remote = parseGitRemoteHost(line.trim().split(/\s+/)[1] ?? "");
+            // Git puts a tab before the URL; the name can hold Unicode whitespace.
+            const remote = parseGitRemoteHost(line.split("\t")[1]?.split(" ")[0] ?? "");
             return remote !== null && remote.hostname !== defaultHostname;
           }),
         ),
