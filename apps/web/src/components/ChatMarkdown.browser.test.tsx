@@ -1031,6 +1031,8 @@ describe("ChatMarkdown headings", () => {
 
   it("names a linked audio file by its decoded filename and plays the escaped URL", async () => {
     setup();
+    // The real host answers 404, which would swap the player for its failed state mid-test.
+    using _errors = stubMediaErrors();
     await using screen = await renderText(
       "![](https://example.com/My%20Song.mp3?v=1)\n\n![](https://example.com/bad%E0%A4%A.mp3)",
     );
@@ -1045,6 +1047,16 @@ describe("ChatMarkdown headings", () => {
     });
   });
 });
+
+function stubMediaErrors() {
+  const swallow = (event: Event) => {
+    if (event.target instanceof HTMLMediaElement) event.stopImmediatePropagation();
+  };
+  window.addEventListener("error", swallow, { capture: true });
+  return {
+    [Symbol.dispose]: () => window.removeEventListener("error", swallow, { capture: true }),
+  };
+}
 
 describe("ChatMarkdown model mentions", () => {
   it("renders a model mention in a table cell as a chip, as in a paragraph", async () => {
