@@ -469,6 +469,7 @@ const make = Effect.gen(function* () {
     args: ReadonlyArray<string>,
     options: {
       readonly env?: NodeJS.ProcessEnv;
+      readonly stdin?: string;
       readonly allowNonZeroExit?: boolean;
       readonly onStdoutChunk?: (chunk: Uint8Array) => void;
       readonly timeoutMs?: number;
@@ -483,6 +484,7 @@ const make = Effect.gen(function* () {
         args,
         timeoutMs: options.timeoutMs ?? 120_000,
         ...(options.env === undefined ? {} : { env: options.env }),
+        ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
         ...(options.onStdoutChunk === undefined ? {} : { onStdoutChunk: options.onStdoutChunk }),
         ...(options.outputMode === undefined ? {} : { outputMode: options.outputMode }),
         ...(options.allowNonZeroExit === undefined
@@ -909,7 +911,14 @@ const make = Effect.gen(function* () {
         }
       },
     );
-    const blobs = [...candidates];
+    return yield* lfsPointersAmong(repoRoot, [...candidates]);
+  });
+
+  /** Which of `blobs`, each small enough to be one, are Git LFS pointers. */
+  const lfsPointersAmong = Effect.fn("HandoffGit.lfsPointersAmong")(function* (
+    repoRoot: string,
+    blobs: ReadonlyArray<string>,
+  ) {
     const pointers = new Set<string>();
     for (let start = 0; start < blobs.length; start += LFS_GREP_BATCH) {
       const lfs = yield* git(
@@ -961,13 +970,16 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const revList = Effect.fn("HandoffGit.revList")(function* (
+  /** Calls `take` with each line of an ASCII listing, such as object ids. */
+  const forEachLine = Effect.fn("HandoffGit.forEachLine")(function* (
     cwd: string,
     args: ReadonlyArray<string>,
-    take: (oid: string) => void,
+    take: (line: string) => void,
+    options: { readonly stdin?: string } = {},
   ) {
     let partial = "";
-    yield* git(cwd, ["rev-list", ...args], {
+    yield* git(cwd, args, {
+      ...options,
       onStdoutChunk: (chunk) => {
         const lines = (partial + Buffer.from(chunk).toString("ascii")).split("\n");
         partial = lines.pop() ?? "";
@@ -977,18 +989,73 @@ const make = Effect.gen(function* () {
     if (partial !== "") take(partial.trim());
   });
 
+  /**
+   * Every object `revisions` reach. One a partial clone lacks is named as missing: without
+   * `--missing`, Git would fetch each of them over the network, one at a time.
+   */
+  const forEachObject = (
+    cwd: string,
+    revisions: ReadonlyArray<string>,
+    take: (oid: string, missing: boolean) => void,
+  ) =>
+    forEachLine(
+      cwd,
+      ["rev-list", "--objects", "--no-object-names", "--missing=print", ...revisions],
+      (line) => (line.startsWith("?") ? take(line.slice(1), true) : take(line, false)),
+    );
+
+  /**
+   * The LFS pointers in the commits a push from `tip` would send, and the objects there this
+   * clone lacks. git-lfs checks every such commit on push, not only the files at the tip.
+   */
+  const unpushedLfsPointers = Effect.fn("HandoffGit.unpushedLfsPointers")(function* (
+    topLevel: string,
+    tip: string,
+    remote: string | null,
+    checked: ReadonlyArray<string>,
+  ) {
+    const present: string[] = [];
+    const missing = new Set<string>();
+    yield* forEachObject(
+      topLevel,
+      [tip, "--not", ...(remote === null ? [] : [`--remotes=${remote}`]), ...checked],
+      (oid, lacks) => (lacks ? missing.add(oid) : present.push(oid)),
+    );
+    const candidates: string[] = [];
+    if (present.length > 0) {
+      yield* forEachLine(
+        topLevel,
+        ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"],
+        (line) => {
+          const [oid = "", type, size] = line.split(" ");
+          if (type === "blob" && Number(size) < LFS_POINTER_MAX_BYTES) candidates.push(oid);
+        },
+        { stdin: `${present.join("\n")}\n` },
+      );
+    }
+    return { pointers: yield* lfsPointersAmong(topLevel, candidates), missing };
+  });
+
   const requireLfsOnRemote = Effect.fn("HandoffGit.requireLfsOnRemote")(function* (
     topLevel: string,
     tip: string,
     remote: string | null,
     trees: ReadonlyArray<string>,
-    checkout?: { readonly index: string; readonly working: string },
+    options: {
+      readonly checkout?: { readonly index: string; readonly working: string };
+      /** Commits already checked, whose history need not be read again. */
+      readonly checked?: ReadonlyArray<string>;
+    } = {},
   ) {
+    const { checkout, checked = [] } = options;
     const pointers = new Set<string>();
     for (const tree of new Set(trees)) {
       for (const oid of yield* lfsPointerBlobs(topLevel, tree)) pointers.add(oid);
     }
-    if (pointers.size === 0) return false;
+    const history = yield* unpushedLfsPointers(topLevel, tip, remote, checked);
+    // Objects whose files the remote has not been shown to have.
+    const unproven = new Set([...pointers, ...history.pointers, ...history.missing]);
+    if (unproven.size === 0) return pointers.size > 0;
 
     // Pull hydrates the index. An unstaged rename would recreate the old path and leave
     // the new one as a pointer. Compare paths as well as blobs, even for a copy.
@@ -1016,34 +1083,48 @@ const make = Effect.gen(function* () {
         },
       );
     }
+    let remoteHistoryIncomplete = false;
     if (remote !== null) {
       const bases: string[] = [];
       let pushed = true;
-      yield* revList(topLevel, ["--boundary", tip, "--not", `--remotes=${remote}`], (line) => {
-        pushed = false;
-        if (line.startsWith("-")) bases.push(line.slice(1));
-      });
+      yield* forEachLine(
+        topLevel,
+        ["rev-list", "--boundary", tip, "--not", `--remotes=${remote}`],
+        (line) => {
+          pushed = false;
+          if (line.startsWith("-")) bases.push(line.slice(1));
+        },
+      );
       if (pushed) bases.push(tip);
       for (const base of bases) {
-        if (pointers.size === 0) break;
+        if (unproven.size === 0) break;
         yield* streamNullRecords(
           topLevel,
-          ["ls-tree", "-r", "-z", "--full-tree", "--format=%(objectname)", base],
-          (blob) => pointers.delete(blob),
+          ["ls-tree", "-r", "-t", "-z", "--full-tree", base],
+          (entry) => unproven.delete(entry.slice(0, entry.indexOf("\t")).split(" ")[2] ?? ""),
         );
       }
       // A restored file can be absent from every boundary tree but still in remote history.
-      if (pointers.size > 0) {
-        yield* revList(topLevel, ["--objects", "--no-object-names", `--remotes=${remote}`], (oid) =>
-          pointers.delete(oid),
-        );
+      // The id alone shows the remote has a blob, so one a partial clone lacks counts too.
+      if (unproven.size > 0) {
+        yield* forEachObject(topLevel, [`--remotes=${remote}`], (oid, missing) => {
+          if (missing) remoteHistoryIncomplete = true;
+          unproven.delete(oid);
+        });
       }
     }
-    if (pointers.size > 0) {
+    if (unproven.size > 0) {
+      const has = (oids: ReadonlySet<string>) => [...unproven].some((oid) => oids.has(oid));
+      const caveat = remoteHistoryIncomplete
+        ? " This partial clone also lacks some of the remote's history, so files already there may not be recognized."
+        : "";
       return yield* new HandoffGitStepError({
         step: "lfs",
-        detail:
-          "Git LFS files changed here are not on the remote yet. Commit and push them, then move again.",
+        detail: has(pointers)
+          ? `Git LFS files changed here are not on the remote yet. Commit and push them, then move again.${caveat}`
+          : has(history.pointers)
+            ? `Unpushed commits here hold Git LFS files that are not on the remote yet, even if a later commit removes them. Push the branch, or drop those files from its history, then move again.${caveat}`
+            : "This clone lacks some files in commits that are not on the remote, so they could not be checked for Git LFS files. Push the branch, then move again.",
       });
     }
     if (unstaged) {
@@ -1053,7 +1134,7 @@ const make = Effect.gen(function* () {
           "Stage the changes to Git LFS files before moving, so git lfs pull preserves the same files there.",
       });
     }
-    return true;
+    return pointers.size > 0;
   });
 
   const hasNonEmptyDirectory = (dir: string) =>
@@ -1424,7 +1505,9 @@ const make = Effect.gen(function* () {
       });
       if (found.exitCode !== 0) return { ...nothing, left: "The branch no longer exists here." };
       const commit = found.stdout.trim();
-      const lfs = yield* requireLfsOnRemote(main.topLevel, commit, main.remote, [commit]);
+      const lfs = yield* requireLfsOnRemote(main.topLevel, commit, main.remote, [commit], {
+        checked: [main.snapshot],
+      });
       return { ...nothing, commit, lfs };
     }
     if (
@@ -1465,11 +1548,13 @@ const make = Effect.gen(function* () {
         if (unpushed === "") return { ...nothing, pushedCommit: commit };
       }
     }
-    const lfs = yield* requireLfsOnRemote(topLevel, tip, main.remote, [
-      taken.tipTree,
-      taken.indexTree,
-      taken.tree,
-    ]);
+    const lfs = yield* requireLfsOnRemote(
+      topLevel,
+      tip,
+      main.remote,
+      [taken.tipTree, taken.indexTree, taken.tree],
+      { checked: [main.snapshot] },
+    );
     return {
       ...extra,
       commit,
@@ -1515,8 +1600,7 @@ const make = Effect.gen(function* () {
     ]);
     const remote = baseRemote?.name ?? null;
     const lfs = yield* requireLfsOnRemote(topLevel, tip, remote, [tipTree, indexTree, tree], {
-      index: indexTree,
-      working: tree,
+      checkout: { index: indexTree, working: tree },
     });
     const repository = yield* commonDirOf(topLevel);
     // One that cannot travel stays behind with its reason; the thread still moves.

@@ -111,6 +111,41 @@ const workOnLaptop = (laptop: string) =>
     yield* sh(laptop, ["add", "new.ts"]);
   });
 
+/** Commits a Git LFS pointer as `file`, with no git-lfs and no real file behind it. */
+const commitPointer = (cwd: string, file: string, digit: string) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    yield* fileSystem.writeFileString(
+      path.join(cwd, file),
+      `version https://git-lfs.github.com/spec/v1\noid sha256:${digit.repeat(64)}\nsize 123\n`,
+    );
+    yield* sh(cwd, ["add", file]);
+    yield* sh(cwd, ["commit", "--quiet", "-m", `${file} is now ${digit}`]);
+  });
+
+/** A clone of `origin` with every commit and tree, but only the files it has checked out. */
+const blobless = (root: string, origin: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path;
+    const partial = path.join(root, "partial");
+    yield* sh(root, ["--git-dir", origin, "config", "uploadpack.allowFilter", "true"]);
+    yield* sh(root, ["--git-dir", origin, "config", "uploadpack.allowAnySHA1InWant", "true"]);
+    yield* sh(root, ["clone", "--quiet", "--filter=blob:none", `file://${origin}`, partial]);
+    return partial;
+  });
+
+/** The objects in `cwd`'s history that it has not downloaded; asking downloads none. */
+const missingObjects = (cwd: string) =>
+  sh(cwd, ["rev-list", "--objects", "--all", "--missing=print"]).pipe(
+    Effect.map((listed) =>
+      listed
+        .split("\n")
+        .filter((line) => line.startsWith("?"))
+        .sort(),
+    ),
+  );
+
 /** Serves bare git repos under `root` over dumb HTTP for submodule clone tests. */
 const serveGitRoot = (root: string) =>
   Effect.gen(function* () {
@@ -1413,6 +1448,117 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         yield* sh(laptop, ["add", "asset.bin"]);
         const restored = yield* handoff.pack({ cwd: laptop, handoffId: "lfs-restored", outDir });
         assert.isTrue(restored.lfs);
+      }),
+    ),
+  );
+
+  it.effect("refuses LFS files the remote lacks when only an unpushed commit still has them", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, outDir } = yield* repos;
+        yield* sh(laptop, ["checkout", "--quiet", "-b", "drops-asset"]);
+        yield* commitPointer(laptop, "asset.bin", "a");
+        yield* sh(laptop, ["rm", "--quiet", "asset.bin"]);
+        yield* sh(laptop, ["commit", "--quiet", "-m", "drop the asset"]);
+
+        const refused = yield* Effect.flip(
+          handoff.pack({ cwd: laptop, handoffId: "lfs-dropped", outDir }),
+        );
+        assert.match(refused.message, /Unpushed commits here hold Git LFS files/);
+
+        // The same commits on a subagent's branch stay behind, and the thread still moves.
+        yield* sh(laptop, ["checkout", "--quiet", "main"]);
+        const withBranch = yield* handoff.pack({
+          cwd: laptop,
+          handoffId: "lfs-dropped-branch",
+          outDir,
+          extras: [{ branch: "drops-asset" }],
+        });
+        assert.isNull(withBranch.extras[0]!.commit);
+        assert.match(withBranch.extras[0]!.left!, /Unpushed commits here hold Git LFS files/);
+
+        // Pushed, its commits need no check: later work on top moves, without an LFS file in it.
+        yield* sh(laptop, ["checkout", "--quiet", "drops-asset"]);
+        yield* sh(laptop, ["push", "--quiet", "--no-verify", "origin", "drops-asset"]);
+        yield* fileSystem.writeFileString(
+          path.join(laptop, "app.ts"),
+          "export const version = 2;\n",
+        );
+        yield* sh(laptop, ["commit", "--quiet", "-am", "unpushed: bump version"]);
+        assert.isFalse((yield* handoff.pack({ cwd: laptop, handoffId: "lfs-pushed", outDir })).lfs);
+
+        // Bringing the pushed file back and dropping it again adds nothing the remote lacks.
+        yield* commitPointer(laptop, "asset.bin", "a");
+        yield* sh(laptop, ["rm", "--quiet", "asset.bin"]);
+        yield* sh(laptop, ["commit", "--quiet", "-m", "drop the asset again"]);
+        assert.isFalse((yield* handoff.pack({ cwd: laptop, handoffId: "lfs-again", outDir })).lfs);
+      }),
+    ),
+  );
+
+  it.effect("finds a pushed LFS file in a partial clone without downloading its history", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { root, laptop, origin, outDir } = yield* repos;
+        yield* commitPointer(laptop, "asset.bin", "a");
+        yield* commitPointer(laptop, "asset.bin", "b");
+        yield* sh(laptop, ["rm", "--quiet", "asset.bin"]);
+        yield* sh(laptop, ["commit", "--quiet", "-m", "drop the asset"]);
+        yield* sh(laptop, ["push", "--quiet", "--no-verify", "origin", "main"]);
+        const partial = yield* blobless(root, origin);
+
+        // Only the remote's past commits show that it has this file.
+        yield* sh(partial, ["checkout", "--quiet", "HEAD~2", "--", "asset.bin"]);
+        yield* sh(partial, ["commit", "--quiet", "-m", "bring the asset back"]);
+        const lacking = yield* missingObjects(partial);
+        assert.isAbove(lacking.length, 0);
+        const packed = yield* handoff.pack({ cwd: partial, handoffId: "lfs-partial", outDir });
+        assert.isTrue(packed.lfs);
+        assert.deepEqual(yield* missingObjects(partial), lacking);
+
+        // A file the remote never had is still refused.
+        yield* commitPointer(partial, "asset.bin", "c");
+        const refused = yield* Effect.flip(
+          handoff.pack({ cwd: partial, handoffId: "lfs-partial-new", outDir }),
+        );
+        assert.match(refused.message, /Git LFS files changed here are not on the remote/);
+        assert.deepEqual(yield* missingObjects(partial), lacking);
+      }),
+    ),
+  );
+
+  it.effect("refuses unpushed commits whose files a partial clone lacks", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { root, laptop, origin, outDir } = yield* repos;
+        const upstream = path.join(root, "upstream.git");
+        yield* sh(root, ["clone", "--quiet", "--bare", origin, upstream]);
+        yield* sh(root, ["--git-dir", upstream, "config", "uploadpack.allowFilter", "true"]);
+        yield* sh(root, ["--git-dir", upstream, "config", "uploadpack.allowAnySHA1InWant", "true"]);
+        yield* commitPointer(laptop, "asset.bin", "a");
+        yield* sh(laptop, ["rm", "--quiet", "asset.bin"]);
+        yield* sh(laptop, ["commit", "--quiet", "-m", "drop the asset"]);
+        yield* sh(laptop, ["push", "--quiet", "--no-verify", upstream, "main"]);
+
+        // The clone's origin lacks upstream's commits, and the clone lacks the file in between.
+        const partial = yield* blobless(root, origin);
+        yield* sh(partial, ["remote", "add", "upstream", `file://${upstream}`]);
+        yield* sh(partial, ["fetch", "--quiet", "--filter=blob:none", "upstream"]);
+        yield* sh(partial, ["merge", "--quiet", "--ff-only", "upstream/main"]);
+        const lacking = yield* missingObjects(partial);
+        assert.lengthOf(lacking, 1);
+
+        const refused = yield* Effect.flip(
+          handoff.pack({ cwd: partial, handoffId: "lfs-unknown", outDir }),
+        );
+        assert.match(refused.message, /This clone lacks some files in commits/);
+        assert.deepEqual(yield* missingObjects(partial), lacking);
       }),
     ),
   );
