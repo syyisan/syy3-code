@@ -1816,6 +1816,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
       taskIds: Schema.Array(NodeId),
     }),
   ),
+  /** The fresh scheduled session whose question this message answers, which it continues. */
+  askingProviderThreadId: Schema.optional(ProviderThreadId),
 });
 export type OrchestrationV2ConversationMessage = typeof OrchestrationV2ConversationMessage.Type;
 
@@ -3684,7 +3686,14 @@ export const OrchestrationV2Command = Schema.Union([
     expectedWorktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     expectedBranch: Schema.optional(Schema.NullOr(GitRefName)),
     /** A message queued in the same commit, so a workspace change cannot settle the thread first. */
-    continuation: Schema.optional(Schema.Struct({ messageId: MessageId, text: Schema.String })),
+    continuation: Schema.optional(
+      Schema.Struct({
+        messageId: MessageId,
+        text: Schema.String,
+        /** The run that asked. A Stop that reached it drops the message. */
+        resumeRunId: Schema.optionalKey(RunId),
+      }),
+    ),
     /** Reject unless no message or run has landed on this thread. */
     expectedEmpty: Schema.optional(Schema.Boolean),
     limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecoveryUpdate)),

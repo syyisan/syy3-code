@@ -229,6 +229,27 @@ describe("server browser capture deadlines", () => {
   });
 });
 
+describe("server browser evaluation", () => {
+  it("releases an object the script throws", async () => {
+    const send = vi.fn(async (method: string, _params?: unknown) =>
+      method === "Runtime.evaluate"
+        ? {
+            result: { type: "object", objectId: "thrown" },
+            exceptionDetails: {
+              text: "Uncaught",
+              exception: { type: "object", objectId: "thrown", description: "Object" },
+            },
+          }
+        : {},
+    );
+    const cdp = { send } as unknown as CDPSession;
+    await expect(
+      ServerBrowserPage.evaluate(cdp, { expression: "throw { big: true }" }, 1_000),
+    ).rejects.toThrow();
+    expect(send.mock.calls.slice(1)).toEqual([["Runtime.releaseObject", { objectId: "thrown" }]]);
+  });
+});
+
 describe("server browser element refs", () => {
   let browser: Browser;
   let context: BrowserContext;

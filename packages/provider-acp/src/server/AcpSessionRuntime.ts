@@ -661,6 +661,14 @@ function makeLinuxProcessTreeController(): AcpPosixProcessTreeController {
   };
 }
 
+/** Every process on the machine descends from PID 1, so its tree is never an agent's to stop. */
+function assertAgentRootPid(rootPid: number): void {
+  if (Number.isSafeInteger(rootPid) && rootPid > 1) return;
+  throw new AcpProcessGroupTerminationError({
+    detail: `ACP process ${rootPid} is not a spawned agent process`,
+  });
+}
+
 export function observePosixOwnershipLedger(input: {
   readonly childQueues: Map<number, Array<number>>;
   readonly controller: AcpPosixProcessTreeController;
@@ -670,6 +678,7 @@ export function observePosixOwnershipLedger(input: {
   readonly root: AcpPosixOwnershipRoot;
   readonly rootPid: number;
 }): void {
+  assertAgentRootPid(input.rootPid);
   let rootIdentity: AcpPosixProcessIdentity | undefined = input.root.value;
   if (rootIdentity === undefined) {
     if (input.root.captureAttempted === true) {
@@ -826,6 +835,7 @@ export function capturePosixOwnershipLedger(input: {
   readonly rootPid: number;
   readonly table?: ReadonlyArray<AcpPosixProcessIdentity>;
 }): ReadonlyArray<AcpPosixProcessIdentity> {
+  assertAgentRootPid(input.rootPid);
   let table: ReadonlyArray<AcpPosixProcessIdentity>;
   if (input.table === undefined) {
     try {

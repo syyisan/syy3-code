@@ -838,6 +838,32 @@ it.effect("a fixed-time slot missed while the server was off shows on the task",
 
     expect(yield* Ref.get(launches)).toBe(3);
     expect(recovered?.nextRunAt).toBe(DateTime.formatIso(DateTime.toUtc(at(9, 0, 6))));
+
+    // The slot was saved an hour's zone to the east, so its 09:00 is 08:00 here. The day still
+    // gets one run, at 09:00 here.
+    yield* sql`UPDATE scheduled_tasks SET next_run_at = ${DateTime.formatIso(DateTime.toUtc(at(8, 0, 6)))}`;
+    const pollAt = (time: DateTime.Zoned) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.toEpochMillis(time));
+        return yield* withServer(
+          Effect.gen(function* () {
+            const service = yield* ScheduledTaskService.ScheduledTaskService;
+            yield* TestClock.adjust("6 seconds");
+            return (yield* service.list()).tasks[0]?.nextRunAt;
+          }),
+        );
+      });
+    expect(yield* pollAt(at(8, 0, 6))).toBe(DateTime.formatIso(DateTime.toUtc(at(9, 0, 6))));
+    expect(yield* Ref.get(launches)).toBe(3);
+    expect(yield* pollAt(at(9, 0, 6))).toBe(DateTime.formatIso(DateTime.toUtc(at(9, 0, 7))));
+    expect(yield* Ref.get(launches)).toBe(4);
+
+    // A postponed run's time is a retry, not the schedule's 09:00, so it does not move.
+    const retryAt = DateTime.formatIso(DateTime.toUtc(at(8, 0, 7)));
+    yield* sql`UPDATE scheduled_tasks
+      SET next_run_at = ${retryAt}, usage_limit_message = 'limit', usage_limit_attempts = 1`;
+    expect(yield* pollAt(at(7, 0, 7))).toBe(retryAt);
+    expect(yield* Ref.get(launches)).toBe(4);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
