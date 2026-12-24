@@ -14,7 +14,8 @@ import {
  */
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  yield* recreateMessageSearchTriggers(sql);
+  // First, because the message triggers leave out unlisted threads only once these exist.
   yield* recreateMessageSearchThreadTriggers(sql);
+  yield* recreateMessageSearchTriggers(sql);
   yield* requestMessageSearchRefresh(sql);
 });

@@ -3,9 +3,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   pendingMessageSearchRefresh,
@@ -380,5 +383,90 @@ it.effect("starts over after a rebuild renumbered the messages still waiting", (
     while (yield* refreshMessageSearchPage(sql));
     assert.deepEqual(yield* found("step_1"), ["pages"]);
     assert.equal(yield* pendingMessageSearchRefresh(sql), 0);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("tries a failed page again at growing intervals, and logs the failure once", () => {
+  const warnings: unknown[] = [];
+  const logger = Logger.make(({ logLevel, message }) => {
+    if (logLevel === "Warn") warnings.push(message);
+  });
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 177 });
+    yield* insertPages;
+    yield* runMigrations();
+    yield* sql`
+      CREATE TRIGGER stop_refresh BEFORE UPDATE ON orchestration_v2_projection_metadata
+      BEGIN SELECT RAISE(ABORT, 'locked'); END
+    `;
+    const refresh = yield* Effect.forkChild(MessageSearchRefresh.run());
+    yield* TestClock.adjust("1 hour");
+    assert.lengthOf(warnings, 1);
+    assert.isAbove(yield* pendingMessageSearchRefresh(sql), 0);
+
+    yield* sql`DROP TRIGGER stop_refresh`;
+    // The longest interval, so no failure postpones the next try past it.
+    yield* TestClock.adjust("5 minutes");
+    yield* Fiber.join(refresh);
+    assert.equal(yield* pendingMessageSearchRefresh(sql), 0);
+    assert.deepEqual(yield* found("step_1"), ["pages"]);
+    assert.lengthOf(warnings, 1);
+  }).pipe(Effect.provide(Layer.merge(layer, Logger.layer([logger]))));
+});
+
+it.effect("ends a page at about 1 MB, and gives a larger message a page of its own", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 177 });
+    yield* insertThread("thread:large");
+    for (const [index, kilobytes] of [400, 400, 1_500, 400, 400, 400].entries()) {
+      yield* insertMessage(
+        `large-${index + 1}`,
+        String.raw`part\_${index + 1} ` + "x".repeat(kilobytes * 1_000),
+        {},
+        "thread:large",
+      );
+    }
+    yield* runMigrations();
+    const marks: number[] = [];
+    do marks.push(yield* pendingMessageSearchRefresh(sql));
+    while (yield* refreshMessageSearchPage(sql));
+    assert.deepEqual(marks, [6, 4, 3, 2]);
+    assert.equal(yield* pendingMessageSearchRefresh(sql), 0);
+    assert.deepEqual(
+      yield* sql`
+        SELECT COUNT(*) AS count FROM orchestration_v2_projection_messages
+        WHERE search_text LIKE 'part_%' AND instr(search_text, char(92)) = 0
+      `,
+      [{ count: 6 }],
+    );
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("refreshes a message that holds an unpaired surrogate", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 177 });
+    yield* insertThread("thread:surrogate");
+    yield* insertMessage("surrogate", "cut \ud83d here\\_after");
+    yield* runMigrations();
+    while (yield* refreshMessageSearchPage(sql));
+    assert.deepEqual(yield* found("here_after"), ["surrogate"]);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a rebuild before migration 178 keeps the threads an older build can list again", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 177 });
+    yield* insertThread("thread:archived", {}, at);
+    yield* insertMessage("before", "灯台 lighthouse", { pairs: "灯台" }, "thread:archived");
+    yield* rebuildMessageSearch(sql);
+    yield* insertMessage("after", "灯台 lighthouse", { pairs: "灯台" }, "thread:archived");
+    yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = NULL`;
+    const { trigrams, pairs } = yield* stored;
+    assert.deepEqual(trigrams, [{ rowid: 1 }, { rowid: 2 }]);
+    assert.deepEqual(pairs, [{ rowid: 1 }, { rowid: 2 }]);
   }).pipe(Effect.provide(layer)),
 );
