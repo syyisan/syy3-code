@@ -10,6 +10,7 @@ import type { ScopedSettingsPatch } from "./scopedSettings";
 type WritingStyle = typeof DEFAULT_UNIFIED_SETTINGS.sourceControlWritingStyle;
 const state = vi.hoisted(() => ({
   styles: [] as WritingStyle[],
+  configPending: false,
   updateSettings: vi.fn<(patch: ScopedSettingsPatch) => void>(),
 }));
 
@@ -38,6 +39,7 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
       settings: { ...DEFAULT_UNIFIED_SETTINGS, sourceControlWritingStyle: style },
     })),
     target: null,
+    configPending: state.configPending,
   })) as never,
 }));
 vi.mock(import("../../state/environments"), async (original) => ({
@@ -114,4 +116,17 @@ describe("mixed source control instructions", () => {
       state.styles.map(({ mode, customInstructions }) => ({ mode, customInstructions })),
     ).toEqual(initialInstructions);
   });
+});
+
+it("shows the writer model as loading until the environment's settings arrive", async () => {
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => (state.configPending = false));
+  state.configPending = true;
+  await using screen = await setup();
+  await userEvent.click(page.getByRole("button", { name: "Advanced" }));
+  await expect.element(page.getByText("Loading…")).toBeVisible();
+  await expect.element(page.getByText(/^Connect an environment to choose/)).not.toBeInTheDocument();
+  state.configPending = false;
+  await screen.rerender(content());
+  await expect.element(page.getByText(/^Connect an environment to choose/)).toBeVisible();
 });

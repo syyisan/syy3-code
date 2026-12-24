@@ -1,4 +1,8 @@
-import { cloudSpeechLanguages, effectiveSpeechLanguage } from "@t3tools/shared/speech";
+import {
+  cloudSpeechLanguages,
+  effectiveSpeechLanguage,
+  speechPcm16ToFloat32,
+} from "@t3tools/shared/speech";
 import {
   requireCloudSpeechKey,
   transcribeCloudPcm,
@@ -61,7 +65,7 @@ export function createBrowserVoiceInputPlatform(input: {
     ) => {
       try {
         const response = await fetch(uri, { signal: transcriptionSignal });
-        const pcm = new Uint8Array(await response.arrayBuffer());
+        const pcm = { s16le: new Uint8Array(await response.arrayBuffer()) };
         const result = await runEnvironmentSpeech(
           input.cloudProvider
             ? transcribeCloudPcm(
@@ -147,6 +151,7 @@ export function createBrowserVoiceInputPlatform(input: {
         url,
         canSend: input.hasAudioConsent,
         options: recordingOptions,
+        audioEncoding: status.supportsStreamPcm16 ? "pcm16" : "float32",
         signal: options.signal,
         onText: input.onText,
         onError: (error) => {
@@ -208,7 +213,7 @@ export function createAppleSpeechVoiceInputPlatform(input: {
       locale,
       transcribe: async (uri, { signal: transcriptionSignal }) => {
         const response = await fetch(uri, { signal: transcriptionSignal });
-        const pcm = new Uint8Array(await response.arrayBuffer());
+        const pcm = speechPcm16ToFloat32(new Uint8Array(await response.arrayBuffer()));
         throwIfVoiceTranscriptionAborted(transcriptionSignal);
         if (!input.hasAudioConsent())
           throw new VoiceTranscriptionError({

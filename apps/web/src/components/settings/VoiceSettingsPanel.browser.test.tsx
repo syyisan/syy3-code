@@ -22,14 +22,21 @@ import {
 } from "../../speech/useEnvironmentSpeechInput";
 import { chooseAudioDestination, chooseTranscriptCleanup } from "../../speech/voiceConsent";
 import { useEnvironmentScope } from "../../state/session";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { AppRouteModal } from "../AppRouteModal";
 import { toastManager } from "../ui/toast";
-import { SettingsScopeProvider } from "./SettingsScopeContext";
+import {
+  SettingsScopeProvider,
+  useOptionalSettingsScope,
+  useSettingsScope,
+} from "./SettingsScopeContext";
 import { SpeechLanguageSelect } from "./SpeechLanguageSelect";
 import { VoiceSettingsPanel } from "./VoiceSettingsPanel";
 
 vi.mock(import("../../speech/useEnvironmentSpeechInput"), { spy: true });
 vi.mock(import("../../state/session"), { spy: true });
+vi.mock(import("~/i18n/I18nProvider"), { spy: true });
+vi.mock(import("./SettingsScopeContext"), { spy: true });
 
 // The real connection runtime authorizes relay requests with a signed-in cloud session.
 vi.mock("../../connection/runtime", async () => {
@@ -303,6 +310,7 @@ it("tests the selected model after download and preserves its transcript across 
   });
   const transcript = "Keep this transcript.";
   using _scope = vi.mocked(useEnvironmentScope).mockReturnValue(true);
+  using _locale = vi.mocked(useFormattingLocale).mockReturnValue("ar-EG");
   await vi.mocked(useVoiceTranscriptionDestination).withImplementation(
     () => ({ environmentId: target.environmentId, label: target.label, grantId: "test", prepared }),
     async () => {
@@ -328,7 +336,7 @@ it("tests the selected model after download and preserves its transcript across 
           },
           state: { phase: "idle", error: null, errorAction: null },
           preview: null,
-          level: 0,
+          levelSource: null,
           recordingStartedAt: null,
           recordingLimitSeconds: null,
           preparing: false,
@@ -340,6 +348,7 @@ it("tests the selected model after download and preserves its transcript across 
           },
           submitAfterDictation: () => {},
           stop: async () => {},
+          prewarm: () => {},
           bindRecording: () => ({ stop: async () => {}, cancel: () => {} }),
           cancel: () => {},
           skipPostProcessing: () => {},
@@ -350,6 +359,7 @@ it("tests the selected model after download and preserves its transcript across 
               <VoiceSettingsPanel />
             </SettingsScopeProvider>,
           );
+          await expect.element(screen.getByText("٠ MB").first()).toBeVisible();
           const testModel = screen.getByRole("button", { name: "Test model", exact: true });
           const download = screen.getByRole("button", { name: "Download", exact: true });
           await expect.element(download).toBeVisible();
@@ -961,4 +971,104 @@ it("records from the first connected microphone in the saved order", async () =>
   await expect
     .element(screen.getByRole("button", { name: "Forget System default" }))
     .not.toBeInTheDocument();
+});
+
+it("keeps right-to-left dictionary entries and text fields in their own direction", async () => {
+  const previous = getClientSettings();
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => __setClientSettingsForTests(previous));
+  __setClientSettingsForTests({
+    ...previous,
+    speechCustomWords: [{ term: "קוד (T3)", aliases: ["קוד טי 3", "tee three"] }],
+  });
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <VoiceSettingsPanel />
+    </SettingsScopeProvider>,
+  );
+  await expect.element(screen.getByText("קוד (T3)", { exact: true })).toHaveAttribute("dir", "rtl");
+  await expect.element(screen.getByText("קוד טי 3", { exact: true })).toHaveAttribute("dir", "rtl");
+  await expect
+    .element(screen.getByText("tee three", { exact: true }))
+    .toHaveAttribute("dir", "ltr");
+  await expect
+    .element(screen.getByRole("textbox", { name: "Add a word or phrase to the dictionary" }))
+    .toHaveAttribute("dir", "auto");
+});
+
+it("lets cleanup instructions and the correction cue follow the direction of their text", async () => {
+  const previous = getClientSettings();
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => __setClientSettingsForTests(previous));
+  chooseTranscriptCleanup(true);
+  __setClientSettingsForTests({
+    ...getClientSettings(),
+    speechPostProcessingPrompt: { mode: "custom", customInstructions: "תקן פיסוק" },
+    speechCorrectionWord: "סליחה",
+  });
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <VoiceSettingsPanel />
+    </SettingsScopeProvider>,
+  );
+  for (const name of ["Custom cleanup instructions", "Correction cue"]) {
+    await expect.element(screen.getByRole("textbox", { name })).toHaveAttribute("dir", "auto");
+  }
+});
+
+it("names a cloud provider together with the environment it runs through", async () => {
+  __setClientSettingsForTests(getClientSettings());
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => chooseAudioDestination(null));
+  chooseAudioDestination({
+    kind: "cloud",
+    provider: "openai",
+    environmentId: EnvironmentId.make("missing"),
+  });
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <VoiceSettingsPanel />
+    </SettingsScopeProvider>,
+  );
+  await expect
+    .element(screen.getByRole("combobox", { name: "Transcribe with" }))
+    .toHaveTextContent("OpenAI via unavailable environment");
+});
+
+it("shows the cleanup model as loading until the environment's settings arrive", async () => {
+  __setClientSettingsForTests(getClientSettings());
+  using cleanup = new DisposableStack();
+  cleanup.defer(() => chooseTranscriptCleanup(false));
+  chooseTranscriptCleanup(true);
+  using _scope = vi.mocked(useSettingsScope).mockImplementation(() => ({
+    ...useOptionalSettingsScope()!,
+    configPending: true,
+  }));
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <VoiceSettingsPanel />
+    </SettingsScopeProvider>,
+  );
+  await expect.element(screen.getByText("Loading…")).toBeVisible();
+  await expect.element(screen.getByText("Connect an environment first.")).not.toBeInTheDocument();
+});
+
+it("keeps device-only voice preferences read-only while a project is selected", async () => {
+  using _scope = vi.mocked(useOptionalSettingsScope).mockImplementation(() => {
+    const context = useSettingsScope();
+    return { ...context, scope: { ...context.scope, kind: "project" } as typeof context.scope };
+  });
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <VoiceSettingsPanel />
+    </SettingsScopeProvider>,
+  );
+  for (const locator of [
+    screen.getByRole("switch", { name: "Clean up transcripts" }),
+    screen.getByRole("switch", { name: "Remove filler words" }),
+    screen.getByRole("combobox", { name: "Transcribe with" }),
+    screen.getByRole("list", { name: "Microphones, preferred first" }),
+    screen.getByRole("textbox", { name: "Add a word or phrase to the dictionary" }),
+  ])
+    expect(locator.element().closest("[inert]")).not.toBeNull();
 });

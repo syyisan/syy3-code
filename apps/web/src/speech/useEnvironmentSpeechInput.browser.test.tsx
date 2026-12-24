@@ -52,6 +52,7 @@ const mocks = vi.hoisted(() => ({
   prepared: new Map<string, unknown>(),
   primaryEnvironmentId: "primary-env",
   statusRequests: [] as string[],
+  prewarms: [] as string[],
   statusUnavailable: false,
   statusTier: "accelerated" as "cpu" | "accelerated",
   modelState: "ready" as "ready" | "missing-model",
@@ -75,6 +76,11 @@ const mocks = vi.hoisted(() => ({
   draft: "",
   appleSpeech: false,
   storedDraft: "" as string | null,
+  renders: 0,
+  platformInput: null as Pick<
+    Parameters<typeof createBrowserVoiceInputPlatform>[0],
+    "onLevel" | "onText"
+  > | null,
 }));
 
 vi.mock("../components/sidebar/mainAppLocation", () => ({
@@ -148,6 +154,9 @@ vi.mock("./runEnvironmentSpeech", () => ({ runEnvironmentSpeech: Effect.runPromi
 vi.mock("../components/ui/toast", () => ({ toastManager: { add: vi.fn() } }));
 vi.mock("@t3tools/client-runtime/voice-input", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@t3tools/client-runtime/voice-input")>()),
+  prewarmEnvironmentSpeech: (prepared: PreparedConnection) => {
+    mocks.prewarms.push(prepared.environmentId);
+  },
   getEnvironmentSpeechStatus: (prepared: PreparedConnection) =>
     Effect.sync(() => {
       mocks.statusRequests.push(prepared.environmentId);
@@ -219,6 +228,7 @@ function mockPlatform(
   readEnvironmentId: () => string,
   input: Omit<Parameters<typeof createBrowserVoiceInputPlatform>[0], "prepared">,
 ) {
+  mocks.platformInput = input;
   return {
     recorder: {
       uri: "blob:recording",
@@ -270,6 +280,7 @@ function setup(options: { readonly destination?: string | null } = {}) {
   mocks.canDictate = new Set(mocks.voiceCapable);
   mocks.prepared.clear();
   mocks.statusRequests = [];
+  mocks.prewarms = [];
   mocks.statusUnavailable = false;
   mocks.modelState = "ready";
   mocks.statusTier = "accelerated";
@@ -309,6 +320,7 @@ function Probe(props: {
   readonly showWizard?: boolean;
   readonly ownerKey?: string;
   readonly persistent?: boolean;
+  readonly label?: string;
   readonly allowDraftEdits?: boolean;
   readonly disabled?: boolean;
   readonly startDisabled?: boolean;
@@ -319,6 +331,7 @@ function Probe(props: {
     projectName: props.projectName,
     cleanup: props.cleanup,
     ownerKey: props.ownerKey ?? "draft",
+    label: props.label,
     allowDraftEdits: props.allowDraftEdits,
     disabled: props.disabled,
     startDisabled: props.startDisabled,
@@ -340,6 +353,7 @@ function Probe(props: {
   });
   useLayoutEffect(() => {
     mocks.voice = value;
+    mocks.renders++;
   });
   return props.showWizard ? (
     <VoiceInputSetup
@@ -596,6 +610,20 @@ it("starts nothing while the draft's environment is offline, and stops once it t
   await screen.rerender(<Probe disabled />);
   expect(mocks.voice.state.phase).toBe("idle");
   expect(mocks.transcribeCalls).toEqual([]);
+});
+
+it("shows a right-to-left thread name in its own direction while recording off screen", async () => {
+  setup({ destination: "env-a" });
+  const view = (ownerKey: string) => (
+    <>
+      <Probe ownerKey={ownerKey} persistent label="תיקון ב-T3 (חדש)" />
+      <GlobalVoiceInputIndicator />
+    </>
+  );
+  await using screen = await render(view("thread-a"));
+  await act(() => mocks.voice.start());
+  await screen.rerender(view("thread-b"));
+  await expect.element(page.getByText("תיקון ב-T3 (חדש)")).toHaveAttribute("dir", "rtl");
 });
 
 it("finishes an off-screen recording with the keyboard while Settings is open", async () => {
@@ -1323,4 +1351,32 @@ it.each([
   await act(() => vi.advanceTimersByTimeAsync(2 * 60_000));
   expect(mocks.transcribeCalls).toEqual(cloud ? ["openai via env-a"] : []);
   expect(mocks.committed).toHaveBeenCalledTimes(cloud ? 1 : 0);
+});
+
+it("does not re-render the recording editor for microphone levels", async () => {
+  setup({ destination: THREAD_ENV });
+  await using _screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  const renders = mocks.renders;
+  await act(() => {
+    for (let tick = 1; tick <= 5; tick++) mocks.platformInput!.onLevel(tick / 5);
+  });
+  expect(mocks.voice.levelSource?.getActivity().level).toBe(1);
+  expect(mocks.renders).toBe(renders);
+  await act(() => mocks.platformInput!.onText({ committed: "live", tentative: "" }));
+  expect(mocks.voice.preview).toEqual({ committed: "live", tentative: "" });
+});
+
+it("loads the model ahead only where this device agreed to send audio, and not while recording", async () => {
+  setup({ destination: null });
+  await using screen = await render(<Probe />);
+  mocks.voice.prewarm();
+  expect(mocks.prewarms).toEqual([]);
+  await act(() => setDestination("env-a"));
+  await screen.rerender(<Probe />);
+  mocks.voice.prewarm();
+  expect(mocks.prewarms).toEqual(["env-a"]);
+  await act(() => mocks.voice.start());
+  mocks.voice.prewarm();
+  expect(mocks.prewarms).toEqual(["env-a"]);
 });

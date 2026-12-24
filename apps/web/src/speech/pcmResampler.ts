@@ -6,7 +6,7 @@ const HISTORY_MASK = HISTORY_SIZE - 1;
 const PHASES = 64;
 
 // Browsers can deliver microphone samples slightly past ±1; the server rejects those.
-const clamp = (sample: number) => Math.max(-1, Math.min(1, sample));
+const clamp = (sample: number) => (sample < -1 ? -1 : sample > 1 ? 1 : sample);
 
 /**
  * Low-pass before downsampling, preserving filter and sample phase across capture blocks. Slower
@@ -15,6 +15,7 @@ const clamp = (sample: number) => Math.max(-1, Math.min(1, sample));
 export class PcmResampler {
   private readonly phases: Float32Array;
   private readonly history = new Float32Array(HISTORY_SIZE);
+  private scratch = new Float32Array(256);
   private position = 0;
   private phase = 0;
   private previous = 0;
@@ -48,20 +49,36 @@ export class PcmResampler {
     }
   }
 
-  push(samples: Float32Array): Float32Array {
-    if (this.ratio === 1) return samples.map(clamp);
-    const output: number[] = [];
+  /**
+   * Resamples `samples` into a reused buffer and passes `emit` the filled view, so the real-time
+   * audio thread allocates nothing for each block.
+   */
+  pushInto(samples: Float32Array, emit: (output: Float32Array, count: number) => void): void {
+    const sampleCount = samples.length;
+    if (sampleCount === 0) return;
+    const maxOutput = this.ratio < 1 ? Math.ceil(sampleCount / this.ratio) + 2 : sampleCount;
+    if (this.scratch.length < maxOutput) this.scratch = new Float32Array(maxOutput);
+    const out = this.scratch;
+    let written = 0;
+    if (this.ratio === 1) {
+      for (let i = 0; i < sampleCount; i++) out[written++] = clamp(samples[i]!);
+      emit(out, written);
+      return;
+    }
     if (this.ratio < 1) {
-      for (const sample of samples) {
+      for (let i = 0; i < sampleCount; i++) {
+        const sample = samples[i]!;
         for (; this.phase <= 1; this.phase += this.ratio)
-          output.push(clamp(this.previous + (sample - this.previous) * this.phase));
+          out[written++] = clamp(this.previous + (sample - this.previous) * this.phase);
         this.phase -= 1;
         this.previous = sample;
       }
-      return Float32Array.from(output);
+      if (written > 0) emit(out, written);
+      return;
     }
-    for (const sample of samples) {
-      this.history[this.position] = sample;
+    const { history, phases } = this;
+    for (let i = 0; i < sampleCount; i++) {
+      history[this.position] = samples[i]!;
       this.phase += 1;
       if (this.phase >= this.ratio) {
         this.phase -= this.ratio;
@@ -72,20 +89,28 @@ export class PcmResampler {
         const row = lower * HISTORY_SIZE;
         let value = 0;
         for (let tap = 0; tap < HISTORY_SIZE; tap++) {
-          const low = this.phases[row + tap]!;
-          const coefficient = low + (this.phases[row + HISTORY_SIZE + tap]! - low) * blend;
-          value += this.history[(this.position - tap) & HISTORY_MASK]! * coefficient;
+          const low = phases[row + tap]!;
+          const coefficient = low + (phases[row + HISTORY_SIZE + tap]! - low) * blend;
+          value += history[(this.position - tap) & HISTORY_MASK]! * coefficient;
         }
-        output.push(clamp(value));
+        out[written++] = clamp(value);
       }
       this.position = (this.position + 1) & HISTORY_MASK;
     }
-    return Float32Array.from(output);
+    if (written > 0) emit(out, written);
+  }
+
+  push(samples: Float32Array): Float32Array {
+    let result: Float32Array = new Float32Array(0);
+    this.pushInto(samples, (out, count) => {
+      result = out.slice(0, count);
+    });
+    return result;
   }
 
   flush(): Float32Array {
     return this.phases.length === 0
-      ? new Float32Array()
+      ? new Float32Array(0)
       : this.push(new Float32Array(HISTORY_SIZE - 1));
   }
 }

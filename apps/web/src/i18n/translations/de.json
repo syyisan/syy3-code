@@ -11424,6 +11424,13 @@
   "742935c935b79a3a": "Bereinigungsmodell",
   "61aa6791874ee08d": "sprache spracheingabe transkript bereinigung anbieter modell nachbearbeitung",
   "1c2d9ac371d77eea": "Korrektursignal",
+  "737f811fb42ce78d": "{label}: Einträge",
+  "30dbd0a74751e1f8": "Wörterbuch",
+  "13602504d338b625": [
+    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    { "t": "span", "i": 2, "c": [" über ", { "i": 3, "k": "_gt_value_3", "v": "v" }] }
+  ],
+  "b40530f69ea80ffa": "Entschuldigung",
   "c9e6b93595bb24f0": "sprache spracheingabe bereinigung sorry vergiss das fehler korrigieren",
   "f4a8700049fc9dcc": "Stillefilter",
   "727503f98847dbe2": "spracheingabe sprache vad silero pausen rauschen",

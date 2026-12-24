@@ -86,7 +86,7 @@ export function TextFieldSpeechControls({
         size="compact"
         state={speech.state}
         progress={null}
-        level={speech.level}
+        levelSource={speech.levelSource}
         recordingLimitSeconds={speech.recordingLimitSeconds}
         finishShortcutLabel={speech.shortcutLabel}
         cancelShortcutLabel="Esc"
@@ -103,6 +103,7 @@ export function TextFieldSpeechControls({
           shortcutLabel={speech.shortcutLabel}
           disabled={disabled}
           onStart={() => void speech.start()}
+          onPrewarm={speech.prewarm}
         />
       ) : null}
       <VoiceInputSetup

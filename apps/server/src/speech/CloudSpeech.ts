@@ -257,7 +257,7 @@ export const layer = Layer.effect(
         effect.pipe(
           Effect.timeoutOrElse({
             // A long recording takes longer to upload and transcribe; timing out loses the paid work.
-            duration: CLOUD_REQUEST_BASE_TIMEOUT_MS + speechPcmDurationMs(pcm.byteLength),
+            duration: CLOUD_REQUEST_BASE_TIMEOUT_MS + speechPcmDurationMs(pcm),
             orElse: () => Effect.fail(new CloudSpeechError({ provider, reason: "unavailable" })),
           }),
         ),

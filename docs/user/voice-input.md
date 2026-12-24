@@ -80,7 +80,9 @@ matching the selected environment's transcription backend. Recommendations use
 the same reference tier for every selected language. Choose **All languages** to
 browse without a language preference. Filtering does not switch your model.
 
-**Advanced** controls GPU or CPU use and when an idle model is unloaded. With hardware set to
+**Advanced** controls GPU or CPU use and when an idle model is unloaded. Pointing at or
+focusing the microphone loads the model ahead, so dictation starts sooner; set the unload time
+to **Immediately** to load it only for a recording. With hardware set to
 **Auto**, a recording that fails on the GPU is retried once on that same
 environment's CPU; a GPU you picked yourself reports the error instead. Nothing
 is ever retried on another environment. Models marked **Live preview** show

@@ -11424,6 +11424,13 @@
   "742935c935b79a3a": "Modèle de nettoyage",
   "61aa6791874ee08d": "parole voix nettoyage de transcription fournisseur modèle post-traitement",
   "1c2d9ac371d77eea": "Formule de correction",
+  "737f811fb42ce78d": "Entrées du {label}",
+  "30dbd0a74751e1f8": "dictionnaire",
+  "13602504d338b625": [
+    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    { "t": "span", "i": 2, "c": [" via ", { "i": 3, "k": "_gt_value_3", "v": "v" }] }
+  ],
+  "b40530f69ea80ffa": "pardon",
   "c9e6b93595bb24f0": "parole voix nettoyage pardon oublie ça corriger erreur",
   "f4a8700049fc9dcc": "Filtrage du silence",
   "727503f98847dbe2": "voix parole vad silero pauses bruit",
