@@ -406,7 +406,7 @@ describe("server browser element refs", () => {
     expect(await page.getByRole("textbox", { name: "parent" }).inputValue()).toBe("");
   });
 
-  it("types after a click by coordinates into a shadow-root field, and refuses a field inside an editable frame", async () => {
+  it("types after a click by coordinates into a shadow-root field and a field inside an editable frame", async () => {
     await page.setContent(
       `<div id="host"></div><div contenteditable="true"><iframe srcdoc="<input id=inner>"></iframe></div><script>document.getElementById("host").attachShadow({mode:"open"}).innerHTML = "<input id=field>";</script>`,
     );
@@ -416,13 +416,10 @@ describe("server browser element refs", () => {
     await ServerBrowserPage.type(page, { text: "shadow" });
     expect(await field.inputValue()).toBe("shadow");
 
-    // Refused for now: focus inside a frame cannot be checked from the top document.
     const inner = page.frameLocator("iframe").locator("#inner");
     await inner.click();
-    await expect(ServerBrowserPage.type(page, { text: "frame" })).rejects.toMatchObject({
-      tag: "PreviewAutomationTargetNotEditableError",
-    });
-    expect(await inner.inputValue()).toBe("");
+    await ServerBrowserPage.type(page, { text: "frame" });
+    expect(await inner.inputValue()).toBe("frame");
   });
 
   it("types into a cross-site iframe editor after a click and through its paragraph, not after it loses focus", async () => {
@@ -1100,23 +1097,37 @@ describe("server browser type", () => {
   const stalledPage = (focusAnswer: () => Promise<unknown>, typed: string[]) =>
     ({
       locator: () => ({ last: () => ({ count: () => new Promise<number>(() => {}) }) }),
-      evaluate: focusAnswer,
+      evaluateHandle: focusAnswer,
+      frames: () => [{}],
       keyboard: { type: async (text: string) => void typed.push(text) },
     }) as unknown as Page;
+
+  const focusedField = () => {
+    const guard = { lost: new Promise(() => {}), ready: () => true, stop: () => false };
+    const field = {
+      asElement: () => field,
+      evaluateHandle: async () => ({
+        evaluate: async (read: (value: typeof guard) => unknown) => read(guard),
+        [Symbol.asyncDispose]: async () => {},
+      }),
+      [Symbol.asyncDispose]: async () => {},
+    };
+    return field;
+  };
 
   it("types into the focused field when Playwright's utility world never answers", async () => {
     vi.useFakeTimers();
     try {
       const typed: string[] = [];
       let outcome: unknown = "pending";
-      const page = stalledPage(async () => true, typed);
+      const page = stalledPage(async () => focusedField(), typed);
       void ServerBrowserPage.type(page, { text: "hello", timeoutMs: 300 }).then(
         () => (outcome = "typed"),
         (error: unknown) => (outcome = error),
       );
       await vi.advanceTimersByTimeAsync(300);
       expect(outcome).toBe("typed");
-      expect(typed).toEqual(["hello"]);
+      expect(typed.join("")).toBe("hello");
     } finally {
       vi.useRealTimers();
     }
@@ -1142,7 +1153,7 @@ describe("server browser type", () => {
       // A target whose element is found but whose page then stops answering.
       const fill = vi.fn(async () => {});
       const hung = {
-        locator: () => ({ evaluate: () => new Promise(() => {}), fill }),
+        locator: () => ({ evaluateHandle: () => new Promise(() => {}), fill }),
         keyboard: { type: async (text: string) => void typed.push(text) },
       } as unknown as Page;
       void ServerBrowserPage.type(hung, {

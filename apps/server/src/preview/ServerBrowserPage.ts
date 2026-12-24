@@ -1125,7 +1125,7 @@ const pageAnswer = async <A>(answer: Promise<A>, timeout: number) => {
         reject(
           new ServerBrowserOperationError({
             tag: "PreviewAutomationTimeoutError",
-            message: `The page did not answer within ${timeout}ms. Check the field before retrying.`,
+            message: `The page did not answer within ${timeout}ms, so no text was typed.`,
             detail: { timeoutMs: timeout },
           }),
         ),
@@ -1247,27 +1247,33 @@ export const type = async (page: Page, input: PreviewAutomationTypeInput) => {
   void guard.evaluate((g) => g.lost).then(interrupt, interrupt);
   let sent = 0;
   const progress = () =>
-    `Sent ${sent} of ${input.text.length} UTF-16 code units. Check the field before retrying.`;
+    `Typing stopped after ${sent} of ${input.text.length} characters, which the field now holds. Type the rest in another call or raise timeoutMs.`;
   const lostFocus = () =>
     new ServerBrowserOperationError({
       tag: "PreviewAutomationExecutionError",
-      message: `The target lost focus. ${progress()}`,
+      message: `The target lost focus after ${sent} of ${input.text.length} characters. Check the field before retrying.`,
+    });
+  const timedOut = () =>
+    new ServerBrowserOperationError({
+      tag: "PreviewAutomationTimeoutError",
+      message: progress(),
+      detail: { timeoutMs, reason: progress() },
     });
   const checkDeadline = () => {
-    if (Date.now() >= deadline) {
-      throw new ServerBrowserOperationError({
-        tag: "PreviewAutomationTimeoutError",
-        message: progress(),
-        detail: { timeoutMs, reason: progress() },
-      });
-    }
+    if (Date.now() >= deadline) throw timedOut();
   };
+  // pageAnswer says that no text was typed, which is wrong once keys were sent.
+  const guardAnswer = <A>(answer: Promise<A>) =>
+    pageAnswer(answer, remaining()).catch((cause: unknown) => {
+      throw sent > 0 &&
+        cause instanceof ServerBrowserOperationError &&
+        cause.tag === "PreviewAutomationTimeoutError"
+        ? timedOut()
+        : cause;
+    });
   const requireFocus = async () => {
     checkDeadline();
-    const ready = await pageAnswer(
-      guard.evaluate((g) => g.ready()),
-      remaining(),
-    );
+    const ready = await guardAnswer(guard.evaluate((g) => g.ready()));
     if (!ready) throw lostFocus();
   };
 
@@ -1297,7 +1303,7 @@ export const type = async (page: Page, input: PreviewAutomationTypeInput) => {
     await pageAnswer(stop(), 100).catch(() => undefined);
     throw cause;
   }
-  if (await pageAnswer(stop(), remaining())) throw lostFocus();
+  if (await guardAnswer(stop())) throw lostFocus();
 };
 
 export const hover = async (
