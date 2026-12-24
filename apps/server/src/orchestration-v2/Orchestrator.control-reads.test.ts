@@ -1081,20 +1081,17 @@ it.effect(
         turnItemTypes: ["user_message"],
       });
       assert.isAbove(fresh.turnItems.at(-1)!.ordinal, 900);
-      // Deletion reads transfer history separately to find side chats.
+      // Archive and deletion read transfer history to find side chats.
       yield* sql`DELETE FROM orchestration_v2_projection_context_transfers
         WHERE target_thread_id = ${threadId}`;
-      // Archiving reads every task of the thread to stop the ones still running.
-      yield* sql`DELETE FROM orchestration_v2_projection_subagents
-        WHERE subagent_id = 'obsolete-task'`;
-      yield* sql`DELETE FROM orchestration_v2_projection_nodes WHERE node_id = 'obsolete-task'`;
-      yield* sql`DELETE FROM orchestration_v2_projection_provider_threads
-        WHERE provider_thread_id = 'obsolete-task-thread'`;
       yield* orchestrator.dispatch({
         type: "thread.archive",
         commandId: CommandId.make("archive-with-old-history"),
         threadId,
       });
+      // Deletion still reads the thread's tasks.
+      yield* sql`DELETE FROM orchestration_v2_projection_subagents
+        WHERE subagent_id = 'obsolete-task'`;
       yield* orchestrator.dispatch({
         type: "thread.delete",
         commandId: CommandId.make("delete-with-old-history"),
@@ -5916,7 +5913,8 @@ it.effect("a delegated question reads neither the parent's nor the task's old re
         resolvedAt: null,
       },
     } satisfies OrchestrationV2DomainEvent;
-    // An older task of the parent and an older step of the child; reading either fails.
+    // An older task of the parent, and an older step and answered question of the child; reading
+    // any of them fails.
     yield* sql`INSERT INTO orchestration_v2_projection_subagents
       (subagent_id, thread_id, run_id, parent_node_id, provider, origin, status, updated_at,
         completion_delivery_state, payload_json)
@@ -5926,6 +5924,10 @@ it.effect("a delegated question reads neither the parent's nor the task's old re
       (node_id, thread_id, run_id, root_node_id, kind, status, payload_json)
       VALUES ('obsolete-step', ${task.childThreadId!}, 'old-run', 'old-node', 'tool_call',
         'completed', '{"obsolete":true}')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests
+      (runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
+      VALUES ('obsolete-question', ${task.childThreadId!}, 'old-node', 'user_input', 'resolved',
+        '2025-01-01T00:00:00.000Z', '{"obsolete":true}')`;
     const wakeStatus = projections
       .getThreadRecords(parentThreadId, ["runs"])
       .pipe(
@@ -5958,9 +5960,11 @@ it.effect("a delegated question reads neither the parent's nor the task's old re
       [],
     );
 
-    // Cancelling the wake reads the parent's tasks itself.
+    // Settling the task reads the parent's tasks and the child's requests itself.
     yield* sql`DELETE FROM orchestration_v2_projection_subagents
       WHERE subagent_id = 'obsolete-task'`;
+    yield* sql`DELETE FROM orchestration_v2_projection_runtime_requests
+      WHERE runtime_request_id = 'obsolete-question'`;
     const settled = {
       id: EventId.make("event:answered-question-settled"),
       type: "subagent.updated",

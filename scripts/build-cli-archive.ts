@@ -25,6 +25,7 @@ import {
   assertStagedPathWithinStageDir,
   createStagePatchedDependencies,
   createStageWorkspaceConfig,
+  pruneCursorSdkBuilds,
   resolveFffNativeDependencies,
   STAGE_INSTALL_ARGS,
 } from "./build-desktop-artifact.ts";
@@ -226,6 +227,7 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
           hint: cause instanceof Error ? cause.message : String(cause),
         }),
     });
+    yield* pruneCursorSdkBuilds(input.stageDir);
   }
 
   const platformKey = cliArchivePlatformKey(input.platform, input.arch);

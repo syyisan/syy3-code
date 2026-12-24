@@ -387,9 +387,7 @@ interface LiveSessionEntry {
   readonly supportsMultipleProviderThreads: boolean;
   readonly runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
   readonly exposedRuntime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
-  readonly eventSubscribers: Ref.Ref<
-    ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
-  >;
+  readonly eventSubscribers: Ref.Ref<ReadonlyMap<number, SessionSubscriber>>;
   readonly preparingCompactions: Ref.Ref<number>;
   /** Native ids of prepared copies not yet applied or discarded. */
   readonly readyCompactions: Ref.Ref<ReadonlySet<string>>;
@@ -416,6 +414,11 @@ interface IdleThreadUnload {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly generation: number;
   readonly fiber: Fiber.Fiber<void, never> | null;
+}
+
+interface SessionSubscriber {
+  readonly queue: Queue.Queue<ProviderSessionEventSignal, Cause.Done>;
+  readonly accept: ((event: ProviderAdapter.ProviderAdapterV2Event) => boolean) | undefined;
 }
 
 type ProviderSessionEventSignal =
@@ -894,19 +897,16 @@ export const layerWithOptions = (
         return Effect.suspend(() => (--remaining === 0 ? afterDrain : Effect.void));
       };
 
-      const publishToSubscribers = (
-        subscribers: Ref.Ref<
-          ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
-        >,
-        signal: ProviderSessionEventSignal,
-      ) =>
-        Ref.get(subscribers).pipe(
-          Effect.flatMap((current) =>
-            Effect.forEach(current.values(), (queue) => Queue.offer(queue, signal), {
-              discard: true,
-            }),
-          ),
-        );
+      // The pump sees every text chunk. Reject unrelated snapshots before waking other runs.
+      const publishToSubscribers = Effect.fnUntraced(function* (
+        subscribers: LiveSessionEntry["eventSubscribers"],
+        event: ProviderAdapter.ProviderAdapterV2Event,
+      ) {
+        const signal = { type: "event", event } as const;
+        for (const { queue, accept } of (yield* Ref.get(subscribers)).values()) {
+          if (accept === undefined || accept(event)) yield* Queue.offer(queue, signal);
+        }
+      });
 
       const failSubscribers = Effect.fn("ProviderSessionManager.failSubscribers")(function* (
         entry: LiveSessionEntry,
@@ -926,7 +926,7 @@ export const layerWithOptions = (
         const cleanup = shareAfterDrain(afterDrain, subscribers.size);
         yield* Effect.forEach(
           subscribers.values(),
-          (queue) => {
+          ({ queue }) => {
             subscriberReleaseCleanup.set(queue, cleanup);
             return Queue.offer(queue, {
               type: "failure",
@@ -945,7 +945,7 @@ export const layerWithOptions = (
           const subscribers = yield* Ref.getAndSet(entry.eventSubscribers, new Map());
           yield* Effect.forEach(
             subscribers.values(),
-            (queue) => Queue.clear(queue).pipe(Effect.andThen(Queue.interrupt(queue))),
+            ({ queue }) => Queue.clear(queue).pipe(Effect.andThen(Queue.interrupt(queue))),
             { discard: true },
           );
         },
@@ -961,7 +961,7 @@ export const layerWithOptions = (
         const cleanup = shareAfterDrain(afterDrain, subscribers.size);
         yield* Effect.forEach(
           subscribers.values(),
-          (queue) => {
+          ({ queue }) => {
             subscriberReleaseCleanup.set(queue, cleanup);
             return Queue.end(queue);
           },
@@ -2954,15 +2954,14 @@ export const layerWithOptions = (
 
       const makeEventSubscription = Effect.fn("ProviderSessionManager.makeEventSubscription")(
         function* (
-          subscribers: Ref.Ref<
-            ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
-          >,
+          subscribers: LiveSessionEntry["eventSubscribers"],
+          accept?: SessionSubscriber["accept"],
         ): Effect.fn.Return<ProviderAdapter.ProviderAdapterV2EventSubscription> {
           const queue = yield* Queue.unbounded<ProviderSessionEventSignal, Cause.Done>();
           const subscriberId = yield* Ref.getAndUpdate(nextSubscriberId, (value) => value + 1);
           yield* Ref.update(subscribers, (current) => {
             const updated = new Map(current);
-            updated.set(subscriberId, queue);
+            updated.set(subscriberId, { queue, accept });
             return updated;
           });
           const close = Ref.modify(subscribers, (current) => {
@@ -3001,9 +3000,7 @@ export const layerWithOptions = (
 
       const decorateRuntime = (
         runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
-        eventSubscribers: Ref.Ref<
-          ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
-        >,
+        eventSubscribers: LiveSessionEntry["eventSubscribers"],
         preparingCompactions: LiveSessionEntry["preparingCompactions"],
         readyCompactions: LiveSessionEntry["readyCompactions"],
       ): ProviderAdapter.ProviderAdapterV2SessionRuntime => {
@@ -3022,7 +3019,8 @@ export const layerWithOptions = (
             next.delete(prepared.nativeThreadId);
             return next;
           });
-        const subscribeEvents = makeEventSubscription(eventSubscribers);
+        const subscribeEvents = (accept?: SessionSubscriber["accept"]) =>
+          makeEventSubscription(eventSubscribers, accept);
         // A start, continuation or compaction keeps the session busy until its turn.terminal.
         const busyTurn = <E>(
           input: Pick<
@@ -3110,7 +3108,7 @@ export const layerWithOptions = (
           },
           subscribeEvents,
           events: Stream.unwrap(
-            subscribeEvents.pipe(Effect.map((subscription) => subscription.events)),
+            subscribeEvents().pipe(Effect.map((subscription) => subscription.events)),
           ),
           ensureThread: (input) =>
             observeActivity(
@@ -3769,7 +3767,7 @@ export const layerWithOptions = (
                     yield* releaseLiveOutput;
                     return;
                   }
-                  yield* publishToSubscribers(entry.eventSubscribers, { type: "event", event });
+                  yield* publishToSubscribers(entry.eventSubscribers, event);
                   yield* releaseLiveOutput;
                 }),
               ),
@@ -4070,9 +4068,9 @@ export const layerWithOptions = (
                       }),
                   ),
                 );
-              const eventSubscribers = yield* Ref.make<
-                ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
-              >(new Map());
+              const eventSubscribers = yield* Ref.make<ReadonlyMap<number, SessionSubscriber>>(
+                new Map(),
+              );
               const preparingCompactions = yield* Ref.make(0);
               const readyCompactions = yield* Ref.make<ReadonlySet<string>>(new Set());
               const exposedRuntime = decorateRuntime(

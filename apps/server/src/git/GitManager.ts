@@ -2452,7 +2452,28 @@ export const make = Effect.gen(function* () {
     } satisfies BranchHeadContext;
   });
 
-  // Remote names can contain slashes; match refs literally.
+  const trackingRemotesForBranch = Effect.fn("GitManager.trackingRemotesForBranch")(function* (
+    cwd: string,
+    remoteNames: ReadonlyArray<string>,
+    branch: string,
+    options: { operation: string; timeoutMs?: number },
+  ) {
+    // Keep the full scan as a fallback for command lines too long for Windows.
+    const length = remoteNames.reduce((sum, name) => sum + name.length + branch.length + 15, 0);
+    const candidates =
+      length > 16_000
+        ? ["refs/remotes"]
+        : remoteNames.map((name) => `refs/remotes/${name}/${branch}`);
+    const { stdout } = yield* gitCore.execute({
+      ...options,
+      cwd,
+      args: ["for-each-ref", "--format=%(refname)", ...candidates],
+    });
+    // A prefix also selects descendants, and remote names can contain slashes.
+    const refs = new Set(stdout.split("\n").map(trimAsciiWhitespace));
+    return remoteNames.filter((name) => refs.has(`refs/remotes/${name}/${branch}`));
+  });
+
   const findRemoteTrackingRemote = Effect.fn("findRemoteTrackingRemote")(function* (
     cwd: string,
     branch: string,
@@ -2465,22 +2486,10 @@ export const make = Effect.gen(function* () {
         "GitManager.findRemoteTrackingRemote.remotes",
       );
       if (remoteNames.length === 0) return null;
-      const refs = new Set(
-        (yield* gitCore.execute({
-          operation: "GitManager.findRemoteTrackingRemote.refs",
-          cwd,
-          args: [
-            "for-each-ref",
-            "--format=%(refname)",
-            ...remoteNames.map((name) => `refs/remotes/${name}/${branch}`),
-          ],
-          timeoutMs: 5_000,
-        })).stdout
-          .split("\n")
-          .map(trimAsciiWhitespace)
-          .filter((ref) => ref.length > 0),
-      );
-      const matching = remoteNames.filter((name) => refs.has(`refs/remotes/${name}/${branch}`));
+      const matching = yield* trackingRemotesForBranch(cwd, remoteNames, branch, {
+        operation: "GitManager.findRemoteTrackingRemote.refs",
+        timeoutMs: 5_000,
+      });
       if (preferredRemoteName !== null && matching.includes(preferredRemoteName)) {
         return preferredRemoteName;
       }
@@ -3333,21 +3342,33 @@ export const make = Effect.gen(function* () {
           )
         : Effect.succeed({ baseBranch: requestedBase, baseRef: requestedBase });
     // A head can have open PRs into several bases; only one into the requested base is this PR.
-    const existing = yield* findOpenPr(cwd, headContext, undefined, requestedBase);
-    if (existing) {
-      return {
-        status: "opened_existing" as const,
-        url: existing.url,
-        number: existing.number,
-        baseBranch: existing.baseRefName,
-        headBranch: existing.headRefName,
-        title: existing.title,
-      };
-    }
-
+    const findExisting = findOpenPr(cwd, headContext, undefined, requestedBase).pipe(
+      Effect.map((existing) =>
+        existing === null
+          ? null
+          : {
+              status: "opened_existing" as const,
+              url: existing.url,
+              number: existing.number,
+              baseBranch: existing.baseRefName,
+              headBranch: existing.headRefName,
+              title: existing.title,
+            },
+      ),
+    );
     // A PR opened from the remote branch would leave out commits not pushed yet. The ahead
     // count is against the upstream, which a push to a separate push remote leaves behind.
-    if (details.hasUpstream && !pushRemoteRef && details.aheadCount > 0) {
+    const hasUnpushedCommits = details.hasUpstream && !pushRemoteRef && details.aheadCount > 0;
+    // The host refuses a duplicate only for the same base, and only where it holds the head.
+    const hostRefusesDuplicate =
+      provider.refusesDuplicateChangeRequests === true &&
+      requestedBase !== undefined &&
+      !hasUnpushedCommits &&
+      (yield* branchChangeRequestProvider(cwd, headContext.remoteName)).kind === provider.kind;
+    const existing = hostRefusesDuplicate ? null : yield* findExisting;
+    if (existing) return existing;
+
+    if (hasUnpushedCommits) {
       return yield* new GitManagerError({
         operation: "runPrStep",
         cwd,
@@ -3381,7 +3402,7 @@ export const make = Effect.gen(function* () {
       phase: "pr",
       label: `Creating ${terms.singular}...`,
     });
-    const answered = yield* provider
+    const creating = provider
       .createChangeRequest({
         cwd,
         baseRefName: baseBranch,
@@ -3401,6 +3422,22 @@ export const make = Effect.gen(function* () {
         ...(draft ? { draft: true } : {}),
       })
       .pipe(Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)));
+    const { answered, found } = yield* creating.pipe(
+      Effect.map((answered) => ({ answered, found: null })),
+      Effect.catch((refusal) =>
+        hostRefusesDuplicate
+          ? findExisting.pipe(
+              Effect.orElseSucceed(() => null),
+              Effect.filterOrFail(
+                (found) => found !== null,
+                () => refusal,
+              ),
+              Effect.map((found) => ({ answered: undefined, found })),
+            )
+          : Effect.fail(refusal),
+      ),
+    );
+    if (found) return found;
 
     // The PR already exists at this point, so a failed lookup only loses its metadata.
     const created =
@@ -3664,7 +3701,10 @@ export const make = Effect.gen(function* () {
   const pushAndOpenPullRequest = Effect.fn("GitManager.pushAndOpenPullRequest")(function* (
     input: Parameters<GitManager["Service"]["createPullRequest"]>[0],
   ) {
-    const status = yield* gitCore.statusDetails(input.cwd);
+    const status = yield* gitCore.statusDetailsRemote(input.cwd, {
+      includeAheadOfDefault: false,
+      requireUpstreamDivergence: true,
+    });
     yield* requireHeadBranch(input, status.branch);
     const needsPush = yield* createPrNeedsPush(input.cwd, status);
     if (needsPush && status.branch) {
@@ -4080,25 +4120,9 @@ export const make = Effect.gen(function* () {
     } else if (!localBranchExists) {
       const trackingRemotes = yield* remember(
         `trackingRemotes\u0000${branch}`,
-        gitCore
-          .execute({
-            operation: "GitManager.branchPullRequest.remoteTrackingRefs",
-            cwd: cacheCwd,
-            args: ["for-each-ref", "--format=%(refname)", "refs/remotes"],
-          })
-          .pipe(
-            Effect.map((trackingRefs) => {
-              const refNames = new Set(
-                trackingRefs.stdout
-                  .split("\n")
-                  .map(trimAsciiWhitespace)
-                  .filter((remoteRef) => remoteRef.length > 0),
-              );
-              return remoteNames
-                .filter((candidate) => refNames.has(`refs/remotes/${candidate}/${branch}`))
-                .join("\n");
-            }),
-          ),
+        trackingRemotesForBranch(cacheCwd, remoteNames, branch, {
+          operation: "GitManager.branchPullRequest.remoteTrackingRefs",
+        }).pipe(Effect.map((names) => names.join("\n"))),
       );
       const matchingRemoteNames = (trackingRemotes ?? "")
         .split("\n")

@@ -24,6 +24,8 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
+import * as NodeSqlite from "node:sqlite";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
@@ -216,6 +218,8 @@ const insertUnknownItem = Effect.fn("insertUnknownItem")(function* (
 const ROLLED_BACK = 5;
 /** Enough rows for a jump far back to load a page of its own. */
 const RUNS = 125;
+/** Enough rows for the fork to page through its own history before its source's. */
+const FORK_RUNS = 60;
 const QUEUED = RUNS + 1;
 
 const seed = Effect.fn("seed")(function* (withUnknown: boolean) {
@@ -252,8 +256,11 @@ const seed = Effect.fn("seed")(function* (withUnknown: boolean) {
       },
     }),
   );
-  yield* apply("run.created", forkId, run(forkId, 1));
-  for (const item of runItems(forkId, 1)) yield* apply("turn-item.updated", forkId, item);
+  for (let ordinal = 1; ordinal <= FORK_RUNS; ordinal += 1) {
+    const status = ordinal === ROLLED_BACK ? "rolled_back" : "completed";
+    yield* apply("run.created", forkId, run(forkId, ordinal, status));
+    for (const item of runItems(forkId, ordinal)) yield* apply("turn-item.updated", forkId, item);
+  }
   if (!withUnknown) return;
   yield* insertUnknownItem(sourceId, "unknown:runless", null, 1);
   for (let ordinal = 1; ordinal <= QUEUED; ordinal += 1) {
@@ -304,6 +311,10 @@ const readEverything = Effect.gen(function* () {
     // The list, the timeline and the projection must count the same rows.
     assert.equal(whole.totalItems, whole.items.length);
     assert.equal(shell?.visibleItemCount, whole.totalItems);
+    const wholeIds = whole.items.map((row) => row.sourceItemId);
+    assert.equal(new Set(wholeIds).size, wholeIds.length);
+    for (const source of [sourceId, forkId])
+      assert.notInclude(wholeIds, `item:${source}:${ROLLED_BACK}:reply`);
     for (const view of ["activity", "messages"] as const) {
       for (const limit of [7, 100]) {
         const pages = [];
@@ -314,6 +325,11 @@ const readEverything = Effect.gen(function* () {
           if (!page.hasMore) break;
           afterPosition = page.items.at(-1)!.position;
         }
+        if (view === "activity")
+          assert.deepEqual(
+            pages.flatMap((page) => page.items),
+            whole.items,
+          );
         read(`${view} pages of ${limit}`, pages);
         read(
           `${view} last ${limit}`,
@@ -364,7 +380,12 @@ const readEverything = Effect.gen(function* () {
         pages.push(page);
         cursor = page.nextCursor;
       }
-      if (threadId === sourceId) assert.isAbove(pages.length, 1);
+      assert.isAbove(pages.length, 1);
+      // Joined, the pages are everything before the cursor: nothing lost, repeated or moved.
+      assert.deepEqual(
+        pages.toReversed().flatMap((page) => page.items.map((row) => row.sourceItemId)),
+        wholeIds.slice(0, -1),
+      );
       read(`history ${mode}`, pages);
     }
   }
@@ -380,6 +401,73 @@ it.effect("reads show a thread as if its items of unknown types were not there",
     for (const [name, value] of Object.entries(expected))
       assert.deepEqual(actual[name], value, name);
   }),
+);
+
+it.effect("reading an older page costs the same however much history lies below it", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    yield* seed(false);
+    const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+    const cursorRun = 100;
+    const read = Effect.gen(function* () {
+      for (const mode of [undefined, "deferred"] as const)
+        yield* store.getThreadHistoryPage(
+          sourceId,
+          encodeThreadHistoryCursor({
+            snapshotSequence: 0,
+            sourceThreadId: sourceId,
+            sourceItemId: TurnItemId.make(`item:${sourceId}:${cursorRun}:prompt`),
+            // Runs before it hold ten rows each, and one of them is rolled back.
+            position: (cursorRun - 2) * 10,
+            ordinal: cursorRun * 1_000,
+          }),
+          undefined,
+          false,
+          mode,
+        );
+      yield* store.getTimelinePage(sourceId, { view: "activity", limit: 20, afterPosition: 900 });
+    }).pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) => {
+        statements.push(statement.compile());
+        return Effect.succeed(statement);
+      }),
+    );
+    yield* read;
+
+    const file = "file:/older-page-steps?vfs=memdb";
+    using copy = new NodeSqlite.DatabaseSync(file);
+    yield* sql`VACUUM INTO ${file}`;
+    const bind = (params: ReadonlyArray<unknown>) => params as Array<NodeSqlite.SQLInputValue>;
+    const windows = statements.filter(([query]) => query.includes("item.inline_work_output >= 0"));
+    assert.isNotEmpty(windows);
+    for (const [query, params] of windows) {
+      const plan = copy.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...bind(params));
+      assert.include(
+        plan.map((row) => row.detail).join("\n"),
+        "SEARCH item USING COVERING INDEX orchestration_v2_projection_turn_items_window_ordinal_idx",
+      );
+    }
+    const counts = statements.filter(([query]) => query.includes("ordinal_buckets"));
+    assert.isNotEmpty(counts);
+    const countSteps = () =>
+      counts.reduce((steps, [query, params]) => {
+        const statement = copy.prepare(query);
+        statement.all(...bind(params));
+        return steps + statement.stat("vmStep");
+      }, 0);
+    const steps = countSteps();
+    // Ten more rows in each older run change the counts, not the work of counting.
+    copy.exec(`
+      INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+      SELECT turn_item_id || ':copy', thread_id, run_id, ordinal, type, status, updated_at,
+        payload_json
+      FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = '${sourceId}' AND ordinal < 40000
+    `);
+    assert.equal(countSteps(), steps);
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("folded work ends at its own last row, not at an unknown item beside it", () =>

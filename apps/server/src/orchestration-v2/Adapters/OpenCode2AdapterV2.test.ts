@@ -574,6 +574,62 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("publishes one running node per reasoning block and every text update", () =>
+    Effect.gen(function* () {
+      const reasoning = (
+        step: "delta" | "ended",
+        ordinal: number,
+        data: Record<string, unknown>,
+      ): ProviderReplayEntry =>
+        event(`session.reasoning.${step}`, {
+          sessionID: SESSION,
+          assistantMessageID: "msg_0eb735d5b001oAFVeY5jz3WD4Z",
+          ordinal,
+          ...data,
+        });
+      const { runtime, thread } = yield* resumed([
+        out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+        promptAccepted,
+        ...["Is ", "391 ", "prime?"].map((delta) => reasoning("delta", 0, { delta })),
+        reasoning("ended", 0, { text: "Is 391 prime?" }),
+        ...["No: ", "17 × 23."].map((delta) => reasoning("delta", 1, { delta })),
+        reasoning("ended", 1, { text: "No: 17 × 23." }),
+        event("session.execution.succeeded", { sessionID: SESSION }),
+      ]);
+      const collected = yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(turnInput(thread));
+      const seen = yield* Fiber.join(collected);
+      assert.deepEqual(
+        seen.flatMap((event) =>
+          event.type === "node.updated" && event.node.kind === "reasoning"
+            ? [event.node.status]
+            : [],
+        ),
+        ["running", "completed", "running", "completed"],
+      );
+      assert.deepEqual(
+        seen.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "reasoning"
+            ? [event.turnItem.text]
+            : [],
+        ),
+        [
+          "Is ",
+          "Is 391 ",
+          "Is 391 prime?",
+          "Is 391 prime?",
+          "No: ",
+          "No: 17 × 23.",
+          "No: 17 × 23.",
+        ],
+      );
+    }),
+  );
+
   it.effect("never sends a saved variant the catalog model does not list", () =>
     Effect.gen(function* () {
       const { runtime, thread } = yield* resumed([

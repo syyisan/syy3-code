@@ -30,6 +30,7 @@ import { rehypeChipPunctuation } from "../components/chat/markdownChipPunctuatio
 import { rehypeHeadingIds } from "../components/chat/markdownFragments";
 import { rehypeTextDirection } from "../components/chat/markdownTextDirection";
 import { setBareLinkMeasure } from "@t3tools/shared/markdownClipboard";
+import { ascendingRangeLookup, type MarkdownRange } from "@t3tools/shared/markdownRanges";
 
 /** What a kind of message adds to chat Markdown. Pass a stable object: renderers cache by it. */
 export interface MarkdownExtensions {
@@ -1277,7 +1278,7 @@ interface InsightSource {
  */
 function insightSource(text: string, options: RenderOptions): InsightSource | null {
   if (!text.includes("★ Insight")) return null;
-  const code: Array<readonly [number, number]> = [];
+  const code: Array<MarkdownRange> = [];
   const findCode = (node: Root | Element) => {
     for (const child of node.children) {
       if (child.type !== "element") continue;
@@ -1287,6 +1288,8 @@ function insightSource(text: string, options: RenderOptions): InsightSource | nu
     }
   };
   findCode(parse(text, options));
+  // Footnotes are the last elements, wherever the message defines them.
+  code.sort((a, b) => a[0] - b[0]);
   const nonce = Math.random().toString(36).slice(2);
   const marker = new RegExp(String.raw`^\[!T3-INSIGHT-${nonce}-(\d+)\](?:\r?\n)?`);
   const anywhere = new RegExp(String.raw`\[!T3-INSIGHT-${nonce}-(\d+)\]`, "g");
@@ -1298,12 +1301,13 @@ function insightSource(text: string, options: RenderOptions): InsightSource | nu
     let original = 0;
     let rewritten = 0;
     let opened = 0;
+    const isCode = ascendingRangeLookup(code);
     let indent: string | undefined;
     const source = lines
       .map((line, lineIndex) => {
         const value = line.replace(/[\r\n]+$/u, "");
         const ending = line.slice(value.length);
-        const inCode = code.some(([start, end]) => original >= start && original < end);
+        const inCode = isCode(original);
         let output = line;
         if (indent === undefined) {
           const opening = inCode ? null : INSIGHT_OPENING.exec(value);

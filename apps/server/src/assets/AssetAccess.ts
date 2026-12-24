@@ -1268,6 +1268,15 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   const path = yield* Path.Path;
   if (claims.kind === "media-file-exact") {
     if (decodedPath !== path.basename(claims.filePath)) return null;
+    // The signed path held no links. Since then a folder on it can have become one onto another
+    // share, and realpath would already sign in there.
+    const { root } = path.parse(claims.filePath);
+    const linksToShare = yield* leadsToForeignShare({
+      from: root,
+      target: claims.filePath,
+      trustedRoots: [],
+    });
+    if (linksToShare) return null;
     const canonicalFile = yield* resolveCanonicalFile(claims.filePath).pipe(
       Effect.tapError((cause) =>
         Effect.logError("Failed to resolve canonical media path.", {

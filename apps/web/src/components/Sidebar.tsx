@@ -1718,6 +1718,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         typeof index === "function" ? index(activeSearchResultIndex) : index
       ] ?? null,
     );
+  // Every result row receives these, so they stay stable while the highlight moves.
+  const highlightHoveredSearchResult = useStableCallback((index: number) =>
+    setActiveSearchResultIndex(index),
+  );
   const moveSearchHighlight = (step: 1 | -1) => {
     const count = threadSearchResults.length;
     setActiveSearchResultIndex((activeSearchResultIndex + step + count) % count);
@@ -1823,7 +1827,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setThreadSearchQuery("");
     setSearchHighlightKey(null);
   };
-  const selectThreadSearchResult = (thread: EnvironmentThreadShell) => {
+  const selectThreadSearchResult = useStableCallback((thread: EnvironmentThreadShell) => {
     useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
     const ref = scopeThreadRef(thread.environmentId, thread.id);
     // A row listed for a message match opens find on it, as the palette does.
@@ -1833,7 +1837,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const query = threadSearch.query;
     navigateToThread(ref);
     if (match) openThreadFindOnQuery(scopedThreadKey(ref), findForMessageMatch(match, query));
-  };
+  });
   const handleThreadSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter" && threadSearchResults.length === 0)
@@ -3688,6 +3692,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       const threadKey = scopedThreadKey(
                         scopeThreadRef(thread.environmentId, thread.id),
                       );
+                      const searchMatch =
+                        threadSearchMatchByKey.get(
+                          threadSearchMatchKey({
+                            environmentId: thread.environmentId,
+                            threadId: thread.id,
+                          }),
+                        ) ?? null;
+                      const hasPullRequest =
+                        thread.linkedPullRequest != null ||
+                        thread.branchPullRequest != null ||
+                        (thread.pullRequests?.length ?? 0) > 0;
                       return (
                         <SidebarSearchResultRow
                           isSettled={settledThreadKeys.has(threadKey)}
@@ -3712,18 +3727,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           isHighlighted={activeSearchResultIndex === index}
                           isRouteActive={routeRowThreadKey === threadKey}
                           resultId={threadSearchResultId(index)}
-                          searchMatch={
-                            threadSearchMatchByKey.get(
-                              threadSearchMatchKey({
-                                environmentId: thread.environmentId,
-                                threadId: thread.id,
-                              }),
-                            ) ?? null
-                          }
-                          searchQuery={threadSearchQuery}
-                          searchMatchQuery={threadSearch.query}
-                          onHighlight={() => setActiveSearchResultIndex(index)}
-                          onSelect={() => selectThreadSearchResult(thread)}
+                          resultIndex={index}
+                          searchMatch={searchMatch}
+                          // Rows get only the queries they show, so typing does not render the others.
+                          searchQuery={hasPullRequest ? threadSearchQuery : ""}
+                          searchMatchQuery={searchMatch ? threadSearch.query : ""}
+                          onHighlight={highlightHoveredSearchResult}
+                          onSelect={selectThreadSearchResult}
                           onContextMenu={handleSearchResultContextMenu}
                           onFileDropThreads={handleFileDrop}
                         />

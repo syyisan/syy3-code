@@ -166,6 +166,7 @@ export const migrationManifest = [
   [190, "ScheduledTaskSendMode"],
   [191, "WorkflowStepMessage"],
   [192, "TurnItemFoldPlanningIndexes"],
+  [193, "TimelineHistoryReadIndexes"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -201,8 +202,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [152, "GuestShareLookupIndex"],
   [157, "FreshContextRunIndex"],
   [160, "ProjectSettledThreadsIndex"],
-  // A bucket-count table that three turn-item triggers keep, which nothing here reads.
-  [161, "TimelineHistoryReadIndexes"],
   // runs.model_anchor, kept by five triggers that name
   // orchestration_v2_projection_turn_items_message_ordinal_idx: dropping that index here would
   // fail every run and turn item write in an adopted database.

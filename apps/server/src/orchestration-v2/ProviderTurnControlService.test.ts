@@ -146,6 +146,7 @@ function layerProjectionStore(
       getRestoreIsolationThreads: () => Effect.die("unused getRestoreIsolationThreads"),
       listActiveSubagentThreadIds: () => Effect.die("unused listActiveSubagentThreadIds"),
       countThreads: () => Effect.die("unused countThreads"),
+      hasRunForDelegatedTask: () => Effect.die("unused hasRunForDelegatedTask"),
       listActiveShellIndex: () => Effect.die("unused listActiveShellIndex"),
       listActiveThreads: () => Effect.die("unused listActiveThreads"),
       listOlderSettledThreads: () => Effect.die("unused listOlderSettledThreads"),
