@@ -1779,14 +1779,16 @@ function makeLocalCommandHarness(input: {
   const getTurnStartHistory: ProjectionStore.ProjectionStoreV2Shape["getTurnStartHistory"] = () =>
     input.recoveryAfterRollback === true
       ? Effect.succeed(recoveryHistoryItems)
-      : input.sideChat !== undefined || input.previousTurn !== undefined
-        ? Effect.succeed([])
-        : Effect.fail(
-            new ProjectionStore.ProjectionStoreReadError({
-              threadId,
-              cause: input.historyReadFailureAfterFallback,
-            }),
-          );
+      : input.applyPreparedCompaction !== undefined
+        ? Effect.sync(() => projection.turnItems)
+        : input.sideChat !== undefined || input.previousTurn !== undefined
+          ? Effect.succeed([])
+          : Effect.fail(
+              new ProjectionStore.ProjectionStoreReadError({
+                threadId,
+                cause: input.historyReadFailureAfterFallback,
+              }),
+            );
   const getRuntimeRecoveryProjection = vi.fn<
     ProjectionStore.ProjectionStoreV2Shape["getRuntimeRecoveryProjection"]
   >(() =>
@@ -4741,6 +4743,105 @@ describe("a compacted copy at turn start", () => {
       expect(harness.projection().runs[0]).toEqual(before.runs[0]);
       expect(harness.projection().providerTurns[0]).toEqual(before.providerTurns[0]);
       expect(harness.discardPreparedCompaction).not.toHaveBeenCalled();
+    }),
+  );
+
+  effectIt.effect("does not send history the original session already received to the copy", () =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        previousTurn,
+        applyPreparedCompaction: ({ moved }) => Effect.succeed(moved),
+      });
+      const before = harness.projection();
+      const previous = before.runs.find((run) => run.ordinal === 1)!;
+      const missedRunId = RunId.make("missed-run");
+      const missedAttemptId = RunAttemptId.make("missed-attempt");
+      const missedMessage = {
+        ...before.messages[0]!,
+        id: MessageId.make("missed-message"),
+        runId: missedRunId,
+        text: "Request the provider missed",
+      };
+      const missedItem = {
+        id: TurnItemId.make("missed-item"),
+        type: "user_message" as const,
+        threadId: before.thread.id,
+        runId: missedRunId,
+        nodeId: null,
+        providerThreadId: previous.providerThreadId,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 0,
+        status: "completed" as const,
+        title: null,
+        startedAt: previous.requestedAt,
+        completedAt: previous.requestedAt,
+        updatedAt: previous.requestedAt,
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+        messageId: missedMessage.id,
+        inputIntent: "turn_start" as const,
+        text: missedMessage.text,
+        attachments: [],
+      };
+      harness.setProjection({
+        ...before,
+        runs: [
+          {
+            ...previous,
+            id: missedRunId,
+            ordinal: 0,
+            status: "failed",
+            userMessageId: missedMessage.id,
+            activeAttemptId: missedAttemptId,
+          },
+          ...before.runs,
+        ],
+        attempts: [
+          ...before.attempts,
+          {
+            ...before.attempts.find((attempt) => attempt.runId === previous.id)!,
+            id: missedAttemptId,
+            runId: missedRunId,
+            status: "failed",
+          },
+        ],
+        messages: [missedMessage, ...before.messages],
+        turnItems: [missedItem, ...before.turnItems],
+        contextHandoffs: [
+          {
+            id: ContextHandoffId.make("missed-history"),
+            transferId: null,
+            threadId: before.thread.id,
+            targetRunId: previous.id,
+            fromProviderThreadIds: [previous.providerThreadId!],
+            toProviderThreadId: previous.providerThreadId!,
+            coveredRunOrdinals: { from: 1, to: 1 },
+            strategy: "delta_since_target_last_seen",
+            status: "ready",
+            summaryMessageId: null,
+            summaryText: missedMessage.text,
+            createdByProviderInstanceId: null,
+            createdAt: previous.requestedAt,
+            updatedAt: previous.requestedAt,
+            delivery: {
+              nativeThreadId: "existing-native-conversation",
+              status: "inline",
+              itemIds: [missedItem.id],
+            },
+          },
+        ],
+      });
+      yield* harness.start;
+
+      expect(nativeIds(harness)).toEqual({ thread: "compacted-copy", started: ["compacted-copy"] });
+      expect(harness.prepareProviderHandoff).not.toHaveBeenCalled();
+      expect(harness.startRootRun.mock.calls[0]?.[0].message.text).toBe("Continue");
+      expect(harness.projection().contextHandoffs).toMatchObject([
+        { id: "missed-history", delivery: { nativeThreadId: "compacted-copy", status: "inline" } },
+      ]);
     }),
   );
 
