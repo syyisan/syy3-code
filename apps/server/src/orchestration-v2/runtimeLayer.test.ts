@@ -2413,7 +2413,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         Stream.take(1),
         Stream.runDrain,
         Effect.andThen(Effect.sync(() => order.push("idle thread's queued run started"))),
-        Effect.forkScoped,
+        Effect.forkScoped({ startImmediately: true }),
       );
       // Stands in for a long send or delegated bookkeeping holding the busy thread's lock.
       const lockHeld = yield* Deferred.make<void>();
@@ -2497,7 +2497,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         ),
         Stream.take(1),
         Stream.runDrain,
-        Effect.forkScoped,
+        Effect.forkScoped({ startImmediately: true }),
       );
       const captureEffectId = `effect:checkpoint.capture:${run.id}`;
       // The run-end reaction must see the capture in flight before it fails.
@@ -2626,7 +2626,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         ),
         Stream.take(1),
         Stream.runCollect,
-        Effect.forkScoped,
+        Effect.forkScoped({ startImmediately: true }),
       );
       const captureEffectId = `effect:checkpoint.capture:${run.id}`;
       const captureSeenInFlight = yield* Deferred.make<void>();
@@ -2800,7 +2800,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         Stream.take(1),
         Stream.runDrain,
         Effect.andThen(Effect.sync(() => order.push("idle coordinator woken"))),
-        Effect.forkScoped,
+        Effect.forkScoped({ startImmediately: true }),
       );
       // Stands in for a long send or delegated bookkeeping holding the busy coordinator's lock.
       const lockHeld = yield* Deferred.make<void>();
@@ -16307,6 +16307,8 @@ it.layer(Layer.fresh(layerTest))("pull request watch over hours", (it) => {
 
       yield* reads(6 * 60);
       yield* reactor.start();
+      // Lets the reactor subscribe; it reads only events from then on.
+      yield* TestClock.adjust(0);
       yield* orchestrator.dispatch({
         type: "message.dispatch",
         createdBy: "user",

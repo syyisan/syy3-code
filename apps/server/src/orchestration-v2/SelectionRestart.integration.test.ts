@@ -291,6 +291,12 @@ function makeRestartAdapter(
   };
 }
 
+/** The update a run repeats once its checkpoint is saved. Before it, a new message still queues. */
+const isRunSaved = (event: OrchestrationV2DomainEvent) =>
+  event.type === "run.updated" &&
+  event.payload.status === "completed" &&
+  event.payload.checkpointId !== null;
+
 it.live("retries a failed selection restart session open before completing", () =>
   Effect.gen(function* () {
     const cwd = yield* checkpointWorkspace("selection-restart-lifecycle");
@@ -365,9 +371,7 @@ it.live("retries a failed selection restart session open before completing", () 
         })
         .pipe(
           Stream.map((stored) => stored.event),
-          Stream.filter(
-            (event) => event.type === "run.updated" && event.payload.status === "completed",
-          ),
+          Stream.filter(isRunSaved),
           Stream.take(1),
           Stream.runDrain,
           Effect.forkScoped,
@@ -899,9 +903,7 @@ it.live(
         const dispatch = (step: string, modelSelection: ModelSelection) =>
           Effect.gen(function* () {
             const terminal = yield* orchestrator.streamDomainEvents.pipe(
-              Stream.filter(
-                (event) => event.type === "run.updated" && event.payload.status === "completed",
-              ),
+              Stream.filter(isRunSaved),
               Stream.take(1),
               Stream.runDrain,
               Effect.forkScoped,
@@ -1134,7 +1136,7 @@ it.live.each(accountSwitchModes)(
               Stream.filter((event) =>
                 active && step === "first"
                   ? event.type === "provider-turn.updated" && event.payload.status === "running"
-                  : event.type === "run.updated" && event.payload.status === "completed",
+                  : isRunSaved(event),
               ),
               Stream.take(1),
               Stream.runDrain,
@@ -1323,9 +1325,7 @@ it.live("messages queued before and after another account compacts share one new
           Stream.runDrain,
           Effect.forkScoped({ startImmediately: true }),
         );
-      const runCompleted = saw(
-        (event) => event.type === "run.updated" && event.payload.status === "completed",
-      );
+      const runCompleted = saw(isRunSaved);
       const send = (
         text: string,
         modelSelection: ModelSelection,
