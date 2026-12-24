@@ -142,6 +142,8 @@ const RawMemberSchema = Schema.Struct({
 });
 
 const RawViewerSchema = Schema.Struct({
+  account_id: Schema.optional(Schema.NullOr(Schema.String)),
+  uuid: Schema.optional(Schema.NullOr(Schema.String)),
   nickname: Schema.optional(Schema.NullOr(Schema.String)),
   display_name: Schema.optional(Schema.NullOr(Schema.String)),
 });
@@ -317,6 +319,14 @@ export function decodeViewerJson(raw: string): Result.Result<string | null, Deco
   const decoded = decodeViewer(raw);
   return Result.isSuccess(decoded)
     ? Result.succeed(trimmed(decoded.success.nickname) ?? trimmed(decoded.success.display_name))
+    : Result.fail(decoded.failure);
+}
+
+/** Nicknames are not unique, so anything keyed by account uses this. */
+export function decodeViewerAccountJson(raw: string): Result.Result<string | null, DecodeFailure> {
+  const decoded = decodeViewer(raw);
+  return Result.isSuccess(decoded)
+    ? Result.succeed(trimmed(decoded.success.account_id) ?? trimmed(decoded.success.uuid))
     : Result.fail(decoded.failure);
 }
 
