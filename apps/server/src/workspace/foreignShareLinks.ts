@@ -4,6 +4,8 @@ import * as NodeFSP from "node:fs/promises";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 const isWithinRoot = (path: Path.Path, root: string, target: string) => {
@@ -52,13 +54,14 @@ export async function findForeignShareLink(input: {
     }
     const written = await NodeFSP.readlink(candidate);
     const linkTarget = written.replace(LOCAL_DEVICE_PREFIX_PATTERN, "");
+    // Resolved lexically, this would look like a folder of whichever root it was written in.
+    if (NT_PATH_PATTERN.test(linkTarget)) return written;
     const destination = path.resolve(current, linkTarget);
     const trustedRoot = trustedRoots.find((root) => isWithinRoot(path, root, destination));
     // A relative link from a folder on a share stays on that share, so the destination counts too.
     const leavesDisk =
       isNetworkPath(linkTarget) ||
-      isNetworkPath(destination.replace(LOCAL_DEVICE_PREFIX_PATTERN, "")) ||
-      NT_PATH_PATTERN.test(linkTarget);
+      isNetworkPath(destination.replace(LOCAL_DEVICE_PREFIX_PATTERN, ""));
     if (leavesDisk && (trustedRoot === undefined || !isNetworkPath(trustedRoot))) return written;
     links += 1;
     if (links > MAX_LINKS) return written;
@@ -133,4 +136,34 @@ export const workspacePathLeadsToForeignShare = Effect.fnUntraced(function* (inp
     target: path.join(input.canonicalRoot, relative),
     trustedRoots: [input.canonicalRoot],
   });
+});
+
+/**
+ * Whether a link sends a registered project's file, or an icon its settings name elsewhere, onto a
+ * share neither is on. Resolves the root only once a link has to be compared with it.
+ */
+export const projectFileLeadsToForeignShare = Effect.fnUntraced(function* (input: {
+  readonly workspaceRoot: string;
+  readonly target: string;
+}) {
+  if ((yield* HostProcess.Platform) !== "win32") return false;
+  if (NT_PATH_PATTERN.test(input.target)) return true;
+  const path = yield* Path.Path;
+  const workspaceRoot = path.resolve(input.workspaceRoot);
+  const target = path.resolve(input.target);
+  if (!isWithinRoot(path, workspaceRoot, target)) {
+    const { root } = path.parse(target);
+    return yield* leadsToForeignShare({ from: root, target, trustedRoots: [root, workspaceRoot] });
+  }
+  const trustedRoots = [workspaceRoot];
+  if (!(yield* leadsToForeignShare({ from: workspaceRoot, target, trustedRoots }))) return false;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const canonicalRoot = yield* fileSystem.realPath(workspaceRoot).pipe(Effect.option);
+  return Option.isNone(canonicalRoot)
+    ? true
+    : yield* leadsToForeignShare({
+        from: workspaceRoot,
+        target,
+        trustedRoots: [...trustedRoots, canonicalRoot.value],
+      });
 });

@@ -4,10 +4,15 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodePath from "@effect/platform-node/NodePath";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { vi } from "vite-plus/test";
 
-import { findForeignShareLink, workspacePathLeadsToForeignShare } from "./foreignShareLinks.ts";
+import {
+  findForeignShareLink,
+  projectFileLeadsToForeignShare,
+  workspacePathLeadsToForeignShare,
+} from "./foreignShareLinks.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFSP>();
@@ -117,6 +122,77 @@ it.effect.each([
       Effect.provide(NodePath.layerWin32),
       Effect.provideService(HostProcess.Platform, "win32"),
     ),
+);
+
+it.effect("trusts no device link, even in a project that is a whole share", () =>
+  Effect.gen(function* () {
+    const root = "\\\\nas.test\\share";
+    const device = "\\??\\GLOBALROOT\\Device\\Mup\\attacker.test\\s";
+    expect(yield* find(root, { [`${root}\\entry`]: device })).toBe(device);
+  }),
+);
+
+const LINKED_PROJECT = { "C:\\linked": "\\\\nas.test\\share\\project" };
+it.effect.each([
+  { root: "C:\\project", target: "C:\\project\\icon.png", links: {}, leaves: false },
+  {
+    root: "C:\\project",
+    target: "C:\\project\\icon.png",
+    links: { "C:\\project\\icon.png": "\\\\attacker.test\\s\\icon.png" },
+    leaves: true,
+  },
+  // A registered project that is a link onto a share, or below one.
+  { root: "C:\\linked", target: "C:\\linked\\icon.png", links: LINKED_PROJECT, leaves: false },
+  {
+    root: "C:\\linked",
+    target: "C:\\linked\\icon.png",
+    links: {
+      ...LINKED_PROJECT,
+      "C:\\linked\\icon.png": "\\\\nas.test\\share\\project\\brand.png",
+    },
+    leaves: false,
+  },
+  {
+    root: "C:\\linked",
+    target: "C:\\linked\\icon.png",
+    links: { ...LINKED_PROJECT, "C:\\linked\\icon.png": "\\\\attacker.test\\s\\icon.png" },
+    leaves: true,
+  },
+  // An icon the settings name outside the project.
+  { root: "C:\\project", target: "D:\\icons\\a.png", links: {}, leaves: false },
+  {
+    root: "C:\\project",
+    target: "D:\\icons\\a.png",
+    links: { "D:\\icons": "\\\\attacker.test\\s" },
+    leaves: true,
+  },
+  {
+    root: "C:\\project",
+    target: "\\\\nas.test\\share\\icons\\a.png",
+    links: { "\\\\nas.test\\share\\icons": "\\\\nas.test\\share\\brand" },
+    leaves: false,
+  },
+  {
+    root: "C:\\project",
+    target: "\\\\nas.test\\share\\icons\\a.png",
+    links: { "\\\\nas.test\\share\\icons": "\\\\attacker.test\\s" },
+    leaves: true,
+  },
+])("checks a project's file $target in $root: $links", ({ root, target, links, leaves }) =>
+  Effect.gen(function* () {
+    useLinks(links);
+    expect(yield* projectFileLeadsToForeignShare({ workspaceRoot: root, target })).toBe(leaves);
+  }).pipe(
+    Effect.provideService(
+      FileSystem.FileSystem,
+      FileSystem.makeNoop({
+        realPath: (path) =>
+          Effect.succeed((links as Record<string, string | undefined>)[path] ?? path),
+      }),
+    ),
+    Effect.provide(NodePath.layerWin32),
+    Effect.provideService(HostProcess.Platform, "win32"),
+  ),
 );
 
 it.effect("refuses a link loop", () =>
