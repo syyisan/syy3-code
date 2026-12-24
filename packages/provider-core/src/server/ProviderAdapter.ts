@@ -172,6 +172,8 @@ export const ProviderAdapterV2Event = Schema.Union([
     status: Schema.Literals(["pending", "completed", "cancelled"]),
     /** Acceptance arrived before the provider emitted the reply to the steer. */
     atPromptStart: Schema.optional(Schema.Literal(true)),
+    /** The turn ended without an answer to the send, so the agent may have read it: report it, never resend it. */
+    unconfirmed: Schema.optional(Schema.Literal(true)),
   }),
   // Start before the root terminal; clear only after the final covered projection.
   // Consumer lifetime cannot depend on a producer probe that runs ahead of its queue.
@@ -838,7 +840,26 @@ export interface ProviderAdapterV2SessionRuntime {
     readonly runtimePolicy?: ProviderAdapterV2RuntimePolicy;
     /** The native session is the only copy of the thread's imported history: fail when it is gone. */
     readonly importedNativeSession?: boolean;
+    /** The run this load is for, when it continues a run a server restart cut off. */
+    readonly restartContinuationRunId?: RunId;
   }) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterV2Error>;
+  /**
+   * Stops what a restart load keeps running for `runId`, once that run ended for good before
+   * its turn started. A load for another run is left alone.
+   */
+  readonly endRestartLoad?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly runId: RunId;
+  }) => Effect.Effect<void>;
+  /**
+   * Hands the restart load of `runId` to `retryRunId`, the run that retries its failed start.
+   * A session that still has the thread loaded gets no second load to learn this from.
+   */
+  readonly retryRestartLoad?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly runId: RunId;
+    readonly retryRunId: RunId;
+  }) => Effect.Effect<void>;
   /** False means the native protocol explicitly does not support history injection. */
   readonly injectHistory?: (
     input: ProviderAdapterV2HistoricalContext & {

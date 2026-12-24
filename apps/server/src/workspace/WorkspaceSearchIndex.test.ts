@@ -1032,6 +1032,65 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     ).pipe(Effect.provide(testLayer)),
 );
 
+// fff refuses a drive, a share or `/`. A temp folder stands in for one.
+it.effect("searches names in a workspace at a filesystem root", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const vcsProcess = yield* VcsProcess.VcsProcess;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-search-root-" });
+    yield* vcsProcess.run({ operation: "test.gitInit", command: "git", args: ["init"], cwd: root });
+    for (const file of [
+      "photos/readme-first/a.png",
+      "projects/deep/er/readme.md",
+      "projects/deep/er/[id].ts",
+      "node_modules/readme/readme.md",
+      "build/readme.md",
+      "$RECYCLE.BIN/readme.md",
+    ]) {
+      yield* fs.makeDirectory(path.dirname(path.join(root, file)), { recursive: true });
+      yield* fs.writeFileString(path.join(root, file), "");
+    }
+    yield* fs.writeFileString(path.join(root, ".gitignore"), "build/\n");
+    const create = vi.spyOn(FileFinder, "create");
+
+    const searchIndex = yield* WorkspaceSearchIndex.make(root).pipe(
+      Effect.provideService(Path.Path, {
+        ...path,
+        dirname: (directory) => (directory === root ? root : path.dirname(directory)),
+      }),
+    );
+    const search = (...input: Parameters<typeof searchIndex.search>) =>
+      searchIndex.search(...input).pipe(Effect.map(({ entries }) => entries.map((e) => e.path)));
+
+    expect(yield* searchIndex.search("README", 50)).toEqual({
+      entries: [
+        { path: "projects/deep/er/readme.md", kind: "file" },
+        { path: "photos/readme-first", kind: "directory" },
+        { path: "photos/readme-first/a.png", kind: "file" },
+      ],
+      truncated: false,
+    });
+    expect(yield* searchIndex.search("readme", 1)).toMatchObject({ truncated: true });
+    expect(yield* search("deep/er", 1)).toEqual(["projects/deep/er"]);
+    expect(yield* search("[id]", 50)).toEqual(["projects/deep/er/[id].ts"]);
+    expect(yield* search("*.md", 50)).toEqual(["projects/deep/er/readme.md"]);
+    expect(yield* search("", 50, undefined, true)).toEqual(["photos/readme-first/a.png"]);
+    expect(yield* search("", 50, "directory")).toEqual([
+      "photos",
+      "photos/readme-first",
+      "projects",
+      "projects/deep",
+      "projects/deep/er",
+    ]);
+
+    yield* fs.writeFileString(path.join(root, "added.txt"), "");
+    yield* searchIndex.refresh();
+    expect(yield* search("added", 50)).toEqual(["added.txt"]);
+    expect(create).not.toHaveBeenCalled();
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
 // ripgrep and fff let a matching `.ignore` decide ahead of `.gitignore`, so Git's list must not hide it.
 it.live("finds Git-ignored files that a root .ignore re-includes", () =>
   Effect.gen(function* () {

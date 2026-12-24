@@ -31,6 +31,7 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
+import { keptWorktreeNote } from "../vcs/worktreeRemoval.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import { dispatchFailure, unavailable } from "./threadAccess.ts";
@@ -354,6 +355,8 @@ const make = Effect.gen(function* () {
           });
 
         const createdTaskFolder = worktree.taskFolder;
+        const createdFolder = createdTaskFolder ?? worktreePath;
+        let keptFolder: string | null = null;
         const removeCreatedWorktree = Effect.suspend(
           (): Effect.Effect<unknown, GitCommandError | TaskFolderError> =>
             createdTaskFolder === null
@@ -378,7 +381,14 @@ const make = Effect.gen(function* () {
                   deleteBranch: worktree.refName,
                   deleteBranchIn: worktree.deleteBranchIn,
                 }),
-        ).pipe(withRepositoryHooksNow, Effect.ignoreCause({ log: true }));
+        ).pipe(
+          withRepositoryHooksNow,
+          Effect.ignoreCause({ log: true }),
+          Effect.andThen(fileSystem.exists(createdFolder).pipe(Effect.orElseSucceed(() => true))),
+          Effect.map((exists) => {
+            keptFolder = exists ? createdFolder : null;
+          }),
+        );
 
         const recheckAndBind = Effect.gen(function* () {
           // A concurrent UI binding may have landed during git work; do not orphan a second worktree.
@@ -431,6 +441,12 @@ const make = Effect.gen(function* () {
           // Do not remove on interruption alone; the thread binding may already have committed.
           Effect.onError((cause) =>
             Cause.hasInterruptsOnly(cause) ? Effect.void : removeCreatedWorktree,
+          ),
+          // Another program can hold the folder open, which on Windows blocks its removal.
+          Effect.mapError((error) =>
+            keptFolder === null
+              ? error
+              : failure(error.code, `${error.message} ${keptWorktreeNote(keptFolder)}`),
           ),
         );
 

@@ -1,34 +1,16 @@
 import { T, Var, useGT } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 
+import {
+  API_BASE,
+  closePluginManager,
+  isActivePlugin,
+  type M3PluginSlot,
+  refreshPlugins,
+  usePluginManagerStore,
+} from "./m3PluginManagerStore";
+
 const M3_PLUGIN_BRIDGE_VERSION = 1 as const;
-const API_BASE = "/api/m3-plugins";
-
-type M3PluginSlot = "sidebar-tab" | "right-panel" | "thread-toolbar" | "modal";
-
-interface M3PluginManifest {
-  readonly id: string;
-  readonly name: string;
-  readonly version: string;
-  readonly description?: string;
-  readonly runtime: { readonly type: "static" | "sidecar" };
-  readonly slots: ReadonlyArray<M3PluginSlot>;
-  readonly subscriptions: ReadonlyArray<string>;
-}
-
-interface M3PluginRecord {
-  readonly manifest: M3PluginManifest;
-  readonly enabled: boolean;
-  readonly status: "active" | "disabled" | "starting" | "error";
-  readonly entryUrl: string | null;
-  readonly sidecarPort: number | null;
-  readonly errorMessage?: string;
-}
-
-interface PluginListResponse {
-  readonly pluginsDir: string;
-  readonly plugins: ReadonlyArray<M3PluginRecord>;
-}
 
 interface BridgeCommandMessage {
   readonly version: typeof M3_PLUGIN_BRIDGE_VERSION;
@@ -84,9 +66,7 @@ function buildBridgeEvent(eventName: string, payload: Record<string, unknown>) {
  */
 export function M3PluginSlotHost() {
   const gt = useGT();
-  const [plugins, setPlugins] = useState<ReadonlyArray<M3PluginRecord>>([]);
-  const [pluginsDir, setPluginsDir] = useState<string>("~/.m3/plugins");
-  const [managerOpen, setManagerOpen] = useState(false);
+  const { plugins, pluginsDir, managerOpen } = usePluginManagerStore();
   const [activeRightPluginId, setActiveRightPluginId] = useState<string | null>(null);
   const [activeTabPluginId, setActiveTabPluginId] = useState<string | null>(null);
   const [activeModalPluginId, setActiveModalPluginId] = useState<string | null>(null);
@@ -97,36 +77,11 @@ export function M3PluginSlotHost() {
 
   const iframeRefs = useRef<Map<string, HTMLIFrameElement>>(new Map());
 
-  const fetchPlugins = async () => {
-    try {
-      const response = await fetch(API_BASE, { cache: "no-store" });
-      if (!response.ok) return;
-      const data = (await response.json()) as PluginListResponse;
-      setPlugins(data.plugins ?? []);
-      if (data.pluginsDir) setPluginsDir(data.pluginsDir);
-    } catch {
-      // Server may still be booting.
-    }
-  };
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- initial plugin discovery fetch on mount
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- initial plugin discovery fetch on mount, and tells the plugin entry points whether this host is there to open the manager
   useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const response = await fetch(API_BASE, { cache: "no-store" });
-        if (!response.ok || cancelled) return;
-        const data = (await response.json()) as PluginListResponse;
-        if (cancelled) return;
-        setPlugins(data.plugins ?? []);
-        if (data.pluginsDir) setPluginsDir(data.pluginsDir);
-      } catch {
-        // Server may still be booting.
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
+    usePluginManagerStore.setState({ hosted: true });
+    void refreshPlugins();
+    return () => usePluginManagerStore.setState({ hosted: false, managerOpen: false });
   }, []);
 
   const broadcastEvent = (eventName: string, payload: Record<string, unknown>) => {
@@ -206,7 +161,7 @@ export function M3PluginSlotHost() {
     return () => window.removeEventListener("message", handleMessage);
   }, [plugins]);
 
-  const activePlugins = plugins.filter((p) => p.enabled && p.entryUrl !== null);
+  const activePlugins = plugins.filter(isActivePlugin);
   const pluginsForSlot = (slot: M3PluginSlot) =>
     activePlugins.filter((p) => p.manifest.slots.includes(slot));
 
@@ -239,7 +194,7 @@ export function M3PluginSlotHost() {
         setStatusBanner(json.error ?? gt("Install failed"));
       } else {
         setInstallSource("");
-        await fetchPlugins();
+        await refreshPlugins();
         broadcastEvent("plugins:reloaded", { source });
       }
     } catch {
@@ -256,7 +211,7 @@ export function M3PluginSlotHost() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ pluginId, enabled }),
       });
-      await fetchPlugins();
+      await refreshPlugins();
     } catch {
       // Ignore transient network errors during toggle.
     }
@@ -274,7 +229,7 @@ export function M3PluginSlotHost() {
       if (activeRightPluginId === pluginId) setActiveRightPluginId(null);
       if (activeTabPluginId === pluginId) setActiveTabPluginId(null);
       if (activeModalPluginId === pluginId) setActiveModalPluginId(null);
-      await fetchPlugins();
+      await refreshPlugins();
     } catch {
       // Ignore transient network errors during uninstall.
     }
@@ -285,7 +240,7 @@ export function M3PluginSlotHost() {
     setBusy(true);
     try {
       await fetch(`${API_BASE}/reload`, { method: "POST" });
-      await fetchPlugins();
+      await refreshPlugins();
       setStatusBanner(gt("Plugins reloaded"));
       window.setTimeout(() => setStatusBanner(null), 2500);
     } catch {
@@ -304,6 +259,8 @@ export function M3PluginSlotHost() {
             bottom: 52,
             right: 16,
             zIndex: 70,
+            // It can lie over the composer's send and stop button.
+            pointerEvents: "none",
             maxWidth: 360,
             padding: "8px 12px",
             borderRadius: 8,
@@ -515,7 +472,7 @@ export function M3PluginSlotHost() {
             justifyContent: "center",
             background: "rgba(0,0,0,0.55)",
           }}
-          onClick={() => setManagerOpen(false)}
+          onClick={() => closePluginManager()}
         >
           <div
             style={{
@@ -563,7 +520,7 @@ export function M3PluginSlotHost() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setManagerOpen(false)}
+                  onClick={() => closePluginManager()}
                   style={{ fontSize: 12, padding: "4px 8px", borderRadius: 6, cursor: "pointer" }}
                 >
                   ✕
@@ -673,7 +630,7 @@ export function M3PluginSlotHost() {
                           type="button"
                           onClick={() => {
                             setActiveRightPluginId(plugin.manifest.id);
-                            setManagerOpen(false);
+                            closePluginManager();
                           }}
                           style={{
                             fontSize: 11,
@@ -691,7 +648,7 @@ export function M3PluginSlotHost() {
                           type="button"
                           onClick={() => {
                             setActiveTabPluginId(plugin.manifest.id);
-                            setManagerOpen(false);
+                            closePluginManager();
                           }}
                           style={{
                             fontSize: 11,
@@ -709,7 +666,7 @@ export function M3PluginSlotHost() {
                           type="button"
                           onClick={() => {
                             setActiveModalPluginId(plugin.manifest.id);
-                            setManagerOpen(false);
+                            closePluginManager();
                           }}
                           style={{
                             fontSize: 11,
@@ -758,50 +715,6 @@ export function M3PluginSlotHost() {
           </div>
         </div>
       ) : null}
-
-      <button
-        type="button"
-        onClick={() => {
-          void fetchPlugins();
-          setManagerOpen((open) => !open);
-        }}
-        aria-label={gt("Plugins")}
-        style={{
-          position: "fixed",
-          bottom: 14,
-          right: 16,
-          // Under the floating preview (47 to 49), whose controls this corner would cover.
-          zIndex: 46,
-          display: "flex",
-          alignItems: "center",
-          gap: 6,
-          padding: "5px 10px",
-          borderRadius: 999,
-          fontSize: 11,
-          fontWeight: 500,
-          background: "var(--popover, #18181b)",
-          color: "var(--popover-foreground, #fafafa)",
-          border: "1px solid var(--border, #27272a)",
-          boxShadow: "0 4px 12px rgba(0,0,0,0.25)",
-          cursor: "pointer",
-        }}
-      >
-        <span>
-          <T>Plugins</T>
-        </span>
-        {activePlugins.length > 0 ? (
-          <span
-            style={{
-              padding: "0 5px",
-              borderRadius: 999,
-              fontSize: 10,
-              background: "var(--muted, #27272a)",
-            }}
-          >
-            {activePlugins.length}
-          </span>
-        ) : null}
-      </button>
     </>
   );
 }

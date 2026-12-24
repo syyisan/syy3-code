@@ -9,20 +9,25 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
 import {
+  previewMiniPlayerSourceKey,
   type PreviewMiniPlayerSource,
   selectThreadPreviewMiniPlayer,
   usePreviewMiniPlayerStore,
 } from "../../previewMiniPlayerStore";
+import { selectThreadPanelOpen, useRightPanelStore } from "../../rightPanelStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { deviceEnvironment } from "../../state/device";
 import { ChatCanvas } from "../chat/ChatCanvas";
 import { createChatCanvasStore } from "../chat/canvasStore";
+import { ThreadDetailsCard } from "../chat/ThreadDetailsCard";
 import { deviceStreamScreenAtom } from "../device/deviceStreamScreen";
+import { PopoverCreateHandle } from "../ui/popover";
 import { ThreadPreviewMiniPlayer } from "./ThreadPreviewMiniPlayer";
 import { useThreadPreviewCanvasSource } from "./threadPreviewMiniPlayerState";
 
@@ -42,7 +47,13 @@ const phone: PreviewMiniPlayerSource = {
   name: "Phone",
 };
 
-function Harness({ threadRef = defaultThreadRef }: { readonly threadRef?: ScopedThreadRef }) {
+function Harness({
+  threadRef = defaultThreadRef,
+  children,
+}: {
+  readonly threadRef?: ScopedThreadRef;
+  readonly children?: ReactNode;
+}) {
   const [store] = useState(createChatCanvasStore);
   const miniPlayer = usePreviewMiniPlayerStore((state) =>
     selectThreadPreviewMiniPlayer(state.byThreadKey, threadRef),
@@ -59,6 +70,7 @@ function Harness({ threadRef = defaultThreadRef }: { readonly threadRef?: Scoped
       {miniPlayer ? (
         <ThreadPreviewMiniPlayer threadRef={threadRef} miniPlayer={miniPlayer} />
       ) : null}
+      {children}
     </ChatCanvas>
   );
 }
@@ -160,4 +172,90 @@ it("keeps one stream when switching between threads floating the same device", a
   // The stream session is keyed by view, so a new view id reconnects the device.
   await screen.rerender(harness(otherThreadRef));
   expect(viewId()).toBe(first);
+});
+
+it("stays clear of the thread details popover and keeps it open when pressed", async () => {
+  await page.viewport(900, 700);
+  const ref = scopeThreadRef("env-1" as EnvironmentId, ThreadId.make("thread-details"));
+  using _state = vi
+    .spyOn(deviceEnvironment, "state")
+    .mockReturnValue(Atom.make<AsyncResult.AsyncResult<DeviceServiceState>>(AsyncResult.initial()));
+  using _store = {
+    [Symbol.dispose]: () => usePreviewMiniPlayerStore.getState().removeThread(ref),
+  };
+  const anchor = document.createElement("div");
+  anchor.style.cssText = "position:fixed;top:0;left:0;width:844px;height:0";
+  document.body.append(anchor);
+  using _anchor = { [Symbol.dispose]: () => anchor.remove() };
+  const setOpen = (open: boolean) =>
+    act(() => useRightPanelStore.getState().setThreadPanelOpen(ref, "popover", open));
+  const players = usePreviewMiniPlayerStore.getState();
+  players.open(ref, phone);
+  players.move(ref, previewMiniPlayerSourceKey(phone), { x: 844, y: 20 });
+  const container = document.createElement("div");
+  // Not fixed: its stacking context would hold the player under any popover.
+  container.style.cssText = "display:flex;position:absolute;top:0;left:0;width:844px;height:600px";
+  const handle = PopoverCreateHandle();
+  await using screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <Harness threadRef={ref}>
+        <ThreadDetailsCard
+          threadRef={ref}
+          anchor={{ current: anchor }}
+          handle={handle}
+          contentKey="1"
+        >
+          {() => <p style={{ height: 300 }}>Changes</p>}
+        </ThreadDetailsCard>
+      </Harness>
+    </RegistryContext.Provider>,
+    { container },
+  );
+  const player = screen.container.querySelector<HTMLElement>("[data-preview-mini-player]")!;
+  const topmostAtCentre = (element: Element) => {
+    const { left, top, width, height } = element.getBoundingClientRect();
+    return element.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+  };
+  const before = player.getBoundingClientRect().left;
+
+  await setOpen(true);
+  await expect.element(page.getByText("Changes")).toBeVisible();
+  const card = document.querySelector("[data-thread-details-card]")!;
+  await vi.waitFor(() => {
+    expect(topmostAtCentre(card)).toBe(true);
+    expect(player.getBoundingClientRect().right).toBeLessThanOrEqual(
+      card.getBoundingClientRect().left,
+    );
+  });
+  expect(topmostAtCentre(player)).toBe(true);
+
+  await userEvent.click(screen.getByTestId("stream").element().parentElement!);
+  expect(
+    selectThreadPanelOpen(
+      useRightPanelStore.getState().threadPanelVisibilityByThreadKey,
+      ref,
+      "popover",
+    ),
+  ).toBe(true);
+
+  // Too narrow for both side by side: the card is on top, and the player still shows beside it.
+  await act(() => {
+    anchor.style.width = "390px";
+    container.style.width = "390px";
+  });
+  await vi.waitFor(() => {
+    const cardBox = card.getBoundingClientRect();
+    const playerBox = player.getBoundingClientRect();
+    expect(playerBox.right).toBeGreaterThan(cardBox.left + 20);
+    const y = playerBox.top + 40;
+    expect(card.contains(document.elementFromPoint(cardBox.left + 20, y))).toBe(true);
+    expect(player.contains(document.elementFromPoint(cardBox.left - 20, y))).toBe(true);
+  });
+  await act(() => {
+    anchor.style.width = "844px";
+    container.style.width = "844px";
+  });
+
+  await setOpen(false);
+  await vi.waitFor(() => expect(player.getBoundingClientRect().left).toBe(before));
 });

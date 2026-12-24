@@ -676,6 +676,27 @@ describe("t3_worktree_handoff", () => {
     });
   });
 
+  it.effect("says where the folder is when backing out could not remove it", () => {
+    const heldFolder = import.meta.dirname;
+    const harness = makeHarness({
+      threadArchivedOnRecheck: true,
+      removeWorktreeFails: true,
+      git: {
+        createWorktree: () =>
+          Effect.succeed({ worktree: { path: heldFolder, refName: "feature/held" } }),
+      },
+    });
+    return Effect.gen(function* () {
+      const exit = yield* Effect.exit(runHandoff(harness, { branch: "feature/held" }));
+      expectTypedFailure(exit, {
+        _tag: "WorktreeMcpFailure",
+        code: "invalid_request",
+        message: `Thread '${threadId}' was archived while the worktree was being created; the handoff was rolled back. The folder made for it could not be removed and is still at ${heldFolder}.`,
+      });
+      expect(harness.removeWorktree).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it.effect.each([
     {
       cause: "The current session is still running background agents or commands.",

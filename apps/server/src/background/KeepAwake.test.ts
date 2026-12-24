@@ -34,6 +34,7 @@ import {
 } from "./windowsKeepAwake.ts";
 
 const holdsAwake = Effect.map(KeepAwake.hasActiveWork, ({ active }) => active);
+const usesProvider = Effect.map(KeepAwake.hasProviderWork, ({ active }) => active);
 
 describe("KeepAwake.holdWhileWanted", () => {
   it.effect("keeps one hold across a gap shorter than the grace and releases after it", () =>
@@ -199,6 +200,7 @@ it.effect("an active run or background tasks still running keep the machine awak
       },
     ]);
     expect(yield* holdsAwake).toBe(true);
+    expect(yield* usesProvider).toBe(true);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -253,6 +255,8 @@ it.effect(
 
       yield* insertThread("checks-running", { startedAt, checksPending: true });
       expect(yield* holdsAwake).toBe(true);
+      // A watched pull request runs no provider CLI, so it does not hold back provider updates.
+      expect(yield* usesProvider).toBe(false);
 
       // Checks can stay pending for good, so a watch holds only for hours after it last moved.
       const limit = Duration.toMillis("6 hours");

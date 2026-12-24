@@ -55,6 +55,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
+import { layerHomeIdentity } from "./testkit/CheckpointRefsTestkit.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 import * as ProviderTurnStartServiceTestkit from "./ProviderTurnStartService.testkit.ts";
@@ -72,9 +73,10 @@ const layerPlatformTest = Layer.merge(
   }),
 );
 
-const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
-  prefix: "t3-orchestration-v2-delegated-completion-",
-});
+const layerServerConfig = Layer.merge(
+  ServerConfig.layerTest(process.cwd(), { prefix: "t3-orchestration-v2-delegated-completion-" }),
+  layerHomeIdentity(),
+);
 
 const modelSelection = {
   instanceId: ProviderInstanceId.make("codex"),

@@ -448,7 +448,8 @@ query PullRequestSubject($owner: String!, $name: String!, $number: Int!, $subjec
   }
 }
 
-# Core detail and write checks share one read of permissions and merge settings.
+# Core detail and write checks share one read of permissions and merge settings. It carries the head,
+# so a write pinned to a commit needs no second read.
 query ViewerPermissions($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     mergeCommitAllowed
@@ -457,6 +458,7 @@ query ViewerPermissions($owner: String!, $name: String!, $number: Int!) {
     autoMergeAllowed
     viewerPermission
     pullRequest(number: $number) {
+      headRefOid
       viewerCanUpdate
       viewerDidAuthor
       headRepository {

@@ -8,9 +8,11 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   type ChatAttachment,
 } from "@t3tools/contracts";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
@@ -20,6 +22,7 @@ import {
   applyAntigravityAcpModelSelection,
   antigravityAuthMethodId,
   antigravityPermissionDisposition,
+  antigravityProfileMcpPollSchedule,
   antigravityServesT3Code,
   antigravitySessionMeta,
   antigravitySessionMode,
@@ -971,5 +974,24 @@ describe("readAntigravityProfileMcpNames", () => {
 
       expect(yield* readAntigravityProfileMcpNames(profile)).toEqual(["on_srv"]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("polls profile MCP early before settling to 250ms", () =>
+    Effect.gen(function* () {
+      const collectDelays = Effect.gen(function* () {
+        const step = yield* Schedule.toStep(antigravityProfileMcpPollSchedule);
+        const delays: Array<number> = [];
+        for (let index = 0; index < 8; index += 1) {
+          const [, delay] = yield* step(0, false);
+          delays.push(Duration.toMillis(delay));
+        }
+        return delays;
+      });
+
+      const delays = yield* collectDelays;
+      expect(delays[0]).toBeLessThan(250);
+      expect(delays.slice(-2)).toEqual([250, 250]);
+      expect(yield* collectDelays).toEqual(delays);
+    }),
   );
 });

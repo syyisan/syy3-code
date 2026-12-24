@@ -17,6 +17,8 @@ import {
   type WorkflowRun,
   type WorkflowStep,
   AuthSessionId,
+  CommandId,
+  RuntimeRequestId,
   AuthSourceControlWriteScope,
   AuthTerminalOperateScope,
   ORCHESTRATION_PROTOCOL_VERSION,
@@ -113,6 +115,7 @@ import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ModelManifest from "./provider/ModelManifest.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
+import { CanRememberProjectApproval } from "./orchestration-v2/CommandPolicy.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
@@ -3247,10 +3250,16 @@ const acpStores = Layer.mergeAll(
 
 const seedAcpThread = Effect.fn(function* (
   sessionId: string,
-  state: { readonly imported: boolean; readonly ran: boolean; readonly nativeId?: string },
+  state: {
+    readonly imported: boolean;
+    readonly ran: boolean;
+    readonly nativeId?: string;
+    readonly archived?: boolean;
+    readonly updatedAt?: string;
+  },
 ) {
   const sink = yield* EventSink.EventSinkV2;
-  const now = DateTime.makeUnsafe("2026-10-23T00:00:00.000Z");
+  const now = DateTime.makeUnsafe(state.updatedAt ?? "2026-10-23T00:00:00.000Z");
   const threadId = acpThreadId(sessionId);
   const thread: OrchestrationV2AppThread = {
     createdBy: "user",
@@ -3270,7 +3279,7 @@ const seedAcpThread = Effect.fn(function* (
     forkedFrom: null,
     createdAt: now,
     updatedAt: now,
-    archivedAt: null,
+    archivedAt: state.archived ? now : null,
     deletedAt: null,
     settledOverride: null,
     settledAt: null,
@@ -3347,10 +3356,21 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
     const pending = yield* seedAcpThread("pending", { imported: false, ran: false });
     const complete = yield* seedAcpThread("complete", { imported: true, ran: false });
     const ran = yield* seedAcpThread("ran", { imported: false, ran: true });
+    const archived = yield* seedAcpThread("archived", {
+      imported: false,
+      ran: false,
+      archived: true,
+    });
     const owned = yield* seedAcpThread("existing-t3-thread", {
       imported: false,
       ran: true,
       nativeId: "owned-session",
+    });
+    yield* seedAcpThread("a-stale-owner", {
+      imported: false,
+      ran: false,
+      nativeId: "owned-session",
+      updatedAt: "2026-10-22T00:00:00.000Z",
     });
     const repaired: Array<ThreadId> = [];
     const deleted: Array<string> = [];
@@ -3372,7 +3392,9 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
       acpSessionManagement: {
         listSessions: () =>
           Effect.succeed({
-            sessions: ["new", "pending", "complete", "ran", "owned-session"].map(session),
+            sessions: ["new", "pending", "complete", "ran", "archived", "owned-session"].map(
+              session,
+            ),
             nextCursor: null,
             canLoad: true,
             canResume: true,
@@ -3418,6 +3440,15 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
         withSessionMutation: (effect) => effect,
       }),
       Layer.mock(ThreadManagement.ThreadManagementService)({
+        getShellSnapshot: (options) =>
+          projections
+            .getShellSnapshot(options)
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new Orchestrator.OrchestratorProjectionError({ threadId: pending, cause }),
+              ),
+            ),
         getThreadShell: (threadId) =>
           projections
             .getThreadShell(threadId)
@@ -3472,6 +3503,7 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
         ["pending", pending, true],
         ["complete", complete, undefined],
         ["ran", ran, undefined],
+        ["archived", archived, true],
         ["owned-session", owned, undefined],
       ],
     );
@@ -3968,5 +4000,77 @@ it.effect("a worktree's thread ids include an archived thread that still uses it
       [ThreadId.make("thread:active"), ThreadId.make("thread:archived")],
       "removing the worktree must warn about the archived thread that still uses it",
     );
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+const dispatchRpcs = WsRpcGroup.omit(
+  ...[...WsRpcGroup.requests.keys()].filter(
+    (
+      tag,
+    ): tag is Exclude<
+      keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+      typeof ORCHESTRATION_V2_WS_METHODS.dispatchCommand
+    > => tag !== ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+  ),
+);
+
+it.effect.each([
+  { scopes: [AuthOrchestrationReadScope], outcome: "refused" },
+  { scopes: [AuthSettingsWriteScope], outcome: "refused" },
+  { scopes: [AuthOrchestrationOperateScope], outcome: false },
+  { scopes: [AuthOrchestrationOperateScope, AuthProvidersManageScope], outcome: false },
+  { scopes: [AuthOrchestrationOperateScope, AuthSettingsWriteScope], outcome: true },
+])("a session with $scopes may remember a project's tool approval: $outcome", (testCase) =>
+  Effect.gen(function* () {
+    const mayRemember: Array<boolean> = [];
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+      Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({ enqueueCommand: (effect) => effect }),
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        dispatch: () =>
+          Effect.gen(function* () {
+            mayRemember.push(yield* CanRememberProjectApproval);
+            return { sequence: 1, storedEvents: [] };
+          }),
+      }),
+    );
+    const client = yield* RpcTest.makeClient(dispatchRpcs).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("approval-test"),
+            subject: "approval-test",
+            method: "browser-session-cookie",
+            scopes: testCase.scopes,
+          },
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(testCase.scopes))),
+      ),
+    );
+    const respond = client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+      type: "runtime-request.respond",
+      commandId: CommandId.make("remember"),
+      threadId: ThreadId.make("thread"),
+      requestId: RuntimeRequestId.make("request"),
+      decision: "acceptAlways",
+    });
+    if (testCase.outcome === "refused") {
+      assert.equal((yield* Effect.flip(respond))._tag, "EnvironmentAuthorizationError");
+      assert.deepEqual(mayRemember, []);
+    } else {
+      yield* respond;
+      assert.deepEqual(mayRemember, [testCase.outcome]);
+    }
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );

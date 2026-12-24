@@ -93,6 +93,7 @@ import {
   EmptyTitle,
 } from "../ui/empty";
 import { ScrollArea } from "../ui/scroll-area";
+import { Switch } from "../ui/switch";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -126,6 +127,7 @@ import {
   useSettingsSearchTargetId,
 } from "./settingsLayout";
 import { McpServerSettings } from "./McpServerSettings";
+import { RememberedToolApprovals } from "./RememberedToolApprovals";
 import {
   buildProviderEnvironmentOptions,
   buildProviderInstanceOverridePatch,
@@ -343,6 +345,12 @@ export function ProviderSettingsPanel(target: ProviderSettingsTarget) {
       {target.showMcpSettings && target.environmentId !== undefined ? (
         <McpServerSettings key={target.environmentId} environmentId={target.environmentId} />
       ) : null}
+      {target.environmentId !== undefined && target.instanceId === undefined ? (
+        <RememberedToolApprovals
+          environmentId={target.environmentId}
+          projectIds={target.projectIds ?? []}
+        />
+      ) : null}
     </SettingsPageContainer>
   );
 }
@@ -393,6 +401,7 @@ function ProviderSettingsPanelContent(target: ProviderSettingsTarget) {
     if (
       !target.scoped &&
       (searchTargetId === searchableSetting("provider-health-check-interval").id ||
+        searchTargetId === searchableSetting("provider-auto-update").id ||
         searchTargetId === searchableSetting("usage-providers").id) &&
       !selectedEnvironmentCanRenderSettings &&
       searchableEnvironmentId !== undefined
@@ -593,6 +602,7 @@ export function EnvironmentProviderSettings({
   const canAddProvider =
     !readOnly && managedPolicy?.limits?.providers?.allowedDrivers?.length !== 0;
   const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const canRefreshProviders = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
   const updateModelPreferences = useUpdateEnvironmentModelPreferences(environmentId);
@@ -1173,6 +1183,23 @@ export function EnvironmentProviderSettings({
       ) : null}
 
       <SettingsSection title={gt("Advanced")}>
+        <SettingsRow
+          {...searchableSetting("provider-auto-update")}
+          settingKeys={["autoUpdateProviders"]}
+          description={gt(
+            "Install newer provider CLIs when no agent is working. Needs provider update checks. Manually installed CLIs are left alone. Leave this off if you installed a CLI at a version you chose.",
+          )}
+          control={
+            <Switch
+              checked={settings.autoUpdateProviders}
+              disabled={readOnly || !canManageProviders}
+              onCheckedChange={(checked) =>
+                updateSettings({ autoUpdateProviders: Boolean(checked) })
+              }
+              aria-label={gt("Automatically update provider CLIs")}
+            />
+          }
+        />
         <SettingsRow
           id={searchableSetting("provider-health-check-interval").id}
           title={

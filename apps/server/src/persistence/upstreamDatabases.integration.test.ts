@@ -538,6 +538,29 @@ describe("databases upstream releases created", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect(
+    "keeps the CLI releases upstream 177 recorded, also where adoption dropped its row",
+    () =>
+      Effect.gen(function* () {
+        const { file } = yield* upstreamDatabase(newest, (db) => {
+          db.exec("INSERT INTO provider_auto_update_releases VALUES ('codex', '1.2.3', 5, 1)");
+        });
+        const releases = Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          assert.isFalse(yield* hasPendingMigrations());
+          return yield* sql`SELECT * FROM provider_auto_update_releases`;
+        }).pipe(Effect.provide(SqlitePersistence.layerFromPath(file)));
+        const kept = [{ installation: "codex", version: "1.2.3", install_at: 5, attempts: 1 }];
+        assert.deepEqual(yield* releases, kept);
+
+        // A build before migration 180 adopted the table and left its row out of the ledger.
+        const db = new NodeSqlite.DatabaseSync(file);
+        db.exec("DELETE FROM effect_sql_migrations WHERE migration_id = 180");
+        db.close();
+        assert.deepEqual(yield* releases, kept);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("a database with upstream 179's index opens, and stores and reads handoffs", () =>
     Effect.gen(function* () {
       // Copied from upstream, because no upstream tag has this migration yet.

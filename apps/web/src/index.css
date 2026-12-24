@@ -144,7 +144,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --floating-content-inset: 0.75rem;
   /* App layer order: the bottom terminal drawer (45, above the timeline minimap),
      docked sheets, then the floating preview player (47–49, see
-     previewMiniPlayerLayout.ts), then dialogs and popovers (50 and up). */
+     previewMiniPlayerLayout.ts) with the thread details popover painted after it at 49, then dialogs and popovers (50 and up). */
   --z-sheet: 46;
   --glass-blur: 12px;
   --glass-opacity: 80%;
@@ -478,9 +478,12 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
    such as a reply under the pointer during a scroll. Each rule here sits under a marker that its
    feature sets only while it paints. */
 
-/* Paint find results without changing rendered markdown or copied text. */
+/* Paint find results without changing rendered markdown or copied text. File find has its own
+   names, so it and thread find can be open at the same time. */
 [data-thread-find-highlights]::highlight(t3-thread-find),
-[data-thread-find-highlights] ::highlight(t3-thread-find) {
+[data-thread-find-highlights] ::highlight(t3-thread-find),
+[data-file-find-highlights]::highlight(t3-file-find),
+[data-file-find-highlights] ::highlight(t3-file-find) {
   color: var(--app-theme-search-match-foreground, oklch(0.216164 0.028283 77.423));
   background-color: var(--app-theme-search-match-background, oklch(0.915 0.11 85));
 
@@ -491,7 +494,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 }
 
 [data-thread-find-highlights]::highlight(t3-thread-find-active),
-[data-thread-find-highlights] ::highlight(t3-thread-find-active) {
+[data-thread-find-highlights] ::highlight(t3-thread-find-active),
+[data-file-find-highlights]::highlight(t3-file-find-active),
+[data-file-find-highlights] ::highlight(t3-file-find-active) {
   color: var(--app-theme-search-match-active-foreground, oklch(0.216164 0.028283 77.423));
   background-color: var(
     --app-theme-search-match-active-background,

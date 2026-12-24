@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  CheckpointRef,
   CommandId,
   EventId,
   MessageId,
@@ -23,6 +24,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as CheckpointRefs from "../checkpointing/CheckpointRefs.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
@@ -41,6 +43,7 @@ import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as CheckpointCaptureService from "./CheckpointCaptureService.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as CheckpointService from "./CheckpointService.ts";
+import * as CheckpointRefsTestkit from "./testkit/CheckpointRefsTestkit.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -66,6 +69,7 @@ interface Options {
 /** What the test supplies before the layer is built; the last commit's events land in `committed`. */
 interface State extends TaskFoldersTestState {
   readonly committed: Array<OrchestrationV2DomainEvent>;
+  conversationRewinds: number;
 }
 
 const layerFor = (state: State, options: Options) => {
@@ -111,6 +115,7 @@ const layerFor = (state: State, options: Options) => {
     Layer.provide(
       Layer.mergeAll(
         IdAllocator.layer,
+        CheckpointRefsTestkit.layerCheckpointRefs().pipe(Layer.provide(layerProjections)),
         layerNode,
         layerCheckpointStore,
         WorkspaceFolders.layer.pipe(
@@ -181,7 +186,10 @@ const layerFor = (state: State, options: Options) => {
             open: () =>
               Effect.succeed({
                 rollbackThread: (input: { readonly providerThread: unknown }) =>
-                  Effect.succeed({ providerThread: input.providerThread }),
+                  Effect.sync(() => {
+                    state.conversationRewinds += 1;
+                    return { providerThread: input.providerThread };
+                  }),
               } as never),
           }),
           Layer.mock(RuntimePolicy.RuntimePolicyV2)({ resolve: () => Effect.succeed({} as never) }),
@@ -481,6 +489,7 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
     recorded,
     records,
     apply,
+    conversationRewinds: () => state.conversationRewinds,
   };
 });
 
@@ -490,7 +499,13 @@ const withThread = <A, E>(
     thread: Effect.Success<ReturnType<typeof taskFolderThread>>,
   ) => Effect.Effect<A, E, Layer.Success<ReturnType<typeof layerFor>>>,
 ) => {
-  const state: State = { workspaceRoot: "/unset", trackedFolders: [], thread: null, committed: [] };
+  const state: State = {
+    workspaceRoot: "/unset",
+    trackedFolders: [],
+    thread: null,
+    committed: [],
+    conversationRewinds: 0,
+  };
   return taskFolderThread(state, options).pipe(
     Effect.flatMap(test),
     Effect.provide(layerFor(state, options)),
@@ -649,7 +664,7 @@ it.live("refuses to restore files when a linked project folder has no repository
   ),
 );
 
-it.live("refuses a project folder whose own snapshot is missing, before any folder changes", () =>
+it.live("refuses a project folder whose own snapshot is missing, before anything changes", () =>
   withThread({ projectIsRepository: true }, (thread) =>
     Effect.gen(function* () {
       const { path, folders, write, read } = thread;
@@ -661,6 +676,7 @@ it.live("refuses a project folder whose own snapshot is missing, before any fold
       const untouched = Effect.gen(function* () {
         assert.equal(yield* read(path.join(folders.api, "a.txt")), "2");
         assert.deepEqual((yield* thread.recorded).runs, ["completed", "completed"]);
+        assert.equal(thread.conversationRewinds(), 0);
       });
 
       // Recorded as present, but the snapshot itself is gone.
@@ -675,6 +691,45 @@ it.live("refuses a project folder whose own snapshot is missing, before any fold
       });
       assert.equal((yield* thread.rewind(1).pipe(Effect.flip)).reason, "rollback-target-invalid");
       yield* untouched;
+    }),
+  ),
+);
+
+it.live("refuses a snapshot another home replaced, before the conversation is rewound", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, folders, write, read, run } = thread;
+      const names = yield* CheckpointRefs.CheckpointRefs.pipe(
+        Effect.provide(CheckpointRefsTestkit.layerCheckpointRefs()),
+      );
+      yield* thread.turn(1, write(path.join(folders.api, "a.txt"), "1"));
+      yield* thread.turn(2, write(path.join(folders.api, "a.txt"), "2"));
+      const { checkpoints, checkpointScopes } = yield* thread.records;
+      const api = checkpointScopes.find(({ cwd }) => cwd === folders.api)!;
+      const target = checkpoints.find(
+        (checkpoint) => checkpoint.scopeId === api.id && checkpoint.ordinalWithinScope === 1,
+      )!;
+      // Recorded long ago under a name both homes use, which now names a snapshot from today.
+      const ref = CheckpointRef.make(`${yield* names.legacyScopePrefix(api.id)}/ordinal/1`);
+      yield* run(folders.api, "update-ref", ref, target.ref);
+      yield* thread.apply({
+        type: "checkpoint.captured",
+        nodeId: target.nodeId,
+        payload: {
+          ...target,
+          ref,
+          capturedAt: DateTime.subtract(target.capturedAt, { days: 3 }),
+        },
+      });
+
+      const error = yield* thread.rewind(1).pipe(Effect.flip);
+      assert.include(
+        CheckpointRollbackService.rollbackFailureClientMessage(error),
+        "replaced by another T3 Code or syy3code installation",
+      );
+      assert.equal(yield* read(path.join(folders.api, "a.txt")), "2");
+      assert.deepEqual((yield* thread.recorded).runs, ["completed", "completed"]);
+      assert.equal(thread.conversationRewinds(), 0);
     }),
   ),
 );
@@ -801,6 +856,41 @@ it.live("a rewind marks a discarded turn's failed repository snapshot stale", ()
       yield* thread.rewind(1);
 
       assert.equal((yield* thread.recorded).checkpoints.web?.[2], "stale");
+    }),
+  ),
+);
+
+it.live("a rewind past failed captures keeps the refs another home gave the same old names", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, folders, write, run } = thread;
+      const names = yield* CheckpointRefs.CheckpointRefs.pipe(
+        Effect.provide(CheckpointRefsTestkit.layerCheckpointRefs()),
+      );
+      yield* thread.turn(1, write(path.join(folders.web, "a.txt"), "1"));
+      yield* thread.turn(2, write(path.join(folders.web, "a.txt"), "2"));
+      const { checkpoints, checkpointScopes } = yield* thread.records;
+      const others: Array<readonly [cwd: string, ref: string]> = [];
+      for (const scope of checkpointScopes.filter(({ cwd }) => cwd !== folders.api)) {
+        const failed = checkpoints.find(
+          (checkpoint) => checkpoint.scopeId === scope.id && checkpoint.ordinalWithinScope === 2,
+        )!;
+        const ref = CheckpointRef.make(`${yield* names.legacyScopePrefix(scope.id)}/ordinal/2`);
+        yield* run(scope.cwd, "update-ref", ref, "HEAD");
+        yield* thread.apply({
+          type: "checkpoint.captured",
+          nodeId: failed.nodeId,
+          payload: { ...failed, ref, status: "error" },
+        });
+        others.push([scope.cwd, ref]);
+      }
+      assert.lengthOf(others, 2);
+
+      yield* thread.rewind(1);
+
+      assert.equal((yield* thread.recorded).checkpoints.web?.[2], "stale");
+      for (const [cwd, ref] of others)
+        assert.equal(yield* run(cwd, "for-each-ref", "--format=%(refname)", ref), ref);
     }),
   ),
 );

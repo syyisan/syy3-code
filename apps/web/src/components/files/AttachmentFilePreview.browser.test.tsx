@@ -3,6 +3,7 @@ import { act, fakeTimers, render, stubGlobal, type Screen } from "../../../test/
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
+import { inFrame } from "../../../test/inFrame";
 import { ToastProvider } from "~/components/ui/toast";
 import "~/index.css";
 
@@ -87,7 +88,7 @@ import { decodeImagePreview } from "./decodeImagePreview";
 import { ARCHIVE_ENTRY_MAX_BYTES, type BinaryWorkerResult } from "./binaryPreviewProtocol";
 import type { TextPreviewResult } from "./largeTextProtocol";
 import type { ReactElement } from "react";
-import type { OfficeWorkerResult } from "./officePreviewProtocol";
+import type { OfficeWorkerRequest, OfficeWorkerResult } from "./officePreviewProtocol";
 import { previewErrorText } from "./previewFailureMessages";
 
 // Real worker imports and WASM initialization can exceed waitFor's default second
@@ -2453,6 +2454,45 @@ it("toggles a Mermaid attachment between diagram and source through the lazy pre
   expect(screen.container.querySelector('[role="alert"]')).toBeNull();
 });
 
+it("finds text in a rendered Markdown attachment while focus is on the panel header", async () => {
+  const file = new Blob(
+    ["# Notes\n\nThe **quarter**master signs.\n\nA second quartermaster waits.\n"],
+    { type: "text/markdown" },
+  );
+  await using screen = await render(
+    <div data-preview-panel-mode="inline">
+      <AttachmentFilePreview
+        name="notes.md"
+        mimeType={file.type}
+        sizeBytes={file.size}
+        file={file}
+      />
+    </div>,
+  );
+  await expect.element(screen.getByText("A second quartermaster waits.")).toBeVisible();
+  // Where focus is after "Show rendered markdown": on the header, outside the rendered text.
+  (screen.getByRole("button", { name: "Show markdown source" }).element() as HTMLElement).focus();
+  await userEvent.keyboard("{ControlOrMeta>}f{/ControlOrMeta}");
+  const find = screen.getByRole("searchbox", { name: "Find in file" });
+  await expect.element(find).toHaveFocus();
+  // The first match starts in bold text and ends outside it.
+  await userEvent.keyboard("quartermaster");
+  await expect.element(screen.getByRole("search")).toHaveTextContent("1/2");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByRole("search")).toHaveTextContent("2/2");
+  // The match styles in index.css apply only under this marker.
+  const marked = () => document.querySelector("[data-file-find-highlights]");
+  expect(marked()?.textContent).toContain("A second quartermaster waits.");
+  // Finding again from a step button must not make that soon-unmounted button the return target.
+  await userEvent.click(screen.getByRole("button", { name: "Next match" }));
+  await userEvent.keyboard("{ControlOrMeta>}f{/ControlOrMeta}");
+  await expect.element(find).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(find).not.toBeInTheDocument();
+  expect(marked()).toBeNull();
+  await expect.element(screen.getByRole("button", { name: "Show markdown source" })).toHaveFocus();
+});
+
 it("keeps a workspace PDF open across URL renewals and reloads it when the file changes", async () => {
   const { WorkspaceBrowserPreview } = await import("./FilePreviewPanel");
   using _native = vi.spyOn(navigator, "pdfViewerEnabled", "get").mockReturnValue(true);
@@ -2880,6 +2920,22 @@ it.each(["odt", "odp"] as const)("preserves rendered %s spaces and tabs", async 
   }
 });
 
+function officeWorkerReply(
+  worker: Worker,
+  request: OfficeWorkerRequest,
+  transfer: Transferable[] = [],
+) {
+  const response = new Promise<OfficeWorkerResult>((resolve) =>
+    worker.addEventListener(
+      "message",
+      (event: MessageEvent<OfficeWorkerResult>) => resolve(event.data),
+      { once: true },
+    ),
+  );
+  worker.postMessage(request, transfer);
+  return response;
+}
+
 it.each(["rtf", "epub", "ods"] as const)(
   "preserves %s document text through the worker and attachment viewer",
   async (kind) => {
@@ -2914,32 +2970,28 @@ it.each(["rtf", "epub", "ods"] as const)(
       type: "module",
     });
     try {
-      const result = await new Promise<OfficeWorkerResult>((resolve) => {
-        worker.addEventListener(
-          "message",
-          (event: MessageEvent<OfficeWorkerResult>) => resolve(event.data),
-          { once: true },
-        );
-        worker.postMessage({ type: "open", kind, bytes }, [bytes]);
-      });
+      const result = await officeWorkerReply(worker, { type: "open", kind, bytes }, [bytes]);
       if (kind === "ods") {
         expect(result.type).toBe("ods");
         if (result.type !== "ods") throw new Error("Expected spreadsheet");
         expect(result.sheets[0]!.rows).toEqual([["North", "150"]]);
+      } else if (kind === "epub") {
+        if (result.type !== "epub") throw new Error("Expected EPUB");
+        const page = await officeWorkerReply(worker, { type: "epub-page", index: result.first });
+        expect(page).toMatchObject({
+          type: "epub-page",
+          index: 0,
+          result: { title: "Handbook", html: "<p>first<br>second<br>third</p><hr>" },
+        });
       } else {
         expect(result.type).toBe("document");
         if (result.type !== "document") throw new Error("Expected document");
         const body = new DOMParser().parseFromString(result.pages[0]!.html, "text/html").body;
-        if (kind === "epub") {
-          expect(body.querySelectorAll("br")).toHaveLength(2);
-          expect(body.querySelectorAll("hr")).toHaveLength(1);
-        } else {
-          expect(body.textContent).toContain("10–20 —•‘a’“b”");
-          expect(body.textContent).toContain("Name\tValue\t12\t34\t");
-          expect(body.textContent).toContain("Unicode:–end");
-          expect(body.textContent).not.toContain("hidden");
-          expect(body.querySelectorAll("br")).toHaveLength(3);
-        }
+        expect(body.textContent).toContain("10–20 —•‘a’“b”");
+        expect(body.textContent).toContain("Name\tValue\t12\t34\t");
+        expect(body.textContent).toContain("Unicode:–end");
+        expect(body.textContent).not.toContain("hidden");
+        expect(body.querySelectorAll("br")).toHaveLength(3);
       }
     } finally {
       worker.terminate();
@@ -2955,16 +3007,19 @@ it.each(["rtf", "epub", "ods"] as const)(
       </div>,
     );
     await vi.waitFor(
-      () => {
+      async () => {
         if (kind === "ods") {
           expect(screen.container.textContent).toContain("North");
           expect(screen.container.textContent).toContain("150");
           expect(screen.container.textContent).not.toContain("private note");
           expect(screen.container.textContent).toContain("1 row · 2 columns");
           expect(screen.container.textContent).not.toContain("Limited to 500");
+        } else if (kind === "epub") {
+          expect(
+            await inFrame("report.epub: Handbook", () => document.querySelector("p")?.innerHTML),
+          ).toBe("first<br>second<br>third");
         } else {
-          const frame = screen.container.querySelector("iframe");
-          expect(frame?.srcdoc).toContain(kind === "rtf" ? "10–20" : "first<br>second<br>third");
+          expect(screen.container.querySelector("iframe")?.srcdoc).toContain("10–20");
         }
         // The viewer runs its own conversion worker behind lazy chunks.
       },
@@ -2973,6 +3028,222 @@ it.each(["rtf", "epub", "ods"] as const)(
     expect(screen.container.querySelector('[role="alert"]')).toBeNull();
   },
 );
+
+it("renders EPUB publisher styles and follows an anchored link to a fixed-layout section", async () => {
+  const archive = new JSZip()
+    .file("META-INF/container.xml", '<container><rootfile full-path="OPS/book.opf"/></container>')
+    .file(
+      "OPS/book.opf",
+      `<package xmlns="http://www.idpf.org/2007/opf">
+      <manifest>
+        <item id="front" href="front.xhtml" media-type="application/xhtml+xml"/>
+        <item id="art" href="art.xhtml" media-type="application/xhtml+xml"/>
+        <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+        <item id="poster" href="illustration.svg" media-type="image/svg+xml"/>
+      </manifest>
+      <spine page-progression-direction="rtl">
+        <itemref idref="front"/><itemref idref="art" properties="rendition:layout-pre-paginated"/>
+        <itemref idref="poster"/>
+      </spine>
+    </package>`,
+    )
+    .file(
+      "OPS/nav.xhtml",
+      `<html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+      <nav epub:type="toc"><ol><li><a href="art.xhtml#figure">Illustration</a></li></ol></nav>
+    </body></html>`,
+    )
+    .file(
+      "OPS/front.xhtml",
+      `<!DOCTYPE html []><html xmlns:epub="http://www.idpf.org/2007/ops"><head>
+      <link rel="stylesheet" href="styles/book.css"/>
+    </head><body dir="rtl"><section epub:type="chapter">
+      <p id="opening"><span id="pagebreak"/>Opening</p><pre>
+      <code>npm test</code></pre><a href="art.xhtml#figure">See illustration</a>
+      <a href="https://example.invalid/">External</a><a href="javascript:alert(1)">Unsafe</a><a href="ftp://example.invalid/book">Legacy link</a>
+      <p id="caption"><a href="#opening"><big>Figure</big> <a href="art.xhtml#figure">See table</a> for details.</a></p>
+      <math xmlns="http://www.w3.org/1998/Math/MathML"><mfrac><mi>x</mi><mn>2</mn></mfrac></math>
+      <math xmlns="http://www.w3.org/1998/Math/MathML"><mfenced id="interval" open="[" close="]" separators=" ; "><mi>a</mi>
+        <mi>b</mi><mi>c</mi></mfenced></math>
+      <math xmlns="http://www.w3.org/1998/Math/MathML"><mfenced id="tuple" open="⟨" close="⟩"><mi>x</mi></mfenced></math>
+      <object id="illustrated-object" type="image/svg+xml" data="illustration.svg" width="200" height="100">Illustration</object>
+      <object type="application/x-example" data="illustration.svg"><p id="object-fallback">Fallback text</p></object>
+      <form id="workbook" action="https://example.invalid/submit" onsubmit="return false">
+        <fieldset><legend>Worksheet</legend>
+          <label for="answer">Answer</label><input id="answer" type="checkbox" checked="" autofocus=""/>
+          <textarea rows="5" cols="30">\nExample</textarea>
+          <select><option>First</option><option selected="">Second</option></select>
+          <button type="submit" formaction="https://example.invalid/submit">Submit</button>
+          <input type="image" src="illustration.svg" width="100" height="50" alt="Submit illustration"/>
+          <meter min="0" max="100" value="75"/>
+        </fieldset>
+      </form>
+      <table border="0" cellpadding="0" cellspacing="0"><tr><td align="center" valign="top">Value</td></tr></table>
+      <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+        <style>#swatch { fill: red; }</style><rect id="swatch" width="20" height="20"/>
+      </svg>
+      <style>#swatch { fill: blue; }</style>
+    </section></body></html>`,
+    )
+    .file(
+      "OPS/styles/book.css",
+      `@import "accent.css";
+      @namespace epub "http://www.idpf.org/2007/ops";
+      section[epub|type="chapter"] { background-image: url("../illustration.svg"); }`,
+    )
+    .file("OPS/styles/accent.css", "\uFEFF#opening { color: rgb(30, 45, 60); }")
+    .file(
+      "OPS/illustration.svg",
+      `<?xml-stylesheet href="styles/poster.css" type="text/css"?>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+          <defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" orient="auto">
+            <path d="M 0 0 L 10 5 L 0 10 z" />
+          </marker></defs>
+          <rect id="poster" width="200" height="100"/>
+          <line x1="10" y1="10" x2="100" y2="10" stroke="black" marker-end="url(#arrow)"/>
+        </svg>`,
+    )
+    .file("OPS/styles/poster.css", "#poster { fill: rgb(230, 200, 12); }")
+    .file(
+      "OPS/art.xhtml",
+      `<html><head><meta name="viewport" content="width=1000,height=500"/><base href="https://publisher.example/edition/"/></head>
+      <body><svg xmlns="http://www.w3.org/2000/svg" id="figure" viewBox="0 0 200 100"><rect width="200" height="100" fill="gold"/></svg>
+      <a href="/illustrations">More illustrations</a></body></html>`,
+    );
+  const file = await archive.generateAsync({ type: "blob" });
+  await using screen = await render(
+    <div style={{ display: "flex", height: 400, width: 600 }}>
+      <AttachmentFilePreview
+        name="illustrated.epub"
+        mimeType="application/epub+zip"
+        sizeBytes={file.size}
+        file={file}
+      />
+    </div>,
+  );
+  function frame() {
+    return screen.container.querySelector("iframe");
+  }
+  // The cold worker parse takes most of a second; wait for the chapter before asserting.
+  const first = "illustrated.epub: Chapter 1";
+  await vi.waitFor(async () => expect(await inFrame(first, () => document.body.dir)).toBe("rtl"), {
+    timeout: 10_000,
+  });
+  expect(frame()?.getAttribute("sandbox")).toBe("allow-scripts");
+  expect(frame()?.srcdoc).toContain("img-src blob:; font-src data:;");
+  const read = () => {
+    const text = (selector: string) => document.querySelector(selector)?.textContent;
+    const style = (selector: string) => getComputedStyle(document.querySelector(selector)!);
+    const field = (selector: string) => document.querySelector<HTMLInputElement>(selector)!;
+    const illustration = document.querySelector<HTMLImageElement>("img#illustrated-object");
+    const cell = style("table > tr > td");
+    return {
+      pre: text("pre"),
+      pagebreak: text("#pagebreak"),
+      caption: text("#caption > a"),
+      big: text("#caption > a big"),
+      nested: document.querySelector("#caption > a a")?.getAttribute("data-epub-anchor"),
+      disabled: text('a[href="#"][aria-disabled="true"]'),
+      cell: [style("table").borderSpacing, cell.paddingTop, cell.verticalAlign],
+      align: cell.textAlign.endsWith("center"),
+      fraction: document.querySelector("mfrac")?.namespaceURI,
+      interval: Array.from(document.querySelectorAll("#interval mo"), (mo) => mo.textContent),
+      tuple: Array.from(document.querySelectorAll("#tuple > mo"), (mo) => [
+        mo.textContent,
+        mo.getBoundingClientRect().width > 0,
+      ]),
+      object: document.querySelector("object"),
+      fallback: text("#object-fallback"),
+      illustration: [illustration?.alt, illustration!.naturalWidth > 0],
+      legend: text("#workbook legend"),
+      submits: document.querySelector("#workbook[action], #workbook[onsubmit], [formaction]"),
+      answer: [
+        field("#answer").labels?.[0]?.textContent,
+        field("#answer").checked,
+        field("#answer").autofocus,
+      ],
+      values: [field("textarea").value, field("select").value, field("meter").value],
+      imageButton: field('input[type="image"]').src.startsWith("blob:"),
+      controls: document.querySelectorAll("#workbook :is(input, textarea, select, button):disabled")
+        .length,
+      external: text('a[data-epub-external][href="#"]'),
+      followable: document.querySelector(
+        'a[href="https://example.invalid/"],a[href^="javascript:"]',
+      ),
+      colors: [style("#opening").color, style("#swatch").fill],
+      background: style("section").backgroundImage.includes("blob:"),
+    };
+  };
+  await vi.waitFor(async () =>
+    expect(await inFrame(first, read)).toEqual({
+      pre: "\n      npm test",
+      pagebreak: "",
+      caption: "Figure See table for details.",
+      big: "Figure",
+      nested: "figure",
+      disabled: "Legacy link",
+      cell: ["0px", "0px", "top"],
+      align: true,
+      fraction: "http://www.w3.org/1998/Math/MathML",
+      interval: ["[", ";", ";", "]"],
+      tuple: [
+        ["⟨", true],
+        ["⟩", true],
+      ],
+      object: null,
+      fallback: "Fallback text",
+      illustration: ["Illustration", true],
+      legend: "Worksheet",
+      submits: null,
+      answer: ["Answer", true, false],
+      values: ["\nExample", "Second", 75],
+      imageButton: true,
+      controls: 5,
+      external: "External",
+      followable: null,
+      colors: ["rgb(30, 45, 60)", "rgb(0, 0, 255)"],
+      background: true,
+    }),
+  );
+  await page.frameLocator(screen.getByTitle(first)).getByText("See illustration").click();
+  const second = "illustrated.epub: Illustration";
+  await vi.waitFor(async () =>
+    expect(
+      await inFrame(second, () => ({
+        figure: document.querySelector("svg#figure rect") !== null,
+        base: document.querySelector("base"),
+        link: document.querySelector('a[href="#"]')?.getAttribute("data-epub-external"),
+        width: window.innerWidth,
+      })),
+    ).toEqual({
+      figure: true,
+      base: null,
+      link: "https://publisher.example/illustrations",
+      width: 1000,
+    }),
+  );
+  expect(frame()?.getBoundingClientRect().width).toBeGreaterThan(0);
+  expect(frame()?.getBoundingClientRect().width).toBeLessThan(1000);
+  await screen.getByRole("button", { name: "Next chapter" }).click();
+  await vi.waitFor(async () =>
+    expect(
+      await inFrame("illustrated.epub: Chapter 3", () => ({
+        fill: getComputedStyle(document.querySelector("#poster")!).fill,
+        orient: document.querySelector("marker#arrow")?.getAttribute("orient"),
+        end: document.querySelector("line")?.getAttribute("marker-end"),
+        height: document.scrollingElement?.scrollHeight,
+      })),
+    ).toEqual({ fill: "rgb(230, 200, 12)", orient: "auto", end: "url(#arrow)", height: 100 }),
+  );
+  await screen.getByRole("button", { name: "Previous chapter" }).click();
+  await vi.waitFor(async () =>
+    expect(await inFrame(second, () => document.querySelector("svg#figure") !== null)).toBe(true),
+  );
+  await screen.getByRole("button", { name: "Previous chapter" }).click();
+  await vi.waitFor(async () =>
+    expect(await inFrame(first, () => document.querySelector("#opening") !== null)).toBe(true),
+  );
+});
 
 it.each(["epub", "odt", "ipynb", "html", "encoded-html"] as const)(
   "bounds %s image pixels before returning browser markup",
@@ -3035,21 +3306,15 @@ it.each(["epub", "odt", "ipynb", "html", "encoded-html"] as const)(
         type: "module",
       });
       try {
-        const result = await new Promise<OfficeWorkerResult>((resolve) => {
-          worker.addEventListener(
-            "message",
-            (event: MessageEvent<OfficeWorkerResult>) => resolve(event.data),
-            { once: true },
-          );
-          worker.postMessage(
-            {
-              type: "open",
-              kind: kind === "html" || kind === "encoded-html" ? "ipynb" : kind,
-              bytes,
-            },
-            [bytes],
-          );
-        });
+        const result = await officeWorkerReply(
+          worker,
+          {
+            type: "open",
+            kind: kind === "html" || kind === "encoded-html" ? "ipynb" : kind,
+            bytes,
+          },
+          [bytes],
+        );
         if (result.type === "notebook") {
           const output = result.cells[0]!.outputs[0]!;
           expect(output.kind).toBe(
@@ -3065,10 +3330,21 @@ it.each(["epub", "odt", "ipynb", "html", "encoded-html"] as const)(
           }
           if (width !== 2) expect(result.cells[0]!.outputs[0]!.text).toBe("retained caption");
         } else {
-          expect(result.type).toBe("document");
-          if (result.type !== "document") throw new Error("Expected document");
-          expect(result.pages[0]!.html.includes("<img")).toBe(width === 2);
-          expect(result.pages[0]!.html).toContain("retained caption");
+          let html: string;
+          if (result.type === "epub") {
+            const page = await officeWorkerReply(worker, {
+              type: "epub-page",
+              index: result.first,
+            });
+            if (page.type !== "epub-page" || !("html" in page.result))
+              throw new Error("Expected EPUB chapter");
+            html = page.result.html;
+          } else {
+            if (result.type !== "document") throw new Error("Expected document");
+            html = result.pages[0]!.html;
+          }
+          expect(html.includes("<img")).toBe(width === 2);
+          expect(html).toContain("retained caption");
         }
       } finally {
         worker.terminate();

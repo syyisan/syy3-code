@@ -118,6 +118,10 @@ export interface VcsCheckpointOps {
   readonly hasCheckpointRef: (
     input: Omit<VcsRestoreCheckpointInput, "fallbackToHead">,
   ) => Effect.Effect<boolean, VcsError>;
+  /** When the snapshot the ref names was committed, in epoch milliseconds. Null without the ref. */
+  readonly checkpointCommittedAt: (
+    input: Omit<VcsRestoreCheckpointInput, "fallbackToHead" | "excludePaths">,
+  ) => Effect.Effect<number | null, VcsError>;
   /**
    * Names `fromCheckpointRef`'s commit `toCheckpointRef` too, keeping an existing one. False, copying
    * nothing, unless the folder is clean on the HEAD and files the source recorded, and holds no
@@ -149,7 +153,7 @@ export interface VcsCheckpointOps {
     input: VcsDeleteCheckpointRefsInput,
   ) => Effect.Effect<void, VcsError>;
   /**
-   * Deletes every ref below these prefixes, in populated submodules too. Unlike
+   * Deletes every ref named by or below these prefixes, in populated submodules too. Unlike
    * `deleteCheckpointRefs` it fails unless all of them are gone.
    */
   readonly clearCheckpointRefs: (
