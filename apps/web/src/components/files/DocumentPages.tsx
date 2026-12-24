@@ -49,6 +49,8 @@ export function sanitizeDocumentHtml(source: string): string {
       "hr",
       "sub",
       "sup",
+      "ruby",
+      "rt",
       "dl",
       "dt",
       "dd",

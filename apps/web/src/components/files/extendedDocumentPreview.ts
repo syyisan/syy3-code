@@ -628,6 +628,17 @@ const rtfCodePageLabel = (codePage: number) =>
     } as Record<number, string>
   )[codePage] ?? `windows-${codePage}`;
 
+// LibreOffice saves ruby text as EQ \\o\\ad(\\s\\up 9(reading),base) with an empty result.
+// Only formatting, escapes and plain \u characters may be in it: breaks, notes and nested fields
+// would change the text around the field. No two alternatives may match the same text, or a field
+// with many formatting words takes exponential time.
+const RTF_FORMAT = String.raw`\\(?:a?[bfi]|a?fs|f?cs|c[bf]|uc|ul[a-z]*|strike|up|dn|super|sub|nosupersub|plain|lang[a-z]*|kerning|expnd(?:tw)?|charscalex|highlight|noproof|rtlch|ltrch|loch|hich|dbch|(?:ins|char|del)?rsid)-?\d*(?![\w-])`;
+const RTF_EMPTY_EQ_FIELD = new RegExp(
+  String.raw`^(?:${RTF_FORMAT}|[\s{}])*EQ (?:${RTF_FORMAT}|\\(?:[\\{}~_-]|'(?!0)|u(?!(?:0*(?:9|1[03]|823[23]|6554[569])|-0*(?:5730[34]|6552[367]))\D)-?0*[1-9]\d{0,4}(?!\d))|[^\\])*\{\\fldrslt(?:${RTF_FORMAT}|\s|\{(?:${RTF_FORMAT}|\s)*\})*\}\s*\}`,
+);
+const RTF_RUBY =
+  /^ *EQ (?=.*\) *$)(?:[^\\]|\\(?!o))*\\o(?:\\a[lcrd])?\(\\s\\up ?\d+\((.+?)\),(.+)\) *$/;
+
 export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
   if (bytes.byteLength > 8 * 1024 * 1024) throw new PreviewError({ code: "rtf-too-large" });
   // Keep byte offsets intact for binary destinations and multibyte code pages.
@@ -647,6 +658,8 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
     fontTable: false,
     fontFile: false,
     decoder: new TextDecoder("windows-1252"),
+    // Where the html of an open EQ field's code starts.
+    equationStart: undefined as number | undefined,
   };
   // A font's \cpg, else its \fcharset, encodes the bytes written in that font. A \cpg inside
   // \fontfile encodes the font's file name instead.
@@ -716,7 +729,13 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
       fallback = 0;
       const parent = stack.pop();
       if (!parent) throw new PreviewError({ code: "rtf-damaged" });
+      const { equationStart } = state;
       state = parent;
+      if (equationStart !== undefined && state.equationStart === undefined) {
+        const ruby = RTF_RUBY.exec(html.slice(equationStart).replaceAll(/<[^>]*>/g, ""));
+        html = html.slice(0, equationStart);
+        if (ruby) run = `<ruby>${ruby[2]}<rt>${ruby[1]}</rt></ruby>`;
+      }
     } else if (char === "\\") {
       const next = source[i];
       if (next === "'") {
@@ -805,6 +824,10 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
           shownEntry = dropDownChoice(i);
           const glyph = rtfSymbolField(source, i);
           if (glyph) emit(glyph, false);
+          else if (RTF_EMPTY_EQ_FIELD.test(source.slice(i, i + 4096))) {
+            state.equationStart = html.length;
+            state.skip = false;
+          }
         }
       } else if (word === "ffl" && i === shownEntry) {
         // A drop-down form field with no cached result shows the entry its instruction picks.
