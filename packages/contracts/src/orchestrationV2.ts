@@ -889,6 +889,15 @@ export const OrchestrationV2RunStatus = Schema.Literals([
 ]);
 export type OrchestrationV2RunStatus = typeof OrchestrationV2RunStatus.Type;
 
+/** A run in any of these, held in the queue or not, makes the server refuse a user-started move. */
+export const ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES = [
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+  "waiting",
+] as const satisfies ReadonlyArray<OrchestrationV2RunStatus>;
+
 export const OrchestrationV2DelegatedCompletionTaskDeliveryState = Schema.Literals([
   "pending",
   "claimed",
@@ -2477,6 +2486,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       output: Schema.optional(Schema.Unknown),
       /** Set on the wire when output was withheld; fetch it with getTurnItem. */
       outputOmitted: Schema.optional(Schema.Boolean),
+      /** The result was deleted from history. Fetching the item does not return it. */
+      outputExpired: Schema.optional(Schema.Literal(true)),
     }),
   ]);
 }
@@ -2809,6 +2820,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
     Schema.NullOr(Schema.Literals(["preparing", "starting", "running", "waiting"])),
   ),
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
+  /** Set only while some run blocks a user-started move, a queued one held after Stop included. */
+  handoffBlocked: Schema.optional(Schema.Literal(true)),
   status: OrchestrationV2ShellThreadStatus,
   lastError: Schema.optional(Schema.NullOr(Schema.String)),
   lastErrorClass: Schema.optional(Schema.NullOr(OrchestrationV2ProviderFailureClass)),
@@ -2968,6 +2981,8 @@ export type OrchestrationV2ShellResumable = typeof OrchestrationV2ShellResumable
 export const OrchestrationV2ShellStreamItem = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("synchronized"),
+    /** Verified replay high-water sequence caught up through before live events. */
+    throughSequence: Schema.optionalKey(NonNegativeInt),
   }),
   /**
    * The only item of a resume the server cannot replay when the client asked for
@@ -3892,6 +3907,8 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     queuedRunId: RunId,
     targetRunId: RunId,
+    /** A scheduled task's own promotion: refused unless it steers the turn as is. */
+    unattended: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("queue.resume"),

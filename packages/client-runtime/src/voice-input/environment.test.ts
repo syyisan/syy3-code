@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   type EnvironmentSpeechModel,
 } from "@t3tools/contracts";
+import { encodeSpeechPcmRequest, speechPcm16ToFloat32 } from "@t3tools/shared/speech";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -11,11 +12,19 @@ import { TestClock } from "effect/testing";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { BearerConnectionTarget, type PreparedConnection } from "../connection/model.ts";
+import { errorI18nMessage } from "../errors/translatable.ts";
+import * as RpcHttp from "../rpc/http.ts";
 import {
   downloadEnvironmentSpeechModel,
   installEnvironmentSpeechModel,
+  linkEnvironmentSpeechModels,
+  prewarmEnvironmentSpeech,
+  selectEnvironmentSpeechModel,
   speechModelDownloadErrorDetail,
   transcribeCloudPcm,
+  transcribeEnvironmentPcm,
+  unloadEnvironmentSpeechModel,
+  updateEnvironmentSpeechAcceleration,
 } from "./environment.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
@@ -113,6 +122,184 @@ describe("installEnvironmentSpeechModel", () => {
       expect(models).toEqual([downloaded]);
     }),
   );
+});
+
+describe("transcribeEnvironmentPcm", () => {
+  const s16le = new Uint8Array(new Int16Array([16384, -32768]).buffer);
+  it.effect.each([
+    { name: "uploads 16-bit PCM as recorded to a server that reads it", voicePcm16: true },
+    { name: "widens 16-bit PCM to Float32 for an older server", voicePcm16: false },
+  ])("$name", ({ voicePcm16 }) =>
+    Effect.gen(function* () {
+      let body: ArrayBuffer | undefined;
+      yield* transcribeEnvironmentPcm(
+        {
+          ...PREPARED,
+          descriptor: {
+            environmentId: PREPARED.environmentId,
+            label: "Speech",
+            platform: { os: "linux", arch: "x64" },
+            serverVersion: "1.0.0",
+            capabilities: { repositoryIdentity: true, voicePcm16 },
+          },
+        },
+        { s16le },
+        DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+        () => true,
+      ).pipe(
+        Effect.provide(
+          RpcHttp.layerRemoteHttpClient(async (input, init) => {
+            body = await new Request(input, init).arrayBuffer();
+            return Response.json({ text: "hello" });
+          }),
+        ),
+      );
+      expect(new Uint8Array(body!)).toEqual(
+        encodeSpeechPcmRequest(
+          voicePcm16 ? { s16le } : speechPcm16ToFloat32(s16le),
+          DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+        ),
+      );
+    }),
+  );
+});
+
+describe("linkEnvironmentSpeechModels", () => {
+  it.effect("says when no file at the path matches a supported model", () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        linkEnvironmentSpeechModels(PREPARED, "/models/other.gguf").pipe(
+          Effect.provide(
+            RpcHttp.layerRemoteHttpClient(() =>
+              Promise.resolve(
+                Response.json(
+                  {
+                    _tag: "EnvironmentRequestInvalidError",
+                    code: "invalid_request",
+                    reason: "speech_model_unmatched",
+                    traceId: "trace-1",
+                  },
+                  { status: 400 },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(errorI18nMessage(error)).toEqual([
+        "No file at that path matches a supported model variant that is not installed yet.",
+      ]);
+    }),
+  );
+});
+
+describe("prewarmEnvironmentSpeech", () => {
+  const status = {
+    supported: true,
+    state: "ready",
+    modelId: "test-model",
+    model: "Test model",
+    size: 1,
+    supportsStreaming: true,
+    supportsConcurrentPreparation: true,
+    supportsTranslation: false,
+    acceleration: "auto",
+    benchmarkTier: "cpu",
+    modelUnloadTimeout: "min_15",
+    gpuDevices: [],
+  };
+  const environment = (overrides: object = {}) => {
+    const requests: string[] = [];
+    const http = RpcHttp.layerRemoteHttpClient(async (input, init) => {
+      const path = new URL(new Request(input, init).url).pathname;
+      requests.push(path);
+      if (path.endsWith("/status")) return Response.json({ ...status, ...overrides });
+      return path.endsWith("/prepare") ? new Response(null) : Response.json({ models: [] });
+    });
+    return { requests, http, prepared: { ...PREPARED } };
+  };
+  const hover = Effect.fn("test.hover")(function* (
+    prepared: PreparedConnection,
+    canSend: () => boolean = () => true,
+  ) {
+    let request: Parameters<Parameters<typeof prewarmEnvironmentSpeech>[1]>[0] | undefined;
+    const settled = Promise.withResolvers<boolean>();
+    prewarmEnvironmentSpeech(
+      prepared,
+      (effect) => {
+        request = effect;
+        return settled.promise;
+      },
+      canSend,
+    );
+    if (request) settled.resolve(yield* request);
+  });
+
+  it.effect("loads the model once for repeated hovers, and again after another is chosen", () => {
+    const { requests, prepared, http } = environment();
+    return Effect.gen(function* () {
+      yield* hover(prepared);
+      yield* hover(prepared);
+      expect(requests).toEqual(["/api/voice/status", "/api/voice/models/prepare"]);
+      yield* selectEnvironmentSpeechModel(prepared, "other");
+      yield* hover(prepared);
+      expect(requests.filter((path) => path.endsWith("/prepare"))).toHaveLength(2);
+    }).pipe(Effect.provide(http));
+  });
+
+  it.effect("loads the model again after its hardware is changed", () => {
+    const { requests, prepared, http } = environment();
+    return Effect.gen(function* () {
+      yield* hover(prepared);
+      yield* Effect.exit(updateEnvironmentSpeechAcceleration(prepared, "cpu"));
+      yield* hover(prepared);
+      expect(requests.filter((path) => path.endsWith("/prepare"))).toHaveLength(2);
+    }).pipe(Effect.provide(http));
+  });
+
+  it.effect("unloads only the chosen environment, and loads it again on the next hover", () => {
+    const chosen = environment();
+    const other = environment();
+    return Effect.gen(function* () {
+      yield* hover(chosen.prepared).pipe(Effect.provide(chosen.http));
+      yield* hover(other.prepared).pipe(Effect.provide(other.http));
+      yield* Effect.exit(unloadEnvironmentSpeechModel(chosen.prepared)).pipe(
+        Effect.provide(chosen.http),
+      );
+      yield* hover(chosen.prepared).pipe(Effect.provide(chosen.http));
+      yield* hover(other.prepared).pipe(Effect.provide(other.http));
+      expect(chosen.requests).toEqual([
+        "/api/voice/status",
+        "/api/voice/models/prepare",
+        "/api/voice/models/unload",
+        "/api/voice/status",
+        "/api/voice/models/prepare",
+      ]);
+      expect(other.requests).toEqual(["/api/voice/status", "/api/voice/models/prepare"]);
+    });
+  });
+
+  it.effect("asks for nothing once dictation is off, even between the status and the load", () => {
+    const { requests, prepared, http } = environment();
+    return Effect.gen(function* () {
+      yield* hover(prepared, () => false);
+      expect(requests).toEqual([]);
+      yield* Effect.exit(hover(prepared, () => requests.length === 0));
+      expect(requests).toEqual(["/api/voice/status"]);
+    }).pipe(Effect.provide(http));
+  });
+
+  it.effect.each([
+    { name: "an older environment", overrides: { supportsConcurrentPreparation: undefined } },
+    { name: "a model that unloads at once", overrides: { modelUnloadTimeout: "immediately" } },
+    { name: "a missing model", overrides: { state: "missing-model" } },
+  ])("asks $name for nothing but its status", ({ overrides }) => {
+    const { requests, prepared, http } = environment(overrides);
+    return Effect.gen(function* () {
+      yield* hover(prepared);
+      expect(requests).toEqual(["/api/voice/status"]);
+    }).pipe(Effect.provide(http));
+  });
 });
 
 describe("speechModelDownloadErrorDetail", () => {

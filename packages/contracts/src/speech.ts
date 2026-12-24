@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { NonBlankString, TrimmedNonEmptyString } from "./baseSchemas.ts";
@@ -40,10 +41,22 @@ export type CloudSpeechModel = typeof CloudSpeechModel.Type;
 export const CloudSpeechModels = Schema.Struct({ models: Schema.Array(CloudSpeechModel) });
 export type CloudSpeechModels = typeof CloudSpeechModels.Type;
 
+// Provider failures can carry credential details. Keep the cause out of HTTP responses.
+const SpeechErrorCause = Schema.optionalKey(Schema.Never).pipe(
+  Schema.decodeTo(
+    Schema.optionalKey(Schema.Unknown),
+    SchemaTransformation.transformOptional<unknown, never>({
+      decode: Option.none,
+      encode: Option.none,
+    }),
+  ),
+);
+
 export class CloudSpeechError extends Schema.TaggedError<CloudSpeechError>()(
   "CloudSpeechError",
   {
     provider: CloudSpeechProvider,
+    cause: SpeechErrorCause,
     reason: Schema.Literals([
       "missing-key",
       "key-changed",
@@ -229,12 +242,20 @@ const SupportedSpeechStatus = Schema.Struct({
   supportsStreaming: Schema.Boolean,
   supportsBufferedStreaming: Schema.optionalKey(Schema.Boolean),
   supportsModelLinking: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The live `SPEECH_STREAM_PATH` socket reads `audioEncoding: "pcm16"` and `partialText: false` in
+   * its start message. Uploads are separate: the environment's `voicePcm16` capability covers them.
+   */
+  supportsStreamPcm16: Schema.optionalKey(Schema.Boolean),
+  /** Preparing the selected model can share its load with a recording that starts meanwhile. */
+  supportsConcurrentPreparation: Schema.optionalKey(Schema.Boolean),
   supportsTranslation: Schema.Boolean,
   languages: Schema.optionalKey(Schema.Array(Schema.String)),
   supportsLanguageDetection: Schema.optionalKey(Schema.Boolean),
   acceleration: SpeechAcceleration,
   benchmarkTier: SpeechBenchmarkTier,
   modelUnloadTimeout: SpeechModelUnloadTimeout,
+  modelLoadState: Schema.optionalKey(Schema.Literals(["unloaded", "loaded", "busy"])),
   gpuDevices: Schema.Array(SpeechGpuDevice),
 });
 const SupportedSpeechStatusWire = SupportedSpeechStatus.mapFields((fields) => ({
@@ -341,8 +362,20 @@ export const SPEECH_STREAM_PATH = "/ws/voice";
 const SPEECH_SAMPLE_RATE = 16_000;
 export const SPEECH_STREAM_MAX_CHUNK_BYTES = SPEECH_SAMPLE_RATE * 4;
 
+/** 16 kHz mono little-endian samples. Float32 is the default every server accepts. */
+export const SpeechAudioEncoding = Schema.Literals(["float32", "pcm16"]);
+export type SpeechAudioEncoding = typeof SpeechAudioEncoding.Type;
+
 export const SpeechStreamCommand = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("start"), options: SpeechTranscriptionOptions }),
+  Schema.Struct({
+    type: Schema.Literal("start"),
+    options: SpeechTranscriptionOptions,
+    audioEncoding: SpeechAudioEncoding.pipe(
+      Schema.withDecodingDefault(Effect.succeed("float32" as const)),
+    ),
+    /** False acknowledges each chunk with `text: null`, for clients that show no live text. */
+    partialText: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  }),
   Schema.Struct({ type: Schema.Literal("finish") }),
 ]);
 

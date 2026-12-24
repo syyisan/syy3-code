@@ -5,6 +5,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { threadGroupName } from "@t3tools/client-runtime/state/thread-groups";
 import type { EnvironmentId, ThreadGroup } from "@t3tools/contracts";
+import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { T, useGT, useMessages } from "gt-react";
 import { ListTreeIcon } from "lucide-react";
@@ -15,7 +16,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readEnvironmentThreadGroupsEnabled, readThreadShells } from "../state/entities";
 import { filterSidebarV2VisibleThreads } from "./Sidebar.logic";
 import { orchestrationEnvironment } from "../state/orchestration";
-import { environmentThreadShells, threadEnvironment } from "../state/threads";
+import { environmentThreadShells, threadEnvironment, threadFamilies } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { textDirection } from "../textDirection";
 import { Button } from "./ui/button";
@@ -84,13 +85,13 @@ export function joinableGroups(threads: readonly Thread[]): ThreadGroup[] | null
 
 /**
  * Moves threads into or out of groups, each on its own environment. A thread that changed group
- * since the caller read it keeps its newer group. Returns the changes that failed.
+ * since the caller read it keeps its newer group. Returns the failed threads and their errors.
  */
 export function useSetThreadGroups() {
   const gt = useGT();
   const m = useMessages();
   const setGroup = useOrchestrationCommand(threadEnvironment.setGroup, { reportFailure: false });
-  return async (changes: readonly GroupChange[]): Promise<readonly GroupChange[]> => {
+  return async (changes: readonly GroupChange[]) => {
     const results = await Promise.all(
       changes.map(({ thread, group }) =>
         setGroup({
@@ -99,17 +100,25 @@ export function useSetThreadGroups() {
         }),
       ),
     );
-    const failed = results.find((result) => result._tag === "Failure");
-    if (failed) {
+    const failed = changes.flatMap(({ thread }, index) => {
+      const result = results[index];
+      if (result?._tag !== "Failure") return [];
+      const error = squashAtomCommandFailure(result);
+      const conflict =
+        error instanceof Error && error.message.startsWith("The thread group changed.");
+      const message = thrownErrorMessage(error, m) ?? gt("Check the connection and try again.");
+      return [{ index, thread, conflict, message }];
+    });
+    if (failed.length > 0) {
+      const conflict = failed.find((failure) => failure.conflict);
+      const other = failed.find((failure) => !failure.conflict);
       toastManager.add({
         type: "error",
         title: gt("Some threads could not be updated"),
-        description:
-          thrownErrorMessage(squashAtomCommandFailure(failed), m) ??
-          gt("Check the connection and try again."),
+        description: [conflict?.message, other?.message].filter(Boolean).join(" "),
       });
     }
-    return changes.filter((_, index) => results[index]?._tag === "Failure");
+    return failed;
   };
 }
 
@@ -149,6 +158,34 @@ const groupWritePermittedAtom = Atom.family((environmentIds: string) =>
   ),
 );
 
+// The server's row. The shown one already has the group a save in flight asks for.
+function serverThread(get: <A>(atom: Atom.Atom<A>) => A, { environmentId, id }: Thread) {
+  return get(threadFamilies.snapshotAtom(environmentId))?.threads.find((t) => t.id === id);
+}
+
+type PendingThread = { thread: Thread; conflict: boolean };
+
+// The conflict can arrive before the shell update. Capture only the first move so a later
+// change while the dialog is open still fails the next membership check.
+const pendingThreadsAtom = Atom.family((failed: readonly PendingThread[]) =>
+  Atom.make((get) => {
+    const previous = Option.getOrElse(get.self<readonly PendingThread[]>(), () => failed);
+    return previous.map((entry) => {
+      if (!entry.conflict) return entry;
+      const { thread } = entry;
+      const current = serverThread(get, thread);
+      // A missing row is not a move. It returns when the thread leaves the archive.
+      if (
+        !current ||
+        (current.group?.id === thread.group?.id && current.group?.name === thread.group?.name)
+      ) {
+        return entry;
+      }
+      return { thread: { ...thread, group: current.group }, conflict: false };
+    });
+  }),
+);
+
 function ThreadGroupDialog({ request, close }: { request: Request; close: () => void }) {
   const gt = useGT();
   const listedGroups = useAtomValue(
@@ -177,9 +214,10 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
   if (!busy && groups !== listedGroups) setOfferedGroups(listedGroups);
   // After a partial failure, retry only the threads that did not move: the moved ones no longer
   // match their snapshot group, so resending them would fail the server's membership check.
-  const [pendingThreads, setPendingThreads] = useState(
-    request.kind === "add" ? request.threads : [],
-  );
+  const [failedThreads, setFailedThreads] = useState<readonly PendingThread[]>([]);
+  const pending = useAtomValue(pendingThreadsAtom(failedThreads));
+  const pendingThreads =
+    pending.length > 0 ? pending.map((entry) => entry.thread) : request.threads;
   // A new group that some threads already joined keeps its id on retry, even before the picker
   // lists it or lists another group of that name, so the retry cannot split it into two groups.
   const [startedGroup, setStartedGroup] = useState<ThreadGroup | null>(null);
@@ -208,12 +246,34 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
 
   const apply = async (target: ThreadGroup | null) => {
     setBusy(true);
+    // A thread may move away and back while another server is still saving.
+    const attempt = pendingThreadsAtom(
+      request.kind === "add" ? targets.map((thread) => ({ thread, conflict: true })) : [],
+    );
+    const release = appAtomRegistry.mount(attempt);
     const failed = await setGroups(targets.map((thread) => ({ thread, group: target })));
+    const duringSave = appAtomRegistry.get(attempt);
+    release();
     if (failed.length === 0) {
       close();
       return;
     }
-    setPendingThreads(failed.map((change) => change.thread));
+    if (request.kind === "add") {
+      setFailedThreads(
+        failed.map((failure) => {
+          const firstMove = duringSave[failure.index];
+          if (!failure.conflict || !firstMove || firstMove.conflict) return failure;
+          const { thread } = failure;
+          const current = serverThread((atom) => appAtomRegistry.get(atom), thread);
+          // Only a return to the submitted membership supersedes the first move.
+          return current &&
+            current.group?.id === thread.group?.id &&
+            current.group?.name === thread.group?.name
+            ? { thread, conflict: false }
+            : firstMove;
+        }),
+      );
+    }
     // Only a group some thread joined exists; a later failure keeps the first one recorded.
     if (
       request.kind === "add" &&
@@ -304,7 +364,7 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
                 {groups
                   .filter(
                     (g) =>
-                      request.threads.some((t) => t.group?.id !== g.id) &&
+                      pendingThreads.some((t) => t.group?.id !== g.id) &&
                       g.name.toLowerCase().includes((groupName ?? "").toLowerCase()),
                   )
                   .map((g) => (

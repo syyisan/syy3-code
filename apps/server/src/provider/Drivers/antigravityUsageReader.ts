@@ -262,9 +262,10 @@ class AntigravityDatabaseDecodeError extends Schema.TaggedError<AntigravityDatab
   }
 }
 
-/** Generation rows can hold megabytes of context; read one at a time to bound blocking statement.all(). */
-const GENERATION_PAGE_ROWS = 1;
-const STEP_PAGE_ROWS = 64;
+/** Bound each blocking read by rows and blob bytes; a row over the byte cap is read alone. */
+const HEADER_PAGE_ROWS = 256;
+const BATCH_ROWS = 64;
+const BATCH_BYTES = 512 * 1024;
 
 const readDatabase = Effect.fn("readDatabase")(function* (
   path: string,
@@ -288,41 +289,54 @@ const readDatabase = Effect.fn("readDatabase")(function* (
     if (!tables.has("gen_metadata") && !tables.has("steps")) return null;
     // Seek by rowid regardless of indexes; idx normally aliases rowid, but sort for layouts where it does not.
     const readMetadata = Effect.fnUntraced(function* (
-      query: string,
-      pageRows: number,
+      table: "gen_metadata" | "steps",
+      column: "data" | "metadata",
       step: boolean,
     ) {
       const entries: Array<{ idx: number; entry: Metadata }> = [];
       let after = -Infinity;
       while (true) {
-        const rows = yield* sql
-          .unsafe<{
-            readonly row_id: number;
-            readonly idx: unknown;
-            readonly data: unknown;
-          }>(query, [after, pageRows])
+        // octet_length() reads only the record header, so sizing a page never loads its blobs.
+        const headers = yield* sql
+          .unsafe<{ readonly row_id: number; readonly bytes: number | null }>(
+            `SELECT rowid AS row_id, octet_length(${column}) AS bytes FROM ${table}
+             WHERE rowid > ? ORDER BY rowid LIMIT ?`,
+            [after, HEADER_PAGE_ROWS],
+          )
           .pipe(Effect.withTracerEnabled(false));
-        for (const row of rows) {
-          // Filter outside SQL to bound scans to one page, including rows without metadata.
-          if (step && row.data === null) continue;
-          const idx = row.idx;
-          if (typeof idx !== "number") {
-            return yield* new AntigravityDatabaseDecodeError({ path });
-          }
-          entries.push({ idx, entry: yield* decode(() => metadata(blob(row.data), step)) });
+        for (let start = 0; start < headers.length;) {
+          let end = start;
+          let bytes = 0;
+          do bytes += headers[end++]!.bytes ?? 0;
+          while (
+            end < headers.length &&
+            end - start < BATCH_ROWS &&
+            bytes + (headers[end]!.bytes ?? 0) <= BATCH_BYTES
+          );
+          const rows = yield* sql
+            .unsafe<{ readonly idx: unknown; readonly data: unknown }>(
+              `SELECT idx, ${column} AS data FROM ${table}
+               WHERE rowid BETWEEN ? AND ? ORDER BY rowid`,
+              [headers[start]!.row_id, headers[end - 1]!.row_id],
+            )
+            .pipe(Effect.withTracerEnabled(false));
+          yield* decode(() => {
+            for (const { idx, data } of rows) {
+              if (step && data === null) continue;
+              if (typeof idx !== "number") throw new Error("Invalid Antigravity metadata idx");
+              entries.push({ idx, entry: metadata(blob(data), step) });
+            }
+          });
+          start = end;
+          yield* Effect.yieldNow;
         }
-        if (rows.length < pageRows) break;
-        after = rows[rows.length - 1]!.row_id;
-        yield* Effect.yieldNow;
+        if (headers.length < HEADER_PAGE_ROWS) break;
+        after = headers[headers.length - 1]!.row_id;
       }
       return entries.sort((a, b) => a.idx - b.idx);
     });
     const generations = tables.has("gen_metadata")
-      ? yield* readMetadata(
-          "SELECT rowid AS row_id, idx, data FROM gen_metadata WHERE rowid > ? ORDER BY rowid LIMIT ?",
-          GENERATION_PAGE_ROWS,
-          false,
-        )
+      ? yield* readMetadata("gen_metadata", "data", false)
       : [];
     let trajectoryTimestamp: number | null = null;
     if (tables.has("trajectory_metadata_blob")) {
@@ -334,13 +348,7 @@ const readDatabase = Effect.fn("readDatabase")(function* (
         );
       }
     }
-    const steps = tables.has("steps")
-      ? yield* readMetadata(
-          "SELECT rowid AS row_id, idx, metadata AS data FROM steps WHERE rowid > ? ORDER BY rowid LIMIT ?",
-          STEP_PAGE_ROWS,
-          true,
-        )
-      : [];
+    const steps = tables.has("steps") ? yield* readMetadata("steps", "metadata", true) : [];
     return yield* decode(() => {
       const models = new Map<number, string | null>();
       for (const { entry } of [...generations, ...steps]) {

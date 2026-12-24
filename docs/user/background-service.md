@@ -147,11 +147,13 @@ the protection is in place, and `syy3code service protect --undo` removes it.
 When the host is in trouble, the sidebar (or a pill at the bottom of the thread
 list on mobile) says so: **Low on memory** (this can happen before
 memory runs out), **Almost out of disk space** (where syy3code keeps its data and
-worktrees), or **Machine overloaded** (work waiting for a CPU or for the disk).
+worktrees), **Machine overloaded** (work waiting for a CPU), or **Disk I/O waits**
+(some tasks are waiting for disk reads or writes).
 A machine that is merely busy shows nothing. With several machines in trouble,
 one notice covers them all. On Linux the warning names the agents using the most
 memory or CPU, and you can force stop one there to free the machine for the
-rest. Their threads also show a warning icon in the thread list.
+rest. If the machine is linked to another one and the thread is idle, **Move**
+lets you pick a machine to continue it on. Nothing moves until you confirm. Their threads also show a warning icon in the thread list.
 
 You can hide the notice until the problem clears, for an hour, or until tomorrow
 (on mobile, swipe the pill away to hide it until the problem clears). Hiding

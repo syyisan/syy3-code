@@ -39,10 +39,12 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
 
     const statuses: EnvironmentUsageStatus[] = [];
     for (const [environmentId, presentation] of presentations) {
-      const isConnected = presentation.connection.phase === "connected";
+      const phase = presentation.connection.phase;
+      const isConnected = phase === "connected";
+      const isDisconnected = !isConnected && phase !== "connecting" && phase !== "reconnecting";
       const sessionResult = get(environmentSession.sessionStateAtom(environmentId));
       const access = resolveUsageAccess({
-        connectionPhase: presentation.connection.phase,
+        connectionPhase: phase,
         session: AsyncResult.getOrElse(sessionResult, () => null),
         hasSessionError: sessionResult._tag === "Failure",
       });
@@ -74,8 +76,12 @@ const usageByWindowAtom = Atom.family((windowKey: string) =>
         isPending: result.waiting,
         canReadDiagnostics: true,
         isConnected,
-        error:
-          result._tag === "Failure" ? m(msg("This environment could not report usage.")) : null,
+        // The query answers from its saved copy while disconnected, so the total needs a warning.
+        error: isDisconnected
+          ? m(msg("This environment is not connected."))
+          : result._tag === "Failure"
+            ? m(msg("This environment could not report usage."))
+            : null,
         summary,
       });
     }

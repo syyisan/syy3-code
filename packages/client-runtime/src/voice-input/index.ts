@@ -28,7 +28,9 @@ export {
   removeEnvironmentSpeechModel,
   selectEnvironmentSpeechModel,
   speechModelDownloadErrorDetail,
+  prewarmEnvironmentSpeech,
   transcribeEnvironmentPcm,
+  unloadEnvironmentSpeechModel,
   updateEnvironmentSpeechAcceleration,
   updateEnvironmentSpeechModelUnloadTimeout,
 } from "./environment.ts";

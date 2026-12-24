@@ -3,6 +3,7 @@ import {
   type EnvironmentId,
   isMovedThreadId,
   linkOriginIsFenced,
+  ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
   type OrchestratorMcpFailure,
   ThreadHandoffError,
   type OrchestrationV2AppThread,
@@ -1181,13 +1182,8 @@ const make = Effect.gen(function* () {
         projectHint,
       );
       const handoffId = (yield* random.uuidV4()).replaceAll("-", "");
-      const busy = records.runs.some(
-        (run) =>
-          run.status === "running" ||
-          run.status === "starting" ||
-          run.status === "waiting" ||
-          run.status === "queued" ||
-          run.status === "preparing",
+      const busy = records.runs.some((run) =>
+        ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES.some((status) => status === run.status),
       );
       const base = {
         handoffId,
@@ -1370,18 +1366,11 @@ const make = Effect.gen(function* () {
   const start_: ThreadHandoff["Service"]["start_"] = () =>
     forkParked(
       Effect.gen(function* () {
-        const snapshot = yield* projections.getShellSnapshot().pipe(Effect.option);
+        const snapshot = yield* projections.getPendingHandoffSnapshot().pipe(Effect.option);
         // Moves a restart cut short, or that were waiting for a turn that ended meanwhile.
         yield* Effect.forEach(
-          Option.match(snapshot, {
-            onNone: () => [],
-            onSome: (shells) =>
-              shells.threads.filter(
-                (shell) =>
-                  shell.handoff?.state === "pending" || shell.handoff?.state === "departing",
-              ),
-          }),
-          (shell) => settle(shell.id).pipe(Effect.forkIn(handoffs)),
+          Option.getOrUndefined(snapshot)?.threadIds ?? [],
+          (threadId) => settle(threadId).pipe(Effect.forkIn(handoffs)),
           { discard: true },
         );
         // Turns that ended from the snapshot on, during that sweep included, still settle.

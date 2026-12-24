@@ -7,6 +7,7 @@ import {
   hideHostPressure,
   shownHostPressureKinds,
 } from "@t3tools/client-runtime/host-pressure-dismissals";
+import { hostReportsMoveBlockers, threadCanMoveNow } from "@t3tools/client-runtime/state/peerLinks";
 import {
   type EnvironmentId,
   HOST_PRESSURE_KINDS,
@@ -25,11 +26,14 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { APP_BASE_NAME } from "~/branding";
 import { formatBytes } from "../../lib/formatBytes";
 import { useQuietThreadShell, useServerConfigs } from "../../state/entities";
+import { peerLinkEnvironment } from "../../state/peerLinks";
 import { environmentHostPressureAtom, environmentPresentations } from "../../state/presentation";
+import { useEnvironmentQuery } from "../../state/query";
+import { canMoveThreadsAtom, openThreadHandoffDialog } from "../../state/threadHandoff";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { useForceStopThread } from "../chat/useForceStopThread";
 import { Button, InlineButton } from "../ui/button";
-import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
+import { Popover, PopoverClose, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 type GT = ReturnType<typeof useGT>;
@@ -139,21 +143,19 @@ export const SidebarHostPressureWarning = memo(function SidebarHostPressureWarni
   );
 });
 
-/** Overload covers both CPU and storage stalls, which share one title. */
-const titleGroup = (kind: HostPressureKind) => (kind === "io" ? "cpu" : kind);
-const startsTitleGroup = (kinds: ReadonlyArray<HostPressureKind>, index: number) =>
-  index === 0 || titleGroup(kinds[index]!) !== titleGroup(kinds[index - 1]!);
-
 function machinesTitle(gt: GT, strained: ReadonlyArray<Strained>): string {
   const count = strained.length;
-  const groups = new Set(strained.map((entry) => titleGroup(entry.kinds[0]!)));
-  if (groups.size > 1) return gt("{count} machines need attention", { count });
-  switch ([...groups][0]!) {
+  const kind = strained[0]!.kinds[0]!;
+  if (strained.some((entry) => entry.kinds[0] !== kind))
+    return gt("{count} machines need attention", { count });
+  switch (kind) {
     case "memory":
       return gt("{count} machines are low on memory", { count });
     case "disk":
       return gt("{count} machines are almost out of disk space", { count });
-    default:
+    case "io":
+      return gt("{count} machines have disk I/O waits", { count });
+    case "cpu":
       return gt("{count} machines are overloaded", { count });
   }
 }
@@ -166,8 +168,9 @@ function kindTitle(gt: GT, kind: HostPressureKind, name: string | null): string 
       return name === null
         ? gt("Almost out of disk space")
         : gt("{name} is almost out of disk space", { name });
-    case "cpu":
     case "io":
+      return name === null ? gt("Disk I/O waits") : gt("Disk I/O waits on {name}", { name });
+    case "cpu":
       return name === null ? gt("Machine overloaded") : gt("{name} is overloaded", { name });
   }
 }
@@ -187,9 +190,9 @@ function kindExplanation(gt: GT, kind: HostPressureKind, pressure: HostPressure 
             { free: formatBytes(pressure.diskFreeBytes), appName: APP_BASE_NAME },
           );
     case "cpu":
-      return gt("Work waits for a free CPU most of the time, so agents and builds run slowly.");
+      return gt("Some tasks are waiting for a free CPU.");
     case "io":
-      return gt("Work waits on disk reads and writes most of the time, so agents run slowly.");
+      return gt("Some tasks are waiting for disk reads or writes.");
   }
 }
 
@@ -201,9 +204,7 @@ function KindExplanations(props: {
   const gt = useGT();
   return props.kinds.map((kind, index) => (
     <div key={kind} className={index === 0 ? undefined : "mt-3"}>
-      {startsTitleGroup(props.kinds, index) ? (
-        <PopoverTitle>{kindTitle(gt, kind, props.machineName)}</PopoverTitle>
-      ) : null}
+      <PopoverTitle>{kindTitle(gt, kind, props.machineName)}</PopoverTitle>
       <p className="mt-1 max-w-64 text-2xs text-muted-foreground">
         {kindExplanation(gt, kind, props.pressure)}
       </p>
@@ -225,7 +226,7 @@ function MachinesDetails(props: { readonly strained: ReadonlyArray<Strained> }) 
           <p className="truncate text-xs font-medium">{entry.label}</p>
           {kinds.length > 1 ? (
             <p className="mt-0.5 text-2xs text-muted-foreground">
-              {[...new Set(entry.kinds.map((kind) => kindTitle(gt, kind, null)))].join(" · ")}
+              {entry.kinds.map((kind) => kindTitle(gt, kind, null)).join(" · ")}
             </p>
           ) : null}
           <AgentList environmentId={entry.environmentId} pressure={entry.pressure} />
@@ -277,6 +278,19 @@ function HostPressureAgentRow(props: {
   const threadRef = threadId === null ? null : scopeThreadRef(props.environmentId, threadId);
   const thread = useQuietThreadShell(threadRef);
   const forceStop = useForceStopThread(props.environmentId);
+  const reportsBlockers = hostReportsMoveBlockers(useServerConfigs().get(props.environmentId));
+  const threadCanMove =
+    useAtomValue(canMoveThreadsAtom(props.environmentId)) &&
+    reportsBlockers &&
+    thread !== null &&
+    threadCanMoveNow(thread);
+  // Rows mount only while the notice is open, so nothing is asked in the background.
+  const links = useEnvironmentQuery(
+    threadCanMove
+      ? peerLinkEnvironment.names({ environmentId: props.environmentId, input: {} })
+      : null,
+  );
+  const canMove = threadCanMove && (links.data?.links.length ?? 0) > 0;
   const name =
     thread?.title ??
     (threadId === null ? gt("{agent} (shared)", { agent: props.agent.agent }) : props.agent.agent);
@@ -301,6 +315,14 @@ function HostPressureAgentRow(props: {
       <span className="shrink-0 text-muted-foreground tabular-nums">
         {hostPressureAgentUsage(gt, props.agent, props.rankedBy)}
       </span>
+      {threadRef !== null && canMove ? (
+        <PopoverClose
+          render={<InlineButton tone="muted" />}
+          onClick={() => openThreadHandoffDialog(threadRef)}
+        >
+          <T>Move</T>
+        </PopoverClose>
+      ) : null}
       {threadId !== null && forceStop.canForceStop ? (
         <InlineButton
           tone="muted"

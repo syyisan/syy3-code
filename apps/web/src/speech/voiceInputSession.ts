@@ -544,17 +544,26 @@ export function useVoiceInputSessionSnapshot(
   );
 }
 
-export function useVoiceInputSessionActivity(
+/** The live text of the recording `ownerKey` holds; microphone levels do not re-render its reader. */
+export function useVoiceInputSessionPreview(
   session: VoiceInputSession | null,
-  ownerKey: string | null,
-): VoiceInputSessionActivity {
-  // Activity changes many times a second, so only the owning editor reads it.
+  ownerKey: string,
+): SpeechStreamText | null {
   const owns = useSyncExternalStore(
     session?.subscribe ?? noSubscription,
-    () => session !== null && ownerKey !== null && session.ownerKey === ownerKey,
+    () => session !== null && session.ownerKey === ownerKey,
   );
   return useSyncExternalStore(owns && session ? session.subscribeActivity : noSubscription, () =>
-    owns && session ? session.getActivity() : SILENT_ACTIVITY,
+    owns && session ? session.getActivity().preview : null,
+  );
+}
+
+export type VoiceLevelSource = Pick<VoiceInputSession, "subscribeActivity" | "getActivity">;
+
+/** Re-renders its component about 20 times a second, so only the part that draws the level reads it. */
+export function useVoiceLevel(source: VoiceLevelSource | null): number {
+  return useSyncExternalStore(source?.subscribeActivity ?? noSubscription, () =>
+    source ? source.getActivity().level : 0,
   );
 }
 

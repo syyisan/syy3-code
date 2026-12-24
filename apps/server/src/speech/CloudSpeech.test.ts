@@ -244,3 +244,104 @@ it.effect.each([
     expect((yield* Fiber.await(job))._tag).toBe(outcome);
   }),
 );
+
+it.effect("records only the status and error identifiers of a failed transcription", () =>
+  Effect.gen(function* () {
+    const upstream = vi.fn<typeof fetch>();
+    const service = yield* CloudSpeech.CloudSpeech.pipe(
+      Effect.provide(
+        CloudSpeech.layer.pipe(
+          Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+        ),
+      ),
+    );
+    yield* service.setKey("openai", Redacted.make("openai-key"));
+    const failure = Effect.flip(
+      service
+        .transcribe("openai", new Uint8Array(new Float32Array([0, 0.5]).buffer), {
+          ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+          speechLanguage: "en",
+        })
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream)),
+    );
+    upstream.mockRejectedValueOnce(new TypeError("fetch failed"));
+    expect((yield* failure).cause).toEqual(new TypeError("fetch failed"));
+    for (const [response, cause] of [
+      [new Response("upstream overloaded", { status: 500 }), "HTTP 500"],
+      [
+        Response.json(
+          {
+            error: {
+              message: "Incorrect API key provided: sk-secret. Keyword Kestrel rejected.",
+              type: "invalid_request_error",
+              param: "Kestrel",
+              code: "invalid_api_key",
+            },
+          },
+          { status: 401 },
+        ),
+        "HTTP 401 invalid_api_key invalid_request_error",
+      ],
+      [
+        Response.json({ code: "Key sk-secret is blocked", error: "Kestrel" }, { status: 403 }),
+        "HTTP 403",
+      ],
+      [
+        Response.json({ error: { code: 429, message: "Kestrel" } }, { status: 429 }),
+        "HTTP 429 429",
+      ],
+      [Response.json({ transcript: "hello" }), "HTTP 200 with an unreadable transcription"],
+      [new Response("hello"), "HTTP 200 with an unreadable transcription"],
+    ] as const) {
+      upstream.mockResolvedValueOnce(response);
+      expect((yield* failure).cause).toEqual(new Error(cause));
+    }
+  }),
+);
+
+it.effect("keeps the status-specific reason when the provider's error body stalls", () =>
+  Effect.gen(function* () {
+    let bodyRead!: () => void;
+    const reading = new Promise<void>((resolve) => (bodyRead = resolve));
+    let sent!: () => void;
+    const sending = new Promise<void>((resolve) => (sent = resolve));
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const upstream = vi.fn<typeof fetch>(async () => {
+      sent();
+      await answered;
+      const body = new ReadableStream<Uint8Array>({
+        start: (controller) => controller.enqueue(new TextEncoder().encode('{"error":')),
+        pull: () => bodyRead(),
+      });
+      return new Response(body, { status: 429 });
+    });
+    const service = yield* CloudSpeech.CloudSpeech.pipe(
+      Effect.provide(
+        CloudSpeech.layer.pipe(
+          Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+        ),
+      ),
+    );
+    yield* service.setKey("openai", Redacted.make("openai-key"));
+    const fiber = yield* service
+      .transcribe("openai", new Uint8Array(new Float32Array([0, 0.5]).buffer), {
+        ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+        speechLanguage: "en",
+      })
+      .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream), Effect.flip, Effect.forkChild);
+    // Headers arrive just before the transcription deadline, then the body stalls.
+    yield* Effect.promise(() => sending);
+    yield* TestClock.adjust("119 seconds");
+    answer();
+    yield* Effect.promise(() => reading);
+    yield* TestClock.adjust("2 minutes");
+    const error = yield* Fiber.join(fiber);
+    expect(error).toMatchObject({ _tag: "CloudSpeechError", reason: "rate-limit" });
+    expect(error.cause).toBeDefined();
+  }),
+);

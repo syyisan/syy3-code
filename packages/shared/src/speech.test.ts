@@ -5,6 +5,7 @@ import {
   chooseSetupSpeechModel,
   recommendSpeechModels,
   decodeSpeechPcmRequest,
+  encodeSpeechPcm16,
   encodeSpeechPcmRequest,
   resolveSpeechVocabulary,
 } from "./speech.ts";
@@ -17,6 +18,11 @@ describe("speech PCM request framing", () => {
     const pool = new Uint8Array(body.length + 3);
     pool.set(body, 3);
     expect(decodeSpeechPcmRequest(pool.subarray(3))).toEqual({ pcm, options });
+  });
+
+  it("rounds and clamps Float32 to the PCM16 the live stream sends", () => {
+    const pcm16 = encodeSpeechPcm16(new Float32Array([0.5, -1, 2]));
+    expect([...new Int16Array(pcm16.buffer)]).toEqual([16384, -32768, 32767]);
   });
 
   it("accepts recordings from clients that predate silence filtering", () => {
@@ -37,6 +43,33 @@ describe("speech PCM request framing", () => {
       speechRemoveFillerWords: false,
       speechSilenceFiltering: true,
     });
+  });
+
+  it("widens 16-bit PCM, which a server that reads only Float32 rejects as oversized options", () => {
+    const s16le = new Uint8Array(new Int16Array([0, 16384, -32768]).buffer);
+    const body = encodeSpeechPcmRequest({ s16le }, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS);
+    expect(new DataView(body.buffer).getUint32(0, true)).toBeGreaterThan(SPEECH_MAX_OPTIONS_BYTES);
+    // The samples start on an even byte in one of these frames and an odd byte in the other.
+    const pool = new Uint8Array(body.length + 1);
+    pool.set(body, 1);
+    for (const frame of [body, pool.subarray(1)]) {
+      expect(decodeSpeechPcmRequest(frame).pcm).toEqual(
+        new Uint8Array(new Float32Array([0, 0.5, -1]).buffer),
+      );
+    }
+    expect(() => decodeSpeechPcmRequest(body.subarray(0, -1))).toThrow(
+      "Invalid 16-bit PCM audio length.",
+    );
+  });
+
+  it("bounds 16-bit PCM by the size it widens to", () => {
+    const options = DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS;
+    const float32 = encodeSpeechPcmRequest(new Uint8Array(8), options);
+    expect(decodeSpeechPcmRequest(float32, 8).pcm).toHaveLength(8);
+    const s16le = (bytes: number) =>
+      encodeSpeechPcmRequest({ s16le: new Uint8Array(bytes) }, options);
+    expect(decodeSpeechPcmRequest(s16le(4), 8).pcm).toHaveLength(8);
+    expect(() => decodeSpeechPcmRequest(s16le(6), 8)).toThrow("Speech audio is too long.");
   });
 
   it("rejects truncated frames, oversized option lengths and missing audio", () => {

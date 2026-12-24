@@ -167,8 +167,8 @@ it("retains all PCM until stop, retries batch audio, and captures preferences be
   options = { ...options, speechLanguage: "en" };
   await start;
   expect(controller.currentState.phase).toBe("recording");
-  microphone.feed(new Float32Array([0.1, 0.2]));
-  microphone.feed(new Float32Array([0.3]));
+  microphone.feed(new Float32Array([0.125, -0.25]));
+  microphone.feed(new Float32Array([0.5]));
   expect(requests).toHaveLength(0);
   const stop = controller.stop();
   await vi.waitFor(() => expect(microphone.stopTrack).toHaveBeenCalledOnce());
@@ -181,11 +181,7 @@ it("retains all PCM until stop, retries batch audio, and captures preferences be
   expect(commitDraft).toHaveBeenCalledWith("bonjour", { start: 7, end: 7 });
   expect(requests).toHaveLength(2);
   for (const request of requests) {
-    expect([...new Float32Array(request.pcm.slice().buffer)]).toEqual([
-      Math.fround(0.1),
-      Math.fround(0.2),
-      Math.fround(0.3),
-    ]);
+    expect([...new Float32Array(request.pcm.slice().buffer)]).toEqual([0.125, -0.25, 0.5]);
     expect(request.options.speechLanguage).toBe("fr");
   }
   expect(platform.recorder.uri).toBeNull();
@@ -280,8 +276,8 @@ it("streams the opening audio in order when the destination becomes ready during
   const transcription = await platform.transcriber.prepare({ signal: abort.signal });
   await platform.recorder.prepareToRecordAsync(abort.signal);
   platform.recorder.record();
-  const opening = new Float32Array([0.1]);
-  const continuing = new Float32Array([0.2]);
+  const opening = new Float32Array([0.125]);
+  const continuing = new Float32Array([0.25]);
   microphone.feed(opening);
   expect(feed).not.toHaveBeenCalled();
   ready.resolve();
@@ -523,3 +519,74 @@ it.each([
     );
   },
 );
+
+it("hands Apple Speech the recording as Float32 samples", async () => {
+  const transcribe = vi.fn(async (_input: { locale: string; pcm: Uint8Array }) => ({
+    ok: true,
+    value: "hello",
+  }));
+  using microphone = capture();
+  using _bridge = stubGlobal("desktopBridge", {
+    appleSpeech: { prepare: async () => ({ ok: true, value: "en-US" }), transcribe },
+  });
+  const platform = createAppleSpeechVoiceInputPlatform({
+    hasAudioConsent: () => true,
+    getTranscriptionOptions: () => DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+    getMicrophoneId: () => "",
+    onLevel() {},
+    onError() {},
+  });
+  const abort = new AbortController();
+  using _cleanup = { [Symbol.dispose]: () => platform.cancelRecording() };
+  const transcription = await platform.transcriber.prepare({ signal: abort.signal });
+  await platform.recorder.prepareToRecordAsync(abort.signal);
+  platform.recorder.record();
+  microphone.feed(new Float32Array([0.5, -1]));
+  await platform.recorder.stop();
+  const uri = platform.recorder.uri!;
+  await expect(transcription.transcribe(uri, { signal: abort.signal })).resolves.toBe("hello");
+  platform.deleteRecording(uri);
+  const [{ pcm }] = transcribe.mock.calls[0]!;
+  expect([...new Float32Array(pcm.slice().buffer)]).toEqual([0.5, -1]);
+});
+
+it.each([
+  ["moves a long recording out of the page's memory", true],
+  ["keeps a long recording for a destination that is still preparing", false],
+])("%s without losing any of it", async (_name, prepared) => {
+  using microphone = capture();
+  const ready = Promise.withResolvers<void>();
+  if (prepared) ready.resolve();
+  const live: number[] = [];
+  const platform = createBrowserPcmCapture(
+    { getMicrophoneId: () => "", onLevel() {}, onError() {} },
+    async () => {
+      await ready.promise;
+      return {
+        locale: "en",
+        streaming: { feed: (pcm) => live.push(pcm[0]!), finish: async () => "" },
+        transcribe: async () => "",
+      };
+    },
+  );
+  const abort = new AbortController();
+  using _cleanup = { [Symbol.dispose]: () => platform.cancelRecording() };
+  await platform.transcriber.prepare({ signal: abort.signal });
+  await platform.recorder.prepareToRecordAsync(abort.signal);
+  platform.recorder.record();
+  using blob = vi.spyOn(globalThis, "Blob");
+  const levels = Array.from({ length: 5 }, (_, index) => (index + 1) / 16);
+  for (const level of levels) microphone.feed(new Float32Array(400_000).fill(level));
+  // Each chunk is 25 seconds, so two of them fill a part.
+  expect(blob).toHaveBeenCalledTimes(prepared ? 2 : 0);
+  ready.resolve();
+  await vi.waitFor(() => expect(live).toEqual(levels));
+  await platform.recorder.stop();
+  const uri = platform.recorder.uri!;
+  const response = await fetch(uri);
+  const recorded = new Int16Array(await response.arrayBuffer());
+  platform.deleteRecording(uri);
+  expect(recorded).toHaveLength(2_000_000);
+  expect(levels.map((_, index) => recorded[index * 400_000]! / 32768)).toEqual(levels);
+  expect(recorded.at(-1)! / 32768).toBe(levels.at(-1));
+});

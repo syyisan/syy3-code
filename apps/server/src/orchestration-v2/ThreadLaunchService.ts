@@ -164,6 +164,8 @@ type PreparationInput = Pick<
   readonly reusedWorktree?: { readonly baseRef: string };
   /** Set when an agent asked for this run, with the thread it asked from if it has one. */
   readonly askedByAgent?: { readonly threadId: ThreadId | undefined };
+  /** A linked environment's delegated task: its worktree starts from that commit or fails. */
+  readonly exactCommit?: boolean;
 };
 
 export interface ThreadLaunchPreparationInput {
@@ -207,6 +209,9 @@ export class ThreadLaunchError extends Schema.TaggedError<ThreadLaunchError>()(
   }
 }
 
+/** The caller waits on this fetch, and its MCP client may give up after a minute. */
+const EXACT_COMMIT_FETCH_TIMEOUT = Duration.seconds(45);
+
 export class ThreadLaunchBaseRefError extends Schema.TaggedError<ThreadLaunchBaseRefError>()(
   "ThreadLaunchBaseRefError",
   {
@@ -214,10 +219,14 @@ export class ThreadLaunchBaseRefError extends Schema.TaggedError<ThreadLaunchBas
     projectTitle: Schema.String,
     workspaceRoot: Schema.String,
     baseRef: Schema.String,
+    /** A remote did not answer in time, so it may still have the commit. */
+    fetchTimedOut: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
+    if (this.fetchTimedOut === true)
+      return `Commit "${this.baseRef}" is not in project "${this.projectTitle}" (${this.workspaceRoot}), and fetching its remotes timed out.`;
     return `Base ref "${this.baseRef}" does not resolve to a commit in project "${this.projectTitle}" (${this.workspaceRoot}).`;
   }
 }
@@ -271,6 +280,37 @@ export class ThreadLaunchNotRepositoryError extends Schema.TaggedError<ThreadLau
   }
 }
 
+/** Repositories inside the project cannot start from the commit a delegated worktree must. */
+export class ThreadLaunchNestedRepositoriesError extends Schema.TaggedError<ThreadLaunchNestedRepositoriesError>()(
+  "ThreadLaunchNestedRepositoriesError",
+  {
+    projectId: ProjectId,
+    projectTitle: Schema.String,
+    workspaceRoot: Schema.String,
+    repositoryCount: Schema.Number,
+  },
+) {
+  override get message(): string {
+    return `Project "${this.projectTitle}" (${this.workspaceRoot}) holds other Git repositories (${this.repositoryCount}), which a worktree would start from their own default branches or leave out.`;
+  }
+}
+
+/** Null when every repository in the worktree starts from the one commit it is given. */
+const nestedRepositories = (
+  project: { readonly id: ProjectId; readonly title: string; readonly workspaceRoot: string },
+  plan: TaskFolders.TaskFolderPlan | null,
+) =>
+  plan !== null &&
+  (plan.repositories.length > 0 ||
+    plan.trackedRepositories.length > TASK_FOLDER_DEFAULT_REPOSITORIES_MAX)
+    ? new ThreadLaunchNestedRepositoriesError({
+        projectId: project.id,
+        projectTitle: project.title,
+        workspaceRoot: project.workspaceRoot,
+        repositoryCount: plan.trackedRepositories.length,
+      })
+    : null;
+
 export class ThreadLaunchService extends Context.Service<
   ThreadLaunchService,
   {
@@ -285,6 +325,12 @@ export class ThreadLaunchService extends Context.Service<
       input: Pick<ThreadLaunchInput, "projectId" | "workspaceStrategy"> & {
         /** Skips the check when this launch was already accepted, so its retry replays. */
         readonly commandId?: CommandId;
+        /**
+         * The base is a commit of another machine's checkout, and the worktree may start nowhere
+         * else: a commit missing here is fetched, and a project that would start from its own
+         * default branch, or without a worktree, or that holds repositories which would, is refused.
+         */
+        readonly exactCommit?: boolean;
       },
     ) => Effect.Effect<
       void,
@@ -292,6 +338,7 @@ export class ThreadLaunchService extends Context.Service<
       | ThreadLaunchBranchExistsError
       | ThreadLaunchBranchConflictError
       | ThreadLaunchNotRepositoryError
+      | ThreadLaunchNestedRepositoriesError
       | TaskFolderError
     >;
     /** True only when the project's folder is known not to be a Git repository. */
@@ -616,18 +663,32 @@ const make = Effect.gen(function* () {
       ],
       { concurrency: "unbounded" },
     );
+    const exactCommit = input.exactCommit === true;
     // launch() turns a Scratch worktree request into a root launch.
-    if (isScratch) return;
+    if (isScratch && !exactCommit) return;
     if (Option.isSome(receipt) && receipt.value.status === "accepted") return;
     const project = Option.getOrUndefined(projectOption);
     if (project === undefined) return;
     const cwd = project.workspaceRoot;
+    const notRepository = new ThreadLaunchNotRepositoryError({
+      projectId: project.id,
+      projectTitle: project.title,
+      workspaceRoot: cwd,
+    });
+    if (isScratch) return yield* notRepository;
     const taskPlan = yield* taskFolders.plan({
       projectId: project.id,
       repositories: strategy.repositories,
     });
     // Each repository of a plain project folder starts from its own default branch.
-    if (taskPlan !== null && !taskPlan.projectIsRepository) return;
+    if (taskPlan !== null && !taskPlan.projectIsRepository) {
+      if (exactCommit) return yield* notRepository;
+      return;
+    }
+    if (exactCommit) {
+      const nested = nestedRepositories(project, taskPlan);
+      if (nested !== null) return yield* nested;
+    }
     const { baseRef, branch } = strategy;
     // Errors keep their order below: missing repository, then base ref, then branch exists or conflicts.
     const [repositoryRoot, hasBaseCommit, localBranches] = yield* Effect.all(
@@ -638,7 +699,11 @@ const make = Effect.gen(function* () {
           ? Effect.succeed(true)
           : // `git worktree add` reads `-` as the previous checkout.
             git
-              .hasCommit({ cwd, refName: baseRef === "-" ? "@{-1}" : baseRef })
+              .hasCommit({
+                cwd,
+                refName: baseRef === "-" ? "@{-1}" : baseRef,
+                ...(exactCommit ? { localOnly: true } : {}),
+              })
               .pipe(Effect.orElseSucceed(() => true)),
         branch !== undefined
           ? git
@@ -648,12 +713,23 @@ const make = Effect.gen(function* () {
       ],
       { concurrency: "unbounded" },
     );
-    if (repositoryRoot === null)
-      return yield* new ThreadLaunchNotRepositoryError({
-        projectId: project.id,
-        projectTitle: project.title,
-        workspaceRoot: cwd,
-      });
+    if (repositoryRoot === null) return yield* notRepository;
+    if (exactCommit) {
+      // A name such as `HEAD` would resolve here to this machine's own commit.
+      const found = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(baseRef)
+        ? yield* git
+            .ensureCommit({ cwd, commitSha: baseRef, timeout: EXACT_COMMIT_FETCH_TIMEOUT })
+            .pipe(Effect.orElseSucceed(() => "missing" as const))
+        : "missing";
+      if (found !== "present")
+        return yield* new ThreadLaunchBaseRefError({
+          projectId: project.id,
+          projectTitle: project.title,
+          workspaceRoot: cwd,
+          baseRef,
+          ...(found === "timed-out" ? { fetchTimedOut: true } : {}),
+        });
+    }
     const resolvesIn = Effect.fnUntraced(function* (repository: string) {
       if (strategy.startFromOrigin === true) {
         const remote = yield* git.resolveWorktreeBaseRemote({ cwd: repository, refName: baseRef });
@@ -670,7 +746,9 @@ const make = Effect.gen(function* () {
       return !(yield* git.hasCommit({ cwd: repository, refName: "HEAD" }));
     });
     let baseResolves =
-      hasBaseCommit || (yield* resolvesIn(cwd).pipe(Effect.orElseSucceed(() => true)));
+      exactCommit ||
+      hasBaseCommit ||
+      (yield* resolvesIn(cwd).pipe(Effect.orElseSucceed(() => true)));
     // A selected repository with the base starts there; the project folder falls back to its default branch.
     for (const repository of taskPlan?.repositories ?? []) {
       if (baseResolves) break;
@@ -940,6 +1018,12 @@ const make = Effect.gen(function* () {
             discoveredOptional: input.workspaceStrategy.discoveredOptional,
           })
           .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+        const exactCommit = input.exactCommit === true;
+        if (exactCommit) {
+          const nested = nestedRepositories(project, taskPlan);
+          if (nested !== null)
+            return yield* mapError(input, "provision-worktree", threadId)(nested.message);
+        }
         // A plain project folder has no branch of its own to fetch or start from.
         const projectIsRepository = taskPlan === null || taskPlan.projectIsRepository;
         if (runId !== null) {
@@ -994,8 +1078,17 @@ const make = Effect.gen(function* () {
               cwd: project.workspaceRoot,
               // `git worktree add` reads `-` as the previous checkout.
               refName: startRef === "-" ? "@{-1}" : startRef,
+              ...(exactCommit ? { localOnly: true } : {}),
             })
             .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId))));
+        if (!recordedBaseResolves && exactCommit)
+          return yield* mapError(
+            input,
+            "provision-worktree",
+            threadId,
+          )(
+            `Commit "${startRef}" is no longer in project "${project.title}" (${project.workspaceRoot}).`,
+          );
         if (!recordedBaseResolves) {
           const remoteName =
             remote?.remoteName ??
@@ -2056,6 +2149,7 @@ const make = Effect.gen(function* () {
                 ...(committedThread.linkOrigin === undefined
                   ? {}
                   : { linkOrigin: committedThread.linkOrigin }),
+                ...(committedThread.delegatedFrom == null ? {} : { exactCommit: true }),
               },
               threadId,
               runId,
@@ -2169,6 +2263,7 @@ const make = Effect.gen(function* () {
         projectId: thread.projectId,
         workspaceStrategy: reuse?.strategy ?? workspacePreparation,
         ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
+        ...(thread.delegatedFrom == null ? {} : { exactCommit: true }),
         ...askedByAgent(thread, message),
         ...(reuse === null ? {} : { reusedWorktree: reuse.reusedWorktree }),
         ...(message === undefined

@@ -71,6 +71,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import { providerTurnCapabilities } from "./CommandPolicy.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { projectedRowEncodedBytes } from "./threadHistoryPaging.ts";
@@ -78,7 +79,7 @@ import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
-import { projectTurnItemForDetail } from "./WireProjection.ts";
+import { isToolOutputExpired, projectTurnItemForDetail } from "./WireProjection.ts";
 import {
   cancelledBeforeStart,
   carriesAwaitedWorkOf,
@@ -217,6 +218,8 @@ export interface ThreadManagementWaitInput {
    * its agent waits to be woken, and submit it from a later turn.
    */
   readonly untilOutput?: boolean;
+  /** Return as soon as the run leaves the queue: it started, or Send now moved its message. */
+  readonly untilStarted?: boolean;
 }
 
 export interface ThreadManagementWaitResult {
@@ -478,6 +481,7 @@ export interface ThreadManagementServiceShape {
   readonly getThreadRecords: Orchestrator.OrchestratorV2["Service"]["getThreadRecords"];
   readonly getWorkspaceMoveBlocker: Orchestrator.OrchestratorV2["Service"]["getWorkspaceMoveBlocker"];
   readonly hasUnsettledCheckpointCapture: Orchestrator.OrchestratorV2["Service"]["hasUnsettledCheckpointCapture"];
+  readonly hasUnreadSteer: Orchestrator.OrchestratorV2["Service"]["hasUnreadSteer"];
   readonly awaitActiveSteerDelivery: Orchestrator.OrchestratorV2["Service"]["awaitActiveSteerDelivery"];
   readonly getThreadProjection: (
     threadId: ThreadId,
@@ -537,6 +541,18 @@ export interface ThreadManagementServiceShape {
   readonly sendToThread: (
     input: ThreadManagementSendInput,
   ) => Effect.Effect<ThreadManagementSendResult, ThreadManagementFailure>;
+  /**
+   * Send now for a scheduled task's queued run: moves its message into the running turn only
+   * when it steers that turn as is. False, or a refused dispatch, leaves the message queued.
+   */
+  readonly steerQueuedRun: (input: {
+    readonly threadId: ThreadId;
+    readonly commandId: CommandId;
+    readonly queuedRunId: RunId;
+  }) => Effect.Effect<
+    boolean,
+    Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
+  >;
   /** Stores what the thread's running turn returns, once it fits the schema that turn declared. */
   readonly submitRunOutput: (input: {
     readonly threadId: ThreadId;
@@ -820,7 +836,12 @@ const make = Effect.gen(function* () {
         threadId: projection.thread.id,
         title: projection.thread.title,
         updatedAt: projection.updatedAt,
-        items: projection.visibleTurnItems,
+        // An agent reads these rows as a file, so what they say changes only with an eval.
+        items: projection.visibleTurnItems.map((row) => {
+          if (row.item.type !== "dynamic_tool" || !row.item.outputExpired) return row;
+          const { outputExpired: _, ...item } = row.item;
+          return { ...row, item };
+        }),
       };
       let sizeBytes = Buffer.byteLength(
         threadTranscriptHeader(yield* environment.getEnvironmentId, transcript),
@@ -1106,6 +1127,42 @@ const make = Effect.gen(function* () {
     return { dispatch: dispatched, projection, message, run, turnItem, delivery };
   });
 
+  const steerQueuedRun: ThreadManagementServiceShape["steerQueuedRun"] = Effect.fn(
+    "ThreadManagementService.steerQueuedRun",
+  )(function* (input) {
+    const target = yield* orchestrator.getThreadRecords(input.threadId, [
+      "runs",
+      "providerTurns",
+      "runtimeRequests",
+      "providerThreads",
+      "providerSessions",
+    ]);
+    const steerableRun = latestSteerableRun(target);
+    // Early exits only; the orchestrator decides again under the thread lock.
+    if (steerableRun === undefined) return false;
+    const turns = providerTurnCapabilities(target, steerableRun);
+    if (
+      turns?.supportsActiveSteering !== true ||
+      turns.activeSteeringInterruptsTools === true ||
+      target.runtimeRequests.some((request) => request.status === "pending") ||
+      !(yield* isProviderInstanceEnabledForProject({
+        projectId: target.thread.projectId,
+        instanceId: steerableRun.providerInstanceId,
+      }))
+    ) {
+      return false;
+    }
+    yield* dispatch({
+      type: "queued-message.promote-to-steer",
+      commandId: input.commandId,
+      threadId: input.threadId,
+      queuedRunId: input.queuedRunId,
+      targetRunId: steerableRun.id,
+      unattended: true,
+    });
+    return true;
+  });
+
   const submitRunOutput: ThreadManagementServiceShape["submitRunOutput"] = Effect.fn(
     "ThreadManagementService.submitRunOutput",
   )(function* (input) {
@@ -1255,6 +1312,9 @@ const make = Effect.gen(function* () {
       }
       targetRunId = current.id;
       const run = latestRestartContinuation(chain, current);
+      if (input.untilStarted === true && run.status !== "queued") {
+        return { run, held: false, settled: true };
+      }
       const terminal = isTerminalRunStatus(run.status);
       const pending = terminal && (yield* orchestrator.restartContinuationPending(run));
       if (pending) watchContinuation(run);
@@ -2255,12 +2315,12 @@ const make = Effect.gen(function* () {
       ),
     );
     const stoppedChildThreadIds = new Set<ThreadId>();
-    for (const task of subagents) {
-      if (task.origin !== "app_owned") continue;
+    const appOwned = subagents.filter((task) => task.origin === "app_owned");
+    const stopTask = Effect.fnUntraced(function* (task: (typeof appOwned)[number]) {
       if (task.childThreadId === null) {
         // A task in a linked environment ends here; its follower then stops it there.
         // One with its result keeps it, but its thread there may run follow-up work.
-        if (task.remoteChild === undefined) continue;
+        if (task.remoteChild === undefined) return;
         const commandId = CommandId.make(`${input.commandId}:stop:${task.id}`);
         yield* (input.remoteDispatch ?? dispatch)(
           task.result === null
@@ -2290,11 +2350,11 @@ const make = Effect.gen(function* () {
             }).pipe(Effect.andThen(Effect.sync(() => failures.push(error)))),
           ),
         );
-        continue;
+        return;
       }
       const threadId = task.childThreadId;
       // Follow-up tasks reuse a child thread; walk its subtree only once.
-      if (stoppedChildThreadIds.has(threadId)) continue;
+      if (stoppedChildThreadIds.has(threadId)) return;
       stoppedChildThreadIds.add(threadId);
       yield* Effect.gen(function* () {
         let shouldStop = activeChildThreadIds.has(threadId);
@@ -2334,6 +2394,20 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.andThen(Effect.sync(() => failures.push(error)))),
         ),
       );
+    });
+    const isSettledChild = (task: (typeof appOwned)[number]) =>
+      task.childThreadId !== null && !activeChildThreadIds.has(task.childThreadId);
+    for (const task of appOwned) if (!isSettledChild(task)) yield* stopTask(task);
+    const settled = appOwned.filter(isSettledChild);
+    if (settled.length > 0) {
+      // A coordinator can have thousands of finished children; checking each one costs several
+      // reads. Listed after the stops above, which take a while and may start one of them.
+      const idleChildThreadIds = new Set(
+        yield* orchestrator.listIdleAppOwnedChildThreadIds(input.threadId),
+      );
+      for (const task of settled) {
+        if (!idleChildThreadIds.has(task.childThreadId!)) yield* stopTask(task);
+      }
     }
     if (failures[0] !== undefined) return yield* failures[0];
   });
@@ -2401,7 +2475,9 @@ const make = Effect.gen(function* () {
     getTurnItem: Effect.fn("ThreadManagementService.getTurnItem")(function (input) {
       return ensureProjectionTranscript(input.threadId).pipe(
         Effect.andThen(orchestrator.getTurnItem(input)),
-        Effect.map((item) => ({ item: item === null ? null : projectTurnItemForDetail(item) })),
+        Effect.map((item) => ({
+          item: item === null || isToolOutputExpired(item) ? null : projectTurnItemForDetail(item),
+        })),
       );
     }),
     getThreadRecords: Effect.fn("ThreadManagementService.getThreadRecords")(
@@ -2413,6 +2489,7 @@ const make = Effect.gen(function* () {
     ),
     getWorkspaceMoveBlocker: orchestrator.getWorkspaceMoveBlocker,
     hasUnsettledCheckpointCapture: orchestrator.hasUnsettledCheckpointCapture,
+    hasUnreadSteer: orchestrator.hasUnreadSteer,
     awaitActiveSteerDelivery: orchestrator.awaitActiveSteerDelivery,
     getThreadProjection,
     getCheckpointContext,
@@ -2441,6 +2518,7 @@ const make = Effect.gen(function* () {
     getThreadLinkMetadata: orchestrator.getThreadLinkMetadata,
     listProjectThreads,
     sendToThread,
+    steerQueuedRun,
     submitRunOutput,
     assertProviderInstanceEnabled,
     isProviderInstanceEnabledForProject,

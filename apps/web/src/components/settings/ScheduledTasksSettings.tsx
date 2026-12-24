@@ -3,6 +3,10 @@ import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels
 import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
 import { isServerConfigPending } from "@t3tools/client-runtime/state/shared-settings";
+import {
+  SCHEDULED_TASK_SEND_MODE_COPY,
+  SCHEDULED_TASK_SEND_MODES,
+} from "@t3tools/client-runtime/scheduled-task-send-mode";
 import { scheduledTaskDestinationRows } from "@t3tools/client-runtime/scheduled-task-destination";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AsyncResult } from "effect/reactivity";
@@ -28,6 +32,7 @@ import type {
   ProjectId,
   ScheduledTask,
   ScheduledTaskId,
+  ScheduledTaskSendMode,
   ScheduledTaskThreadMode,
   ScheduledTaskUpsertInput,
   ScheduledTaskWebhookDeliverySummary,
@@ -54,7 +59,7 @@ import {
   MIN_SCHEDULED_TASK_INTERVAL_MS,
   ProviderInstanceId,
   resolveEnvironmentMachineKind,
-  reportedScheduledRunStatus,
+  displayedScheduledRunStatus,
   scheduledTaskThreadMode,
 } from "@t3tools/contracts";
 import {
@@ -97,11 +102,15 @@ import { WorktreeBaseBranchPicker } from "../WorktreeBaseBranchPicker";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { PageEmptyState, PageEmptyTile, PageEmptyTiles } from "../PageEmptyState";
 import { ConnectionStatusDot, connectionPhaseDotClassName } from "../ConnectionStatusDot";
-import { AuthOrchestrationOperateScope, clampManagedRuntimeMode } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthTerminalOperateScope,
+  clampManagedRuntimeMode,
+} from "@t3tools/contracts";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { ManagedNotice } from "../ManagedPolicy";
-import { readEnvironmentScope } from "~/state/session";
+import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { EnvironmentRow, useEnvironmentTransportLabel } from "./EnvironmentRow";
 import { SettingsGroup } from "./SettingsGroup";
@@ -208,6 +217,7 @@ const EMPTY_DRAFT: DraftState = {
   threadId: "",
   savedThreadId: "",
   threadMode: "new_thread",
+  sendMode: "queue",
   workspaceMode: "worktree",
   baseRef: "",
   startFromOrigin: true,
@@ -215,6 +225,7 @@ const EMPTY_DRAFT: DraftState = {
   modelSelection: null,
   runtimeMode: "full-access",
   interactionMode: "default",
+  gateScript: "",
   signatureEnabled: false,
   ...WEBHOOK_SIGNATURE_DEFAULTS,
   signatureSecret: "",
@@ -368,14 +379,17 @@ function deliveryOutcomeVariant(outcome: string) {
   return "outline";
 }
 
-const RUN_STATUS_LABELS: Record<ScheduledTask["lastRunStatus"], string> = {
+type DisplayedRunStatus = ReturnType<typeof displayedScheduledRunStatus>;
+
+const RUN_STATUS_LABELS: Record<DisplayedRunStatus, string> = {
   never: msg("Never run"),
   running: msg("Running", { $context: "scheduled task run status" }),
+  queued: msg("Queued", { $context: "scheduled task run status" }),
   succeeded: msg("Succeeded"),
   failed: msg("Failed", { $context: "scheduled task run status" }),
 };
 
-function statusVariant(status: ScheduledTask["lastRunStatus"]) {
+function statusVariant(status: DisplayedRunStatus) {
   if (status === "failed") return "error";
   if (status === "succeeded") return "success";
   if (status === "running") return "info";
@@ -869,7 +883,7 @@ function ScheduledTaskRow({
   const [busy, setBusy] = useState(false);
   const [deliveriesOpen, setDeliveriesOpen] = useState(false);
   const isWebhook = task.schedule.type === "webhook";
-  const runStatus = reportedScheduledRunStatus(task);
+  const runStatus = displayedScheduledRunStatus(task);
   const toggle = useAtomCommand(serverEnvironment.setScheduledTaskEnabled, {
     label: "scheduled task enabled",
   });
@@ -1576,6 +1590,10 @@ function ScheduledTaskEditorForm({
     task?.schedule.type === "once";
   const offersThreadModes =
     environment?.serverConfig?.environment.capabilities.scheduledTaskThreadModes === true;
+  const offersSendModes =
+    environment?.serverConfig?.environment.capabilities.scheduledTaskSendMode === true;
+  const offersGateScripts =
+    environment?.serverConfig?.environment.capabilities.scheduledTaskGateScripts === true;
   const connected =
     environment?.connection.phase === "connected" && environment.serverConfig !== null;
   const tasksQuery = useEnvironmentQuery(
@@ -1593,6 +1611,7 @@ function ScheduledTaskEditorForm({
   const canOperate = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
   );
+  const canEditGateScript = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const upsertTask = useAtomCommand(serverEnvironment.upsertScheduledTask, {
     label: "scheduled task upsert",
   });
@@ -1783,6 +1802,8 @@ function ScheduledTaskEditorForm({
       threadId: draft.threadId ? (draft.threadId as ThreadId) : null,
       ...(draft.threadId === "" && draft.savedThreadId !== "" ? { unbindThread: true } : {}),
       ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
+      // Only an edited mode is sent, so a stale form keeps a mode changed elsewhere.
+      ...(draft.sendMode === (task?.sendMode ?? "queue") ? {} : { sendMode: draft.sendMode }),
       workspaceStrategy,
       modelSelection: selection,
       // Tasks have no mode picker; a mode above the administrator's ceiling would fail every run.
@@ -1790,6 +1811,9 @@ function ScheduledTaskEditorForm({
         clampManagedRuntimeMode(environment?.serverConfig?.managedPolicy, draft.runtimeMode) ??
         draft.runtimeMode,
       interactionMode: draft.interactionMode,
+      ...(offersGateScripts && canEditGateScript
+        ? { gateScript: draft.gateScript.trim() || null }
+        : {}),
       creationSource: "web",
     };
     // Lock before React renders, and keep successful creates locked until the form closes.
@@ -1927,6 +1951,36 @@ function ScheduledTaskEditorForm({
                 : undefined
             }
           />
+
+          {offersSendModes && draft.threadMode === "continue" ? (
+            <Field
+              label={gt("Delivery", { $context: "how a scheduled task sends its prompt" })}
+              htmlFor="scheduled-task-send-mode"
+            >
+              <Select
+                value={draft.sendMode}
+                onValueChange={(value) =>
+                  setDraft((current) => ({ ...current, sendMode: value as ScheduledTaskSendMode }))
+                }
+              >
+                <SelectTrigger size="sm" id="scheduled-task-send-mode">
+                  <SelectValue>
+                    {messages(SCHEDULED_TASK_SEND_MODE_COPY[draft.sendMode].label)}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {SCHEDULED_TASK_SEND_MODES.map((mode) => (
+                    <SelectItem key={mode} value={mode}>
+                      {messages(SCHEDULED_TASK_SEND_MODE_COPY[mode].label)}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                {messages(SCHEDULED_TASK_SEND_MODE_COPY[draft.sendMode].description)}
+              </p>
+            </Field>
+          ) : null}
 
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label={gt("Project")} htmlFor="scheduled-task-project">
@@ -2432,6 +2486,31 @@ function ScheduledTaskEditorForm({
               </div>
             )}
           </div>
+
+          {offersGateScripts && draft.scheduleMode !== "webhook" ? (
+            <div className="space-y-2">
+              <Field label={gt("Gate script")} hint={gt("optional")} htmlFor="scheduled-task-gate">
+                <Input
+                  id="scheduled-task-gate"
+                  aria-describedby="scheduled-task-gate-description"
+                  // oxlint-disable-next-line t3code/no-untranslated-copy -- example shell command
+                  placeholder='test -n "$(git status --porcelain)"'
+                  value={canEditGateScript ? draft.gateScript : (task?.gateScript ?? "")}
+                  readOnly={!canEditGateScript}
+                  onChange={(event) =>
+                    setDraft((current) => ({ ...current, gateScript: event.target.value }))
+                  }
+                />
+              </Field>
+              <p id="scheduled-task-gate-description" className="text-xs text-muted-foreground">
+                <T>Runs before each scheduled run. The agent starts only if it exits 0.</T>{" "}
+                <T>It works only in Full access. In any other mode, the run fails.</T>
+                {canEditGateScript
+                  ? null
+                  : ` ${gt("Pair this client again with permission to run terminal commands.")}`}
+              </p>
+            </div>
+          ) : null}
 
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0 space-y-1">

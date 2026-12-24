@@ -10,7 +10,10 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import { memo, use, useRef } from "react";
 import { BackgroundThreadContext } from "./backgroundThread";
 import type { FileManagerAction } from "./OpenInPicker.logic";
-import { OPEN_FAVORITE_EDITOR_ATTRIBUTE } from "./OpenInPickerShortcut";
+import {
+  OPEN_FAVORITE_EDITOR_ATTRIBUTE,
+  REMOTE_OPEN_SETUP_ATTRIBUTE,
+} from "./OpenInPickerShortcut";
 import { usePreferredEditor } from "../../editorPreferences";
 import { editorLabelForPlatform } from "../../editorLabels";
 import type { MessageResolver } from "../../i18n/messages";
@@ -162,18 +165,21 @@ export const OpenInPicker = memo(function OpenInPicker({
       : gt("Open in editor")
     : gt("Open", { $context: "verb, opens the project in the preferred editor" });
 
+  // A phone or tablet has no editor, so an SSH route would not help it.
+  const offersRemoteSetup =
+    remote.mode === "remote-unavailable" && remote.confirmed && options.length > 0;
   const unavailableReason =
-    remote.mode === "remote-unavailable"
-      ? gt("Checking for an SSH route…")
-      : remote.mode === "remote-links" && options.length === 0
-        ? environmentLabel !== null
-          ? gt("Open from a computer to edit on {environment}", { environment: environmentLabel })
-          : gt("Open from a computer to edit on this machine")
+    remote.mode !== "local-exec" && options.length === 0
+      ? environmentLabel !== null
+        ? gt("Open from a computer to edit on {environment}", { environment: environmentLabel })
+        : gt("Open from a computer to edit on this machine")
+      : remote.mode === "remote-unavailable"
+        ? gt("Checking for an SSH route…")
         : null;
 
   const editorItems = (
     <>
-      {remote.mode === "remote-unavailable" && remote.confirmed ? (
+      {offersRemoteSetup ? (
         <RemoteOpenUnavailableMenuItems
           density={presentation === "menu" ? "touch" : "default"}
           environmentId={environmentId}
@@ -272,7 +278,12 @@ export const OpenInPicker = memo(function OpenInPicker({
       disabled={
         !preferredEditor || !openInCwd || !canOpenEditor || isEditorUnavailable(preferredEditor)
       }
-      {...(enableShortcut && !backgroundThread ? { [OPEN_FAVORITE_EDITOR_ATTRIBUTE]: "" } : {})}
+      {...(enableShortcut && !backgroundThread
+        ? {
+            [OPEN_FAVORITE_EDITOR_ATTRIBUTE]: "",
+            ...(offersRemoteSetup ? { [REMOTE_OPEN_SETUP_ATTRIBUTE]: environmentId } : {}),
+          }
+        : {})}
       onClick={() => {
         if (!preferredEditor) return;
         const label = editorLabelForPlatform(preferredEditor, navigator.platform);

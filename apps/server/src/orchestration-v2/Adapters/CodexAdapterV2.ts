@@ -167,7 +167,10 @@ import {
   type CodexGatewaySource,
   makeCodexGatewaySource,
 } from "../../provider/codexGateway.ts";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  mergeProviderInstanceEnvironment,
+  withVendorCliInstallPath,
+} from "@t3tools/provider-core/server/instanceEnvironment";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -2608,10 +2611,12 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
   const serverConfig = yield* ServerConfig;
   const homeLayout = yield* resolveCodexHomeLayout(config);
 
-  const environmentOverrides = yield* mergeProviderInstanceEnvironment(
-    environment,
-    hostEnvironment,
-  );
+  const mergedEnvironment = yield* mergeProviderInstanceEnvironment(environment, hostEnvironment);
+  // Managed setup runs its private runtime, so only an existing Codex looks on the vendor PATH.
+  const environmentOverrides =
+    config.setupMode === "managed"
+      ? mergedEnvironment
+      : yield* withVendorCliInstallPath(mergedEnvironment);
   // A managed runtime prepares its own shadow home and environment at each launch.
   const processEnv =
     hooks.resolveRuntime === undefined

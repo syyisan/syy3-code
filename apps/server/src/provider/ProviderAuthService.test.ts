@@ -71,12 +71,15 @@ function makeProvider(status: ServerProvider["auth"]["status"]): ServerProvider 
 
 function makeInstance({
   provider,
+  refresh,
   ...input
 }: {
   instanceId: ProviderInstanceId;
   enabled: boolean;
   auth?: ProviderAuthService.ProviderAuthController;
   provider?: SubscriptionRef.SubscriptionRef<ServerProvider>;
+  invalidateCaches?: Effect.Effect<void>;
+  refresh?: Effect.Effect<ServerProvider>;
 }): ProviderInstance {
   const notRefreshed = () => Effect.die("Auth routing must not refresh the provider snapshot.");
   return {
@@ -89,7 +92,7 @@ function makeInstance({
       getSnapshot: provider
         ? SubscriptionRef.get(provider)
         : Effect.succeed(makeProvider("unauthenticated")),
-      refresh: notRefreshed(),
+      refresh: refresh ?? notRefreshed(),
       streamChanges: provider ? SubscriptionRef.changes(provider) : Stream.empty,
       applyUsageLimits: notRefreshed,
     },
@@ -969,5 +972,66 @@ it.effect.each(["selection", "drain"] as const)(
       assert.notInclude(harness.actions, "stop:peer-persisted");
       assert.isFalse(harness.sessions.has(ThreadId.make("target-draining")));
       assert.include(harness.actions, "native-logout");
+    }),
+);
+
+it.effect.each(["succeeded", "failed", "cancel", "logout"] as const)(
+  "re-checks the other instances on a shared sign-in after it ends: %s",
+  (end) =>
+    Effect.gen(function* () {
+      const { auth, state } = yield* makeStreamingController(owner);
+      const events = yield* Queue.unbounded<string>();
+      const log = (event: string) => Queue.offer(events, event).pipe(Effect.asVoid);
+      const shared = (key: string): ProviderAuthService.ProviderAuthController => ({
+        ...auth,
+        credentialBinding: { owner: "provider", key },
+        start: () => SubscriptionRef.set(state, waitingAuthState).pipe(Effect.as(waitingAuthState)),
+        cancel: () => log("cli-stopped").pipe(Effect.as(idleAuthState)),
+        logout: () => log("signed-out").pipe(Effect.as(idleAuthState)),
+      });
+      const peer = (id: string, key: string, refresh: Effect.Effect<ServerProvider>) =>
+        makeInstance({
+          instanceId: ProviderInstanceId.make(id),
+          enabled: true,
+          auth: shared(key),
+          invalidateCaches: log(`${id}:invalidate`),
+          refresh,
+        });
+      const instances = [
+        makeInstance({ instanceId, enabled: true, auth: shared("shared") }),
+        // One peer's failed check must not keep the next one stale.
+        peer("broken", "shared", Effect.die("The check failed.")),
+        peer("unrelated", "other", Effect.die("An unrelated instance must not be re-checked.")),
+        peer("peer", "shared", log("peer:refresh").pipe(Effect.as(makeProvider("authenticated")))),
+      ];
+      const service = yield* ProviderAuthService.makeProviderAuthService.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+              getInstance: (id) =>
+                Effect.succeed(instances.find((instance) => instance.instanceId === id)),
+              listInstances: Effect.succeed(instances),
+            }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+            Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
+          ),
+        ),
+      );
+      const expected = ["broken:invalidate", "peer:invalidate", "peer:refresh"];
+      if (end === "logout") {
+        yield* service.logout({ instanceId });
+        expected.unshift("signed-out");
+      } else {
+        yield* service.start({ instanceId }, owner);
+        if (end === "cancel") {
+          yield* service.cancel({ instanceId, flowId }, owner);
+          expected.unshift("cli-stopped");
+        } else {
+          yield* SubscriptionRef.set(state, { ...waitingAuthState, phase: end });
+        }
+      }
+      const seen = yield* Effect.forEach(expected, () => Queue.take(events));
+      assert.deepStrictEqual(seen, expected);
+      assert.strictEqual(yield* Queue.size(events), 0);
     }),
 );

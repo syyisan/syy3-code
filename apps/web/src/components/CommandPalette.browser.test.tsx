@@ -1,5 +1,5 @@
 import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { type EditorId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -21,11 +21,13 @@ const entities = vi.hoisted(() => ({
   activeThread: undefined as Thread | undefined,
   handleNewThread: vi.fn(async () => undefined),
   remoteOpen: { mode: "local-exec" } as RemoteOpenState,
+  remoteEditors: ["vscode"] as readonly EditorId[],
 }));
 vi.mock("./CommandPalette.logic", { spy: true });
 vi.mock("../remoteOpen", async (original) => ({
   ...(await original<typeof import("../remoteOpen")>()),
   useRemoteOpenState: () => entities.remoteOpen,
+  useRemoteCapableEditors: () => entities.remoteEditors,
 }));
 vi.mock("../state/server", async (original) => {
   const actual = await original<typeof import("../state/server")>();
@@ -70,6 +72,7 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.activeThread = state.activeThread;
   entities.handleNewThread.mockClear();
   entities.remoteOpen = state.remoteOpen ?? { mode: "local-exec" };
+  entities.remoteEditors = ["vscode"];
 }
 
 function makeProject(title: string): Project {
@@ -141,6 +144,25 @@ describe("CommandPalette open intents", () => {
         ),
       )
       .toBeVisible();
+  });
+
+  it("offers no SSH setup on a phone or tablet, which has no editor to set up", async () => {
+    setup({
+      activeThread: makeThreadFixture({
+        environmentId: EnvironmentId.make("remote"),
+        id: ThreadId.make("remote-thread"),
+      }),
+      remoteOpen: { mode: "remote-unavailable", confirmed: true, reasons: [] },
+    });
+    entities.remoteEditors = [];
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    openCommandPalette({ query: "sshd" });
+    await expect
+      .element(page.getByPlaceholder("Search commands, projects, and threads..."))
+      .toHaveValue("sshd");
+    await expect
+      .element(page.getByRole("option", { name: /Set up SSH to open in your editor/ }))
+      .not.toBeInTheDocument();
   });
 
   it("drags a searched thread into the current composer without navigating", async () => {

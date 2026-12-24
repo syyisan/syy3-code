@@ -3218,9 +3218,16 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         },
       ]);
 
+      const sql = yield* SqlClient.SqlClient;
+      const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
       const claimed: Array<string> = [];
       while (true) {
-        const next = yield* outbox.claimNext({ workerId });
+        const next = yield* outbox.claimNext({ workerId }).pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            statements.push(statement.compile());
+            return Effect.succeed(statement);
+          }),
+        );
         if (Option.isNone(next)) break;
         claimed.push(next.value.id);
         yield* outbox.succeed({ effectId: next.value.id, workerId });
@@ -3232,6 +3239,13 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         "effect:foundation-deleted-cleanup:a-1-terminal.cleanup",
         "effect:foundation-deleted-cleanup:a-2-thread-content.purge",
       ]);
+      // Sorting would read the whole backlog of a deleted project on every claim.
+      const [query, params] = statements[0]!;
+      const plan = yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${query}`,
+        params,
+      );
+      assert.notInclude(plan.map((row) => row.detail).join("\n"), "TEMP B-TREE");
     }).pipe(Effect.provide(Layer.fresh(layerEffectOutboxProvided))),
   );
 

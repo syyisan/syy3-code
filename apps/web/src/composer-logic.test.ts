@@ -17,6 +17,7 @@ import {
   clampCollapsedComposerCursor,
   collapseExpandedComposerCursor,
   composerSubmissionIntentForKey,
+  sendAndNextChordMeanings,
   composerStateAtPromptEnd,
   detectComposerTrigger,
   expandCollapsedComposerCursor,
@@ -131,6 +132,32 @@ describe("composerSubmissionIntentForKey", () => {
         prompt,
       }),
     ).toBe(expected);
+  });
+
+  it("lets only a key of its own always send and go to the next thread", () => {
+    const keybindings = mergeWithDefaultKeybindings(
+      compileResolvedKeybindingsConfig([
+        {
+          key: "alt+enter",
+          command: "composer.sendAndNextThread",
+          when: "composerFocus && !draftThreadRoute && !turnRunning",
+        },
+      ]),
+    );
+    const own = { ...input, keybindings, event: { ...enter, altKey: true } };
+    expect(composerSubmissionIntentForKey(own)).toBe("next");
+    expect(sendAndNextChordMeanings(own)).toEqual({ sendsQueuedMessage: false, followsUp: false });
+    expect(sendAndNextChordMeanings({ ...input, event: { ...enter, ctrlKey: true } })).toEqual({
+      sendsQueuedMessage: true,
+      followsUp: true,
+    });
+    expect(
+      sendAndNextChordMeanings({
+        ...input,
+        platform: "MacIntel",
+        event: { ...enter, metaKey: true },
+      }),
+    ).toEqual({ sendsQueuedMessage: false, followsUp: true });
   });
 
   it.each([
@@ -583,6 +610,18 @@ describe("composerStateAtPromptEnd", () => {
       cursor: prompt.length,
       trigger: { kind: "path", query: "", rangeStart: "look at ".length, rangeEnd: prompt.length },
     });
+  });
+
+  it("detects a trigger at the end of the draft after a mention chip", () => {
+    const prompt = "see @AGENTS.md @src/comp";
+
+    expect(composerStateAtPromptEnd(prompt).trigger).toEqual({
+      kind: "path",
+      query: "src/comp",
+      rangeStart: "see @AGENTS.md ".length,
+      rangeEnd: prompt.length,
+    });
+    expect(composerStateAtPromptEnd(prompt, true).trigger).toBeNull();
   });
 });
 

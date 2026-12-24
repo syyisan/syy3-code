@@ -1,8 +1,19 @@
-import { encodeSpeechPcmRequest, speechPcmDurationMs } from "@t3tools/shared/speech";
+import {
+  encodeSpeechPcmRequest,
+  speechPcm16ToFloat32,
+  speechPcmDurationMs,
+  type SpeechPcm,
+} from "@t3tools/shared/speech";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { CloudSpeechError, EnvironmentInternalError, SPEECH_STREAM_PATH } from "@t3tools/contracts";
+import { msg } from "gt-i18n";
+import {
+  CloudSpeechError,
+  EnvironmentInternalError,
+  EnvironmentRequestInvalidError,
+  SPEECH_STREAM_PATH,
+} from "@t3tools/contracts";
 import type {
   CloudSpeechModelId,
   CloudSpeechProvider,
@@ -16,6 +27,7 @@ import type {
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import type { PreparedConnection } from "../connection/model.ts";
+import { translatableError } from "../errors/translatable.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
   makeEnvironmentHttpApiGroupClient,
@@ -26,6 +38,7 @@ import { VoiceTranscriptionError } from "./transcription.ts";
 
 const INFERENCE_OR_DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
 const isEnvironmentInternalError = Schema.is(EnvironmentInternalError);
+const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 const isCloudSpeechError = Schema.is(CloudSpeechError);
 type EnvironmentApiClient<G extends "voice" | "auth"> = Effect.Success<
   ReturnType<typeof makeEnvironmentHttpApiGroupClient<G>>
@@ -126,10 +139,16 @@ export const setCloudSpeechKey = (
       }),
   });
 
+// Older servers read only Float32, so 16-bit PCM is widened for them before upload.
+const uploadablePcm = (prepared: PreparedConnection, pcm: SpeechPcm) =>
+  "s16le" in pcm && prepared.descriptor?.capabilities.voicePcm16 !== true
+    ? speechPcm16ToFloat32(pcm.s16le)
+    : pcm;
+
 export const transcribeCloudPcm = (
   prepared: PreparedConnection,
   provider: CloudSpeechProvider,
-  pcm: Uint8Array,
+  pcm: SpeechPcm,
   options: SpeechTranscriptionOptions,
   canSend: () => boolean,
   model?: CloudSpeechModelId,
@@ -141,14 +160,14 @@ export const transcribeCloudPcm = (
     method: "POST",
     canSend,
     // The environment allows two minutes plus the recording's length, after receiving the upload.
-    timeoutMs: 130_000 + 2 * speechPcmDurationMs(pcm.byteLength),
+    timeoutMs: 130_000 + 2 * speechPcmDurationMs(pcm),
     path: (urls) => urls.transcribeCloud({ params: { provider }, query }),
     run: ({ client, headers }) =>
       client.transcribeCloud({
         headers,
         params: { provider },
         query,
-        payload: encodeSpeechPcmRequest(pcm, options),
+        payload: encodeSpeechPcmRequest(uploadablePcm(prepared, pcm), options),
       }),
   }).pipe(
     Effect.mapError((error) =>
@@ -219,7 +238,10 @@ export const selectEnvironmentSpeechModel = (prepared: PreparedConnection, model
     prepared,
     method: "POST",
     path: (urls) => urls.selectModel(),
-    run: ({ client, headers }) => client.selectModel({ headers, payload: { modelId } }),
+    run: ({ client, headers }) => {
+      prewarms.delete(prepared);
+      return client.selectModel({ headers, payload: { modelId } });
+    },
   });
 
 export function getSpeechModelDownloadOutcome(
@@ -255,7 +277,7 @@ export const cancelEnvironmentSpeechModelDownload = (
 
 export const transcribeEnvironmentPcm = (
   prepared: PreparedConnection,
-  pcm: Uint8Array,
+  pcm: SpeechPcm,
   options: SpeechTranscriptionOptions,
   canSend: () => boolean,
 ) =>
@@ -269,7 +291,7 @@ export const transcribeEnvironmentPcm = (
     run: ({ client, headers }) =>
       client.transcribe({
         headers,
-        payload: encodeSpeechPcmRequest(pcm, options),
+        payload: encodeSpeechPcmRequest(uploadablePcm(prepared, pcm), options),
       }),
   });
 
@@ -304,7 +326,10 @@ export const updateEnvironmentSpeechAcceleration = (
     prepared,
     method: "POST",
     path: (urls) => urls.updateAcceleration(),
-    run: ({ client, headers }) => client.updateAcceleration({ headers, payload: { acceleration } }),
+    run: ({ client, headers }) => {
+      prewarms.delete(prepared);
+      return client.updateAcceleration({ headers, payload: { acceleration } });
+    },
   });
 
 export const updateEnvironmentSpeechModelUnloadTimeout = (
@@ -316,8 +341,10 @@ export const updateEnvironmentSpeechModelUnloadTimeout = (
     prepared,
     method: "POST",
     path: (urls) => urls.updateModelUnloadTimeout(),
-    run: ({ client, headers }) =>
-      client.updateModelUnloadTimeout({ headers, payload: { timeout } }),
+    run: ({ client, headers }) => {
+      prewarms.delete(prepared);
+      return client.updateModelUnloadTimeout({ headers, payload: { timeout } });
+    },
   });
 
 export const linkEnvironmentSpeechModels = (prepared: PreparedConnection, path: string) =>
@@ -329,7 +356,17 @@ export const linkEnvironmentSpeechModels = (prepared: PreparedConnection, path: 
     // Hashing several multi-gigabyte files takes longer than an ordinary request.
     timeoutMs: INFERENCE_OR_DOWNLOAD_TIMEOUT_MS,
     run: ({ client, headers }) => client.linkModels({ headers, payload: { path } }),
-  });
+  }).pipe(
+    Effect.mapError((error) =>
+      isEnvironmentRequestInvalidError(error) && error.reason === "speech_model_unmatched"
+        ? translatableError(
+            msg(
+              "No file at that path matches a supported model variant that is not installed yet.",
+            ),
+          )
+        : error,
+    ),
+  );
 
 export const removeEnvironmentSpeechModel = (prepared: PreparedConnection, modelId: string) =>
   request({
@@ -337,5 +374,66 @@ export const removeEnvironmentSpeechModel = (prepared: PreparedConnection, model
     prepared,
     method: "POST",
     path: (urls) => urls.removeModel(),
-    run: ({ client, headers }) => client.removeModel({ headers, payload: { modelId } }),
+    run: ({ client, headers }) => {
+      prewarms.delete(prepared);
+      return client.removeModel({ headers, payload: { modelId } });
+    },
+  });
+
+const prewarmEnvironmentSpeechModel = Effect.fn(
+  "clientRuntime.voiceInput.prewarmEnvironmentSpeechModel",
+)(function* (prepared: PreparedConnection, canSend: () => boolean) {
+  const status = yield* getEnvironmentSpeechStatus(prepared);
+  // An exclusive preparation would reject a recording started while the model loads.
+  if (!status.supported || !status.supportsConcurrentPreparation) return true;
+  if (status.modelUnloadTimeout === "immediately" || status.state === "missing-model") return false;
+  yield* request({
+    group: "voice",
+    prepared,
+    canSend,
+    method: "POST",
+    timeoutMs: 2 * 60_000,
+    path: (urls) => urls.prepareModel(),
+    run: ({ client, headers }) => client.prepareModel({ headers }),
+  });
+  return true;
+});
+
+const PREWARM_INTERVAL_MS = 2 * 60_000;
+const prewarms = new WeakMap<PreparedConnection, { readonly startedAt: number }>();
+
+/** Loads the destination's model before a recording, at most once per interval. Never throws. */
+export function prewarmEnvironmentSpeech(
+  prepared: PreparedConnection,
+  run: (effect: ReturnType<typeof prewarmEnvironmentSpeechModel>) => Promise<unknown>,
+  canSend: () => boolean,
+) {
+  if (!canSend()) return;
+  const startedAt = performance.now();
+  const previous = prewarms.get(prepared);
+  if (previous && startedAt - previous.startedAt < PREWARM_INTERVAL_MS) return;
+  const attempt = { startedAt };
+  prewarms.set(prepared, attempt);
+  const isCurrent = () => prewarms.get(prepared) === attempt;
+  void run(prewarmEnvironmentSpeechModel(prepared, () => isCurrent() && canSend()))
+    .then(
+      (settled) => settled === true,
+      () => false,
+    )
+    .then((settled) => {
+      if (!settled && isCurrent()) prewarms.delete(prepared);
+    });
+}
+
+export const unloadEnvironmentSpeechModel = (prepared: PreparedConnection) =>
+  request({
+    group: "voice",
+    prepared,
+    method: "POST",
+    path: (urls) => urls.unloadModel(),
+    run: ({ client, headers }) => {
+      // A hover still waiting for status or credentials must not undo this unload.
+      prewarms.delete(prepared);
+      return client.unloadModel({ headers });
+    },
   });

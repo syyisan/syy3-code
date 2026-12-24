@@ -1,4 +1,5 @@
 import {
+  type ModelSelection,
   type ChatAttachment,
   CommandId,
   type OrchestrationV2Command,
@@ -12,6 +13,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -194,7 +196,7 @@ export function providerSwitchWaitsForTurn(
 }
 
 export function providerTurnCapabilities(
-  projection: OrchestrationV2ThreadProjection,
+  projection: Pick<OrchestrationV2ThreadProjection, "providerThreads" | "providerSessions">,
   run: OrchestrationV2Run,
 ) {
   const providerThread = projection.providerThreads.find(
@@ -211,11 +213,21 @@ export function providerTurnCapabilities(
 
 /**
  * Whether a message nobody typed may join the target turn right now. Never one that waits on a
- * request, compacts, would interrupt tools for it, or runs while the user holds the queue.
+ * request, compacts, would interrupt tools for it, or runs while the user holds the queue. A send
+ * with its own model or attachments also needs a turn that takes both without a restart.
  */
 export function unattendedSteerAllowed(
-  projection: OrchestrationV2ThreadProjection,
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    | "runs"
+    | "messages"
+    | "providerTurns"
+    | "providerThreads"
+    | "providerSessions"
+    | "runtimeRequests"
+  >,
   targetRunId: RunId,
+  send?: { readonly modelSelection: ModelSelection; readonly hasAttachments: boolean },
 ): boolean {
   const target = projection.runs.find((run) => run.id === targetRunId);
   if (target?.status !== "running") return false;
@@ -230,7 +242,10 @@ export function unattendedSteerAllowed(
     !projection.runtimeRequests.some((request) => request.status === "pending") &&
     !projection.runs.some((run) => run.status === "queued" && run.queueHeld === true) &&
     turns?.supportsActiveSteering === true &&
-    turns.activeSteeringInterruptsTools !== true
+    turns.activeSteeringInterruptsTools !== true &&
+    (send === undefined ||
+      (!(send.hasAttachments && turns.activeSteeringAcceptsAttachments === false) &&
+        modelSelectionsEqual(target.modelSelection, send.modelSelection)))
   );
 }
 

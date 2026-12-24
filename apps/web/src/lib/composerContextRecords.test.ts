@@ -5,6 +5,7 @@ import {
   OrchestrationMessageContext,
   ThreadId,
   TurnItemId,
+  type PreviewAnnotationContextRecord,
   type PreviewAnnotationPayload,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -24,6 +25,7 @@ import {
   previewAnnotationContextRecord,
   previewAnnotationFromRecord,
   pullRequestContextKindLabel,
+  previewAnnotationTargetText,
   resolveUserMessageContext,
   responseContextRecord,
   reviewCommentContextLabel,
@@ -34,6 +36,7 @@ import {
   terminalContextDraftFromRecord,
   uploadedAttachmentContextRecord,
 } from "./composerContextRecords";
+import { m } from "~/i18n/messages";
 
 const decodeMessageContext = Schema.decodeUnknownSync(OrchestrationMessageContext);
 
@@ -305,6 +308,18 @@ describe("composerContextRecords", () => {
     expect(record.elements?.[0]?.pageTitle).toBe(`${pageTitle.slice(0, 2_047)}…`);
   });
 
+  it.each([
+    ["a joined emoji", "\u{1F469}\u200D\u{1F4BB}"],
+    ["combining marks", "e\u0301\u0302"],
+  ])("drops %s that would cross the annotation label limit whole", (_name, cluster) => {
+    const prefix = "a".repeat(45);
+    const record = previewAnnotationContextRecord({
+      ...annotation,
+      comment: `${prefix}${cluster} and make the button bigger`,
+    });
+    expect(record.label).toBe(`${prefix}…`);
+  });
+
   it("keeps an annotation whose element metadata exceeds the contract limits", () => {
     const longSelector = `body > ${"div:nth-child(1) > ".repeat(120)}button`;
     const longTagName = `custom-${"x".repeat(260)}`;
@@ -472,6 +487,25 @@ describe("composerContextRecords", () => {
 
     expect(isSameComposerContextPayload(canonical, imported)).toBe(true);
     expect(isSameComposerContextPayload(canonical, { ...canonical, text: "B" })).toBe(false);
+  });
+
+  it("keeps marked regions and drawings that older messages list only in their summary", () => {
+    const targetText = (targetSummary: string) => previewAnnotationTargetText({ targetSummary }, m);
+    expect(targetText("1 selected element, 2 marked regions, 3 drawings.")).toBe(
+      "1 selected element, 2 marked regions, 3 drawings",
+    );
+    expect(targetText("1 marked region, 1 drawing.")).toBe("1 marked region, 1 drawing");
+
+    const { elements: _e, elementIds: _ids, ...older } = previewAnnotationContextRecord(annotation);
+    const pasted = (fields: Partial<PreviewAnnotationContextRecord>) =>
+      previewAnnotationContextRecord(previewAnnotationFromRecord({ ...older, ...fields }))
+        .targetSummary;
+    expect(pasted({ targetSummary: "1 selected element, 2 marked regions, 3 drawings." })).toBe(
+      "2 marked regions, 3 drawings",
+    );
+    expect(
+      pasted({ targetSummary: `${"9".repeat(400)} marked regions`, strokeCount: 2 ** 31 }),
+    ).toBe("500 marked regions, 500 drawings");
   });
 
   it("resolves structured context directly and upgrades legacy text otherwise", () => {

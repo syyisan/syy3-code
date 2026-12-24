@@ -269,6 +269,7 @@ export const RemoteOpenUnavailableReason = Schema.Literals([
   "tailscale-ssh-disabled",
   // Tailscale's SSH server only runs on Linux and macOS.
   "tailscale-ssh-unsupported-on-windows",
+  "tailscale-magicdns-off",
 ]);
 export type RemoteOpenUnavailableReason = typeof RemoteOpenUnavailableReason.Type;
 

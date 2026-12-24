@@ -43,6 +43,7 @@ import * as Manager from "./Manager.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
 import * as ServerBrowser from "./ServerBrowser.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
+import { SessionControl } from "./SessionControl.ts";
 
 vi.mock("./ServerBrowserContexts.ts", async (importOriginal) => ({
   pagePainting: (await importOriginal<typeof import("./ServerBrowserContexts.ts")>()).pagePainting,
@@ -1689,6 +1690,55 @@ it.effect("keeps a tab's zoom when its viewer resizes", () =>
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("a recording of a zoomed page scales its cursor by the page's CSS width", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const { tabId } = yield* manager.open({
+        threadId: scope.thread.threadId,
+        runtime: "server",
+        zoomFactor: 1.5,
+      });
+      const encoder = makeEncoderPage();
+      encoderPageOverride = encoder as unknown as Page;
+      yield* broker.invoke({ scope, tabId, operation: "recordingStart", input: {} });
+      const width = contexts[0]!.page.viewportSize()!.width;
+      const frames = encoder.evaluate.mock.calls.flatMap(([, input]) =>
+        Array.isArray(input) && typeof input[0] === "string" ? [input[1]] : [],
+      );
+      expect(frames[0]).toBe(Math.round(width / 1.5));
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("saves the recorded frames when the screencast never answers its stop", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const fs = yield* FileSystem.FileSystem;
+      yield* broker.invoke({ scope, tabId, operation: "recordingStart", input: {} });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      const stops = yield* Queue.unbounded<void>();
+      const session = contexts[0]!.sessions.at(-1)!;
+      const send = session.send.getMockImplementation()!;
+      session.send.mockImplementation((method, input) => {
+        if (method !== "Page.stopScreencast") return send(method, input);
+        Queue.offerUnsafe(stops, undefined);
+        return Promise.withResolvers<Record<string, unknown>>().promise;
+      });
+      const stopping = yield* broker
+        .invoke<{ path: string }>({ scope, tabId, operation: "recordingStop", input: {} })
+        .pipe(Effect.forkScoped);
+      yield* Queue.take(stops);
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(2_000));
+      const artifact = yield* Fiber.join(stopping);
+      expect(yield* fs.readFileString(artifact.path)).toBe("frame");
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("a new frame cap restarts the screencast for the same viewer, which keeps control", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1757,6 +1807,164 @@ it.effect(
     ).pipe(Effect.provide(layer)),
 );
 
+it.effect.each([
+  { kind: "viewer", lateAnswer: false },
+  { kind: "viewer", lateAnswer: true },
+  { kind: "recording", lateAnswer: true },
+  { kind: "recording", lateAnswer: false },
+] as const)(
+  "a $kind does not block snapshots after a stalled stop, with late answer: $lateAnswer",
+  ({ kind, lateAnswer }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, broker, tabId } = yield* ready;
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+        const viewerScope = yield* Scope.fork(yield* Effect.scope);
+        const encoder = makeEncoderPage();
+        if (kind === "viewer") {
+          yield* browser.attachViewer(viewerInput(tabId, false)).pipe(Scope.provide(viewerScope));
+        } else {
+          encoderPageOverride = encoder as unknown as Page;
+          yield* broker.invoke({ scope, tabId, operation: "recordingStart", input: {} });
+          encoderPageOverride = undefined;
+        }
+        const session = contexts[0]!.sessions.at(-1)!;
+        // Keep the stop unanswered through both handoff deadlines. It either
+        // answers while still attached or stays stalled until after detach.
+        const stalled = Promise.withResolvers<Record<string, unknown>>();
+        yield* Effect.addFinalizer(() => Effect.sync(() => stalled.resolve({})));
+        const stops = yield* Queue.unbounded<void>();
+        const resumes = yield* Queue.unbounded<void>();
+        const send = session.send.getMockImplementation()!;
+        let stalling = true;
+        let stopPending = false;
+        let startsBeforeStop = 0;
+        session.send.mockImplementation((method, input) => {
+          if (method === "Page.stopScreencast" && stalling) {
+            stalling = false;
+            stopPending = true;
+            Queue.offerUnsafe(stops, undefined);
+            return stalled.promise.finally(() => {
+              stopPending = false;
+            });
+          }
+          if (method === "Page.startScreencast") {
+            if (stopPending) startsBeforeStop++;
+            Queue.offerUnsafe(resumes, undefined);
+          }
+          return send(method, input);
+        });
+        const captures = () =>
+          contexts[0]!.sessions.flatMap((item) =>
+            item.send.mock.calls.filter(
+              ([method, input]) =>
+                method === "Page.captureScreenshot" &&
+                (input as { format: string }).format === "png",
+            ),
+          ).length;
+        const snapshot = broker.invoke<PreviewAutomationSnapshot>({
+          scope,
+          tabId,
+          operation: "snapshot",
+          input: {},
+        });
+        const first = yield* snapshot.pipe(Effect.forkScoped);
+        yield* Queue.take(stops);
+        expect(captures()).toBe(0);
+        // The pause gives up on the stalled session and the snapshot captures without it.
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(2_000));
+        expect(captures()).toBe(1);
+        // Its resume waits behind the stalled stop and gives up too, releasing the tab.
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(2_000));
+        expect((yield* Fiber.join(first)).accessibilityTree).toEqual(expect.any(String));
+        expect(startsBeforeStop).toBe(0);
+        expect(yield* Queue.size(resumes)).toBe(0);
+        if (lateAnswer) {
+          stalled.resolve({});
+          yield* Queue.take(resumes);
+          // Recovery needs no additional clock advance, and the next snapshot
+          // leaves the same session streaming again.
+          expect((yield* snapshot).accessibilityTree).toEqual(expect.any(String));
+          expect(
+            session.send.mock.calls
+              .filter(
+                ([method]) => method === "Page.stopScreencast" || method === "Page.startScreencast",
+              )
+              .at(-1)?.[0],
+          ).toBe("Page.startScreencast");
+          expect(startsBeforeStop).toBe(0);
+        } else if (kind === "recording") {
+          // Even cleanup acknowledgements may stall. Retiring the recording
+          // must release the capture lock before any of these promises answer.
+          // Let the pre-fix path finish cleanly if a failed assertion releases the stop.
+          encoder.evaluate.mockResolvedValue({ mimeType: null, count: 0, bytes: 0 });
+          session.detach.mockImplementation(() => stalled.promise.then(() => {}));
+          encoder.close.mockImplementation(() => stalled.promise.then(() => {}));
+          const started = yield* Queue.unbounded<void>();
+          const agent = SessionControl.prototype.agent;
+          using _started = vi.spyOn(SessionControl.prototype, "agent").mockImplementation(function <
+            A,
+          >(this: SessionControl, agentId: string, run: () => Promise<A>, deadlineMs?: number) {
+            const invoke = agent.bind(this);
+            return invoke(
+              agentId,
+              () => {
+                const result = run();
+                Queue.offerUnsafe(started, undefined);
+                return result;
+              },
+              deadlineMs,
+            );
+          });
+          const stopping = yield* broker
+            .invoke<void>({
+              scope,
+              tabId,
+              operation: "recordingStop",
+              input: {},
+            })
+            .pipe(Effect.flip, Effect.forkScoped);
+          yield* Queue.take(started);
+          yield* Effect.promise(() => vi.advanceTimersByTimeAsync(2_000));
+          expect(session.detach).toHaveBeenCalledTimes(1);
+          expect(encoder.close).toHaveBeenCalledTimes(1);
+          const queued = yield* snapshot.pipe(Effect.forkScoped);
+          yield* Effect.promise(() => vi.advanceTimersByTimeAsync(2_000));
+          expect(yield* Fiber.join(stopping)).toMatchObject({
+            _tag: "PreviewAutomationExecutionError",
+            cause: {
+              _tag: "PreviewAutomationExecutionError",
+              message: "The recording's screencast stop timed out; the recording was discarded.",
+            },
+          });
+          expect((yield* Fiber.join(queued)).accessibilityTree).toEqual(expect.any(String));
+          expect(captures()).toBe(2);
+          const retry = yield* broker
+            .invoke<void>({
+              scope,
+              tabId,
+              operation: "recordingStop",
+              input: {},
+            })
+            .pipe(Effect.flip);
+          expect(retry).toMatchObject({
+            _tag: "PreviewAutomationExecutionError",
+            cause: { _tag: "PreviewAutomationRecordingNotActiveError" },
+          });
+          stalled.resolve({});
+          yield* broker.invoke({ scope, tabId, operation: "recordingStart", input: {} });
+          // Late answers from the retired recording cannot restart its session.
+          expect(yield* Queue.size(resumes)).toBe(0);
+          return;
+        }
+        yield* Scope.close(viewerScope, Exit.void);
+        expect((yield* snapshot).accessibilityTree).toEqual(expect.any(String));
+        expect(captures()).toBe(lateAnswer ? 3 : 2);
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
 it.effect(
   "takeover waits for the running agent and revokes snapshot refs before returning control",
   () =>
@@ -1800,11 +2008,32 @@ it.effect(
         finish.resolve({ result: { value: "finished" } });
         expect(yield* Fiber.join(running)).toBe("finished");
         yield* Fiber.join(takeover);
+        const status = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "status",
+          input: {},
+        });
+        expect(status.control).toMatchObject({ owner: "human", ownedByCaller: true });
+        const observed = yield* broker.invoke<PreviewAutomationSnapshot>({
+          scope,
+          tabId,
+          operation: "snapshot",
+          input: {},
+        });
+        const observedRef = /\[ref=([^\]]+)\]/.exec(String(observed.accessibilityTree))![1]!;
         yield* viewer.input({ type: "releaseControl" });
-        const stale = yield* broker
-          .invoke<void>({ scope, tabId, operation: "click", input: { locator: `aria-ref=${ref}` } })
-          .pipe(Effect.flip);
-        expect(stale._tag).toBe("PreviewAutomationInvalidSelectorError");
+        for (const staleRef of [ref, observedRef]) {
+          const stale = yield* broker
+            .invoke<void>({
+              scope,
+              tabId,
+              operation: "click",
+              input: { locator: `aria-ref=${staleRef}` },
+            })
+            .pipe(Effect.flip);
+          expect(stale._tag).toBe("PreviewAutomationInvalidSelectorError");
+        }
         expect(contexts[0]!.page.locator).not.toHaveBeenCalled();
         expect(
           yield* broker.invoke({
@@ -4881,4 +5110,39 @@ it.effect("viewer Back does not return to the tab's initial about:blank", () =>
       yield* viewer.input({ type: "releaseControl" });
     }),
   ).pipe(Effect.provide(layer)),
+);
+
+it.live(
+  "a recording whose encoder crashes mid-take reports the crash instead of a raw Playwright error",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const chromiumBrowser = yield* Effect.acquireRelease(
+          Effect.promise(() => chromium.launch({ headless: true })),
+          (launched) => Effect.promise(() => launched.close()),
+        );
+        realContextOverride = yield* Effect.promise(() => chromiumBrowser.newContext());
+        const encoderContext = yield* Effect.promise(() => chromiumBrowser.newContext());
+        const encoder = yield* Effect.promise(() => encoderContext.newPage());
+        encoderPageOverride = encoder;
+        const { broker, tabId } = yield* ready;
+        yield* broker.invoke({ scope, tabId, operation: "recordingStart", input: {} });
+        // The encoder's renderer dies (as on out-of-memory); the recorded tab stays healthy.
+        const crashed = new Promise<void>((resolve) => encoder.once("crash", () => resolve()));
+        yield* Effect.promise(() => encoder.goto("chrome://crash").catch(() => undefined));
+        yield* Effect.promise(() => crashed);
+        const status = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "status",
+          input: {},
+        });
+        expect(status.tabId).toBe(tabId);
+        const failure = yield* broker
+          .invoke<void>({ scope, tabId, operation: "recordingStop", input: {} })
+          .pipe(Effect.flip);
+        expect(JSON.stringify(failure)).not.toContain("page.evaluate: Target crashed");
+        expect(JSON.stringify(failure)).toMatch(/recorder|encoder/i);
+      }),
+    ).pipe(Effect.provide(layer)),
 );

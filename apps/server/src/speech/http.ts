@@ -31,12 +31,15 @@ import * as CloudSpeech from "./CloudSpeech.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
 import * as SpeechService from "./SpeechService.ts";
 
-const parseAudio = Option.liftThrowable(decodeSpeechPcmRequest);
 const isTextGenerationError = Schema.is(TextGenerationError);
 
-// The body is buffered in memory, so it keeps a bound: about 4.6 hours of 16 kHz Float32 PCM,
-// far past any dictation, rather than the default API limit.
+// The audio is buffered in memory as Float32, so it keeps a bound: about 4.6 hours at 16 kHz, far
+// past any dictation, rather than the default API limit. 16-bit audio doubles when it is widened,
+// so a 16-bit body may only be half this size.
 const MAX_TRANSCRIBE_BODY_BYTES = 1024 * 1024 * 1024;
+const parseAudio = Option.liftThrowable((body: Uint8Array) =>
+  decodeSpeechPcmRequest(body, MAX_TRANSCRIBE_BODY_BYTES),
+);
 
 const bodyLimit = Layer.succeed(EnvironmentVoiceBodyLimit, (effect) =>
   Effect.gen(function* () {
@@ -60,6 +63,7 @@ const mapSpeechError = <A, R>(effect: Effect.Effect<A, SpeechService.SpeechError
       SpeechBusyError: () => failEnvironmentInvalidRequest("speech_busy"),
       SpeechDownloadCancelledError: () => failEnvironmentInvalidRequest("speech_busy"),
       SpeechModelNotFoundError: () => failEnvironmentInvalidRequest("invalid_command"),
+      SpeechModelUnmatchedError: () => failEnvironmentInvalidRequest("speech_model_unmatched"),
       SpeechOperationError: (error) =>
         failEnvironmentInternal(
           "internal_error",
@@ -168,6 +172,13 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         Effect.fn("environment.voice.prepareModel")(function* (args) {
           yield* guard(args.endpoint.identifier);
           yield* speech.prepareModel.pipe(mapSpeechError);
+        }),
+      )
+      .handle(
+        "unloadModel",
+        Effect.fn("environment.voice.unloadModel")(function* (args) {
+          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
+          yield* speech.unloadModel().pipe(mapSpeechError);
         }),
       )
       .handle(

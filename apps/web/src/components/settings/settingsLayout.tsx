@@ -696,6 +696,23 @@ export function SettingsInertControl({
   );
 }
 
+/** Device-saved editor content, locked with the reason its row shows while a project is selected. */
+export function DeviceEditorLock({
+  className = "block w-full",
+  children,
+}: {
+  className?: string;
+  children: ReactNode;
+}) {
+  const { reason } = useSettingsControlLock({ devicePreference: true });
+  if (reason === undefined) return children;
+  return (
+    <SettingsInertControl reason={reason} className={className}>
+      {children}
+    </SettingsInertControl>
+  );
+}
+
 export function SettingResetButton({
   ariaLabel,
   tooltip,

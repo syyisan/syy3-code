@@ -3494,6 +3494,41 @@ describe("MessagesTimeline attachments", () => {
       expect(dialog.element().textContent).toContain("-const retries = 1;\n+const retries = 3;"),
     );
   });
+
+  it("shows quoted file lines under their own line numbers, below the message", async () => {
+    const quote = {
+      version: 1 as const,
+      kind: "review-comment" as const,
+      contextId: ComposerContextId.make("review-comment_quote"),
+      label: "retry.ts L7 to L9",
+      sectionId: "file:src/retry.ts",
+      sectionTitle: "File comment",
+      filePath: "src/retry.ts",
+      startIndex: 6,
+      endIndex: 8,
+      rangeLabel: "L7 to L9",
+      text: "",
+      diff: "const retries = 1;\nconst wait = 2;\nconst cap = 3;",
+      fenceLanguage: "ts",
+    };
+    await using screen = await renderTimeline([
+      message(`Why ${formatComposerContextReference(quote)} here?`, {
+        context: { version: 1, records: [quote] },
+      }),
+    ]);
+    const card = screen.button(/^File excerpt, retry\.ts L7 to L9/);
+    await vi.waitFor(() => expect(card.textContent).toContain("7\n8"));
+    expect(card.textContent).toContain("const retries = 1;");
+    expect(card.textContent).not.toContain("const cap = 3;");
+    await expect.element(page.getByText("Why here?")).toBeVisible();
+
+    await click(card);
+    const dialog = page.getByRole("dialog");
+    await expect
+      .element(dialog.getByText("File excerpt · L7 to L9", { exact: true }))
+      .toBeVisible();
+    await vi.waitFor(() => expect(dialog.element().textContent).toContain("const cap = 3;"));
+  });
 });
 
 describe("MessagesTimeline thread find", () => {

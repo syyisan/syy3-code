@@ -14,9 +14,17 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#71 `serve --tailscale-serve` のペアリング QR](upstream-ledger/syy3-71.md)
 - [#102 デスクトップのポップアウトウィンドウ](upstream-ledger/102.md)
 - [#105 プロバイダー利用量と上限表示](upstream-ledger/105.md)
+- [#107 ブラウザーの操作と録画、注釈チップ、ファイルツリー（区切り 1）](upstream-ledger/syy3-107-1.md)
+- [#107 ファイルの行の引用（区切り 2）](upstream-ledger/syy3-107-2.md)
+- [#107 端末が開くページをスレッドのブラウザーに出す（区切り 3）](upstream-ledger/syy3-107-3.md)
+- [#108 MCP の URL の表示、秘密の入力カード](upstream-ledger/syy3-108.md)
 - [#109 端末パネルの検索・表示・操作の改善](upstream-ledger/109.md)
 - [#110 委譲・サブエージェント・バックグラウンド待機](upstream-ledger/110.md)
 - [#103 の区切り 1: 音声入力の録音と入力を失わないようにする](upstream-ledger/syy3-103-1.md)
+- [#103 の区切り 2: 音声入力を軽く、速くする](upstream-ledger/syy3-103-2.md)
+- [#103 の区切り 3: 音声入力の言語とアクセシビリティ](upstream-ledger/syy3-103-3.md)
+- [#103 の区切り 4: 音声入力の新しい操作と小さい改善](upstream-ledger/syy3-103-4.md)
+- [#45: 音声認識モデルの手動アンロード](upstream-ledger/syy3-45.md)
 - [#112 デスクトップの SSH 接続の再接続を安定させる（区切り 1）](upstream-ledger/syy3-112-1.md)
 - [#112 経路が切れたときに、直接接続を別の経路へ移す（区切り 2）](upstream-ledger/syy3-112-2.md)
 - [#112 SSH の経路の探し方、クローン先の URL、リンク画面の再接続（区切り 3）](upstream-ledger/syy3-112-3.md)
@@ -142,6 +150,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#351 サイドバーと、スレッドの整理・題名・スヌーズを直す（区切り 4）](upstream-ledger/syy3-351-4.md)
 - [#351 サイドバーと、スレッドの整理・題名・スヌーズを直す（区切り 5）](upstream-ledger/syy3-351-5.md)
 - [#351 サイドバーと、スレッドの整理・題名・スヌーズを直す（区切り 6）](upstream-ledger/syy3-351-6.md)
+- [#351 と #92 の残り](upstream-ledger/syy3-351-7.md)
 - [#352 の区切り 1: プロジェクトと作業フォルダーの表示・選択を正しく行う](upstream-ledger/syy3-352-1.md)
 - [#352 の区切り 2: 初回に正しいプロジェクトと実行環境を選ぶ](upstream-ledger/syy3-352-2.md)
 - [#352 の区切り 3: プロジェクトのアイコンと略称を正しく表示する](upstream-ledger/syy3-352-3.md)
@@ -179,6 +188,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#431 Claude Opus 5.6 と Sonnet 5.6](upstream-ledger/431.md)
 - [#433 画面共有のマスク（配信モード）](upstream-ledger/433.md)
 - [#434 サイドバーのプロジェクト・スレッドを環境ごとに絞り込めるようにする](upstream-ledger/434.md)
+- [#435 負荷の高いマシンから重いスレッドを移す提案](upstream-ledger/syy3-435.md)
 - [#420 画面側の性能（差分、パレット、プロジェクトの一覧）](upstream-ledger/syy3-420-web.md)
 - [#436 デスクトップ通知を減らす設定と、プッシュの中止](upstream-ledger/436.md)
 - [#451 更新が保留の間の単独のサーバーの起動](upstream-ledger/451.md)
@@ -197,19 +207,24 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#552 ワークツリーの準備中の再起動と、OpenCode のコマンド中の追加の指示](upstream-ledger/syy3-552.md)
 - [#557 終わったワークフローが、期限切れの合図や残った待ちで動かないようにする](upstream-ledger/syy3-557.md)
 - [#569 停止と合図が重なったときの再実行と、無限の ttl・timeout・sleep](upstream-ledger/syy3-569.md)
+- [#59 Welcome からの Claude Code・Codex・Antigravity の導入とサインイン](upstream-ledger/syy3-59.md)
 - [#645 正常なプロバイダーの版のお知らせ・入っている版・利用量を古いまま残さない](upstream-ledger/syy3-645.md)
 - [#726 一覧から漏れていた GitLab・Forgejo・Git リモートの修正](upstream-ledger/syy3-726.md)
 - [#727 取りこぼしていたプロバイダーの修正 8 件](upstream-ledger/syy3-727.md)
+- [#35 SQLite の読み取り、同期、Usage の高速化](upstream-ledger/syy3-35.md)
 - [#743 2 GiB までの添付](upstream-ledger/syy3-743.md)
 - [#13 削除した取り込みスレッドの復元と、再接続後の読み直し](upstream-ledger/syy3-13.md)
 - [#113 プロバイダーの修正 129 件](upstream-ledger/113.md)
 - [#432 貼り付けた API キーと秘密の値を会話に残さない](upstream-ledger/432.md)
 - [#744 検索の索引の作り直しが要る上流の修正](upstream-ledger/syy3-744.md)
 - [#43 複数の環境の検索から、サブエージェントと委譲されたスレッドを外す](upstream-ledger/syy3-43.md)
+- [#439 リンク先の機械での作業ツリーの分離](upstream-ledger/syy3-439.md)
 - [#782 保存してあるターンの終わりを turn.terminal で決める](upstream-ledger/syy3-782.md)
 - [#92 スレッドの移動と履歴ナビゲーション](upstream-ledger/syy3-92.md)
 - [#791 引用へ移動した後の「最後へ移動」](upstream-ledger/syy3-791.md)
+- [#840 入力の消失と、固まる・止まる不具合（区切り 1）](upstream-ledger/syy3-840-1.md)
 - [#104 バックグラウンドのコンテキスト圧縮](upstream-ledger/syy3-104.md)
+- [#93 定期タスクのゲートスクリプトと送信方式](upstream-ledger/syy3-93.md)
 
 ## 台帳の書き方
 
@@ -264,6 +279,26 @@ node scripts/check-upstream-database.ts FETCH_HEAD
 1. 報告された変化が、引き取った DB で問題ないかを確かめる。migration は `packages/shared/src/databaseMigrationHistory.ts` に登録するか、取り込む。
 2. 確かめたことを[台帳](upstream-ledger/syy3-369.md)に書く。
 3. 台帳の「テスト用の DB」の手順で、変化を含む nightly の DB に作り直す。
+
+### migration を伴わない変化
+
+スクリプトは、migration・イベント・turn item の種類が増えない変化を見つけない（例: 上流の `82b9c81219` は、migration なしで古い行を消す）。スクリプトが表示した基準のコミットから、次の 2 つも読む。
+
+```sh
+# 保存済みの行を消す・書き換える文が変わったコミット（migration とテストを除く）
+git log --oneline --no-merges -G'DELETE FROM|UPDATE [a-z_0-9]+|json_(set|remove|replace)\(' <基準>..FETCH_HEAD \
+  -- apps/server/src ':!*.test.ts' ':!apps/server/src/persistence/Migrations'
+# 保存する中身の型が変わったコミット
+git log --oneline --no-merges <基準>..FETCH_HEAD -- packages/contracts/src/orchestrationV2.ts
+```
+
+どちらも候補を並べるだけなので、差分を読み、次のどれかに当たるものを探す。
+
+- 行・ノード・イベントを、定期的に、または設定で消す。
+- 保存済みの `payload_json` を縮める、または新しい印（`outputExpired` など）を付ける。
+- 上流の読み取り側に、欠けた記録を補う処理が入った。
+
+当たったら、消した後の合成の DB を `upstreamDatabases.integration.test.ts` に足し、表示・検索・続行を確かめる。直せないものは台帳に「未対応」と書く。
 
 ## Upstream watch の基準
 

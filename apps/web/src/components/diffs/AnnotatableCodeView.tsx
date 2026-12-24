@@ -9,6 +9,8 @@ import type {
 import type { CodeViewHandle, CodeViewProps } from "@pierre/diffs/react";
 import type { EnvironmentId, ProjectId, ScopedThreadRef } from "@t3tools/contracts";
 import { trimMessageText } from "@t3tools/shared/model";
+import { useGT } from "gt-react";
+import { QuoteIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode, type Ref } from "react";
 
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
@@ -88,6 +90,7 @@ function DiffCommentDraftComposer({
   onCancel,
   onSubmit,
 }: DiffCommentDraftComposerProps) {
+  const gt = useGT();
   const [text, setText] = useState(() => draftTextStore.get(entryId));
   const handleTextChange = (nextText: string) => {
     draftTextStore.set(entryId, nextText);
@@ -105,6 +108,12 @@ function DiffCommentDraftComposer({
       onCancel={() => onCancel(entryId)}
       onComment={(submittedText) => onSubmit(entryId, submittedText)}
       onDelete={() => onCancel(entryId)}
+      secondaryAction={{
+        label: gt("Quote", { $context: "verb, quotes selected code into the prompt" }),
+        icon: <QuoteIcon className="size-3" aria-hidden="true" />,
+        allowEmpty: true,
+        onAction: (submittedText) => onSubmit(entryId, submittedText),
+      }}
     />
   );
 }
@@ -291,7 +300,8 @@ export function AnnotatableCodeView({
           (comment) =>
             comment.sectionId === sectionId &&
             comment.filePath === filePath &&
-            (comment.fenceLanguage ?? "diff") === "diff",
+            (comment.fenceLanguage ?? "diff") === "diff" &&
+            comment.text.trim().length > 0,
         )
         .reduce<DiffCommentLineAnnotation[]>((annotations, comment) => {
           const range = restoreDiffReviewCommentRange(fileDiff, comment);

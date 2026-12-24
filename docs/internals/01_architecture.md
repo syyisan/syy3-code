@@ -52,6 +52,11 @@ known type with a broken payload still fails. Any new query that counts, pages, 
 items of every type must leave them out too, or its numbers stop matching the rows a client gets.
 Only the next ordinal counts them, since their places are taken.
 
+An adopted database can also lack old steps (tool calls, their output, reasoning) and the execution
+nodes of finished steps, because upstream has a setting that deletes them without an event. Reads
+rebuild those nodes from the items. A feature must not treat a missing old step or its output as an
+error, and must follow a step to its attempt through the item when its node is gone.
+
 ## Turn completion and checkpoints
 
 A provider turn ending and follow-up work settling (checkpoints, diffs, PR sync) are separate

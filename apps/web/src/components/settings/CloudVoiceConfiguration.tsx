@@ -66,6 +66,7 @@ import {
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { SecretInput } from "./SecretInput";
+import { DeviceEditorLock, useSettingsControlLock } from "./settingsLayout";
 import { SecretSourceSelect } from "./SecretSourceInput";
 
 // Per dialog instance, not an Atom.family: key presence must be read fresh each time it opens.
@@ -192,7 +193,10 @@ export function CloudVoiceConfiguration({
   const [remove, setRemove] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [model, setModel] = useState(currentModel ?? "");
+  // The destination and its model are saved on this device, so a project only reads them.
+  const { reason: deviceLock } = useSettingsControlLock({ devicePreference: true });
+  const [draftModel, setModel] = useState(currentModel ?? "");
+  const model = deviceLock === undefined ? draftModel : (currentModel ?? "");
   const saved = AsyncResult.isSuccess(presence) ? presence.value?.[provider] : undefined;
   const existing = environment.serverConfig?.settings?.cloudSpeechCredentials?.[provider];
   const sources =
@@ -233,9 +237,11 @@ export function CloudVoiceConfiguration({
       ? { kind: "cloud", provider: "openrouter", environmentId: id, model }
       : { kind: "cloud", provider: provider as "openai" | "xai", environmentId: id };
   const enable = () => chooseAudioDestination(destination());
-  const canSubmit = routed
-    ? modelChosen && keyReady && (!active || modelChanged || keyChanged)
-    : credential !== undefined;
+  const canSubmit =
+    (active || deviceLock === undefined) &&
+    (routed
+      ? modelChosen && keyReady && (!active || modelChanged || keyChanged)
+      : credential !== undefined);
 
   const saveKey = async (value: SettingsSecretValue | null, thenEnable: boolean) => {
     if (!connected || !canManage || busy) return;
@@ -397,13 +403,15 @@ export function CloudVoiceConfiguration({
                     <T>Model</T>
                   </Label>
                   {listedModels ? (
-                    <ModelPicker
-                      models={listedModels}
-                      value={model}
-                      onChange={setModel}
-                      disabled={busy}
-                      current={currentModel}
-                    />
+                    <DeviceEditorLock>
+                      <ModelPicker
+                        models={listedModels}
+                        value={model}
+                        onChange={setModel}
+                        disabled={busy}
+                        current={currentModel}
+                      />
+                    </DeviceEditorLock>
                   ) : AsyncResult.isFailure(models) ? (
                     <Button size="sm" variant="outline" type="button" onClick={refreshModels}>
                       <T>Retry loading models</T>
@@ -455,6 +463,9 @@ export function CloudVoiceConfiguration({
             )}
           </DialogPanel>
         )}
+        {!active && !remove && deviceLock !== undefined && (
+          <p className="px-6 text-sm text-muted-foreground">{deviceLock}</p>
+        )}
         {error && (
           <p className="px-6 text-sm text-destructive" role="alert">
             {error}
@@ -495,13 +506,14 @@ export function CloudVoiceConfiguration({
                 </Button>
               ) : null
             ) : editingKey ? (
-              <Button type="submit" form={formId} size="sm" disabled={busy || !credential}>
+              <Button type="submit" form={formId} size="sm" disabled={busy || !canSubmit}>
                 {active ? gt("Save key") : gt("Save and enable")}
               </Button>
             ) : saved && !active ? (
               <Button
                 type="button"
                 size="sm"
+                disabled={deviceLock !== undefined}
                 onClick={() => {
                   enable();
                   close();

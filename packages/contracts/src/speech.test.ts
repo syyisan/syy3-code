@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 import { expect, it } from "vite-plus/test";
 
 import {
+  CloudSpeechError,
   EnvironmentSpeechModel,
   EnvironmentSpeechModelLinkRequest,
   EnvironmentSpeechStatus,
@@ -11,6 +12,7 @@ const decodeStatus = Schema.decodeUnknownSync(EnvironmentSpeechStatus);
 const encodeStatus = Schema.encodeSync(EnvironmentSpeechStatus);
 const decodeModel = Schema.decodeUnknownSync(EnvironmentSpeechModel);
 const encodeModel = Schema.encodeSync(EnvironmentSpeechModel);
+const encodeCloudSpeechError = Schema.encodeSync(CloudSpeechError);
 
 const legacyStatus = {
   supported: true,
@@ -104,4 +106,19 @@ it("keeps edge whitespace in model link paths and rejects blank ones", () => {
   const decodeLink = Schema.decodeUnknownSync(EnvironmentSpeechModelLinkRequest);
   expect(decodeLink({ path: " /tmp/models " })).toEqual({ path: " /tmp/models " });
   expect(() => decodeLink({ path: "   " })).toThrow();
+});
+
+it("keeps the provider's answer out of the encoded cloud speech error", () => {
+  const encoded = encodeCloudSpeechError(
+    new CloudSpeechError({
+      provider: "openai",
+      reason: "rejected-key",
+      cause: new Error("HTTP 401: Incorrect API key provided: sk-secret"),
+    }),
+  );
+  expect(encoded).toEqual({
+    _tag: "CloudSpeechError",
+    provider: "openai",
+    reason: "rejected-key",
+  });
 });

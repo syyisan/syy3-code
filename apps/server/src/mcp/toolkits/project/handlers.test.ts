@@ -1796,6 +1796,105 @@ it.effect(
     }),
 );
 
+it.effect(
+  "only a linked agent's delegated worktree must start from the exact commit it names",
+  () =>
+    Effect.gen(function* () {
+      const commit = "0123456789abcdef0123456789abcdef01234567";
+      const launchFrom = Effect.fn("test.launchFrom")(function* (options: {
+        readonly linked: boolean;
+        readonly delegated: boolean;
+        readonly refusal?: "commit" | "timeout" | "repository" | "nested";
+      }) {
+        const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+        const exact: Array<boolean | undefined> = [];
+        const refused = { projectTitle: "app", workspaceRoot: "/projects/app" };
+        const { projectId, dependencies } = clientLaunchHarness({
+          runtimeModeCeiling: "auto",
+          launched,
+          linked: options.linked,
+          checkWorktreeBase: ({ projectId, exactCommit }) =>
+            Effect.gen(function* () {
+              exact.push(exactCommit);
+              if (options.refusal === "commit" || options.refusal === "timeout")
+                return yield* new ThreadLaunch.ThreadLaunchBaseRefError({
+                  ...refused,
+                  projectId,
+                  baseRef: commit,
+                  fetchTimedOut: options.refusal === "timeout",
+                });
+              if (options.refusal === "nested")
+                return yield* new ThreadLaunch.ThreadLaunchNestedRepositoriesError({
+                  ...refused,
+                  projectId,
+                  repositoryCount: 2,
+                });
+              if (options.refusal === "repository")
+                return yield* new ThreadLaunch.ThreadLaunchNotRepositoryError({
+                  ...refused,
+                  projectId,
+                });
+            }),
+        });
+        const toolkit = yield* ProjectToolkit.pipe(
+          Effect.provide(
+            McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+              Layer.provide(dependencies),
+            ),
+          ),
+        );
+        const result = yield* toolkit
+          .handle("t3_thread_launch", {
+            title: "Fix",
+            projectId,
+            message: "Fix it",
+            workspaceStrategy: { type: "worktree", baseRef: commit, startFromOrigin: false },
+            ...(options.delegated
+              ? {
+                  delegatedFrom: {
+                    environmentId: EnvironmentId.make("laptop"),
+                    threadId: ThreadId.make("thread:laptop"),
+                    title: "Laptop",
+                  },
+                }
+              : {}),
+          })
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+        return { result: result.at(-1)?.result, exact, launched };
+      });
+
+      const accepted = yield* launchFrom({ linked: true, delegated: true });
+      expect(accepted.exact).toEqual([true]);
+      expect(accepted.launched[0]?.workspaceStrategy).toEqual({
+        type: "worktree",
+        baseRef: commit,
+        startFromOrigin: false,
+      });
+      expect((yield* launchFrom({ linked: true, delegated: false })).exact).toEqual([undefined]);
+      // The field means nothing from a client that is not a linked environment.
+      expect((yield* launchFrom({ linked: false, delegated: true })).exact).toEqual([undefined]);
+
+      const missing = yield* launchFrom({ linked: true, delegated: true, refusal: "commit" });
+      expect(missing.launched).toEqual([]);
+      expect(missing.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringMatching(/No thread was created\. .*Push it/),
+      });
+      const timedOut = yield* launchFrom({ linked: true, delegated: true, refusal: "timeout" });
+      expect(timedOut.launched).toEqual([]);
+      expect(timedOut.result).toMatchObject({ message: expect.stringContaining("Retry") });
+      expect(timedOut.result).toMatchObject({ message: expect.not.stringContaining("Push") });
+      const nested = yield* launchFrom({ linked: true, delegated: true, refusal: "nested" });
+      expect(nested.launched).toEqual([]);
+      expect(nested.result).toMatchObject({
+        message: expect.stringMatching(/other Git repositories .*Omit isolation/),
+      });
+      const plain = yield* launchFrom({ linked: true, delegated: true, refusal: "repository" });
+      expect(plain.launched).toEqual([]);
+      expect(plain.result).toMatchObject({ message: expect.stringContaining("Omit isolation") });
+    }),
+);
+
 it.effect("a retried worktree launch replays after its base ref is gone", () =>
   Effect.gen(function* () {
     const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];

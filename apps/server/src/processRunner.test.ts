@@ -615,6 +615,33 @@ describe("ProcessRunner.layer", () => {
   );
 
   it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "without stdio, ends with the command and still ends what it left running",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const runner = yield* ProcessRunner.ProcessRunner;
+        const pidFile = `${yield* fs.makeTempDirectoryScoped()}/pid`;
+        const result = yield* runner.run({
+          command: "/bin/sh",
+          args: [`cat; sleep 1000 & echo $! > ${pidFile}`],
+          shell: true,
+          ignoreStdio: true,
+          timeout: "10 seconds",
+        });
+        expect(result.code).toBe(0);
+        const left = (yield* fs.readFileString(pidFile)).trim();
+        const state = yield* fs.readFileString(`/proc/${left}/stat`).pipe(
+          Effect.map((stat) => stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0]),
+          Effect.orElseSucceed(() => "gone"),
+        );
+        expect(["gone", "Z"]).toContain(state);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(layerLaunched.pipe(Layer.provideMerge(NodeServices.layer))),
+      ),
+  );
+
+  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
     "runs in the server's working directory and fails stdin a command never reads",
     () =>
       Effect.gen(function* () {

@@ -301,6 +301,9 @@ do not need to reconnect or restart.
   `sudo apt install openssh-server` and `sudo systemctl enable --now ssh`, or
   turn on Tailscale SSH with `sudo tailscale set --ssh`.
 
+Over Tailscale, the link uses the machine's tailnet name, so your tailnet needs MagicDNS
+turned on. Phones and tablets have no editor to open, so the menu asks you to use a computer.
+
 The desktop app uses a `Host` entry from your `~/.ssh/config` when its alias or
 `HostName` is a full name the machine reports, such as its `.local` or tailnet
 name, so that entry's `User` and `IdentityFile` apply. The machine's short name
@@ -550,6 +553,17 @@ one `target.projectId` names), and this thread wakes with its result when it
 ends, as for any delegated task. It keeps following the task across restarts.
 If the other machine revokes the link, or the link is removed here, the task
 fails with that reason.
+
+Tasks there share that project's checkout unless the agent asks for a worktree
+each. A worktree starts from the commit this thread's checkout is on, so that
+machine must have the commit or be able to fetch it: push it to a branch of one
+of that project's remotes first. If it cannot get the commit, or runs a version
+of syy3code from before this, no task starts and the agent is told why.
+Uncommitted changes stay here. A project there that holds other Git repositories
+inside it cannot give a task a worktree this way, because those would start from
+their own default branches; the agent is told to share the checkout or start a
+worktree thread instead. The worktree is made and cleaned up by that
+machine's own settings, as for a subagent there.
 
 ### Read a linked machine's threads
 

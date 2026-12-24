@@ -234,3 +234,29 @@ it.effect("refresh answers with the kept value when its scan hangs", () =>
     assert.equal(yield* cached.refresh, 3);
   }),
 );
+
+it.effect("spaces repeated refreshes by the cooldown, and each still answers from a new scan", () =>
+  Effect.gen(function* () {
+    const calls = yield* Ref.make(0);
+    const cached = yield* makeRefreshableStaleWhileRevalidate(
+      Ref.updateAndGet(calls, (count) => count + 1),
+      "60 seconds",
+      "3 seconds",
+    );
+
+    assert.equal(yield* cached.read, 1);
+    const first = yield* cached.refresh.pipe(Effect.forkChild({ startImmediately: true }));
+    const second = yield* cached.refresh.pipe(Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust("2 seconds");
+    assert.equal(yield* Ref.get(calls), 1);
+    assert.equal(yield* cached.read, 1);
+
+    yield* TestClock.adjust("1 second");
+    assert.equal(yield* Fiber.join(first), 2);
+    assert.equal(yield* Fiber.join(second), 2);
+    assert.equal(yield* Ref.get(calls), 2);
+
+    yield* TestClock.adjust("3 seconds");
+    assert.equal(yield* cached.refresh, 3);
+  }),
+);

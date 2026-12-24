@@ -507,6 +507,20 @@ describe("syy3code settings tab and desktopOnly search", () => {
     );
   });
 
+  it("offers the update track only in the desktop app, even in a hosted build", async () => {
+    vi.stubEnv("VITE_HOSTED_APP_CHANNEL", "latest");
+    vi.resetModules();
+    try {
+      const hosted = await import("./settingsSearch");
+      expect(
+        hosted.settingsForThisPlatform(hosted.SETTINGS_SEARCH_ITEMS).map((entry) => entry.id),
+      ).not.toContain("update-track");
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
   it("opens commit and pull request writing targets from project and checkout scopes", () => {
     for (const id of ["source-control-writing-style", "follow-change-request-templates"]) {
       const scope = getSettingsSearchTargetScope(id)!.scope;

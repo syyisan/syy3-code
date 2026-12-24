@@ -23,6 +23,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "./settingsLayout";
+import { useSettingsScope } from "./SettingsScopeContext";
 import { useSearchableSetting } from "./settingsSearch";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { WebhookNotificationSettings } from "./WebhookNotificationSettings";
@@ -44,10 +45,13 @@ export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly deskt
   const sideChatModel = useClientSettings((settings) => settings.sideChatDefaultModelSelection);
   const environments = useInCatalogOrder(useEnvironments().environments);
   const providersByEnvironment = useEnvironmentProviders();
-  const environment = environments.find((candidate) => candidate.serverConfig);
-  const providers = environment
-    ? (providersByEnvironment.get(environment.environmentId) ?? EMPTY_SERVER_PROVIDERS)
-    : EMPTY_SERVER_PROVIDERS;
+  // The custom models below come from the scope's settings, so its providers must match them.
+  const environmentId =
+    useSettingsScope().target?.environmentId ??
+    environments.find((candidate) => candidate.serverConfig)?.environmentId ??
+    null;
+  const providers =
+    (environmentId && providersByEnvironment.get(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
   const entries = providerInstanceEntriesFor(providers, serverSettings, null);
   const options = getCustomModelOptionsByInstance(serverSettings, providers);
   const firstEntry = entries.find(isProviderInstancePickerReady);
@@ -131,7 +135,7 @@ export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly deskt
               control={
                 pickerInstanceId ? (
                   <ProviderModelPicker
-                    environmentId={environment?.environmentId ?? null}
+                    environmentId={environmentId}
                     activeInstanceId={pickerInstanceId}
                     model={sideChatModel?.model ?? ""}
                     lockedProvider={null}

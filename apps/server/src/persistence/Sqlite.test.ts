@@ -180,6 +180,16 @@ it.effect("upgrades an existing database on a read-write worker connection", () 
         rows.map((row) => [row.migration_id, row.name] as const),
         migrationManifest,
       );
+      assert.deepStrictEqual(
+        yield* sql`
+          SELECT name FROM sqlite_schema WHERE type = 'index' AND name IN (
+            'orchestration_v2_projection_nodes_parent_idx',
+            'orchestration_v2_projection_nodes_provider_turn_idx',
+            'orchestration_v2_projection_turn_items_provider_turn_idx'
+          )
+        `,
+        [],
+      );
     }).pipe(
       Effect.provide(
         SqlitePersistence.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer)),
@@ -357,7 +367,7 @@ it.effect("does not copy a V1 database whose link count the drive does not repor
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig", (it) => {
   it.effect("does not migrate a T3 home a running server owns", () =>
     Effect.gen(function* () {
-      const recorded = Math.max(...migrationManifest.map(([id]) => id)) - 1;
+      const recorded = migrationManifest.at(-2)![0];
       yield* migrateTo(recorded);
       yield* ownT3Home();
 
@@ -445,7 +455,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
 
   it.effect("does not migrate a T3 home between the servers of a pending service update", () =>
     Effect.gen(function* () {
-      const recorded = Math.max(...migrationManifest.map(([id]) => id)) - 1;
+      const recorded = migrationManifest.at(-2)![0];
       const fs = yield* FileSystem.FileSystem;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sqlite-update-" });
       const config = {
@@ -475,10 +485,23 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
 
   it.effect("opens a current T3 home while a running server owns it", () =>
     Effect.gen(function* () {
+      const { dbPath } = yield* ServerConfig.ServerConfig;
       yield* migrateTo();
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`ANALYZE`;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
       yield* ownT3Home();
 
-      yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerCliConfig));
+      const startedBefore = workerData.length;
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const [stats] = yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM sqlite_stat1`;
+        assert.isAbove(stats?.count ?? 0, 0);
+        const [pragma] = yield* sql<{ wal_autocheckpoint: number }>`PRAGMA wal_autocheckpoint`;
+        assert.equal(pragma?.wal_autocheckpoint, 0);
+      }).pipe(Effect.provide(SqlitePersistence.layerCliConfig));
+      assert.equal(workerData.length, startedBefore);
     }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
   );
 });

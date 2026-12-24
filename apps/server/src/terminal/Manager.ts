@@ -79,7 +79,11 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  mergeProviderInstanceEnvironment,
+  withVendorCliInstallPath,
+} from "@t3tools/provider-core/server/instanceEnvironment";
+import { isTerminalBrowserCommand, writeTerminalBrowserCommand } from "./browserCommand.ts";
 import {
   codexHomeEnvironment,
   resolveCodexHomeLayout,
@@ -1908,7 +1912,7 @@ function toSessionKey(threadId: string, terminalId: string): string {
   return `${threadId}\u0000${terminalId}`;
 }
 
-function shouldExcludeTerminalEnvKey(key: string): boolean {
+export function shouldExcludeTerminalEnvKey(key: string): boolean {
   const normalizedKey = key.toUpperCase();
   if (normalizedKey.startsWith("T3CODE_")) {
     return true;
@@ -1937,6 +1941,7 @@ function createTerminalSpawnEnv(
   platform: NodeJS.Platform,
   home: string,
   threadId: string,
+  browserCommand: string | undefined,
 ): NodeJS.ProcessEnv {
   const envName = (key: string) => (platform === "win32" ? key.toUpperCase() : key);
   const unset = new Set(runtimeUnsetEnv.map(envName));
@@ -1945,6 +1950,8 @@ function createTerminalSpawnEnv(
     if (value === undefined) continue;
     if (shouldExcludeTerminalEnvKey(key)) continue;
     if (unset.has(envName(key))) continue;
+    // A server started from another server's terminal inherits that server's script.
+    if (key === "BROWSER" && isTerminalBrowserCommand(value)) continue;
     if (platform === "win32") {
       const normalizedKey = key.toUpperCase();
       if (normalizedKey === "TERM_PROGRAM" || normalizedKey === "TERM_PROGRAM_VERSION") continue;
@@ -1969,6 +1976,15 @@ function createTerminalSpawnEnv(
     }
   }
   spawnEnv[PortScanner.AGENT_THREAD_ENV] = threadId;
+  // A BROWSER the user or provider set, even an empty one, wins over T3's browser,
+  // and so does a provider instance that removes BROWSER.
+  if (
+    browserCommand !== undefined &&
+    !unset.has("BROWSER") &&
+    !Object.hasOwn(spawnEnv, "BROWSER")
+  ) {
+    spawnEnv.BROWSER = browserCommand;
+  }
   // launchd starts the background service with no locale; shells in the C locale mismeasure non-ASCII prompts.
   if (platform === "darwin" && !spawnEnv.LC_ALL && !spawnEnv.LC_CTYPE && !spawnEnv.LANG) {
     spawnEnv.LC_CTYPE = "en_US.UTF-8";
@@ -2015,6 +2031,8 @@ interface TerminalManagerOptions {
   env?: NodeJS.ProcessEnv;
   managedBinaryCacheDir?: string;
   managedBinaryToolsDir?: string;
+  /** What integrated terminals get as BROWSER unless they already have one. */
+  browserCommand?: string;
   subprocessInspector?: TerminalSubprocessInspector;
   processTable?: Effect.Effect<
     ReadonlyArray<ResourceMonitorProcessTableEntry>,
@@ -2071,9 +2089,11 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
   }
 
   let resolved = yield* mergeProviderInstanceEnvironment(instance.environment, input.env ?? {});
+  let vendorCli = instance.driver === "antigravity";
   if (instance.driver === "codex") {
     const config = decodeCodexSettings(instance.config ?? {});
     if (Option.isSome(config)) {
+      vendorCli = config.value.setupMode !== "managed";
       const hostEnvironment = yield* HostProcess.Environment;
       // A shadow shares the instance environment's CODEX_HOME, as the provider resolves it.
       const environmentHome = (yield* mergeProviderInstanceEnvironment(
@@ -2092,12 +2112,27 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
       resolved = yield* codexHomeEnvironment(layout, resolved, hostEnvironment);
     }
   } else if (instance.driver === "claudeAgent") {
+    vendorCli = true;
     const config = decodeClaudeSettings(instance.config ?? {});
     if (Option.isSome(config)) {
       resolved = yield* makeClaudeEnvironment(config.value, resolved).pipe(
         Effect.provideService(Path.Path, input.path),
       );
     }
+  }
+  if (vendorCli) {
+    // A sign-in terminal must find a CLI Set up just installed; Anthropic's installer leaves PATH
+    // alone. The terminal overlays this env on the host's, so start from the host PATH.
+    const windows = (yield* HostProcess.Platform) === "win32";
+    const isPath = (name: string) => (windows ? name.toUpperCase() === "PATH" : name === "PATH");
+    const hostEnvironment = yield* HostProcess.Environment;
+    const hostPath = Object.entries(hostEnvironment).filter(([name]) => isPath(name));
+    const hasPath = Object.keys(resolved).some(isPath);
+    // Install folders follow the env Set up installed with (host plus instance), not the request's.
+    resolved = yield* withVendorCliInstallPath(
+      hasPath ? resolved : { ...Object.fromEntries(hostPath), ...resolved },
+      yield* mergeProviderInstanceEnvironment(instance.environment, hostEnvironment),
+    );
   }
 
   return {
@@ -2114,7 +2149,8 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
 export const make = Effect.fn("TerminalManager.make")(function* (
   deriveConfigMap: typeof deriveProviderInstanceConfigMap,
 ) {
-  const { terminalLogsDir, providerStatusCacheDir, baseDir } = yield* ServerConfig.ServerConfig;
+  const config = yield* ServerConfig.ServerConfig;
+  const { terminalLogsDir, providerStatusCacheDir, baseDir } = config;
   const ptyAdapter = yield* PtyAdapter.PtyAdapter;
   const portDiscovery = yield* PortScanner.PortDiscovery;
   const nativeMonitor = yield* NativeMonitorClient.NativeMonitorClient;
@@ -2131,6 +2167,13 @@ export const make = Effect.fn("TerminalManager.make")(function* (
       env,
     }),
   );
+  const browserCommand = yield* writeTerminalBrowserCommand(config).pipe(
+    Effect.catch((cause) =>
+      Effect.logWarning("terminal BROWSER command unavailable", { cause }).pipe(
+        Effect.as(undefined),
+      ),
+    ),
+  );
   return yield* makeWithOptions({
     logsDir: terminalLogsDir,
     ptyAdapter,
@@ -2141,6 +2184,7 @@ export const make = Effect.fn("TerminalManager.make")(function* (
     ),
     managedBinaryCacheDir: providerStatusCacheDir,
     managedBinaryToolsDir: path.join(baseDir, "tools"),
+    ...(browserCommand === undefined ? {} : { browserCommand }),
     registerTerminalProcesses: portDiscovery.registerTerminalProcesses,
     unregisterTerminal: portDiscovery.unregisterTerminal,
     resolveProviderInstanceEnvironment,
@@ -3439,6 +3483,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           platform,
           yield* HostProcess.HomeDirectory,
           session.threadId,
+          options.browserCommand,
         );
         // Append managed install directories so agent commands resolve without shadowing user/system tools.
         if (

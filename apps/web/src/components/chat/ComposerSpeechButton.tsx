@@ -1,12 +1,13 @@
 import type { VoiceInputState } from "@t3tools/client-runtime/voice-input";
 import { msg, useGT, useMessages } from "gt-react";
 import { CheckIcon, MicIcon, XIcon } from "lucide-react";
-import { useEffect, useState, type PointerEvent, type ReactElement } from "react";
+import { useEffect, useEffectEvent, useState, type PointerEvent, type ReactElement } from "react";
 
 import { VoiceInputErrorPill } from "./VoiceInputErrorPill";
 import { VoiceInputPill, VoiceWaveform } from "./VoiceInputPill";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
+import { useVoiceLevel, type VoiceLevelSource } from "~/speech/voiceInputSession";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -53,8 +54,12 @@ function formatElapsed(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+function RecordingLevel(props: { source: VoiceLevelSource | null }) {
+  return <VoiceWaveform level={useVoiceLevel(props.source)} />;
+}
+
 function RecordingStatus(props: {
-  level: number;
+  levelSource: VoiceLevelSource | null;
   preparing: boolean;
   recordingStartedAt?: number | null | undefined;
   recordingLimitSeconds?: number | null | undefined;
@@ -91,7 +96,7 @@ function RecordingStatus(props: {
           : ""}
       </span>
       <div className="me-1.5 flex w-16 min-w-0 shrink grow">
-        <VoiceWaveform level={props.level} />
+        <RecordingLevel source={props.levelSource} />
       </div>
     </>
   );
@@ -120,6 +125,8 @@ export function ComposerSpeechButton(props: {
   /** Compact matches the `xs` buttons beside text-field editors. */
   size?: "default" | "compact";
   onStart(): void;
+  /** Called when the pointer or focus reaches the mic, so the model loads before a press. */
+  onPrewarm(): void;
 }) {
   const gt = useGT();
   if (props.state.phase !== "idle") return null;
@@ -134,6 +141,8 @@ export function ComposerSpeechButton(props: {
         aria-label={label}
         disabled={props.disabled}
         onPointerDown={keepFocus}
+        onPointerEnter={props.onPrewarm}
+        onFocus={props.onPrewarm}
         onClick={() => {
           if (!props.disabled) props.onStart();
         }}
@@ -145,12 +154,28 @@ export function ComposerSpeechButton(props: {
   );
 }
 
+/**
+ * Silence is not a failure: its note is quiet and clears itself. True while `state` is that note,
+ * which `onDismiss` ends after a moment.
+ */
+function useQuietNoSpeech(state: VoiceInputState, onDismiss: () => void): boolean {
+  const heardNothing = state.phase === "error" && state.errorCode === "no-speech";
+  const dismiss = useEffectEvent(onDismiss);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer clears the "no speech" note
+  useEffect(() => {
+    if (!heardNothing) return;
+    const timer = window.setTimeout(dismiss, 2_500);
+    return () => window.clearTimeout(timer);
+  }, [heardNothing]);
+  return heardNothing;
+}
+
 export function ComposerSpeechRecordingPill(props: {
   state: VoiceInputState;
   progress: DownloadProgress;
   finishShortcutLabel?: string | null;
   cancelShortcutLabel?: string | null;
-  level: number;
+  levelSource: VoiceLevelSource | null;
   recordingStartedAt?: number | null | undefined;
   recordingLimitSeconds?: number | null | undefined;
   /** Compact matches the `xs` buttons beside text-field editors. */
@@ -165,6 +190,16 @@ export function ComposerSpeechRecordingPill(props: {
   const m = useMessages();
   const { phase } = props.state;
   const compact = props.size === "compact";
+  const heardNothing = useQuietNoSpeech(props.state, props.onCancel);
+  if (heardNothing) {
+    return (
+      <VoiceInputPill size={props.size}>
+        <span role="status" className="px-3 text-sm text-muted-foreground">
+          {gt("No speech heard")}
+        </span>
+      </VoiceInputPill>
+    );
+  }
   if (phase === "error") {
     return (
       <VoiceInputErrorPill
@@ -216,7 +251,7 @@ export function ComposerSpeechRecordingPill(props: {
             {starting && <span className="sr-only">{presentation.status}</span>}
             <RecordingStatus
               preparing={starting}
-              level={starting ? 0 : props.level}
+              levelSource={starting ? null : props.levelSource}
               recordingStartedAt={props.recordingStartedAt}
               recordingLimitSeconds={props.recordingLimitSeconds}
             />

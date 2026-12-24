@@ -185,6 +185,12 @@ import Migration178 from "./Migrations/178_RefreshReadableMessageSearch.ts";
 import Migration179 from "./Migrations/179_RefreshRareHanSearch.ts";
 import Migration180 from "./Migrations/180_ProviderAutoUpdateReleases.ts";
 import Migration181 from "./Migrations/181_CleanMessageSearchIndex.ts";
+import Migration186 from "./Migrations/186_DropUnusedNodeAndTurnItemIndexes.ts";
+import Migration187 from "./Migrations/187_EffectClaimIndex.ts";
+import Migration188 from "./Migrations/188_TurnItemUserMessageRunIndex.ts";
+import Migration189 from "./Migrations/189_RunUpdatedEventIndex.ts";
+import Migration190 from "./Migrations/190_ScheduledTaskSendMode.ts";
+import Migration191 from "./Migrations/191_WorkflowStepMessage.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -352,6 +358,13 @@ const migrationEntries = [
   [179, "RefreshRareHanSearch", Migration179],
   [180, "ProviderAutoUpdateReleases", Migration180],
   [181, "CleanMessageSearchIndex", Migration181],
+  // Never fill 182-185: a database past 189 would skip them and refuse to start.
+  [186, "DropUnusedNodeAndTurnItemIndexes", Migration186],
+  [187, "EffectClaimIndex", Migration187],
+  [188, "TurnItemUserMessageRunIndex", Migration188],
+  [189, "RunUpdatedEventIndex", Migration189],
+  [190, "ScheduledTaskSendMode", Migration190],
+  [191, "WorkflowStepMessage", Migration191],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -361,11 +374,12 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // new ones. The numbers are the fork's, which differ from upstream's past 80.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   60, 62, 64, 66, 68, 69, 72, 73, 103, 104, 107, 108, 110, 114, 116, 117, 121, 154, 156, 159, 168,
+  188, 189,
 ]);
 
-// StripStoredToolOutputImageBytes, the newest migration that reads every turn item and event. Upstream
-// prefetches for three index builds the fork does not have; move this to a newer one like them.
-const PREFETCHED_MIGRATION_ID = 154;
+// RunUpdatedEventIndex, the newest migration that reads every event. Reading ahead builds it, and
+// TurnItemUserMessageRunIndex before it, over ten times faster on a cold 2.5 GB database. Move this to a newer migration that reads as much.
+const PREFETCHED_MIGRATION_ID = 189;
 
 // ThreadMessageCjkSearch, the newest migration that can outlast the fixed 30-minute deadline of older
 // service launchers on a large database. Under one, a remote update refuses a large database with it

@@ -178,7 +178,7 @@ it("keeps speech from both sides of a brief mute, and reports a track that ends 
   expect(microphone.onError).not.toHaveBeenCalled();
   await microphone.recorder.stop();
   const saved = await fetch(microphone.recorder.uri!).then((response) => response.arrayBuffer());
-  expect(saved.byteLength).toBe(2_400 * Float32Array.BYTES_PER_ELEMENT);
+  expect(saved.byteLength).toBe(2_400 * Int16Array.BYTES_PER_ELEMENT);
 
   using ending = await recordingMicrophone();
   ending.track.dispatchEvent(new Event("ended"));
