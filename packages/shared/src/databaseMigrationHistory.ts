@@ -164,6 +164,7 @@ export const migrationManifest = [
   [188, "TurnItemUserMessageRunIndex"],
   [189, "RunUpdatedEventIndex"],
   [190, "ScheduledTaskSendMode"],
+  [191, "WorkflowStepMessage"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };

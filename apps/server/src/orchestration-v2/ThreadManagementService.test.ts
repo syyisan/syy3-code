@@ -1323,7 +1323,7 @@ const layerRestartWait = Layer.suspend(() => {
     Layer.provide(
       Layer.mergeAll(EventStore.layer, ProjectionStore.layer, IdAllocator.layer).pipe(
         Layer.provide(NodeCrypto.layerDigest),
-        Layer.provide(layerDb),
+        Layer.provideMerge(layerDb),
       ),
     ),
   );

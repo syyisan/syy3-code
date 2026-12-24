@@ -34,6 +34,7 @@ import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderRepl
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import { projectTurnItemForWire } from "../orchestration-v2/WireProjection.ts";
 import { listDueTasks } from "../scheduledTasks/ScheduledTaskService.ts";
+import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
 import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
@@ -581,7 +582,7 @@ const columns = Effect.gen(function* () {
 });
 
 // The nightly stands for upstream's main branch when this was last checked, past the newest release.
-const newest = "v0.1.18-nightly.20261222.6640";
+const newest = "v0.1.18-nightly.20261224.6733";
 const adopted = [
   "v0.1.8",
   "v0.1.9",
@@ -905,6 +906,43 @@ describe("databases upstream releases created", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("a workflow step's message survives adopting upstream 182 and the next start", () =>
+    Effect.gen(function* () {
+      const { file } = yield* upstreamDatabase(newest, (db) => {
+        db.exec(`
+          INSERT INTO workflow_runs
+            (run_id, workflow, version, engine_tag, idempotency_key, title, status, started_at, updated_at)
+          VALUES ('run', 'demo', 1, 'demo:1', 'key', 'Demo', 'running', '${at}', '${at}');
+          INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at, message_id)
+          VALUES ('run', 'write', 'agent', 'running', 1, '${at}', 'message:step');
+        `);
+      });
+      const start = Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const ledger = yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`;
+        assert.isFalse(yield* hasPendingMigrations());
+        assert.deepInclude(
+          ledger.map((row) => [row.migration_id, row.name]),
+          [191, "WorkflowStepMessage"],
+        );
+        assert.deepEqual(yield* sql`SELECT message_id FROM workflow_steps`, [
+          { message_id: "message:step" },
+        ]);
+        return ledger;
+      });
+      const first = yield* Effect.provide(start, openedBy(file));
+      assert.deepEqual(yield* Effect.provide(start, openedBy(file)), first);
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const turn = { messageId: "message:step", threadId: "thread:step", turnId: "run:step" };
+        assert.isTrue(yield* adoptStepTurn(turn));
+        assert.deepEqual(yield* sql`SELECT thread_id, turn_id FROM workflow_steps`, [
+          { thread_id: turn.threadId, turn_id: turn.turnId },
+        ]);
+      }).pipe(Effect.provide(SqlitePersistence.layerFromPath(file)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect(
     "keeps the CLI releases upstream 177 recorded, also where adoption dropped its row",
     () =>
@@ -930,23 +968,7 @@ describe("databases upstream releases created", () => {
 
   it.effect("a database with upstream 179's index opens, and stores and reads handoffs", () =>
     Effect.gen(function* () {
-      // Copied from upstream, because no upstream tag has this migration yet.
-      const { file } = yield* upstreamDatabase(newest, (db) => {
-        db.exec(`
-          CREATE INDEX orchestration_v2_projection_context_handoffs_window_idx
-          ON orchestration_v2_projection_context_handoffs(
-            thread_id,
-            status,
-            context_handoff_id,
-            CASE WHEN json_valid(payload_json) THEN json_replace(
-              json_remove(payload_json, '$.history', '$.delivery.omittedItemIds', '$.delivery.runId'),
-              '$.summaryText', '', '$.delivery.itemIds', json('[]')
-            ) END
-          );
-          INSERT INTO effect_sql_migrations (migration_id, name)
-          VALUES (179, 'ContextHandoffWindowIndex');
-        `);
-      });
+      const { file } = yield* upstreamDatabase(newest);
       yield* Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -994,31 +1016,10 @@ describe("databases upstream releases created", () => {
   it.effect("a database with upstream 180 and 181 opens, and search reads its messages again", () =>
     Effect.gen(function* () {
       const touched = "2026-02-01T00:00:00.000Z";
-      // Written from upstream's migrations, because no upstream tag has them yet.
       const { file } = yield* upstreamDatabase(newest, (db) => {
-        for (const index of ["message_search", "message_cjk_search"]) {
-          const table = `orchestration_v2_${index}`;
-          db.exec(`
-            DROP TRIGGER IF EXISTS ${table}_thread_exclude;
-            CREATE TRIGGER ${table}_thread_exclude
-            AFTER UPDATE OF deleted_at, archived_at, payload_json
-            ON orchestration_v2_projection_threads
-            WHEN old.archived_at IS NULL AND new.archived_at IS NOT NULL
-            BEGIN
-              DELETE FROM ${table} WHERE rowid IN (
-                SELECT rowid FROM orchestration_v2_projection_messages
-                WHERE thread_id = new.thread_id
-              );
-            END;
-          `);
-        }
         db.exec(`
           UPDATE orchestration_v2_projection_threads SET updated_at = '${touched}'
           WHERE thread_id = 'thread:main';
-          INSERT INTO effect_sql_migrations (migration_id, name) VALUES
-            (179, 'ContextHandoffWindowIndex'),
-            (180, 'ScopedMessageSearchThreadTriggers'),
-            (181, 'RefreshEscapeSearchText');
         `);
         db.prepare(
           `UPDATE orchestration_v2_projection_messages
@@ -1053,7 +1054,7 @@ describe("databases upstream releases created", () => {
     "a database with a migration this build has not checked is refused and left as it was",
     () =>
       Effect.gen(function* () {
-        const later = [182, "LaterUpstreamMigration"] as const;
+        const later = [183, "LaterUpstreamMigration"] as const;
         const { file, ledger } = yield* upstreamDatabase(newest, (db) =>
           db
             .prepare("INSERT INTO effect_sql_migrations (migration_id, name) VALUES (?, ?)")
