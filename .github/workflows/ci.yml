@@ -348,6 +348,12 @@ jobs:
           VITEST_CHROMIUM_GC_DISK_THRESHOLD_GB: "100000"
         run: vp run --filter @t3tools/web test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --maxWorkers 2
 
+      # Its own step, so the browser tests do not compete with it for the runner.
+      - name: Test render counts
+        if: matrix.shard == 1
+        working-directory: apps/web
+        run: vp test run --project renders --maxWorkers 2
+
   # apps/server runs its test files one at a time (`fileParallelism: false`), so shards on
   # separate runners are the only way to overlap them without sharing a machine.
   test_server:

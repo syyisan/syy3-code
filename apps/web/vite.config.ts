@@ -196,8 +196,8 @@ const browserTestProject = {
   },
 } satisfies TestProjectInlineConfiguration;
 
-// Render scenarios count React commits; they run only through scripts/render-metrics.ts,
-// which reads the per-scenario reports this command writes.
+// Render scenarios count React commits. CI runs them for their own assertions;
+// scripts/render-metrics.ts also reads the per-scenario reports this command writes.
 const renderScenariosProject = {
   ...browserTestProject,
   test: {
@@ -216,7 +216,7 @@ const renderScenariosProject = {
         ...browserTestProject.test.browser.commands,
         writeRenderReport: async (_context, scenario: string, json: string) => {
           const directory = process.env.T3CODE_RENDER_REPORT_DIR;
-          if (!directory) throw new Error("T3CODE_RENDER_REPORT_DIR is not set");
+          if (!directory) return;
           await NodeFSP.writeFile(`${directory}/${scenario}.json`, json);
         },
       },
