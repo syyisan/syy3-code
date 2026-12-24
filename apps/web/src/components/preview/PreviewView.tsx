@@ -73,7 +73,7 @@ import {
   usePreviewMiniPlayerStore,
 } from "~/previewMiniPlayerStore";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
-import { useRightPanelStore } from "~/rightPanelStore";
+import { startPanelOpen, useRightPanelStore } from "~/rightPanelStore";
 
 import { effectiveShortcutsForCommand, shortcutLabelForCommand } from "~/keybindings";
 import { randomUUID } from "~/lib/utils";
@@ -102,6 +102,7 @@ import { revealInFileExplorerLabel } from "./fileExplorerLabel";
 import { EnvironmentMachineIcon } from "~/components/EnvironmentMachineIcon";
 import { Badge } from "~/components/ui/badge";
 import { BrowserSurfaceSlot } from "~/browser/BrowserSurfaceSlot";
+import { toggleDesktopTabDevTools } from "~/browser/desktopTabLifetime";
 import {
   alternatePreviewRuntime,
   rendersServerTabNatively,
@@ -355,9 +356,10 @@ export function PreviewView({
       focusPreviewPage(runtimeTabId);
       return activeProfileId;
     }
+    const openPanel = startPanelOpen();
     const result = await openPreviewSession({ openPreview: open, threadRef, url: resolvedUrl });
     if (result._tag === "Success") {
-      useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId);
+      openPanel(() => useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId));
     } else if (!isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       if (isBrowserSettingsReadError(error)) {
@@ -546,6 +548,7 @@ export function PreviewView({
       : gt("Open on this computer");
   const handleMoveTab = async () => {
     if (!moveTarget || !tabId || !snapshot) return;
+    const openPanel = startPanelOpen();
     const result = await openPreviewSession({
       openPreview: open,
       threadRef,
@@ -571,7 +574,7 @@ export function PreviewView({
       });
       return;
     }
-    useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId);
+    openPanel(() => useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId));
     await closePreviewSession({ closePreview, snapshot, tabId, threadRef });
   };
 
@@ -603,7 +606,7 @@ export function PreviewView({
         clearCache: () => void adjustServerTab({ clear: "cache" }),
         ...(nativeServerTab && previewBridge
           ? {
-              openDevTools: desktopCall(previewBridge.openDevTools),
+              openDevTools: desktopCall((id) => toggleDesktopTabDevTools(threadRef, id)),
               toggleNativePictureInPicture: () => handleNativePictureInPicture(),
               ...(canFindInPage ? { find: handleFind } : {}),
             }
@@ -627,7 +630,7 @@ export function PreviewView({
             void previewBridge
               ?.clearCache(threadRef.environmentId, activeProfileId)
               .catch(() => undefined),
-          openDevTools: desktopCall(previewBridge.openDevTools),
+          openDevTools: desktopCall((id) => toggleDesktopTabDevTools(threadRef, id)),
           toggleNativePictureInPicture: () => handleNativePictureInPicture(),
           ...(canFindInPage ? { find: handleFind } : {}),
         }

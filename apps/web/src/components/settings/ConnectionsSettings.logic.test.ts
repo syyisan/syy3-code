@@ -8,6 +8,7 @@ import {
   resolveAccessEnvironmentId,
   resolveCurrentOriginPairingUrl,
   resolveLocalVersionStatusLabel,
+  isTailscaleDetectionSkipped,
   resolveTailscaleServeBaseUrl,
   selectQrEndpointOption,
   summarizeAuthorizedClients,
@@ -74,6 +75,17 @@ describe("resolveCurrentOriginPairingUrl", () => {
     ["http://192.168.1.20:3773/", "http://192.168.1.20:3773/pair#token=abc"],
   ])("from %s", (href, expected) => {
     expect(resolveCurrentOriginPairingUrl("abc", href)).toBe(expected);
+  });
+});
+
+describe("isTailscaleDetectionSkipped", () => {
+  it.each([
+    [null, false],
+    [{ mode: "local-only", tailscaleServeEnabled: false }, true],
+    [{ mode: "local-only", tailscaleServeEnabled: true }, false],
+    [{ mode: "network-accessible", tailscaleServeEnabled: false }, false],
+  ] as const)("lets HTTPS be set up before Tailscale was ever checked: %o", (state, skipped) => {
+    expect(isTailscaleDetectionSkipped(state)).toBe(skipped);
   });
 });
 

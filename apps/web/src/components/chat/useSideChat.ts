@@ -29,7 +29,7 @@ import { useRef } from "react";
 import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { useRightPanelStore } from "../../rightPanelStore";
+import { startPanelOpen, useRightPanelStore } from "../../rightPanelStore";
 import { readThreadShell, waitForThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -90,6 +90,7 @@ export function useSideChat(input: {
     message: SideChatMessage,
     { runtimeMode, modelSelection }: ReturnType<typeof input.readSettings>,
     fingerprint: string | null,
+    openPanel: ReturnType<typeof startPanelOpen>,
   ): Promise<boolean> => {
     const { titleSeed, attachmentFiles: _attachmentFiles, ...content } = message;
     const initialMessage = fork.initialMessage ?? {
@@ -126,13 +127,14 @@ export function useSideChat(input: {
       return false;
     }
     unconfirmedForks.write(threadRef, null);
-    useRightPanelStore.getState().openThread(threadRef, fork.targetThreadId);
+    openPanel(() => useRightPanelStore.getState().openThread(threadRef, fork.targetThreadId));
     return true;
   };
   const start = async (
     threadRef: ScopedThreadRef,
     content: SideChatStart,
     override: ModelSelection | undefined,
+    openPanel: ReturnType<typeof startPanelOpen>,
     reuseUnconfirmed = true,
   ): Promise<boolean> => {
     const { message, draft } = content;
@@ -154,7 +156,7 @@ export function useSideChat(input: {
         )
       : null;
     if (reused?.initialMessage !== undefined && message !== undefined) {
-      return sendInitialMessage(threadRef, reused, message, settings, fingerprint);
+      return sendInitialMessage(threadRef, reused, message, settings, fingerprint, openPanel);
     }
     const forkRequest = reused ?? {
       targetThreadId: newThreadId(),
@@ -185,7 +187,7 @@ export function useSideChat(input: {
     if (!(await waitForThreadShell(targetRef))) {
       discard(threadRef, targetThreadId);
       // The resent fork's side chat was deleted since; start a new one instead.
-      if (reused !== null) return start(threadRef, content, override, false);
+      if (reused !== null) return start(threadRef, content, override, openPanel, false);
       input.onError(m(msg("The side chat was created, but it did not reach this client.")));
       return false;
     }
@@ -197,7 +199,7 @@ export function useSideChat(input: {
     }
     // A reused side chat not yet loaded at the retry may turn out to have its own run.
     if (reused !== null && sideChatHasStarted(sideChat))
-      return start(threadRef, content, override, false);
+      return start(threadRef, content, override, openPanel, false);
     if (runtimeMode !== sideChat.runtimeMode) {
       const mode = await setThreadRuntimeMode({
         environmentId: threadRef.environmentId,
@@ -211,19 +213,19 @@ export function useSideChat(input: {
     }
     // Send before showing the tab: closing a tab whose side chat has no run deletes it.
     if (message) {
-      return sendInitialMessage(threadRef, forkRequest, message, settings, fingerprint);
+      return sendInitialMessage(threadRef, forkRequest, message, settings, fingerprint, openPanel);
     }
     const drafts = useComposerDraftStore.getState();
     if (modelSelection !== undefined) drafts.setModelSelection(targetRef, modelSelection);
     if (draft !== undefined) drafts.setPrompt(targetRef, draft);
-    useRightPanelStore.getState().openThread(threadRef, targetThreadId);
+    openPanel(() => useRightPanelStore.getState().openThread(threadRef, targetThreadId));
     return true;
   };
   const begin = async (content: SideChatStart, modelSelection?: ModelSelection) => {
     const { threadRef } = input;
     if (!threadRef || pendingRef.current) return false;
     pendingRef.current = true;
-    return start(threadRef, content, modelSelection).finally(() => {
+    return start(threadRef, content, modelSelection, startPanelOpen()).finally(() => {
       pendingRef.current = false;
     });
   };

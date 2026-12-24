@@ -462,4 +462,27 @@ describe("IssuesPage selection", () => {
     await expect.element(row).toHaveAttribute("aria-current", "true");
     expect(panelOpen()).toBe(true);
   });
+
+  it("does not add a history entry for every character typed into the search", async () => {
+    using setupState = setup();
+    setupState.registry.set(answers, [[environmentId, issuePage("7", "Selected issue", "next")]]);
+    const ui = () => (
+      <RegistryContext value={setupState.registry}>
+        <IssuesPage />
+      </RegistryContext>
+    );
+    state.search = selectedIssue;
+    await using screen = await render(ui());
+    const input = screen.getByRole("searchbox", { name: "Search issues" });
+
+    for (const q of ["a", "ab", "abc"]) {
+      await input.fill(q);
+      state.search = { ...selectedIssue, q };
+      await screen.rerender(ui());
+    }
+
+    const edits = state.navigate.mock.calls.map(([options]) => options);
+    expect(edits.at(-1)?.search).toMatchObject({ q: "abc", key: "7" });
+    expect(edits.filter((options) => options.replace !== true).length).toBeLessThanOrEqual(1);
+  });
 });

@@ -33,6 +33,7 @@ it.effect("protects unknown desktop visibility until an explicit hidden report a
       yield* send({ type: "attached", ...key });
       yield* channel.awaitAttached(key, "5 seconds");
       expect(channel.isShown(key)).toBe(true);
+      expect(channel.isShown(key, false)).toBe(false);
 
       yield* send({ type: "shown", ...key, shown: false });
       yield* send({ type: "attached", threadId: key.threadId, tabId: "sentinel-1" });

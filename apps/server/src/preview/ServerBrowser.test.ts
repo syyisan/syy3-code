@@ -442,6 +442,8 @@ const desktopRenders = (tabId: string) => {
 /** When set, a desktop that has not attached a tab waits for it the way the real channel does. */
 let desktopAttachesLate = false;
 let desktopAttachWaiting = Promise.withResolvers<void>();
+/** Tabs whose panel has not said yet whether it shows them. */
+const unreportedDesktopTabs = new Set<string>();
 const shownDesktopTabs = new (class extends Set<string> {
   override add(tabId: string) {
     super.add(tabId);
@@ -535,7 +537,8 @@ const dependencies = Layer.mergeAll(
       ),
     ),
     isAttached: (key) => Effect.sync(() => desktopRenders(key.tabId)),
-    isShown: (key) => shownDesktopTabs.has(key.tabId),
+    isShown: (key, ifUnknown = true) =>
+      shownDesktopTabs.has(key.tabId) || (unreportedDesktopTabs.has(key.tabId) && ifUnknown),
     awaitShown: (key, timeout) =>
       shownDesktopTabs.has(key.tabId)
         ? Effect.succeed(true)
@@ -630,6 +633,7 @@ beforeEach(() => {
   focusedFrame = null;
   desktopTabs.clear();
   shownDesktopTabs.clear();
+  unreportedDesktopTabs.clear();
   desktopLoadFailures.clear();
   desktopRendersNext = false;
   desktopAttachesLate = false;
@@ -4028,6 +4032,49 @@ it.effect("preview_open reports a hidden desktop tab it reveals as visible", () 
         input: { open: true },
       });
 
+      expect(opened.visible).toBe(true);
+      expect(opened.tabs).toEqual([expect.objectContaining({ tabId, visible: true })]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("preview_open waits for a desktop tab whose panel has not reported yet", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* Broker.PreviewAutomationBroker;
+      const manager = yield* Manager.PreviewManager;
+      yield* ServerBrowser.ServerBrowser;
+      const events = yield* manager.subscribeEvents;
+      yield* Effect.yieldNow;
+      desktopRendersNext = true;
+      const created = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { reuseExistingTab: false, open: false },
+      });
+      const tabId = PreviewTabId.make(created.tabId!);
+      unreportedDesktopTabs.add(tabId);
+      let reported = false;
+      // Like the desktop renderer, the docked panel reports the tab shown after the reveal arrives.
+      yield* Effect.gen(function* () {
+        let event;
+        do event = yield* PubSub.take(events);
+        while (event.type !== "navigated" || !event.snapshot.revealRequest);
+        // The report crosses the client, the desktop main process and its pipe, so it lands a task later.
+        yield* Effect.yieldNow;
+        for (let turn = 0; turn < 20; turn++) yield* Effect.promise(() => Promise.resolve());
+        reported = true;
+        shownDesktopTabs.add(tabId);
+      }).pipe(Effect.forkScoped);
+
+      const opened = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        tabId,
+        operation: "open",
+        input: { open: true },
+      });
+
+      expect(reported, "the open must not trust a visibility nobody reported").toBe(true);
       expect(opened.visible).toBe(true);
       expect(opened.tabs).toEqual([expect.objectContaining({ tabId, visible: true })]);
     }),

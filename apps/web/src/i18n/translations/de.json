@@ -6681,7 +6681,7 @@
   "d6383e4d9c5818ca": "Mehr",
   "9a4b206f464e2a69": "Auf der Seite suchen",
   "ca25cfeda6c731f5": "Hart neu laden",
-  "7632e576bfdde552": "DevTools öffnen",
+  "60596eecf48fd5ad": "DevTools ein-/ausblenden",
   "a1f05362e8741905": "Darstellung",
   "b9bc0e4256a4f6a5": "Zoom",
   "f63dd7b268afcf8d": [
@@ -8524,7 +8524,6 @@
   "23f769dd2971059d": "Jetzt erneut versuchen",
   "0d67a123a8dd869d": "Diagnosedaten kopieren",
   "6d8afa770f773281": "Direkte Route hinzufügen",
-  "90aadd4da681521f": "Aktiviere den Netzwerkzugriff, um Tailscale zu erkennen.",
   "2ed13ae3a2e16654": "Starte Tailscale, um HTTPS-Zugriff über MagicDNS einzurichten.",
   "bfd23dab48cdc7a8": "Update {version} wird heruntergeladen",
   "aa3172300d041a08": "Update {version} heruntergeladen",

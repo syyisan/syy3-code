@@ -652,4 +652,18 @@ describe("ScheduledTasksSettings", () => {
     await expect.element(dialog).toHaveAttribute("data-open");
     await expect.element(name).toHaveValue("My draft");
   });
+
+  it("returns to the linked task's row when its editor closes", async () => {
+    setup();
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog.getByRole("textbox", { name: "Name" })).toHaveValue(task.title);
+
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: `Actions for ${task.title}` }))
+      .toHaveFocus();
+  });
 });

@@ -343,6 +343,7 @@ describe("SidebarUpdatePill install", () => {
           .getByText("Faster sidebar scrolling."),
       )
       .toBeVisible();
+    await expect.element(page.getByText("Faster sidebar scrolling.")).toHaveLength(1);
   });
 });
 
