@@ -1042,7 +1042,6 @@
   "caf1f6469208ea0d": "{count, plural, other {已使用 {count} 个工具}}",
   "8607edc6cc0ea393": "{count, plural, other {已收到 {count} 条更新}}",
   "0435b01700ac8046": "{first} 和 {second}",
-  "fbf1dd24dd681515": "{items} 和 {last}",
   "219a211a44b89d07": "已思考",
   "de377e9ebfd7e1f2": "已思考（×{count}）",
   "eb3de8871016043c": "{count, plural, =1 {已使用 {names} 集成} other {已使用 {names} 集成}}",
@@ -4401,7 +4400,7 @@
   "a60a31ebd016880d": "或者，如果主机运行的是开源版 tailscaled，可以开启 Tailscale SSH。App Store 版或独立下载版的 Tailscale 应用无法提供 SSH 服务。",
   "bbf900acda29ff35": "或者，如果主机在你的 tailnet 中，可以改为开启 Tailscale SSH：",
   "767ee404e18c27cf": "如果使用 SSH 服务器（而非 Tailscale SSH），请把运行编辑器的那台电脑的公钥添加到主机上的 {file}。",
-  "a53e02fa03ecae81": "没有 SSH 服务器在监听 22 端口。",
+  "41370dc3adaf8287": "没有 SSH 服务器在其他计算机可以访问的地址上监听 22 端口。",
   "0b68788e32ce25e9": "Tailscale 未运行，因此主机没有可提供的 tailnet 名称。",
   "e110d5eec08b747e": "Tailscale SSH 已关闭。",
   "7521ddc18dc16159": "Tailscale SSH 无法在 Windows 主机上运行，因此需要 OpenSSH Server。",
@@ -6247,6 +6246,8 @@
   "844f6c8d82ecce5d": "最近更新",
   "f77af0fd4c6acea1": "最新",
   "fc18975e50af8dca": "下一页加载失败。",
+  "0623476df5302d11": "正在加载 issues",
+  "6c9ddaddd15094b9": "无法加载 issues",
   "283ada62d3847554": "{count, plural, other {{count} 个项目}}",
   "7cae1b414ae74c6b": "暂时无法读取此跟踪器。",
   "beea95f3311c84c0": "issue 导航路径",
@@ -7323,6 +7324,7 @@
   "e0aad7464221ee8b": "添加表情回应",
   "592fc2a3701afa9d": "标记为未解决",
   "ccab0165663bc6dc": "解决",
+  "3f03008ac1e0f0b5": "评论必须锚定到差异中的某一行。",
   "bca1cd3b358dcf2c": "放弃此评论",
   "c0257180840458bc": "{count, plural, =1 {已解决的对话} other {{count} 个已解决的对话}}",
   "9e65f6bc12538296": "已解决",
@@ -13966,5 +13968,23 @@
   "caaba3154aaea948": "issue",
   "cf3b3edcc97810fb": "文件夹名称末尾有空白字符，项目路径无法保留这些字符。请重命名文件夹后重新选择。",
   "8e88c79246f9b4a5": "此设备已不可用。请重新打开以继续。",
-  "6fa081a65a3eed5a": "复制其他"
+  "6fa081a65a3eed5a": "复制其他",
+  "ab8db0a9891286d5": "正在检查 {target} 的访问权限…",
+  "c3d18bfa6be7085f": "{target} 在此应用中已关闭。",
+  "9e6d1e8da566a787": "开启后即可无需配对码直接关联。",
+  "d4bcddd147d9eaf3": "正在连接到 {target}…",
+  "400de52f3af3ca41": "{target} 尚未批准此设备。",
+  "a446062e59b24a42": "无法连接到 {target}。",
+  "5cbbf1af619699a5": "{target} 在 {appName} 中不在线。",
+  "bef6283314b0121e": "请在那里启动 {appName}，然后重新连接，即可无需配对码直接关联。",
+  "4168173e027a261c": [
+    "你在 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " 上的会话无法创建配对码。"
+  ],
+  "906ff163a619191c": "改用配对码"
 }

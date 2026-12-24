@@ -303,6 +303,25 @@ function configureRemote(
   });
 }
 
+const SOURCE_PULL_REQUEST = {
+  kind: "tanstack-source",
+  url: "https://source.tanstack.com/@acme/web/pull/42",
+  ref: "refs/pull/42/head",
+  cloneUrls: {
+    url: "https://source.tanstack.com/@acme/web.git",
+    sshUrl: "https://source.tanstack.com/@acme/web.git",
+  },
+} as const;
+const GITLAB_MERGE_REQUEST = {
+  kind: "gitlab",
+  url: "https://gitlab.com/acme/web/-/merge_requests/42",
+  ref: "refs/merge-requests/42/head",
+  cloneUrls: {
+    url: "https://gitlab.com/acme/web.git",
+    sshUrl: "git@gitlab.com:acme/web.git",
+  },
+} as const;
+
 function configureVisibleRemoteUrlWithLocalRewrite(
   cwd: string,
   remoteName: string,
@@ -7535,6 +7554,32 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect("reads a github.com pull request URL with GitHub in a GitLab checkout", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const url = "https://github.com/acme/web/pull/7";
+      const pullRequest = {
+        number: 7,
+        title: "GitHub fix",
+        url,
+        baseRefName: "main",
+        headRefName: "fix",
+        state: "open" as const,
+      };
+      const github = createFakeSourceControlProvider({ kind: "github", pullRequest });
+      const gitlab = createFakeSourceControlProvider({ kind: "gitlab" });
+      const { manager } = yield* makeManager({
+        sourceControlProvider: gitlab.service,
+        providersByKind: { github: github.service },
+      });
+      const resolved = yield* manager.resolvePullRequest({ cwd: repoDir, reference: url });
+      expect(resolved.pullRequest.url).toBe(url);
+      expect(github.calls.map((call) => call.operation)).toContain("getChangeRequest");
+      expect(gitlab.calls).toEqual([]);
+    }),
+  );
+
   it.effect(
     "finds a branch's TanStack Source PR when it tracks a Source remote in a GitHub checkout",
     () =>
@@ -7670,7 +7715,36 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
 
   // regression: a Source PR synced from a fork names its head only by Source's pull ref, and the
   // same number on a GitHub checkout's origin is an unrelated pull request
-  it.effect("fetches a Source pull ref head from Source in a GitHub checkout's worktree", () =>
+  it.effect.each([
+    {
+      ...SOURCE_PULL_REQUEST,
+      reach: "HTTPS",
+      originUrl: "https://github.com/acme/web.git",
+      sshError: null,
+      keepsSshRemote: false,
+    },
+    {
+      ...GITLAB_MERGE_REQUEST,
+      reach: "SSH",
+      originUrl: "git@github.com:acme/web.git",
+      sshError: null,
+      keepsSshRemote: true,
+    },
+    {
+      ...GITLAB_MERGE_REQUEST,
+      reach: "HTTPS",
+      originUrl: "git@github.com:acme/web.git",
+      sshError: "Host key verification failed.",
+      keepsSshRemote: false,
+    },
+    {
+      ...GITLAB_MERGE_REQUEST,
+      reach: "HTTPS",
+      originUrl: "git@github.com:acme/web.git",
+      sshError: "ssh: connect to host gitlab.com port 22: Connection timed out",
+      keepsSshRemote: true,
+    },
+  ])("fetches a $kind head over $reach in a checkout of $originUrl ($sshError)", (scenario) =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
       yield* initRepo(repoDir);
@@ -7679,7 +7753,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       yield* configureVisibleRemoteUrlWithLocalRewrite(
         repoDir,
         "origin",
-        "https://github.com/acme/web.git",
+        scenario.originUrl,
         originDir,
       );
       yield* runGit(repoDir, ["push", "origin", "main"]);
@@ -7694,33 +7768,41 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       yield* runGit(repoDir, ["add", "source.txt"]);
       yield* runGit(repoDir, ["commit", "-m", "Source PR head"]);
       const expectedHead = (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
-      const sourceUrl = "https://source.tanstack.com/@acme/web.git";
+      const { cloneUrls, url } = scenario;
+      // Only the expected URL reaches the repository, so the other protocol fails to fetch.
+      const sourceUrl = scenario.reach === "SSH" ? cloneUrls.sshUrl : cloneUrls.url;
       yield* runGit(repoDir, ["config", `url.${sourceDir}.insteadOf`, sourceUrl]);
-      yield* runGit(repoDir, ["push", sourceUrl, "HEAD:refs/pull/42/head"]);
+      yield* runGit(repoDir, ["push", sourceUrl, `HEAD:${scenario.ref}`]);
       yield* runGit(repoDir, ["checkout", "main"]);
       yield* runGit(repoDir, ["branch", "-D", "github-pr-42", "source-pr-42"]);
+      // Stands in for ssh: fails as the scenario says, and notes whether it could have asked.
+      const sshLog = NodePath.join(yield* makeTempDir("t3code-fake-ssh-"), "asked");
+      yield* runGit(repoDir, [
+        "config",
+        "core.sshCommand",
+        `echo "$SSH_ASKPASS_REQUIRE" >> '${sshLog}'; echo '${scenario.sshError ?? "Unexpected ssh"}' >&2; false`,
+      ]);
 
-      const url = "https://source.tanstack.com/@acme/web/pull/42";
       const source = createFakeSourceControlProvider({
-        kind: "tanstack-source",
+        kind: scenario.kind,
         pullRequest: {
           number: 42,
           title: "Synced fork PR",
           url,
           baseRefName: "main",
-          headRefName: "refs/pull/42/head",
+          headRefName: scenario.ref,
           state: "open",
           isCrossRepository: true,
           headRepositoryNameWithOwner: "fork/web",
           headRepositoryOwnerLogin: "fork",
         },
         repositoryCloneUrls: {
-          "source.tanstack.com/acme/web": { url: sourceUrl, sshUrl: sourceUrl },
-          "source.tanstack.com/fork/web": { url: sourceUrl, sshUrl: sourceUrl },
+          [`${new URL(url).host}/acme/web`]: cloneUrls,
+          [`${new URL(url).host}/fork/web`]: cloneUrls,
         },
       });
       const { manager } = yield* makeManager({
-        providersByKind: { "tanstack-source": source.service },
+        providersByKind: { [scenario.kind]: source.service },
       });
       const result = yield* preparePullRequestThread(manager, {
         cwd: repoDir,
@@ -7732,6 +7814,15 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         "HEAD",
       ])).stdout.trim();
       expect(head).toBe(expectedHead);
+      expect((yield* runGit(repoDir, ["config", "--get", "remote.fork.url"])).stdout.trim()).toBe(
+        scenario.keepsSshRemote ? cloneUrls.sshUrl : sourceUrl,
+      );
+      const asked = NodeFS.existsSync(sshLog)
+        ? NodeFS.readFileSync(sshLog, "utf8").trim().split("\n")
+        : [];
+      if (scenario.originUrl.startsWith("git@") && scenario.reach === "HTTPS")
+        expect(asked).toContain("never");
+      else expect(asked).toEqual([]);
     }),
   );
 

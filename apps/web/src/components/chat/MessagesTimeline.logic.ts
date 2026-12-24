@@ -465,18 +465,18 @@ export function resolveTimelineMinimapCurrentIndex(input: {
   readonly visibleEnd: number | null | undefined;
   readonly rowIndices: ReadonlyArray<number>;
 }): number | null {
-  if (input.visibleStart == null || input.visibleEnd == null) {
-    return null;
+  const { rowIndices, visibleStart, visibleEnd } = input;
+  if (visibleStart == null || visibleEnd == null) return null;
+  // The turn starts are sorted. Prefer the first visible user message.
+  let low = 0;
+  let high = rowIndices.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (rowIndices[middle]! < visibleStart) low = middle + 1;
+    else high = middle;
   }
-  let precedingIndex: number | null = null;
-  for (const [index, rowIndex] of input.rowIndices.entries()) {
-    if (rowIndex >= input.visibleStart) {
-      // Prefer the first visible user message, otherwise the turn being read.
-      return rowIndex <= input.visibleEnd ? index : precedingIndex;
-    }
-    precedingIndex = index;
-  }
-  return precedingIndex;
+  if (low < rowIndices.length && rowIndices[low]! <= visibleEnd) return low;
+  return low > 0 ? low - 1 : null;
 }
 
 export function resolveTimelineTurnStep<Item extends { readonly rowIndex: number }>(input: {
@@ -3080,6 +3080,12 @@ export function computeStableMessagesTimelineRows(
   return anyChanged ? { byId: rebuiltIndex ?? previous.byId, result } : previous;
 }
 
+// Reused entries keep their references; only redecoded or rebuilt entries need deep equality.
+function sameWorkEntries(a: ReadonlyArray<WorkLogEntry>, b: ReadonlyArray<WorkLogEntry>): boolean {
+  if (a.length === b.length && a.every((entry, index) => entry === b[index])) return true;
+  return Equal.equals(a, b);
+}
+
 function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean {
   if (a.kind !== b.kind || a.id !== b.id) return false;
 
@@ -3181,7 +3187,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.isExpandedToolGroup === bw.isExpandedToolGroup &&
         a.displayLabel === bw.displayLabel &&
-        Equal.equals(a.groupedEntries, bw.groupedEntries)
+        sameWorkEntries(a.groupedEntries, bw.groupedEntries)
       );
     }
 
@@ -3193,7 +3199,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.expanded === bw.expanded &&
         a.active === bw.active &&
         Equal.equals(a.entry, bw.entry) &&
-        Equal.equals(a.groupedEntries, bw.groupedEntries)
+        sameWorkEntries(a.groupedEntries, bw.groupedEntries)
       );
     }
 

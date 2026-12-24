@@ -1042,7 +1042,6 @@
   "caf1f6469208ea0d": "{count, plural, one {Usou {count} ferramenta} other {Usou {count} ferramentas}}",
   "8607edc6cc0ea393": "{count, plural, one {Recebeu {count} atualização} other {Recebeu {count} atualizações}}",
   "0435b01700ac8046": "{first} e {second}",
-  "fbf1dd24dd681515": "{items} e {last}",
   "219a211a44b89d07": "Raciocínio",
   "de377e9ebfd7e1f2": "Raciocínio (×{count})",
   "eb3de8871016043c": "{count, plural, =1 {Usou a integração {names}} other {Usou as integrações {names}}}",
@@ -4397,7 +4396,7 @@
   "a60a31ebd016880d": "Ou, se o host executa o tailscaled de código aberto, ative o Tailscale SSH. O app Tailscale da App Store ou o download independente não conseguem servir SSH.",
   "bbf900acda29ff35": "Ou, se o host estiver na sua tailnet, ative o Tailscale SSH:",
   "767ee404e18c27cf": "Com um servidor SSH (não o Tailscale SSH), adicione a chave pública do computador que executa o seu editor ao arquivo {file} no host.",
-  "a53e02fa03ecae81": "Nenhum servidor SSH está escutando na porta 22.",
+  "41370dc3adaf8287": "Nenhum servidor SSH está escutando na porta 22 em um endereço acessível a outros computadores.",
   "0b68788e32ce25e9": "O Tailscale não está em execução, então o host não tem um nome de tailnet para oferecer.",
   "e110d5eec08b747e": "O Tailscale SSH está desativado.",
   "7521ddc18dc16159": "O Tailscale SSH não pode ser executado em um host Windows, então é necessário o OpenSSH Server.",
@@ -6241,6 +6240,8 @@
   "844f6c8d82ecce5d": "Atualizados recentemente",
   "f77af0fd4c6acea1": "Mais recentes",
   "fc18975e50af8dca": "Falha ao carregar a próxima página.",
+  "0623476df5302d11": "Carregando issues",
+  "6c9ddaddd15094b9": "Não foi possível carregar as issues",
   "283ada62d3847554": "{count, plural, one {{count} projeto} other {{count} projetos}}",
   "7cae1b414ae74c6b": "Não é possível ler este rastreador agora.",
   "beea95f3311c84c0": "Trilha das issues",
@@ -7310,6 +7311,7 @@
   "e0aad7464221ee8b": "Adicionar uma reação",
   "592fc2a3701afa9d": "Marcar como não resolvida",
   "ccab0165663bc6dc": "Resolver",
+  "3f03008ac1e0f0b5": "Os comentários devem estar vinculados a uma linha dentro do diff.",
   "bca1cd3b358dcf2c": "Descartar este comentário",
   "c0257180840458bc": "{count, plural, =1 {Discussão resolvida} other {{count} discussões resolvidas}}",
   "9e65f6bc12538296": "Resolvida",
@@ -13947,5 +13949,23 @@
   "caaba3154aaea948": "Issue",
   "cf3b3edcc97810fb": "O nome desta pasta termina com um caractere em branco que os caminhos de projeto não podem manter. Renomeie a pasta e selecione-a novamente.",
   "8e88c79246f9b4a5": "Este dispositivo não está mais disponível. Abra-o novamente para continuar.",
-  "6fa081a65a3eed5a": "Copiar outros"
+  "6fa081a65a3eed5a": "Copiar outros",
+  "ab8db0a9891286d5": "Verificando o acesso em {target}…",
+  "c3d18bfa6be7085f": "{target} está desativado neste app.",
+  "9e6d1e8da566a787": "Ative-o para vincular sem um código de pareamento.",
+  "d4bcddd147d9eaf3": "Conectando a {target}…",
+  "400de52f3af3ca41": "{target} ainda não aprovou este dispositivo.",
+  "a446062e59b24a42": "Não foi possível conectar a {target}.",
+  "5cbbf1af619699a5": "{target} não está online no {appName}.",
+  "bef6283314b0121e": "Inicie o {appName} lá e reconecte para vincular sem um código de pareamento.",
+  "4168173e027a261c": [
+    "Sua sessão em ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " não pode criar códigos de pareamento."
+  ],
+  "906ff163a619191c": "Usar um código de pareamento em vez disso"
 }

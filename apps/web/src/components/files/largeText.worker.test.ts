@@ -2,6 +2,7 @@ import { parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
 import { expect, it, vi } from "vite-plus/test";
 
 import {
+  LARGE_TEXT_MAX_BYTES,
   PREVIEW_PAGE_ROWS,
   type TextPreviewRequest,
   type TextPreviewResult,
@@ -161,14 +162,23 @@ it("shows a CP949 CSV as Korean instead of GB18030 Chinese", async () => {
   }
 });
 
-it("cancels the body of a rejected download", async () => {
+it.each([
+  ["a failed download", { status: 500 }, "file-load-failed"],
+  [
+    // Reading only the part that fits would let Copy leave out rows without a word.
+    "a file past the size limit",
+    {
+      status: 206,
+      headers: { "content-range": `bytes 0-${LARGE_TEXT_MAX_BYTES}/${LARGE_TEXT_MAX_BYTES + 1}` },
+    },
+    "text-too-large",
+  ],
+])("rejects %s and cancels its body", async (_name, init, code) => {
   const cancel = vi.fn();
   const body = new ReadableStream({ cancel });
-  vi.stubGlobal("fetch", async () => new Response(body, { status: 500 }));
+  vi.stubGlobal("fetch", async () => new Response(body, init));
   try {
-    await expect(openWorker({ src: "/missing.txt", delimiter: null })).rejects.toThrow(
-      "file-load-failed",
-    );
+    await expect(openWorker({ src: "/rows.csv", delimiter: "," })).rejects.toThrow(code);
     expect(cancel).toHaveBeenCalled();
   } finally {
     vi.unstubAllGlobals();

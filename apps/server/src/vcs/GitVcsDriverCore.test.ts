@@ -308,7 +308,7 @@ it.effect("keeps interactive Git slots available during review diffs", () =>
       Effect.gen(function* () {
         const args = ChildProcess.isStandardCommand(command) ? command.args : [];
         if (args.includes("--show-toplevel")) {
-          return makeSuccessfulHandle(`.git\n${process.cwd()}\n`);
+          return makeSuccessfulHandle(`.git\n${process.cwd()}\n${process.cwd()}/.git\n`);
         }
         yield* Queue.offer(starts, args.includes("diff") ? "diff" : String(args[0]));
         return ChildProcessSpawner.makeHandle({
@@ -1287,6 +1287,150 @@ it.effect.each(["an existing", "a new"] as const)(
     ).pipe(Effect.provide(layerTest)),
 );
 
+const countHeadReads = Effect.gen(function* () {
+  const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const headReads = { count: 0 };
+  const spawner = ChildProcessSpawner.make((command) => {
+    if (
+      ChildProcess.isStandardCommand(command) &&
+      command.args.includes("symbolic-ref") &&
+      command.args.includes("HEAD")
+    )
+      headReads.count++;
+    return delegate.spawn(command);
+  });
+  const driver = yield* makeGitVcsDriverCore().pipe(
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+  );
+  return { driver, headReads };
+});
+
+it.effect("reads ordinary current branches for ref lists and reviews without starting Git", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { driver, headReads } = yield* countHeadReads;
+      const cwd = yield* makeTmpDir();
+      const { initialBranch } = yield* initRepoWithCommit(cwd);
+      yield* git(cwd, ["branch", "feature/a"]);
+      const linked = path.join(yield* makeTmpDir("git-worktrees-"), "linked");
+      yield* git(cwd, ["worktree", "add", "-b", "linked-work", linked]);
+      const current = (refs: { readonly refs: ReadonlyArray<VcsRef> }) =>
+        refs.refs.filter((ref) => ref.current).map((ref) => ref.name);
+
+      for (const [checkout, branch] of [
+        [cwd, initialBranch],
+        [linked, "linked-work"],
+      ] as const) {
+        assert.deepStrictEqual(current(yield* driver.listRefs({ cwd: checkout })), [branch]);
+        yield* driver.getReviewBranchCommits({ cwd: checkout });
+      }
+      // A switch made outside the driver shows on the next request.
+      yield* git(cwd, ["switch", "feature/a"]);
+      assert.deepStrictEqual(current(yield* driver.listRefs({ cwd, query: "feature" })), [
+        "feature/a",
+      ]);
+      yield* git(linked, ["switch", "-c", "linked-next"]);
+      assert.deepStrictEqual(current(yield* driver.listRefs({ cwd: linked })), ["linked-next"]);
+
+      assert.strictEqual(
+        headReads.count,
+        0,
+        "symbolic-ref HEAD spawns for ordinary loose branches",
+      );
+    }),
+  ).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("asks Git for the current branch when HEAD is not an ordinary loose branch", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const { driver, headReads } = yield* countHeadReads;
+      const cwd = yield* makeTmpDir();
+      const { initialBranch } = yield* initRepoWithCommit(cwd);
+      const reftable = yield* makeTmpDir();
+      if (gitHasReftable) yield* commitInitialRepo(reftable, ["--ref-format=reftable"]);
+      yield* git(cwd, ["branch", "feature"]);
+      yield* git(cwd, ["symbolic-ref", "refs/heads/alias", "refs/heads/feature"]);
+      const states = [
+        { name: "packed", cwd, setup: ["pack-refs", "--all"] },
+        { name: "chained", cwd, setup: ["symbolic-ref", "HEAD", "refs/heads/alias"] },
+        { name: "detached", cwd, setup: ["checkout", "--detach", initialBranch] },
+        { name: "unborn", cwd, setup: ["symbolic-ref", "HEAD", "refs/heads/unborn"] },
+        ...(gitHasReftable ? [{ name: "reftable", cwd: reftable, setup: ["status"] }] : []),
+      ];
+      for (const state of states) {
+        yield* git(state.cwd, state.setup);
+        yield* driver.listRefs({ cwd: state.cwd });
+        yield* driver.getReviewDiffPreview({ cwd: state.cwd });
+        headReads.count = 0;
+        const expected = yield* git(state.cwd, ["symbolic-ref", "--quiet", "HEAD"]).pipe(
+          Effect.map((ref) => ref.replace(/^refs\/heads\//, "")),
+          Effect.orElseSucceed(() => null),
+        );
+        const listed = yield* driver.listRefs({ cwd: state.cwd });
+        const preview = yield* driver.getReviewDiffPreview({ cwd: state.cwd });
+        const listedBranch = listed.refs.find((ref) => ref.current)?.name ?? null;
+        assert.strictEqual(listedBranch, expected === "unborn" ? null : expected, state.name);
+        assert.strictEqual(
+          preview.sources.find((source) => source.kind === "branch-range")?.headRef,
+          expected ?? "HEAD",
+          state.name,
+        );
+        assert.strictEqual(headReads.count, 2, state.name);
+      }
+
+      // A repository created later between the cached root and a subdirectory owns the subdirectory.
+      const outer = yield* makeTmpDir();
+      yield* commitInitialRepo(outer, ["-b", "outer"]);
+      const nested = path.join(outer, "nested");
+      yield* fs.makeDirectory(nested);
+      const currentAt = Effect.gen(function* () {
+        const listed = yield* driver.listRefs({ cwd: nested });
+        const preview = yield* driver.getReviewDiffPreview({ cwd: nested });
+        return [
+          listed.refs.find((ref) => ref.current)?.name,
+          preview.sources.find((source) => source.kind === "branch-range")?.headRef,
+        ];
+      });
+      assert.deepStrictEqual(yield* currentAt, ["outer", "outer"]);
+      yield* commitInitialRepo(nested, ["-b", "inner"]);
+      assert.deepStrictEqual(yield* currentAt, ["inner", "inner"]);
+    }),
+  ).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("follows a project alias repointed to another worktree of the same repository", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      if (!symlinksSupported) return;
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const cwd = yield* makeTmpDir();
+      const { initialBranch } = yield* initRepoWithCommit(cwd);
+      const linked = path.join(yield* makeTmpDir("git-worktrees-"), "linked");
+      yield* git(cwd, ["worktree", "add", "-b", "linked-work", linked]);
+      const alias = path.join(yield* makeTmpDir("git-alias-"), "link");
+      const current = Effect.map(driver.listRefs({ cwd: alias }), (refs) => {
+        const ref = refs.refs.find((candidate) => candidate.current);
+        return [ref?.name, ref?.worktreePath && NodeFS.realpathSync(ref.worktreePath)];
+      });
+      NodeFS.symlinkSync(cwd, alias, "junction");
+      assert.deepStrictEqual(yield* current, [initialBranch, NodeFS.realpathSync(cwd)]);
+      yield* driver.getReviewBranchCommits({ cwd: alias });
+      yield* fs.remove(alias);
+      NodeFS.symlinkSync(linked, alias, "junction");
+      yield* git(linked, ["commit", "--allow-empty", "-m", "linked only"]);
+      assert.deepStrictEqual(yield* current, ["linked-work", NodeFS.realpathSync(linked)]);
+      const commits = yield* driver.getReviewBranchCommits({ cwd: alias });
+      assert.include(JSON.stringify(commits), "linked only");
+    }),
+  ).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("resolves repository paths when Git takes more than five seconds to start", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1362,7 +1506,8 @@ it.effect.each(["on a branch", "detached", "unborn"] as const)(
           return counts;
         };
         const warm = { commonDir: 0, worktreeRoot: 0, branch: 0 };
-        const branchRead = { ...warm, branch: 1 };
+        // A loose branch is read from HEAD directly; detached and unborn heads ask Git.
+        const branchRead = state === "on a branch" ? warm : { ...warm, branch: 1 };
         const cwd = yield* makeTmpDir();
         if (state === "unborn") {
           yield* git(cwd, ["init", "-b", "main"]);
@@ -3759,6 +3904,10 @@ it.effect("a refreshed ref list reads the current branch and repository paths on
       yield* git(cwd, ["checkout", "-b", "outside-checkout"]).pipe(
         Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
       );
+      // A packed branch cannot be read from HEAD alone, so Git answers for it.
+      yield* git(cwd, ["pack-refs", "--all"]).pipe(
+        Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+      );
       spawnedArgs.length = 0;
 
       // The branch selector's paginated queries send two refreshes at once.
@@ -3919,6 +4068,23 @@ it.effect("finds a Greek branch when the uppercase query prefix ends in sigma", 
         ["feature/ΟΣΑ"],
       );
     }
+  }).pipe(Effect.provide(layerTest), Effect.scoped),
+);
+
+it.effect("matches an ASCII query against accented and differently cased branches", () =>
+  Effect.gen(function* () {
+    const cwd = yield* makeTmpDir();
+    yield* initRepoWithCommit(cwd);
+    yield* git(cwd, ["branch", "Feature/Cafe-menu"]);
+    // Its own folder: Windows and macOS would file "feature/" under "Feature/".
+    yield* git(cwd, ["branch", "my-feature/café"]);
+    yield* git(cwd, ["branch", "other"]);
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const list = yield* driver.listRefs({ cwd, refresh: true, query: "FEATURE/CAFE" });
+    assert.sameMembers(
+      list.refs.map((ref) => ref.name),
+      ["Feature/Cafe-menu", "my-feature/café"],
+    );
   }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
 
@@ -10285,6 +10451,17 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.equal(remoteOnly.refs[0]?.name, `origin/${initialBranch}`);
         assert.equal(remoteOnly.refs[0]?.isRemote, true);
 
+        const localOnly = yield* driver.listRefs({
+          cwd,
+          includeMatchingRemoteRefs: true,
+          refKind: "local",
+        });
+        assert.deepEqual(
+          localOnly.refs.map((ref) => ref.isRemote),
+          localOnly.refs.map(() => false),
+        );
+        assert.equal(localOnly.totalCount, complete.refs.filter((ref) => !ref.isRemote).length);
+
         const tracked = complete.refs.find((ref) => ref.name === "feature/a");
         assert.ok(tracked);
         assert.deepEqual(decodeVcsRef(tracked), {
@@ -12808,6 +12985,26 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         });
         assert.equal(added, "origin-1");
       }),
+    );
+
+    it.effect.each(["team\u00a0remote", "\u00a0"])(
+      "ensureRemote reuses a remote whose name contains Unicode whitespace (%j)",
+      (remoteName) =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const url = "https://github.com/example/repository.git";
+          yield* git(cwd, ["init"]);
+          yield* git(cwd, ["remote", "add", remoteName, url]);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+
+          assert.equal(yield* driver.ensureRemote({ cwd, preferredName: "fork", url }), remoteName);
+          assert.equal(
+            yield* git(cwd, ["config", "--get-regexp", "^remote\\..*\\.url$"]),
+            `remote.${remoteName}.url ${url}`,
+          );
+          assert.isTrue((yield* driver.statusDetailsLocal(cwd)).hasOriginRemote);
+          assert.isTrue((yield* driver.listRefs({ cwd })).hasPrimaryRemote);
+        }),
     );
 
     it.effect.each(["\n", "\r\n"])(
@@ -16789,6 +16986,37 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           timeoutMs: 10_000,
         });
         assert.notEqual(originMain.exitCode, 0);
+      }),
+    );
+
+    it.effect("pushes to a reused remote whose name ends in Unicode whitespace", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const trimmedRemote = yield* makeTmpDir("git-trimmed-remote-");
+        const publishRemote = yield* makeTmpDir("git-publish-remote-");
+        const remoteName = "team\u00a0";
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* git(cwd, ["branch", "-M", "main"]);
+        yield* git(trimmedRemote, ["init", "--bare"]);
+        yield* git(publishRemote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "team", trimmedRemote]);
+        yield* git(cwd, ["remote", "add", remoteName, publishRemote]);
+
+        const reused = yield* driver.ensureRemote({
+          cwd,
+          preferredName: "origin",
+          url: publishRemote,
+        });
+        assert.equal(reused, remoteName);
+        const pushed = yield* driver.pushCurrentBranch(cwd, null, { remoteName: reused });
+
+        assert.deepInclude(pushed, { status: "pushed", upstreamBranch: `${remoteName}/main` });
+        assert.equal(
+          yield* git(publishRemote, ["--git-dir=.", "log", "-1", "--pretty=%s", "main"]),
+          "initial commit",
+        );
+        assert.equal(yield* git(trimmedRemote, ["--git-dir=.", "for-each-ref"]), "");
       }),
     );
 

@@ -127,6 +127,11 @@ it.each([
     ["www.example.com/preview。下一句", `${link("www.example.com/preview")}。下一句`],
     ["https://example.com/a_。下一句", `${link("https://example.com/a_")}。下一句`],
     ["https://example.com/a.，下一句", `${link("https://example.com/a")}.，下一句`],
+    ["> (https://example.com/a_(b))，下一句", `(${link("https://example.com/a_(b)")})，下一句`],
+    [
+      "> a\\\n> (https://example.com/a_(b))，下一句",
+      `a(${link("https://example.com/a_(b)")})，下一句`,
+    ],
     [
       "https://example.com/search?q=hello，world",
       `${link("https://example.com/search?q=hello")}，world`,
@@ -153,6 +158,11 @@ it.each([
       "https://x.com/a_ https://x.com/b_",
       `${link("https://x.com/a_")} ${link("https://x.com/b_")}`,
     ],
+    [
+      "\uFEFFSee https://example.com/a_ and www.example.com/b~",
+      `See ${link("https://example.com/a_")} and ${link("www.example.com/b~")}`,
+    ],
+    ["\uFEFF\uFEFFSee https://example.com/a_", `\uFEFFSee ${link("https://example.com/a_")}`],
   ] as const) {
     expect(shape(processor.runSync(processor.parse(markdown), markdown) as Root), markdown).toBe(
       expected,
@@ -1061,4 +1071,26 @@ it("still pairs brackets that follow a long run of closing brackets", () => {
   expect(found).toContain("image");
   expect(found).toContain("footnoteReference");
   expect(found).toContain("footnoteDefinition");
+});
+
+it("keeps fence meta on code blocks nested in block containers", () => {
+  const processor = unified().use(remarkParse).use(CHAT_MARKDOWN_REMARK_PLUGINS);
+  const markdown = [
+    "- item",
+    "",
+    "  ```ts title=a.ts",
+    "  a",
+    "  ```",
+    "",
+    "> ```ts title=b.ts",
+    "> b",
+    "> ```",
+  ].join("\n");
+  const metas: unknown[] = [];
+  const visit = (node: Root | RootContent) => {
+    if (node.type === "code") metas.push(node.data?.hProperties?.dataCodeMeta);
+    if ("children" in node) node.children.forEach(visit);
+  };
+  visit(processor.runSync(processor.parse(markdown), markdown) as Root);
+  expect(metas).toEqual(["title=a.ts", "title=b.ts"]);
 });

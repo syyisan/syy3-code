@@ -29,7 +29,7 @@ const RELATIVE_FILE_PATH_PATTERN =
   /^(?:[\p{L}\p{M}\p{N}._$+@()[\]&',!#%?-]+(?: +[\p{L}\p{M}\p{N}._$+@()[\]&',!#%?-]+)*\/)+(?:[\p{L}\p{M}\p{N}._$+@()[\]&',!#%?-]+(?: +[\p{L}\p{M}\p{N}._$+@()[\]&',!#%?-]+)*(?::\d+(?::\d+|-\d+)?)?)?$/u;
 
 // A bare dotfile (`.gitignore`, `.npmrc`) has no name before its only dot.
-const DOTFILE_NAME_PATTERN = /^\.[\p{L}\p{N}][\p{L}\p{N}_-]*$/u;
+const DOTFILE_NAME_PATTERN = /^\.[\p{L}\p{N}][\p{L}\p{M}\p{N}_-]*$/u;
 
 // No `@` here: `me@example.com` is an address, not a file.
 const RELATIVE_FILE_NAME_PATTERN =
@@ -68,7 +68,7 @@ function isSpacedAbsoluteFilePath(text: string): boolean {
   if (!spaceInFolder && root === "/" && !/^(?:Users|home)[\\/]/.test(body)) return false;
   if (PATH_SEPARATOR_PATTERN.test(body.at(-1) ?? "")) return true;
   const basename = body.split(PATH_SEPARATOR_PATTERN).at(-1) ?? "";
-  return FILE_EXTENSION_PATTERN.test(basename) || EXTENSIONLESS_FILE_NAMES.has(basename);
+  return hasExtensionOrIsDotfile(basename) || EXTENSIONLESS_FILE_NAMES.has(basename);
 }
 
 const PATH_SEPARATOR_PATTERN = /[\\/]/;
@@ -76,6 +76,9 @@ const PATH_SEPARATOR_PATTERN = /[\\/]/;
 const ELIDED_PATH_SEGMENT_PATTERN = /(?:^|[\\/])(?:\.{3,}|…)(?:[\\/]|$)/;
 
 const FILE_EXTENSION_PATTERN = /\.[A-Za-z0-9_-]+$/;
+function hasExtensionOrIsDotfile(basename: string): boolean {
+  return FILE_EXTENSION_PATTERN.test(basename) || DOTFILE_NAME_PATTERN.test(basename);
+}
 const ANY_FILE_EXTENSION_PATTERN = /\.[^./\\]+$/;
 const VERSION_SUFFIX_PATTERN = /\d\.\d[^.]*$/;
 const NUMERIC_DOTTED_PATTERN = /^\d+(?:\.\d+)+$/;
@@ -124,6 +127,16 @@ export const EXTENSIONLESS_FILE_NAMES: ReadonlySet<string> = new Set([
   "Jenkinsfile",
   "Podfile",
   "Fastfile",
+  "Appfile",
+  "Pipfile",
+  "Tiltfile",
+  "Earthfile",
+  "Snakefile",
+  "Dangerfile",
+  "Guardfile",
+  "Capfile",
+  "Cartfile",
+  "Berksfile",
   "BUILD",
   "WORKSPACE",
   "LICENSE",
@@ -225,8 +238,8 @@ export function inlineCodeFilePathCandidate(codeText: string): string | null {
   const position = INLINE_CODE_POSITION_PATTERN.exec(candidate)?.[0];
   const hasPosition = position !== undefined;
   const withoutPosition = candidate.replace(INLINE_CODE_POSITION_PATTERN, "");
-  // Resolvers split at the first `#`, so a `#L` anchor only works on a path without another `#`.
-  if (position?.startsWith("#") && withoutPosition.includes("#")) return null;
+  // Resolvers cut a path at its first `#` or `?`, so a name holding one would open a cut-off file.
+  if (/[#?]/.test(withoutPosition)) return null;
   if (!hasPosition && !PATH_SEPARATOR_PATTERN.test(candidate)) return null;
   if (ELIDED_PATH_SEGMENT_PATTERN.test(withoutPosition)) return null;
   if (ROOT_ONLY_PATH_PATTERN.test(withoutPosition)) return null;
@@ -253,7 +266,7 @@ export function inlineCodeFilePathCandidate(codeText: string): string | null {
         .split(/[\\/]/)
         .at(-1) ?? "";
     if (VERSION_SUFFIX_PATTERN.test(basename)) return null;
-    if (!FILE_EXTENSION_PATTERN.test(basename)) {
+    if (!hasExtensionOrIsDotfile(basename)) {
       if (!hasPosition) return EXTENSIONLESS_FILE_NAMES.has(basename) ? candidate : null;
       // A `:line` suffix alone does not make `I/W217:220` a file reference.
       if (
@@ -412,7 +425,7 @@ function looksLikePosixFilesystemPath(path: string, hasLinePosition: boolean): b
   if (POSITION_SUFFIX_PATTERN.test(path)) return true;
   const basename = path.slice(path.lastIndexOf("/") + 1);
   if (hasLinePosition && basename.length > 0) return true;
-  return EXTENSIONLESS_FILE_NAMES.has(basename) || FILE_EXTENSION_PATTERN.test(basename);
+  return EXTENSIONLESS_FILE_NAMES.has(basename) || hasExtensionOrIsDotfile(basename);
 }
 
 function looksLikeFilePath(path: string, authoredPath: string, hasLinePosition: boolean): boolean {
@@ -468,26 +481,27 @@ export function parseMarkdownFileLink(href: string): FilePathPosition | null {
   const sandboxFile = parseMarkdownSandboxFileLink(normalized);
   if (sandboxFile) return sandboxFile;
 
-  const source =
-    (normalized.toLowerCase().startsWith("file:") ? parseFileUrlHref(normalized) : null) ??
-    splitMarkdownLinkSearchAndHash(normalized);
+  const fileUrl = normalized.toLowerCase().startsWith("file:")
+    ? parseFileUrlHref(normalized)
+    : null;
+  const source = fileUrl ?? splitMarkdownLinkSearchAndHash(normalized);
   const path = stripSlashPrefixedWindowsDrive(
     safeDecodeURIComponent(source.path.trim()).replace(STRAY_INVISIBLE_ABSOLUTE_PATH_PREFIX, ""),
   );
   const hash = safeDecodeURIComponent(source.hash.trim());
   if (path.length === 0 || hasExternalScheme(path)) return null;
 
-  const position = parseFilePathLink(path, hash);
+  const position = parseFilePathLink(path, hash, fileUrl !== null);
   // `src\a.ts` is Windows-relative. A link that already parses keeps its spelling, since POSIX
   // names may contain `\`; a rooted `\\host` or `\foo` would change root if rewritten.
   if (position || /^[\\/]/.test(path) || isWindowsAbsolutePath(path)) return position;
   return path.includes("\\") ? parseFilePathLink(path.replaceAll("\\", "/"), hash) : null;
 }
 
-function parseFilePathLink(path: string, hash: string): FilePathPosition | null {
+function parseFilePathLink(path: string, hash: string, isFileUrl = false): FilePathPosition | null {
   const position = splitFilePathPosition(path, hash);
   return !ELIDED_PATH_SEGMENT_PATTERN.test(position.path) &&
-    looksLikeFilePath(position.path, path, position.line !== undefined)
+    (isFileUrl || looksLikeFilePath(position.path, path, position.line !== undefined))
     ? position
     : null;
 }
@@ -532,10 +546,10 @@ function markdownRunEndFinder(markdown: string, delimiter: RegExp) {
 
 function markdownLinkTailScanner(markdown: string) {
   // A blank line ends the paragraph, so no part of a link's tail runs past one.
-  const whitespaceEnd = markdownRunEndFinder(markdown, /\S|\n[ \t\r]*\n/g);
+  const whitespaceEnd = markdownRunEndFinder(markdown, /[^ \t\r\n\f\v]|\n[ \t\r]*\n/g);
   const doubleQuoteEnd = markdownRunEndFinder(markdown, /"|\n[ \t\r]*\n/g);
   const singleQuoteEnd = markdownRunEndFinder(markdown, /'|\n[ \t\r]*\n/g);
-  const titleWhitespaceEnd = markdownRunEndFinder(markdown, /\S|\n[ \t\r]*\n/g);
+  const titleWhitespaceEnd = markdownRunEndFinder(markdown, /[^ \t\r\n\f\v]|\n[ \t\r]*\n/g);
   return (start: number) => {
     const end = whitespaceEnd(start);
     const quote = markdown[end];
@@ -553,7 +567,7 @@ function markdownLinkTailScanner(markdown: string) {
 const MAX_BARE_DESTINATION_PAREN_DEPTH = 32;
 
 function bareMarkdownLinkDestinationEnd(markdown: string, start: number): number | null {
-  const delimiter = /[\s()\\]/g;
+  const delimiter = /[ \t\r\n\f\v()\\]/g;
   delimiter.lastIndex = start;
   let depth = 0;
   while (true) {
@@ -573,7 +587,7 @@ function bareMarkdownLinkDestinationEnd(markdown: string, start: number): number
 }
 
 export function markdownLinkDestinationScanner(markdown: string) {
-  const whitespaceEnd = markdownRunEndFinder(markdown, /\S/g);
+  const whitespaceEnd = markdownRunEndFinder(markdown, /[^ \t\r\n\f\v]/g);
   const angleEnd = markdownRunEndFinder(markdown, /[>\n]/g);
   // Separate caches keep scans moving forward when angle destinations fall back to bare ones.
   const angleTail = markdownLinkTailScanner(markdown);
@@ -624,7 +638,9 @@ function visitLinkTails(
       // A link cannot contain a link, so the brackets still open around it become text.
       openBrackets = 0;
       bracket.lastIndex = destination.end;
-      const href = markdown.slice(destination.hrefStart, destination.hrefEnd).trim();
+      const href = markdown
+        .slice(destination.hrefStart, destination.hrefEnd)
+        .replace(/^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g, "");
       visit(href, match.index + 1, destination.end);
     }
   }
@@ -747,7 +763,7 @@ function bareFilePath(source: string): string | null {
   const basename = filePath.slice(nameStart(filePath, drive));
   if (
     basename.length === 0 ||
-    (!position && !FILE_EXTENSION_PATTERN.test(basename) && !EXTENSIONLESS_FILE_NAMES.has(basename))
+    (!position && !hasExtensionOrIsDotfile(basename) && !EXTENSIONLESS_FILE_NAMES.has(basename))
   )
     return null;
   if (/[?#]/.test(filePath)) return null;

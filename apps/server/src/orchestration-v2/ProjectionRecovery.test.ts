@@ -469,6 +469,41 @@ it.effect("selects unfinished recovery work without reading settled thread histo
         output: null,
       },
     });
+    const unread = yield* createThread("unread-launch");
+    const otherNotice = yield* createThread("pending-notice");
+    for (const [threadId, source] of [
+      [unread, { kind: "system", launchedThreadId: queued }],
+      [otherNotice, { kind: "system" }],
+    ] as const) {
+      const runId = yield* createRun(threadId, "completed");
+      yield* projections.apply({
+        id: EventId.make(`event:recovery:notice:${threadId}`),
+        type: "turn-item.updated",
+        threadId,
+        runId,
+        occurredAt: now,
+        payload: {
+          id: TurnItemId.make(`item:recovery:notice:${threadId}`),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          type: "notification",
+          source,
+          outcome: "completed",
+          summary: "Launched thread completed",
+          status: "pending",
+          title: null,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+        },
+      });
+    }
     const outboxOnly = yield* createThread("outbox-only");
     yield* outbox.enqueue([
       {
@@ -524,7 +559,7 @@ it.effect("selects unfinished recovery work without reading settled thread histo
       ],
       ["queued-runs", [queued], "runs_recovery_idx"],
       ["restart-continuations", [], "turn_items_recovery_idx", "runs_recovery_idx"],
-      ["unread-steers", [], "turn_items_active_run_idx"],
+      ["unread-steers", [unread], "turn_items_active_run_idx"],
       ["delegated-completions", [delivery], "runs_delegated_delivery_idx"],
       ["subagent-results", [], "threads_subagent_result_idx", "runs_delegated_task_idx"],
     ] as const) {

@@ -5517,7 +5517,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         tracker: IssueTrackerKind.make("github"),
         host: "GitHub.com",
         scope: "Pingdotgg/T3code",
-        key: "42",
+        key: "ENG-42",
       };
       yield* orchestrator.dispatch({
         type: "thread.issue.link",
@@ -5538,6 +5538,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         ...key,
         host: "github.com",
         scope: "pingdotgg/t3code",
+        key: "eng-42",
         projectId,
         url: "https://github.com/pingdotgg/t3code/issues/42",
         displayKey: "#42",
@@ -5558,7 +5559,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           {
             host: "github.com",
             scope: "Pingdotgg/T3code",
-            key: "42",
+            key: "ENG-42",
             source: "manual",
             title: "Issue links",
           },
@@ -5569,6 +5570,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         commandId: CommandId.make("issue-unlink"),
         threadId,
         ...key,
+        key: "eng-42",
       });
       yield* worker.drain();
       assert.deepEqual((yield* orchestrator.getThreadShell(threadId))?.issues, []);

@@ -1,8 +1,10 @@
 import { threadIssueKeyOf, type ScopedThreadRef, type ThreadIssueLink } from "@t3tools/contracts";
+import { formatCount } from "@t3tools/shared/usageFormat";
 import { useGT, useLocale } from "gt-react";
 import { MessageSquareIcon } from "lucide-react";
 import type { MouseEvent } from "react";
 
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { cn } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { useQuietThreadShell, useServerConfigs } from "~/state/entities";
@@ -24,6 +26,7 @@ import {
   PullRequestActorLabel,
 } from "../pullRequest/pullRequestPresentation";
 import { ThreadDetailsControl, ThreadDetailsMoreButton } from "./ThreadDetailsControl";
+import { preloadIssueDetailPanel } from "./rightPanelSurfacePreload";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
@@ -42,6 +45,7 @@ function LinkedIssueRow({
 }) {
   const gt = useGT();
   const locale = useLocale();
+  const formattingLocale = useFormattingLocale();
   const configs = useServerConfigs();
   const detail = useLinkedIssueDetail(threadRef.environmentId, link, mountScope);
   const trackerPresentation = issueTrackerPresentation(link.tracker);
@@ -52,6 +56,8 @@ function LinkedIssueRow({
     href: link.url,
     target: "_blank",
     rel: "noopener noreferrer",
+    onPointerEnter: preloadIssueDetailPanel,
+    onFocus: preloadIssueDetailPanel,
     "aria-label": gt("Issue {key}: {title}", { key: link.displayKey, title }),
     onClick: (event: MouseEvent<HTMLElement>) => {
       event.stopPropagation();
@@ -80,7 +86,7 @@ function LinkedIssueRow({
         className="inline-flex shrink-0 items-center gap-0.5 tabular-nums"
       >
         <MessageSquareIcon aria-hidden className="size-3" />
-        <span aria-hidden>{detail.commentCount}</span>
+        <span aria-hidden>{formatCount(detail.commentCount, formattingLocale)}</span>
       </span>
     ) : null;
   const assignedActors = detail?.assignees ?? [];
@@ -209,7 +215,8 @@ export function ThreadDetailsIssueRows({
   const hasMore = compact && links.length > 1;
   const row = (link: ThreadIssueLink) => (
     <LinkedIssueRow
-      key={threadIssueKeyOf(link)}
+      // Legacy threads can hold one issue under two key spellings until it is unlinked.
+      key={`${threadIssueKeyOf(link)}\u0000${link.key}`}
       link={link}
       threadRef={threadRef}
       compact={compact}

@@ -819,6 +819,30 @@ describe("V2 thread find", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("a later search parses again only the long replies past the 32 it keeps", () =>
+    Effect.gen(function* () {
+      const projection = yield* setup;
+      // Together these are also over the size of the rendered snapshot, which would skip parsing.
+      const filler = "plain words ".repeat(3_400);
+      yield* putItems(
+        Array.from({ length: 35 }, (_, index) =>
+          item(`long-${index}`, index + 1, `long reply ${index} ${filler}`),
+        ),
+      );
+      const parses = () =>
+        vi
+          .mocked(searchableMessageSegments)
+          .mock.calls.filter(([message]) => message.text.startsWith("long reply")).length;
+      const before = parses();
+      const first = yield* projection.searchThread({ threadId, query: "reply" });
+      assert.equal(first.totalMatches, 35);
+      assert.equal(parses() - before, 35);
+      const second = yield* projection.searchThread({ threadId, query: "long reply" });
+      assert.equal(second.totalMatches, 35);
+      assert.equal(parses() - before, 35 + 3);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("invalidates cached counts when streamed text changes or a run rolls back", () =>
     Effect.gen(function* () {
       const projection = yield* setup;

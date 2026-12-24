@@ -13,7 +13,15 @@ import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection
 import "~/index.css";
 import { act, render } from "../../../test/render";
 
-const mocks = vi.hoisted(() => ({ observeSource: vi.fn(), dispose: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  observeSource: vi.fn(),
+  dispose: vi.fn(),
+  formattingLocale: undefined as string | undefined,
+}));
+vi.mock(import("~/i18n/I18nProvider"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useFormattingLocale: () => mocks.formattingLocale,
+}));
 vi.mock(import("./AssistantCitationSource"), async (importOriginal) => ({
   ...(await importOriginal()),
   observeAssistantCitationCommentSource: mocks.observeSource,
@@ -42,6 +50,7 @@ const citation = {
 function setup() {
   mocks.observeSource.mockReset().mockReturnValue(mocks.dispose);
   mocks.dispose.mockClear();
+  mocks.formattingLocale = undefined;
   const source = document.createElement("p");
   source.textContent = "hello";
   document.body.append(source);
@@ -229,5 +238,42 @@ describe("citation comment popup position", () => {
     const rect = popup()!.getBoundingClientRect();
     expect(rect.left).toBeGreaterThanOrEqual(0);
     expect(rect.right).toBeLessThanOrEqual(window.innerWidth);
+  });
+});
+
+describe("citation comment Enter shortcuts", () => {
+  it("does not save on Alt+Enter or Ctrl+Alt+Enter", async () => {
+    using source = setup();
+    const onSave = vi.fn(() => true);
+    await using _screen = await mount(source.sourceAnchor, onSave);
+    await typeComment("draft");
+
+    const press = (init: KeyboardEventInit) =>
+      act(async () => {
+        textarea()!.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init }),
+        );
+      });
+    await press({ altKey: true });
+    await press({ altKey: true, ctrlKey: true });
+    expect(onSave).not.toHaveBeenCalled();
+
+    await press({});
+    expect(onSave).toHaveBeenCalledExactlyOnceWith("draft");
+  });
+});
+
+describe("citation comment length limit", () => {
+  it("groups the limit's digits as the app language does", async () => {
+    using source = setup();
+    mocks.formattingLocale = "de";
+    await using _screen = await mount(
+      source.sourceAnchor,
+      vi.fn(() => true),
+    );
+    await typeComment("x".repeat(ASSISTANT_CITATION_MAX_COMMENT_LENGTH + 1));
+    expect(document.querySelector('[role="status"]')?.textContent).toContain(
+      ASSISTANT_CITATION_MAX_COMMENT_LENGTH.toLocaleString("de"),
+    );
   });
 });

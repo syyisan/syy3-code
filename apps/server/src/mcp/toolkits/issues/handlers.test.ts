@@ -420,6 +420,47 @@ describe("issue toolkit handlers", () => {
     }),
   );
 
+  it.effect("links by a lowercase key under the tracker's canonical key", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const result = yield* harness.call("link_issue", { key: " eng-7 " });
+      expect(result.key).toBe("ENG-7");
+      expect((yield* Ref.get(harness.links))[0]?.ref.key).toBe("ENG-7");
+      expect(yield* harness.call("unlink_issue", { key: "eng-7" })).toMatchObject({ key: "ENG-7" });
+    }),
+  );
+
+  it.effect("reads but refuses to link an issue another project only lends its tracker for", () =>
+    Effect.gen(function* () {
+      const lent = { ...detail, projectId: ProjectId.make("other"), writable: false };
+      const harness = yield* makeHarness(
+        [],
+        Layer.mock(IssueService.IssueService)({
+          detail: () => Effect.succeed(lent),
+          linkMetadata: () => Effect.succeed(lent),
+          resolveUrl: (url) =>
+            Effect.succeed({
+              projectId: ProjectId.make("other"),
+              tracker: GITHUB,
+              host: "github.com",
+              scope: "acme/api",
+              key: url.split("/").at(-1)!,
+              writable: false,
+            }),
+        }),
+      );
+      const url = "https://github.com/acme/api/issues/5";
+      expect(yield* harness.call("read_issue", { url })).toMatchObject({ key: "5" });
+      for (const params of [{ url }, { url, projectId: PROJECT_ID }]) {
+        expect(yield* harness.call("link_issue", params).pipe(Effect.flip)).toMatchObject({
+          _tag: "IssueOperationError",
+          operation: "link",
+        });
+      }
+      expect(yield* Ref.get(harness.links)).toEqual([]);
+    }),
+  );
+
   it.effect("lists linked issues from the thread shell as they were named when linked", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness([

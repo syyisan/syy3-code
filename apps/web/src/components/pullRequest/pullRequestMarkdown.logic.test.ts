@@ -111,4 +111,10 @@ describe("pullRequestCommentPreview", () => {
   ])("extracts readable text from %s", (body, expected, provider = "github") => {
     expect(pullRequestCommentPreview(body, provider)).toBe(expected);
   });
+
+  it("reads text inside HTML nested deeper than the call stack", () => {
+    const depth = 5000;
+    const body = `Before ${"<sup>".repeat(depth)}deep${"</sup>".repeat(depth)} after`;
+    expect(pullRequestCommentPreview(body, "github")).toBe("Before deep after");
+  });
 });

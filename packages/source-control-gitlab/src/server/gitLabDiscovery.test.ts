@@ -30,6 +30,19 @@ Logged in to gitlab.com as gitlab-user
   assert.deepStrictEqual(auth.account, Option.some("gitlab-user"));
 });
 
+it("tells a signed-out user how to sign in instead of naming the host", () => {
+  const auth = GitLabSourceControlProvider.discovery.parseAuth(
+    processOutput("gitlab.example.test:8443\n  x No token found\n", {
+      exitCode: ChildProcessSpawner.ExitCode(1),
+    }),
+  );
+  assert.strictEqual(auth.status, "unauthenticated");
+  assert.deepStrictEqual(
+    auth.detail,
+    Option.some("Run `glab auth login` to authenticate GitLab CLI."),
+  );
+});
+
 // Without `--all`, glab 1.79+ checks only the current host unless that is gitlab.com.
 it.effect("reports a signed-in host when glab's default host is signed out", () =>
   Effect.gen(function* () {

@@ -153,6 +153,53 @@ describe("file save sessions in React", () => {
     expect(onPendingChange).toHaveBeenLastCalledWith("README.md", false);
   });
 
+  it("keeps a draft made while disconnected when the file changed on disk meanwhile", async () => {
+    disk.text = "read";
+    const sessionAtom = sessionState.atom as Parameters<typeof appAtomRegistry.set>[0];
+    const session = {
+      authenticated: true,
+      permissions: [AuthFilesystemWriteScope],
+    } as unknown as AuthSessionState;
+    const setConnected = (connected: boolean) => {
+      const result = AsyncResult.success(session);
+      appAtomRegistry.set(sessionAtom, connected ? result : AsyncResult.waiting(result));
+    };
+    setConnected(false);
+    runAtomCommand
+      .mockReset()
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail("host is not connected")))
+      .mockImplementation(async (_registry, _command, { input }) => {
+        if (input.ifRevisions.includes(fileContentRevision(disk.text))) disk.text = input.contents;
+        else {
+          const failure = "changed_on_disk";
+          return AsyncResult.failure(
+            Cause.fail(new ProjectWriteFileError({ cwd: "/", relativePath: "f", failure })),
+          );
+        }
+        return AsyncResult.success(undefined);
+      });
+    await using screen = await render(<EditorSurface />, { router: false }); // a bare effect host
+    using _timers = fakeTimers();
+    edit("read, mine", "read");
+    await vi.runAllTimersAsync();
+
+    disk.text = "from an agent";
+    setConnected(true);
+    await vi.runAllTimersAsync();
+    // Closing the file and dropping the connection once more must not settle the question.
+    await screen.rerender(<></>);
+    setConnected(false);
+    setConnected(true);
+    await screen.rerender(<EditorSurface />);
+    await vi.runAllTimersAsync();
+
+    expect(disk.text).toBe("from an agent");
+    expect(draft()).toMatchObject({ changedOnDisk: true, data: { contents: "read, mine" } });
+    const other = EnvironmentId.make("another-machine");
+    expect(getUnsavedProjectFile(other, target.cwd, target.relativePath)).toBeNull();
+    dropFileDraft(target);
+  });
+
   it("never writes over a change from outside until the person chooses", async () => {
     disk.text = "read";
     runAtomCommand.mockReset().mockImplementation(async (_registry, _command, { input }) => {

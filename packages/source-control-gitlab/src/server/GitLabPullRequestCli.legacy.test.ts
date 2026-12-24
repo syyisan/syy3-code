@@ -90,6 +90,90 @@ layer("legacy GitLab diff requests through GitLabCli", (it) => {
       expect(result.patch).toContain("@@ -1 +1 @@\n-before\n+after\n");
     }),
   );
+  it.effect.each([false, true])(
+    "marks a diff that older GitLab withheld without saying so (legacy: %s)",
+    (legacy) =>
+      Effect.gen(function* () {
+        const entries = [
+          file,
+          { old_path: "huge.ts", new_path: "huge.ts", diff: "" },
+          { old_path: "added.ts", new_path: "added.ts", new_file: true, diff: "" },
+          { old_path: "empty.ts", new_path: "empty.ts", new_file: true, diff: "" },
+          { old_path: "gone.ts", new_path: "gone.ts", deleted_file: true, diff: "" },
+          { old_path: "from.ts", new_path: "to.ts", renamed_file: true, diff: "" },
+          { old_path: "old.ts", new_path: "new.ts", renamed_file: true, diff: "" },
+          { old_path: "run.sh", new_path: "run.sh", a_mode: "100644", b_mode: "100755", diff: "" },
+          // GitLab 18.4 and later say so themselves.
+          {
+            old_path: "same.ts",
+            new_path: "same.ts",
+            diff: "",
+            too_large: false,
+            collapsed: false,
+          },
+        ];
+        const lines = { "huge.ts": 9000, "added.ts": 8000, "gone.ts": 7000, "to.ts": 6000 };
+        run.mockImplementation(({ args }) =>
+          args[1] === "graphql"
+            ? output({
+                data: {
+                  project: {
+                    mergeRequest: {
+                      diffStatsSummary: { fileCount: entries.length },
+                      diffStats: entries.map(({ new_path: path }) => ({
+                        path,
+                        additions: (lines as Record<string, number>)[path] ?? 0,
+                        deletions: 0,
+                      })),
+                    },
+                  },
+                },
+              })
+            : args[1]?.includes("/changes")
+              ? output({ changes: entries })
+              : legacy
+                ? failure("not-found")
+                : output(entries),
+        );
+        const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+
+        const result = yield* cli.getMergeRequestDiff(input);
+
+        expect(result.truncated).toBe(true);
+        expect(result.omittedFileStats?.map(({ path }) => path)).toEqual(Object.keys(lines));
+        expect(result.patch).toContain("similarity index 0%\nrename from from.ts");
+        expect(result.patch).toContain("similarity index 100%\nrename from old.ts");
+      }),
+  );
+  it.effect.each([
+    [
+      "no lines counted",
+      {},
+      { diffStats: [{ path: "empty.ts", additions: 0, deletions: 0 }] },
+      false,
+    ],
+    ["counts that leave the file out", {}, { diffStats: [] }, true],
+    ["counts that cannot be read", {}, null, true],
+    ["a commit, which has no counts", { commit: "abc1234" }, null, true],
+  ] as const)(
+    "marks an added file without a diff truncated unless proven empty: %s",
+    ([, target, stats, truncated]) =>
+      Effect.gen(function* () {
+        run.mockImplementation(({ args }) =>
+          args[1] !== "graphql"
+            ? output([{ old_path: "empty.ts", new_path: "empty.ts", new_file: true, diff: "" }])
+            : stats === null
+              ? failure("command-failed")
+              : output({
+                  data: {
+                    project: { mergeRequest: { diffStatsSummary: { fileCount: 1 }, ...stats } },
+                  },
+                }),
+        );
+        const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+        expect((yield* cli.getMergeRequestDiff({ ...input, ...target })).truncated).toBe(truncated);
+      }),
+  );
   it.effect("rejects a byte-truncated legacy response", () =>
     Effect.gen(function* () {
       run.mockReturnValueOnce(failure("not-found"));
