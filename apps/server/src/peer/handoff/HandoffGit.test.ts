@@ -2387,6 +2387,62 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  it.effect("says where the checkout is when a failed apply cannot remove it", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const processes = yield* VcsProcess.VcsProcess;
+        const { laptop, box, outDir, root } = yield* repos;
+        yield* workOnLaptop(laptop);
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "kept", outDir });
+        const worktree = path.join(root, "box-worktree");
+        // Someone locks the new checkout and commits there before the handoff looks at it.
+        const layerKept = Layer.succeed(
+          VcsProcess.VcsProcess,
+          VcsProcess.VcsProcess.of({
+            run: (input) =>
+              input.args.includes("worktree") && input.args.includes("add")
+                ? processes
+                    .run(input)
+                    .pipe(
+                      Effect.tap(() =>
+                        sh(box, ["worktree", "lock", worktree]).pipe(
+                          Effect.andThen(
+                            sh(worktree, ["commit", "--quiet", "--allow-empty", "-m", "theirs"]),
+                          ),
+                          Effect.provideService(VcsProcess.VcsProcess, processes),
+                        ),
+                      ),
+                    )
+                : processes.run(input),
+          }),
+        );
+        const failed = yield* HandoffGit.HandoffGit.pipe(
+          Effect.flatMap((git) =>
+            git.apply({
+              repoRoot: box,
+              worktreePath: worktree,
+              handoffId: "kept",
+              bundlePath: packed.bundlePath,
+              branch: packed.branch,
+              tip: packed.tip,
+              snapshot: packed.snapshot,
+            }),
+          ),
+          Effect.provide(Layer.fresh(HandoffGit.layer).pipe(Layer.provide(layerKept))),
+          Effect.flip,
+        );
+        assert.equal(
+          failed.message,
+          `The branch moved while the handed-off work was being checked out. The folder made for it could not be removed and is still at ${worktree}.`,
+        );
+        assert.isTrue(yield* fileSystem.exists(worktree));
+      }),
+    ),
+  );
+
   it.effect("carries the whole working tree when the thread sits in a subdirectory", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -2463,7 +2519,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
             }
             const draft = path.join(theirs, "draft.txt");
             yield* fileSystem.writeFileString(draft, "unsaved");
-            yield* applied.undo;
+            assert.equal(yield* applied.undo, worktree);
             assert.equal(yield* fileSystem.readFileString(draft), "unsaved");
             assert.include(yield* sh(box, ["worktree", "list"]), "[theirs]");
           }),
@@ -2547,7 +2603,9 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         yield* fileSystem.writeFileString(monitor, `#!/bin/sh\ntouch "${ran}"\nexit 1\n`);
         yield* fileSystem.chmod(monitor, 0o755);
         yield* sh(box, ["config", "core.fsmonitor", monitor.replaceAll("\\", "/")]);
-        yield* applied.undo.pipe(Effect.provideService(HostProcess.Platform, "win32"));
+        assert.isNull(
+          yield* applied.undo.pipe(Effect.provideService(HostProcess.Platform, "win32")),
+        );
         assert.isFalse(yield* fileSystem.exists(ran));
         assert.isFalse(yield* fileSystem.exists(path.join(path.dirname(box), "box-worktree")));
         assert.equal(yield* sh(box, ["rev-parse", "fix/login"]), moved);

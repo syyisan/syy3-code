@@ -1630,7 +1630,7 @@ it.effect("an import takes a repeated subagent branch once, and refuses two comm
                   return Effect.succeed({
                     worktreePath: "/worktrees/moved",
                     branch: null,
-                    undo: Effect.void,
+                    undo: Effect.succeed(null),
                     commit: Effect.void,
                   });
                 },
