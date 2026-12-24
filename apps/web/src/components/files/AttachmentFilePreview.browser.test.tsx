@@ -1920,6 +1920,23 @@ describe("document output sanitization", () => {
     });
   });
 
+  it("draws ODT checkboxes as list markers and unbolds a heading's normal text", async () => {
+    await using screen = await render(
+      <DocumentPages
+        html='<h2>Bold <span data-odf-normal-weight="">plain</span></h2><ul><li data-odf-bullet="☑"><p>Task</p></li></ul>'
+        name="tasks.odt"
+        output
+      />,
+    );
+    const frame = screen.container.querySelector("iframe")!;
+    await vi.waitFor(() => {
+      const styleOf = (selector: string) =>
+        getComputedStyle(frame.contentDocument!.querySelector(selector)!);
+      expect(styleOf("li").listStyleType).toBe('"☑ "');
+      expect(styleOf("h2 span").fontWeight).toBe("400");
+    });
+  });
+
   it("preserves table content and raster data while removing scripts and network resources", () => {
     const html = sanitizeDocumentHtml(
       '<script>alert(1)</script><style>@import "https://example.com/style.css";</style><iframe src="https://example.com"></iframe><img src="https://example.com/tracker.png" onerror="alert(1)"><img src="data:image/png;base64,iVBORw0KGgo="><table><tr><td>Research</td></tr></table><a href="https://example.com">Results</a>',
