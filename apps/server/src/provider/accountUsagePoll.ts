@@ -88,6 +88,8 @@ const readUsage = Effect.fn("accountUsagePoll.readUsage")(
   },
   // A redirect would carry the login to another host.
   Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+  // HTTP spans record request headers, and the account ID header is not redacted.
+  Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
   Effect.timeout("10 seconds"),
   Effect.mapError((cause) =>
     cause._tag === "UsagePollError" ? cause : new UsagePollError({ cause }),

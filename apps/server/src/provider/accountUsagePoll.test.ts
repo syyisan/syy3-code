@@ -167,6 +167,25 @@ it.layer(NodeServices.layer)("account usage polls", (it) => {
     }),
   );
 
+  it.effect("keeps the account ID out of traces", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW);
+      const codexHome = yield* writeTemp({ "auth.json": codexAuth() });
+      const spans: string[] = [];
+      const client = HttpClient.make((request) =>
+        Effect.gen(function* () {
+          const span = yield* Effect.currentSpan.pipe(Effect.orDie);
+          spans.push(span.name, ...[...span.attributes.values()].map(String));
+          return HttpClientResponse.fromWeb(request, Response.json(codexUsage));
+        }),
+      );
+      yield* pollCodexUsage({ codexHome, environment: {}, snapshot: snapshot("codex") }).pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+      );
+      expect(spans).toEqual(["accountUsagePoll.readUsage"]);
+    }),
+  );
+
   const claudeUsage = {
     five_hour: { utilization: 30, resets_at: "2026-12-24T15:00:00Z" },
     seven_day: { utilization: 60, resets_at: null },
