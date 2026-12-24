@@ -486,15 +486,16 @@ describe("chain selection and badge state", () => {
     ]);
   });
 
-  it("does not guess a parent when a head branch was reused", () => {
+  it("takes the open pull request as the parent when a merged one used the same head branch", () => {
     const links = [
       link(1, { snapshot: snapshot({ state: "merged", headBranch: "reused" }) }),
       link(2, { snapshot: snapshot({ headBranch: "reused" }) }),
       link(3, { snapshot: snapshot({ headBranch: "top", baseBranch: "reused" }) }),
     ];
-    expect(resolveThreadPullRequestChains(links).map((chain) => chain.layers)).toEqual(
-      links.map((entry) => [entry]),
-    );
+    expect(resolveThreadPullRequestChains(links).map((chain) => chain.layers)).toEqual([
+      [links[0]],
+      [links[1], links[2]],
+    ]);
   });
 });
 
