@@ -43,16 +43,19 @@ export function collectThreadFindRanges(container: HTMLElement, query: string): 
     const flush = () => {
       let startIndex = 0;
       let endIndex = 0;
-      for (const offset of findThreadSearchOccurrences(text, query)) {
+      const lengths: number[] = [];
+      for (const [index, offset] of findThreadSearchOccurrences(text, query, lengths).entries()) {
+        // Accents stored as their own marks and repeated spaces make a match longer than the query.
+        const matchEnd = offset + lengths[index]!;
         while (startIndex < nodes.length && nodes[startIndex]!.end <= offset) startIndex++;
         if (endIndex < startIndex) endIndex = startIndex;
-        while (endIndex < nodes.length && nodes[endIndex]!.end < offset + query.length) endIndex++;
+        while (endIndex < nodes.length && nodes[endIndex]!.end < matchEnd) endIndex++;
         const start = nodes[startIndex];
         const end = nodes[endIndex];
         if (!start || !end) continue;
         const range = container.ownerDocument.createRange();
         range.setStart(start.node, domOffset(start, offset));
-        range.setEnd(end.node, domOffset(end, offset + query.length));
+        range.setEnd(end.node, domOffset(end, matchEnd));
         const occurrence = occurrenceByRowId.get(rowId) ?? 0;
         ranges.push({ rowId, occurrence, range });
         occurrenceByRowId.set(rowId, occurrence + 1);
@@ -103,12 +106,6 @@ function foldsHiding(range: Range, container: HTMLElement): Element[] {
   return folds;
 }
 
-function revealFolded(range: Range, container: HTMLElement): boolean {
-  const folds = foldsHiding(range, container);
-  for (const fold of folds) fold.dispatchEvent(new Event("beforematch"));
-  return folds.length > 0;
-}
-
 function affectsSearchableText(record: MutationRecord): boolean {
   if (record.type === "attributes") return true;
   const target =
@@ -126,13 +123,19 @@ export function useThreadFindHighlights(input: {
   readonly query: string;
   readonly activeRowId: string | null;
   readonly activeOccurrence: number;
+  readonly navigationId: number;
   readonly onActiveRange: (range: Range | null) => void;
 }): void {
-  const { container, query, activeRowId, activeOccurrence, onActiveRange } = input;
+  const { container, query, activeRowId, activeOccurrence, navigationId, onActiveRange } = input;
 
   const paintRef = useRef<ReturnType<typeof makeThreadFindHighlightPainter> | null>(null);
   // The observer repaints with whichever match is selected when text changes.
-  const readSelection = useEffectEvent(() => ({ activeRowId, activeOccurrence, onActiveRange }));
+  const readSelection = useEffectEvent(() => ({
+    activeRowId,
+    activeOccurrence,
+    navigationId,
+    onActiveRange,
+  }));
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- paints CSS Highlight ranges for the query, repainting on DOM mutations, and clears them on cleanup
   useEffect(() => {
@@ -176,6 +179,17 @@ export function useThreadFindHighlights(input: {
         dirty = false;
       });
     };
+    // The painted zone reaches a screen past the viewport, so it need not follow every frame.
+    let scrollTimer: number | null = null;
+    const onScroll = (event: Event) => {
+      if (scrollTimer !== null) return;
+      // Code blocks and command output scroll inside their row, which stays where it is.
+      if ((event.target as Element).closest("[data-timeline-row-id]")) return;
+      scrollTimer = view.setTimeout(() => {
+        scrollTimer = null;
+        schedule();
+      }, 100);
+    };
     const observer = new MutationObserver((mutations) => {
       // Ignore timer and status mutations outside searchable text and folds.
       const relevant = mutations.filter(affectsSearchableText);
@@ -208,14 +222,16 @@ export function useThreadFindHighlights(input: {
         "data-thread-find-ignore",
       ],
     });
-    container.addEventListener("scroll", schedule, { passive: true });
+    // The list inside the container scrolls, and scroll events do not bubble.
+    container.addEventListener("scroll", onScroll, { capture: true, passive: true });
     const stopResize = observeResize(container, schedule);
     // Revealing the first match can synchronously mount or recycle list rows.
     repaint();
     return () => {
       observer.disconnect();
       stopResize();
-      container.removeEventListener("scroll", schedule);
+      container.removeEventListener("scroll", onScroll, { capture: true });
+      if (scrollTimer !== null) view.clearTimeout(scrollTimer);
       if (frame !== null) cancelAnimationFrame(frame);
       cache.clear();
       paintRef.current = null;
@@ -231,14 +247,15 @@ export function useThreadFindHighlights(input: {
     paintRef.current?.select({
       activeRowId,
       activeOccurrence,
+      navigationId,
       onActiveRange: readSelection().onActiveRange,
     });
-  }, [activeOccurrence, activeRowId]);
+  }, [activeOccurrence, activeRowId, navigationId]);
 }
 
 type ThreadFindSelection = Pick<
   Parameters<typeof useThreadFindHighlights>[0],
-  "activeRowId" | "activeOccurrence" | "onActiveRange"
+  "activeRowId" | "activeOccurrence" | "navigationId" | "onActiveRange"
 >;
 
 interface TextRun {
@@ -361,6 +378,8 @@ function makeThreadFindHighlightPainter(container: HTMLElement) {
   const windows = new Map<Element, Set<Range>>();
   const rangesByRow = new Map<string, Range[]>();
   let selected: Range | null = null;
+  const opened = new WeakSet<Element>();
+  let shownKey: string | null = null;
   view.CSS.highlights.set(THREAD_FIND_HIGHLIGHT_NAME, inactive);
   view.CSS.highlights.set(THREAD_FIND_ACTIVE_HIGHLIGHT_NAME, active);
   const show = (range: Range) => {
@@ -399,10 +418,22 @@ function makeThreadFindHighlightPainter(container: HTMLElement) {
     selected = next;
     active.clear();
     if (next) inactive.delete(next);
-    if (next && revealFolded(next, container)) {
+    const key = `${selection.navigationId}:${selection.activeRowId}:${selection.activeOccurrence}`;
+    const folds = next ? foldsHiding(next, container) : [];
+    // Once the selected match is shown, only folds find never opened (a row that folds itself
+    // after mounting) open again; one the user closes stays closed until the next navigation.
+    for (const fold of folds) {
+      if (shownKey === key && opened.has(fold)) continue;
+      opened.add(fold);
+      fold.dispatchEvent(new Event("beforematch"));
+    }
+    if (folds.length > 0) {
       selection.onActiveRange(null);
     } else {
-      if (next) active.add(next);
+      if (next) {
+        active.add(next);
+        shownKey = key;
+      }
       selection.onActiveRange(next);
     }
   };

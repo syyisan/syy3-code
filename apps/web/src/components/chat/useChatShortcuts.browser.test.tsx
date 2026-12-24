@@ -13,8 +13,10 @@ import { render } from "../../../test/render";
 import { RightPanelSheet } from "../RightPanelSheet";
 import { Dialog, DialogPopup } from "../ui/dialog";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import type { BranchToolbarHandle } from "../BranchToolbar";
 import type { ChatComposerHandle } from "./ChatComposer";
 import { composerFloatingLayerProps } from "./composerEventScope";
+import { ThreadFindBar } from "./ThreadFindBar";
 import { useChatShortcuts } from "./useChatShortcuts";
 
 const shortcutContext = {
@@ -534,6 +536,7 @@ function ChatWithSideChatPane(props: { ran: string[] }) {
     keybindings: [
       ctrlAlt("b", "rightPanel.toggle"),
       ctrlAlt("k", "rightPanel.close"),
+      ctrlAlt("e", "rightPanel.toggleMaximized"),
       ctrl("j", "terminal.toggle"),
       ctrl("x", "thread.stop", true),
     ],
@@ -553,6 +556,7 @@ function ChatWithSideChatPane(props: { ran: string[] }) {
     commands: {
       "rightPanel.toggle": () => void props.ran.push("toggle"),
       "rightPanel.close": () => void props.ran.push("close"),
+      "rightPanel.toggleMaximized": () => void props.ran.push("maximize"),
       "terminal.toggle": () => void props.ran.push("terminal"),
       "thread.stop": () => void props.ran.push("stop"),
     },
@@ -588,7 +592,7 @@ it("leaves the right panel alone while a context menu has focus", async () => {
   const menu = showContextMenuFallback([{ id: "close", label: "Close" }]);
   try {
     await expect.element(page.getByRole("menu", { name: "Context menu" })).toHaveFocus();
-    await userEvent.keyboard("{Control>}{Alt>}BK{/Alt}{/Control}");
+    await userEvent.keyboard("{Control>}{Alt>}BKE{/Alt}{/Control}");
     await userEvent.keyboard("{Control>}{Shift>}X{/Shift}{/Control}");
     expect(ran).toEqual(["stop"]);
   } finally {
@@ -616,7 +620,7 @@ it("leaves the right panel and terminal alone while a dialog is open", async () 
   );
   await using screen = await render(view(true), options);
   await expect.element(page.getByLabelText("Commit message")).toHaveFocus();
-  await userEvent.keyboard("{Control>}{Alt>}BK{/Alt}{/Control}");
+  await userEvent.keyboard("{Control>}{Alt>}BKE{/Alt}{/Control}");
   await userEvent.keyboard("{Control>}j{/Control}");
   await userEvent.keyboard("{Control>}{Shift>}X{/Shift}{/Control}");
   await vi.waitFor(() => expect(ran).toEqual(["stop"]));
@@ -626,9 +630,9 @@ it("leaves the right panel and terminal alone while a dialog is open", async () 
     .element(page.getByRole("dialog", { name: "Commit changes" }))
     .not.toBeInTheDocument();
   await expect.element(page.getByRole("dialog", { name: "Workspace panel" })).toBeVisible();
-  await userEvent.keyboard("{Control>}{Alt>}BK{/Alt}{/Control}");
+  await userEvent.keyboard("{Control>}{Alt>}BKE{/Alt}{/Control}");
   await userEvent.keyboard("{Control>}j{/Control}");
-  await vi.waitFor(() => expect(ran).toEqual(["stop", "toggle", "close", "terminal"]));
+  await vi.waitFor(() => expect(ran).toEqual(["stop", "toggle", "close", "maximize", "terminal"]));
 });
 
 it("lets Escape close the narrow right panel instead of stopping the thread", async () => {
@@ -765,4 +769,95 @@ it("does not type an IME processing key into the composer before composition sta
   document.body.dispatchEvent(key);
   expect(key.defaultPrevented).toBe(false);
   expect(composerKeys).toEqual([]);
+});
+
+it("steps find matches with Mod+G and Mod+Shift+G from the find input", async () => {
+  const steps: number[] = [];
+  await using screen = await render(
+    <ThreadFindBar
+      open
+      query="clamp"
+      matchCount={4}
+      status={null}
+      onRetry={() => {}}
+      activeIndex={0}
+      navigationId={1}
+      settled
+      focusRequestId={0}
+      onQueryChange={() => {}}
+      onNext={() => steps.push(1)}
+      onPrevious={() => steps.push(-1)}
+      onClose={() => {}}
+    />,
+    options,
+  );
+  await userEvent.click(screen.getByRole("searchbox", { name: "Find in thread" }));
+
+  await userEvent.keyboard("{Control>}g{/Control}");
+  await userEvent.keyboard("{Control>}{Shift>}G{/Shift}{/Control}");
+
+  expect(steps).toEqual([1, -1]);
+});
+
+function ChatWithFindBar(props: { branchOpens: string[]; steps: number[] }) {
+  useChatShortcuts({
+    enabled: true,
+    keybindings: [ctrl("g", "composer.branch", true)],
+    scriptKeybindings: [],
+    getShortcutContext: () => shortcutContext,
+    threadFindActive: true,
+    composerRef: { current: null },
+    branchToolbarRef: {
+      // The stand-in branch toolbar implements only the method this test invokes.
+      current: {
+        openBranchPicker: () => void props.branchOpens.push("open"),
+      } as Partial<BranchToolbarHandle> as BranchToolbarHandle,
+    },
+    closeThreadFind: () => {},
+    commands: {},
+    fallback: () => undefined,
+  });
+  return (
+    <>
+      <textarea aria-label="Composer" />
+      <ThreadFindBar
+        open
+        query="clamp"
+        matchCount={4}
+        status={null}
+        onRetry={() => {}}
+        activeIndex={0}
+        navigationId={1}
+        settled
+        focusRequestId={0}
+        onQueryChange={() => {}}
+        onNext={() => props.steps.push(1)}
+        onPrevious={() => props.steps.push(-1)}
+        onClose={() => {}}
+      />
+    </>
+  );
+}
+
+it("lets the find input take Mod+Shift+G before the branch picker binding", async () => {
+  const branchOpens: string[] = [];
+  const steps: number[] = [];
+  await using screen = await render(
+    <ChatWithFindBar branchOpens={branchOpens} steps={steps} />,
+    options,
+  );
+  await userEvent.click(screen.getByRole("searchbox", { name: "Find in thread" }));
+  await userEvent.keyboard("{Control>}{Shift>}G{/Shift}{/Control}");
+  expect(steps).toEqual([-1]);
+  expect(branchOpens).toEqual([]);
+
+  await userEvent.click(screen.getByRole("button", { name: "Previous match" }));
+  steps.length = 0;
+  await userEvent.keyboard("{Control>}{Shift>}G{/Shift}{/Control}");
+  expect(branchOpens).toEqual(["open"]);
+
+  await userEvent.click(screen.getByRole("textbox", { name: "Composer" }));
+  await userEvent.keyboard("{Control>}{Shift>}G{/Shift}{/Control}");
+  expect(steps).toEqual([]);
+  expect(branchOpens).toEqual(["open", "open"]);
 });

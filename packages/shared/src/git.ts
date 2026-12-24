@@ -168,6 +168,16 @@ function lowerCaseRemote(value: string, dropSuffix = stripGitSuffix): string {
   return dropSuffix(value.trim().replace(/\/+$/g, "")).toLowerCase();
 }
 
+/** A non-ASCII host in punycode, as `URL` spells it for https; SCP keeps it raw and ssh:// escapes it. */
+function asciiHost(host: string): string {
+  try {
+    const decoded = decodeURIComponent(host);
+    return /[^\p{ASCII}]/u.test(decoded) ? new URL(`https://${decoded}`).hostname : host;
+  } catch {
+    return host;
+  }
+}
+
 /**
  * The host and repository path a remote names, lower case and without a port, or null for a
  * remote that names no host, such as a local path or a helper's `<helper>::<address>`. Most hosts
@@ -180,17 +190,19 @@ export function parseGitRemoteRepository(
 ): { readonly host: string; readonly path: string } | null {
   if (GIT_REMOTE_HELPER.test(value)) return null;
   const dropSuffix = options?.keepGitSuffix ? (path: string) => path : stripGitSuffix;
-  const normalized = lowerCaseRemote(value, dropSuffix);
+  const normalized = lowerCaseRemote(value, (remote) => remote);
 
   if (/^(?:ssh|https?|git):\/\//i.test(normalized)) {
     try {
       // Apply suffix policy to the path: `.git` may sit before a query or fragment.
       const url = new URL(value.trim().toLowerCase());
-      const repositorySegments = dropSuffix(url.pathname.replace(/\/+$/, ""))
-        .split("/")
-        .filter((segment) => segment.length > 0);
+      const path = canonicalRepositoryPath(url.pathname.replace(/\/+$/, ""));
+      const repositorySegments = path.split("/").filter((segment) => segment.length > 0);
       if (url.hostname && repositorySegments.length > 1) {
-        return { host: url.hostname, path: canonicalRepositoryPath(repositorySegments.join("/")) };
+        return {
+          host: asciiHost(url.hostname),
+          path: dropSuffix(repositorySegments.join("/")).replace(/\/+$/, ""),
+        };
       }
     } catch {
       return null;
@@ -200,14 +212,17 @@ export function parseGitRemoteRepository(
   // A userless one-letter prefix is a Windows drive, not an SCP host.
   const scpStyleHostAndPath = /^[a-z]:/i.test(normalized)
     ? null
-    : /^(?:[^-@/\\:\s][^/\\:\s]*@)?(\[[0-9a-f:.]+\]|[^@:/\\\s[\]]+):\/?([^/\s]+(?:\/[^/\s]+)+)$/i.exec(
+    : /^(?:[^-@/\\:\s][^/\\:\s]*@)?(\[[0-9a-f:.]+\]|[^@:/\\\s[\]]+):\/?((?:[^/\s]| )+(?:\/+(?:[^/\s]| )+)+)$/i.exec(
         normalized,
       );
   const scpHost = scpStyleHostAndPath?.[1];
   const scpPath = scpStyleHostAndPath?.[2];
   if (!scpHost || !scpPath) return null;
-  const path = canonicalRepositoryPath(scpPath);
-  if (!scpHost.startsWith("[")) return { host: scpHost, path };
+  const path = dropSuffix(canonicalRepositoryPath(scpPath.replace(/\/+/g, "/"))).replace(
+    /\/+$/,
+    "",
+  );
+  if (!scpHost.startsWith("[")) return { host: asciiHost(scpHost), path };
   try {
     // Spell an IPv6 host as the URL branch does, so `[::1]:a/b` and `ssh://[::1]/a/b` share a key.
     return { host: new URL(`ssh://${scpHost}`).hostname, path };

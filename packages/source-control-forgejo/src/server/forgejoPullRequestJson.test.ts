@@ -127,3 +127,24 @@ describe("forgejoCommit", () => {
     ]);
   });
 });
+
+it("ignores null entries in requested_reviewers", () => {
+  const pullRequest = decodeForgejoPullRequest({
+    number: 209,
+    title: "WIP: example",
+    body: "",
+    html_url: "https://forge.example/owner/repo/pulls/209",
+    user: { login: "alice" },
+    state: "open",
+    merged: false,
+    head: { ref: "feat", sha: "head-sha", repo: null },
+    base: { ref: "main", sha: "base-sha", repo: null },
+    created_at: "2026-12-16T00:00:00Z",
+    updated_at: "2026-12-16T23:45:07Z",
+    closed_at: null,
+    merged_at: null,
+    labels: [],
+    requested_reviewers: [null, { login: "bob" }],
+  });
+  assert.deepStrictEqual(forgejoChangeRequest(pullRequest).reviewRequestLogins, ["bob"]);
+});

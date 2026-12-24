@@ -320,7 +320,7 @@ export function probeSourceControlProvider(input: {
     auth: unknownAuth(item.installHint),
   });
   // A CLI that is not installed is never spawned. Version and auth run together because a slow
-  // version command (`az --version` takes seconds) would otherwise hold the whole answer.
+  // version command would otherwise hold the whole answer.
   return isExecutableOnPath(spec.executable).pipe(
     Effect.flatMap((found): Effect.Effect<SourceControlProviderDiscoveryItem> => {
       if (!found) {

@@ -46,8 +46,8 @@ layer("GitLabCli.layer", (it) => {
               iid: 42,
               title: "Add MR thread creation",
               web_url: "https://gitlab.com/pingdotgg/t3code/-/merge_requests/42",
-              target_branch: "main",
-              source_branch: "feature/mr-threads",
+              target_branch: "main\u00a0",
+              source_branch: "feature/mr-threads\u00a0",
               sha: "a".repeat(40),
               state: "closed",
               closed_at: "2026-08-23T10:00:00Z",
@@ -73,8 +73,8 @@ layer("GitLabCli.layer", (it) => {
         number: 42,
         title: "Add MR thread creation",
         url: "https://gitlab.com/pingdotgg/t3code/-/merge_requests/42",
-        baseRefName: "main",
-        headRefName: "feature/mr-threads",
+        baseRefName: "main\u00a0",
+        headRefName: "feature/mr-threads\u00a0",
         headSha: "a".repeat(40),
         state: "closed",
         closedAt: "2026-08-23T10:00:00Z",
@@ -103,6 +103,23 @@ layer("GitLabCli.layer", (it) => {
         ),
         "authentication",
       );
+      assert.strictEqual(classifyFailure?.("glab: 404 Project Not Found (HTTP 404)"), "not-found");
+      assert.strictEqual(
+        classifyFailure?.(
+          'Get "https://127.0.0.1:1/api/v4/projects/team404%2Frepo/merge_requests/404": dial tcp 127.0.0.1:1: connect: connection refused',
+        ),
+        null,
+      );
+    }),
+  );
+
+  it.effect("keeps a nonbreaking space at the end of the default branch", () =>
+    Effect.gen(function* () {
+      mockedRun.mockReturnValueOnce(
+        Effect.succeed(processOutput(JSON.stringify({ default_branch: "main\u00a0" }))),
+      );
+      const glab = yield* GitLabCli.GitLabCli;
+      assert.strictEqual(yield* glab.getDefaultBranch({ cwd: "/repo" }), "main\u00a0");
     }),
   );
 
@@ -261,6 +278,27 @@ layer("GitLabCli.layer", (it) => {
         );
         assert.strictEqual(result[3]?.isCrossRepository, false);
       }),
+  );
+
+  it.effect("lists another project's MRs through the checkout's host", () =>
+    Effect.gen(function* () {
+      mockedRun.mockReturnValueOnce(Effect.succeed(processOutput("[]")));
+      const glab = yield* GitLabCli.GitLabCli;
+      yield* glab.listMergeRequests({
+        cwd: "/repo",
+        headSelector: "feature/fork-work",
+        state: "all",
+        repository: "you/repo",
+      });
+      expect(mockedRun).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          args: [
+            "api",
+            "projects/you%2Frepo/merge_requests?source_branch=feature%2Ffork-work&state=all&per_page=20&page=1",
+          ],
+        }),
+      );
+    }),
   );
 
   it.effect("creates same-project MRs without a repository lookup, drafts by title prefix", () =>

@@ -2738,6 +2738,7 @@
   "046665c24b6b9756": "Panel de trabajo: {title}",
   "a0dfbb86b2227ce4": "Panel de trabajo",
   "f8bd3a33ae99b089": "Añadir vista al panel",
+  "40248ba1ff1a2ce2": "Añadir vista al panel ({shortcut})",
   "593b58b17a21b0e4": "Desplazar pestañas del panel",
   "0a1b6c54600153e9": "Desplazar pestañas a la izquierda",
   "833a0019bb0112c3": "Desplazar pestañas a la derecha",
@@ -9081,7 +9082,7 @@
   "a6a6dc235b108747": "Permite que los agentes usen el navegador compartido. Los proyectos pueden anularlo.",
   "ea5fed973bfc1aca": "Restablecer el acceso predeterminado al navegador al valor predeterminado",
   "19e1f74805f4a1fb": "Acceso de agentes al navegador",
-  "b395b88284e3bca2": "Muestra la vista previa flotante cuando un agente abre un navegador o dispositivo, salvo que el agente indique lo contrario.",
+  "d6ccca83a1676fcb": "Muestra la vista previa flotante cuando un agente abre un navegador o dispositivo, salvo que el agente indique lo contrario, y cuando cierras el panel derecho.",
   "6aadfd59cf60b4b5": "Restablecer mostrar automáticamente la vista previa flotante al valor predeterminado",
   "e4a7ec61190bc1f9": "Mostrar automáticamente la vista previa flotante",
   "3705c53cb3e76a28": "No se pudieron borrar los datos de {name}",
@@ -13867,5 +13868,8 @@
   ],
   "ada62b41d24cfd85": "{count, plural, one {{count}+ archivos} other {{count}+ archivos}}",
   "fe099d9be146c2af": "{count, plural, one {¿Desfijar {count} hilo?} other {¿Desfijar {count} hilos?}}",
-  "53ea14bd731b00dd": "Esto sacará estos hilos de tu sección de fijados."
+  "53ea14bd731b00dd": "Esto sacará estos hilos de tu sección de fijados.",
+  "caaba3154aaea948": "Issue",
+  "caaba3154aaea948": "Issue",
+  "cf3b3edcc97810fb": "El nombre de esta carpeta termina con un espacio en blanco, que las rutas de proyecto no pueden conservar. Cambia el nombre de la carpeta y vuelve a seleccionarla."
 }

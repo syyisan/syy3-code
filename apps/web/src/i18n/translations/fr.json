@@ -2738,6 +2738,7 @@
   "046665c24b6b9756": "Panneau de l’espace de travail : {title}",
   "a0dfbb86b2227ce4": "Panneau de l’espace de travail",
   "f8bd3a33ae99b089": "Ajouter une surface au panneau",
+  "40248ba1ff1a2ce2": "Ajouter une surface au panneau ({shortcut})",
   "593b58b17a21b0e4": "Faire défiler les onglets du panneau",
   "0a1b6c54600153e9": "Faire défiler les onglets vers la gauche",
   "833a0019bb0112c3": "Faire défiler les onglets vers la droite",
@@ -9082,7 +9083,7 @@
   "a6a6dc235b108747": "Autorise les agents à utiliser le navigateur partagé. Les projets peuvent remplacer ce paramètre.",
   "ea5fed973bfc1aca": "Réinitialiser l’accès par défaut au navigateur à la valeur par défaut",
   "19e1f74805f4a1fb": "Accès des agents au navigateur",
-  "b395b88284e3bca2": "Affiche l’aperçu flottant quand un agent ouvre un navigateur ou un appareil, sauf si l’agent indique le contraire.",
+  "d6ccca83a1676fcb": "Affiche l’aperçu flottant quand un agent ouvre un navigateur ou un appareil, sauf si l’agent indique le contraire, et quand vous fermez le panneau de droite.",
   "6aadfd59cf60b4b5": "Réinitialiser l’affichage automatique de l’aperçu flottant à la valeur par défaut",
   "e4a7ec61190bc1f9": "Afficher automatiquement l’aperçu flottant",
   "3705c53cb3e76a28": "Impossible d’effacer les données de {name}",
@@ -13871,5 +13872,8 @@
   ],
   "ada62b41d24cfd85": "{count, plural, one {{count}+ fichiers} other {{count}+ fichiers}}",
   "fe099d9be146c2af": "{count, plural, one {Désépingler {count} fil ?} other {Désépingler {count} fils ?}}",
-  "53ea14bd731b00dd": "Ces fils seront retirés de votre section des épinglés."
+  "53ea14bd731b00dd": "Ces fils seront retirés de votre section des épinglés.",
+  "caaba3154aaea948": "Ticket",
+  "caaba3154aaea948": "Ticket",
+  "cf3b3edcc97810fb": "Le nom de ce dossier se termine par un caractère d’espacement, que les chemins de projet ne peuvent pas conserver. Renommez le dossier, puis sélectionnez-le de nouveau."
 }

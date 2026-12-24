@@ -221,12 +221,14 @@ export const make = Effect.gen(function* () {
 
     getRepositoryCloneUrls: Effect.fn("OriginSourceControlProvider.getRepositoryCloneUrls")(
       function* (input) {
+        const repositoryName =
+          OriginCli.parseOriginRepository(input.repository) ?? input.repository;
         const repository = yield* getRepository(
           input.cwd,
-          input.repository,
+          repositoryName,
           "getRepositoryCloneUrls",
         );
-        return cloneUrls(repository, input.repository);
+        return cloneUrls(repository, repositoryName);
       },
       (effect, input) =>
         effect.pipe(

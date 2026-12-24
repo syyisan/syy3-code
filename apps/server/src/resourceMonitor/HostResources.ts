@@ -57,7 +57,7 @@ function parseCpuList(list: string): ReadonlySet<number> | null {
 
 // os.cpus() compacts online CPUs, so its indices are not CPU ids; /proc/stat lines are keyed.
 function pinnedCpu(stat: string, allowed: ReadonlySet<number>) {
-  const cpu = { idle: 0, total: 0, count: 0 };
+  const cpu = { idle: 0, total: 0, count: 0, ids: "" };
   for (const [, id, fields] of stat.matchAll(/^cpu(\d+) (.+)$/gm)) {
     if (!allowed.has(Number(id))) continue;
     const counters = (fields ?? "").trim().split(/\s+/).map(Number);
@@ -67,6 +67,7 @@ function pinnedCpu(stat: string, allowed: ReadonlySet<number>) {
     cpu.idle += idle;
     cpu.total += idle + at(0) + at(1) + at(2) + at(5) + at(6) + at(7);
     cpu.count++;
+    cpu.ids += `${id},`;
   }
   return cpu.count > 0 ? cpu : null;
 }
@@ -80,7 +81,7 @@ function readCpu() {
     }),
     { idle: 0, total: 0 },
   );
-  return { ...cpu, count: cpus.length };
+  return { ...cpu, count: cpus.length, ids: "" };
 }
 
 interface CpuLimit {
@@ -107,6 +108,7 @@ function cpuIdleBetween(before: CpuReading | null, after: CpuReading | null): nu
     after === null ||
     after.at - before.at > CPU_SAMPLE_MAX_AGE_MS ||
     before.count !== after.count ||
+    before.ids !== after.ids ||
     after.total <= before.total ||
     after.idle < before.idle
   ) {
@@ -547,6 +549,8 @@ const EPISODE_GAP_MS = 30_000;
 const MAX_UNREAD_PRESSURE_SAMPLES = 6;
 const HEAVIEST_AGENT_COUNT = 3;
 const CPU_SAMPLE_MAX_AGE_MS = 30_000;
+// Below a quarter core is idle noise (keepalives, epoll wakeups), not CPU overload.
+const MIN_REPORTED_CPU_CORES = 0.25;
 
 /** Up to about an eighth coarser, so ordinary growth does not push an update every sample. */
 export function roundCoarsely(bytes: number): number {
@@ -555,10 +559,10 @@ export function roundCoarsely(bytes: number): number {
   return Math.ceil(bytes / step) * step;
 }
 
-/** Half a core below two cores, whole cores above; a busy agent never reads as 0 cores. */
+/** Half a core below two cores, whole cores above; below a quarter core reads as 0. */
 function roundCores(cores: number): number {
-  if (!Number.isFinite(cores) || cores <= 0) return 0;
-  return cores < 2 ? Math.max(0.5, Math.round(cores * 2) / 2) : Math.round(cores);
+  if (!Number.isFinite(cores) || cores < MIN_REPORTED_CPU_CORES) return 0;
+  return cores < 2 ? Math.round(cores * 2) / 2 : Math.round(cores);
 }
 
 /** Ranked by exact size: rounding first would tie close agents and could drop the largest. */
@@ -568,8 +572,10 @@ export function heaviestAgents(
 ): ReadonlyArray<HostPressureAgent> {
   const size = (agent: HostPressureAgent) =>
     by === "memory" ? agent.memoryBytes : (agent.cpuCores ?? 0);
+  const included = (agent: HostPressureAgent) =>
+    by === "memory" ? agent.memoryBytes > 0 : (agent.cpuCores ?? 0) >= MIN_REPORTED_CPU_CORES;
   return agents
-    .filter((agent) => size(agent) > 0)
+    .filter(included)
     .toSorted((left, right) => size(right) - size(left))
     .slice(0, HEAVIEST_AGENT_COUNT)
     .map((agent) => ({
@@ -928,6 +934,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   const lastSampledAt = yield* Ref.make<number | null>(null);
   const unreadSamples = yield* Ref.make({ memory: 0, cpu: 0, io: 0, disk: 0 });
   const lastHostCpu = yield* Ref.make<CpuReading | null>(null);
+  const lastSnapshotCpu = yield* Ref.make<CpuReading | null>(null);
   const lastAgentCpu = yield* Ref.make<{
     readonly at: number;
     readonly usage: ReadonlyMap<string, number>;
@@ -1295,7 +1302,13 @@ const make = Effect.fn("makeHostResources")(function* () {
       serverCgroupPath === null ? "" : yield* readFile(`${serverCgroupPath}/memory.pressure`);
     const memoryPsi = linux ? serverMemoryPsi || (yield* readFile("/proc/pressure/memory")) : "";
     const cpuPsi = linux ? yield* readFile("/proc/pressure/cpu") : "";
-    const ioPsi = linux ? yield* readFile("/proc/pressure/io") : "";
+    // Host I/O PSI counts threads idling on io_uring (e.g. Ghostty) as stalled with the disk idle.
+    const ioCgroup = agents === undefined ? serverCgroupPath : `${root}${agents.slice}`;
+    const ioPsi = linux
+      ? (ioCgroup === null ? "" : yield* readFile(`${ioCgroup}/io.pressure`)) ||
+        (yield* readFile(`${root}/io.pressure`)) ||
+        (yield* readFile("/proc/pressure/io"))
+      : "";
     const agentsPsi =
       agents === undefined ? "" : yield* readFile(`${root}${agents.slice}/memory.pressure`);
     const cgroupMemory =
@@ -1513,9 +1526,15 @@ const make = Effect.fn("makeHostResources")(function* () {
 
   const sample = Effect.fn("HostResources.sample")(function* () {
     const cgroup = yield* serverCgroup;
-    const previousCpu = yield* readServerCpu(cgroup);
-    yield* Effect.sleep("200 millis");
-    const cpu = yield* readServerCpu(cgroup);
+    const lastCpu = yield* Ref.get(lastSnapshotCpu);
+    let cpu = yield* readServerCpu(cgroup);
+    let previousCpu = lastCpu ?? cpu;
+    // Averaging since the last snapshot counts the bursts a 200 ms look would miss.
+    if (lastCpu?.quota !== cpu.quota || cpuIdleBetween(lastCpu, cpu) === null) {
+      previousCpu = cpu;
+      yield* Effect.sleep("200 millis");
+      cpu = yield* readServerCpu(cgroup);
+    }
     const elapsedMicros = (cpu.at - previousCpu.at) * 1000;
     const totalDelta = cpu.total - previousCpu.total;
     const idleDelta = cpu.idle - previousCpu.idle;
@@ -1581,6 +1600,7 @@ const make = Effect.fn("makeHostResources")(function* () {
       );
     }
     const { disk, disks } = yield* sampleDisks;
+    yield* Ref.set(lastSnapshotCpu, cpu);
     return {
       sampledAt: DateTime.toEpochMillis(yield* DateTime.now),
       cpuUtilization,

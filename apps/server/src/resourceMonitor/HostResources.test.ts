@@ -718,10 +718,11 @@ describe("pressure levels", () => {
     expect(HostResources.roundCoarsely(0)).toBe(0);
   });
 
-  it("keeps a listed agent's small CPU use above zero cores", () => {
+  it("leaves agents under a quarter core out of the CPU list", () => {
     const agents = [
       { threadId: null, agent: "codex", memoryBytes: 900 * MiB, cpuCores: 3.2 },
       { threadId: null, agent: "preview-browser", memoryBytes: 400 * MiB, cpuCores: 0.2 },
+      { threadId: null, agent: "claude", memoryBytes: 300 * MiB, cpuCores: 0.3 },
     ];
     expect(HostResources.heaviestAgents(agents, "cpu").map((agent) => agent.cpuCores)).toEqual([
       3, 0.5,
@@ -1043,19 +1044,38 @@ describe("HostResources pressure on Linux", () => {
     ),
   );
 
+  // Host I/O PSI counts threads parked on io_uring as stalled while the disk is idle.
+  it.effect("grades the agents' I/O pressure, not the host's", () =>
+    Effect.gen(function* () {
+      setup();
+      expect((yield* readPressure).io).toBe("none");
+    }).pipe(
+      Effect.provide(
+        pressured({
+          "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+          "/proc/pressure/io": ["some avg10=66.00 avg60=67.00\nfull avg10=63.00 avg60=61.00\n"],
+          "/sys/fs/cgroup/agents/io.pressure": ["some avg10=0.00\nfull avg10=0.00\n"],
+        }),
+      ),
+    ),
+  );
+
   // Docker without systemd: no agents slice, and /proc/pressure is the whole host's.
-  it.effect("grades a container's own memory pressure, not the host's", () =>
+  it.effect("grades a container's own memory and I/O pressure, not the host's", () =>
     Effect.gen(function* () {
       setup();
       const pressure = yield* (yield* HostResources.HostResources).readPressure;
-      expect(pressure.memory).toBe("none");
+      expect(pressure).toMatchObject({ memory: "none", io: "none" });
     }).pipe(
       Effect.provide(
         linuxHost({
           "/proc/self/cgroup": ["0::/\n"],
           "/proc/pressure/memory": ["some avg10=4.70 avg60=4.00\nfull avg10=2.80 avg60=2.40\n"],
           "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
-          "/proc/pressure/io": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+          "/proc/pressure/io": ["some avg10=66.00 avg60=67.00\nfull avg10=63.00 avg60=61.00\n"],
+          "/sys/fs/cgroup/io.pressure": [
+            "some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n",
+          ],
           "/sys/fs/cgroup/memory.pressure": [
             "some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n",
           ],
@@ -1413,6 +1433,24 @@ describe("HostResources pressure on Linux", () => {
           "/proc/pressure/memory": [""],
           "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
           "/sys/fs/cgroup/agents/memory.pressure": ["some avg10=90.00\nfull avg10=85.00\n"],
+        }),
+      ),
+    ),
+  );
+
+  it.effect("reads I/O pressure from the container's own cgroup, not the host's", () =>
+    Effect.gen(function* () {
+      setup();
+      const pressure = yield* (yield* HostResources.HostResources).readPressure;
+      expect(pressure.io).toBe("none");
+    }).pipe(
+      Effect.provide(
+        pressured({
+          "/proc/pressure/cpu": ["some avg10=0.00 avg60=0.00\nfull avg10=0.00 avg60=0.00\n"],
+          "/proc/pressure/io": ["some avg10=60.00 avg60=55.00\nfull avg10=60.00 avg60=55.00\n"],
+          "/sys/fs/cgroup/io.pressure": [
+            "some avg10=5.00 avg60=4.50\nfull avg10=4.00 avg60=4.50\n",
+          ],
         }),
       ),
     ),

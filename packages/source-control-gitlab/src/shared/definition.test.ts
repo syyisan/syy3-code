@@ -1,7 +1,11 @@
-import { recognizeRemoteWith } from "@t3tools/source-control-core/shared/definition";
+import {
+  makeSourceControlDefinitionRegistry,
+  recognizeRemoteWith,
+} from "@t3tools/source-control-core/shared/definition";
 import { describe, expect, it } from "vite-plus/test";
 
 import { definition } from "./definition.ts";
+import { gitLabUploadApiUrl, parseGitLabUpload } from "./gitLabMedia.ts";
 
 const parse = (url: string) => definition.parseChangeRequestUrl(new URL(url));
 
@@ -44,6 +48,7 @@ describe("GitLab change request URLs", () => {
 
   it("recognizes only merge request URLs it can parse", () => {
     for (const url of [
+      "https://gitlab.com/groups/gitlab-org/-/merge_requests/7",
       "https://gitlab.com/g/p?x=/-/merge_requests/5",
       "https://gitlab.com/g/p#/-/merge_requests/5",
       "https://gitlab.com?x=/g/p/-/merge_requests/5",
@@ -54,13 +59,14 @@ describe("GitLab change request URLs", () => {
       expect(definition.isChangeRequestReference(url), url).toBe(false);
       expect(parse(url), url).toBeNull();
     }
-    for (const url of [
-      "https://code.acme.test/a/b/c/-/merge_requests/7?tab=diffs",
-      "http://git.internal/a/b/c/-/merge_requests/7#note_1",
-      "https://code.acme.test/a/b/c/-/merge_requests/7/diffs",
-    ]) {
+    for (const [url, repository] of [
+      ["https://code.acme.test/a/b/c/-/merge_requests/7?tab=diffs", "a/b/c"],
+      ["http://git.internal/a/b/c/-/merge_requests/7#note_1", "a/b/c"],
+      ["https://code.acme.test/a/b/c/-/merge_requests/7/diffs", "a/b/c"],
+      ["https://gitlab.com/org/groups/project/-/merge_requests/7", "org/groups/project"],
+    ] as const) {
       expect(definition.isChangeRequestReference(url), url).toBe(true);
-      expect(parse(url), url).toMatchObject({ repository: "a/b/c", number: 7 });
+      expect(parse(url), url).toMatchObject({ repository, number: 7 });
     }
   });
 
@@ -96,6 +102,27 @@ describe("GitLab change request URLs", () => {
         webUrl: "https://gitlab.com/group/sub/project",
       }),
     ).toBe("https://gitlab.com/group/sub/project/-/merge_requests/4");
+  });
+
+  it.each([
+    [
+      "altssh.gitlab.com",
+      "https://gitlab.com",
+      "ssh://git@altssh.gitlab.com:443/group/sub/project.git",
+    ],
+    [
+      "altssh.gitlab.example.com",
+      "https://altssh.gitlab.example.com",
+      "ssh://git@altssh.gitlab.example.com:443/group/sub/project.git",
+    ],
+  ])("builds merge request and commit URLs for %s on %s", (host, origin, remoteUrl) => {
+    const sha = "a".repeat(40);
+    expect(
+      definition.changeRequestUrl({ host, repository: "group/sub/project", number: 4, remoteUrl }),
+    ).toBe(`${origin}/group/sub/project/-/merge_requests/4`);
+    expect(definition.commitUrl({ host, repository: "group/sub/project", sha, remoteUrl })).toBe(
+      `${origin}/group/sub/project/-/commit/${sha}`,
+    );
   });
 
   it("links authors, bots included, to their profile on the repository's host", () => {
@@ -148,5 +175,117 @@ describe("GitLab remotes", () => {
 
   it("matches complete DNS labels only", () => {
     expect(recognize("https://notgitlab.example.com/group/repo.git")).toBeNull();
+  });
+
+  it.each([
+    "ssh://git@altssh.gitlab.com:443/group/project.git",
+    "git@altssh.gitlab.com:group/project.git",
+  ])("recognizes GitLab.com's port 443 SSH host in %s", (url) => {
+    expect(recognize(url)).toEqual({
+      kind: "gitlab",
+      name: "GitLab",
+      baseUrl: "https://gitlab.com",
+    });
+  });
+
+  it("reads a self-hosted altssh host as its own server", () => {
+    expect(recognize("ssh://git@altssh.gitlab.example.com:443/group/project.git")).toEqual({
+      kind: "gitlab",
+      name: "GitLab Self-Hosted",
+      baseUrl: "https://altssh.gitlab.example.com",
+    });
+  });
+});
+
+describe("GitLab repository keys", () => {
+  const registry = makeSourceControlDefinitionRegistry([definition]);
+
+  it.each([
+    "git@gitlab.com:Group/Sub/Project.git",
+    "ssh://git@altssh.gitlab.com:443/Group/Sub/Project.git",
+    "git@altssh.gitlab.com:Group/Sub/Project.git",
+    "https://gitlab.com/Group/Sub/Project.git",
+  ])("names %s on gitlab.com, where its merge requests live", (remoteUrl) => {
+    const canonicalKey = registry.repositoryKeyFromRemote(remoteUrl);
+    expect(canonicalKey).toBe("gitlab.com/group/sub/project");
+    const link = parse("https://gitlab.com/group/sub/project/-/merge_requests/5")!;
+    expect(
+      definition.isChangeRequestInRepository(
+        {
+          canonicalKey,
+          displayName: "group/sub/project",
+          locator: { source: "git-remote", remoteName: "origin", remoteUrl },
+        },
+        link,
+      ),
+    ).toBe(true);
+    expect(registry.changeRequestHost({ canonicalKey }, "gitlab")).toBe("gitlab.com");
+  });
+
+  it("matches merge requests for a key saved under altssh.gitlab.com", () => {
+    const canonicalKey = "altssh.gitlab.com/group/sub/project";
+    expect(registry.canonicalRepositoryKey(canonicalKey)).toBe("gitlab.com/group/sub/project");
+    const identity = {
+      canonicalKey,
+      displayName: "group/sub/project",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "ssh://git@altssh.gitlab.com:443/group/sub/project.git",
+      },
+    };
+    const link = parse("https://gitlab.com/group/sub/project/-/merge_requests/5")!;
+    expect(definition.isChangeRequestInRepository(identity, link)).toBe(true);
+    expect(definition.canReadChangeRequestOnHost(identity, link)).toBe(true);
+  });
+
+  it.each([
+    [
+      "ssh://git@altssh.gitlab.example.com:443/team/project.git",
+      "altssh.gitlab.example.com/team/project",
+    ],
+    [
+      "git@altssh.gitlab.com.evil.example:team/project.git",
+      "altssh.gitlab.com.evil.example/team/project",
+    ],
+  ])("leaves the key of %s alone", (remoteUrl, key) => {
+    expect(registry.repositoryKeyFromRemote(remoteUrl)).toBe(key);
+    expect(registry.canonicalRepositoryKey(key)).toBe(key);
+  });
+});
+
+describe("GitLab media URLs", () => {
+  const SECRET = ["66dbcd21", "ec5d24ed", "6ea22517", "6098d52b"].join("");
+  const media = (url: string) => definition.mediaUrl(new URL(url));
+  const apiUrl = (url: string) => {
+    const upload = parseGitLabUpload(new URL(url));
+    return upload && gitLabUploadApiUrl(upload);
+  };
+
+  it("fetches a project upload from one canonical URL through the upload API", () => {
+    expect(media(`https://gitlab.com/team/app/uploads/${SECRET}/my%20shot.mp4?x=1#t=2`)).toEqual({
+      fetchUrl: `https://gitlab.com/team/app/uploads/${SECRET}/my%20shot.mp4`,
+      fileName: "my shot.mp4",
+      immutable: true,
+    });
+    expect(apiUrl(`https://gitlab.example.com/group/sub/project/uploads/${SECRET}/a.png`)).toBe(
+      `https://gitlab.example.com/api/v4/projects/group%2Fsub%2Fproject/uploads/${SECRET}/a.png`,
+    );
+    expect(apiUrl(`https://gitlab.example.com:8443/-/project/42/uploads/${SECRET}/a.mp4`)).toBe(
+      `https://gitlab.example.com:8443/api/v4/projects/42/uploads/${SECRET}/a.mp4`,
+    );
+  });
+
+  it("claims nothing but a project upload over https", () => {
+    for (const url of [
+      `http://gitlab.com/team/app/uploads/${SECRET}/a.png`,
+      `https://user:pw@gitlab.com/team/app/uploads/${SECRET}/a.png`,
+      `https://gitlab.com/uploads/${SECRET}/a.png`,
+      `https://gitlab.com/team/app/-/uploads/${SECRET}/a.png`,
+      `https://gitlab.com/uploads/-/system/user/avatar/1/avatar.png`,
+      `https://gitlab.com/team/app/uploads/not-a-secret/a.png`,
+    ]) {
+      expect(media(url), url).toBeNull();
+    }
   });
 });

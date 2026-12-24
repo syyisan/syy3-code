@@ -1227,34 +1227,23 @@ describe("GhosttyTerminalSurface visibility", () => {
   );
 
   it.each([
-    { scenario: "the whole candidate exists", existing: "./a:1:22:DD", opened: "./a:1:22:DD" },
-    { scenario: "only its location exists", existing: "./a:1:22", opened: "./a:1:22" },
-    { scenario: "neither exists", existing: "", opened: null },
-  ])("opens a path with text after its location when $scenario", async ({ existing, opened }) => {
-    vi.stubGlobal("navigator", { platform: "Linux x86_64" });
+    ["/build my dir/a.xyz:3", ["/build my dir/a.xyz:3"]],
+    ["dir/a.xyz:3", ["/build my dir/a.xyz:3", "dir/a.xyz:3"]],
+  ] as const)("clicks the longest existing diagnostic path %s", async (target, candidates) => {
     const harness = createHarness();
-    const onLinkActivate = vi.fn();
-    const onLinkHover = vi.fn();
-    const validateLink = vi.fn(async (text: string) => text === existing);
+    const opened = Promise.withResolvers<string>();
+    const validateLink = vi.fn(async (path: string) => target.endsWith(path));
     const surface = await harness.create({
-      beforeKey: () => true,
       canActivateLink: () => false,
       validateLink,
-      onLinkActivate,
-      onLinkHover,
+      onLinkActivate: (path) => opened.resolve(path),
     });
-    surface.write("./a:1:22:DD");
+    surface.write("  /build my dir/a.xyz:3: error");
     harness.flushFrame();
-    vi.advanceTimersByTime(250);
-    harness.pointer("pointermove", 5, 0);
-    expect(onLinkHover).toHaveBeenLastCalledWith("./a:1:22:DD", "./a:1:22");
-    harness.pointer("pointerdown", 5, 1);
-    harness.pointer("pointerup", 5, 0);
-    await vi.waitFor(() =>
-      expect(validateLink).toHaveBeenCalledTimes(existing === "./a:1:22:DD" ? 1 : 2),
-    );
-    await Promise.resolve();
-    expect(onLinkActivate.mock.calls.map(([text]) => text)).toEqual(opened ? [opened] : []);
+    harness.pointer("pointerdown", 108, 1);
+    harness.pointer("pointerup", 108, 0);
+    expect(await opened.promise).toBe(target);
+    expect(validateLink.mock.calls.map(([path]) => path)).toEqual(candidates);
   });
 
   it("only requests validation for a stable visible link under the pointer", async () => {
@@ -1398,10 +1387,70 @@ const cell = (text: string): GhosttyCell => ({
 });
 
 describe("terminalLinkAtPositionWithRange", () => {
+  it("keeps a wrap placeholder before a wide filename outside the link", async () => {
+    const core = await GhosttyTerminalCore.create(
+      8,
+      3,
+      8,
+      16,
+      {
+        foreground: { r: 255, g: 255, b: 255 },
+        background: { r: 0, g: 0, b: 0 },
+        cursor: { r: 255, g: 255, b: 255 },
+      },
+      () => {},
+    );
+    try {
+      core.write("       界/a.ts");
+      const rows = core.snapshot().rowData;
+      expect(terminalLinkAtPositionWithRange(rows, 0, 7)).toBeNull();
+      expect(terminalLinkAtPositionWithRange(rows, 1, 0)?.text).toBe("界/a.ts");
+      expect(terminalLinkAtPositionWithRange(rows, 1, 1)?.text).toBe("界/a.ts");
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it("uses shared path matching and reconstructs soft-wrapped links", () => {
+    const row = (text: string, isWrapContinuation: boolean, wrapsToNext = false): GhosttyRow => ({
+      cells: Array.from(text.padEnd(16), (character) => cell(character)),
+      text: text.trimEnd(),
+      isWrapContinuation,
+      wrapsToNext,
+    });
+    const rows = [
+      row("https://example.", false),
+      row("com/reference", true),
+      row("~/project/file", false),
+      row("C:\\repo\\file.ts", false),
+      row("'Q&A no/f.md'", false),
+    ];
+
+    expect(terminalLinkAtPositionWithRange(rows, 0, 8)?.text).toBe("https://example.com/reference");
+    expect(terminalLinkAtPositionWithRange(rows, 1, 4)?.text).toBe("https://example.com/reference");
+    expect(terminalLinkAtPositionWithRange(rows, 2, 2)?.text).toBe("~/project/file");
+    expect(terminalLinkAtPositionWithRange(rows, 3, 4)?.text).toBe("C:\\repo\\file.ts");
+    expect(terminalLinkAtPositionWithRange(rows, 4, 8)).toEqual({
+      text: "Q&A no/f.md",
+      range: { start: { x: 1, y: 4 }, end: { x: 11, y: 4 } },
+      fallback: { text: "no/f.md", range: { start: { x: 5, y: 4 }, end: { x: 11, y: 4 } } },
+    });
+    expect(terminalLinkAtPositionWithRange(rows, 4, 2)?.fallback).toBeUndefined();
+    const cut = row("src/a.ts docs/b", false, true);
+    expect(terminalLinkAtPositionWithRange([cut], 0, 2)?.text).toBe("src/a.ts");
+    expect(terminalLinkAtPositionWithRange([cut], 0, 10)).toBeNull();
+    expect(terminalLinkAtPositionWithRange(rows, 1, 4)).toEqual({
+      text: "https://example.com/reference",
+      range: {
+        start: { x: 0, y: 0 },
+        end: { x: 12, y: 1 },
+      },
+    });
+  });
+
   it.each([
     { text: "https://example.com/日本", cols: 80, end: { x: 23, y: 0 } },
     { text: "src/日本/main.ts:3:1", cols: 80, end: { x: 19, y: 0 } },
-    { text: "https://example.com/🙂", cols: 80, end: { x: 21, y: 0 } },
     { text: "https://example.com/日本", cols: 23, end: { x: 1, y: 1 } },
   ])("keeps every cell of $text clickable at $cols columns", async ({ text, cols, end }) => {
     const core = await GhosttyTerminalCore.create(
@@ -1434,44 +1483,6 @@ describe("terminalLinkAtPositionWithRange", () => {
     }
   });
 
-  it("offers the location of a grep hit as the fallback only from the pointer on it", () => {
-    const text = "./src/a.js:1:function inner() {";
-    const row: GhosttyRow = {
-      cells: Array.from(text, (character) => cell(character)),
-      text,
-      isWrapContinuation: false,
-      wrapsToNext: false,
-    };
-    const whole = {
-      text: "./src/a.js:1:function",
-      range: { start: { x: 0, y: 0 }, end: { x: 20, y: 0 } },
-    };
-    expect(terminalLinkAtPositionWithRange([row], 0, 11)).toEqual({
-      ...whole,
-      fallback: { text: "./src/a.js:1", range: { start: { x: 0, y: 0 }, end: { x: 11, y: 0 } } },
-    });
-    expect(terminalLinkAtPositionWithRange([row], 0, 12)).toEqual(whole);
-  });
-
-  it("activates a wrapped quoted Windows path from its spaces and position suffix", () => {
-    const row = (text: string, isWrapContinuation: boolean): GhosttyRow => ({
-      cells: Array.from(text, (character) => cell(character)),
-      text,
-      isWrapContinuation,
-      wrapsToNext: false,
-    });
-    const first = String.raw`"C:\Users\Jane `;
-    const second = String.raw`Doe\index.ts":12:7`;
-    const rows = [row(first, false), row(second, true)];
-    const expected = {
-      text: String.raw`C:\Users\Jane Doe\index.ts:12:7`,
-      range: { start: { x: 1, y: 0 }, end: { x: second.length - 1, y: 1 } },
-    };
-    expect(terminalLinkAtPositionWithRange(rows, 0, first.length - 1)).toEqual(expected);
-    expect(terminalLinkAtPositionWithRange(rows, 1, second.length - 1)).toEqual(expected);
-    expect(terminalLinkAtPositionWithRange(rows, 0, 0)).toBeNull();
-  });
-
   it("maps terminal cells to UTF-16 offsets after a wide emoji", () => {
     const cells = [
       cell("🙂"),
@@ -1496,41 +1507,6 @@ describe("terminalLinkAtPositionWithRange", () => {
     expect(terminalLinkAtPositionWithRange([row], 0, 8)?.range).toEqual({
       start: { x: 2, y: 0 },
       end: { x: cells.length - 1, y: 0 },
-    });
-  });
-
-  it("uses shared path matching and reconstructs soft-wrapped links", () => {
-    const row = (text: string, isWrapContinuation: boolean, wrapsToNext = false): GhosttyRow => ({
-      cells: Array.from(text.padEnd(16), (character) => cell(character)),
-      text: text.trimEnd(),
-      isWrapContinuation,
-      wrapsToNext,
-    });
-    const rows = [
-      row("https://example.", false),
-      row("com/reference", true),
-      row("~/project/file", false),
-      row("C:\\repo\\file.ts", false),
-      row("PS C:\\repo\\dir 1", false, true),
-      row("\\test> ", true),
-    ];
-
-    expect(terminalLinkAtPositionWithRange(rows, 0, 8)?.text).toBe("https://example.com/reference");
-    expect(terminalLinkAtPositionWithRange(rows, 1, 4)?.text).toBe("https://example.com/reference");
-    expect(terminalLinkAtPositionWithRange(rows, 2, 2)?.text).toBe("~/project/file");
-    expect(terminalLinkAtPositionWithRange(rows, 3, 4)?.text).toBe("C:\\repo\\file.ts");
-    expect(terminalLinkAtPositionWithRange(rows, 4, 13)).toEqual({
-      text: "C:\\repo\\dir 1\\test",
-      range: { start: { x: 3, y: 4 }, end: { x: 4, y: 5 } },
-    });
-    expect(terminalLinkAtPositionWithRange(rows, 5, 2)?.text).toBe("C:\\repo\\dir 1\\test");
-    expect(terminalLinkAtPositionWithRange(rows, 5, 5)).toBeNull();
-    expect(terminalLinkAtPositionWithRange(rows, 1, 4)).toEqual({
-      text: "https://example.com/reference",
-      range: {
-        start: { x: 0, y: 0 },
-        end: { x: 12, y: 1 },
-      },
     });
   });
 

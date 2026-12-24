@@ -1,7 +1,11 @@
 import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts";
 import { useEffect, useEffectEvent } from "react";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
-import { resolveChatShortcutCommand, type ShortcutMatchContext } from "../../keybindings";
+import {
+  findStepFromShortcut,
+  resolveChatShortcutCommand,
+  type ShortcutMatchContext,
+} from "../../keybindings";
 import { eventDocument, isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
 import { isTerminalCloseConfirmPending } from "../../lib/terminalCloseConfirm";
 import {
@@ -131,6 +135,14 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
     if (isElementOfAnyWindow(event.target) && event.target.closest("[data-keybinding-capture]")) {
       return;
     }
+    // The find input steps matches on Mod+(Shift+)G, which can collide with chat bindings.
+    if (
+      isElementOfAnyWindow(event.target) &&
+      event.target.matches("[data-thread-find-bar] input") &&
+      findStepFromShortcut(event) !== null
+    ) {
+      return;
+    }
     const doc = eventDocument(event);
     const { keybindings } = input;
     if (preventRepeatedTerminalCloseShortcut(event, keybindings)) {
@@ -181,6 +193,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
     const isBlockedByOpenLayer =
       command === "rightPanel.close" ||
       command === "rightPanel.toggle" ||
+      command === "rightPanel.toggleMaximized" ||
       command === "terminal.toggle";
     if (isBlockedByOpenLayer && doc.querySelector(OPEN_LAYER) !== null) return;
     // Escape dismisses any open layer, the narrow right panel sheet included, before it stops.

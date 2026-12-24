@@ -259,3 +259,56 @@ it("sends one open per thread every ten minutes by this client's clock", () => {
   expect(claimThreadOpen(envB, "thread-open", 9 * minute)).toBe(true);
   expect(claimThreadOpen(envA, "thread-open", 10 * minute)).toBe(true);
 });
+
+it("marks untouched automated threads and settled and pinned threads", () => {
+  const thread = {
+    environmentId: envA,
+    id: ThreadId.make("thread-flags"),
+    title: "Automated run",
+    branch: null,
+    createdAt: "2026-10-01T00:00:00.000Z",
+    updatedAt: "2026-10-01T00:00:00.000Z",
+    latestUserMessageAt: "2026-10-01T00:05:00.000Z",
+    latestUserAuthoredMessageAt: null,
+    opens: null,
+    settledOverride: "settled" as const,
+    pinnedAt: "2026-10-02T00:00:00.000Z",
+  };
+  expect(threadSearchSubject(thread, null)).toMatchObject({
+    untouchedAutomated: true,
+    settled: true,
+    pinned: true,
+  });
+
+  // A new empty thread, one a person wrote in, and one from a server without the field are not.
+  const { latestUserAuthoredMessageAt: _omitted, ...fromOlderServer } = thread;
+  for (const other of [
+    { ...thread, latestUserMessageAt: null },
+    { ...thread, latestUserAuthoredMessageAt: "2026-10-01T00:05:00.000Z" },
+    fromOlderServer,
+  ]) {
+    expect(threadSearchSubject(other, null).untouchedAutomated).toBeUndefined();
+  }
+});
+
+it("rebuilds only the opened thread's subject after a local open", () => {
+  const shell = (id: string) => ({
+    environmentId: envA,
+    id: ThreadId.make(id),
+    title: id,
+    branch: null,
+    createdAt: "2026-10-01T00:00:00.000Z",
+    updatedAt: "2026-10-01T00:00:00.000Z",
+    latestUserMessageAt: null,
+    opens: null,
+  });
+  const a = shell("thread-cached-a");
+  const b = shell("thread-cached-b");
+  const subjectA = threadSearchSubject(a, "App");
+  const subjectB = threadSearchSubject(b, "App");
+
+  claimThreadOpen(envA, b.id, 1_000);
+
+  expect(threadSearchSubject(a, "App")).toBe(subjectA);
+  expect(threadSearchSubject(b, "App")).not.toBe(subjectB);
+});

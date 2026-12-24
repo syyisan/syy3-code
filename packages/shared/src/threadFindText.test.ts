@@ -103,6 +103,11 @@ it("searches displayed prose and file-chip labels without hidden paths", () => {
   expect(assistantSegments("[important\ndescription](/tmp/actual.ts)")).toEqual([
     "important description",
   ]);
+  const wrapped = "See [first\nsecond](/tmp/actual.ts)";
+  expect(searchableMessageSegments({ role: "user", text: wrapped, streaming: false })).toEqual([
+    "See first",
+    " second",
+  ]);
   expect(
     assistantSegments(
       "[Download **the** packet](/home/user/reports/cases.zip). [Open `src/index.ts`](/work/cases.zip)",
@@ -311,4 +316,55 @@ it("preserves leading spaces on quoted alert markers with inline content on the 
       streaming: false,
     }),
   ).toEqual(["  [!TIP]not alert", "   line 2"]);
+});
+
+it.each([
+  "- Cache the result\n★ Insight ─────\nThe cache is warm.\n─────",
+  "1. Cache the result\n   ★ Insight ─────\n   The cache is warm.\n   ─────",
+])("hides insight fences that follow a list item: %j", (text) => {
+  expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual([
+    "Cache the result",
+    "The cache is warm.",
+  ]);
+});
+
+it.each([
+  {
+    role: "user",
+    text: 'Fix <Button\nvariant="outline"> and <Button variant="ghost">',
+    expected: ["Fix <Button", ' variant="outline"> and <Button variant="ghost">'],
+  },
+  {
+    role: "user",
+    text: '- Fix <Button\n  variant="outline"> click',
+    expected: ["Fix <Button", ' variant="outline"> click'],
+  },
+  {
+    role: "user",
+    text: 'Fix <Button\nvariant="outline">\n===',
+    expected: ["Fix <Button", ' variant="outline">'],
+  },
+  {
+    role: "user",
+    text: "- <div>\n    hello\n  </div>\n\n  <!-- next -->",
+    expected: [" <div>", "   hello", " </div>", " <!-- next --> "],
+  },
+  {
+    role: "user",
+    text: "<div>\nhello\n</div>\n\n<!-- note\nline2 -->",
+    expected: ["<div> hello </div> <!-- note line2 -->"],
+  },
+  {
+    role: "assistant",
+    text: 'Fix <Button\nvariant="outline"> and <Button variant="ghost">',
+    expected: ["Fix  and "],
+  },
+] as const)("splits $role HTML where rendered lines break: $text", ({ role, text, expected }) => {
+  expect(searchableMessageSegments({ role, text, streaming: false })).toEqual(expected);
+});
+
+it("skips the hidden delimiter row of a one-column table without pipes", () => {
+  expect(
+    searchableMessageSegments({ role: "assistant", text: "Name\n:-\nAda", streaming: false }),
+  ).toEqual(["Name", "Ada"]);
 });

@@ -182,7 +182,9 @@ export function resolveEventKeys(
   const keys = new Set([layoutKey]);
   const bracketKey = shiftedBracketKey(event);
   if (bracketKey) keys.add(bracketKey);
-  const letterCode = event.code?.match(/^Key([A-Z])$/)?.[1];
+  // Named keys (a Neo/Bone navigation layer's arrows on letter keys) keep their own name.
+  const typesCharacter = event.key.length === 1 || event.key === "Dead";
+  const letterCode = typesCharacter ? event.code?.match(/^Key([A-Z])$/)?.[1] : undefined;
   const shortcutKey = shortcutKeyFromEvent(event, keyboardLayoutMap);
   if (letterCode && !/^[a-z]$/.test(shortcutKey)) {
     keys.add(letterCode.toLowerCase());

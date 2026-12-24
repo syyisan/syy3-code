@@ -2738,6 +2738,7 @@
   "046665c24b6b9756": "Arbeitsbereichspanel: {title}",
   "a0dfbb86b2227ce4": "Arbeitsbereichspanel",
   "f8bd3a33ae99b089": "Ansicht zum Panel hinzufügen",
+  "40248ba1ff1a2ce2": "Ansicht zum Panel hinzufügen ({shortcut})",
   "593b58b17a21b0e4": "Panel-Tabs scrollen",
   "0a1b6c54600153e9": "Tabs nach links scrollen",
   "833a0019bb0112c3": "Tabs nach rechts scrollen",
@@ -9081,7 +9082,7 @@
   "a6a6dc235b108747": "Agenten den gemeinsamen Browser nutzen lassen. Projekte können das überschreiben.",
   "ea5fed973bfc1aca": "Standard-Browserzugriff auf Standard zurücksetzen",
   "19e1f74805f4a1fb": "Browserzugriff für Agenten",
-  "b395b88284e3bca2": "Die schwebende Vorschau anzeigen, wenn ein Agent einen Browser oder ein Gerät öffnet, sofern der Agent nichts anderes angibt.",
+  "d6ccca83a1676fcb": "Die schwebende Vorschau anzeigen, wenn ein Agent einen Browser oder ein Gerät öffnet, sofern der Agent nichts anderes angibt, und wenn du das rechte Panel schließt.",
   "6aadfd59cf60b4b5": "Schwebende Vorschau automatisch anzeigen auf Standard zurücksetzen",
   "e4a7ec61190bc1f9": "Schwebende Vorschau automatisch anzeigen",
   "3705c53cb3e76a28": "Daten von {name} konnten nicht gelöscht werden",
@@ -13870,5 +13871,8 @@
   ],
   "ada62b41d24cfd85": "{count, plural, one {{count}+ Dateien} other {{count}+ Dateien}}",
   "fe099d9be146c2af": "{count, plural, one {{count} Thread loslösen?} other {{count} Threads loslösen?}}",
-  "53ea14bd731b00dd": "Dadurch werden diese Threads aus deinem Bereich „Angeheftet“ entfernt."
+  "53ea14bd731b00dd": "Dadurch werden diese Threads aus deinem Bereich „Angeheftet“ entfernt.",
+  "caaba3154aaea948": "Issue",
+  "caaba3154aaea948": "Issue",
+  "cf3b3edcc97810fb": "Der Ordnername endet mit einem Leerzeichen oder einem anderen Leerraumzeichen. Projektpfade können diese Zeichen am Ende nicht beibehalten. Benenne den Ordner um und wähle ihn erneut aus."
 }

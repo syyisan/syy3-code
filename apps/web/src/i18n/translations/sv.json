@@ -2738,6 +2738,7 @@
   "046665c24b6b9756": "Arbetsytepanel: {title}",
   "a0dfbb86b2227ce4": "Arbetsytepanel",
   "f8bd3a33ae99b089": "Lägg till panelyta",
+  "40248ba1ff1a2ce2": "Lägg till panelyta ({shortcut})",
   "593b58b17a21b0e4": "Rulla panelflikar",
   "0a1b6c54600153e9": "Rulla flikar åt vänster",
   "833a0019bb0112c3": "Rulla flikar åt höger",
@@ -9089,7 +9090,7 @@
   "a6a6dc235b108747": "Låt agenter använda den delade webbläsaren. Projekt kan åsidosätta det.",
   "ea5fed973bfc1aca": "Återställ standardåtkomst för webbläsaren till standard",
   "19e1f74805f4a1fb": "Agenters webbläsaråtkomst",
-  "b395b88284e3bca2": "Visa den flytande förhandsvisningen när en agent öppnar en webbläsare eller enhet, om inte agenten säger något annat.",
+  "d6ccca83a1676fcb": "Visa den flytande förhandsvisningen när en agent öppnar en webbläsare eller enhet, om inte agenten säger något annat, och när du stänger den högra panelen.",
   "6aadfd59cf60b4b5": "Återställ automatisk visning av flytande förhandsvisning till standard",
   "e4a7ec61190bc1f9": "Visa flytande förhandsvisning automatiskt",
   "3705c53cb3e76a28": "Kunde inte rensa data för {name}",
@@ -13879,5 +13880,8 @@
   ],
   "ada62b41d24cfd85": "{count, plural, one {{count}+ filer} other {{count}+ filer}}",
   "fe099d9be146c2af": "{count, plural, one {Lossa {count} tråd?} other {Lossa {count} trådar?}}",
-  "53ea14bd731b00dd": "Det här flyttar dessa trådar från dina fästa trådar."
+  "53ea14bd731b00dd": "Det här flyttar dessa trådar från dina fästa trådar.",
+  "caaba3154aaea948": "Ärende",
+  "caaba3154aaea948": "Ärende",
+  "cf3b3edcc97810fb": "Mappnamnet slutar med ett blanktecken som inte kan bevaras i en projektsökväg. Byt namn på mappen och välj den igen."
 }
