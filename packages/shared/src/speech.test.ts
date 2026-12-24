@@ -62,6 +62,16 @@ describe("speech PCM request framing", () => {
     );
   });
 
+  it("bounds 16-bit PCM by the size it widens to", () => {
+    const options = DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS;
+    const float32 = encodeSpeechPcmRequest(new Uint8Array(8), options);
+    expect(decodeSpeechPcmRequest(float32, 8).pcm).toHaveLength(8);
+    const s16le = (bytes: number) =>
+      encodeSpeechPcmRequest({ s16le: new Uint8Array(bytes) }, options);
+    expect(decodeSpeechPcmRequest(s16le(4), 8).pcm).toHaveLength(8);
+    expect(() => decodeSpeechPcmRequest(s16le(6), 8)).toThrow("Speech audio is too long.");
+  });
+
   it("rejects truncated frames, oversized option lengths and missing audio", () => {
     expect(() => decodeSpeechPcmRequest(new Uint8Array(3))).toThrow();
     const oversized = new Uint8Array(5);

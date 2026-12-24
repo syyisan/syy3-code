@@ -243,8 +243,8 @@ export function encodeSpeechPcmRequest(
   return body;
 }
 
-/** Returns Float32 PCM, whichever samples the request carried. */
-export function decodeSpeechPcmRequest(body: Uint8Array) {
+/** Returns Float32 PCM of at most `maxPcmBytes`, whichever samples the request carried. */
+export function decodeSpeechPcmRequest(body: Uint8Array, maxPcmBytes = Number.POSITIVE_INFINITY) {
   if (body.byteLength < 4) throw new Error("Missing speech options.");
   const header = new DataView(body.buffer, body.byteOffset, body.byteLength).getUint32(0, true);
   const pcm16 = header >= PCM16_FLAG;
@@ -255,5 +255,7 @@ export function decodeSpeechPcmRequest(body: Uint8Array) {
     new TextDecoder("utf-8", { fatal: true }).decode(body.subarray(4, 4 + length)),
   );
   const audio = body.subarray(4 + length);
+  if (audio.byteLength * (pcm16 ? 2 : 1) > maxPcmBytes)
+    throw new Error("Speech audio is too long.");
   return { pcm: pcm16 ? speechPcm16ToFloat32(audio) : audio, options };
 }
