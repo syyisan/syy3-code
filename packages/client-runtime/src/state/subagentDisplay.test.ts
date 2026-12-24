@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  subagentCardDetail,
-  subagentCardPreview,
-  subagentDetailPreview,
-} from "./subagentDisplay.js";
+import { subagentCardDetail, subagentDetailPreview } from "./subagentDisplay.js";
 
 describe("subagentDetailPreview", () => {
   it("prefers progress for live work and results for settled work", () => {
@@ -69,25 +65,5 @@ describe("subagentCardDetail", () => {
     ],
   ])("shows the card text for %s", (detail, expected) => {
     expect(subagentCardDetail(detail)).toBe(expected);
-  });
-});
-
-describe("subagentCardPreview", () => {
-  it("drops Markdown syntax and the placeholder a child task ends with", () => {
-    expect(
-      subagentCardPreview({
-        status: "completed",
-        result: "Summary.\n\n## Follow-up\n**Result:** fixed *all* of `snake_case`",
-      }),
-    ).toBe("Summary. Follow-up Result: fixed all of snake_case");
-    expect(subagentCardPreview({ status: "running", progress: "_Reading_ files" })).toBe(
-      "Reading files",
-    );
-    expect(
-      subagentCardPreview({
-        status: "completed",
-        result: "Child task ended with status completed",
-      }),
-    ).toBeNull();
   });
 });

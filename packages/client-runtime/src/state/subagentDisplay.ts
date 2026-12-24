@@ -229,17 +229,3 @@ export function subagentCardDetail(detail: string | null | undefined): string | 
   if (!detail || CHILD_TASK_ENDED.test(detail)) return null;
   return markdownText(detail).replace(/\s+/g, " ").trim() || null;
 }
-
-/** The one-line preview of a subagent's progress or result, as plain text. */
-export function subagentCardPreview(input: {
-  readonly status: OrchestrationV2TurnItemStatus;
-  readonly result?: string | null | undefined;
-  readonly progress?: string | null | undefined;
-}): string | null {
-  const preview = subagentDetailPreview({
-    status: input.status,
-    result: input.result && markdownText(input.result),
-    progress: input.progress && markdownText(input.progress),
-  });
-  return preview === null || CHILD_TASK_ENDED.test(preview) ? null : preview;
-}
