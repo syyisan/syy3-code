@@ -12404,32 +12404,43 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       name: "an unflagged result with surrounding whitespace",
       isError: false,
       result: "  API Error: 400 Request rejected by a safeguard.\n",
-      expected: "API Error: 400 Request rejected by a safeguard.",
+      expected: "Claude Code: API Error: 400 Request rejected by a safeguard.",
     },
     {
       name: "a secret crossing the truncation boundary",
       isError: true,
       result: `API Error: 400 ${"x".repeat(440)} {"token":"${"synthetic-secret".repeat(100)}"} ${"y".repeat(100)}`,
-      expected: `API Error: 400 ${"x".repeat(440)} {"token":"[REDACTED]"} `.padEnd(500, "y"),
+      expected: `Claude Code: API Error: 400 ${"x".repeat(440)} {"token":"[REDACTED]"} `.padEnd(
+        500,
+        "y",
+      ),
     },
     {
       name: "an emoji crossing the truncation boundary",
       isError: true,
-      result: `API Error: 400 ${"x".repeat(484)}\u{1F680} rejected by the upstream provider`,
-      expected: `API Error: 400 ${"x".repeat(484)}`,
+      result: `API Error: 400 ${"x".repeat(471)}\u{1F680} rejected by the upstream provider`,
+      expected: `Claude Code: API Error: 400 ${"x".repeat(471)}`,
     },
     {
-      name: "ordinary assistant text",
+      name: "an error Claude Code words itself",
       isError: true,
-      result: "I found three files.",
-      expected: "Claude gave up after repeated API errors.",
+      result: "Credit balance is too low",
+      expected: "Claude Code: Credit balance is too low",
+    },
+    {
+      name: "HTTP 413, which this app words itself",
+      isError: true,
+      result: "API Error: 413 Request Entity Too Large",
+      apiErrorStatus: 413,
+      expected:
+        "This thread's request is too large for the provider (HTTP 413), so retrying fails the same way. Start a fresh session with /clear, or continue in a new thread.",
     },
     {
       name: "a listed non-diagnostic error",
       isError: true,
       result: "API Error: 400 Request rejected.",
       errors: ["[ede_diagnostic] internal detail", "Tool execution failed: EACCES"],
-      expected: "Tool execution failed: EACCES",
+      expected: "Claude Code: Tool execution failed: EACCES",
     },
     {
       name: "an HTTP 529 overload",
@@ -12481,7 +12492,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           CLAUDE_CONFIG_DIR: "/synthetic/no-claude-config",
           ...(row.baseUrl === undefined ? {} : { ANTHROPIC_BASE_URL: row.baseUrl }),
         },
-        expected: row.expected ?? result,
+        expected: row.expected ?? `Claude Code: ${result}`,
       };
     }),
   ])("reports terminal API error text for $name", (input) =>
@@ -12634,7 +12645,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const terminal = yield* Queue.take(harness.terminalReceipts);
       assert.equal(terminal.status, "failed");
       if (terminal.status !== "failed") return;
-      assert.equal(terminal.failure.message, cliText);
+      assert.equal(terminal.failure.message, `Claude Code: ${cliText}`);
       assert.equal(terminal.failure.code, "api_error_403");
     }).pipe(
       Effect.provide(
@@ -13794,7 +13805,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         terminal.failure.message,
         expectedLimit
           ? "Claude usage limit reached. Send the message again once the limit resets."
-          : "Claude gave up after repeated API errors.",
+          : "Claude Code: API Error",
       );
     }).pipe(
       Effect.provide(

@@ -475,5 +475,24 @@ describe("ClaudeAdapterV2 with a scripted Claude", () => {
       assert.isFalse(yield* h.hasPendingBackgroundWork);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
+
+  it.effect.each([
+    [{ error: "unknown", errorStatus: null }, "Claude API connection error."],
+    [{ error: "server_error", errorStatus: 503 }, "Claude API server error (503)."],
+    [{ error: "unknown", errorStatus: 418 }, "Claude API error (418)."],
+    [{ error: "rate_limit", errorStatus: 429 }, "Claude API rate limit."],
+  ] as const)("says what a retried request ran into (%j)", ([retry, message]) =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Continue.");
+      yield* h.claude.emitAndWait(F.apiRetry(retry));
+      const event = yield* h.harness.awaitEventOf(
+        "turn_item.updated",
+        ({ turnItem }) => turnItem.type === "error",
+      );
+      if (event.turnItem.type !== "error") return;
+      assert.equal(event.turnItem.failure.message, message);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
 });
 // END
