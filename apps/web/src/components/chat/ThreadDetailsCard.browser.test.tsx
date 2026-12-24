@@ -107,38 +107,22 @@ it("stays open once opened", async () => {
   expect(popoverOpen(threadB)).toBe(true);
 });
 
-it("closes a popup left open when the card switches inline, and reopens from the flag", async () => {
+it("moves an open popover inline, and does not reopen it on the way back", async () => {
   using fixture = setup();
   await using screen = await render(<Card threadRef={threadB} inline={false} fixture={fixture} />);
-  const setOpen = (open: boolean) =>
-    act(() => useRightPanelStore.getState().setThreadPanelOpen(threadB, "popover", open));
-  await setOpen(true);
+  const panels = useRightPanelStore.getState();
+  panels.setThreadPanelOpen(threadB, "inline", false);
+  await act(() => panels.setThreadPanelOpen(threadB, "popover", true));
   await expect.element(page.getByText("Details for thread-b")).toBeVisible();
 
-  useRightPanelStore.getState().setThreadPanelOpen(threadB, "inline", false);
   await screen.rerender(<Card threadRef={threadB} inline fixture={fixture} />);
-  await expect.element(page.getByText("Details for thread-b")).not.toBeInTheDocument();
-  await setOpen(false);
-
-  await screen.rerender(<Card threadRef={threadB} inline={false} fixture={fixture} />);
-  await expect.element(page.getByText("Details for thread-b")).not.toBeInTheDocument();
-  await setOpen(true);
-  await expect.element(page.getByText("Details for thread-b")).toBeVisible();
-});
-
-it("does not reopen the popover when the card returns from inline mode", async () => {
-  using fixture = setup();
-  await using screen = await render(<Card threadRef={threadB} inline={false} fixture={fixture} />);
-  await act(() => useRightPanelStore.getState().setThreadPanelOpen(threadB, "popover", true));
-  await expect.element(page.getByText("Details for thread-b")).toBeVisible();
-
-  useRightPanelStore.getState().setThreadPanelOpen(threadB, "inline", false);
-  await screen.rerender(<Card threadRef={threadB} inline fixture={fixture} />);
-  await expect.element(page.getByText("Details for thread-b")).not.toBeInTheDocument();
-
-  await screen.rerender(<Card threadRef={threadB} inline={false} fixture={fixture} />);
-  await expect.element(page.getByText("Details for thread-b")).not.toBeInTheDocument();
+  await expect.element(page.getByRole("region", { name: "Thread details" })).toBeVisible();
   expect(popoverOpen(threadB)).toBe(false);
+
+  await screen.rerender(<Card threadRef={threadB} inline={false} fixture={fixture} />);
+  await expect.element(page.getByText("Details for thread-b")).not.toBeInTheDocument();
+  await act(() => panels.setThreadPanelOpen(threadB, "popover", true));
+  await expect.element(page.getByText("Details for thread-b")).toBeVisible();
 });
 
 it("removes the leaving thread's popup on a thread switch", async () => {
