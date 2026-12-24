@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 import * as VcsProjectConfig from "./VcsProjectConfig.ts";
 
@@ -70,9 +71,7 @@ describe("VcsProjectConfig", () => {
         assert.equal(kind, "jj");
         const failedCandidate = path.join(cwd, ".t3code", "vcs.json");
         // Windows also warns that it could not check the folder's links.
-        const error = messages
-          .flat()
-          .find((logged) => logged instanceof VcsProjectConfig.VcsProjectConfigError);
+        const error = messages.flat().find(Schema.is(VcsProjectConfig.VcsProjectConfigError));
         assert.instanceOf(error, VcsProjectConfig.VcsProjectConfigError);
         assert.equal(
           error.message,

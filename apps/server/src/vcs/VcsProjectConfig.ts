@@ -75,24 +75,21 @@ export const make = Effect.gen(function* () {
     let current = cwd;
     while (true) {
       const candidate = path.join(current, ".t3code", "vcs.json");
+      const inspectError = (cause: unknown) =>
+        new VcsProjectConfigError({ operation: "inspect", cwd, configPath: candidate, cause });
       const leadsToShare = yield* settingsPathLeadsToForeignShare(
         current,
         ".t3code",
         "vcs.json",
-      ).pipe(Effect.provideService(Path.Path, path));
-      const inspect: Effect.Effect<boolean, unknown> = leadsToShare
-        ? Effect.fail("The config may lead onto another share.")
-        : fileSystem.exists(candidate);
-      const exists = yield* inspect.pipe(
-        Effect.mapError(
-          (cause) =>
-            new VcsProjectConfigError({
-              operation: "inspect",
-              cwd,
-              configPath: candidate,
-              cause,
-            }),
-        ),
+      ).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
+      const exists = yield* (
+        leadsToShare
+          ? Effect.fail(inspectError("The config may lead onto another share."))
+          : fileSystem.exists(candidate).pipe(Effect.mapError(inspectError))
+      ).pipe(
         Effect.catchTags({
           VcsProjectConfigError: (error) => logVcsProjectConfigError(error).pipe(Effect.as(false)),
         }),
