@@ -3,6 +3,7 @@ import * as NodeSqlite from "node:sqlite";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   MessageId,
   EventId,
   NodeId,
@@ -5286,8 +5287,22 @@ it.effect("control and workspace commands do not read finished runs or answered 
       projectId: sourceProjectId,
     });
 
+    yield* orchestrator.dispatch({
+      type: "thread.handoff.update",
+      commandId: CommandId.make("handoff-control-guards"),
+      threadId,
+      expected: null,
+      handoff: {
+        state: "departing",
+        handoffId: "handoff-control-guards",
+        environmentId: EnvironmentId.make("environment:control-guards"),
+        label: "Laptop",
+      },
+    });
+
     const updated = yield* projections.getThread(threadId);
     assert.equal(updated.runtimeMode, "approval-required");
+    assert.equal(updated.handoff?.state, "departing");
     assert.equal(updated.providerInstanceId, otherInstanceId);
     assert.equal(updated.projectId, sourceProjectId);
   }).pipe(
