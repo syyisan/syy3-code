@@ -24,6 +24,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as CheckpointDiffQuery from "../checkpointing/CheckpointDiffQuery.ts";
 import * as CheckpointRefs from "../checkpointing/CheckpointRefs.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -51,6 +52,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import * as ThreadManagement from "./ThreadManagementService.ts";
 
 const threadId = ThreadId.make("thread:task-folder-rewind");
 const providerThreadId = ProviderThreadId.make("provider-thread:task-folder-rewind");
@@ -151,8 +153,21 @@ const layerFor = (state: State, options: Options) => {
       });
     }),
   ).pipe(Layer.provide(layerGit));
+  const layerDiffs = CheckpointDiffQuery.layer.pipe(
+    Layer.provide(
+      Layer.effect(
+        ThreadManagement.ThreadManagementService,
+        Effect.map(
+          ProjectionStore.ProjectionStoreV2,
+          ({ getCheckpointContext }) => ({ getCheckpointContext }) as never,
+        ),
+      ),
+    ),
+    Layer.provide(Layer.mergeAll(layerProjections, layerCheckpointStore, layerNode)),
+  );
   return Layer.mergeAll(
     layerGit,
+    layerDiffs,
     layerTaskFolders,
     layerProjections,
     layerCheckpoints,
@@ -489,6 +504,7 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
     recorded,
     records,
     apply,
+    state,
     conversationRewinds: () => state.conversationRewinds,
   };
 });
@@ -941,4 +957,69 @@ it.live("a rewind marks a linked project folder's discarded root checkpoints sta
       });
     }),
   ),
+);
+
+it.live.each(["dangling", "missing"])(
+  "keeps running turns and rewinding around a worktree whose repository was deleted, its .git file %s",
+  (gitfile) =>
+    withThread({ projectIsRepository: true }, (thread) =>
+      Effect.gen(function* () {
+        const { path, fileSystem, folders, write, read, taskFolder, state } = thread;
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const edit = (contents: string) =>
+          Effect.all([
+            write(path.join(folders.shop, "a.txt"), contents),
+            write(path.join(folders.api, "a.txt"), contents),
+            write(path.join(folders.web, "a.txt"), contents),
+          ]);
+        yield* thread.turn(1, edit("1"));
+        yield* thread.turn(2, edit("2"));
+        // A found repository, which the project no longer has.
+        state.trackedFolders = state.trackedFolders.map((folder) =>
+          folder.name === "api" ? { ...folder, discovered: true } : folder,
+        );
+        const api = taskFolder.repositories.find((entry) => entry.name === "api")!;
+        yield* fileSystem.remove(api.repositoryPath, { recursive: true });
+        if (gitfile === "missing") yield* fileSystem.remove(path.join(folders.api, ".git"));
+        yield* taskFolders.restore({
+          taskFolder,
+          branch,
+          projectCommands: "permitted",
+          recreate: () => Effect.die("nothing to recreate"),
+        });
+
+        // The turn's snapshots leave the orphaned worktree out, also from the folder around it.
+        assert.deepEqual(yield* thread.turn(3, edit("3")), { shop: ["a.txt"], web: ["a.txt"] });
+        const diff = yield* CheckpointDiffQuery.CheckpointDiffQuery.pipe(
+          Effect.flatMap((query) =>
+            query.getTurnDiff({ threadId, fromTurnCount: 1, toTurnCount: 3 }),
+          ),
+        );
+        assert.include(diff.diff, "a.txt");
+        assert.notInclude(diff.diff, "api/");
+        assert.deepEqual(
+          diff.repositories?.map((repository) => repository.name),
+          ["web"],
+        );
+
+        const requestId = CommandId.make("command:rewind:orphaned");
+        yield* thread.rewind(1, requestId);
+
+        assert.deepEqual(
+          yield* Effect.all([
+            read(path.join(folders.shop, "a.txt")),
+            read(path.join(folders.api, "a.txt")),
+            read(path.join(folders.api, "README.md")),
+            read(path.join(folders.web, "a.txt")),
+          ]),
+          ["1", "3", "start\n", "1"],
+        );
+        assert.deepEqual((yield* store.getThread(threadId)).rollbackUnrestored, {
+          requestId,
+          repositories: ["api"],
+        });
+        assert.deepEqual(yield* thread.turn(4, edit("4")), { shop: ["a.txt"], web: ["a.txt"] });
+      }),
+    ),
 );

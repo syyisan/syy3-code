@@ -74,6 +74,8 @@ import { withWorkspaceLease } from "./workspaceLease.ts";
 // to leave Git's server-wide process slots to running threads.
 const REPOSITORY_CONCURRENCY = 4;
 const LAYOUT_COMMAND_TIMEOUT_MS = 600_000;
+/** `git worktree remove` skips pnpm junctions on Windows, leaving these behind without a checkout. */
+export const LEFTOVER_WORKTREE_ENTRIES: ReadonlySet<string> = new Set(["node_modules", ".next"]);
 
 /** What a new task folder will hold, decided before anything is created. */
 export interface TaskFolderPlan {
@@ -498,6 +500,13 @@ const make = Effect.gen(function* () {
       (yield* fileSystem.readDirectory(target).pipe(Effect.orElseSucceed(() => [""]))).length > 0
     );
   });
+  // An unreadable folder counts as holding files.
+  const holdsFiles = (folder: string) =>
+    fileSystem.readDirectory(folder).pipe(
+      Effect.map((names) => names.some((name) => !LEFTOVER_WORKTREE_ENTRIES.has(name))),
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+      Effect.orElseSucceed(() => true),
+    );
   const trackedFolders = (project: {
     readonly workspaceRoot: string;
     readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
@@ -2303,6 +2312,7 @@ const make = Effect.gen(function* () {
     );
     // A found repository can be deleted from the project, or a package manager can replace its
     // worktree with a clone. The thread resumes without it, unless the project tracks it by hand.
+    const orphaned = new Set<TaskFolderRepository>();
     const dead = yield* Effect.filter(
       unlinked,
       Effect.fnUntraced(function* (repository) {
@@ -2315,15 +2325,21 @@ const make = Effect.gen(function* () {
           .exists(path.join(repository.repositoryPath, ".git"))
           .pipe(Effect.orElseSucceed(() => true));
         // With the whole project gone, as on an unplugged drive, nothing says this one was deleted.
-        if (!sourceExists)
-          return yield* taskFolder.projectIsWorktree
+        if (
+          !sourceExists &&
+          !(yield* taskFolder.projectIsWorktree
             ? isRepository(taskFolder.projectRoot)
-            : exists(taskFolder.projectRoot);
-        const cloned = yield* fileSystem.lstat(path.join(repository.worktreePath, ".git")).pipe(
-          Effect.map((stat) => stat.type === "Directory"),
-          Effect.orElseSucceed(() => false),
-        );
-        return cloned && (yield* isRepository(repository.worktreePath));
+            : exists(taskFolder.projectRoot))
+        )
+          return false;
+        const cloned =
+          (yield* fileSystem.lstat(path.join(repository.worktreePath, ".git")).pipe(
+            Effect.map((stat) => stat.type === "Directory"),
+            Effect.orElseSucceed(() => false),
+          )) && (yield* isRepository(repository.worktreePath));
+        if (sourceExists || cloned) return cloned;
+        if (yield* holdsFiles(repository.worktreePath)) orphaned.add(repository);
+        return true;
       }),
     );
     let repositories = taskFolder.repositories;
@@ -2334,8 +2350,14 @@ const make = Effect.gen(function* () {
           .filter((folder) => !folder.discovered)
           .map((folder) => path.resolve(folder.path)),
       );
+      for (const repository of orphaned) {
+        if (explicit.has(path.resolve(repository.repositoryPath))) orphaned.delete(repository);
+      }
+      // What the thread left in an orphaned worktree exists nowhere else, and only the record
+      // keeps storage cleanup and file rewinds of the folder around it away from those files.
       const stale = dead.filter(
-        (repository) => !explicit.has(path.resolve(repository.repositoryPath)),
+        (repository) =>
+          !orphaned.has(repository) && !explicit.has(path.resolve(repository.repositoryPath)),
       );
       if (stale.length > 0) {
         repositories = repositories.filter((repository) => !stale.includes(repository));
@@ -2366,7 +2388,9 @@ const make = Effect.gen(function* () {
         taskFolder,
         branch,
         undefined,
-        repositories.map((repository) => repository.repositoryPath),
+        repositories
+          .filter((repository) => !orphaned.has(repository))
+          .map((repository) => repository.repositoryPath),
       ).pipe(Effect.ignoreCause({ log: true }));
     }
     const recreateMissing = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
@@ -2405,9 +2429,9 @@ const make = Effect.gen(function* () {
       layout === null
         ? repositories.filter((repository) => unlinked.includes(repository))
         : repositories;
-    for (const repository of unchecked.toSorted(
-      (left, right) => depth(left.worktreePath) - depth(right.worktreePath),
-    )) {
+    for (const repository of unchecked
+      .filter((entry) => !orphaned.has(entry))
+      .toSorted((left, right) => depth(left.worktreePath) - depth(right.worktreePath))) {
       yield* recreateMissing(repository);
     }
   });

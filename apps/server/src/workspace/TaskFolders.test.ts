@@ -3116,7 +3116,10 @@ it.live("keeps a checkout edited while its removal waits for a layout command's 
 
 it.live.each([
   { source: "deleted from the project", copy: "left behind" },
+  { source: "deleted from the project", copy: "left without its .git file" },
   { source: "deleted from the project", copy: "deleted too" },
+  { source: "deleted from the project", copy: "emptied but for node_modules" },
+  { source: "deleted from the project", copy: "replaced by a clone" },
   { source: "kept in the project", copy: "replaced by a clone" },
 ])("resumes once a found repository is $source, its worktree $copy", ({ source, copy }) =>
   withState((state) =>
@@ -3129,22 +3132,40 @@ it.live.each([
       const { taskFolder } = yield* create("feature");
       assert.lengthOf(taskFolder.repositories, 1);
       const worktree = path.join(taskFolder.projectPath, "vendor", "lib");
-      if (source === "deleted from the project") {
-        yield* fileSystem.remove(dependency, { recursive: true });
+      const keepsFiles = copy.startsWith("left");
+      if (keepsFiles) yield* fileSystem.writeFileString(path.join(worktree, "edit.txt"), "mine\n");
+      else yield* fileSystem.remove(worktree, { recursive: true });
+      if (copy === "left without its .git file") {
+        yield* fileSystem.remove(path.join(worktree, ".git"));
       }
-      if (copy !== "left behind") yield* fileSystem.remove(worktree, { recursive: true });
+      if (copy === "emptied but for node_modules") {
+        yield* fileSystem.makeDirectory(path.join(worktree, "node_modules"), { recursive: true });
+      }
       if (copy === "replaced by a clone") {
         yield* run(project, "clone", dependency, worktree);
       }
+      if (source === "deleted from the project") {
+        yield* fileSystem.remove(dependency, { recursive: true });
+      }
 
-      yield* taskFolders.restore({
-        taskFolder,
-        branch: "feature",
-        projectCommands: "permitted",
-        recreate: ({ repositoryPath }) =>
-          Effect.die(`nothing to recreate from ${path.relative(project, repositoryPath)}`),
-      });
-      assert.deepEqual((yield* taskFolders.find(taskFolder.root))?.repositories, []);
+      // Every turn restores first, so the second pass meets the record the first one left.
+      for (let turn = 0; turn < 2; turn++) {
+        const recorded = yield* taskFolders.find(taskFolder.root);
+        yield* taskFolders.restore({
+          taskFolder: recorded!,
+          branch: "feature",
+          projectCommands: "permitted",
+          recreate: ({ repositoryPath }) =>
+            Effect.die(`nothing to recreate from ${path.relative(project, repositoryPath)}`),
+        });
+      }
+      assert.deepEqual(
+        (yield* taskFolders.find(taskFolder.root))?.repositories,
+        keepsFiles ? taskFolder.repositories : [],
+      );
+      if (keepsFiles) {
+        assert.equal(yield* fileSystem.readFileString(path.join(worktree, "edit.txt")), "mine\n");
+      }
     }),
   ),
 );

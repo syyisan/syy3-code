@@ -32,6 +32,7 @@ import type { CheckpointStoreError } from "../checkpointing/Errors.ts";
 import * as CheckpointRefs from "../checkpointing/CheckpointRefs.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { parseGitfileTarget } from "../project/worktreeContainer.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 
@@ -132,6 +133,27 @@ const isCheckpointRestoreError = Schema.is(CheckpointRestoreError);
 
 /** Per scope, the other scopes' folders inside its own: relative, `/`-separated. */
 type NestedScopePaths = ReadonlyMap<CheckpointScopeId, ReadonlyArray<string>>;
+
+/**
+ * Whether a repository scope's checkout outlived the repository it was made from. Git cannot read
+ * such a folder, or answers for the repository around it, so it is neither captured nor restored.
+ */
+export const isOrphanedCheckout = Effect.fn("CheckpointService.isOrphanedCheckout")(
+  function* (scope: Pick<OrchestrationV2CheckpointScope, "cwd" | "repositoryPath">) {
+    const { cwd, repositoryPath } = scope;
+    if (typeof repositoryPath !== "string" || repositoryPath === cwd) return false;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    if (yield* fileSystem.exists(path.join(repositoryPath, ".git"))) return false;
+    const entry = path.join(cwd, ".git");
+    if (!(yield* fileSystem.exists(entry))) return yield* fileSystem.exists(cwd);
+    if ((yield* fileSystem.stat(entry)).type === "Directory")
+      return !(yield* fileSystem.exists(path.join(entry, "HEAD")));
+    const gitDir = parseGitfileTarget(yield* fileSystem.readFileString(entry));
+    return gitDir !== undefined && !(yield* fileSystem.exists(path.resolve(cwd, gitDir)));
+  },
+  Effect.orElseSucceed(() => false),
+);
 
 /**
  * A scope leaves a folder that has its own scope to that scope, so a clone inside another checkout
@@ -1017,6 +1039,12 @@ export const layer: Layer.Layer<
         Effect.provideService(Path.Path, path),
       );
 
+    const isOrphaned = (scope: OrchestrationV2CheckpointScope) =>
+      isOrphanedCheckout(scope).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
+
     const restoreFailed = (target: CheckpointRestoreTarget, cause: unknown) =>
       isCheckpointRestoreError(cause)
         ? Effect.succeed(cause)
@@ -1248,11 +1276,16 @@ export const layer: Layer.Layer<
         const captured = yield* Effect.forEach(
           input.scopes,
           (scope) =>
-            noteRepositoryBaseline({
-              scope,
-              ordinalWithinScope: input.ordinalWithinScope,
-              excludePaths: input.nested.get(scope.id),
-            }).pipe(
+            isOrphaned(scope).pipe(
+              Effect.flatMap((skip) =>
+                skip
+                  ? Effect.void
+                  : noteRepositoryBaseline({
+                      scope,
+                      ordinalWithinScope: input.ordinalWithinScope,
+                      excludePaths: input.nested.get(scope.id),
+                    }),
+              ),
               Effect.catchTags({
                 VcsUnsupportedOperationError: () => Effect.void,
               }),
@@ -1277,6 +1310,7 @@ export const layer: Layer.Layer<
     const captureRepository: CheckpointServiceV2Shape["captureRepository"] = Effect.fn(
       "CheckpointService.captureRepository",
     )(function* (input) {
+      if (yield* isOrphaned(input.scope)) return Option.none();
       const { cwd, id } = input.scope;
       const baselineOrdinal = input.ordinalWithinScope - 1;
       const capturesBeforeLock = capturesSoFar(cwd);

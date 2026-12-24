@@ -41,6 +41,7 @@ import {
   CheckpointReplacedError,
   CheckpointRestoreError,
   CheckpointServiceV2,
+  isOrphanedCheckout,
 } from "./CheckpointService.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -698,28 +699,39 @@ export const layer: Layer.Layer<
         });
       }
       const repositories = readable;
+      const orphaned = new Set(
+        yield* Effect.filter(repositories, (repository) =>
+          isOrphanedCheckout(repository).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          ),
+        ),
+      );
       const recorded =
         repositories.length === 0
           ? []
           : (yield* projections.getCheckpointContext(input.threadId)).checkpoints;
       const repositoryTargets = repositories.flatMap((repository) => {
+        if (orphaned.has(repository)) return [];
         const target = repositoryRewindCheckpoint(
           recorded.filter((candidate) => candidate.scopeId === repository.id),
           targetOrdinal,
         );
         return target === null ? [] : [{ scope: repository, checkpoint: target }];
       });
-      // Changed by a discarded run, with no snapshot of how it was before: left as it is.
+      // Changed by a discarded run, with no snapshot of how it was before: left as it is. What a
+      // run changed in an orphaned one is unknown.
       const unrestorable = repositories.filter(
         (repository) =>
-          !repositoryTargets.some((target) => target.scope.id === repository.id) &&
-          recorded.some(
-            (candidate) =>
-              candidate.scopeId === repository.id &&
-              candidate.ordinalWithinScope > targetOrdinal &&
-              candidate.status !== "stale" &&
-              (candidate.status === "ready" || candidate.runId !== null),
-          ),
+          orphaned.has(repository) ||
+          (!repositoryTargets.some((target) => target.scope.id === repository.id) &&
+            recorded.some(
+              (candidate) =>
+                candidate.scopeId === repository.id &&
+                candidate.ordinalWithinScope > targetOrdinal &&
+                candidate.status !== "stale" &&
+                (candidate.status === "ready" || candidate.runId !== null),
+            )),
       );
       if (unrestorable.length > 0) {
         yield* Effect.logWarning("Edit from here cannot restore repositories without a snapshot", {
