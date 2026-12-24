@@ -4285,6 +4285,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly latest: number | null;
         readonly run_count: number;
         readonly item_count: number;
+        readonly nonfolding_count: number;
         readonly can_fold: number;
       }>`
                 ${eligible}, run_starts AS (
@@ -4364,7 +4365,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     SELECT 1 FROM run_sizes WHERE run_key <> ''
                       AND item_count > ${THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT}
                       AND ${runCanFold(sql`run_sizes.run_key`)}
-                  ) END AS can_fold
+                  ) END AS can_fold,
+                  (SELECT COALESCE(SUM(item_count), 0) FROM run_sizes
+                    WHERE run_key = '' OR item_count <= ${THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT}
+                      OR NOT ${runCanFold(sql`run_sizes.run_key`)}) AS nonfolding_count
                 FROM boundary CROSS JOIN totals
               `;
       const boundary = anchors[0]!;
@@ -4373,6 +4377,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       // that tail need to be read. Keep each such segment whole, including its start.
       const tailRows = Math.max(window.rowLimit, THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT);
       const knownLiveItems = yield* knownTurnItemsOnly(threadId, "live_item.type");
+      // Without a page of such rows, looking for one reads every row of the large runs.
+      const canFillWithoutFolds =
+        canFold &&
+        boundary.run_count > 1 &&
+        (boundary.run_count > THREAD_HISTORY_PAGE_POLICY.maxTurnItems ||
+          boundary.nonfolding_count >= tailRows);
       const tailWorkStart = sql<{
         readonly ordinal: number | null;
         readonly long_turn: number;
@@ -4440,7 +4450,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       OR ${shortRun(sql`eligible.run_id`)}
                       OR NOT ${runCanFold(sql`eligible.run_id`)})
                   ORDER BY ordinal DESC
-                  LIMIT CASE WHEN (SELECT long_turn FROM turn) THEN 0 ELSE ${canFold && boundary.run_count > 1 ? 1 : 0} END
+                  LIMIT CASE WHEN (SELECT long_turn FROM turn) THEN 0 ELSE ${canFillWithoutFolds ? 1 : 0} END
                   OFFSET ${tailRows - 1}
                 ), tail AS (
                   SELECT MAX(ordinal) AS ordinal FROM (
