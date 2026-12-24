@@ -6,6 +6,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import { TestClock } from "effect/testing";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
@@ -22,6 +23,7 @@ import {
   type PreparedConnection,
 } from "./model.ts";
 import * as ConnectionResolver from "./resolver.ts";
+import { connectionRouteId } from "./routes.ts";
 
 const sshTarget = (connectionId: string) =>
   new SshConnectionTarget({
@@ -178,6 +180,114 @@ describe("ConnectionDriver", () => {
 
         expect(lease.prepared.target).toBe(connected.target);
         expect(lease.session).toEqual({ connectedAtMs: atMs });
+      }),
+    );
+  });
+
+  describe("several routes", () => {
+    const environment = { environmentId: EnvironmentId.make("environment-1"), label: "Host" };
+    const route = (connectionId: string, host: string, scheme: "http" | "https" = "http") => ({
+      target: new BearerConnectionTarget({ ...environment, connectionId }),
+      profile: Option.some(
+        new BearerConnectionProfile({
+          ...environment,
+          connectionId,
+          httpBaseUrl: `${scheme}://${host}:3773`,
+          wsBaseUrl: `${scheme === "https" ? "wss" : "ws"}://${host}:3773`,
+        }),
+      ),
+    });
+    const work = route("work", "10.0.0.60");
+    const home = route("home", "192.168.1.60");
+    const tailnet = route("tailnet", "100.101.102.60");
+    const secure = route("secure", "100.101.102.60", "https");
+    const unreachable = new ConnectionTransientError({
+      reason: "transport",
+      detail: "Timed out.",
+    });
+    const connect = (
+      routes: readonly [typeof work, ...Array<typeof work>],
+      answers: Record<string, number | undefined>,
+      silentRouteOffset?: number,
+    ) =>
+      Effect.gen(function* () {
+        const dialed: Array<string> = [];
+        const [first, ...alternateRoutes] = routes;
+        const connecting = yield* ConnectionDriver.connectOverRoutes(
+          { ...first, enabled: true, alternateRoutes },
+          (candidate) => {
+            const answersAt = answers[connectionRouteId(candidate.target)];
+            return answersAt === undefined
+              ? Effect.sleep(2_500).pipe(Effect.as("silent" as const))
+              : Effect.sleep(answersAt).pipe(Effect.as("answered" as const));
+          },
+          (candidate) => {
+            const id = connectionRouteId(candidate.target);
+            dialed.push(id);
+            if (answers[id] === undefined) return Effect.fail(unreachable);
+            return Clock.currentTimeMillis.pipe(
+              Effect.map((connectedAtMs) => ({
+                prepared: { target: candidate.target } as PreparedConnection,
+                session: { connectedAtMs } as unknown as RpcSession.RpcSession,
+              })),
+            );
+          },
+          silentRouteOffset,
+        ).pipe(Effect.scoped, Effect.result, Effect.forkChild);
+        yield* TestClock.adjust(10_000);
+        const result = yield* Fiber.join(connecting);
+        return { dialed, result };
+      });
+
+    // Connecting to the later route would mean moving back a minute later.
+    it.effect.each([
+      { name: "tailnet HTTPS, tailnet", routes: [secure, tailnet], firstMs: 400, secondMs: 200 },
+      { name: "LAN, LAN", routes: [work, home], firstMs: 400, secondMs: 200 },
+      { name: "late LAN, LAN", routes: [work, home], firstMs: 620, secondMs: 610 },
+      { name: "late LAN, tailnet", routes: [work, tailnet], firstMs: 620, secondMs: 610 },
+      {
+        name: "late tailnet HTTPS, tailnet",
+        routes: [secure, tailnet],
+        firstMs: 620,
+        secondMs: 610,
+      },
+      {
+        name: "later tailnet HTTPS, tailnet",
+        routes: [secure, tailnet],
+        firstMs: 900,
+        secondMs: 700,
+      },
+    ] as const)("the saved order wins over a sooner answer: $name", (input) =>
+      Effect.gen(function* () {
+        const [first, second] = input.routes;
+        const firstId = connectionRouteId(first.target);
+        const { dialed, result } = yield* connect([first, second], {
+          [firstId]: input.firstMs,
+          [connectionRouteId(second.target)]: input.secondMs,
+        });
+        expect(dialed).toEqual([firstId]);
+        expect(Result.getOrThrow(result).session).toEqual({ connectedAtMs: input.firstMs });
+      }),
+    );
+
+    it.effect(
+      "a dead route holds back a late answer for one more head start, not its whole check",
+      () =>
+        Effect.gen(function* () {
+          const { dialed, result } = yield* connect([work, tailnet], { tailnet: 700 });
+          expect(dialed).toEqual(["tailnet"]);
+          expect(Result.getOrThrow(result).session).toEqual({ connectedAtMs: 1_200 });
+        }),
+    );
+
+    it.effect("each retry starts at the next silent route", () =>
+      Effect.gen(function* () {
+        const firstDialed = yield* Effect.forEach([0, 1, 2, 3], (silentRouteOffset) =>
+          connect([work, home, tailnet], {}, silentRouteOffset).pipe(
+            Effect.map(({ dialed }) => dialed),
+          ),
+        );
+        expect(firstDialed).toEqual([["work"], ["home"], ["tailnet"], ["work"]]);
       }),
     );
   });
