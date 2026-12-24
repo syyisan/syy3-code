@@ -1305,12 +1305,18 @@ export const make = Effect.gen(function* () {
               cause: decoded.failure,
             });
           }
-          // A commit's diff has no per-file counts to compare with.
-          if (decoded.success.unclearPaths.length > 0 && input.commit === undefined) {
-            const stats = yield* orWhenUnanswered(mergeRequestFileStats(input), {
-              files: [],
-              truncated: true,
-            });
+          let unverified = false;
+          if (decoded.success.unclearPaths.length > 0) {
+            // A commit's diff has no per-file counts to compare with.
+            const stats =
+              input.commit === undefined
+                ? yield* orWhenUnanswered(mergeRequestFileStats(input), {
+                    files: [],
+                    truncated: true,
+                  })
+                : { files: [], truncated: true };
+            const counted = new Set(stats.files.map((file) => file.path));
+            unverified = decoded.success.unclearPaths.some((path) => !counted.has(path));
             const changed = stats.files.filter((file) => file.additions + file.deletions > 0);
             const rechecked = decode(raw, new Set(changed.map((file) => file.path)));
             if (Result.isSuccess(rechecked)) decoded = rechecked;
@@ -1322,7 +1328,7 @@ export const make = Effect.gen(function* () {
           return {
             // Terminate slices so a hunkless header cannot run into the next slice.
             patch: patch.length === 0 ? patch : patch.replace(/\n?$/, "\n"),
-            truncated: decoded.success.truncated,
+            truncated: decoded.success.truncated || unverified,
             nextCursor: morePages ? String(input.page + 1) : null,
             withheldPaths: decoded.success.withheldPaths,
             legacy,
