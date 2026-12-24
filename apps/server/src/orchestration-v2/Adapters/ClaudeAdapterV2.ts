@@ -41,6 +41,7 @@ import {
 } from "./claudeAutoMemoryRollback.ts";
 
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
+import { mcpServersLeftOutMessage } from "@t3tools/shared/mcpServersLeftOut";
 import { pastedUrl } from "@t3tools/shared/oauthCallback";
 import {
   addClaudeLedgerUsage,
@@ -183,6 +184,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scheduler from "effect/Scheduler";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -445,10 +447,12 @@ const CLAUDE_CONVERSATION_NOT_FOUND = "No conversation found with session ID:";
 
 // fd 4 gates the launch until the server has recorded the process it is about to become.
 // The shell enters the cwd itself: as a native cwd, a mount that hangs chdir freezes the server.
+// The watcher finds `sleep` in the system directories first: an inherited PATH entry on a hung
+// mount would stall its lookup before the KILL, leaving a CLI that ignores TERM alive.
 const CLAUDE_GROUP_WATCH_SCRIPT = [
   "read -r _ <&4 || exit 1",
   "exec 4<&-",
-  "{ trap '' TERM; read -r _ <&3; kill -TERM 0; sleep 5; kill -KILL 0; } </dev/null >/dev/null 2>&1 &",
+  "{ trap '' TERM; PATH=/usr/bin:/bin${PATH:+:$PATH}; read -r _ <&3; kill -TERM 0; sleep 5; kill -KILL 0; } </dev/null >/dev/null 2>&1 &",
   'cd -P -- "$1" || exit 125',
   "shift",
   'exec "$@" 3<&-',
@@ -905,6 +909,8 @@ export interface ClaudeAgentSdkQuerySession {
   >;
   readonly interrupt: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly close: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
+  /** User MCP servers left out after Claude never finished registering them. */
+  readonly unavailableMcpServers?: ReadonlyArray<string>;
   /**
    * Whether a server the thread's agent started, such as a dev server or a database, is listening.
    * Closing this process ends it. Scans the host's ports, so ask only before closing.
@@ -1504,6 +1510,9 @@ const decodeClaudeHistoryFork = Schema.decodeUnknownEffect(
 const decodeClaudeResumePoint = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ClaudeResumePoint),
 );
+
+/** Every lookup reads transcripts in a Node process of its own. */
+const SUBAGENT_MODEL_LOOKUPS = 4;
 
 const decodeClaudeSubagentAnswer = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.NullOr(Schema.String)),
@@ -2383,15 +2392,43 @@ export const layerQueryRunner: Layer.Layer<
       ) {
         // A fresh ID may already have a transcript, so a fresh session retries under a new ID;
         // the adapter adopts it from the init message, as it does after /clear.
+        const reopen = Effect.fnUntraced(function* (retry: ClaudeAgentSdkQueryOpenInput) {
+          const { resume, ...options } = retry.options;
+          if (resume !== undefined) return yield* openQuery(retry);
+          const sessionId = yield* random.uuidV4();
+          return yield* openQuery({ ...retry, options: { ...options, sessionId } });
+        });
+        const servers = input.options.mcpServers ?? {};
+        const userServers = Object.keys(servers).filter((name) => name !== CLAUDE_T3_MCP_SERVER);
+        // Claude answers no request while it retries one server's connect, so which server
+        // held registration twice is unknown; the last reopen keeps only T3's own server.
+        const withoutUserServers = reopen({
+          ...input,
+          options: {
+            ...input.options,
+            mcpServers: Object.fromEntries(
+              Object.entries(servers).filter(([name]) => name === CLAUDE_T3_MCP_SERVER),
+            ),
+          },
+        }).pipe(
+          Effect.map((session): ClaudeAgentSdkQuerySession => ({
+            ...session,
+            unavailableMcpServers: userServers,
+          })),
+        );
         return yield* openQuery(input).pipe(
           Effect.catchIf(
             (error) => isClaudeMcpRegistrationTimeoutError(error.cause),
-            Effect.fnUntraced(function* () {
-              const { resume, ...options } = input.options;
-              if (resume !== undefined) return yield* openQuery(input);
-              const sessionId = yield* random.uuidV4();
-              return yield* openQuery({ ...input, options: { ...options, sessionId } });
-            }),
+            () =>
+              reopen(input).pipe(
+                Effect.catchIf(
+                  (error) =>
+                    userServers.length > 0 &&
+                    isClaudeMcpRegistrationTimeoutError(error.cause) &&
+                    error.cause.phase === "setMcpServers",
+                  () => withoutUserServers,
+                ),
+              ),
           ),
         );
       }),
@@ -3291,7 +3328,7 @@ const getNativeConversationHeadId = Effect.fnUntraced(function* (
   return nativeHeadRef.nativeId;
 });
 
-// Only compaction can be omitted without dropping a retained user prompt.
+// A compaction command can be omitted without dropping a retained user prompt.
 const claudeCursorBeforeCompaction = (
   turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
   compactionTurn: OrchestrationV2ProviderTurn,
@@ -3323,7 +3360,8 @@ const resolveClaudeForkUpToMessageId = Effect.fn("ClaudeAdapterV2.resolveForkUpT
       });
     }
 
-    const boundaryNativeId = sourceTurns[boundaryIndex]?.nativeTurnRef?.nativeId;
+    const boundary = sourceTurns[boundaryIndex]!;
+    const boundaryNativeId = boundary.nativeTurnRef?.nativeId;
     if (
       boundaryNativeId !== undefined &&
       boundaryNativeId !== null &&
@@ -3338,11 +3376,35 @@ const resolveClaudeForkUpToMessageId = Effect.fn("ClaudeAdapterV2.resolveForkUpT
       return yield* getNativeConversationHeadId(input.sourceProviderThread);
     }
 
-    const compactionCursor = claudeCursorBeforeCompaction(
-      sourceTurns,
-      sourceTurns[boundaryIndex]!,
-      input.message,
-    );
+    // Only buffered wakes use source "provider". Deliveries that send a prompt use "server".
+    // If a restart prompt absorbs the wake, it settles without its own result or token counts.
+    const usage = boundary.turnTokenUsage;
+    const previous = sourceTurns[boundaryIndex - 1];
+    if (
+      previous !== undefined &&
+      boundaryNativeId != null &&
+      boundary.status === "completed" &&
+      input.message?.createdBy === "agent" &&
+      input.message.creationSource === "provider" &&
+      usage !== undefined &&
+      !usage.hasSubagents &&
+      usage.models === undefined &&
+      !usage.localCommand &&
+      (usage.usageStatus === "unavailable" ||
+        (usage.usageStatus === "complete" && usage.inputTokens === 0 && usage.outputTokens === 0))
+    ) {
+      const cursor = claudeTurnCursor(previous);
+      // A result-only reply can have zero usage and no assistant snapshot.
+      if (
+        cursor !== null &&
+        input.sourceRunHasAssistantMessage !== undefined &&
+        !(yield* input.sourceRunHasAssistantMessage)
+      ) {
+        return cursor;
+      }
+    }
+
+    const compactionCursor = claudeCursorBeforeCompaction(sourceTurns, boundary, input.message);
     if (compactionCursor !== null) {
       return compactionCursor;
     }
@@ -5934,6 +5996,8 @@ interface ActiveClaudeTurnContext {
     {
       readonly messageId: MessageId;
       readonly text: string;
+      /** The orchestrator requeues this steer if it stays unread, so nobody is asked to resend it. */
+      readonly requeuedIfUnread: boolean;
       readonly liveQuery: ClaudeLiveQueryContext;
       readonly pdfReservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>;
       readonly appContextOffered: ReadonlyMap<string, string> | undefined;
@@ -6002,6 +6066,8 @@ interface ClaudeLiveQueryContext {
   readonly program: string | undefined;
   readonly startedWithApiModelId: string;
   readonly closed: Deferred.Deferred<void, never>;
+  // The process is gone, but handling its exit can still wait for a replay to finish.
+  streamEnded: boolean;
   lastTurn: ActiveClaudeTurnContext | null;
   // "early" echoes on the first frame; "acknowledged" confirms uuid acceptance, but resume turns can still precede the prompt.
   promptEchoMode: "unknown" | "acknowledged" | "early" | "result_only";
@@ -6012,6 +6078,8 @@ interface ClaudeLiveQueryContext {
   receivedInit: boolean;
   // Init listed a server still connecting or needing a sign-in; a result checks which it was.
   checkMcpSignIns: boolean;
+  /** Left out of this process and not yet reported in the thread. */
+  leftOutMcpServers: ReadonlyArray<string>;
   // From system/init; feature-detects control requests such as MCP Apps.
   capabilities: ReadonlySet<string>;
   claudeCodeVersion: string | undefined;
@@ -10186,6 +10254,46 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
         });
 
+        const announceLeftOutMcpServers = Effect.fn("ClaudeAdapterV2.announceLeftOutMcpServers")(
+          function* (liveQuery: ClaudeLiveQueryContext, context: ActiveClaudeTurnContext) {
+            const servers = liveQuery.leftOutMcpServers;
+            if (servers.length === 0) return;
+            liveQuery.leftOutMcpServers = [];
+            const nativeItemId = `mcp-left-out:${context.providerTurnId}`;
+            const now = yield* DateTime.now;
+            yield* emitProviderEvent({
+              type: "turn_item.updated",
+              driver: CLAUDE_PROVIDER,
+              turnItem: {
+                id: idAllocator.derive.turnItemFromProviderItem({
+                  driver: CLAUDE_PROVIDER,
+                  nativeItemId,
+                }),
+                threadId: context.input.threadId,
+                runId: context.input.runId,
+                nodeId: context.input.rootNodeId,
+                providerThreadId: context.input.providerThread.id,
+                providerTurnId: context.providerTurnId,
+                nativeItemRef: {
+                  driver: CLAUDE_PROVIDER,
+                  nativeId: nativeItemId,
+                  strength: "weak",
+                },
+                parentItemId: null,
+                ordinal: yield* resolveItemOrdinal(context, nativeItemId),
+                type: "system_notice",
+                status: "completed",
+                title: "Claude started without your MCP servers",
+                message: mcpServersLeftOutMessage(servers),
+                level: "warning",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            });
+          },
+        );
+
         // App requests never start a CLI; they reuse the live process that ran the tool.
         const mcpAppQuery = Effect.fn("ClaudeAdapterV2.mcpAppQuery")(function* (
           providerThread: OrchestrationV2ProviderThread,
@@ -11041,7 +11149,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           input.context.pendingSteers.clear();
           const currentQuery = yield* Ref.get(queryContext);
           for (const [, { messageId, liveQuery }] of droppedSteers) {
-            if (input.status !== "interrupted" && liveQuery !== currentQuery) continue;
+            const exited = liveQuery !== currentQuery || liveQuery.streamEnded;
+            if (input.status !== "interrupted" && exited) continue;
             yield* emitSteerStatus(
               input.context,
               messageId,
@@ -11188,11 +11297,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
 
           if (input.status === "interrupted") {
-            for (const [uuid, { text, liveQuery }] of droppedSteers) {
+            for (const [uuid, { text, requeuedIfUnread, liveQuery }] of droppedSteers) {
               // Only a CLI proven to echo prompt uuids can leave a steer unconfirmed.
               if (
-                liveQuery.promptEchoMode !== "early" &&
-                liveQuery.promptEchoMode !== "result_only"
+                requeuedIfUnread ||
+                (liveQuery.promptEchoMode !== "early" && liveQuery.promptEchoMode !== "result_only")
               ) {
                 continue;
               }
@@ -11430,6 +11539,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           } else {
             settledTurnByNativeThread.delete(input.context.nativeThreadId);
           }
+          // A held result keeps the turn open, and Claude can still abort it for the next steer.
+          yield* Ref.update(steeredTurns, (current) => {
+            const next = new Set(current);
+            next.delete(input.context.providerTurnId);
+            return next;
+          });
           yield* Ref.update(interruptedTurns, (current) => {
             const next = new Set(current);
             next.delete(input.context.providerTurnId);
@@ -13953,6 +14068,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
           if (message.type === "result") {
             if (context === (yield* Ref.get(activeTurn))) {
+              yield* announceLeftOutMcpServers(liveQuery, context);
               yield* announceMcpSignIns(liveQuery, context);
             }
             const contextUsage = context.streamUsage?.usage ?? context.compactionTokens;
@@ -13984,13 +14100,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               );
               return;
             }
-            yield* Ref.update(steeredTurns, (current) => {
-              const next = new Set(current);
-              next.delete(context.providerTurnId);
-              return next;
-            });
-            for (const taskId of context.subagentsByTaskId.keys()) {
-              const model = yield* transcriptModel(context, liveQuery.nativeThreadId, taskId);
+            // Each lookup starts a process and the turn's end waits for all of them.
+            const transcriptModels = yield* Effect.forEach(
+              Array.from(context.subagentsByTaskId.keys()),
+              (taskId) =>
+                transcriptModel(context, liveQuery.nativeThreadId, taskId).pipe(
+                  Effect.map((model) => ({ taskId, model })),
+                ),
+              { concurrency: SUBAGENT_MODEL_LOOKUPS },
+            );
+            for (const { taskId, model } of transcriptModels) {
               const status = (yield* Ref.get(sessionSubagentsByTaskId)).get(taskId)?.task.status;
               if (
                 model !== undefined &&
@@ -14095,6 +14214,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               status === "completed" &&
               terminalFailure === null &&
               context.pendingSteers.size > 0 &&
+              !liveQuery.streamEnded &&
               claudeEchoedPromptUuids(message).length > 0
             ) {
               context.heldResult = message;
@@ -15214,14 +15334,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             return existing;
           }
-          // A changed folder list alone must not end background work; a later process picks it up.
+          // A changed folder list alone must not end background work, including a finished task
+          // whose notification has not arrived yet; a later process picks the folders up.
           const queryPolicyKey =
             existing !== null &&
             existing.nativeThreadId === nativeThreadId &&
             !existing.stopping &&
             existing.queryPolicyKey !== openedQueryPolicyKey &&
             existing.queryPolicyKeyWithoutWorkspace === queryPolicyKeyWithoutWorkspace &&
-            (yield* liveProcessRunsBackgroundWork(existing))
+            ((yield* liveProcessRunsBackgroundWork(existing)) ||
+              (yield* owedWakeTasksForNativeThread(nativeThreadId)).length > 0)
               ? existing.queryPolicyKey
               : openedQueryPolicyKey;
           let replaceStaleProcess = false;
@@ -15558,11 +15680,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             openedPermissionMode: queryOptions.permissionMode,
             receivedInit: false,
             checkMcpSignIns: false,
+            leftOutMcpServers: querySession.unavailableMcpServers ?? [],
             capabilities: new Set(),
             claudeCodeVersion: undefined,
             permissionMode: queryOptions.permissionMode,
             stopping: false,
             exitCause: undefined,
+            streamEnded: false,
             handedOffSubagents: new Set(),
             subagentsFromEarlierProcesses: new Set(
               [...(yield* Ref.get(sessionSubagentsByTaskId)).values()].filter(
@@ -15708,6 +15832,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ),
             ),
             Effect.exit,
+            Effect.tap(() => Effect.sync(() => (context.streamEnded = true))),
             Effect.flatMap(
               Effect.fnUntraced(function* (exit: ClaudeQueryStreamExit) {
                 if (exit._tag === "Failure") {
@@ -16565,45 +16690,54 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             if (liveSteerSelection !== undefined) {
               yield* applySelectionLive(existing, liveSteerSelection);
             }
-            // The turn can end while the moves or the selection change are answered.
-            // A steer offered then would start a new turn the orchestrator never
-            // asked for, so the steer fails and the orchestrator starts the follow-up turn.
-            if (
-              (yield* Ref.get(activeTurn))?.providerTurnId !== turnInput.providerTurnId ||
-              (yield* Ref.get(queryContext)) !== existing ||
-              // No yield between this check and the set below.
-              currentTurn.steersClosed
-            ) {
-              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                driver: CLAUDE_PROVIDER,
-                detail: `Claude provider turn ${turnInput.providerTurnId} ended before the steer was sent.`,
-              });
-            }
-            // Register before offering: Claude can start the steer and end the turn before offer returns.
             const messageId = turnInput.message.messageId;
-            currentTurn.steerUuids.add(steerUuid);
-            currentTurn.pendingSteers.set(steerUuid, {
-              messageId,
-              text: turnInput.message.text,
-              liveQuery: existing,
-              pdfReservation,
-              appContextOffered,
-              appContextBefore,
-            });
-            yield* Ref.update(steeredTurns, (current) => {
-              const next = new Set(current);
-              next.add(turnInput.providerTurnId);
-              return next;
-            });
-            yield* emitSteerStatus(currentTurn, messageId, "pending");
+            const requeuedIfUnread = turnInput.requeuedIfUnread === true;
+            // The turn can end while the moves or the selection change are answered, and Claude
+            // would run a steer sent after that as a turn nobody asked for. Check, register and send
+            // in one scheduler step, so an ending turn never settles a steer Claude did not get.
+            const send = Effect.gen(function* () {
+              if (
+                (yield* Ref.get(activeTurn))?.providerTurnId !== turnInput.providerTurnId ||
+                (yield* Ref.get(queryContext)) !== existing ||
+                existing.streamEnded ||
+                currentTurn.steersClosed
+              ) {
+                return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                  driver: CLAUDE_PROVIDER,
+                  providerThreadId: turnInput.providerThread.id,
+                  providerTurnId: turnInput.providerTurnId,
+                });
+              }
+              // Register before offering: Claude can start the steer and end the turn before offer returns.
+              currentTurn.steerUuids.add(steerUuid);
+              currentTurn.pendingSteers.set(steerUuid, {
+                messageId,
+                text: turnInput.message.text,
+                requeuedIfUnread,
+                liveQuery: existing,
+                pdfReservation,
+                appContextOffered,
+                appContextBefore,
+              });
+              yield* Ref.update(steeredTurns, (current) => {
+                const next = new Set(current);
+                next.add(turnInput.providerTurnId);
+                return next;
+              });
+              yield* emitSteerStatus(currentTurn, messageId, "pending");
+              yield* existing.query.offer(userMessage, commitOffer);
+            }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, Number.POSITIVE_INFINITY));
             yield* Effect.uninterruptibleMask((restore) =>
-              restore(existing.query.offer(userMessage, commitOffer)).pipe(
-                Effect.tap(() => Effect.sync(commitOffer)),
-              ),
+              restore(send).pipe(Effect.tap(() => Effect.sync(commitOffer))),
             ).pipe(
               Effect.onError(() =>
                 currentTurn.pendingSteers.delete(steerUuid)
-                  ? emitSteerStatus(currentTurn, messageId, "completed")
+                  ? // A steer Claude did not take was not read; a person's steer shows the failure.
+                    emitSteerStatus(
+                      currentTurn,
+                      messageId,
+                      requeuedIfUnread ? "cancelled" : "completed",
+                    )
                   : Effect.void,
               ),
             );
@@ -16611,14 +16745,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           (effect, turnInput) =>
             effect.pipe(
               Effect.scoped,
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterSteerRunError({
-                    driver: CLAUDE_PROVIDER,
-                    providerThreadId: turnInput.providerThread.id,
-                    providerTurnId: turnInput.providerTurnId,
-                    cause,
-                  }),
+              Effect.mapError((cause) =>
+                cause._tag === "ProviderAdapterSteerDeclinedError"
+                  ? cause
+                  : new ProviderAdapter.ProviderAdapterSteerRunError({
+                      driver: CLAUDE_PROVIDER,
+                      providerThreadId: turnInput.providerThread.id,
+                      providerTurnId: turnInput.providerTurnId,
+                      cause,
+                    }),
               ),
             ),
         );
@@ -16731,6 +16866,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           providerSession: session,
           getModelContextWindow: (selection) => claudeContextWindow(selection) ?? undefined,
           events: Stream.fromEffectRepeat(Queue.take(events)),
+          reportsSteerAcceptance: true,
           backgroundTasksEndWithProcess: true,
           hasPendingBackgroundWork: Effect.gen(function* () {
             // A wakeup can be up to an hour out, past the idle timeout, and dies with the process.

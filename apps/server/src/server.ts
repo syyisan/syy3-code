@@ -263,6 +263,7 @@ import * as MessageMediaSizesService from "./orchestration-v2/MessageMediaSizesS
 import * as ThreadPullRequestService from "./orchestration-v2/ThreadPullRequestService.ts";
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as RunFinalizationService from "./orchestration-v2/RunFinalizationService.ts";
+import * as MessageSearchRefresh from "./orchestration-v2/MessageSearchRefresh.ts";
 import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
 import { makePersistedServerRuntimeState, persistLastPort } from "./serverRuntimeState.ts";
@@ -829,6 +830,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(ProjectionMaintenance.layer),
     Layer.provide(layerServerRestart),
   ),
+  MessageSearchRefresh.layer,
   layerThreadPullRequestWorker,
   KeepAwake.layer,
   Layer.effectDiscard(

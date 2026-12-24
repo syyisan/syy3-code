@@ -981,21 +981,18 @@ export const make = Effect.gen(function* () {
   const readThreadContext = Effect.fnUntraced(
     function* (threadId: ThreadId | undefined) {
       if (threadId === undefined) return NO_THREAD_CONTEXT;
-      const { thread, runs, visibleTurnItems } = yield* threads.getThreadProjection(threadId);
+      const { thread, runs, visibleItems, history } =
+        yield* threads.getPullRequestThreadContext(threadId);
       const selected = selectHistory({
-        messages: visibleTurnItems.flatMap(
-          ({ item }) => historicalMessage(limitCommandOutput(item)) ?? [],
-        ),
+        messages: history.flatMap((item) => historicalMessage(limitCommandOutput(item)) ?? []),
         coverage: "Digest of the thread that made this change, oldest first.",
         budget: PR_THREAD_CONTEXT_BYTES,
       });
       // A thread can switch models mid-way, and a fork inherits its ancestors' history; credit
       // every model behind a turn still visible here. Ancestor runs are best-effort.
-      const visibleRunIds = new Set(visibleTurnItems.flatMap(({ item }) => item.runId ?? []));
+      const visibleRunIds = new Set(visibleItems.flatMap((item) => item.runId ?? []));
       const ancestorRuns = yield* Effect.forEach(
-        new Set(
-          visibleTurnItems.flatMap(({ item }) => (item.threadId === threadId ? [] : item.threadId)),
-        ),
+        new Set(visibleItems.flatMap((item) => (item.threadId === threadId ? [] : item.threadId))),
         (ancestorId) =>
           threads.getThreadRecords(ancestorId, ["runs"]).pipe(
             Effect.map((records) => records.runs),
@@ -1410,12 +1407,17 @@ export const make = Effect.gen(function* () {
         repository,
         ...pullRequestHostOptions(pullRequest.url),
       });
+      const originRemoteUrl = yield* readRemoteUrl(cwd, "origin");
       const remoteName = yield* gitCore.ensureRemote({
         cwd,
         preferredName: repository.split("/")[0] || "pull-request",
-        url: cloneUrls.url,
+        url: shouldPreferSshRemote(originRemoteUrl) ? cloneUrls.sshUrl : cloneUrls.url,
       });
-      return { ref, remoteName };
+      return {
+        ref,
+        remoteName,
+        ...(shouldPreferSshRemote(yield* readRemoteUrl(cwd, remoteName)) ? { cloneUrls } : {}),
+      };
     }
     if (ref === undefined || owner.kind !== provider.kind) {
       return yield* new GitManagerError({
@@ -1427,14 +1429,47 @@ export const make = Effect.gen(function* () {
     return { ref };
   });
 
+  // The checkout's own SSH access says nothing about the other forge's, so a head SSH cannot
+  // reach is read over HTTPS, which serves a public repository to anyone. Like clone and publish,
+  // the remote moves to HTTPS only when SSH was refused: offline or behind a VPN, it still works
+  // later, and an HTTPS remote could ask for a login on the next push.
+  const fetchChangeRequestHead = Effect.fn("GitManager.fetchChangeRequestHead")(function* <A, E, R>(
+    cwd: string,
+    pullRequest: { readonly number: number; readonly url: string },
+    fetch: (head: Omit<GitVcsDriver.GitFetchRefInput, "cwd">) => Effect.Effect<A, E, R>,
+  ) {
+    const head = yield* changeRequestHeadRef(cwd, pullRequest);
+    if (!("remoteName" in head)) return yield* fetch(head);
+    const { ref, remoteName, cloneUrls } = head;
+    if (cloneUrls === undefined) return yield* fetch({ ref, remoteName });
+    const switchToHttps = Effect.gen(function* () {
+      if ((yield* readRemoteUrl(cwd, remoteName)) !== cloneUrls.sshUrl) return;
+      yield* gitCore.execute({
+        operation: "GitManager.fetchChangeRequestHead.switchToHttps",
+        cwd,
+        args: ["remote", "set-url", remoteName, cloneUrls.url],
+        writesSharedConfig: true,
+      });
+    }).pipe(Effect.ignore({ log: true }));
+    return yield* fetch({ ref, remoteName, neverPrompts: true }).pipe(
+      Effect.catch((sshError) =>
+        fetch({ ref, remoteName: cloneUrls.url }).pipe(
+          Effect.mapError(() => sshError),
+          Effect.tap(() => (GitVcsDriver.isSshRejection(sshError) ? switchToHttps : Effect.void)),
+        ),
+      ),
+    );
+  });
+
   const fetchChangeRequestHeadIntoBranch = Effect.fn("GitManager.fetchChangeRequestHeadIntoBranch")(
     function* (
       cwd: string,
       pullRequest: { readonly number: number; readonly url: string },
       branch: string,
     ) {
-      const head = yield* changeRequestHeadRef(cwd, pullRequest);
-      yield* gitCore.fetchRefIntoBranch({ cwd, ...head, branch });
+      yield* fetchChangeRequestHead(cwd, pullRequest, (head) =>
+        gitCore.fetchRefIntoBranch({ cwd, ...head, branch }),
+      );
     },
   );
 
@@ -1541,8 +1576,8 @@ export const make = Effect.gen(function* () {
     localBranch: string,
   ) {
     const recordedHead = gitCore.resolveCommit({ cwd, revision: headSha }).pipe(Effect.option);
-    const fetchHeadRef = changeRequestHeadRef(cwd, pullRequest).pipe(
-      Effect.flatMap((head) => gitCore.fetchRefCommit({ cwd, ...head })),
+    const fetchHeadRef = fetchChangeRequestHead(cwd, pullRequest, (head) =>
+      gitCore.fetchRefCommit({ cwd, ...head }),
     );
     const fetchSourceBranch = Effect.gen(function* () {
       const repositoryNameWithOwner = resolveHeadRepositoryNameWithOwner(pullRequest);
@@ -4429,8 +4464,9 @@ export const make = Effect.gen(function* () {
         // head. The branch's upstream does not: configuring it is best-effort, so a branch cut
         // from `origin/main` whose head branch has since been deleted still resolves — and
         // following it would move the checkout onto main and call that the pull request.
-        const refreshed = yield* changeRequestHeadRef(worktreePath, pullRequest).pipe(
-          Effect.flatMap((head) => gitCore.fetchRefCommit({ cwd: worktreePath, ...head })),
+        const refreshed = yield* fetchChangeRequestHead(worktreePath, pullRequest, (head) =>
+          gitCore.fetchRefCommit({ cwd: worktreePath, ...head }),
+        ).pipe(
           // A host that publishes no head ref leaves a settled request on its recorded head,
           // since the source branch can move on after a merge, and an open one on the
           // remote-tracking branch, taken only where it is the head branch's own rather than
@@ -4558,8 +4594,9 @@ export const make = Effect.gen(function* () {
           pullRequestWithRemoteInfo,
           localPullRequestBranch,
         );
-        const target = yield* changeRequestHeadRef(cwd, pullRequest).pipe(
-          Effect.flatMap((head) => gitCore.fetchRefCommit({ cwd, ...head })),
+        const target = yield* fetchChangeRequestHead(cwd, pullRequest, (head) =>
+          gitCore.fetchRefCommit({ cwd, ...head }),
+        ).pipe(
           Effect.filterOrFail(
             (resolved) =>
               pullRequestSummary.headSha === undefined ||

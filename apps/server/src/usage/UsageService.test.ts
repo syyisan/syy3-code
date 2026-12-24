@@ -37,6 +37,7 @@ import * as Option from "effect/Option";
 import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import { HttpClient, HttpClientError } from "effect/http";
 
@@ -3234,6 +3235,70 @@ describe("UsageService", () => {
         assert.strictEqual(source(yield* saved.readSummary(WINDOW)).malformedRecords, 1);
       }).pipe(Effect.provide(layerService({ prefix: "usage-window-diagnostics", home, settings })));
     }),
+  );
+
+  it.effect("parses each cold transcript once across overlapping windows", () =>
+    Effect.gen(function* () {
+      const { transcript, settings, home } = yield* setup;
+      const paths = Array.from({ length: 12 }, (_, i) =>
+        NodePath.join(NodePath.dirname(transcript), `session-${i}.jsonl`),
+      );
+      yield* Effect.forEach(paths, (file, i) =>
+        Effect.promise(() =>
+          NodeFSP.writeFile(file, claudeLine(i, i + 1, "claude-fable-5", `session-${i % 5}`)),
+        ),
+      );
+      const windows = ["2026-07-01", "2026-07-20", "2026-07-31"].map(
+        (sinceDay): UsageSummaryInput => ({ ...WINDOW, sinceDay: UsageDay.make(sinceDay) }),
+      );
+      const serviceLayer = (prefix: string) =>
+        layerService({ prefix, home, settings, ratesDocument: COPY_RATES });
+      const sequential = yield* Effect.gen(function* () {
+        const service = yield* UsageService.make;
+        return yield* Effect.forEach(windows, (input) => service.readSummary(input));
+      }).pipe(Effect.provide(serviceLayer("overlap-sequential")));
+
+      const parsedFiles: unknown[] = [];
+      const parseTracer = Tracer.make({
+        span(options) {
+          const span = new Tracer.NativeSpan(options);
+          const end = span.end.bind(span);
+          span.end = (endTime, exit) => {
+            end(endTime, exit);
+            if (options.name === "UsageService.scanTranscriptDir") {
+              const parsed = span.attributes.get("usage.files_parsed");
+              if (parsed !== undefined) parsedFiles.push(parsed);
+            }
+          };
+          return span;
+        },
+      });
+      const overlapping = yield* Effect.gen(function* () {
+        const service = yield* UsageService.make;
+        return yield* Effect.forEach(windows, (input) => service.readSummary(input), {
+          concurrency: "unbounded",
+        });
+      }).pipe(Effect.withTracer(parseTracer), Effect.provide(serviceLayer("overlap-concurrent")));
+
+      // Each window scans the same 12 cold transcripts; only one scan parses each.
+      assert.strictEqual(
+        parsedFiles.reduce((sum: number, count) => sum + Number(count), 0),
+        paths.length,
+      );
+      for (const [index, summary] of overlapping.entries()) {
+        assert.strictEqual(totalOutputTokens(summary), 78);
+        assert.deepStrictEqual(summary.buckets, sequential[index]!.buckets);
+        // Each service has its own state directory, which some fingerprints name.
+        const withoutFingerprint = (source: (typeof summary.sources)[number]) => ({
+          ...source,
+          fingerprint: null,
+        });
+        assert.deepStrictEqual(
+          summary.sources.map(withoutFingerprint),
+          sequential[index]!.sources.map(withoutFingerprint),
+        );
+      }
+    }).pipe(Effect.scoped),
   );
 
   it.effect(

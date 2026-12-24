@@ -1,3 +1,4 @@
+import { backgroundWorkStoppedMessage } from "@t3tools/shared/backgroundWorkStopped";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -62,6 +63,7 @@ import {
   awaitingProviderThreadId,
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
+  cancelledWorkName,
   latestStartedRun,
   mergeRestartCancelledBackgroundWork,
 } from "./RestartBackgroundNote.ts";
@@ -253,7 +255,9 @@ export interface ProviderSessionManagerV2Shape {
     readonly initialProviderItemIdentityVersion?: 2;
   }) => Effect.Effect<
     ProviderAdapter.ProviderAdapterV2SessionRuntime,
-    ProviderSessionManagerV2Error
+    ProviderSessionManagerV2Error,
+    // Until it closes, another thread's open keeps this process, even after an outside update.
+    Scope.Scope
   >;
   readonly get: (
     providerSessionId: ProviderSessionId,
@@ -286,6 +290,8 @@ export interface ProviderSessionManagerV2Shape {
     readonly threadId: ThreadId;
     readonly detail?: string;
     readonly revokeMcpCredential?: boolean;
+    /** Tells the user which background work ends with the session, without waking the agent. */
+    readonly reportStoppedWork?: boolean;
     readonly handoffProviderThread?: OrchestrationV2ProviderThread;
   }) => Effect.Effect<void, ProviderSessionManagerV2Error>;
   /**
@@ -371,6 +377,8 @@ interface LiveSessionEntry {
   readonly pinnedSinceMs: number | null;
   /** Keyed by native thread: a fresh session leaves the replaced one to unload on its own timer. */
   readonly idleThreadUnloads: ReadonlyMap<ProviderThreadId, IdleThreadUnload>;
+  /** Scopes of the starts and rollbacks using this session, which do not count as busy turns. */
+  readonly openScopes: Set<Scope.Scope>;
 }
 
 interface IdleThreadUnload {
@@ -1165,7 +1173,10 @@ export const layerWithOptions = (
           readonly entry: LiveSessionEntry;
           readonly reason: ProviderSessionReleaseReason;
           readonly detachedThreadId?: ThreadId;
+          readonly reportStoppedWork?: boolean;
         }) {
+          const recordsLostWork =
+            input.reason === "runtime_error" || input.reportStoppedWork === true;
           if (
             input.reason === "server_shutdown" ||
             input.entry.runtime.backgroundTasksEndWithProcess !== true
@@ -1183,15 +1194,14 @@ export const layerWithOptions = (
             );
             // Read before subscribers fail: a run's consumer may end this work first.
             const openItems =
-              input.reason === "runtime_error" && sessionThreads.length > 0
+              recordsLostWork && sessionThreads.length > 0
                 ? (yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
                     turnItemTypes: lostWorkItemTypes,
                     turnItemStatuses: activeTurnItemStatuses,
                   })).turnItems
                 : [];
             for (const providerThread of sessionThreads) {
-              const noteLostWork =
-                input.reason === "runtime_error" && providerThread.ownerNodeId === null;
+              const noteLostWork = recordsLostWork && providerThread.ownerNodeId === null;
               released.push({
                 threadId,
                 providerSessionId,
@@ -1431,12 +1441,15 @@ export const layerWithOptions = (
 
       // Like restart recovery: an unexpected exit records the work it cancelled on the run that
       // started it and wakes that run, so the agent restarts awaited work instead of waiting on it.
+      // Work the user's own new conversation ended is recorded too, but shown to the user instead:
+      // a wake would take turns outside that conversation.
       const writeReleasedWorkNote = Effect.fn("ProviderSessionManager.writeReleasedWorkNote")(
         function* (
           released: Pick<
             ReleasedProviderThread,
             "threadId" | "providerSessionId" | "providerThreadId" | "lostTasks" | "lostItems"
           >,
+          tellUser = false,
         ) {
           const { threadId, providerSessionId, lostTasks, lostItems } = released;
           if (lostTasks.length === 0 && lostItems.length === 0) return;
@@ -1488,6 +1501,42 @@ export const layerWithOptions = (
                 ),
               },
             });
+            if (tellUser) {
+              events.push({
+                id: yield* idAllocator.allocate.event({ threadId, providerSessionId }),
+                type: "turn-item.updated",
+                threadId,
+                runId: run.id,
+                providerInstanceId: run.providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  id: idAllocator.derive.runSignalTurnItem({
+                    runId: run.id,
+                    signal: "background-work-stopped",
+                  }),
+                  threadId,
+                  runId: run.id,
+                  nodeId: run.rootNodeId,
+                  providerThreadId: run.providerThreadId,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  // EventSink allocates the real position, after the run's existing items.
+                  ordinal: 0,
+                  type: "system_notice",
+                  status: "completed",
+                  title: "Background work stopped",
+                  message: backgroundWorkStoppedMessage(
+                    mergeRestartCancelledBackgroundWork(work).map(cancelledWorkName),
+                  ),
+                  level: "warning",
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                },
+              });
+              continue;
+            }
             effects.push({
               id: `effect:restart-continuation:${run.id}`,
               commandId: CommandId.make(`command:provider-exit-continuation:${run.id}`),
@@ -1506,6 +1555,7 @@ export const layerWithOptions = (
       const writeReleasedBackgroundWorkEvents = (
         released: ReadonlyArray<ReleasedProviderThread>,
         releasedAt: DateTime.Utc,
+        reportStoppedWork: boolean,
       ) =>
         Effect.forEach(
           released,
@@ -1513,7 +1563,7 @@ export const layerWithOptions = (
             writeReleasedRosterEvents(providerThread).pipe(
               Effect.andThen(writeReleasedToolCallEvents(providerThread, releasedAt)),
               Effect.andThen(writeReleasedSubagentEvents(providerThread, releasedAt)),
-              Effect.andThen(writeReleasedWorkNote(providerThread)),
+              Effect.andThen(writeReleasedWorkNote(providerThread, reportStoppedWork)),
             ),
           { discard: true },
         );
@@ -1525,6 +1575,7 @@ export const layerWithOptions = (
         readonly releasedProviderThreads: ReadonlyArray<ReleasedProviderThread>;
         readonly releasedAt: DateTime.Utc;
         readonly detachedThreadId?: ThreadId;
+        readonly reportStoppedWork?: boolean;
       }) =>
         Effect.all(
           [
@@ -1535,7 +1586,11 @@ export const layerWithOptions = (
               ),
             ),
             Effect.exit(
-              writeReleasedBackgroundWorkEvents(input.releasedProviderThreads, input.releasedAt),
+              writeReleasedBackgroundWorkEvents(
+                input.releasedProviderThreads,
+                input.releasedAt,
+                input.reportStoppedWork === true,
+              ),
             ),
           ],
           { concurrency: 1 },
@@ -1687,6 +1742,7 @@ export const layerWithOptions = (
         readonly reason: ProviderSessionReleaseReason;
         readonly detail?: string;
         readonly detachedThreadId?: ThreadId;
+        readonly reportStoppedWork?: boolean;
         readonly cancelIdleFiber?: boolean;
         readonly onlyIfIdleGeneration?: number;
         readonly keepIfBusyOtherThan?: OwnBusyTurns;
@@ -1702,10 +1758,14 @@ export const layerWithOptions = (
               // @effect-diagnostics-next-line effectFnOpportunity:off
               onSome: (entry) =>
                 Effect.gen(function* () {
-                  const detachedThread =
-                    input.detachedThreadId === undefined
+                  const detachedThread = {
+                    ...(input.detachedThreadId === undefined
                       ? {}
-                      : { detachedThreadId: input.detachedThreadId };
+                      : { detachedThreadId: input.detachedThreadId }),
+                    ...(input.reportStoppedWork === undefined
+                      ? {}
+                      : { reportStoppedWork: input.reportStoppedWork }),
+                  };
                   const releasedProviderThreads = yield* readReleasedProviderThreads({
                     entry,
                     reason: input.reason,
@@ -1801,6 +1861,8 @@ export const layerWithOptions = (
         function* (input: {
           readonly providerSessionId: ProviderSessionId;
           readonly generation: number;
+          /** For a caller that waits: keeps a session with pending work instead of checking again. */
+          readonly keepIfPending?: true;
         }): Effect.fn.Return<void> {
           const current = yield* Ref.get(sessions);
           const key = sessionKey(input.providerSessionId);
@@ -1818,7 +1880,7 @@ export const layerWithOptions = (
             probedRuntime.hasPendingBackgroundWork === undefined
               ? false
               : yield* probedRuntime.hasPendingBackgroundWork.pipe(
-                  Effect.catchCause(() => Effect.succeed(false)),
+                  Effect.catchCause(() => Effect.succeed(input.keepIfPending === true)),
                 );
           // Closing a session stops its agent scope and descendant tracker, which would kill a
           // dev server the agent started while its thread is still active.
@@ -1837,6 +1899,7 @@ export const layerWithOptions = (
               ),
             );
           if (hasPendingWork) {
+            if (input.keepIfPending === true) return;
             const now = yield* Clock.currentTimeMillis;
             const pinnedSinceMs = entry.pinnedSinceMs ?? now;
             // Closing the process would kill work that ends with it (or a listening agent dev server),
@@ -1889,10 +1952,14 @@ export const layerWithOptions = (
             { discard: true },
           );
           // Adapter probes yield; guard busyTurns and idleGeneration atomically when removing the entry.
-          yield* releaseEntry({
+          // Once the entry is gone only this release can end its process, so it outlives a caller
+          // that is stopped; the caller itself stops without waiting for the process to close.
+          const release = yield* releaseEntry({
             providerSessionId: input.providerSessionId,
             reason: "idle_timeout",
-            cancelIdleFiber: false,
+            // The idle timer is the caller unless another start asked; left alone, it could later
+            // release the session that replaces this one.
+            cancelIdleFiber: input.keepIfPending === true,
             onlyIfIdleGeneration: input.generation,
           }).pipe(
             Effect.catchCause((cause) =>
@@ -1901,7 +1968,10 @@ export const layerWithOptions = (
                 cause,
               }),
             ),
+            Effect.uninterruptible,
+            Effect.forkIn(layerScope),
           );
+          yield* Fiber.join(release);
         },
       );
 
@@ -3467,6 +3537,12 @@ export const layerWithOptions = (
           sessionOpen.withLock(
             input.providerSessionId,
             Effect.gen(function* () {
+              const openScope = yield* Effect.scope;
+              const holdOpen = ({ openScopes }: LiveSessionEntry) =>
+                Effect.acquireRelease(
+                  Effect.sync(() => openScopes.add(openScope)),
+                  () => Effect.sync(() => openScopes.delete(openScope)),
+                );
               const cwd = input.runtimePolicy.cwd;
               if (cwd !== null) {
                 const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(
@@ -3484,6 +3560,21 @@ export const layerWithOptions = (
               const live = (yield* Ref.get(sessions)).get(key);
               if (live !== undefined) yield* releaseForLinkedEnvironments(live);
               let existing = (yield* Ref.get(sessions)).get(key);
+              if (existing?.runtime.programReplaced && (yield* existing.runtime.programReplaced)) {
+                // Read again: a turn or activity can have changed the entry during the file check.
+                const latest = (yield* Ref.get(sessions)).get(key);
+                const openedElsewhere = [...(latest?.openScopes ?? [])].some(
+                  (scope) => scope !== openScope,
+                );
+                if (latest !== undefined && !openedElsewhere) {
+                  yield* releaseIfStillIdle({
+                    providerSessionId: input.providerSessionId,
+                    generation: latest.idleGeneration,
+                    keepIfPending: true,
+                  });
+                }
+                existing = (yield* Ref.get(sessions)).get(key);
+              }
               // An exclusive runtime can capture its launch directory for later native restarts.
               // Shared sessions may legitimately serve threads in different directories.
               if (
@@ -3555,7 +3646,10 @@ export const layerWithOptions = (
                 });
                 yield* touchActivity(input.providerSessionId);
                 const live = (yield* Ref.get(sessions)).get(key);
-                if (live?.runtime === existing.runtime) return existing.exposedRuntime;
+                if (live?.runtime === existing.runtime) {
+                  yield* holdOpen(live);
+                  return existing.exposedRuntime;
+                }
                 // Released before the attach could hold it: open a fresh session instead.
               }
 
@@ -3671,6 +3765,7 @@ export const layerWithOptions = (
                 idleFiber: null,
                 pinnedSinceMs: null,
                 idleThreadUnloads: new Map(),
+                openScopes: new Set(),
               };
               // Publish the entry and its generation in one step, so an interruption cannot leave a
               // live replacement whose release still looks stale.
@@ -3709,6 +3804,7 @@ export const layerWithOptions = (
               );
               yield* startEventPump(entry, sessionClosed);
               yield* scheduleIdleRelease(input.providerSessionId);
+              yield* holdOpen(entry);
               return exposedRuntime;
             }),
           ),
@@ -4008,6 +4104,9 @@ export const layerWithOptions = (
                 providerSessionId: input.providerSessionId,
                 reason: "manual_shutdown",
                 ...(input.detail === undefined ? {} : { detail: input.detail }),
+                ...(input.reportStoppedWork === undefined
+                  ? {}
+                  : { reportStoppedWork: input.reportStoppedWork }),
                 detachedThreadId: input.threadId,
               });
               return;

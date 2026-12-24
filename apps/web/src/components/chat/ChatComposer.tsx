@@ -2195,7 +2195,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           readStoredText: () => readComposerDraftPrompt(composerDraftTarget),
           commitStoredText: (text) => {
             const live = resolveLiveComposerDraftTarget(composerDraftTarget);
-            if (live !== null) setComposerDraftPrompt(live, text);
+            if (live === null) return false;
+            setComposerDraftPrompt(live, text);
+            return true;
           },
           // The route, not the draft target: a queued-message edit has a draft id but no route.
           open: () =>
@@ -2222,7 +2224,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     },
     commitDraft: (text, selection) => {
       const snapshot = readComposerSnapshot();
-      applyPromptReplacement(0, snapshot.value.length, text, {
+      return applyPromptReplacement(0, snapshot.value.length, text, {
         expectedText: snapshot.value,
         selectionAfterReplace: selection,
         focusEditorAfterReplace: false,

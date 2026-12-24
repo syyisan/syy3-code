@@ -6,5 +6,6 @@ import { SnapShotCopyButton } from "./SnapShotAttachmentDetails";
 it("names the snapshot copy button Copied once the snapshot is copied", async () => {
   await using screen = await render(<SnapShotCopyButton onCopy={async () => undefined} />);
   await screen.getByRole("button", { name: "Copy snapshot" }).click();
-  await expect.element(screen.getByRole("button", { name: "Copied" })).toBeVisible();
+  // Losing focus here would keep a screen reader from reading the new name.
+  await expect.element(screen.getByRole("button", { name: "Copied" })).toHaveFocus();
 });

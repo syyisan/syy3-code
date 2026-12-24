@@ -111,6 +111,7 @@ import { PullRequestConversationGhost } from "./PullRequestGhosts";
 import { sectionCollapseAnchorScrollTop } from "./pullRequestSummaryScroll.logic";
 
 import { changeRequestTermKind } from "./changeRequestTerm";
+import { ScopedViewState, useRetainedViewState } from "~/lib/scopedViewState";
 
 function reviewerKey(login: string): string {
   return login.toLowerCase();
@@ -475,7 +476,7 @@ interface SummaryView {
   readonly scrollTop: number;
 }
 // Session-only: switching right-panel tabs unmounts the Summary, which comes back as it was left.
-const summaryViewByScopeKey = new Map<string, SummaryView>();
+const summaryViewByScopeKey = new ScopedViewState<SummaryView>();
 
 const COMMENT_FILTER_STORAGE_KEY = "t3code:pull-request-comment-filter:v1";
 const CommentFilterSchema = Schema.Struct({ bots: Schema.Boolean, resolved: Schema.Boolean });
@@ -531,6 +532,7 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
     requestedFixCheckLabel ?? gt("Fix", { $context: "verb, fix a review finding" });
   const terminology = sourceControlClients.get(detail.provider).changeRequest;
   const viewKey = `${environmentId}:${detail.url}`;
+  useRetainedViewState(summaryViewByScopeKey, viewKey);
   const rememberView = (patch: Partial<SummaryView>) => {
     const view = summaryViewByScopeKey.get(viewKey) ?? {
       order: "newest",

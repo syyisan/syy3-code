@@ -69,7 +69,9 @@ function createHarness(
     releaseRecording: async () => undefined,
     deleteRecording: (uri) => deleted.push(uri),
     readDraft: () => currentDraft,
-    commitDraft: (text, selection) => commits.push({ text, selection }),
+    commitDraft: (text, selection) => {
+      commits.push({ text, selection });
+    },
     onStateChange: vi.fn(),
     ...overrides,
   };
@@ -745,6 +747,16 @@ describe("VoiceInputController", () => {
     await next.controller.start();
     expect(next.controller.currentState.phase).toBe("recording");
     await next.controller.interruptRecording();
+  });
+
+  it("reports a transcript the draft refused instead of finishing as if it was added", async () => {
+    const harness = createHarness({ commitDraft: () => false });
+    await harness.controller.start();
+    await harness.controller.stop();
+    expect(harness.controller.currentState).toMatchObject({
+      phase: "error",
+      errorCode: "draft-changed",
+    });
   });
 
   it("ignores a late transcript after the draft owner changes", async () => {

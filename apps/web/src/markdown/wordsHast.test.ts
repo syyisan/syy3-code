@@ -1,6 +1,7 @@
 import type { Element, Root } from "hast";
 import { toHtml } from "hast-util-to-html";
 import { describe, expect, it } from "vite-plus/test";
+import { isMarkdownFileLinkLabel } from "@t3tools/shared/markdownLinks";
 
 import {
   codexDirectiveSources,
@@ -612,6 +613,18 @@ describe("wordsHast", () => {
     }
   });
 
+  it("resolves an issue's GitLab uploads on its project and still typesets its math", () => {
+    const upload = `/uploads/${"0".repeat(32)}/shot.png`;
+    const html = wordsHtml(`![shot](${upload}) \\(x^2\\)`, {
+      math: true,
+      extensions: {
+        mediaPage: { provider: "gitlab", url: "https://gitlab.example.com/group/app/-/issues/3" },
+      },
+    });
+    expect(html).toContain(`src="https://gitlab.example.com/group/app${upload}"`);
+    expect(html).toContain("<svg ");
+  });
+
   it("keeps control bytes, blank lines, unclosed blocks, shell vars, and table dollars intact in math", () => {
     const options = { ...ASSISTANT, math: true };
     expect(toHtml(wordsHast("Pasted: $a\u001bb + c$", options))).toContain("<svg ");
@@ -752,6 +765,24 @@ describe("wordsHast", () => {
     );
     expect(html).not.toMatch(/onload|javascript|position|<a |<script/);
     expect(html).toContain('aria-label="y"');
+  });
+
+  // Upstream's composer writes mentions this way, so adopted threads hold them.
+  it.each([
+    ["[&#91;TODO&#93;.md](notes/%5BTODO%5D.md)", "[TODO].md"],
+    [String.raw`[\~\~draft\~\~.md](./notes/~~draft~~.md)`, "~~draft~~.md"],
+    [String.raw`[\&#91;lit\&#93;.md](./notes/%26%2391;lit%26%2393;.md)`, "&#91;lit&#93;.md"],
+  ])("renders the received file mention %s with literal basename %s", (markdown, basename) => {
+    const tree = wordsHast(markdown, {
+      ...ASSISTANT,
+      math: true,
+      extensions: { userMessage: true },
+    });
+    const paragraph = tree.children[0] as Element;
+    const anchor = paragraph.children[0] as Element;
+    expect(anchor.tagName).toBe("a");
+    expect(anchor.children).toEqual([{ type: "text", value: basename }]);
+    expect(isMarkdownFileLinkLabel(basename, String(anchor.properties.href))).toBe(true);
   });
 
   it("supports chunked footnote modes (omit, omit-seeded, only)", () => {

@@ -47,6 +47,7 @@ import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
+import { historicalMessage, limitCommandOutput } from "@t3tools/provider-core/server/handoffBudget";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 
@@ -2400,6 +2401,43 @@ it.effect("SQL shells use the latest subagent owner for duplicate provider-threa
   }).pipe(Effect.provide(layerTest)),
 );
 
+const createPlainThread = Effect.fn("createPlainThread")(function* (
+  suffix: string,
+  threadId: ThreadId,
+  at: DateTime.Utc,
+) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  yield* store.apply({
+    id: EventId.make(`event:${suffix}:create`),
+    type: "thread.created",
+    threadId,
+    occurredAt: at,
+    payload: {
+      createdBy: "user",
+      creationSource: "web",
+      id: threadId,
+      projectId: ProjectId.make(`project:${suffix}`),
+      title: "Plain thread",
+      providerInstanceId,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      activeProviderThreadId: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      forkedFrom: null,
+      createdAt: at,
+      updatedAt: at,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      lastVisitedAt: null,
+      deletedAt: null,
+    },
+  });
+});
+
 const addOrphanedRecoveryCandidate = Effect.fn("addOrphanedRecoveryCandidate")(function* (
   suffix: string,
 ) {
@@ -2905,6 +2943,35 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
     (yield* store.getThreadRecords(threadId, ["providerThreads"])).providerThreads,
     subagents.length,
   );
+  // A dispatch narrows to recent runs and still drops their settled tasks' nodes.
+  const dispatchTrace = traceSqlStatements();
+  const dispatchRecords = yield* store
+    .getThreadRecords(threadId, ["nodes", "subagents", "providerThreads"], {
+      omitSettledLeafNodes: true,
+      omitSettledSubagents: true,
+      omitSettledSubagentRecords: true,
+      recentCommandRuns: { keepRunIds: [settledRun.id] },
+    })
+    .pipe(Effect.withTracer(dispatchTrace.tracer));
+  assert.deepEqual(
+    dispatchRecords.nodes
+      .flatMap((node) => (node.kind === "subagent" ? [node.id.split(":").at(-1)] : []))
+      .toSorted(),
+    [...kept, "settled-subagent"],
+  );
+  // No read of a dispatch walks every task of the thread.
+  for (const table of ["nodes", "subagents", "provider_threads"]) {
+    const query = dispatchTrace.statements.find((statement) =>
+      statement.includes(`FROM orchestration_v2_projection_${table}`),
+    );
+    assert.isDefined(query);
+    const walks = (yield* sql.unsafe<{ readonly detail: string }>(
+      `EXPLAIN QUERY PLAN ${query}`,
+    )).filter((row) =>
+      /subagents_\w+ \(thread_id=\?\)|SCAN \w*(subagent|task|settled)/.test(row.detail),
+    );
+    assert.deepEqual(walks, [], table);
+  }
   // Both reads stay inside their indexes: no scan of the thread's nodes or provider threads.
   // A dispatcher's statistics: the mostly NULL owner and session indexes match every row.
   yield* sql`ANALYZE orchestration_v2_projection_provider_threads`;
@@ -2918,6 +2985,11 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
     yield* sql`INSERT INTO sqlite_stat1 VALUES ('orchestration_v2_projection_provider_threads', ${index}, ${stat})`;
   }
   yield* sql`ANALYZE sqlite_schema`;
+  const unsettledTaskSeeks = [
+    "subagents_settled_idx (thread_id=? AND status=?)",
+    "subagents_settled_idx (thread_id=? AND status=? AND completion_delivery_state=?)",
+    "subagents_settled_idx (thread_id=? AND status=? AND completion_delivery_state=? AND run_id=?)",
+  ];
   for (const [table, seeks] of [
     [
       "nodes",
@@ -2925,8 +2997,7 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
         "SEARCH node USING INTEGER PRIMARY KEY",
         "SEARCH settled USING COVERING INDEX",
         "SEARCH settled_node USING COVERING INDEX",
-        "subagents_settled_idx (thread_id=?)",
-        "SEARCH run USING COVERING INDEX orchestration_v2_projection_runs_run_status_idx",
+        ...unsettledTaskSeeks,
       ],
     ],
     [
@@ -2934,7 +3005,7 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
       [
         "SEARCH orchestration_v2_projection_provider_threads USING INTEGER PRIMARY KEY",
         "provider_threads_session_idx (provider_session_id=?)",
-        "SEARCH run USING COVERING INDEX orchestration_v2_projection_runs_run_status_idx",
+        ...unsettledTaskSeeks,
       ],
     ],
   ] as const) {
@@ -2947,6 +3018,7 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
       .join("\n");
     for (const seek of seeks) assert.include(plan, seek);
     assert.notInclude(plan, `SCAN orchestration_v2_projection_${table}`);
+    assert.notInclude(plan, "subagents_settled_idx (thread_id=?)");
   }
   const subagentNames = (records: {
     readonly subagents: ReadonlyArray<{ readonly title: string | null }>;
@@ -7842,7 +7914,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const nowIso = DateTime.formatIso(now);
       const threadId = ThreadId.make("thread:paged-scrollback");
       const runId = RunId.make("run:paged-scrollback");
-      const itemCount = 1_200;
+      const itemCount = 2_100;
       yield* projectionStore.apply({
         id: EventId.make("event:paged-scrollback:thread"),
         type: "thread.created",
@@ -7983,6 +8055,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       }
       assert.strictEqual(new Set(timelineIds).size, itemCount);
       assert.isAtLeast(timelinePages, 4);
+
+      for (const index of [0, 1, itemCount - 2, itemCount - 1]) {
+        const page = yield* projectionStore.getTimelinePage(threadId, {
+          view: "activity",
+          itemId: TurnItemId.make(timelineIds[index]!),
+          limit: 1,
+        });
+        assert.strictEqual(page.items[0]?.position, index);
+      }
 
       assert.isAtMost(
         wholeThreadReads(history.statements),
@@ -13275,6 +13356,20 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         limit: expectedNestedIds.length + 1,
       });
       assert.deepEqual(nestedForward.items, fullNested.visibleTurnItems);
+      const prContext = yield* projectionStore.getPullRequestThreadContext(nestedThreadId);
+      const digest = (items: ReadonlyArray<OrchestrationV2TurnItem>) =>
+        items.flatMap((item) => historicalMessage(limitCommandOutput(item)) ?? []);
+      assert.deepEqual(
+        digest(prContext.history),
+        digest(fullNested.visibleTurnItems.map(({ item }) => item)),
+      );
+      assert.deepEqual(
+        prContext.visibleItems,
+        fullNested.visibleTurnItems.map(({ item }) => ({
+          threadId: item.threadId,
+          runId: item.runId,
+        })),
+      );
       const messagePage = yield* projectionStore.getTimelinePage(nestedThreadId, {
         view: "messages",
         limit: 2,
@@ -14218,5 +14313,121 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         }
       }
     }),
+  );
+
+  it.effect("threadTouch writes only updated_at and thread readers overlay it", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread:column-only-touch");
+      const createdAt = DateTime.makeUnsafe("2026-12-01T00:00:00.000Z");
+      const touchedAt = DateTime.makeUnsafe("2026-12-01T00:05:00.000Z");
+      yield* createPlainThread("column-only-touch", threadId, createdAt);
+      const [before] = yield* sql<{ readonly payload_json: string }>`
+        SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+      `;
+      const runId = RunId.make("run:column-only-touch");
+      yield* store.apply({
+        id: EventId.make("event:column-only-touch:run"),
+        type: "run.created",
+        threadId,
+        runId,
+        occurredAt: touchedAt,
+        payload: {
+          id: runId,
+          threadId,
+          ordinal: 1,
+          providerInstanceId,
+          modelSelection,
+          providerThreadId: null,
+          userMessageId: MessageId.make("message:column-only-touch"),
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "queued",
+          requestedAt: touchedAt,
+          startedAt: null,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+      const [after] = yield* sql<{ readonly updated_at: string; readonly payload_json: string }>`
+        SELECT updated_at, payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+      `;
+      const touchedIso = DateTime.formatIso(touchedAt);
+      assert.strictEqual(after?.updated_at, touchedIso);
+      assert.strictEqual(after?.payload_json, before?.payload_json);
+      assert.strictEqual(
+        DateTime.formatIso((yield* store.getThread(threadId)).updatedAt),
+        touchedIso,
+      );
+      assert.strictEqual(
+        DateTime.formatIso(
+          (yield* store.getShellSnapshot({ threadIds: [threadId] })).threads[0]!.updatedAt,
+        ),
+        touchedIso,
+      );
+      assert.strictEqual(
+        DateTime.formatIso(
+          (yield* store.getPullRequestSnapshot({ threadId })).threads[0]!.updatedAt,
+        ),
+        touchedIso,
+      );
+    }),
+  );
+
+  it.effect(
+    "scoped FTS thread triggers skip updated_at touches while tracking archive and delete",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const sql = yield* SqlClient.SqlClient;
+        const threadId = ThreadId.make("thread:scoped-fts-triggers");
+        const createdAt = DateTime.makeUnsafe("2026-12-01T00:00:00.000Z");
+        yield* createPlainThread("scoped-fts-triggers", threadId, createdAt);
+        yield* store.apply({
+          id: EventId.make("event:scoped-fts-triggers:message"),
+          type: "message.updated",
+          threadId,
+          occurredAt: createdAt,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id: MessageId.make("message:scoped-fts-triggers"),
+            threadId,
+            runId: null,
+            nodeId: null,
+            role: "user",
+            text: "needle 東京検索",
+            attachments: [],
+            streaming: false,
+            createdAt,
+            updatedAt: createdAt,
+          },
+        });
+        const touchExplain = yield* sql<{ readonly opcode: string }>`
+        EXPLAIN UPDATE orchestration_v2_projection_threads
+        SET updated_at = '2026-12-01T00:05:00.000Z' WHERE thread_id = ${threadId}
+      `;
+        assert.strictEqual(touchExplain.filter((row) => row.opcode === "Program").length, 0);
+        const countFts = Effect.gen(function* () {
+          const [trigram] = yield* sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS count FROM orchestration_v2_message_search
+          WHERE rowid IN (SELECT rowid FROM orchestration_v2_projection_messages WHERE thread_id = ${threadId})
+        `;
+          const [cjk] = yield* sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS count FROM orchestration_v2_message_cjk_search
+          WHERE rowid IN (SELECT rowid FROM orchestration_v2_projection_messages WHERE thread_id = ${threadId})
+        `;
+          return [trigram?.count ?? 0, cjk?.count ?? 0] as const;
+        });
+        assert.deepStrictEqual(yield* countFts, [1, 1]);
+        yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = '2026-12-01T00:06:00.000Z' WHERE thread_id = ${threadId}`;
+        assert.deepStrictEqual(yield* countFts, [0, 0]);
+        yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = NULL WHERE thread_id = ${threadId}`;
+        assert.deepStrictEqual(yield* countFts, [1, 1]);
+        yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-12-01T00:07:00.000Z' WHERE thread_id = ${threadId}`;
+        assert.deepStrictEqual(yield* countFts, [0, 0]);
+      }),
   );
 });

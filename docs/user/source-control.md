@@ -272,6 +272,11 @@ Press **Escape** before releasing to cancel. Failed closes stay in the list so y
 
 GitHub, GitLab, and Azure DevOps support auto-merge while checks are outstanding. GitHub also
 supports approving waiting fork workflows and opening a revert pull request for a merged change.
+In a GitLab project with merge trains, merging or turning on auto-merge puts the merge request on
+the train instead of merging it at once. Merging is refused while the merge request is not ready for
+the train; turn on auto-merge to have it join when it is. Turn off auto-merge to take it off again.
+Joining a train needs GitLab 15.6 or later. If agent credits would have to be removed from the
+commit message, the merge is refused, because a merge train cannot change it.
 
 Pull request sharing is off by default. In Settings → Environments → Pull request sharing (Pull
 request routing under Environments on mobile), choose **Read PRs** or **Read and act** for each
@@ -392,7 +397,8 @@ the thread is active, the server checks the pull request every two minutes and w
 check fails or waits for a maintainer's approval, the required checks pass, the other checks finish after a failure, someone else comments or reviews, or the branch starts to
 conflict. On github.com it also wakes the agent, with GitHub's reason, when the merge queue drops
 the pull request without merging it. Threads in a project that watch the same pull request share one check. On hosts such as Forgejo that
-offer separate check results but no live updates, running checks are also read every 30 seconds. On GitHub, a check
+offer separate check results but no live updates, running checks are also read every 30 seconds. When nothing has changed for two hours, those reads
+become less frequent, so the agent can learn of a result up to 10 minutes late. On GitHub, a check
 first asks whether anything changed and reads the pull request only when it did, which keeps
 watching inside GitHub's rate limit. Comments from your own account do not wake it. When the pull
 request merges or closes, watching ends, and the agent is woken once unless it merged or closed the

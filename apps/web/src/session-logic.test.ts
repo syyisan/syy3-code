@@ -1,5 +1,5 @@
 import { DEFAULT_LOCALE } from "./i18n/locales";
-import { type MessageResolver, setActiveLocale } from "./i18n/messages";
+import { m, type MessageResolver, setActiveLocale } from "./i18n/messages";
 import {
   MessageId,
   RuntimeRequestId,
@@ -25,6 +25,9 @@ import {
 import type { ThreadRuntimeSummary } from "@t3tools/client-runtime/state/shell";
 import { deriveMessagesTimelineRows } from "./components/chat/MessagesTimeline.logic";
 import * as DateTime from "effect/DateTime";
+import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
+import { backgroundWorkStoppedMessage } from "@t3tools/shared/backgroundWorkStopped";
+import { mcpServersLeftOutMessage } from "@t3tools/shared/mcpServersLeftOut";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -1011,6 +1014,42 @@ describe("V2 session presentation", () => {
     ).toBe(true);
   });
 
+  it.each([
+    ["a Codex update", CODEX_UPDATED_NOTICE],
+    ["Claude starting without MCP servers", mcpServersLeftOutMessage(["tracker"])],
+    ["background work a new conversation stopped", backgroundWorkStoppedMessage(["dev server"])],
+  ])("translates the notice for %s", (_case, message) => {
+    const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
+    const threadId = ThreadId.make("thread-notice");
+    const item = {
+      id: TurnItemId.make("item-notice"),
+      threadId,
+      runId: RunId.make("run-notice"),
+      nodeId: NodeId.make("node-notice"),
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 0,
+      type: "system_notice" as const,
+      status: "completed" as const,
+      title: "Notice",
+      message,
+      level: "warning" as const,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    } satisfies OrchestrationV2TurnItem;
+    const [entry] = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: [
+        { position: 0, visibility: "local", sourceThreadId: threadId, sourceItemId: item.id, item },
+      ],
+      optimisticMessages: [],
+      resolve: (() => "translated") as MessageResolver,
+    });
+    expect(entry?.kind === "work" ? entry.entry.label : undefined).toBe("translated");
+  });
+
   it("uses projected plan status and file contents in timeline entries", () => {
     const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
     const threadId = ThreadId.make("thread-timeline-artifacts");
@@ -1821,6 +1860,65 @@ describe("incremental v2 timeline entries", () => {
     const restoredMessage = restored.entries.at(-1)!;
     if (restoredMessage.kind !== "message") throw new Error("Expected assistant entry");
     expect(restoredMessage.message.attachments?.[0]).not.toHaveProperty("previewUrl");
+  });
+
+  it("reuses exact unchanged work entries when a turn end rebuilds every entry", () => {
+    const fixture = makeStreamingTimelineFixture("Partial");
+    const notification: OrchestrationV2ProjectedTurnItem = {
+      position: 2,
+      visibility: "local",
+      sourceThreadId: fixture.threadId,
+      sourceItemId: TurnItemId.make("history-notification"),
+      item: {
+        ...fixture.base("history-notification", fixture.historyRunId, 2),
+        type: "notification",
+        source: { kind: "delegated_task", taskIds: [NodeId.make("task-1")] },
+        outcome: "unknown",
+        summary: "Delegated task finished",
+      },
+    };
+    const visibleTurnItems = fixture.visibleTurnItems.toSpliced(2, 0, notification);
+    const input = {
+      visibleTurnItems,
+      optimisticMessages: [],
+    };
+    const previous = deriveTimelineEntriesFromVisibleTurnItemsWithState(input);
+    const settled = visibleTurnItems.map((row) => {
+      if (row.item.type === "assistant_message" && row.item.streaming) {
+        return { ...row, item: { ...row.item, streaming: false, status: "completed" as const } };
+      }
+      return row.item.id === "live-work" ? { ...row, item: { ...row.item } } : row;
+    });
+    const workEntry = (entries: ReadonlyArray<TimelineEntry>, id: string) => {
+      const entry = entries.find((candidate) => candidate.id === id);
+      if (entry?.kind !== "work") throw new Error(`Expected work entry ${id}`);
+      return entry.entry;
+    };
+
+    const nextInput = { ...input, visibleTurnItems: settled };
+    const next = deriveTimelineEntriesFromVisibleTurnItemsWithState(nextInput, previous);
+    expect(next.entries).toEqual(deriveTimelineEntriesFromVisibleTurnItems(nextInput));
+    expect(workEntry(next.entries, "history-work")).toBe(
+      workEntry(previous.entries, "history-work"),
+    );
+    expect(workEntry(next.entries, "history-notification")).toBe(
+      workEntry(previous.entries, "history-notification"),
+    );
+    // A same-ID item with a new row is projected again, never matched by ID.
+    expect(workEntry(next.entries, "live-work")).not.toBe(workEntry(previous.entries, "live-work"));
+
+    const relocalizedInput = {
+      ...nextInput,
+      resolve: ((message) => m(message)) as typeof m,
+      visibleTurnItems: fixture.visibleTurnItems,
+    };
+    const relocalized = deriveTimelineEntriesFromVisibleTurnItemsWithState(relocalizedInput, next);
+    expect(relocalized.entries).toEqual(
+      deriveTimelineEntriesFromVisibleTurnItems(relocalizedInput),
+    );
+    expect(workEntry(relocalized.entries, "history-work")).not.toBe(
+      workEntry(next.entries, "history-work"),
+    );
   });
 
   it("appends committed items in canonical order even when their timestamps go backwards", () => {

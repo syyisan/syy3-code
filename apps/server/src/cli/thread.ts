@@ -1187,6 +1187,7 @@ const PendingRequestAnswered = Schema.Struct({ sequence: NonNegativeInt });
 /**
  * A fixed choice or checkbox named by the message, or the original text when custom answers
  * are allowed. A checkbox must be sent as a list so ACP forms don't treat it as "Other".
+ * A message can check several boxes, one per line or separated by commas.
  */
 function messageAnswer(
   question: (typeof PendingQuestions.Type)["questions"][number],
@@ -1196,20 +1197,28 @@ function messageAnswer(
   if (allowsCustomAnswer && question.multiSelect !== true) return message;
   const options = question.options.map(({ label, value }) => ({ label, value: value ?? label }));
   // Provider values are exact: two options can differ only in whitespace.
-  const exact = options.some(({ value }) => value === message);
-  const text = message.trim();
-  const named = exact
-    ? [message]
-    : [
-        ...new Set(
-          options
-            .filter(({ label, value }) => label.trim() === text || value.trim() === text)
-            .map(({ value }) => value),
-        ),
-      ];
-  const [value, ...others] = named;
-  if (value === undefined || others.length > 0) return allowsCustomAnswer ? message : null;
-  return question.multiSelect === true ? [value] : value;
+  const optionNamed = (name: string) => {
+    if (options.some(({ value }) => value === name)) return name;
+    const text = name.trim();
+    const [value, ...others] = new Set(
+      options
+        .filter(({ label, value }) => label.trim() === text || value.trim() === text)
+        .map(({ value }) => value),
+    );
+    return others.length > 0 ? undefined : value;
+  };
+  const value = optionNamed(message);
+  if (question.multiSelect !== true) return value ?? null;
+  if (value !== undefined) return [value];
+  // An option's own name can hold a comma, so lines are tried first.
+  for (const separator of ["\n", ","]) {
+    const names = message.split(separator).filter((name) => name.trim() !== "");
+    const values = names.map(optionNamed);
+    if (values.length > 0 && values.every((named) => named !== undefined)) {
+      return [...new Set(values)];
+    }
+  }
+  return allowsCustomAnswer ? message : null;
 }
 
 /**

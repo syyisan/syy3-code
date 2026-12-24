@@ -190,6 +190,10 @@ describe("parseMarkdownFileLink", () => {
     "sandbox:/%2Fserver/share/notes.txt",
     "sandbox:/%5Cserver/share/notes.txt",
     "sandbox:/tmp/bad%00name.txt",
+    "/tmp/bad%00name.txt",
+    "file:///tmp/bad%00name.txt",
+    "file:///",
+    "file:///#L3",
   ])("does not treat %s as a file", (href) => {
     expect(parseMarkdownFileLink(href)).toBeNull();
   });
@@ -326,6 +330,9 @@ describe("extractMarkdownLinkHrefs", () => {
       ["ok"],
     ],
     [`[a](a.ts "it's a title") [b](b.ts 'a "quoted" title') [c](ok)`, ["a.ts", "b.ts", "ok"]],
+    ['[a](a.ts "an \\"escaped\\" title") [b](b.ts)', ["a.ts", "b.ts"]],
+    ["[a](a.ts (a title)) [b](b.ts (a \\) title))", ["a.ts", "b.ts"]],
+    ["[a](a.ts (a (nested) title)) [b](b.ts)", ["b.ts"]],
     [`[a.ts](src/a.ts "say \\"hello\\"") [a.ts](lib/a.ts)`, ["src/a.ts", "lib/a.ts"]],
     [`[a](a.ts 'it\\'s') [b](b.ts "ends in \\\\") [c](ok)`, ["a.ts", "b.ts", "ok"]],
     [`[a](a.ts "unclosed \\") [b](b.ts)`, ["b.ts"]],

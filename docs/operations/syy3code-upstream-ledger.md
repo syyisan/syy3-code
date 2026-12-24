@@ -9,6 +9,9 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#102 デスクトップのポップアウトウィンドウ](upstream-ledger/102.md)
 - [#105 プロバイダー利用量と上限表示](upstream-ledger/105.md)
 - [#110 委譲・サブエージェント・バックグラウンド待機](upstream-ledger/110.md)
+- [#112 デスクトップの SSH 接続の再接続を安定させる（区切り 1）](upstream-ledger/syy3-112-1.md)
+- [#112 経路が切れたときに、直接接続を別の経路へ移す（区切り 2）](upstream-ledger/syy3-112-2.md)
+- [#112 SSH の経路の探し方、クローン先の URL、リンク画面の再接続（区切り 3）](upstream-ledger/syy3-112-3.md)
 - [#253 #246 で見送った修正と前提機能](upstream-ledger/253.md)
 - [#267 再開したサブエージェントの作業中表示と、利用上限からの再開](upstream-ledger/267.md)
 - [#268 Claude の裏の子スレッド](upstream-ledger/268.md)
@@ -61,6 +64,8 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#337 PR と Issue の一覧・詳細・レビューの不具合を直す（区切り 2）](upstream-ledger/syy3-337-2.md)
 - [#337 PR と Issue の一覧・詳細・レビューの不具合を直す（区切り 3）](upstream-ledger/syy3-337-3.md)
 - [#337 PR と Issue の一覧・詳細・レビューの不具合を直す（区切り 4）](upstream-ledger/syy3-337-4.md)
+- [#337 PR と Issue の一覧・詳細・レビューの不具合を直す（区切り 5）](upstream-ledger/syy3-337-5.md)
+- [#337 PR と Issue の一覧・詳細・レビューの不具合を直す（区切り 6）](upstream-ledger/syy3-337-6.md)
 - [#338 PR の紐付けと、GitHub・GitLab などのリンク解決を直す](upstream-ledger/syy3-338.md)
 - [#338 区切り 2: PR の作成・検出とスレッドへの紐付け](upstream-ledger/syy3-338-2.md)
 - [#338 区切り 3: GitHub のリンク解決・記法・エラー表示](upstream-ledger/syy3-338-3.md)
@@ -155,6 +160,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#427 Windows 更新時のフォルダー消失と WSL・WSLg・SnapShot の不具合](upstream-ledger/427.md)
 - [#428 Windows のパスの解決、PowerShell の端末リンク、CRLF の扱い](upstream-ledger/428.md)
 - [#429 Linux のメモリの誤警告・ランチャーの検出・GNOME・端末の貼り付け](upstream-ledger/429.md)
+- [#437 描画・キャッシュ・検索・読み取りの性能](upstream-ledger/437.md)
 - [#430 外向き通信の OS 証明書の信頼・管理ポリシー・起動時の不具合](upstream-ledger/syy3-430.md)
 - [#431 Claude Opus 5.6 と Sonnet 5.6](upstream-ledger/431.md)
 - [#451 更新が保留の間の単独のサーバーの起動](upstream-ledger/451.md)
@@ -172,6 +178,10 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#552 ワークツリーの準備中の再起動と、OpenCode のコマンド中の追加の指示](upstream-ledger/syy3-552.md)
 - [#557 終わったワークフローが、期限切れの合図や残った待ちで動かないようにする](upstream-ledger/syy3-557.md)
 - [#569 停止と合図が重なったときの再実行と、無限の ttl・timeout・sleep](upstream-ledger/syy3-569.md)
+- [#726 一覧から漏れていた GitLab・Forgejo・Git リモートの修正](upstream-ledger/syy3-726.md)
+- [#727 取りこぼしていたプロバイダーの修正 8 件](upstream-ledger/syy3-727.md)
+- [#113 プロバイダーの修正 129 件](upstream-ledger/113.md)
+- [#744 検索の索引の作り直しが要る上流の修正](upstream-ledger/syy3-744.md)
 
 ## 台帳の書き方
 

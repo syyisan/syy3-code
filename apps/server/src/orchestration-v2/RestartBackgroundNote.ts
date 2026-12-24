@@ -151,6 +151,10 @@ export function cancelledRosterTaskWork(task: OrchestrationV2PendingBackgroundTa
   };
 }
 
+/** The label without the id the agent needs to resume the work. */
+export const cancelledWorkName = (work: Pick<Work, "label">): string =>
+  work.label.replace(/ \((?:id|subagent) .*\)$/, "");
+
 const MAX_NOTE_ENTRIES = 10;
 
 /** Why background work stopped: a T3 server restart, or the provider process exiting under a live server. */

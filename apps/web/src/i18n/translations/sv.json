@@ -1,5 +1,8 @@
 {
+  "dde180accbcfcc4c": "En ny konversation startades och stoppade detta bakgrundsarbete: {work}",
+  "ec868c8538b5c31d": "Claude startade utan dessa MCP-servrar eftersom en av dem aldrig blev klar med anslutningen: {servers}. Om du vill använda dem igen åtgärdar du eller stänger av servern som inte kan ansluta. Låt sedan tråden vara inaktiv i några minuter utan bakgrundsarbete och skicka ett meddelande.",
   "6f46be43ee7227b0": "När filerna återställdes skapades trådens worktree på nytt. Filer som inte kunde läggas tillbaka finns kvar i {folder}. Kopiera det du fortfarande behöver till worktreen och ta sedan bort mappen.",
+  "34d1a65bf2a3f005": "Codex har uppdaterats. Om ett verktyg misslyckades väntar du tills dina andra Codex-trådar är klara och skickar sedan ett nytt meddelande.",
   "29987bd71cde67a7": "Den här worktreen skapades utan {repositories}. {reason}",
   "c73dbb940ee53e3e": "Cachad",
   "eaaa76956055b6b6": "Forka från det senaste svaret",
@@ -4396,7 +4399,7 @@
   "a60a31ebd016880d": "Eller slå på Tailscale SSH om värden kör tailscaled med öppen källkod. Tailscale-appen från App Store eller den fristående nedladdningen kan inte tillhandahålla SSH.",
   "bbf900acda29ff35": "Eller slå på Tailscale SSH i stället om värden finns i ditt tailnet:",
   "767ee404e18c27cf": "Med en SSH-server (inte Tailscale SSH) lägger du till den publika nyckeln från datorn som kör din editor i {file} på värden.",
-  "a53e02fa03ecae81": "Ingen SSH-server lyssnar på port 22.",
+  "41370dc3adaf8287": "Ingen SSH-server lyssnar på port 22 på en adress som andra datorer kan nå.",
   "0b68788e32ce25e9": "Tailscale körs inte, så värden har inget tailnet-namn att erbjuda.",
   "e110d5eec08b747e": "Tailscale SSH är avstängt.",
   "7521ddc18dc16159": "Tailscale SSH kan inte köras på en Windows-värd, så OpenSSH Server behövs.",
@@ -6241,6 +6244,8 @@
   "844f6c8d82ecce5d": "Nyligen uppdaterade",
   "f77af0fd4c6acea1": "Nyaste",
   "fc18975e50af8dca": "Nästa sida misslyckades.",
+  "0623476df5302d11": "Läser in ärenden",
+  "6c9ddaddd15094b9": "Kunde inte läsa in ärenden",
   "283ada62d3847554": "{count, plural, one {{count} projekt} other {{count} projekt}}",
   "7cae1b414ae74c6b": "Den här ärendehanteraren kan inte läsas just nu.",
   "beea95f3311c84c0": "Brödsmulor för ärenden",
@@ -7315,6 +7320,7 @@
   "e0aad7464221ee8b": "Lägg till en reaktion",
   "592fc2a3701afa9d": "Markera som olöst",
   "ccab0165663bc6dc": "Markera som löst",
+  "3f03008ac1e0f0b5": "Kommentarer måste förankras på en rad i diffen.",
   "bca1cd3b358dcf2c": "Kasta den här kommentaren",
   "c0257180840458bc": "{count, plural, =1 {Löst konversation} other {{count} lösta konversationer}}",
   "9e65f6bc12538296": "Löst",
@@ -13954,5 +13960,25 @@
   "caaba3154aaea948": "Ärende",
   "cf3b3edcc97810fb": "Mappnamnet slutar med ett blanktecken som inte kan bevaras i en projektsökväg. Byt namn på mappen och välj den igen.",
   "8e88c79246f9b4a5": "Den här enheten är inte längre tillgänglig. Öppna den igen för att fortsätta.",
-  "6fa081a65a3eed5a": "Kopiera annat"
+  "6fa081a65a3eed5a": "Kopiera annat",
+  "ab8db0a9891286d5": "Kontrollerar åtkomst på {target}…",
+  "c3d18bfa6be7085f": "{target} är avstängd i den här appen.",
+  "9e6d1e8da566a787": "Slå på den för att länka utan parkopplingskod.",
+  "d4bcddd147d9eaf3": "Ansluter till {target}…",
+  "400de52f3af3ca41": "{target} har inte godkänt den här enheten än.",
+  "a446062e59b24a42": "Kunde inte ansluta till {target}.",
+  "5cbbf1af619699a5": "{target} är inte online i {appName}.",
+  "bef6283314b0121e": "Starta {appName} där och återanslut sedan för att länka utan parkopplingskod.",
+  "4168173e027a261c": [
+    "Din session på ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " kan inte skapa parkopplingskoder."
+  ],
+  "906ff163a619191c": "Använd en parkopplingskod i stället",
+  "1f215f3a4f65e4ac": "Röstinmatningen stoppades",
+  "35dcb68ee66168d6": "Inspelningen kasserades eftersom textfältet stängdes eller blev otillgängligt."
 }

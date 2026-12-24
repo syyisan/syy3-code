@@ -1,14 +1,29 @@
+import {
+  EventId,
+  MessageId,
+  NodeId,
+  ProviderInstanceId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as FfiRs from "ffi-rs";
 
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as KeepAwake from "./KeepAwake.ts";
 import {
@@ -17,6 +32,8 @@ import {
   NativeBinding,
   holdWindowsSleepInhibitorNative,
 } from "./windowsKeepAwake.ts";
+
+const holdsAwake = Effect.map(KeepAwake.hasActiveWork, ({ active }) => active);
 
 describe("KeepAwake.holdWhileWanted", () => {
   it.effect("keeps one hold across a gap shorter than the grace and releases after it", () =>
@@ -101,6 +118,26 @@ describe("holdWindowsSleepInhibitorNative", () => {
   );
 });
 
+it.effect("work that expires ends on its own unless a later read replaces it", () =>
+  Effect.gen(function* () {
+    const reads = yield* Queue.unbounded<Effect.Success<typeof KeepAwake.hasActiveWork>>();
+    const wanted = yield* Queue.unbounded<boolean>();
+    yield* KeepAwake.untilExpired(Stream.fromQueue(reads)).pipe(
+      Stream.runForEach((active) => Queue.offer(wanted, active)),
+      Effect.forkScoped,
+    );
+    yield* Queue.offer(reads, { active: true, until: 60_000 });
+    expect(yield* Queue.take(wanted)).toBe(true);
+    yield* TestClock.adjust("59 seconds");
+    yield* Queue.offer(reads, { active: true, until: 120_000 });
+    expect(yield* Queue.take(wanted)).toBe(true);
+    yield* TestClock.adjust("60 seconds");
+    expect(yield* Queue.size(wanted)).toBe(0);
+    yield* TestClock.adjust("1 second");
+    expect(yield* Queue.take(wanted)).toBe(false);
+  }),
+);
+
 it.effect("an active run or background tasks still running keep the machine awake", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -121,9 +158,9 @@ it.effect("an active run or background tasks still running keep the machine awak
       ) VALUES (${`run-${status}`}, 'thread-run', 1, 'claudeAgent', ${status}, ${at}, '{}')`;
 
     yield* insertRun("queued");
-    expect(yield* KeepAwake.hasActiveWork).toBe(false);
+    expect(yield* holdsAwake).toBe(false);
     yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'running'`;
-    expect(yield* KeepAwake.hasActiveWork).toBe(true);
+    expect(yield* holdsAwake).toBe(true);
     yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'completed'`;
 
     yield* insertProviderThread("finished", []);
@@ -131,14 +168,14 @@ it.effect("an active run or background tasks still running keep the machine awak
     yield* insertProviderThread("dev-server", [
       { kind: "command", taskId: "task-0", command: "vp run dev" },
     ]);
-    expect(yield* KeepAwake.hasActiveWork).toBe(false);
+    expect(yield* holdsAwake).toBe(false);
 
     yield* insertProviderThread("awaited-command", [
       { kind: "command", taskId: "task-2", command: "sleep 240", awaited: true },
     ]);
-    expect(yield* KeepAwake.hasActiveWork).toBe(true);
+    expect(yield* holdsAwake).toBe(true);
     yield* sql`DELETE FROM orchestration_v2_projection_provider_threads WHERE provider_thread_id = 'awaited-command'`;
-    expect(yield* KeepAwake.hasActiveWork).toBe(false);
+    expect(yield* holdsAwake).toBe(false);
 
     // A deleted thread's tasks are never cleared, since restart recovery skips deleted threads.
     yield* sql`INSERT INTO orchestration_v2_projection_threads (
@@ -149,7 +186,7 @@ it.effect("an active run or background tasks still running keep the machine awak
     yield* insertProviderThread("deleted-owner", [
       { kind: "subagent", taskId: "task-3", itemId: "item-3", runId: "run-3" },
     ]);
-    expect(yield* KeepAwake.hasActiveWork).toBe(false);
+    expect(yield* holdsAwake).toBe(false);
 
     // The turn has ended (no run), but a Claude background subagent is still running.
     yield* insertProviderThread("background-agent", [
@@ -161,7 +198,7 @@ it.effect("an active run or background tasks still running keep the machine awak
         description: "Background agent",
       },
     ]);
-    expect(yield* KeepAwake.hasActiveWork).toBe(true);
+    expect(yield* holdsAwake).toBe(true);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -207,13 +244,155 @@ it.effect(
         created_at, updated_at, payload_json
       ) VALUES ('not-json', 'project-1', 'not-json', 'codex', 'full-access', 'default',
         ${at}, ${at}, 'not json')`;
-      expect(yield* KeepAwake.hasActiveWork).toBe(false);
+      expect(yield* holdsAwake).toBe(false);
 
-      yield* insertThread("checks-unread", {});
-      expect(yield* KeepAwake.hasActiveWork).toBe(true);
+      const startedAt = "1970-01-01T00:00:00.000Z";
+      yield* insertThread("checks-unread", { startedAt });
+      expect(yield* holdsAwake).toBe(true);
       yield* sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id = 'checks-unread'`;
 
-      yield* insertThread("checks-running", { checksPending: true });
-      expect(yield* KeepAwake.hasActiveWork).toBe(true);
+      yield* insertThread("checks-running", { startedAt, checksPending: true });
+      expect(yield* holdsAwake).toBe(true);
+
+      // Checks can stay pending for good, so a watch holds only for hours after it last moved.
+      const limit = Duration.toMillis("6 hours");
+      expect(yield* KeepAwake.hasActiveWork).toEqual({ active: true, until: limit });
+      yield* TestClock.adjust("6 hours");
+      expect(yield* KeepAwake.hasActiveWork).toEqual({ active: false, until: null });
+      yield* insertThread("pushed", {
+        startedAt,
+        headMovedAt: "1970-01-01T01:00:00.000Z",
+        checksPending: true,
+      });
+      expect(yield* KeepAwake.hasActiveWork).toEqual({
+        active: true,
+        until: limit + Duration.toMillis("1 hour"),
+      });
+      yield* TestClock.adjust("2 hours");
+      expect(yield* holdsAwake).toBe(false);
+      // A message to the thread starts a run, which counts from its end.
+      yield* sql`INSERT INTO orchestration_v2_projection_runs (
+        run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json
+      ) VALUES ('run-1', 'checks-running', 1, 'codex', 'completed',
+        '1970-01-01T01:00:00.000Z', '1970-01-01T08:00:00.000Z', '{}')`;
+      expect(yield* KeepAwake.hasActiveWork).toEqual({
+        active: true,
+        until: limit + Duration.toMillis("8 hours"),
+      });
+
+      // Someone reran finished checks on the host, with no push and no run.
+      yield* TestClock.adjust("12 hours");
+      expect(yield* holdsAwake).toBe(false);
+      yield* insertThread("rerun", {
+        startedAt,
+        checksPending: true,
+        checksPendingSince: "1970-01-01T19:00:00.000Z",
+      });
+      expect(yield* KeepAwake.hasActiveWork).toEqual({
+        active: true,
+        until: limit + Duration.toMillis("19 hours"),
+      });
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a large unrelated event between work changes does not overflow the work stream", () =>
+  Effect.gen(function* () {
+    const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const at = DateTime.formatIso(now);
+    const threadId = ThreadId.make("thread-1");
+    const streamFailed = yield* Deferred.make<void>();
+    const signals = yield* Queue.unbounded<boolean>();
+    yield* (yield* KeepAwake.activeWork(KeepAwake.hasActiveWork)).pipe(
+      Stream.runForEach((busy) => Queue.offer(signals, busy)),
+      Effect.provide(
+        Logger.layer(
+          [
+            Logger.make(
+              ({ logLevel }) =>
+                logLevel === "Warn" && Deferred.doneUnsafe(streamFailed, Effect.void),
+            ),
+          ],
+          { mergeWithExisting: false },
+        ),
+      ),
+      Effect.forkScoped,
+    );
+    expect(yield* Queue.take(signals)).toBe(false);
+
+    // Over the live buffer's byte budget on its own.
+    const [streaming] = yield* store.appendAgentEvents({
+      events: [
+        {
+          id: EventId.make("event:large-tool-output"),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make("tool:large"),
+            type: "command_execution",
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "running",
+            title: "Large command",
+            input: "x".repeat(9 * 1024 * 1024),
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+          },
+        },
+      ],
+    });
+    const runId = RunId.make("run-1");
+    const [runCreated] = yield* store.appendAgentEvents({
+      events: [
+        {
+          id: EventId.make("event:run-created"),
+          type: "run.created",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: runId,
+            threadId,
+            ordinal: 1,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+            providerThreadId: null,
+            userMessageId: MessageId.make("message-1"),
+            rootNodeId: NodeId.make("node-1"),
+            activeAttemptId: RunAttemptId.make("attempt-1"),
+            status: "running",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        },
+      ],
+    });
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runs (
+        run_id, thread_id, ordinal, provider, status, requested_at, payload_json
+      ) VALUES (${runId}, ${threadId}, 1, 'codex', 'running', ${at}, '{}')
+    `;
+    yield* store.publishCommitted([streaming!, runCreated!]);
+
+    const next = yield* Effect.raceFirst(
+      Queue.take(signals),
+      Deferred.await(streamFailed).pipe(Effect.as("stream failed" as const)),
+    );
+    expect(next).toBe(true);
+  }).pipe(
+    Effect.provide(
+      OrchestrationEventStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+    ),
+  ),
 );

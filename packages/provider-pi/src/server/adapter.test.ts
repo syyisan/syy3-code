@@ -226,7 +226,9 @@ const recordedIdleState = (sessionFile: string) => ({
 const PI_COMPACTING_PROMPT_ERROR =
   "Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.";
 
-const makeFakePi: Effect.Effect<FakePi> = Effect.gen(function* () {
+const makeFakePiWithResponses = Effect.fnUntraced(function* (
+  override?: (request: PiRpcRecord, response: PiRpcRecord) => Effect.Effect<PiRpcRecord>,
+) {
   const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
   const requests = yield* Queue.unbounded<PiRpcRecord>();
   const entriesQueue: Array<unknown> = [];
@@ -407,7 +409,8 @@ const makeFakePi: Effect.Effect<FakePi> = Effect.gen(function* () {
           continue;
         }
         const response = respondTo(record);
-        if (response !== null) yield* emit(response);
+        if (response !== null)
+          yield* emit(override === undefined ? response : yield* override(record, response));
       }
     });
 
@@ -524,6 +527,8 @@ const makeFakePi: Effect.Effect<FakePi> = Effect.gen(function* () {
     lastSpawn: () => lastSpawn,
   } satisfies FakePi;
 });
+
+const makeFakePi: Effect.Effect<FakePi> = makeFakePiWithResponses();
 
 const makeAdapter = Effect.fnUntraced(function* (
   fake: FakePi,
@@ -1064,12 +1069,9 @@ describe("PiAdapterV2", () => {
         const exit = yield* Fiber.join(switching);
         assert.equal(Exit.isFailure(exit), outcome !== "success");
         if (outcome === "error") {
+          // A new Pi replaced the one that failed the switch.
           const reuse = yield* runtime.resumeThread({ providerThread }).pipe(Effect.exit);
-          assert.isTrue(Exit.isFailure(reuse));
-          yield* takeEvent(
-            (event) =>
-              event.type === "provider_session.updated" && event.providerSession.status === "error",
-          );
+          assert.isTrue(Exit.isSuccess(reuse));
           assert.deepEqual(runtime.providerSession.extensionStatuses, []);
           return;
         }
@@ -2635,6 +2637,99 @@ describe("PiAdapterV2", () => {
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("creates a fresh native session after a resume Pi rejects", () =>
+    Effect.gen(function* () {
+      // Pi rejects an unreadable session file; the adapter then terminates that Pi process.
+      const failing = yield* makeFakePiWithResponses((request, response) =>
+        Effect.succeed(
+          request.type === "switch_session"
+            ? {
+                ...response,
+                success: false,
+                error: "Session file is not a valid pi session",
+              }
+            : response,
+        ),
+      );
+      const replacement = yield* makeFakePi;
+      let spawnCount = 0;
+      const fake = {
+        ...failing,
+        spawner: ChildProcessSpawner.make((command) =>
+          ++spawnCount === 1 ? failing.spawner.spawn(command) : replacement.spawner.spawn(command),
+        ),
+      };
+      const { runtime } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      failing.queueState({ sessionFile: "/fake/other-session.jsonl" });
+      yield* runtime.resumeThread({ providerThread }).pipe(Effect.flip);
+
+      // The turn's recovery path starts the thread over in a new native session.
+      const fresh = yield* runtime
+        .ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+          existingProviderThread: { ...providerThread, nativeThreadRef: null },
+        })
+        .pipe(Effect.result);
+      assert.equal(
+        fresh._tag === "Failure" ? String(fresh.failure.cause) : "succeeded",
+        "succeeded",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("does not hold prompts for a replaced Pi's unfinished compaction", () =>
+    Effect.gen(function* () {
+      const failing = yield* makeFakePiWithResponses((request, response) =>
+        Effect.succeed(
+          request.type === "switch_session"
+            ? { ...response, success: false, error: "Session file is not a valid pi session" }
+            : response,
+        ),
+      );
+      const replacement = yield* makeFakePi;
+      let spawnCount = 0;
+      const fake = {
+        ...failing,
+        spawner: ChildProcessSpawner.make((command) =>
+          ++spawnCount === 1 ? failing.spawner.spawn(command) : replacement.spawner.spawn(command),
+        ),
+      };
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* failing.emit({ type: "compaction_start", reason: "manual" });
+      // The dialog proves the pump observed compaction_start.
+      yield* failing.emit({
+        type: "extension_ui_request",
+        id: "detached-compaction-dialog",
+        method: "confirm",
+        title: "Continue?",
+      });
+      yield* takeEvent((event) => event.type === "runtime_request.updated");
+      failing.queueState({ sessionFile: "/fake/other-session.jsonl" });
+      yield* runtime.resumeThread({ providerThread }).pipe(Effect.flip);
+
+      const fresh = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+        existingProviderThread: { ...providerThread, nativeThreadRef: null },
+      });
+      yield* startTurn(runtime, fresh);
+      yield* replacement.takeRequest("prompt");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("reports resuming while Pi switches to the thread's session", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
@@ -2738,7 +2833,7 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect("adopts the run's provider thread identity instead of minting a second row", () =>
+  it.effect("adopts the run's provider thread identity even when Pi starts slowly", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
       const { runtime, takeEvent } = yield* openRuntime(fake);
@@ -2760,12 +2855,21 @@ describe("PiAdapterV2", () => {
         createdAt: now,
         updatedAt: now,
       };
-      const providerThread = yield* runtime.ensureThread({
-        threadId: THREAD_ID,
-        modelSelection: modelSelection("default"),
-        runtimePolicy,
-        existingProviderThread: placeholder,
-      });
+      // Startup extensions can hold Pi's first reply past the ordinary request deadline.
+      const reading = yield* Deferred.make<void>();
+      fake.deferNextState(reading);
+      const registering = yield* runtime
+        .ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+          existingProviderThread: placeholder,
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(reading);
+      yield* TestClock.adjust(Duration.seconds(20));
+      yield* fake.resolveDeferredState(recordedIdleState(FAKE_SESSION_FILE));
+      const providerThread = yield* Fiber.join(registering);
       assert.equal(providerThread.id, placeholder.id);
       assert.equal(providerThread.nativeThreadRef?.nativeId, FAKE_SESSION_FILE);
       assert.isFalse(fake.allRequests().some((request) => request.type === "new_session"));
@@ -2988,6 +3092,42 @@ describe("PiAdapterV2", () => {
           : undefined,
         childFile,
       );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  // Extensions such as pi-claude-code run `claude auth status` (allowed 20 s) inside set_model.
+  it.effect("starts the turn when Pi answers set_model after a slow extension hook", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+
+      fake.deferNextModelSelection();
+      const starting = yield* startTurn(
+        runtime,
+        providerThread,
+        "default",
+        [],
+        "Hello pi",
+        modelSelection("anthropic/claude-sonnet"),
+      ).pipe(Effect.exit, Effect.forkChild);
+      const modelRequest = yield* fake.takeRequest("set_model");
+      yield* TestClock.adjust(Duration.seconds(20));
+      yield* fake.emit({
+        type: "response",
+        id: modelRequest["id"],
+        command: "set_model",
+        success: true,
+        data: { provider: "anthropic", id: "claude-sonnet" },
+      });
+
+      const started = yield* Fiber.join(starting);
+      assert.equal(started._tag, "Success");
+      assert.equal((yield* fake.takeRequest("prompt"))["message"], "Hello pi");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -7239,10 +7379,289 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("settles nested tool calls that finish after their turn settles", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      const takeToolEvents = Effect.fnUntraced(function* (toolCallId: string) {
+        const node = yield* takeEvent(
+          (event) =>
+            event.type === "node.updated" && event.node.nativeItemRef?.nativeId === toolCallId,
+        );
+        const item = yield* takeEvent(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === toolCallId,
+        );
+        if (node.type !== "node.updated" || item.type !== "turn_item.updated")
+          return yield* Effect.die("Expected tool node and item events");
+        return { node: node.node, item: item.turnItem };
+      });
+
+      yield* fake.emit({
+        type: "tool_execution_start",
+        toolCallId: "call_code",
+        toolName: "codemode",
+        args: { code: 'background("audit", () => tools.subagent({ prompt: "check" }))' },
+      });
+      const caller = yield* takeToolEvents("call_code");
+
+      yield* fake.emit({
+        type: "tool_execution_start",
+        toolCallId: "call_code/1",
+        toolName: "subagent",
+        parentToolCallId: "call_code",
+        args: { prompt: "check" },
+      });
+      const started = yield* takeToolEvents("call_code/1");
+      assert.equal(started.item.status, "running");
+      // While turn 1 is still active, an in-turn tool is not yet outlived background work.
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_code",
+        toolName: "codemode",
+        isError: false,
+        result: { content: [{ type: "text", text: "Script completed" }] },
+      });
+      yield* takeToolEvents("call_code");
+
+      yield* fake.emit({ type: "agent_settled" });
+      const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
+      assert.isTrue(terminal.type === "turn.terminal" && terminal.status === "completed");
+
+      const otherThread = { ...providerThread, id: ProviderThreadId.make("other-provider-thread") };
+      assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+      assert.isTrue(yield* runtime.hasPendingBackgroundWorkForThread!(providerThread));
+      assert.isFalse(yield* runtime.hasPendingBackgroundWorkForThread!(otherThread));
+
+      yield* fake.emit({
+        type: "tool_execution_update",
+        toolCallId: "call_code/1",
+        toolName: "subagent",
+        parentToolCallId: "call_code",
+        partialResult: { content: [{ type: "text", text: "halfway" }] },
+      });
+      const updated = yield* takeToolEvents("call_code/1");
+      assert.equal(updated.item.status, "running");
+      assert.equal(updated.item.runId, started.item.runId);
+      assert.equal(updated.item.providerTurnId, started.item.providerTurnId);
+
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_code/1",
+        toolName: "subagent",
+        parentToolCallId: "call_code",
+        isError: false,
+        result: { content: [{ type: "text", text: "all good" }] },
+      });
+      const finished = yield* takeToolEvents("call_code/1");
+      assert.equal(finished.node.status, "completed");
+      assert.equal(finished.item.status, "completed");
+      assert.equal(finished.item.id, started.item.id);
+      assert.equal(finished.item.runId, started.item.runId);
+      assert.equal(finished.item.providerTurnId, started.item.providerTurnId);
+      assert.equal(finished.item.parentItemId, caller.item.id);
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+      assert.isFalse(yield* runtime.hasPendingBackgroundWorkForThread!(providerThread));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "routes late tool_execution_end to its originating turn during a buffered wake or newer turn",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakePi;
+        const offers =
+          yield* Queue.unbounded<ProviderContinuationRequests.ProviderContinuationRequest>();
+        const { runtime, takeEvent } = yield* openRuntime(
+          fake,
+          "default",
+          THREAD_ID,
+          SESSION_ID,
+          undefined,
+          {
+            offer: (request) => Queue.offer(offers, request).pipe(Effect.asVoid),
+          },
+        );
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        const takeToolItem = (toolCallId: string) =>
+          takeEvent(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.nativeItemRef?.nativeId === toolCallId,
+          ).pipe(
+            Effect.flatMap((event) =>
+              event.type === "turn_item.updated"
+                ? Effect.succeed(event.turnItem)
+                : Effect.die("Expected turn_item.updated"),
+            ),
+          );
+
+        yield* startTurn(runtime, providerThread, "default", [], "first", undefined, 1);
+        yield* fake.takeRequest("prompt");
+        yield* fake.emit({ type: "agent_start" });
+        yield* fake.emit({
+          type: "tool_execution_start",
+          toolCallId: "call_code",
+          toolName: "codemode",
+          args: { code: "background()" },
+        });
+        yield* takeToolItem("call_code");
+        yield* fake.emit({
+          type: "tool_execution_start",
+          toolCallId: "call_code/1",
+          toolName: "subagent",
+          parentToolCallId: "call_code",
+          args: { prompt: "one" },
+        });
+        const firstStarted = yield* takeToolItem("call_code/1");
+        yield* fake.emit({
+          type: "tool_execution_start",
+          toolCallId: "call_code/2",
+          toolName: "subagent",
+          parentToolCallId: "call_code",
+          args: { prompt: "two" },
+        });
+        const secondStarted = yield* takeToolItem("call_code/2");
+        yield* fake.emit({
+          type: "tool_execution_end",
+          toolCallId: "call_code",
+          toolName: "codemode",
+          isError: false,
+          result: { content: [{ type: "text", text: "ok" }] },
+        });
+        yield* takeToolItem("call_code");
+        yield* fake.emit({ type: "agent_settled" });
+        yield* takeEvent((event) => event.type === "turn.terminal");
+
+        // A native wake begins buffering before the second turn adopts it.
+        yield* fake.emit({ type: "agent_start" });
+        const offer = yield* Queue.take(offers);
+        assert.equal(offer.delivery, "adapter_buffered");
+
+        // call_code/1 finishes while pendingWake is buffered: it must settle immediately on turn 1.
+        yield* fake.emit({
+          type: "tool_execution_end",
+          toolCallId: "call_code/1",
+          toolName: "subagent",
+          parentToolCallId: "call_code",
+          isError: false,
+          result: { content: [{ type: "text", text: "done 1" }] },
+        });
+        const firstFinished = yield* takeToolItem("call_code/1");
+        assert.equal(firstFinished.status, "completed");
+        assert.equal(firstFinished.runId, firstStarted.runId);
+        assert.equal(firstFinished.providerTurnId, firstStarted.providerTurnId);
+
+        // Now turn 2 adopts the wake; call_code/2 finishing during turn 2 must still settle on turn 1.
+        yield* offer.dispatchIfCurrent!(Effect.void);
+        yield* startTurn(
+          runtime,
+          providerThread,
+          "default",
+          [],
+          "wake",
+          undefined,
+          2,
+          THREAD_ID,
+          true,
+        );
+        yield* fake.emit({
+          type: "tool_execution_end",
+          toolCallId: "call_code/2",
+          toolName: "subagent",
+          parentToolCallId: "call_code",
+          isError: false,
+          result: { content: [{ type: "text", text: "done 2" }] },
+        });
+        const secondFinished = yield* takeToolItem("call_code/2");
+        assert.equal(secondFinished.status, "completed");
+        assert.equal(secondFinished.runId, secondStarted.runId);
+        assert.equal(secondFinished.providerTurnId, secondStarted.providerTurnId);
+
+        yield* fake.emit({ type: "agent_settled" });
+        yield* takeEvent((event) => event.type === "turn.terminal");
+        assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("reports that a Pi workflow continues after its coordinator fails", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({
+        type: "extension_ui_request",
+        method: "setWidget",
+        widgetKey: "subagent-async",
+        widgetLines: [
+          `PI_SUBAGENT_ASYNC_JSON:${JSON.stringify({
+            kind: "pi-subagents.async-status-snapshot",
+            version: 1,
+            runs: [
+              {
+                id: "wf-1",
+                kind: "workflow",
+                state: "running",
+                children: [{ id: "alpha", kind: "step", agent: "scout", state: "running" }],
+              },
+            ],
+          })}`,
+        ],
+      });
+      yield* fake.emit({
+        type: "tool_execution_end",
+        toolCallId: "call_wf",
+        toolName: "subagent",
+        isError: false,
+        result: {
+          content: [{ type: "text", text: "Async workflow started: wf-1" }],
+          details: { mode: "workflow", runId: "wf-1", asyncId: "wf-1", results: [] },
+        },
+      });
+      const running = yield* takeEvent((event) => event.type === "subagent.updated");
+      assert.isTrue(running.type === "subagent.updated" && running.subagent.status === "running");
+
+      yield* fake.emit({
+        type: "message_end",
+        message: { role: "assistant", stopReason: "error", errorMessage: "Rate limited" },
+      });
+      yield* fake.emit({ type: "agent_settled" });
+      const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
+      assert.isTrue(
+        terminal.type === "turn.terminal" &&
+          terminal.status === "failed" &&
+          terminal.childTurnsContinue === true,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect.each([
     { outcome: "Pi reads it", status: "completed" },
     { outcome: "Stop clears it unread", status: "cancelled" },
-  ] as const)("reports a queued steer unread until $outcome", ({ status }) =>
+    { outcome: "Pi exits", status: "cancelled" },
+  ] as const)("reports a queued steer unread until $outcome", ({ outcome, status }) =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
       fake.setClearQueue({ steering: ["Steer behind a command"], followUp: [] });
@@ -7284,6 +7703,8 @@ describe("PiAdapterV2", () => {
 
       if (status === "completed") {
         yield* fake.emit({ type: "message_start", message: { role: "user" } });
+      } else if (outcome === "Pi exits") {
+        yield* fake.closeStdout;
       } else {
         yield* runtime.interruptTurn({ providerThread, providerTurnId: providerTurnId! });
         yield* fake.takeRequest("abort");

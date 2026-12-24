@@ -1,5 +1,8 @@
 {
+  "dde180accbcfcc4c": "Durch den Start einer neuen Unterhaltung wurde diese Hintergrundarbeit beendet: {work}",
+  "ec868c8538b5c31d": "Claude wurde ohne diese MCP-Server gestartet, weil einer davon die Verbindung nie abgeschlossen hat: {servers}. Um sie wieder zu nutzen, repariere den Server, der keine Verbindung herstellen kann, oder schalte ihn aus. Lass diesen Thread dann einige Minuten ohne Hintergrundarbeit ruhen und sende eine Nachricht.",
   "6f46be43ee7227b0": "Beim Zurücksetzen der Dateien wurde der Worktree dieses Threads neu erstellt. Dateien, die nicht zurückgelegt werden konnten, liegen in {folder}. Kopiere, was du noch brauchst, in den Worktree und lösche dann diesen Ordner.",
+  "34d1a65bf2a3f005": "Codex wurde aktualisiert. Wenn ein Tool fehlgeschlagen ist, warte, bis deine anderen Codex-Threads fertig sind, und sende dann eine weitere Nachricht.",
   "29987bd71cde67a7": "Dieser Worktree wurde ohne {repositories} erstellt. {reason}",
   "c73dbb940ee53e3e": "Aus dem Cache",
   "eaaa76956055b6b6": "Ab der letzten Antwort forken",
@@ -4399,7 +4402,7 @@
   "a60a31ebd016880d": "Oder aktiviere Tailscale SSH, falls auf dem Host das quelloffene tailscaled läuft. Die Tailscale-App aus dem App Store oder der eigenständige Download kann kein SSH bereitstellen.",
   "bbf900acda29ff35": "Oder aktiviere stattdessen Tailscale SSH, falls der Host in deinem Tailnet ist:",
   "767ee404e18c27cf": "Bei einem SSH-Server (nicht Tailscale SSH) fügst du den öffentlichen Schlüssel des Computers, auf dem dein Editor läuft, auf dem Host zu {file} hinzu.",
-  "a53e02fa03ecae81": "Auf Port 22 lauscht kein SSH-Server.",
+  "41370dc3adaf8287": "Auf Port 22 lauscht kein SSH-Server unter einer Adresse, die andere Computer erreichen können.",
   "0b68788e32ce25e9": "Tailscale läuft nicht, daher kann der Host keinen Tailnet-Namen anbieten.",
   "e110d5eec08b747e": "Tailscale SSH ist deaktiviert.",
   "7521ddc18dc16159": "Tailscale SSH kann auf einem Windows-Host nicht laufen, daher wird OpenSSH Server benötigt.",
@@ -6241,6 +6244,8 @@
   "844f6c8d82ecce5d": "Kürzlich aktualisiert",
   "f77af0fd4c6acea1": "Neueste",
   "fc18975e50af8dca": "Die nächste Seite konnte nicht geladen werden.",
+  "0623476df5302d11": "Issues werden geladen",
+  "6c9ddaddd15094b9": "Issues konnten nicht geladen werden",
   "283ada62d3847554": "{count, plural, one {{count} Projekt} other {{count} Projekte}}",
   "7cae1b414ae74c6b": "Dieser Tracker kann gerade nicht gelesen werden.",
   "beea95f3311c84c0": "Issue-Pfad",
@@ -7310,6 +7315,7 @@
   "e0aad7464221ee8b": "Reaktion hinzufügen",
   "592fc2a3701afa9d": "Wieder öffnen",
   "ccab0165663bc6dc": "Auflösen",
+  "3f03008ac1e0f0b5": "Kommentare müssen an einer Zeile innerhalb des Diffs verankert sein.",
   "bca1cd3b358dcf2c": "Diesen Kommentar verwerfen",
   "c0257180840458bc": "{count, plural, =1 {Aufgelöste Unterhaltung} other {{count} aufgelöste Unterhaltungen}}",
   "9e65f6bc12538296": "Aufgelöst",
@@ -13945,5 +13951,25 @@
   "caaba3154aaea948": "Issue",
   "cf3b3edcc97810fb": "Der Ordnername endet mit einem Leerzeichen oder einem anderen Leerraumzeichen. Projektpfade können diese Zeichen am Ende nicht beibehalten. Benenne den Ordner um und wähle ihn erneut aus.",
   "8e88c79246f9b4a5": "Dieses Gerät ist nicht mehr verfügbar. Öffne es erneut, um fortzufahren.",
-  "6fa081a65a3eed5a": "Anderes kopieren"
+  "6fa081a65a3eed5a": "Anderes kopieren",
+  "ab8db0a9891286d5": "Zugriff auf {target} wird geprüft…",
+  "c3d18bfa6be7085f": "{target} ist in dieser App ausgeschaltet.",
+  "9e6d1e8da566a787": "Einschalten, um ohne Kopplungscode zu verknüpfen.",
+  "d4bcddd147d9eaf3": "Verbindung zu {target} wird hergestellt…",
+  "400de52f3af3ca41": "{target} hat dieses Gerät noch nicht genehmigt.",
+  "a446062e59b24a42": "Verbindung zu {target} konnte nicht hergestellt werden.",
+  "5cbbf1af619699a5": "{target} ist in {appName} nicht online.",
+  "bef6283314b0121e": "Starte {appName} dort und verbinde dich neu, um ohne Kopplungscode zu verknüpfen.",
+  "4168173e027a261c": [
+    "Deine Sitzung auf ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " kann keine Kopplungscodes erstellen."
+  ],
+  "906ff163a619191c": "Stattdessen einen Kopplungscode verwenden",
+  "1f215f3a4f65e4ac": "Spracheingabe beendet",
+  "35dcb68ee66168d6": "Die Aufnahme wurde verworfen, weil ihr Textfeld geschlossen wurde oder nicht mehr verfügbar ist."
 }

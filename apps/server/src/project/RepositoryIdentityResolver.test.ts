@@ -134,44 +134,88 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
     }).pipe(Effect.provide(ProcessRunner.layer)),
   );
 
-  it.effect("keys a remote by its configured URL when insteadOf rewrites it", () =>
+  it.effect.each(["origin", "team\u3000"])(
+    "keys remote %j by its configured URL when insteadOf rewrites it",
+    (remoteName) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-instead-of-test-",
+        });
+
+        yield* git(cwd, ["init"]);
+        yield* git(cwd, ["remote", "add", remoteName, "https://github.com/T3Tools/t3code.git"]);
+        yield* git(cwd, ["config", "url.https://proxy.example/.insteadOf", "https://github.com/"]);
+        yield* git(cwd, ["config", `remote.${remoteName}.gh-resolved`, "base"]);
+        const remotes = yield* git(cwd, ["remote", "-v"]);
+        expect(remotes.stdout).toContain("https://proxy.example/T3Tools/t3code.git (fetch)");
+
+        const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+        const identity = yield* resolver.resolve(cwd);
+
+        expect(identity?.canonicalKey).toBe("github.com/t3tools/t3code");
+        expect(identity?.provider).toBe("github");
+        expect(identity?.displayName).toBe("T3Tools/t3code");
+        expect(identity?.locator).toEqual({
+          source: "git-remote",
+          remoteName,
+          remoteUrl: "https://github.com/T3Tools/t3code.git",
+        });
+
+        const shorthandCwd = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-instead-of-shorthand-test-",
+        });
+        yield* git(shorthandCwd, ["init"]);
+        for (const [prefix, target, provider, canonicalKey, keepConfigured] of [
+          ["gh:", "https://github.com/", "github", "github.com/t3tools/t3code", false],
+          ["github:", "https://github.com/", "github", "github.com/t3tools/t3code", false],
+          ["https://gitlab/", "https://github.com/", "gitlab", "gitlab/t3tools/t3code", true],
+        ] as const) {
+          yield* git(shorthandCwd, ["config", `url.${target}.insteadOf`, prefix]);
+          yield* git(shorthandCwd, [
+            "remote",
+            prefix === "gh:" ? "add" : "set-url",
+            remoteName,
+            `${prefix}T3Tools/t3code.git`,
+          ]);
+          const rewritten = yield* git(shorthandCwd, ["remote", "-v"]);
+          expect(rewritten.stdout).toContain(`${target}T3Tools/t3code.git (fetch)`);
+
+          const shorthandIdentity = yield* resolver.resolve(shorthandCwd, { refresh: true });
+
+          expect(shorthandIdentity?.canonicalKey).toBe(canonicalKey);
+          expect(shorthandIdentity?.provider).toBe(provider);
+          expect(shorthandIdentity?.locator.remoteUrl).toBe(
+            `${keepConfigured ? prefix : target}T3Tools/t3code.git`,
+          );
+        }
+      }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
+
+  it.effect("names the forge a rewrite reaches without the login in the rewrite", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const cwd = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "t3-repository-identity-instead-of-test-",
+        prefix: "t3-repository-identity-instead-of-login-test-",
       });
-
       yield* git(cwd, ["init"]);
-      yield* git(cwd, ["remote", "add", "origin", "https://github.com/T3Tools/t3code.git"]);
-      yield* git(cwd, ["config", "url.https://proxy.example/.insteadOf", "https://github.com/"]);
-      yield* git(cwd, ["config", "remote.origin.gh-resolved", "base"]);
-      const remotes = yield* git(cwd, ["remote", "-v"]);
-      expect(remotes.stdout).toContain("https://proxy.example/T3Tools/t3code.git (fetch)");
+      yield* git(cwd, ["remote", "add", "origin", "github:acme/web.git"]);
+      yield* git(cwd, [
+        "config",
+        "url.https://user:secret@gitlab.example.test/.insteadOf",
+        "github:",
+      ]);
+      const rewritten = yield* git(cwd, ["remote", "-v"]);
+      expect(rewritten.stdout).toContain("user:secret@gitlab.example.test/acme/web.git (fetch)");
 
       const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
       const identity = yield* resolver.resolve(cwd);
 
-      expect(identity?.canonicalKey).toBe("github.com/t3tools/t3code");
-      expect(identity?.provider).toBe("github");
-      expect(identity?.displayName).toBe("T3Tools/t3code");
-      expect(identity?.locator).toEqual({
-        source: "git-remote",
-        remoteName: "origin",
-        remoteUrl: "https://github.com/T3Tools/t3code.git",
-      });
-
-      const shorthandCwd = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "t3-repository-identity-instead-of-shorthand-test-",
-      });
-      yield* git(shorthandCwd, ["init"]);
-      yield* git(shorthandCwd, ["remote", "add", "origin", "gh:T3Tools/t3code.git"]);
-      yield* git(shorthandCwd, ["config", "url.https://github.com/.insteadOf", "gh:"]);
-
-      const shorthandIdentity = yield* resolver.resolve(shorthandCwd);
-
-      expect(shorthandIdentity?.canonicalKey).toBe("github.com/t3tools/t3code");
-      expect(shorthandIdentity?.provider).toBe("github");
-      expect(shorthandIdentity?.locator.remoteUrl).toBe("https://github.com/T3Tools/t3code.git");
+      // Requests and their login follow this host, so it must be the one Git connects to.
+      expect(identity?.canonicalKey).toBe("gitlab.example.test/acme/web");
+      expect(identity?.provider).toBe("gitlab");
+      expect(JSON.stringify(identity)).not.toContain("secret");
+      expect(identity?.locator.remoteUrl).toBe("https://gitlab.example.test/acme/web.git");
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
@@ -220,6 +264,24 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       expect(identity?.canonicalKey).toBe("github.com/t3tools/t3code");
       expect(identity?.locator.remoteUrl).toBe("git@github.com:T3Tools/t3code.git");
       expect(identity?.locator.remoteName).toBe("origin");
+    }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
+
+  it.effect("skips a remote whose name is only whitespace", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-repository-identity-blank-remote-test-",
+      });
+
+      yield* git(cwd, ["init"]);
+      yield* git(cwd, ["remote", "add", "\u00a0", "https://github.com/T3Tools/blank.git"]);
+      const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+      expect(yield* resolver.resolve(cwd)).toBeNull();
+
+      yield* git(cwd, ["remote", "add", "team", "https://github.com/T3Tools/t3code.git"]);
+      const identity = yield* resolver.resolve(cwd, { refresh: true });
+      expect(identity?.locator.remoteName).toBe("team");
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 

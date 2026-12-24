@@ -291,7 +291,7 @@ function useReasonText(): (reason: RemoteOpenUnavailableReason) => string {
   return (reason) => {
     switch (reason) {
       case "sshd-not-listening":
-        return gt("No SSH server is listening on port 22.");
+        return gt("No SSH server is listening on port 22 at an address other computers can reach.");
       case "tailscale-not-running":
         return gt("Tailscale is not running, so the host has no tailnet name to offer.");
       case "tailscale-ssh-disabled":

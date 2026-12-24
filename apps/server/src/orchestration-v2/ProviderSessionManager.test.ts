@@ -1,7 +1,7 @@
 import * as NetAddress from "effect/net/NetAddress";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import {
   EnvironmentId,
@@ -271,6 +271,35 @@ const layerGatedToolCallSweepProjectionStore = (sweeps: ToolCallSweepGate) =>
                 Effect.andThen(delegate.getThreadRecords(threadId, fields, filter)),
               )
             : delegate.getThreadRecords(threadId, fields, filter),
+      });
+    }),
+  ).pipe(Layer.provide(layerTestStores));
+
+interface ReleaseReadGate {
+  readonly armed: Ref.Ref<boolean>;
+  readonly reached: Deferred.Deferred<void>;
+  readonly resume: Deferred.Deferred<void>;
+}
+
+// Holds the read a release makes after it removed the session and before it ends the process.
+const layerGatedReleaseReadProjectionStore = (gate: ReleaseReadGate) =>
+  Layer.effect(
+    ProjectionStore.ProjectionStoreV2,
+    Effect.gen(function* () {
+      const delegate = yield* ProjectionStore.ProjectionStoreV2;
+      return ProjectionStore.ProjectionStoreV2.of({
+        ...delegate,
+        getThreadRecords: (threadId, fields, filter) =>
+          Effect.gen(function* () {
+            if (
+              fields.some((field) => field === "providerThreads") &&
+              (yield* Ref.get(gate.armed))
+            ) {
+              yield* Deferred.succeed(gate.reached, undefined);
+              yield* Deferred.await(gate.resume);
+            }
+            return yield* delegate.getThreadRecords(threadId, fields, filter);
+          }),
       });
     }),
   ).pipe(Layer.provide(layerTestStores));
@@ -587,6 +616,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly unloads?: Queue.Queue<string>;
     readonly archive?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
     readonly spawnBeforeOpen?: boolean;
+    readonly programReplaced?: Effect.Effect<boolean>;
     readonly scopeCloseReached?: Deferred.Deferred<void>;
     readonly scopeCloseGate?: Deferred.Deferred<void>;
     readonly eventStreamsEnded?: Queue.Queue<ProviderSessionId>;
@@ -701,6 +731,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
           ...(options.backgroundTasksEndWithProcess === false
             ? {}
             : { backgroundTasksEndWithProcess: true as const }),
+          ...(options.programReplaced === undefined
+            ? {}
+            : { programReplaced: options.programReplaced }),
           ...(options.hasPendingBackgroundWork === undefined
             ? {}
             : { hasPendingBackgroundWork: options.hasPendingBackgroundWork }),
@@ -788,6 +821,7 @@ function layerTest(input: {
   readonly unloads?: Queue.Queue<string>;
   readonly archive?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
   readonly spawnBeforeOpen?: boolean;
+  readonly programReplaced?: Effect.Effect<boolean>;
   readonly scopeCloseReached?: Deferred.Deferred<void>;
   readonly scopeCloseGate?: Deferred.Deferred<void>;
   readonly eventStreamsEnded?: Queue.Queue<ProviderSessionId>;
@@ -801,6 +835,7 @@ function layerTest(input: {
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
   readonly toolCallSweepGate?: ToolCallSweepGate;
+  readonly releaseReadGate?: ReleaseReadGate;
 }) {
   const layerConfiguredEventSink =
     input.flakyReleaseWrites !== undefined
@@ -849,6 +884,7 @@ function layerTest(input: {
       ...(input.unloads === undefined ? {} : { unloads: input.unloads }),
       ...(input.archive === undefined ? {} : { archive: input.archive }),
       ...(input.spawnBeforeOpen === undefined ? {} : { spawnBeforeOpen: input.spawnBeforeOpen }),
+      ...(input.programReplaced === undefined ? {} : { programReplaced: input.programReplaced }),
       ...(input.scopeCloseReached === undefined
         ? {}
         : { scopeCloseReached: input.scopeCloseReached }),
@@ -907,6 +943,9 @@ function layerTest(input: {
           ...(input.toolCallSweepGate === undefined
             ? []
             : [layerGatedToolCallSweepProjectionStore(input.toolCallSweepGate)]),
+          ...(input.releaseReadGate === undefined
+            ? []
+            : [layerGatedReleaseReadProjectionStore(input.releaseReadGate)]),
         ),
       ),
     ),
@@ -1589,6 +1628,7 @@ it.effect("ProviderSessionManagerV2 opens provider sessions inside the installat
                   Effect.andThen(gated),
                   Effect.ensuring(Effect.sync(() => log.push("exit"))),
                 ),
+              scan: () => Effect.die("unused"),
               update: () => Effect.die("unused"),
             }),
           ),
@@ -1597,6 +1637,206 @@ it.effect("ProviderSessionManagerV2 opens provider sessions inside the installat
     );
   }),
 );
+
+describe("ProviderSessionManagerV2 after an outside update replaced the program", () => {
+  const setup = Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const now = yield* DateTime.now;
+    const providerSessionId = idAllocator.derive.providerSession({
+      providerInstanceId: modelSelection.instanceId,
+    });
+    const open = Effect.fnUntraced(function* (name: string) {
+      const threadId = ThreadId.make(`thread-provider-session-manager-${name}`);
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      return manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+    });
+    return { manager, idAllocator, providerSessionId, open };
+  });
+
+  it.effect("reopens a shared session unless another thread is starting on it", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const replaced = yield* Ref.make(false);
+      yield* Effect.gen(function* () {
+        const { open } = yield* setup;
+        const openFirst = Effect.scoped(yield* open("first"));
+        const openSecond = yield* open("second");
+        const original = yield* openFirst;
+        yield* Ref.set(replaced, true);
+        const reopened = yield* openFirst;
+        assert.notStrictEqual(reopened, original);
+        // The replaced process closed, so only one is left running.
+        assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 1 });
+        yield* Ref.set(replaced, false);
+        yield* Effect.gen(function* () {
+          assert.strictEqual(yield* openSecond, reopened);
+          yield* Ref.set(replaced, true);
+          assert.strictEqual(yield* openFirst, reopened);
+        }).pipe(Effect.scoped);
+        // The second thread's start ended without a turn.
+        assert.notStrictEqual(yield* openFirst, reopened);
+        assert.deepInclude(yield* Ref.get(state), { openCount: 3, closeCount: 2 });
+      }).pipe(
+        Effect.provide(
+          layerTest({ state, idleTimeoutMs: 60_000, programReplaced: Ref.get(replaced) }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("opens one replacement when two threads start at once", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const replaced = yield* Ref.make(false);
+      yield* Effect.gen(function* () {
+        const { open } = yield* setup;
+        const openFirst = yield* open("first");
+        const openSecond = yield* open("second");
+        const original = yield* Effect.scoped(openFirst);
+        yield* Ref.set(replaced, true);
+        // Neither start ends before both have a session, so the second finds the first starting.
+        const bothOpened = yield* Deferred.make<void>();
+        let opened = 0;
+        const start = (open: typeof openFirst) =>
+          Effect.scoped(
+            open.pipe(
+              Effect.tap(() =>
+                ++opened === 2
+                  ? Deferred.succeed(bothOpened, undefined)
+                  : Deferred.await(bothOpened),
+              ),
+            ),
+          );
+        const [first, second] = yield* Effect.all([start(openFirst), start(openSecond)], {
+          concurrency: "unbounded",
+        });
+        assert.notStrictEqual(first, original);
+        assert.strictEqual(first, second);
+        assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 1 });
+      }).pipe(
+        Effect.provide(
+          layerTest({ state, idleTimeoutMs: 60_000, programReplaced: Ref.get(replaced) }),
+        ),
+      );
+    }),
+  );
+
+  // The clock never moves, so an open that waited for the idle timer would hang here.
+  it.effect("keeps a session with a running turn or background work, without waiting", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const replaced = yield* Ref.make(false);
+      const pending = yield* Ref.make(false);
+      yield* Effect.gen(function* () {
+        const { manager, idAllocator, open, providerSessionId } = yield* setup;
+        const openFirst = Effect.scoped(yield* open("first"));
+        const openSecond = Effect.scoped(yield* open("second"));
+        const original = yield* openFirst;
+        yield* Ref.set(replaced, true);
+        const during = yield* manager.holdForTurnStart(
+          {
+            providerSessionId,
+            providerThreadId: idAllocator.derive.providerThread({
+              driver: CODEX_DRIVER,
+              nativeThreadId: "native-program-replaced",
+            }),
+            runOrdinal: 1,
+          },
+          openSecond,
+        );
+        assert.strictEqual(during, original);
+        yield* Ref.set(pending, true);
+        assert.strictEqual(yield* openSecond, original);
+        assert.deepInclude(yield* Ref.get(state), { openCount: 1, closeCount: 0 });
+        yield* Ref.set(pending, false);
+        assert.notStrictEqual(yield* openSecond, original);
+        assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 1 });
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            programReplaced: Ref.get(replaced),
+            hasPendingBackgroundWork: Ref.get(pending),
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("ends the replaced process when the start is stopped mid-release", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const replaced = yield* Ref.make(false);
+      const closes = yield* Queue.unbounded<string>();
+      const releaseReadGate: ReleaseReadGate = {
+        armed: yield* Ref.make(false),
+        reached: yield* Deferred.make<void>(),
+        resume: yield* Deferred.make<void>(),
+      };
+      yield* Effect.gen(function* () {
+        const { manager, open, providerSessionId } = yield* setup;
+        const openFirst = Effect.scoped(yield* open("first"));
+        yield* openFirst;
+        yield* Ref.set(replaced, true);
+        yield* Ref.set(releaseReadGate.armed, true);
+        const starting = yield* Effect.forkChild(openFirst);
+        yield* Deferred.await(releaseReadGate.reached);
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        // The read is still held, so this would hang if Stop waited for the release.
+        yield* Fiber.interrupt(starting);
+        assert.deepInclude(yield* Ref.get(state), { openCount: 1, closeCount: 0 });
+        yield* Ref.set(releaseReadGate.armed, false);
+        yield* Deferred.succeed(releaseReadGate.resume, undefined);
+        yield* Queue.take(closes);
+        assert.deepInclude(yield* Ref.get(state), { openCount: 1, closeCount: 1 });
+        yield* Ref.set(replaced, false);
+        yield* openFirst;
+        assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 1 });
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            programReplaced: Ref.get(replaced),
+            unloads: closes,
+            releaseReadGate,
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("leaves the replacement its own full idle time", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const replaced = yield* Ref.make(false);
+      yield* Effect.gen(function* () {
+        const { manager, open, providerSessionId } = yield* setup;
+        const openFirst = Effect.scoped(yield* open("first"));
+        yield* openFirst;
+        yield* TestClock.adjust("50 seconds");
+        yield* Ref.set(replaced, true);
+        yield* openFirst;
+        // The first session's timer would end now.
+        yield* TestClock.adjust("30 seconds");
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 1 });
+        yield* TestClock.adjust("31 seconds");
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        assert.deepInclude(yield* Ref.get(state), { openCount: 2, closeCount: 2 });
+      }).pipe(
+        Effect.provide(
+          layerTest({ state, idleTimeoutMs: 60_000, programReplaced: Ref.get(replaced) }),
+        ),
+      );
+    }),
+  );
+});
 
 it.effect("ProviderSessionManagerV2 opens a duplicate session only once", () =>
   Effect.gen(function* () {
@@ -4807,7 +5047,7 @@ it.effect.each(["a runtime whose tasks can outlive it", "server shutdown"] as co
 );
 
 // regression: #40147 a provider process exit lost settled runs' background work with no note or wake
-it.effect.each(["stream failure", "detach"] as const)(
+it.effect.each(["stream failure", "detach", "reported detach"] as const)(
   "ProviderSessionManagerV2 notes and wakes the run whose background work a %s cancels",
   (release) =>
     Effect.gen(function* () {
@@ -4870,6 +5110,15 @@ it.effect.each(["stream failure", "detach"] as const)(
         if (release === "detach") {
           yield* manager.detach({ providerSessionId, threadId, detail: "Workspace changed." });
           assert.isTrue(Option.isNone(yield* continuation));
+        } else if (release === "reported detach") {
+          yield* manager.detach({
+            providerSessionId,
+            threadId,
+            detail: "Started a fresh session.",
+            reportStoppedWork: true,
+          });
+          // A wake would take turns outside the user's new conversation.
+          assert.isTrue(Option.isNone(yield* continuation));
         } else {
           yield* Queue.end((yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!);
           yield* eventSink.stream({ threadId, afterSequence }).pipe(
@@ -4887,10 +5136,27 @@ it.effect.each(["stream failure", "detach"] as const)(
             cause: "provider_exit",
           });
         }
-        const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+        const { runs, turnItems } = yield* projectionStore.getThreadRecords(threadId, [
+          "runs",
+          "turnItems",
+        ]);
         assert.deepStrictEqual(
           runs.find((run) => run.id === runId)?.restartCancelledBackgroundWork,
           release === "detach" ? undefined : expectedWork,
+        );
+        assert.deepStrictEqual(
+          turnItems.flatMap((item) =>
+            item.type === "system_notice" ? [[item.runId, item.level, item.message]] : [],
+          ),
+          release === "reported detach"
+            ? [
+                [
+                  runId,
+                  "warning",
+                  "Starting a new conversation stopped this background work: python3 -m http.server, mcp__t3-code__t3_worktree_handoff",
+                ],
+              ]
+            : [],
         );
       });
 

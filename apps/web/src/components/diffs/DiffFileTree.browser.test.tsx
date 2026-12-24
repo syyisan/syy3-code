@@ -86,6 +86,46 @@ it("comes back with the folders it left collapsed when remounted under the same 
   expect(findTreeRow("src/beta/two.ts")).toBeNull();
 });
 
+it("forgets collapsed folders once many other pull requests were viewed, unless still shown", async () => {
+  const forKey = (expansionKey: string) => (
+    <div className="flex h-[200px] w-[300px]">
+      <DiffFileTree
+        key={expansionKey}
+        ariaLabel={expansionKey}
+        expansionKey={expansionKey}
+        entries={[{ path: `${expansionKey}/${expansionKey}.ts`, status: "modified" }]}
+        onSelectFile={() => {}}
+      />
+    </div>
+  );
+  const collapse = async (key: string) => {
+    await vi.waitFor(() => expect(findTreeRow(`${key}/${key}.ts`)).not.toBeNull());
+    findTreeRow(`${key}/`)!.click();
+    await vi.waitFor(() => expect(findTreeRow(`${key}/${key}.ts`)).toBeNull());
+  };
+  const withShown = (others: ReadonlyArray<string>) => (
+    <>
+      {forKey("shown")}
+      {others.map(forKey)}
+    </>
+  );
+  {
+    await using screen = await render(withShown(["left"]));
+    await collapse("shown");
+    await collapse("left");
+    for (let batch = 0; batch < 5; batch++) {
+      const others = Array.from({ length: 25 }, (_, index) => `other${batch}-${index}`);
+      await screen.rerender(withShown(others));
+      await Promise.all(others.map(collapse));
+    }
+  }
+
+  await using _screen = await render(withShown(["left"]));
+  await vi.waitFor(() => expect(findTreeRow("left/left.ts")).not.toBeNull());
+  expect(findTreeRow("shown/")).not.toBeNull();
+  expect(findTreeRow("shown/shown.ts")).toBeNull();
+});
+
 it("keeps a collapsed folder from a later page collapsed when that page loads again after a remount", async () => {
   const firstPage = [
     { path: "early/one.ts", status: "modified" as const },

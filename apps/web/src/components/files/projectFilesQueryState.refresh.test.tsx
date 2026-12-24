@@ -236,6 +236,50 @@ describe("project query refresh", () => {
     }
   });
 
+  it("keeps an open file and its draft through a dropped connection, for that environment only", () => {
+    const loaded = AsyncResult.success(file("on disk"));
+    const read = Atom.make<AsyncResult.AsyncResult<ProjectReadFileResult, string>>(loaded).pipe(
+      Atom.keepAlive,
+    );
+    const draft = Atom.make<OptimisticProjectFile | null>(null).pipe(Atom.keepAlive);
+    const offline = Atom.make(AsyncResult.fail("not connected"));
+    const noDraft = Atom.make(null);
+    projectMocks.readFile.mockImplementation((target: { environmentId: EnvironmentId }) =>
+      target.environmentId === environmentId ? read : offline,
+    );
+    projectMocks.optimisticFile.mockImplementation((target: { environmentId: EnvironmentId }) =>
+      target.environmentId === environmentId ? draft : noDraft,
+    );
+    const registry = AtomRegistry.make();
+    atomHooks.registry = registry;
+    const open = (id = environmentId) => useProjectFileQuery(id, "/repo", "src/preview.ts");
+    try {
+      authorizationMocks.phase = "offline";
+      registry.set(
+        read,
+        AsyncResult.fail("not connected", { previousSuccess: Option.some(loaded) }),
+      );
+      expect(open()).toMatchObject({ isFile: true, data: { contents: "on disk" } });
+
+      registry.set(draft, {
+        saved: false,
+        data: file("unsaved draft"),
+        replaces: [],
+        changedOnDisk: false,
+      });
+      expect(open()).toMatchObject({ isFile: true, data: { contents: "unsaved draft" } });
+      expect(open(EnvironmentId.make("another-machine")).data).toBeNull();
+
+      registry.set(read, AsyncResult.success(file("changed on disk")));
+      expect(open().data?.contents).toBe("unsaved draft");
+      registry.set(draft, null);
+      expect(open().data?.contents).toBe("changed on disk");
+    } finally {
+      registry.dispose();
+      atomHooks.registry = null;
+    }
+  });
+
   it("refetches a listing when the workspace mutation changes, not when it is first read", async () => {
     let fetches = 0;
     const listing = Atom.make(() => {

@@ -59,7 +59,7 @@ vi.mock(import("../../state/environments"), () => ({
   usePrimaryEnvironment: (() => null) as never,
   useEnvironmentLabel: (() => null) as never,
   useEnvironmentConnected: (() => false) as never,
-  useEnvironmentProviders: (() => new Map()) as never,
+  useEnvironmentProvidersIgnoringCheckedAt: (() => new Map()) as never,
 }));
 vi.mock(import("../../state/peerLinks"), () => ({
   peerLinkEnvironment: { readThread: {} } as never,

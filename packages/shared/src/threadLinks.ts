@@ -87,10 +87,12 @@ const NON_THREAD_SEGMENTS = new Set([
   "assets",
   "attachments",
   "draft",
+  "inference",
   "mcp",
   "oauth",
   "projects",
   "settings",
+  "ws",
 ]);
 
 function parseAppThreadLink(href: string, appOrigins: ReadonlyArray<string>): ThreadLink | null {

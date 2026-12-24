@@ -158,6 +158,16 @@ describe("evaluatePullRequestWatch", () => {
     },
   );
 
+  it("dates checks that start again, and keeps the date while they run", () => {
+    const at = (now: string) => Date.parse(now);
+    const running = detail({ checks: [check("test", "pending")] });
+    const finished = watch({ headSha: running.headSha ?? null, checksPending: false });
+    const rerun = evaluate(finished, running, null, at("2026-10-01T09:00:00.000Z"));
+    assert.equal(rerun.next.checksPendingSince, "2026-10-01T09:00:00.000Z");
+    const later = evaluate(rerun.next, running, null, at("2026-10-01T10:00:00.000Z"));
+    assert.equal(later.next.checksPendingSince, "2026-10-01T09:00:00.000Z");
+  });
+
   it.each([false, true])("baselines already-passed checks (required: %s)", (required) => {
     const green = detail({ checks: [{ ...check("test", "success"), required }] });
     const baseline = evaluatePullRequestWatch(watch({ awaitingBaseline: "all" }), green, noRemarks);

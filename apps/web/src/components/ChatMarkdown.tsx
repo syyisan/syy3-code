@@ -19,6 +19,7 @@ import {
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { taskListMarkerOffset } from "@t3tools/shared/markdownTaskEdits";
 import { isHostPath, isWindowsDrivePath, resolveWorkspaceFilePath } from "@t3tools/shared/path";
+import { isLoopbackHostname } from "@t3tools/shared/preview";
 import { usePullRequestLinking } from "~/hooks/usePullRequestLinking";
 import {
   AuthFilesystemReadScope,
@@ -156,7 +157,12 @@ import {
 import { isElectron } from "../env";
 import { readLocalApi } from "../localApi";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { hostEnvironmentIdAtom, primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
+import {
+  hostEnvironmentIdAtom,
+  isKnownEnvironment,
+  primaryEnvironmentIdAtom,
+  readLocalEnvironmentId,
+} from "../state/primaryEnvironment";
 import { cn } from "../lib/utils";
 import { resolveRemoteOpenState, useRemoteOpenResolution } from "../remoteOpen";
 import { rightPanelHostRef, useRightPanelStore } from "../rightPanelStore";
@@ -476,12 +482,23 @@ function safeUrl(value: string): string {
 }
 
 // A thread route on this page's origin, the configured hosted app, or the message's own server.
-const parseChatThreadLinkHref = (href: string, environmentId: EnvironmentId | null) =>
-  parseThreadLinkHref(href, [
-    window.location.origin,
+// `localhost` in a message from another machine names that machine, so on this page's loopback
+// origin such a message links only threads of environments this app knows.
+const parseChatThreadLinkHref = (href: string, environmentId: EnvironmentId | null) => {
+  const link = parseThreadLinkHref(href, [
     configuredHostedAppUrl(),
     ...(environmentId ? [readPreparedConnection(environmentId)?.httpBaseUrl ?? ""] : []),
   ]);
+  if (link) return link;
+  const pageLink = parseThreadLinkHref(href, [window.location.origin]);
+  return pageLink &&
+    (environmentId === null ||
+      !isLoopbackHostname(window.location.hostname) ||
+      environmentId === readLocalEnvironmentId() ||
+      (pageLink.environmentId !== null && isKnownEnvironment(pageLink.environmentId)))
+    ? pageLink
+    : null;
+};
 
 function markdownUrlTransform(href: string) {
   if (parseAssistantCitationHref(href)) return href;

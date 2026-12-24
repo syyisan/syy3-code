@@ -183,6 +183,7 @@ import { useReviewGuideWriter } from "./guide/useReviewGuideWriter";
 
 import { changeRequestTermKind, type ChangeRequestTermKind } from "./changeRequestTerm";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
+import { ScopedViewState, useRetainedViewState } from "~/lib/scopedViewState";
 
 const actionFailureLabels = (term: ChangeRequestTermKind): Record<PullRequestAction, string> => ({
   merge: m(
@@ -356,7 +357,7 @@ function linkedTab(anchor: PullRequestAnchor | null): PullRequestDetailTab | nul
 
 // Tabs restore their scroll on remount; a header left expanded would condense over the
 // restored position and its scroll compensation would move the view.
-const condensedByScopeKey = new Map<string, Partial<Record<PullRequestDetailTab, boolean>>>();
+const condensedByScopeKey = new ScopedViewState<Partial<Record<PullRequestDetailTab, boolean>>>();
 
 export function PullRequestDetailPanel({
   environmentId,
@@ -540,6 +541,7 @@ export function PullRequestDetailPanel({
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- each clicked link is a navigation request
   }, [revealUrl]);
   const tabScopeKey = `${environmentId}:${pullRequestKey}`;
+  useRetainedViewState(condensedByScopeKey, tabScopeKey);
   const [tabMountState, setTabMountState] = useState(() => ({
     key: tabScopeKey,
     tabs: new Set<PullRequestDetailTab>([tab]),
