@@ -463,6 +463,26 @@ describe("followPreviewSessions", () => {
     }
   });
 
+  it("ends a side chat's float after its panel closed, and keeps another environment's float", () => {
+    setup();
+    const sideThreadId = ThreadId.make("side-chat-1");
+    const sideChatRef = scopeThreadRef(ref.environmentId, sideThreadId);
+    const otherRef = scopeThreadRef("env-2" as EnvironmentId, ref.threadId);
+    const stopHosting = hostRightPanel(sideChatRef, ref);
+    const miniPlayer = usePreviewMiniPlayerStore.getState();
+    miniPlayer.open(ref, browserMiniPlayerSource("tab_side", sideThreadId));
+    miniPlayer.open(otherRef, browserMiniPlayerSource("tab_side", sideThreadId));
+    stopHosting();
+
+    followPreviewSessions(sideChatRef, previewState([snapshot("tab_side")]));
+    expect(miniPlayerSource()).toMatchObject({ tabId: "tab_side" });
+    followPreviewSessions(sideChatRef, previewState([]));
+    expect(miniPlayerSource()).toBeUndefined();
+    expect(
+      usePreviewMiniPlayerStore.getState().byThreadKey[scopedThreadKey(otherRef)]?.source,
+    ).toMatchObject({ tabId: "tab_side" });
+  });
+
   it("opens the person's tab from the shortcut while an agent's hidden tab is active", () => {
     const tabs = [snapshot("tab_a"), snapshot("tab_b"), snapshot("tab_agent", false)];
     const pick = (

@@ -135,14 +135,16 @@ export function followPreviewSessions(
     if (next?.kind === "preview" && next.resourceId)
       setActivePreviewTab(threadRef, next.resourceId);
   }
-  const hostRef = rightPanelHostRef(threadRef);
-  for (const floatRef of hostRef === threadRef ? [threadRef] : [threadRef, hostRef]) {
-    const miniPlayer = usePreviewMiniPlayerStore.getState();
-    const source = miniPlayer.byThreadKey[scopedThreadKey(floatRef)]?.source;
-    if (source?.kind !== "browser") continue;
-    if (previewMiniPlayerSourceThreadRef(floatRef, source).threadId !== threadRef.threadId)
+  // A side chat's tab can still float over its host chat after the side chat's panel closed, so
+  // every float is checked, not only the current host's.
+  const followedKey = scopedThreadKey(threadRef);
+  const miniPlayer = usePreviewMiniPlayerStore.getState();
+  for (const [floatKey, { source }] of Object.entries(miniPlayer.byThreadKey)) {
+    if (source.kind !== "browser" || state.sessions[source.tabId]) continue;
+    const floatRef = parseScopedThreadKey(floatKey);
+    if (!floatRef) continue;
+    if (scopedThreadKey(previewMiniPlayerSourceThreadRef(floatRef, source)) !== followedKey)
       continue;
-    if (state.sessions[source.tabId]) continue;
     const openerTabId = openerTabIds.get(source.tabId);
     if (openerTabId)
       miniPlayer.open(floatRef, browserMiniPlayerSource(openerTabId, source.threadId));
