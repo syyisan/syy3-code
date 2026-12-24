@@ -579,6 +579,7 @@ export function layerWithRegistry<Error>(
         recoverDelegatedTask: orchestrator.recoverDelegatedTask,
         cancelDelegatedTask: orchestrator.cancelDelegatedTask,
         delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
+        recoveredQuestionPending: orchestrator.recoveredQuestionPending,
         stopDelegatedTasks: () => Effect.void,
         streamStoredEventsFrom: orchestrator.streamStoredEventsFrom,
       });

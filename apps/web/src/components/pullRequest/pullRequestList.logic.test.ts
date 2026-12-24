@@ -8,6 +8,7 @@ import type {
   PullRequestSummary,
   ThreadPullRequestSnapshot,
 } from "@t3tools/contracts";
+import { matchesPullRequestQuery } from "@t3tools/shared/pullRequestComposerTrigger";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -19,7 +20,6 @@ import {
   findScopedProject,
   linkedPullRequestRowDetails,
   matchesPullRequestFilters,
-  matchesPullRequestQuery,
   mergePullRequestLists,
   pullRequestEntryKey,
   pullRequestListAnsweredEmpty,
