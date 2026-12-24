@@ -50,8 +50,8 @@ export const resolveClaudeModelSettingsKey = Effect.fn("resolveClaudeModelSettin
   // no routes, when that root file touches model settings.
   const localDirectory = cwd === null ? null : yield* claudeLocalSettingsDirectory(cwd);
   // A project file left unread may point an alias at another model, so there is no key either.
+  // Checking cwd is enough: only Windows withholds files, and there `localDirectory` is cwd.
   if ((yield* claudeSettingSourcesFor(settingSources, cwd)).withheld) return undefined;
-  if ((yield* claudeSettingSourcesFor(["local"], localDirectory)).withheld) return undefined;
   const sdk = yield* Effect.tryPromise({
     try: loadClaudeAgentSdk,
     catch: (cause) => new ClaudeModelSettingsReadError({ cause }),
