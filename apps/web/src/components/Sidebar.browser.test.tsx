@@ -357,6 +357,112 @@ it("keeps the project filter when the opened thread's environment is hidden", as
   expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([group!.projectKey]);
 });
 
+it("counts hidden threads that need the user on the filter button", async () => {
+  using stack = new DisposableStack();
+  const ui = useUiStateStore.getState();
+  stack.defer(() => useUiStateStore.setState(ui, true));
+  const local = project("web");
+  const remote = { ...project("api"), environmentId: EnvironmentId.make("remote") };
+  useUiStateStore.setState({
+    sidebarProjectScopeKeys: [],
+    sidebarExcludedEnvironmentIds: [remote.environmentId],
+  });
+  vi.mocked(useEnvironmentIdentities).mockReturnValue([
+    { environmentId: local.environmentId, label: "Laptop" },
+    { environmentId: remote.environmentId, label: "Studio" },
+  ]);
+  vi.mocked(useProjects).mockReturnValue([local, remote]);
+  const hidden = (index: number, state: Partial<EnvironmentThreadShell>) => ({
+    ...threadShell(remote.id, index),
+    environmentId: remote.environmentId,
+    ...state,
+  });
+  // The visible approval already shows on its own row.
+  const visible = { ...threadShell(local.id, 0), hasPendingApprovals: true };
+  vi.mocked(useQuietThreadShells).mockReturnValue([
+    visible,
+    hidden(1, { hasPendingApprovals: true }),
+    hidden(2, { hasPendingUserInput: true }),
+    hidden(3, {}),
+  ]);
+  stack.defer(() => vi.mocked(useEnvironmentIdentities).mockRestore());
+  stack.defer(() => vi.mocked(useProjects).mockRestore());
+  stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+  const sidebar = () => (
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>
+  );
+  await using screen = await render(sidebar());
+  const button = screen.getByRole("combobox", {
+    name: "Projects · Laptop · 2 hidden threads need you",
+  });
+  await expect.element(button).toHaveTextContent("2");
+
+  vi.mocked(useQuietThreadShells).mockReturnValue([visible, hidden(3, {})]);
+  await screen.rerender(sidebar());
+  await expect
+    .element(screen.getByRole("combobox", { name: "Projects · Laptop", exact: true }))
+    .toHaveTextContent("");
+});
+
+it("keeps a project moved under the environment filter in place once the filter is cleared", async () => {
+  using stack = new DisposableStack();
+  const ui = useUiStateStore.getState();
+  const previousSettings = getClientSettings();
+  stack.defer(() => useUiStateStore.setState(ui, true));
+  stack.defer(() => __setClientSettingsForTests(previousSettings));
+  __setClientSettingsForTests({
+    ...previousSettings,
+    boringSidebarEnabled: true,
+    sidebarProjectSortOrder: "manual",
+  });
+  const local = ["A", "B", "C"].map((name) => project(name));
+  const hidden = { ...project("D"), environmentId: EnvironmentId.make("remote") };
+  useUiStateStore.setState({
+    sidebarProjectScopeKeys: [],
+    sidebarExcludedEnvironmentIds: [hidden.environmentId],
+    projectOrder: [],
+  });
+  vi.mocked(useEnvironmentIdentities).mockReturnValue([
+    { environmentId: local[0]!.environmentId, label: "Laptop" },
+    { environmentId: hidden.environmentId, label: "Studio" },
+  ]);
+  vi.mocked(useProjects).mockReturnValue([hidden, ...local]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([
+    ...local.map((item, index) => threadShell(item.id, index)),
+    { ...threadShell(hidden.id, 9), environmentId: hidden.environmentId },
+  ]);
+  stack.defer(() => vi.mocked(useEnvironmentIdentities).mockRestore());
+  stack.defer(() => vi.mocked(useProjects).mockRestore());
+  stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+  await using _screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+  const folders = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-project-folder]")].map(
+      (folder) => /[ABCD]/.exec(folder.textContent)?.[0],
+    );
+  await vi.waitFor(() => expect(folders()).toEqual(["A", "B", "C"]));
+  const folder = (index: number) =>
+    document.querySelectorAll<HTMLElement>("[data-project-folder]")[index]!;
+  const dataTransfer = new DataTransfer();
+  const fire = (target: HTMLElement, type: string) =>
+    act(() =>
+      target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer })),
+    );
+  const last = folder(2);
+  await fire(folder(0), "dragstart");
+  await fire(last, "dragover");
+  await fire(last, "drop");
+  await vi.waitFor(() => expect(folders()).toEqual(["B", "C", "A"]));
+
+  await act(() => useUiStateStore.setState({ sidebarExcludedEnvironmentIds: [] }));
+  await vi.waitFor(() => expect(folders()).toEqual(["D", "B", "C", "A"]));
+});
+
 // regression: #38623 unsent drafts are listed above threads but mod+1..9 skipped them
 describe("sidebar numbered jumps", () => {
   it("numbers the unsent draft at the top before the threads below it", async () => {

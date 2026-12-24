@@ -360,6 +360,31 @@ type ProjectOrderGroup = {
   }>;
 };
 
+/**
+ * The move that puts `dragged` beside `target` as the sidebar shows it, in `groups`, which also
+ * holds what an environment filter hides. A group is matched by a member the filter left in it.
+ */
+export function resolveProjectMove(
+  groups: readonly ProjectOrderGroup[],
+  shown: readonly ProjectOrderGroup[],
+  dragged: ProjectOrderGroup,
+  target: ProjectOrderGroup,
+): { readonly from: number; readonly to: number } | null {
+  const indexOf = (group: ProjectOrderGroup) => {
+    const keys = new Set(group.memberProjects.map((member) => member.physicalProjectKey));
+    return groups.findIndex((candidate) =>
+      candidate.memberProjects.some((member) => keys.has(member.physicalProjectKey)),
+    );
+  };
+  const from = indexOf(dragged);
+  const targetIndex = indexOf(target);
+  if (from < 0 || targetIndex < 0 || from === targetIndex) return null;
+  const movesDown = shown.indexOf(dragged) < shown.indexOf(target);
+  // `to` counts positions once the dragged group is taken out.
+  const landing = targetIndex > from ? targetIndex - 1 : targetIndex;
+  return { from, to: movesDown ? landing + 1 : landing };
+}
+
 export function reorderProjects(
   state: UiState,
   groups: readonly ProjectOrderGroup[],
@@ -367,7 +392,7 @@ export function reorderProjects(
   to: number,
 ): UiState {
   const dragged = groups[from];
-  if (from === to || !dragged || !groups[to]) return state;
+  if (!dragged || !groups[to]) return state;
   const members = groups
     .toSpliced(from, 1)
     .toSpliced(to, 0, dragged)

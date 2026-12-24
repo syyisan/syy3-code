@@ -1283,6 +1283,7 @@ function CheckoutGitActionsControl({
     const submittedSelection =
       action === "commit" && featureBranch && filePaths ? { createdBranch: null } : null;
     let createdBranch: string | undefined;
+    let pushStarted = false;
     if (submittedSelection) updateDraft(() => ({ featureCommit: submittedSelection }));
 
     const result = await runImmediateGitAction.run({
@@ -1295,6 +1296,7 @@ function CheckoutGitActionsControl({
       ...(owner?.threadId ? { threadId: owner.threadId } : {}),
       ...(owner?.projectId ? { projectId: owner.projectId } : {}),
       onProgress: (event) => {
+        if (event.kind === "phase_started" && event.phase === "push") pushStarted = true;
         if (action !== "commit_push" && event.kind !== "action_failed") return;
         if ("createdBranch" in event) createdBranch = event.createdBranch;
       },
@@ -1310,6 +1312,14 @@ function CheckoutGitActionsControl({
 
     if (result._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) {
+        if (pushStarted) {
+          toastManager.add({
+            type: "info",
+            title: gt("Push stopped"),
+            description: gt("The push may already have finished."),
+            data: scopedToastData,
+          });
+        }
         if (featureBranch && createdBranch && gitCwd !== null && branchFollower?.canFollow()) {
           const status = await refreshVcsStatus({
             environmentId: activeEnvironmentId,

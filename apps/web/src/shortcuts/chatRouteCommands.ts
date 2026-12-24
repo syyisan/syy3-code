@@ -35,11 +35,12 @@ import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "..
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   buildSidebarProjectSnapshots,
+  hidesSidebarEnvironment,
   resolveSidebarProjectScopeKeys,
 } from "../sidebarProjectGrouping";
 import { readProjects, readThreadShell } from "../state/entities";
 import { defaultProjectFallbackReadyAtom } from "../state/projects";
-import { environmentPresentations } from "../state/presentation";
+import { environmentPresentations, environmentSummaries } from "../state/presentation";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { readEnvironmentScope } from "../state/session";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -177,7 +178,10 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
         });
         const { activeThread, activeDraftThread } = readThreadContext();
         const visibleGroups = pickableProjectGroups(groups);
-        const hasEnvironmentFilter = excludedEnvironmentIds.size > 0;
+        const hasEnvironmentFilter = hidesSidebarEnvironment(
+          appAtomRegistry.get(environmentSummaries.identitiesAtom),
+          excludedEnvironmentIds,
+        );
         const scopedProjectRef = resolveScopedNewThreadProjectRef({
           shiftKey: false,
           scopedProjectGroups:

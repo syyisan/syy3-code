@@ -223,7 +223,8 @@ To hide the Git actions row on web and desktop, right-click the thread details c
 **Settings → Appearance → Thread details**, and turn off **Git actions**.
 
 Select **Cancel** during **Push** or **Commit & push** to stop it. Completed commits stay, and a push
-the remote already accepted is not undone. You can push again afterwards.
+the remote already accepted is not undone, so the push may already have finished. You can push again
+afterwards.
 
 An existing fork PR can appear beside the branch even if you pushed without setting an upstream.
 If its badge is missing because several remotes hold that branch, set the branch's upstream to

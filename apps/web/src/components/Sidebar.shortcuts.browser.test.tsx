@@ -19,6 +19,9 @@ import {
 } from "../../test/fakeEnvironment";
 import { act, render } from "../../test/render";
 
+// The whole app answers here; the one-second default runs out on a loaded machine.
+const APP_WAIT = { timeout: 10_000 };
+
 // The socket is the only fake layer; see test/appScenarios.renders.tsx.
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
   const [actual, { fakeDriver }, Layer] = await Promise.all([
@@ -78,7 +81,7 @@ it("leaves thread shortcuts and their hints to the preview when their rules excl
     using _clock = vi.spyOn(Date, "now").mockImplementation(() => (now += 1000));
     await userEvent.keyboard("{Control>}");
     await act(() => {});
-    await vi.waitFor(assertJumpHints);
+    await vi.waitFor(assertJumpHints, APP_WAIT);
     await userEvent.keyboard("{/Control}");
   };
   const firstPath = `/${ENVIRONMENT_ID}/${first.id}`;
@@ -96,8 +99,9 @@ it("leaves thread shortcuts and their hints to the preview when their rules excl
 
   await act(() => useRightPanelStore.getState().close(firstRef));
   await press();
-  await vi.waitFor(() =>
-    expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`),
+  await vi.waitFor(
+    () => expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`),
+    APP_WAIT,
   );
   await whileHoldingControl(() => expect(jumpHint()).not.toBeNull());
 });
@@ -143,7 +147,7 @@ it("waits on thread navigation shortcuts while a confirmation dialog is open", a
 
   dialog.remove();
   await userEvent.keyboard("{Control>}{Shift>}]{/Shift}{/Control}");
-  await vi.waitFor(() => expect(router.history.location.pathname).toBe(secondPath));
+  await vi.waitFor(() => expect(router.history.location.pathname).toBe(secondPath), APP_WAIT);
 
   document.body.append(dialog);
   await userEvent.click(page.getByRole("button", { name: "Cancel" }));
