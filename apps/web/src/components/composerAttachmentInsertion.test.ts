@@ -102,26 +102,30 @@ it("maps source-marker rewrites before the paste point when the caret enters sty
   }
 });
 
-it("gives up the paste point when the prompt is replaced wholesale", () => {
-  const editor = createEditor({
+it.each([
+  {
+    name: "text added after",
+    value: "Hello world @src/a.ts",
+    expected: "Hello IMAGE world @src/a.ts",
+  },
+  { name: "text added before", value: "Oh, Hello world", expected: "Oh, Hello IMAGE world" },
+  { name: "text added at", value: "Hello dictated world", expected: "Hello IMAGE dictated world" },
+  { name: "different text around", value: "Something else", expected: null },
+])("follows the paste point through a rewritten prompt with $name it", ({ value, expected }) => {
+  const paragraph = (text: string) => ({
     type: "doc",
-    content: [{ type: "paragraph", content: [{ type: "text", text: "Hello world" }] }],
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
   });
+  const editor = createEditor(paragraph("Hello world"));
   try {
     using _alive = vi.spyOn(editor, "isDestroyed", "get").mockReturnValue(false);
     editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 7)));
     const insertion = captureComposerAttachmentInsertion(editor, () => "draft");
-    editor.commands.setContent(
-      {
-        type: "doc",
-        content: [
-          { type: "paragraph", content: [{ type: "text", text: "Hello world @src/a.ts" }] },
-        ],
-      },
-      { emitUpdate: false },
+    editor.commands.setContent(paragraph(value), { emitUpdate: false });
+    expect(insertion.insert([image])).toBe(expected !== null);
+    expect(serializeEditorDoc(editor.state.doc).value).toBe(
+      expected?.replace("IMAGE", formatInlineContextReference(image)) ?? value,
     );
-    expect(insertion.insert([image])).toBe(false);
-    expect(serializeEditorDoc(editor.state.doc).value).toBe("Hello world @src/a.ts");
   } finally {
     editor.destroy();
   }

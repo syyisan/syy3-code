@@ -1,4 +1,5 @@
 import type { Editor, EditorEvents } from "@tiptap/core";
+import type { Node } from "@tiptap/pm/model";
 import { Selection } from "@tiptap/pm/state";
 import {
   flatToMarkdown,
@@ -17,6 +18,29 @@ import { markAsClipboardEdit } from "../composer-undo-grouping";
 
 const INSERTION_ORDER_META = "composerAttachmentInsertionOrder";
 let nextInsertionOrder = 0;
+
+/** Where `pos` lands after a rewrite of the draft, or null when the text around it changed. */
+function positionAfterRewrite(before: Node, after: Node, pos: number): number | null {
+  const from = serializeEditorDoc(before);
+  const to = serializeEditorDoc(after);
+  const offset = flatToMarkdown(from, pmToFlat(from, pos));
+  const shared = Math.min(from.value.length, to.value.length);
+  let prefix = 0;
+  while (prefix < shared && from.value[prefix] === to.value[prefix]) prefix += 1;
+  let suffix = 0;
+  while (
+    suffix < shared - prefix &&
+    from.value[from.value.length - 1 - suffix] === to.value[to.value.length - 1 - suffix]
+  )
+    suffix += 1;
+  const kept =
+    offset <= prefix
+      ? offset
+      : offset >= from.value.length - suffix
+        ? offset + to.value.length - from.value.length
+        : null;
+  return kept === null ? null : flatToPm(to, markdownToFlat(to, kept));
+}
 
 export function captureComposerAttachmentInsertion(editor: Editor, readDraftKey: () => string) {
   const order = nextInsertionOrder++;
@@ -54,9 +78,19 @@ export function captureComposerAttachmentInsertion(editor: Editor, readDraftKey:
         from = to = insertion.end;
         continue;
       }
-      // A replacement spanning the paste point (such as a controlled setContent) leaves no
-      // position to keep, so the caller falls back to the current caret.
-      lost ||= start.deletedAcross || end.deletedAcross;
+      // A controlled setContent replaces the whole document even for a small edit, such as an
+      // added transcript. When the text around the paste point itself is gone, the caller falls
+      // back to the current caret.
+      if (start.deletedAcross || end.deletedAcross) {
+        const keptFrom = positionAfterRewrite(tr.before, tr.doc, from);
+        const keptTo = positionAfterRewrite(tr.before, tr.doc, to);
+        if (keptFrom === null || keptTo === null) lost = true;
+        else {
+          from = keptFrom;
+          to = Math.max(keptFrom, keptTo);
+          continue;
+        }
+      }
       from = start.pos;
       to = start.deletedAfter || end.deletedBefore ? from : end.pos;
     }
