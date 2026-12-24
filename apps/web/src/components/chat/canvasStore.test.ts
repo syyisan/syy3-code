@@ -60,6 +60,34 @@ describe("chat canvas model", () => {
     expect(model.detailsCardMode).toBe("popover");
   });
 
+  it("moves a preview out from under an open details popover and back when it closes", () => {
+    const resolve = (
+      detailsCardPopoverOpen: boolean,
+      { width = 844, fullContentHeight = null as number | null, y = 60 } = {},
+    ) =>
+      resolveChatCanvasModel({
+        measurements: measurements(width, 700),
+        detailsCardMeasurement:
+          fullContentHeight === null ? null : { threadRef, width: 280, fullContentHeight },
+        threadRef,
+        preview: { ...preview, width: 240, position: { x: width, y } },
+        detailsCardInlineOpen: false,
+        detailsCardPopoverOpen,
+      });
+    const closed = resolve(false);
+    expect(closed.detailsCardMode).toBe("popover");
+    expect(closed.layout.frame!.x).toBe(844 - 240 - 12);
+    const open = resolve(true).layout.frame!;
+    expect(open).toEqual({ ...closed.layout.frame!, x: 844 - 280 - 12 - 12 - 240 });
+    // A card that ends above the preview leaves it alone.
+    expect(resolve(true, { fullContentHeight: 200, y: 300 }).layout.frame).toEqual(
+      resolve(false, { fullContentHeight: 200, y: 300 }).layout.frame,
+    );
+    expect(resolve(true, { fullContentHeight: 400, y: 300 }).layout.frame!.x).toBe(open.x);
+    // Too narrow for both: part of the preview stays in reach left of the card.
+    expect(resolve(true, { width: 390 }).layout.frame!.x).toBe(12);
+  });
+
   it("ignores a details card measured for another thread", () => {
     const model = resolveChatCanvasModel({
       measurements: measurements(1100, 300),

@@ -3,7 +3,12 @@ import { createStore } from "zustand";
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
 import type { DetailsCardMeasurement } from "./ChatCanvasContext";
 import { resolveChatCanvasLayout, type ChatCanvasPreview } from "./chatCanvasLayout";
-import { resolveThreadDetailsCardLayout } from "./threadDetailsCardLayout";
+import {
+  movePreviewBesideDetailsPopover,
+  resolveThreadDetailsCardLayout,
+  THREAD_DETAILS_CARD_GAP,
+  THREAD_DETAILS_CARD_WIDTH,
+} from "./threadDetailsCardLayout";
 
 interface CanvasEdges {
   readonly left: number;
@@ -106,12 +111,28 @@ export type ChatCanvasStore = ReturnType<typeof createChatCanvasStore>;
 export const selectCanvasMeasurements = (state: ChatCanvasStoreState, rightPanelOpen: boolean) =>
   state.measurementsByRightPanel[rightPanelOpen ? "open" : "closed"] ?? state.measurements;
 
+/** Before the card has measured, it is assumed to fill its column. */
+function popoverCardHeight(
+  threadRef: ScopedThreadRef | null,
+  measurement: DetailsCardMeasurement | null,
+  containerHeight: number,
+) {
+  return threadRef !== null &&
+    measurement !== null &&
+    measurement.threadRef.environmentId === threadRef.environmentId &&
+    measurement.threadRef.threadId === threadRef.threadId &&
+    measurement.width === THREAD_DETAILS_CARD_WIDTH
+    ? measurement.fullContentHeight
+    : containerHeight;
+}
+
 export function resolveChatCanvasModel({
   measurements,
   detailsCardMeasurement,
   threadRef,
   preview,
   detailsCardInlineOpen,
+  detailsCardPopoverOpen = false,
 }: {
   measurements: ChatCanvasMeasurements;
   detailsCardMeasurement: DetailsCardMeasurement | null;
@@ -119,6 +140,7 @@ export function resolveChatCanvasModel({
   threadRef: ScopedThreadRef | null;
   preview: ChatCanvasPreview | null;
   detailsCardInlineOpen: boolean;
+  detailsCardPopoverOpen?: boolean;
 }) {
   const container = { width: measurements.width, height: measurements.height };
   const { findBar } = measurements;
@@ -190,10 +212,21 @@ export function resolveChatCanvasModel({
     topInset: detailsCardTopInset,
   });
   const detailsCardMode: ThreadPanelPresentation = detailsCardPlacement ? "inline" : "popover";
+  // The popover opens over the preview, which steps aside until it closes.
+  const frame =
+    layout.frame && detailsCardMode === "popover" && detailsCardPopoverOpen
+      ? movePreviewBesideDetailsPopover(
+          layout.frame,
+          container,
+          detailsCardTopInset +
+            THREAD_DETAILS_CARD_GAP +
+            popoverCardHeight(threadRef, detailsCardMeasurement, container.height),
+        )
+      : layout.frame;
   return {
     container,
     lane,
-    layout,
+    layout: frame === layout.frame ? layout : { ...layout, frame },
     detailsCardTopInset,
     preferredDetailsCard,
     detailsCardPlacement,
