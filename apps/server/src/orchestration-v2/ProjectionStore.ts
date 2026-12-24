@@ -1,6 +1,7 @@
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import {
   isIntermediateCheckpointBaseline,
+  isOrchestrationV2WorkActive,
   findProviderHandoffAtRewindBoundary,
   applyOrchestrationV2ThreadVisit,
   pendingGuestMessageCount,
@@ -55,6 +56,7 @@ import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderTurn,
   OrchestrationV2Run,
+  OrchestrationV2RunAttempt,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadShellSnapshot,
@@ -153,6 +155,7 @@ import {
   THREAD_HISTORY_MAX_RAW_TURNS,
   missingInterruptRequests,
   DEFERRED_WORK_ITEM_TYPES,
+  STEP_NODE_ITEM_TYPES,
   decodeThreadHistoryCursor,
   deferWorkHistoryRows,
   findCursorEndIndex,
@@ -2902,6 +2905,58 @@ const OWED_DELIVERY_STATES =
 
 type ProjectionStoreServices = SqlClient.SqlClient | Digest.Digest;
 
+/**
+ * Adds back the finished step nodes that upstream's history cleanup removed before this build
+ * took the database over. Clients follow a step's node to its attempt. A step without a run has
+ * no attempt, so its node stays gone.
+ */
+const withStepNodes = (
+  nodes: ReadonlyArray<OrchestrationV2ExecutionNode>,
+  items: ReadonlyArray<OrchestrationV2TurnItem>,
+  attempts: ReadonlyArray<OrchestrationV2RunAttempt>,
+): ReadonlyArray<OrchestrationV2ExecutionNode> => {
+  const known = new Set(nodes.map((node) => node.id));
+  const latest = new Map<RunId, OrchestrationV2RunAttempt>();
+  for (const attempt of attempts) {
+    const other = latest.get(attempt.runId);
+    if (other === undefined || other.attemptOrdinal < attempt.attemptOrdinal)
+      latest.set(attempt.runId, attempt);
+  }
+  const rebuilt = items.flatMap((item): ReadonlyArray<OrchestrationV2ExecutionNode> => {
+    const rootNodeId = item.runId === null ? undefined : latest.get(item.runId)?.rootNodeId;
+    if (
+      item.nodeId === null ||
+      rootNodeId === undefined ||
+      known.has(item.nodeId) ||
+      !STEP_NODE_ITEM_TYPES.some((type) => type === item.type) ||
+      isOrchestrationV2WorkActive(item.status)
+    )
+      return [];
+    known.add(item.nodeId);
+    return [
+      {
+        id: item.nodeId,
+        threadId: item.threadId,
+        runId: item.runId,
+        parentNodeId: rootNodeId,
+        rootNodeId,
+        kind:
+          item.type === "assistant_message" || item.type === "reasoning" ? item.type : "tool_call",
+        status: item.status,
+        countsForRun: false,
+        providerThreadId: item.providerThreadId ?? null,
+        providerTurnId: item.providerTurnId,
+        nativeItemRef: item.nativeItemRef,
+        runtimeRequestId: null,
+        checkpointScopeId: null,
+        startedAt: item.startedAt,
+        completedAt: item.completedAt,
+      },
+    ];
+  });
+  return rebuilt.length === 0 ? nodes : [...nodes, ...rebuilt];
+};
+
 export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreServices> = Layer.effect(
   ProjectionStoreV2,
   Effect.gen(function* () {
@@ -3015,6 +3070,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         WHERE todo_run.run_id = ${row}.run_id
           AND todo_run.status IN ('queued','preparing','starting','running','waiting')
       ))`;
+
+    // An item's attempt has the same root as its node, or is the item's own node. A step whose
+    // node is gone (see withStepNodes) belongs to its run's last attempt.
+    // Two lookups, because SQLite before 3.50 (Node 22.16) cannot order by an outer query's column.
+    const itemAttemptId = sql`COALESCE((
+      SELECT attempt_id FROM orchestration_v2_projection_run_attempts
+      WHERE run_id = item.run_id AND root_node_id = COALESCE(node.root_node_id, item.node_id)
+      ORDER BY attempt_ordinal DESC LIMIT 1
+    ), CASE
+      WHEN node.node_id IS NULL AND item.node_id IS NOT NULL
+        AND item.type IN ${sql.in(STEP_NODE_ITEM_TYPES)}
+        AND item.status NOT IN ('pending', 'running', 'waiting')
+      THEN (
+        SELECT attempt_id FROM orchestration_v2_projection_run_attempts
+        WHERE run_id = item.run_id ORDER BY attempt_ordinal DESC LIMIT 1
+      ) END)`;
 
     const providerThreadHasPendingBackgroundTasks = sql`CASE WHEN json_valid(payload_json)
       THEN json_array_length(payload_json, '$.pendingBackgroundTasks') > 0
@@ -4134,11 +4205,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   LEFT JOIN orchestration_v2_projection_nodes AS node
                     ON ${window.deferWork ? 1 : 0} = 1 AND node.node_id = item.node_id
                   LEFT JOIN orchestration_v2_projection_run_attempts AS attempt
-                    ON ${window.deferWork ? 1 : 0} = 1 AND attempt.attempt_id = (
-                      SELECT attempt_id FROM orchestration_v2_projection_run_attempts
-                      WHERE run_id = item.run_id AND root_node_id = COALESCE(node.root_node_id, item.node_id)
-                      ORDER BY attempt_ordinal DESC LIMIT 1
-                    )
+                    ON ${window.deferWork ? 1 : 0} = 1 AND attempt.attempt_id = (${itemAttemptId})
                   WHERE item.thread_id = ${threadId}
                     ${knownItems}
                     AND item.ordinal <= COALESCE(
@@ -4808,6 +4875,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${LIVE_NODES_INDEX}
               WHERE thread_id = ${threadId} AND status IN ('pending','starting','running','waiting')
                 AND NOT ${todoListOfSettledRun(sql`live`)}
+              UNION
+              -- A subagent's own turns have no run, and its status is read from the last one's root.
+              -- No item is sure to lead there once upstream's cleanup dropped the steps' nodes.
+              SELECT node_id FROM (
+                SELECT node_id FROM orchestration_v2_projection_nodes
+                  INDEXED BY orchestration_v2_projection_nodes_thread_run_idx
+                WHERE thread_id = ${threadId} AND run_id IS NULL AND kind = 'root_turn'
+                ORDER BY COALESCE(started_at, '') DESC, node_id DESC LIMIT 1
+              )
               UNION
               -- One OR over these checks the status of every attempt the thread ever made.
               SELECT root_node_id FROM orchestration_v2_projection_run_attempts
@@ -5615,7 +5691,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const [
           runs,
           attempts,
-          nodes,
+          storedNodes,
           subagents,
           providerSessions,
           providerThreads,
@@ -5643,6 +5719,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           decodeRows(decodeContextHandoffPayload, threadId)(contextHandoffRows),
           decodeRows(decodeContextTransferPayload, threadId)(contextTransferRows),
         ]);
+        // Reads of chosen records are server control reads, which need no finished step.
+        const nodes =
+          fields === undefined && filter === undefined
+            ? withStepNodes(storedNodes, storedTurnItems, attempts)
+            : storedNodes;
         const turnItems =
           promptRuns === null || (fields !== undefined && !fields.includes("turnItems"))
             ? storedTurnItems
@@ -8603,11 +8684,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ${
           includeAttempts
             ? sql`LEFT JOIN orchestration_v2_projection_nodes AS node ON node.node_id = item.node_id
-        LEFT JOIN orchestration_v2_projection_run_attempts AS attempt ON attempt.attempt_id = (
-          SELECT attempt_id FROM orchestration_v2_projection_run_attempts
-          WHERE run_id = item.run_id AND root_node_id = COALESCE(node.root_node_id, item.node_id)
-          ORDER BY attempt_ordinal DESC LIMIT 1
-        )`
+        LEFT JOIN orchestration_v2_projection_run_attempts AS attempt ON attempt.attempt_id = (${itemAttemptId})`
             : sql``
         }
         WHERE item.thread_id = ${threadId} ${yield* knownTurnItemsOnly(threadId, "item.type")}
@@ -8839,11 +8916,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ${
           includePersistentOutput
             ? sql`LEFT JOIN orchestration_v2_projection_nodes AS node ON node.node_id = item.node_id
-        LEFT JOIN orchestration_v2_projection_run_attempts AS attempt ON attempt.attempt_id = (
-          SELECT attempt_id FROM orchestration_v2_projection_run_attempts
-          WHERE run_id = item.run_id AND root_node_id = COALESCE(node.root_node_id, item.node_id)
-          ORDER BY attempt_ordinal DESC LIMIT 1
-        )`
+        LEFT JOIN orchestration_v2_projection_run_attempts AS attempt ON attempt.attempt_id = (${itemAttemptId})`
             : sql``
         }
         WHERE item.thread_id = ${threadId} ${yield* knownTurnItemsOnly(threadId, "item.type")} ${where}

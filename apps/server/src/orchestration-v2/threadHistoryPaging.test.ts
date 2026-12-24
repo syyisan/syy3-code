@@ -645,6 +645,29 @@ describe("threadHistoryPaging", () => {
     expect(deferred.nextCursor).toBeNull();
   });
 
+  it("opens what is left of a fold whose first row is gone, without the run before it", () => {
+    const row = (index: number, runId: RunId) => {
+      const made = makeRow(index);
+      return { ...made, item: { ...made.item, runId } };
+    };
+    const left = [row(2, RUN), row(3, RUN)];
+    const open = (throughEntryId: string | undefined) =>
+      selectDeferredWorkPage({
+        items: [row(0, RunId.make("run-before")), ...left],
+        cursor: encodeThreadHistoryCursor({
+          snapshotSequence: 3,
+          sourceThreadId: THREAD,
+          sourceItemId: left[1]!.sourceItemId,
+          position: 3,
+          inclusive: true,
+        }),
+        throughEntryId,
+        snapshotSequence: 3,
+      }).items.map(({ item }) => item);
+    expect(open("item-1")).toEqual(left.map(({ item }) => item));
+    expect(() => open(undefined)).toThrow("Invalid thread history cursor.");
+  });
+
   it("reaches a jump target far back in one page that stops at its turn", () => {
     // 200 user turns of 10 rows; the cursor sits at the newest row.
     const items = Array.from({ length: 2000 }, (_, index) =>

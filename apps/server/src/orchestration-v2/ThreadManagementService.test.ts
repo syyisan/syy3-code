@@ -354,6 +354,47 @@ it.effect.each([
   }).pipe(Effect.provide(layerTest));
 });
 
+it.effect("getTurnItem returns no item once a tool's output was deleted from history", () => {
+  const stored = {
+    id: TurnItemId.make("item:tool"),
+    type: "dynamic_tool",
+    threadId: ThreadId.make("thread:expired"),
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    toolName: "chart",
+    input: {},
+    startedAt: null,
+    completedAt: null,
+    updatedAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+  } satisfies OrchestrationV2TurnItem;
+  const read = (item: OrchestrationV2TurnItem) =>
+    Effect.flatMap(ThreadManagementService.ThreadManagementService, (service) =>
+      service.getTurnItem({ threadId: item.threadId, itemId: item.id }),
+    ).pipe(
+      Effect.provide(
+        ThreadManagementService.layer.pipe(
+          Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({ getTurnItem: () => Effect.succeed(item) }),
+          ),
+          Layer.provide(Layer.mock(CommandReceiptStore.CommandReceiptStoreV2)({})),
+          Layer.provide(ServerSettings.layerTest()),
+        ),
+      ),
+    );
+  return Effect.gen(function* () {
+    expect(yield* read({ ...stored, output: "done" })).toMatchObject({ item: { output: "done" } });
+    expect(yield* read({ ...stored, outputExpired: true })).toEqual({ item: null });
+  });
+});
+
 it.effect("waitForThread follows a restart continuation instead of the cut run", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
