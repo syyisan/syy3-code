@@ -513,7 +513,7 @@ describe("buildResourceMonitorHistory tree replay", () => {
     const roots =
       (externalProcesses: ResourceMonitorSnapshotEvent["externalProcesses"]) =>
       (sequence: number) =>
-        treeSnapshot(sequence, undefined, { externalProcesses });
+        treeSnapshot(sequence, undefined, externalProcesses ? { externalProcesses } : {});
     const withProcesses =
       (edit: (processes: ResourceMonitorProcessSample[]) => ResourceMonitorProcessSample[]) =>
       (sequence: number) => {
