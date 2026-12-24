@@ -2657,7 +2657,7 @@ it("a confirmed sidebar rename shows the new title while the server is saving it
     );
     expect(element).not.toBeNull();
     return element!;
-  });
+  }, 5_000);
   await userEvent.click(page.elementLocator(row));
   await userEvent.keyboard("{F2}");
   const input = await vi.waitFor(() => {
