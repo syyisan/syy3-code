@@ -4,7 +4,7 @@ import { parse, type ParseError } from "jsonc-parser";
 import { msg } from "gt-react";
 
 import { m } from "./i18n/messages";
-import { themeIdFromName, type ThemeDefinition } from "./themePalette";
+import { themeIdFromName, type ThemeDefinition, type ThemeHalves } from "./themePalette";
 import {
   isVsCodeThemeFile,
   numberedThemeName,
@@ -645,10 +645,44 @@ async function fetchPackage(url: string, signal?: AbortSignal): Promise<Uint8Arr
   );
 }
 
+export interface OpenVsxThemeImport {
+  readonly themes: ReadonlyArray<ThemeDefinition>;
+  /** Ids another version of the extension could have given these themes, by where each mode is now. */
+  readonly movedIds: ReadonlyMap<string, ThemeHalves>;
+}
+
+/** Labels decide which themes pair up, so a relabelled update merges or splits a pair and its ids. */
+function movedThemeIds(
+  singles: ReadonlyArray<ThemeDefinition>,
+  themes: ReadonlyArray<ThemeDefinition>,
+  pairedId: (light: ThemeDefinition, dark: ThemeDefinition) => string,
+): ReadonlyMap<string, ThemeHalves> {
+  const currentIds = new Set(themes.map(({ id }) => id));
+  const darkSingles = singles.filter(({ appearance }) => appearance === "dark");
+  const pairs = singles
+    .filter(({ appearance }) => appearance === "light")
+    .flatMap((light) =>
+      darkSingles.map((dark) => ({ id: pairedId(light, dark), light: light.id, dark: dark.id })),
+    );
+  const merged = new Map<string, ThemeHalves>();
+  for (const { id, light, dark } of pairs) {
+    if (currentIds.has(id)) merged.set(light, { light: id }).set(dark, { dark: id });
+  }
+  const moved = new Map(merged);
+  for (const { id, light, dark } of pairs) {
+    if (currentIds.has(id)) continue;
+    moved.set(id, {
+      light: merged.get(light)?.light ?? light,
+      dark: merged.get(dark)?.dark ?? dark,
+    });
+  }
+  return moved;
+}
+
 export async function importOpenVsxThemeExtension(
   extension: OpenVsxThemeExtension,
   signal?: AbortSignal,
-): Promise<ReadonlyArray<ThemeDefinition>> {
+): Promise<OpenVsxThemeImport> {
   const manifestResponse = await fetch(extension.manifestUrl, signal ? { signal } : {});
   if (!manifestResponse.ok)
     throw new Error(m(msg("That Open VSX extension has no readable manifest.")));
@@ -796,9 +830,9 @@ export async function importOpenVsxThemeExtension(
     ...theme,
     id: openVsxThemeId(extensionId, sourceIdentities[index]!),
   }));
-  const paired = pairVsCodeThemes(resolved, {
-    pairedId: (light, dark) => openVsxThemeId(extensionId, [light.id, dark.id].sort().join(":")),
-  });
+  const pairedId = (light: ThemeDefinition, dark: ThemeDefinition) =>
+    openVsxThemeId(extensionId, [light.id, dark.id].sort().join(":"));
+  const paired = pairVsCodeThemes(resolved, { pairedId });
   // Open VSX themes already have unique hash IDs here, so disambiguate post-pairing by label.
   const inputLabelIds = new Set(paired.map(({ label }) => themeIdFromName(label)));
   const seenLabelIds = new Set<string>();
@@ -822,5 +856,8 @@ export async function importOpenVsxThemeExtension(
     id: extension.collectionId,
     label: extension.name.slice(0, 48),
   };
-  return themes.map((theme) => ({ ...theme, collection }));
+  return {
+    themes: themes.map((theme) => ({ ...theme, collection })),
+    movedIds: movedThemeIds(resolved, themes, pairedId),
+  };
 }

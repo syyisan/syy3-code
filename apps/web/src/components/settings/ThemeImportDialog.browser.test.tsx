@@ -12,7 +12,11 @@ import {
   themeColorToHex,
   THEME_FILE_VERSION,
 } from "../../themePalette";
-import { importOpenVsxThemeExtension, type OpenVsxThemeExtension } from "../../openVsxThemes";
+import {
+  importOpenVsxThemeExtension,
+  type OpenVsxThemeExtension,
+  type OpenVsxThemeImport,
+} from "../../openVsxThemes";
 import { parseVsCodeThemeFile } from "../../vscodeThemeImport";
 import { ThemeImportDialog } from "./ThemeImportDialog";
 
@@ -325,7 +329,7 @@ it("does not install a pending community theme after leaving Appearance", async 
   using _themes = isolateThemes();
   searchOpenVsxThemes.mockReset();
   searchOpenVsxThemes.mockResolvedValue([extension]);
-  const download = Promise.withResolvers<ReturnType<typeof parseThemeFile>[]>();
+  const download = Promise.withResolvers<OpenVsxThemeImport>();
   vi.mocked(importOpenVsxThemeExtension).mockReset();
   vi.mocked(importOpenVsxThemeExtension).mockReturnValue(download.promise);
   await using screen = await render(
@@ -340,12 +344,15 @@ it("does not install a pending community theme after leaving Appearance", async 
   await page.getByRole("button", { name: "Install Nightfall" }).click();
   await screen.unmount();
   await act(async () => {
-    download.resolve([
-      {
-        ...parseThemeFile(theme("Nightfall")),
-        collection: { id: extension.collectionId, label: extension.name },
-      },
-    ]);
+    download.resolve({
+      themes: [
+        {
+          ...parseThemeFile(theme("Nightfall")),
+          collection: { id: extension.collectionId, label: extension.name },
+        },
+      ],
+      movedIds: new Map(),
+    });
     await download.promise;
   });
   expect(

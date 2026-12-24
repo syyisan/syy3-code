@@ -23,7 +23,7 @@ import {
 import { Alert } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
-import { ThemeSearchSection } from "./ThemeSearchSection";
+import { type InstalledThemesContext, ThemeSearchSection } from "./ThemeSearchSection";
 import { msg, T, useGT } from "gt-react";
 import { m } from "../../i18n/messages";
 import { APP_BASE_NAME } from "~/branding";
@@ -161,7 +161,7 @@ type ImportableThemeFile = { name: string; size: number; text: () => Promise<str
 
 interface ThemeImportCallbacks {
   onImported: (theme: ThemeDefinition) => boolean;
-  onImportedMany: (themes: ReadonlyArray<ThemeDefinition>, context: { updated: boolean }) => void;
+  onImportedMany: (themes: ReadonlyArray<ThemeDefinition>, context: InstalledThemesContext) => void;
 }
 
 export function ThemeImportDialog({
