@@ -46,7 +46,7 @@ import { findWindowsShim } from "./update.ts";
 
 export class CliUninstallError extends Schema.TaggedError<CliUninstallError>()(
   "CliUninstallError",
-  { reason: Schema.String },
+  { reason: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message(): string {
     return this.reason;
@@ -575,21 +575,24 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
       yield* Console.log(`Left ${launcher}: it no longer runs this installation.`);
       continue;
     }
-    yield* fs
-      .remove(launcher, { force: true })
-      .pipe(
-        Effect.mapError(
-          () => new CliUninstallError({ reason: `Could not remove the launcher at ${launcher}.` }),
-        ),
-      );
+    yield* fs.remove(launcher, { force: true }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new CliUninstallError({
+            reason: `Could not remove the launcher at ${launcher}.`,
+            cause,
+          }),
+      ),
+    );
     yield* Console.log(`Removed ${launcher}.`);
   }
   for (const shim of plan.desktopShims) {
     yield* fs.remove(shim, { force: true }).pipe(
       Effect.mapError(
-        () =>
+        (cause) =>
           new CliUninstallError({
             reason: `Could not remove the desktop CLI launcher at ${shim}.`,
+            cause,
           }),
       ),
     );
@@ -599,7 +602,9 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
     yield* fs
       .remove(target, { recursive: true, force: true })
       .pipe(
-        Effect.mapError(() => new CliUninstallError({ reason: `Could not remove ${target}.` })),
+        Effect.mapError(
+          (cause) => new CliUninstallError({ reason: `Could not remove ${target}.`, cause }),
+        ),
       );
     yield* Console.log(`Removed ${target}.`);
   }
@@ -620,7 +625,7 @@ const runUninstall = Effect.fn("cli.uninstall.run")(function* (input: {
         .remove(dirToRemove, { recursive: true, force: true })
         .pipe(
           Effect.mapError(
-            () => new CliUninstallError({ reason: `Could not remove ${dirToRemove}.` }),
+            (cause) => new CliUninstallError({ reason: `Could not remove ${dirToRemove}.`, cause }),
           ),
         );
       yield* Console.log(`Removed ${dirToRemove}.`);

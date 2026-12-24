@@ -100,7 +100,8 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
       Effect.flatMap(HttpClientResponse.filterStatusOk),
       Effect.flatMap((response) => response.text),
       Effect.mapError(
-        () => new CliUpdateError({ reason: `Could not list ${APP_CLI_COMMAND} releases.` }),
+        (cause) =>
+          new CliUpdateError({ reason: `Could not list ${APP_CLI_COMMAND} releases.`, cause }),
       ),
       Effect.timeoutOrElse({
         duration: RELEASE_INDEX_TIMEOUT,
@@ -112,9 +113,10 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
     );
     const releases = yield* decodeReleaseIndex(body).pipe(
       Effect.mapError(
-        () =>
+        (cause) =>
           new CliUpdateError({
             reason: `The ${APP_CLI_COMMAND} release index had an unexpected shape.`,
+            cause,
           }),
       ),
     );
@@ -184,9 +186,10 @@ export const repointLauncher = Effect.fn("cli.update.repoint_launcher")(function
   const remember = (launcher: string) =>
     recordPinnedRuntimeLauncher({ baseDir: input.baseDir, launcher }).pipe(
       Effect.mapError(
-        () =>
+        (cause) =>
           new CliUpdateError({
             reason: `Could not record the ${APP_CLI_COMMAND} launcher at ${launcher}.`,
+            cause,
           }),
       ),
     );
@@ -214,9 +217,10 @@ export const repointLauncher = Effect.fn("cli.update.repoint_launcher")(function
       yield* remember(shimPath);
       yield* fs.writeFileString(shimPath, `@echo off\r\n"${input.targetEntryPath}" %*`).pipe(
         Effect.mapError(
-          () =>
+          (cause) =>
             new CliUpdateError({
               reason: `Could not rewrite the ${APP_CLI_COMMAND} launcher at ${shimPath}.`,
+              cause,
             }),
         ),
       );

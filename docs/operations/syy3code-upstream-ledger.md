@@ -233,6 +233,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#836 上流の移行 182 まで適用した DB の引き取り](upstream-ledger/syy3-836.md)
 - [#111 開発ツールの小さい修正（区切り 1）](upstream-ledger/syy3-111-1.md)
 - [#111 アダプター共通のテスト（区切り 2）](upstream-ledger/syy3-111-2.md)
+- [#111 lint のルール 3 つ（区切り 3）](upstream-ledger/syy3-111-3.md)
 - [#839 上流の `fix(server)` の修正](upstream-ledger/syy3-839.md)
 - [#839 委譲、予約、ワークフローの修正](upstream-ledger/syy3-839-delegation.md)
 - [#839 PR、プレビュー、その他の修正](upstream-ledger/syy3-839-pr-preview.md)
