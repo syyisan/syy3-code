@@ -509,6 +509,49 @@ it("lists the new branch's commits after a checkout", async () => {
   await expect.element(page.getByText("Commit on dev")).not.toBeInTheDocument();
 });
 
+it("shows loading, not the old branch's commits, until the list after a checkout arrives", async () => {
+  using context = setup("origin/orphan");
+  let current: AsyncResult.AsyncResult<ReviewBranchCommitsResult, Error> = AsyncResult.success(
+    commitList("Commit on dev"),
+  );
+  // As an environment query does: cached past its last reader, and a refetch keeps the old value.
+  const source = Atom.make(() => current).pipe(Atom.keepAlive);
+  state.commits = Atom.readable(
+    (get) => get(source),
+    (refresh) => {
+      current = AsyncResult.waiting(current);
+      refresh(source);
+    },
+  ).pipe(Atom.keepAlive);
+  const settle = (next: typeof current) =>
+    act(() => {
+      current = next;
+      context.registry.refresh(source);
+    });
+  await using _screen = await renderPanel(context);
+  await openCommitsMenu();
+  await expect.element(page.getByText("Commit on dev")).toBeVisible();
+  // Opening the submenu rereads the list; let that read settle before the checkout.
+  await settle(AsyncResult.success(commitList("Commit on dev")));
+  await userEvent.keyboard("{Escape}{Escape}");
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  const status = state.status as Atom.Writable<AsyncResult.AsyncResult<VcsStatusResult, Error>>;
+  await act(() =>
+    context.registry.set(
+      status,
+      AsyncResult.success({
+        ...AsyncResult.getOrThrow(context.registry.get(status)),
+        refName: "topic",
+      }),
+    ),
+  );
+  await openCommitsMenu();
+  await expect.element(page.getByText("Loading commits...")).toBeVisible();
+  await expect.element(page.getByText("Commit on dev")).not.toBeInTheDocument();
+  await settle(AsyncResult.success(commitList("Commit on topic")));
+  await expect.element(page.getByText("Commit on topic")).toBeVisible();
+});
+
 it.each([
   { opened: [], shown: "Arrived later", hidden: "No commits on this branch." },
   { opened: ["Listed first"], shown: "Listed first", hidden: "Arrived later" },

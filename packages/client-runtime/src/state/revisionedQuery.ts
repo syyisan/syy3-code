@@ -26,20 +26,37 @@ const isCached = (registry: AtomRegistry.AtomRegistry, query: Atom.Atom<unknown>
   hasNode(registry, query) ||
   (query.initialValueTarget !== undefined && hasNode(registry, query.initialValueTarget));
 
+// Until a refetch settles, a query still carries the value read under the old revision.
+const withoutOlderValue = (shown: unknown, value: unknown) => {
+  if (
+    !AsyncResult.isAsyncResult(value) ||
+    (AsyncResult.isAsyncResult(shown) && Option.isSome(AsyncResult.value(shown))) ||
+    (AsyncResult.isSuccess(value) && !value.waiting) ||
+    Option.isNone(AsyncResult.value(value))
+  ) {
+    return value;
+  }
+  return AsyncResult.isFailure(value)
+    ? AsyncResult.failure(value.cause, { waiting: value.waiting })
+    : AsyncResult.initial(value.waiting);
+};
+
 const isWaiting = (value: unknown) => AsyncResult.isAsyncResult(value) && value.waiting;
 
 const makeRevisionedFamily = (query: Atom.Atom<unknown>) =>
   Atom.family((key: string) => {
-    const { revision, startedUnder, detail } = JSON.parse(key) as {
+    const { revision, startedUnder, detail, hideStale } = JSON.parse(key) as {
       readonly revision?: string | null;
       readonly startedUnder?: string;
       readonly detail?: string;
+      readonly hideStale?: boolean;
     };
     return Atom.readable(
       (get) => {
         // Only a node's first build compares: a node still mounted under the old
         // revision rebuilds when the query refetches, and must not refetch it again.
-        if (Option.isNone(get.self())) {
+        const shown = get.self();
+        if (Option.isNone(shown)) {
           const revisions = lastReadOf(readRevisions, get.registry);
           // Nothing cached: the read below fetches fresh, which a refresh would only restart.
           const cached = isCached(get.registry, query);
@@ -71,10 +88,12 @@ const makeRevisionedFamily = (query: Atom.Atom<unknown>) =>
               if (!wasWaiting && isWaiting(registry.get(query))) return;
               registry.refresh(query);
             });
+            if (hideStale && AsyncResult.isAsyncResult(value)) return AsyncResult.initial(true);
           }
           return value;
         }
-        return get(query);
+        const value = get(query);
+        return hideStale ? withoutOlderValue(shown.value, value) : value;
       },
       // Refreshing the reader refetches the query it reads.
       (refresh) => refresh(query),
@@ -97,15 +116,18 @@ const revisionedFamily = (query: Atom.Atom<unknown>) => {
 };
 
 /**
- * Reads `query` under a workspace revision (latest mutation id), which its readers share; a
- * revision other than the last one read refetches a cached query. `undefined` reads without
- * taking part. `startedUnder` records a fetch such a read starts as read under that revision;
- * `detail` is one reader's own second revision, which the other readers neither see nor reset.
+ * Another `revision` (latest mutation id) refetches a cached query; `undefined` takes no part.
+ * `startedUnder` records a fetch such a read starts. `detail` is one reader's own second revision.
+ * `hideStale` reads as loading, instead of the cached value, until that refetch succeeds.
  */
 export function revisionedQuery<A>(
   query: Atom.Atom<A>,
   revision: string | null | undefined,
-  options: { readonly startedUnder?: string | undefined; readonly detail?: string } = {},
+  options: {
+    readonly startedUnder?: string | undefined;
+    readonly detail?: string;
+    readonly hideStale?: boolean;
+  } = {},
 ): Atom.Atom<A> {
   if (revision === undefined && options.startedUnder === undefined) return query;
   return revisionedFamily(query)(JSON.stringify({ revision, ...options })) as Atom.Atom<A>;

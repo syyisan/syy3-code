@@ -595,6 +595,8 @@ export default function DiffPanel({
             commitListStatus?.headSha,
             commitListRefreshes,
           ]),
+          // Another branch's commits must not be there to pick while the new list loads.
+          hideStale: true,
         })
       : null,
     messages,
