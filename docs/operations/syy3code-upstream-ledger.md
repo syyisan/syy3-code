@@ -69,6 +69,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#338 区切り 2: PR の作成・検出とスレッドへの紐付け](upstream-ledger/syy3-338-2.md)
 - [#338 区切り 3: GitHub のリンク解決・記法・エラー表示](upstream-ledger/syy3-338-3.md)
 - [#338 区切り 4: GitLab の MR・Issue とリンク解決](upstream-ledger/syy3-338-4.md)
+- [#338 区切り 5: リモート URL とリポジトリの解決](upstream-ledger/syy3-338-5.md)
 - [#340 会話の表示・スクロール・質問カードの不具合を直す](upstream-ledger/syy3-340.md)
 - [#341 各プロバイダーの会話の状態と、モデルの選択・利用量の表示を直す](upstream-ledger/syy3-341.md)
 - [#341 の区切り 2: プロバイダーの利用量と制限を正しく表示する](upstream-ledger/syy3-341-2.md)
