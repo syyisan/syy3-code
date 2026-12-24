@@ -263,7 +263,7 @@ describe("HtmlRender", () => {
         "<!---><style>body{height:100vh}</style>",
         '<!-- note --!><div style="height:100vh">hi</div>',
       ]) {
-        const error = yield* htmlRender.prepare(page).pipe(Effect.flip);
+        const error = yield* htmlRender.prepare(page, true).pipe(Effect.flip);
         expect(error).toBeInstanceOf(HtmlRender.HtmlRenderViewportHeightError);
       }
     }).pipe(Effect.provide(layerTest)),
