@@ -1174,7 +1174,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     <span
       ref={isRegeneratingTitle ? observeVisibleAnimation : undefined}
       className={cn(
-        "min-w-0 flex-1 text-start text-sm transition-opacity motion-reduce:transition-none",
+        "min-w-0 flex-auto text-start text-sm transition-opacity motion-reduce:transition-none",
         shouldRecede ? "font-normal" : "font-medium",
         isRegeneratingTitle
           ? "relative truncate text-muted-foreground"
@@ -1234,7 +1234,10 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
   const issueBadge =
     (thread.issues?.length ?? 0) > 0 ? (
       <ThreadLinkedIssueBadgeControl
-        render={<InlineButton />}
+        // Starts from the capped width (icon and 4rem of key) and takes the free room before the
+        // line's flex-auto text does, so a long key never squeezes a label.
+        render={<InlineButton className="min-w-0 max-w-max grow-[100] basis-[4.875rem]" />}
+        capText={false}
         environmentId={thread.environmentId}
         threadRef={threadRef}
         issues={thread.issues ?? []}
@@ -1329,7 +1332,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
             kind={props.environmentMachine}
             className="size-3.5 shrink-0 text-icon-muted"
           />
-          <span className="min-w-0 flex-1 truncate">{props.environmentLabel}</span>
+          <span className="min-w-0 flex-auto truncate">{props.environmentLabel}</span>
         </>
       ) : (
         <span className="flex-1" />

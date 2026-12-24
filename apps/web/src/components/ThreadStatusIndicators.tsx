@@ -541,12 +541,14 @@ function ThreadLinkBadge({
   Icon,
   toneClassName,
   text,
+  capText = true,
   children,
 }: {
   control: ReactElement;
   Icon: ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
   toneClassName: string;
   text: string | number;
+  capText?: boolean | undefined;
   children: ReactNode;
 }) {
   return (
@@ -554,7 +556,7 @@ function ThreadLinkBadge({
       <TooltipTrigger render={control}>
         <span className={cn("contents font-normal text-xs tabular-nums", toneClassName)}>
           <Icon aria-hidden className="size-3 shrink-0" />
-          <span className="max-w-16 truncate">{text}</span>
+          <span className={cn("truncate", capText && "max-w-16")}>{text}</span>
         </span>
       </TooltipTrigger>
       <TooltipPopup
@@ -578,6 +580,7 @@ export function ThreadLinkedIssueBadgeControl({
   threadRef,
   issues,
   liveStatus = true,
+  capText,
   onOpenList,
   onActivate,
 }: {
@@ -587,6 +590,8 @@ export function ThreadLinkedIssueBadgeControl({
   issues: ReadonlyArray<ThreadIssueLink>;
   /** When false, the badge renders from `issues` without the live state lookup. */
   liveStatus?: boolean | undefined;
+  /** False shows the whole issue key; it is what tells neighbouring issues apart. */
+  capText?: boolean | undefined;
   onOpenList: () => void;
   /** Runs after a row click already opened the issue panel; the sidebar activates its thread then. */
   onActivate?: (() => void) | undefined;
@@ -627,6 +632,7 @@ export function ThreadLinkedIssueBadgeControl({
       Icon={issueStatus?.Icon ?? IssueGlyph.issue}
       toneClassName={issueStatus?.toneClassName ?? "text-muted-foreground"}
       text={issueCount === 1 ? firstIssue.displayKey.replace(/^#/, "") : issueCount}
+      capText={capText}
     >
       <ThreadDetailsIssueRows
         links={issues}

@@ -4,6 +4,8 @@ import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import "../index.css";
+
 import { AppRoot } from "~/AppRoot";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import * as primaryAuth from "~/environments/primary/auth";
@@ -32,6 +34,30 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
 const first = threadWithHistory("search-first", 1);
 const second = threadWithHistory("search-second", 1);
 const storageKey = "t3code:thread-search-history:v1";
+
+// Makes `pointer` media rules match as on a touch device. CDP touch emulation is no substitute:
+// turning it off leaves `any-hover: hover` and `pointer: fine` false for every later test file.
+function matchTouchPointerStyles(): Disposable {
+  const originals = new Map<MediaList, string>();
+  const visit = (rules: CSSRuleList) => {
+    for (const rule of rules) {
+      if (rule instanceof CSSMediaRule && /\(pointer:/.test(rule.media.mediaText)) {
+        originals.set(rule.media, rule.media.mediaText);
+        rule.media.mediaText = rule.media.mediaText
+          .replaceAll("(pointer: fine)", "(width < 0px)")
+          .replaceAll("(pointer: coarse)", "(width >= 0px)");
+      }
+      if (rule instanceof CSSGroupingRule || rule instanceof CSSStyleRule) visit(rule.cssRules);
+    }
+  };
+  for (const sheet of document.styleSheets) visit(sheet.cssRules);
+  expect(originals.size).toBeGreaterThan(0);
+  return {
+    [Symbol.dispose]: () => {
+      for (const [media, text] of originals) media.mediaText = text;
+    },
+  };
+}
 
 // Mounts the whole app on the second thread with `history` as the saved recent searches.
 // Each test mounts its own app: one long flow overran the per-test timeout on slow CI runners.
@@ -151,4 +177,19 @@ it("shares recent searches across tabs and keeps them for the session when stora
   await expect.element(menuItem("session only")).toBeVisible();
   await page.getByRole("menuitem", { name: "Clear search history" }).click();
   await expect.element(recent).not.toBeInTheDocument();
+});
+
+it("widens the header icon buttons' touch targets without covering each other", async () => {
+  using _touch = matchTouchPointerStyles();
+  const { app } = await openSearchApp();
+  await using _app = app;
+  const projectsLocator = page.getByRole("combobox", { name: "Projects" });
+  await expect.element(projectsLocator).toBeVisible();
+  const projects = projectsLocator.element();
+  const newThread = page.getByRole("button", { name: "New thread" }).element();
+  const hit = (x: number, y: number) => document.elementFromPoint(x, y)?.closest("button");
+  const box = newThread.getBoundingClientRect();
+  expect(hit(box.left + box.width / 2, box.bottom + 8)).toBe(newThread);
+  const edge = projects.getBoundingClientRect();
+  expect(hit(edge.right - 2, edge.top + edge.height / 2)).toBe(projects);
 });
