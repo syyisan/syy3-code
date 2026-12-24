@@ -11464,6 +11464,13 @@
   "742935c935b79a3a": "Modelo de limpieza",
   "61aa6791874ee08d": "voz habla transcripción limpieza proveedor modelo posprocesamiento",
   "1c2d9ac371d77eea": "Frase de corrección",
+  "737f811fb42ce78d": "Entradas del {label}",
+  "30dbd0a74751e1f8": "diccionario",
+  "13602504d338b625": [
+    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    { "t": "span", "i": 2, "c": [" a través de ", { "i": 3, "k": "_gt_value_3", "v": "v" }] }
+  ],
+  "b40530f69ea80ffa": "perdón",
   "c9e6b93595bb24f0": "voz habla limpieza perdón olvida eso corregir error",
   "f4a8700049fc9dcc": "Filtrado de silencios",
   "727503f98847dbe2": "voz habla vad silero pausas ruido",
@@ -14062,12 +14069,5 @@
   "f505b62311ba6476": "Otros entornos",
   "e2785467ac011d2a": "Desfijar {label}",
   "d31be69e1822fc92": "Fijar {label}",
-  "d8ce3f7287cadb41": "Buscar en el archivo",
-  "737f811fb42ce78d": "Entradas del {label}",
-  "30dbd0a74751e1f8": "diccionario",
-  "13602504d338b625": [
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
-    { "t": "span", "i": 2, "c": [" a través de ", { "i": 3, "k": "_gt_value_3", "v": "v" }] }
-  ],
-  "b40530f69ea80ffa": "perdón"
+  "d8ce3f7287cadb41": "Buscar en el archivo"
 }
