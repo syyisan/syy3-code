@@ -100,12 +100,55 @@ it("keeps ArrowUp in the editor after a recalled prompt changes outside the edit
   expect(handled).toBe(false);
 });
 
+describe("prompt suggestion keys", () => {
+  it.each(["Tab", "ArrowRight"])("accepts the suggestion with plain %s", (key) => {
+    const { input, applyPromptReplacement, submitComposer } = setup("");
+    const onKey = composerCommandKeyHandler({ ...input, promptSuggestion: "Run the checks" });
+
+    expect(onKey(key, keyEvent(key, false))).toBe(true);
+    expect(applyPromptReplacement).toHaveBeenCalledWith(0, 0, "Run the checks");
+    expect(submitComposer).not.toHaveBeenCalled();
+  });
+
+  it("leaves right arrow navigation and composition to the editor", () => {
+    const { input, applyPromptReplacement } = setup("");
+    const onKey = composerCommandKeyHandler({ ...input, promptSuggestion: "Run the checks" });
+    for (const modifier of ["shiftKey", "ctrlKey", "altKey", "metaKey", "isComposing"]) {
+      expect(onKey("ArrowRight", { ...keyEvent("ArrowRight", false), [modifier]: true })).toBe(
+        false,
+      );
+    }
+    expect(onKey("ArrowRight", { ...keyEvent("ArrowRight", false), keyCode: 229 })).toBe(false);
+    expect(input.onSelectComposerItem).not.toHaveBeenCalled();
+    expect(applyPromptReplacement).not.toHaveBeenCalled();
+
+    for (const overrides of [
+      { promptSuggestion: null },
+      { promptRef: { current: "my draft" } },
+      {
+        resolveActiveComposerTrigger: () => ({
+          trigger: { kind: "slash-command" as const, query: "", rangeStart: 0, rangeEnd: 1 },
+        }),
+      },
+    ]) {
+      const guarded = composerCommandKeyHandler({
+        ...input,
+        promptSuggestion: "Run the checks",
+        ...overrides,
+      });
+      expect(guarded("ArrowRight", keyEvent("ArrowRight", false))).toBe(false);
+    }
+    expect(applyPromptReplacement).not.toHaveBeenCalled();
+  });
+});
+
 describe("composer menu arrows", () => {
-  function setupOpenMenu() {
-    const { input } = setup("/\nSecond paragraph");
+  function setupOpenMenu(overrides: Partial<Parameters<typeof composerCommandKeyHandler>[0]> = {}) {
+    const { input, submitComposer } = setup("/\nSecond paragraph");
     const nudgeComposerMenuHighlight = vi.fn();
     const onKey = composerCommandKeyHandler({
       ...input,
+      ...overrides,
       composerMenuItemsRef: {
         current: [
           {
@@ -126,6 +169,7 @@ describe("composer menu arrows", () => {
       onKey,
       nudgeComposerMenuHighlight,
       onSelectComposerItem: input.onSelectComposerItem,
+      submitComposer,
     };
   }
 
@@ -160,6 +204,22 @@ describe("composer menu arrows", () => {
         expect(onKey(key, { ...keyEvent(key, false), [modifier]: true })).toBe(false);
       }
       expect(nudgeComposerMenuHighlight).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["ctrlKey", "metaKey"] as const)(
+    "sends on a %s Enter instead of picking the item when sending needs the modifier",
+    (modifier) => {
+      const { onKey, onSelectComposerItem, submitComposer } = setupOpenMenu({
+        sendShortcut: "mod-enter",
+        routeKind: "server",
+      });
+      expect(onKey("Enter", { ...keyEvent("Enter", false), [modifier]: true })).toBe(true);
+      expect(onSelectComposerItem).not.toHaveBeenCalled();
+      expect(submitComposer).toHaveBeenCalledWith(undefined, "auto", "foreground");
+
+      expect(onKey("Enter", keyEvent("Enter", false))).toBe(true);
+      expect(onSelectComposerItem).toHaveBeenCalledTimes(1);
     },
   );
 });
