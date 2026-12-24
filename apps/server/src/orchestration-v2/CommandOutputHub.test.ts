@@ -231,6 +231,27 @@ layer("CommandOutputHub", (it) => {
       }),
   );
 
+  it.effect("a finished command shown from its live tail keeps the path of its full log", () =>
+    Effect.gen(function* () {
+      const hub = yield* CommandOutputHub.CommandOutputHub;
+      const threadId = yield* seedThread;
+      yield* writeCommandItem(threadId, { status: "running" });
+      yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "building\n" });
+      const frames = yield* subscribeFrames(threadId);
+      yield* takeFrame(frames);
+
+      yield* TestClock.adjust("1 second");
+      yield* writeCommandItem(threadId, {
+        status: "completed",
+        exitCode: 0,
+        savedOutputPath: "/logs/output.txt",
+      });
+      const final = yield* takeFrame(frames);
+      assert.isFalse(final.running);
+      assert.include(final, { text: "building\n", savedOutputPath: "/logs/output.txt" });
+    }),
+  );
+
   it.effect("a row that is not a known command fails instead of waiting forever", () =>
     Effect.gen(function* () {
       const hub = yield* CommandOutputHub.CommandOutputHub;
