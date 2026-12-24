@@ -4453,6 +4453,7 @@
   "767ee404e18c27cf": "Med en SSH-server (inte Tailscale SSH) lägger du till den publika nyckeln från datorn som kör din editor i {file} på värden.",
   "41370dc3adaf8287": "Ingen SSH-server lyssnar på port 22 på en adress som andra datorer kan nå.",
   "0b68788e32ce25e9": "Tailscale körs inte, så värden har inget tailnet-namn att erbjuda.",
+  "095cc989ec10d2aa": "Tailscale körs utan MagicDNS, så värden har inget tailnet-namn att erbjuda. Slå på MagicDNS i Tailscales administrationskonsol.",
   "e110d5eec08b747e": "Tailscale SSH är avstängt.",
   "7521ddc18dc16159": "Tailscale SSH kan inte köras på en Windows-värd, så OpenSSH Server behövs.",
   "42c569e5ab5e2080": "SSH-rutt hittad: {host}. Nu kan du öppna det här projektet i din editor.",

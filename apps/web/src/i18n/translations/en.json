@@ -4454,6 +4454,7 @@
   "767ee404e18c27cf": "With an SSH server (not Tailscale SSH), add the public key of the computer that runs your editor to {file} on the host.",
   "41370dc3adaf8287": "No SSH server is listening on port 22 at an address other computers can reach.",
   "0b68788e32ce25e9": "Tailscale is not running, so the host has no tailnet name to offer.",
+  "095cc989ec10d2aa": "Tailscale is running without MagicDNS, so the host has no tailnet name to offer. Turn on MagicDNS in the Tailscale admin console.",
   "e110d5eec08b747e": "Tailscale SSH is turned off.",
   "7521ddc18dc16159": "Tailscale SSH cannot run on a Windows host, so it needs OpenSSH Server.",
   "42c569e5ab5e2080": "SSH route found: {host}. You can open this project in your editor now.",

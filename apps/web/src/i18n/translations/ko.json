@@ -4442,6 +4442,7 @@
   "767ee404e18c27cf": "Tailscale SSH가 아닌 SSH 서버를 쓰는 경우, 편집기를 실행하는 컴퓨터의 공개 키를 호스트의 {file} 파일에 추가합니다.",
   "41370dc3adaf8287": "다른 컴퓨터에서 연결할 수 있는 주소의 포트 22에서 수신 대기 중인 SSH 서버가 없습니다.",
   "0b68788e32ce25e9": "Tailscale이 실행 중이 아니어서 호스트가 알려 줄 tailnet 이름이 없습니다.",
+  "095cc989ec10d2aa": "Tailscale이 MagicDNS 없이 실행 중이어서 호스트가 알려 줄 tailnet 이름이 없습니다. Tailscale 관리 콘솔에서 MagicDNS를 켜세요.",
   "e110d5eec08b747e": "Tailscale SSH가 꺼져 있습니다.",
   "7521ddc18dc16159": "Tailscale SSH는 Windows 호스트에서 실행할 수 없으므로 OpenSSH Server가 필요합니다.",
   "42c569e5ab5e2080": "SSH 경로를 찾았습니다: {host}. 이제 이 프로젝트를 편집기에서 열 수 있습니다.",

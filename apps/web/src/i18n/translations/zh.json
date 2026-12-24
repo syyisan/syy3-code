@@ -4457,6 +4457,7 @@
   "767ee404e18c27cf": "如果使用 SSH 服务器（而非 Tailscale SSH），请把运行编辑器的那台电脑的公钥添加到主机上的 {file}。",
   "41370dc3adaf8287": "没有 SSH 服务器在其他计算机可以访问的地址上监听 22 端口。",
   "0b68788e32ce25e9": "Tailscale 未运行，因此主机没有可提供的 tailnet 名称。",
+  "095cc989ec10d2aa": "Tailscale 正在运行，但未启用 MagicDNS，因此主机没有可提供的 tailnet 名称。请在 Tailscale 管理控制台中启用 MagicDNS。",
   "e110d5eec08b747e": "Tailscale SSH 已关闭。",
   "7521ddc18dc16159": "Tailscale SSH 无法在 Windows 主机上运行，因此需要 OpenSSH Server。",
   "42c569e5ab5e2080": "已找到 SSH 路由：{host}。现在可以在编辑器中打开此项目了。",
