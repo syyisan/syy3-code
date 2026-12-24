@@ -1,4 +1,3 @@
-import -- drives the worker the way Electron's blocked main process does.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";
