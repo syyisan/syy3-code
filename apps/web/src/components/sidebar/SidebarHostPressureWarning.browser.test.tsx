@@ -130,7 +130,7 @@ describe("SidebarHostPressureWarning", () => {
     expect(screen.container.textContent).toBe("2 machines need attention");
   });
 
-  it("names overload once when a machine is short on both CPU and I/O", async () => {
+  it("names disk waits apart from overload when a machine is short on both", async () => {
     setup({ A: { cpu: "severe", io: "severe" }, B: { memory: "severe" } });
     await using screen = await render(<SidebarHostPressureWarning />);
     await act(() =>
@@ -138,14 +138,22 @@ describe("SidebarHostPressureWarning", () => {
     );
     const popup = await vi.waitFor(() => {
       const element = document.querySelector('[data-slot="popover-popup"]');
-      expect(element?.textContent).toContain("Work waits on disk reads and writes");
+      expect(element?.textContent).toContain("Some tasks are waiting for disk reads or writes.");
       return element!;
     });
     const machineA = [...popup.querySelectorAll("section")].find(
       (section) => section.querySelector("p")?.textContent === "A",
     );
-    expect(machineA?.querySelectorAll("p")[1]?.textContent).toBe("Machine overloaded");
+    expect(machineA?.querySelectorAll("p")[1]?.textContent).toBe(
+      "Machine overloaded · Disk I/O waits",
+    );
     expect(popup.textContent?.match(/Machine overloaded/g)).toHaveLength(2);
+  });
+
+  it("says a machine waits on its disk instead of calling it overloaded", async () => {
+    setup({ cups: { io: "severe" } });
+    await using screen = await render(<SidebarHostPressureWarning />);
+    expect(screen.container.textContent).toBe("Disk I/O waits on cups");
   });
 
   it("stays hidden until the problem clears, then shows its return", async () => {
