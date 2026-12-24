@@ -6,6 +6,8 @@ import { isNetworkPath } from "@t3tools/shared/path";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 
+import { canonicalPath } from "./canonicalPath.ts";
+
 const isWithinRoot = (path: Path.Path, root: string, target: string) => {
   const relative = path.relative(root, target);
   return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
@@ -52,13 +54,14 @@ export async function findForeignShareLink(input: {
     }
     const written = await NodeFSP.readlink(candidate);
     const linkTarget = written.replace(LOCAL_DEVICE_PREFIX_PATTERN, "");
+    // Resolved lexically, this would look like a folder of whichever root it was written in.
+    if (NT_PATH_PATTERN.test(linkTarget)) return written;
     const destination = path.resolve(current, linkTarget);
     const trustedRoot = trustedRoots.find((root) => isWithinRoot(path, root, destination));
     // A relative link from a folder on a share stays on that share, so the destination counts too.
     const leavesDisk =
       isNetworkPath(linkTarget) ||
-      isNetworkPath(destination.replace(LOCAL_DEVICE_PREFIX_PATTERN, "")) ||
-      NT_PATH_PATTERN.test(linkTarget);
+      isNetworkPath(destination.replace(LOCAL_DEVICE_PREFIX_PATTERN, ""));
     if (leavesDisk && (trustedRoot === undefined || !isNetworkPath(trustedRoot))) return written;
     links += 1;
     if (links > MAX_LINKS) return written;
@@ -133,4 +136,82 @@ export const workspacePathLeadsToForeignShare = Effect.fnUntraced(function* (inp
     target: path.join(input.canonicalRoot, relative),
     trustedRoots: [input.canonicalRoot],
   });
+});
+
+// Left on, `\\?\UNC\` would parse as the root of a path on any share.
+const UNC_DEVICE_PREFIX_PATTERN = /^\\\\[?.]\\UNC\\/i;
+const withoutDevicePrefix = (absolutePath: string) =>
+  absolutePath.replace(UNC_DEVICE_PREFIX_PATTERN, "\\\\").replace(LOCAL_DEVICE_PREFIX_PATTERN, "");
+
+/** The root of the share a path is on. A local drive or another device path has none. */
+const shareRootOf = (path: Path.Path, absolutePath: string): ReadonlyArray<string> =>
+  isNetworkPath(absolutePath) && !/^\\\\[?.]\\/.test(absolutePath)
+    ? [path.parse(absolutePath).root]
+    : [];
+
+export type ProjectShareCheck = (file: string) => Effect.Effect<boolean>;
+const noShareCheck: ProjectShareCheck = () => Effect.succeed(false);
+
+/**
+ * Checks files of a registered project, or icons its settings name elsewhere: does a link send one
+ * onto a share that neither is on? Links are followed from where the project really is, since
+ * Windows resolves a relative link from there. Resolves the project once, so share one check
+ * between the files of a lookup.
+ */
+export const makeProjectShareCheck = Effect.fnUntraced(function* (projectRoot: string) {
+  if ((yield* HostProcess.Platform) !== "win32") return noShareCheck;
+  const path = yield* Path.Path;
+  const resolve = (value: string) => withoutDevicePrefix(path.resolve(value));
+  const workspaceRoot = resolve(projectRoot);
+  const canonicalRoot = yield* canonicalPath(workspaceRoot).pipe(
+    Effect.map(resolve),
+    Effect.orElseSucceed(() => null),
+  );
+  const projectShares = [workspaceRoot, canonicalRoot ?? workspaceRoot].flatMap((root) =>
+    shareRootOf(path, root),
+  );
+  const check = Effect.fnUntraced(
+    function* (file: string) {
+      if (NT_PATH_PATTERN.test(file)) return true;
+      const target = resolve(file);
+      if (!isWithinRoot(path, workspaceRoot, target)) {
+        return yield* leadsToForeignShare({
+          from: path.parse(target).root,
+          target,
+          trustedRoots: [...shareRootOf(path, target), ...projectShares],
+        });
+      }
+      if (canonicalRoot === null) return true;
+      return yield* leadsToForeignShare({
+        from: canonicalRoot,
+        target: path.join(canonicalRoot, path.relative(workspaceRoot, target)),
+        trustedRoots: projectShares,
+      });
+    },
+    Effect.provideService(Path.Path, path),
+  );
+  let warned = false;
+  // One line per check, since a lookup asks about dozens of files. Names only, not whole paths.
+  return (file: string) =>
+    check(file).pipe(
+      Effect.tap((leads) => {
+        if (!leads || warned) return Effect.void;
+        warned = true;
+        return Effect.logWarning(
+          canonicalRoot === null
+            ? "Skipped a project's files: its folder could not be resolved"
+            : "Skipped a project's file: it may lead onto another share",
+          { project: path.basename(workspaceRoot), file: path.basename(file) },
+        );
+      }),
+    );
+});
+
+/** `makeProjectShareCheck` for a single file. */
+export const projectFileLeadsToForeignShare = Effect.fnUntraced(function* (input: {
+  readonly workspaceRoot: string;
+  readonly target: string;
+}) {
+  const leadsToShare = yield* makeProjectShareCheck(input.workspaceRoot);
+  return yield* leadsToShare(input.target);
 });

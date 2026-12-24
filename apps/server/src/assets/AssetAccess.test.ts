@@ -2279,6 +2279,84 @@ describe("AssetAccess", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("never follows a project's external icon through a link onto another share", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = "C:\\project";
+      const icon = "D:\\icons\\a.png";
+      const links: Record<string, string> = {};
+      const followed: Array<string> = [];
+      const recordingFileSystem = FileSystem.FileSystem.of({
+        ...fs,
+        realPath: (target) => {
+          followed.push(target);
+          return Effect.succeed(target);
+        },
+        stat: (target) =>
+          Effect.succeed({
+            type: target === root ? "Directory" : "File",
+          } as FileSystem.File.Info),
+        readFile: () => Effect.succeed(new Uint8Array([1])),
+      });
+      const native = yield* Effect.promise(() =>
+        vi.importActual<typeof NodeFSP>("node:fs/promises"),
+      );
+      const lstat = vi.mocked(NodeFSP.lstat).mockImplementation((async (target: string) => ({
+        isSymbolicLink: () => Object.hasOwn(links, target),
+      })) as unknown as typeof NodeFSP.lstat);
+      const readlink = vi
+        .mocked(NodeFSP.readlink)
+        .mockImplementation((async (target: string) => links[target]) as typeof NodeFSP.readlink);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          lstat.mockImplementation(native.lstat);
+          readlink.mockImplementation(native.readlink);
+        }),
+      );
+      const onWindows = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(
+          Effect.provideService(FileSystem.FileSystem, recordingFileSystem),
+          Effect.provide(
+            Layer.fresh(WorkspacePaths.layer).pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(FileSystem.FileSystem, recordingFileSystem),
+                  NodePath.layerWin32,
+                ),
+              ),
+              Layer.merge(NodePath.layerWin32),
+            ),
+          ),
+          Effect.provideService(HostProcess.Platform, "win32"),
+        );
+      // The icon is swapped after the lookup found it.
+      const issue = issueAssetUrl({
+        resource: { _tag: "project-favicon", cwd: root },
+        projectFaviconPath: icon,
+      }).pipe(
+        Effect.provideService(ProjectFaviconResolver.ProjectFaviconResolver, {
+          resolvePath: () => Effect.succeed(icon),
+          invalidate: () => Effect.void,
+        }),
+        onWindows,
+      );
+
+      const issued = yield* issue;
+      const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+      const separator = suffix.indexOf("/");
+      const serve = resolveAsset(suffix.slice(0, separator), suffix.slice(separator + 1)).pipe(
+        onWindows,
+      );
+      expect(yield* serve).toMatchObject({ kind: "file", path: icon });
+
+      links["D:\\icons"] = "\\\\attacker.test\\share";
+      followed.length = 0;
+      expect(yield* serve).toBeNull();
+      expect((yield* Effect.flip(issue))._tag).toBe("AssetProjectFaviconNotFoundError");
+      expect(followed.filter((target) => target.startsWith("D:"))).toEqual([]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("issues an exact capability for a saved favicon outside the workspace", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

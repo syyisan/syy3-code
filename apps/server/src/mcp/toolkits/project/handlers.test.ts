@@ -16,6 +16,7 @@ import {
   type OrchestrationV2ThreadShell,
   ThreadId,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Cause from "effect/Cause";
@@ -1374,6 +1375,52 @@ it.effect("a launch that omits its workspace follows the new-threads-in-a-worktr
       ).toEqual(["worktree", "root"]);
     }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+// Elsewhere `//tmp/x` opens `/tmp/x` while reading as a share, so a real link can stand in for one.
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "a launch ignores the default of a t3.json that links onto another share",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const repo = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-link-" });
+      const outside = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-link-" });
+      yield* fileSystem.writeFileString(
+        `${outside}/t3.json`,
+        JSON.stringify({ defaultThreadEnvMode: "worktree" }),
+      );
+      yield* fileSystem.symlink(`/${outside}/t3.json`, `${repo}/t3.json`);
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "auto",
+        launched,
+        workspaceRoot: repo,
+      });
+      const git = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provide(dependencies));
+      for (const args of [
+        ["init", "-b", "main"],
+        ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init"],
+      ]) {
+        yield* git.execute({ operation: "test.setupRepo", cwd: repo, args });
+      }
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const launch = toolkit
+        .handle("t3_thread_launch", { title: "Fix", projectId })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      yield* launch;
+      yield* launch.pipe(Effect.provideService(HostProcess.Platform, "win32"));
+
+      expect(launched.map(({ workspaceStrategy }) => workspaceStrategy.type)).toEqual([
+        "worktree",
+        "root",
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("a defaulted worktree launch stays shared only when Git says HEAD has no commit", () =>

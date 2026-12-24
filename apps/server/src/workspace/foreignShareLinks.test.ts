@@ -1,17 +1,31 @@
 // @effect-diagnostics nodeBuiltinImport:off - the walk reads links through node:fs.
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodePath from "@effect/platform-node/NodePath";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import { vi } from "vite-plus/test";
 
-import { findForeignShareLink, workspacePathLeadsToForeignShare } from "./foreignShareLinks.ts";
+import {
+  findForeignShareLink,
+  makeProjectShareCheck,
+  projectFileLeadsToForeignShare,
+  workspacePathLeadsToForeignShare,
+} from "./foreignShareLinks.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFSP>();
   return { ...actual, lstat: vi.fn(), readlink: vi.fn() };
+});
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFS>();
+  return { ...actual, realpath: vi.fn(actual.realpath) };
 });
 
 /** Answers lstat and readlink from `links`; every other path is a plain entry. */
@@ -117,6 +131,220 @@ it.effect.each([
       Effect.provide(NodePath.layerWin32),
       Effect.provideService(HostProcess.Platform, "win32"),
     ),
+);
+
+it.effect("trusts no device link, even in a project that is a whole share", () =>
+  Effect.gen(function* () {
+    const root = "\\\\nas.test\\share";
+    const device = "\\??\\GLOBALROOT\\Device\\Mup\\attacker.test\\s";
+    expect(yield* find(root, { [`${root}\\entry`]: device })).toBe(device);
+  }),
+);
+
+const NAS_PROJECT = "\\\\nas.test\\share\\project";
+const LINKED_PROJECT = { "C:\\linked": NAS_PROJECT };
+it.effect.each([
+  { root: "C:\\project", target: "C:\\project\\icon.png", links: {}, leaves: false },
+  {
+    root: "C:\\project",
+    target: "C:\\project\\icon.png",
+    links: { "C:\\project\\icon.png": "\\\\attacker.test\\s\\icon.png" },
+    leaves: true,
+  },
+  // A registered project that is a link onto a share, or below one.
+  { root: "C:\\linked", target: "C:\\linked\\icon.png", links: LINKED_PROJECT, leaves: false },
+  {
+    root: "C:\\linked",
+    target: "C:\\linked\\icon.png",
+    links: {
+      ...LINKED_PROJECT,
+      "\\\\nas.test\\share\\project\\icon.png": "C:\\linked\\brand.png",
+    },
+    leaves: false,
+  },
+  {
+    root: "C:\\linked",
+    target: "C:\\linked\\icon.png",
+    links: {
+      ...LINKED_PROJECT,
+      "\\\\nas.test\\share\\project\\icon.png": "\\\\attacker.test\\s\\icon.png",
+    },
+    leaves: true,
+  },
+  // A relative link starts from where the project really is, not from the link to it.
+  {
+    root: "C:\\link",
+    target: "C:\\link\\icon.png",
+    links: {
+      "C:\\link": "D:\\repo\\packages\\app",
+      "D:\\repo\\packages\\app\\icon.png": "..\\brand\\icon.png",
+      "D:\\repo\\packages\\brand": "\\\\attacker.test\\s",
+    },
+    leaves: true,
+  },
+  // A link that stays on the project's own share.
+  ...["..\\t3.json", "\\\\nas.test\\share\\t3.json"].flatMap((written) => [
+    {
+      root: NAS_PROJECT,
+      target: `${NAS_PROJECT}\\t3.json`,
+      links: { [`${NAS_PROJECT}\\t3.json`]: written },
+      leaves: false,
+    },
+    {
+      root: "C:\\linked",
+      target: "C:\\linked\\t3.json",
+      links: { ...LINKED_PROJECT, [`${NAS_PROJECT}\\t3.json`]: written },
+      leaves: false,
+    },
+  ]),
+  {
+    root: NAS_PROJECT,
+    target: `${NAS_PROJECT}\\t3.json`,
+    links: { [`${NAS_PROJECT}\\t3.json`]: "\\\\nas.test\\other\\t3.json" },
+    leaves: true,
+  },
+  {
+    root: NAS_PROJECT,
+    target: `${NAS_PROJECT}\\t3.json`,
+    links: {
+      [`${NAS_PROJECT}\\t3.json`]: "\\??\\GLOBALROOT\\Device\\Mup\\attacker.test\\s\\t3.json",
+    },
+    leaves: true,
+  },
+  // An icon the settings name outside the project.
+  { root: "C:\\project", target: "D:\\icons\\a.png", links: {}, leaves: false },
+  {
+    root: "C:\\project",
+    target: "D:\\icons\\a.png",
+    links: { "D:\\icons": "\\\\attacker.test\\s" },
+    leaves: true,
+  },
+  {
+    root: "C:\\project",
+    target: "\\\\nas.test\\share\\icons\\a.png",
+    links: { "\\\\nas.test\\share\\icons": "\\\\nas.test\\share\\brand" },
+    leaves: false,
+  },
+  {
+    root: "C:\\project",
+    target: "\\\\nas.test\\share\\icons\\a.png",
+    links: { "\\\\nas.test\\share\\icons": "\\\\attacker.test\\s" },
+    leaves: true,
+  },
+  {
+    root: "C:\\project",
+    target: "\\??\\GLOBALROOT\\Device\\Mup\\attacker.test\\s\\a.png",
+    links: {},
+    leaves: true,
+  },
+  // The same places, written as device paths.
+  ...["\\\\?\\UNC", "//?/unc", "\\\\.\\UNC"].flatMap((prefix) =>
+    [
+      { linked: "\\\\nas.test\\share\\brand", leaves: false },
+      { linked: "\\\\attacker.test\\s", leaves: true },
+      { linked: "\\\\?\\UNC\\attacker.test\\s", leaves: true },
+    ].map(({ linked, leaves }) => ({
+      root: "C:\\project",
+      target: `${prefix}\\nas.test\\share\\icons\\a.png`,
+      links: { "\\\\nas.test\\share\\icons": linked },
+      leaves,
+    })),
+  ),
+  {
+    root: "C:\\project",
+    target: "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume2\\icons\\a.png",
+    links: {
+      "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume2\\icons":
+        "\\\\?\\GLOBALROOT\\Device\\Mup\\attacker.test\\s",
+    },
+    leaves: true,
+  },
+])("checks a project's file $target in $root: $links", ({ root, target, links, leaves }) =>
+  Effect.gen(function* () {
+    useLinks(links);
+    expect(yield* projectFileLeadsToForeignShare({ workspaceRoot: root, target })).toBe(leaves);
+  }).pipe(
+    Effect.provideService(
+      FileSystem.FileSystem,
+      FileSystem.makeNoop({
+        realPath: (path) =>
+          Effect.succeed((links as Record<string, string | undefined>)[path] ?? path),
+      }),
+    ),
+    Effect.provide(NodePath.layerWin32),
+    Effect.provideService(HostProcess.Platform, "win32"),
+  ),
+);
+
+it.effect.each([
+  { reason: "PermissionDenied" as const, links: {}, leaves: false },
+  { reason: "BadResource" as const, links: {}, leaves: false },
+  { reason: "Busy" as const, links: {}, leaves: false },
+  { reason: "Unknown" as const, links: {}, leaves: false },
+  {
+    reason: "Unknown" as const,
+    links: { "R:\\project\\icon.png": "\\\\attacker.test\\s\\icon.png" },
+    leaves: true,
+  },
+])(
+  "checks a project on a drive without a native realpath ($reason): $links",
+  ({ reason, links, leaves }) =>
+    Effect.gen(function* () {
+      useLinks(links);
+      vi.mocked(NodeFS.realpath).mockImplementationOnce(((
+        target: string,
+        done: (error: null, resolved: string) => void,
+      ) => done(null, target)) as unknown as typeof NodeFS.realpath);
+      expect(
+        yield* projectFileLeadsToForeignShare({
+          workspaceRoot: "R:\\project",
+          target: "R:\\project\\icon.png",
+        }),
+      ).toBe(leaves);
+    }).pipe(
+      Effect.provideService(
+        FileSystem.FileSystem,
+        FileSystem.makeNoop({
+          realPath: (path) =>
+            Effect.fail(
+              PlatformError.systemError({
+                _tag: reason,
+                module: "FileSystem",
+                method: "realPath",
+                pathOrDescriptor: path,
+              }),
+            ),
+        }),
+      ),
+      Effect.provide(NodePath.layerWin32),
+      Effect.provideService(HostProcess.Platform, "win32"),
+    ),
+);
+
+it.effect("warns once per check, without whole paths", () =>
+  Effect.gen(function* () {
+    useLinks({ "C:\\work\\project\\a.png": "\\\\attacker.test\\s" });
+    const logged: Array<unknown> = [];
+    const leadsToShare = yield* makeProjectShareCheck("C:\\work\\project");
+    yield* Effect.forEach(["b.png", "a.png", "a.png"], (name) =>
+      leadsToShare(`C:\\work\\project\\${name}`),
+    ).pipe(
+      Effect.provideService(
+        Logger.CurrentLoggers,
+        new Set([Logger.make(({ message }) => void logged.push(message))]),
+      ),
+    );
+    expect(logged).toEqual([
+      [
+        "Skipped a project's file: it may lead onto another share",
+        { project: "project", file: "a.png" },
+      ],
+    ]);
+  }).pipe(
+    Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({ realPath: Effect.succeed })),
+    Effect.provide(NodePath.layerWin32),
+    Effect.provideService(HostProcess.Platform, "win32"),
+  ),
 );
 
 it.effect("refuses a link loop", () =>
