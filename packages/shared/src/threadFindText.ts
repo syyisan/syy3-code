@@ -103,6 +103,7 @@ interface TextTree {
   readonly value?: string;
   readonly properties?: ChatMarkdownImageProperties & {
     readonly id?: unknown;
+    readonly className?: unknown;
     readonly href?: unknown;
     readonly alt?: unknown;
     readonly dataInlineCode?: unknown;
@@ -200,9 +201,9 @@ function markdownThreadFindText(
     });
   const paths = [
     ...resolvedPaths(
-      extractMarkdownLinkHrefs(renderCodexInlineDirectivesAsMarkdown(markdown)).map(
-        decodeMarkdownLinkEscapes,
-      ),
+      extractMarkdownLinkHrefs(
+        renderCodexInlineDirectivesAsMarkdown(markdown, { gfm: markdown.includes("[^") }),
+      ).map(decodeMarkdownLinkEscapes),
     ),
     // Inline `C:\x` that chat keeps as code is not a chip, so it takes no part in naming.
     ...resolvedPaths(
@@ -296,6 +297,9 @@ function markdownThreadFindText(
         return;
       }
     }
+    // Text only screen readers get, such as the footnotes heading, is not shown, so find skips it.
+    const { className } = node.properties ?? {};
+    if (Array.isArray(className) && className.includes("sr-only")) return;
     const template = artifactTemplateFromHastProperties(node.properties);
     if (template) {
       flush();
