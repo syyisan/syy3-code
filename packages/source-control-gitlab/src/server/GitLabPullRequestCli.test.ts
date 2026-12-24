@@ -2152,18 +2152,20 @@ layer("GitLabPullRequestCli.layer", (it) => {
             cause,
           }),
         );
-      mockedExecute
-        .mockReturnValueOnce(
-          failed(
-            new VcsProcessExitError({
-              ...context,
-              exitCode: 1,
-              detail: "Process exited with a non-zero status.",
-              failureKind: "command-failed",
-            }),
-          ),
-        )
-        .mockReturnValueOnce(failed(new VcsProcessTimeoutError({ ...context, timeoutMs: 30_000 })));
+      mockedExecute.mockImplementation(({ args }) =>
+        !args.includes("POST")
+          ? Effect.succeed(output('{"status":"failed"}'))
+          : args[1]?.includes("/13/")
+            ? failed(
+                new VcsProcessExitError({
+                  ...context,
+                  exitCode: 1,
+                  detail: "Process exited with a non-zero status.",
+                  failureKind: "command-failed",
+                }),
+              )
+            : failed(new VcsProcessTimeoutError({ ...context, timeoutMs: 30_000 })),
+      );
       const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
 
       const [refused, unanswered, repeated] = yield* cli.rerunChecks({
@@ -2186,7 +2188,40 @@ layer("GitLabPullRequestCli.layer", (it) => {
         detail: expect.stringContaining("may have been retried"),
       });
       expect(repeated?.detail).toBe(unanswered?.detail);
-      expect(mockedExecute).toHaveBeenCalledTimes(2);
+      expect(mockedExecute.mock.calls.filter(([{ args }]) => args.includes("POST"))).toHaveLength(
+        2,
+      );
+    }),
+  );
+
+  it.effect("retries only a job GitLab reports as failed or canceled, even by name", () =>
+    Effect.gen(function* () {
+      const statuses = ["failed", "canceled", "success", "running", "manual", undefined];
+      mockedExecute.mockImplementation(({ args }) => {
+        const id = Number(/jobs\/(\d+)/.exec(args[1] ?? "")?.[1]);
+        return Effect.succeed(output(JSON.stringify({ status: statuses[id - 1] })));
+      });
+      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+
+      const reruns = yield* cli.rerunChecks({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "gitlab.com",
+        checks: statuses.map((status, index) => ({
+          name: status ?? "unreadable",
+          url: null,
+          nativeId: `42/${index + 1}`,
+        })),
+      });
+
+      expect(reruns.map(({ rerun }) => rerun)).toEqual([true, true, false, false, false, false]);
+      expect(reruns[2]?.detail).toContain("was not retried");
+      expect(
+        mockedExecute.mock.calls
+          .map(([{ args }]) => args)
+          .filter((args) => args.includes("POST"))
+          .map((args) => args[1]),
+      ).toEqual(["projects/42/jobs/1/retry", "projects/42/jobs/2/retry"]);
     }),
   );
 

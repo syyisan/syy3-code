@@ -167,6 +167,9 @@ it.effect(
                   cwd: input.cwd,
                   cause: null,
                 };
+                if (/\/jobs\/\d+$/.test(path)) {
+                  return Effect.succeed(TestSourceControlHost.processOutput('{"status":"failed"}'));
+                }
                 if (path.includes("/jobs/14/")) {
                   return Effect.fail(new GitLabCli.GitLabCliRateLimitError(context));
                 }
@@ -329,7 +332,7 @@ it.effect(
       ]);
       expect(
         commands
-          .filter(({ args }) => !args.includes("POST"))
+          .filter(({ args }) => args[1]?.endsWith("/trace"))
           .map(({ args }) => args[1])
           .sort(),
       ).toEqual([

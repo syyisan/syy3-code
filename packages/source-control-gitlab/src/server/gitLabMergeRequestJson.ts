@@ -1653,6 +1653,13 @@ export function decodeCancelRefusalJson(raw: string): string | null {
     : null;
 }
 
+const decodeJob = decodeJsonResult(Schema.Struct({ status: Schema.String }));
+
+export function decodeJobStatusJson(raw: string): string | null {
+  const decoded = decodeJob(raw);
+  return Result.isSuccess(decoded) ? decoded.success.status : null;
+}
+
 /** What a listed merge request needs beyond REST: its approval, reviewer and pipeline state. */
 const LIST_STATE_GRAPHQL_FIELDS = `iid approved approvedBy(first: 1) { nodes { username } }
   reviewers(first: 20) { nodes { username mergeRequestInteraction { reviewState } } }

@@ -51,6 +51,7 @@ import {
   decodeCommitDiffRefsJson,
   decodeCancelRefusalJson,
   decodeCommitsJson,
+  decodeJobStatusJson,
   decodeDiffRefsJson,
   decodeRevertTargetJson,
   decodeDiscussionsJson,
@@ -375,6 +376,8 @@ const CHECK_RETRY_REFUSED =
   "GitLab did not accept the retry. Check that the account may run this job, that the job can be retried, and that GitLab is reachable.";
 const CHECK_RETRY_UNKNOWN =
   "GitLab did not answer in time, so this job may have been retried. Read the checks again first.";
+const CHECK_RETRY_NOT_FAILED =
+  "This job was not retried, because GitLab does not report it as failed or canceled.";
 const isVcsProcessTimeoutError = Schema.is(VcsProcessTimeoutError);
 
 export interface GitLabDiscussionThreads {
@@ -2508,18 +2511,37 @@ export const make = Effect.gen(function* () {
       yield* Effect.forEach(
         paths,
         (path) =>
-          api({ cwd: input.cwd, host: input.host, path: `${path}/retry`, method: "POST" }).pipe(
-            Effect.as<string | null>(null),
-            Effect.catchTags({
-              GitLabCliCommandError: ({ cause, detail }) =>
-                Effect.succeed(
-                  isVcsProcessTimeoutError(cause)
-                    ? CHECK_RETRY_UNKNOWN
-                    : isVcsProcessExitError(cause)
-                      ? CHECK_RETRY_REFUSED
-                      : detail,
-                ),
+          // GitLab also retries a job that succeeded, which would run a deployment again.
+          api({ cwd: input.cwd, host: input.host, path }).pipe(
+            Effect.map((result) => {
+              const status = decodeJobStatusJson(result.stdout.trim());
+              return status === "failed" || status === "canceled" ? null : CHECK_RETRY_NOT_FAILED;
             }),
+            Effect.catchTags({
+              GitLabCliCommandError: ({ detail }) => Effect.succeed(detail),
+            }),
+            Effect.filterOrElse(
+              (notRetried) => notRetried !== null,
+              () =>
+                api({
+                  cwd: input.cwd,
+                  host: input.host,
+                  path: `${path}/retry`,
+                  method: "POST",
+                }).pipe(
+                  Effect.as<string | null>(null),
+                  Effect.catchTags({
+                    GitLabCliCommandError: ({ cause, detail }) =>
+                      Effect.succeed(
+                        isVcsProcessTimeoutError(cause)
+                          ? CHECK_RETRY_UNKNOWN
+                          : isVcsProcessExitError(cause)
+                            ? CHECK_RETRY_REFUSED
+                            : detail,
+                      ),
+                  }),
+                ),
+            ),
             Effect.tap((detail) => Effect.sync(() => outcomes.set(path, detail))),
           ),
         { discard: true },
