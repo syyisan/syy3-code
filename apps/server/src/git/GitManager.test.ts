@@ -8734,6 +8734,12 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         const unmountedPath = NodePath.join(yield* makeTempDir("t3code-git-manager-"), "unmounted");
         if (localBranch === "deleted-worktree") {
           const deleted = yield* prepare;
+          const adminDir = (yield* runGit(deleted.worktreePath as string, [
+            "rev-parse",
+            "--absolute-git-dir",
+          ])).stdout.trim();
+          // Newer Git versions always make this folder.
+          NodeFS.mkdirSync(NodePath.join(adminDir, "refs"), { recursive: true });
           NodeFS.rmSync(deleted.worktreePath as string, { recursive: true });
           yield* runGit(repoDir, ["worktree", "add", "-b", "unmounted", unmountedPath]);
           NodeFS.renameSync(unmountedPath, `${unmountedPath}-away`);
@@ -8775,6 +8781,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     },
     { place: "the worktrees folder", managed: true },
     { place: "the worktrees folder, in a merge", managed: true, merging: true },
+    { place: "the worktrees folder, with a ref of its own", managed: true, ownRef: true },
   ])("keeps the PR branch's worktree and its work while it is missing from $place", (row) =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
@@ -8792,6 +8799,8 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         yield* runGit(repoDir, ["checkout", "-b", "other"]);
         yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "Other"]);
         yield* runGit(worktreePath, ["merge", "--no-ff", "--no-commit", "other"]);
+      } else if (row.ownRef) {
+        yield* runGit(worktreePath, ["update-ref", "refs/worktree/mine", "HEAD"]);
       } else if (!row.clean) {
         NodeFS.writeFileSync(NodePath.join(worktreePath, "staged.txt"), "staged\n");
         yield* runGit(worktreePath, ["add", "staged.txt"]);

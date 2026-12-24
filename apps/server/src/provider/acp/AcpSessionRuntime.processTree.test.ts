@@ -757,6 +757,37 @@ describe("terminatePosixOwnedProcessTree", () => {
     }),
   );
 
+  it.live("never takes the tree under PID 1 for an agent's own", () =>
+    Effect.gen(function* () {
+      const fixture = makeController({
+        processes: [identity(1, 0, 1, 1), server(), identity(100, 1, 100, 100)],
+      });
+      const ledger = new Map<string, AcpSessionRuntime.AcpOwnedPosixProcess>();
+
+      expect(() =>
+        AcpSessionRuntime.observePosixOwnershipLedger({
+          childQueues: new Map(),
+          controller: fixture.controller,
+          frontier: new Map(),
+          ledger,
+          root: { value: undefined },
+          rootPid: 1,
+        }),
+      ).toThrow("not a spawned agent process");
+      yield* Effect.flip(
+        AcpSessionRuntime.terminatePosixOwnedProcessTree({
+          controller: fixture.controller,
+          grace: 0,
+          ledger,
+          rootPid: 1,
+        }),
+      );
+
+      expect(ledger.size).toBe(0);
+      expect(fixture.signals).toEqual([]);
+    }),
+  );
+
   it.live("retains the ledger across root exit and an explicit failure for finalizer retry", () =>
     Effect.gen(function* () {
       let ignoreSignals = true;

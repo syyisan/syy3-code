@@ -2787,6 +2787,39 @@ it.effect.each([{ snapshot: "before the switch" }, { snapshot: "after the switch
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("a turn's diff shows a committed submodule update that Git settings hide", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-submodule-" });
+    const git = (args: ReadonlyArray<string>) =>
+      driver.execute({ operation: "checkpoint-test", cwd, args });
+    yield* git(["init"]);
+    yield* git(["config", "user.name", "Test"]);
+    yield* git(["config", "user.email", "test@test.com"]);
+    yield* git(["config", "diff.ignoreSubmodules", "all"]);
+    yield* fileSystem.makeDirectory(path.join(cwd, "sub"));
+    yield* git(["update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`]);
+    yield* git(["commit", "-m", "add submodule"]);
+    const [first, second] = ["1", "2"].map((turn) =>
+      CheckpointRef.make(`refs/t3/checkpoints/submodule/${turn}`),
+    ) as [CheckpointRef, CheckpointRef];
+    const refs = { cwd, fromCheckpointRef: first, toCheckpointRef: second };
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: first });
+    yield* git(["update-index", "--cacheinfo", `160000,${"2".repeat(40)},sub`]);
+    yield* git(["commit", "-m", "bump submodule"]);
+    yield* driver.checkpoints.captureCheckpoint({
+      cwd,
+      checkpointRef: second,
+      previousCheckpointRef: first,
+    });
+
+    const patch = yield* driver.checkpoints.diffCheckpoints({ ...refs, ignoreWhitespace: false });
+    assert.include(patch, `+Subproject commit ${"2".repeat(40)}`);
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("checkpoint capture preserves racy edits made after resetting the index", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;

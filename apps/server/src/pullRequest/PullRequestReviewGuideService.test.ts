@@ -160,6 +160,7 @@ const makeLayer = (input: {
   readonly generate: TextGeneration.TextGeneration["Service"]["generateReviewGuide"];
   readonly stored: Deferred.Deferred<void>;
   readonly enabled?: boolean;
+  readonly detail?: Partial<PullRequestDetail>;
   readonly currentHead?: Ref.Ref<string>;
   readonly identity?: typeof ACME_APP & { readonly origin?: RepositoryOrigin };
   readonly locator?: typeof ACME_APP.locator;
@@ -187,7 +188,7 @@ const makeLayer = (input: {
           (input.currentHead === undefined
             ? Effect.succeed(input.headSha)
             : Ref.get(input.currentHead)
-          ).pipe(Effect.map((head) => detail(input.workspace, head))),
+          ).pipe(Effect.map((head) => ({ ...detail(input.workspace, head), ...input.detail }))),
         activity: () => Effect.succeed(activity),
         invalidate: () => Effect.void,
         stack: () => Effect.succeed(stack(input)),
@@ -372,6 +373,27 @@ const startSingleBranchRun = (input: {
       settled: runs.settled(service, guideReference),
     };
   });
+
+const writeGuide = Effect.fn("writeGuide")(function* (
+  repositories: Repositories,
+  options: Partial<Pick<Parameters<typeof makeLayer>[0], "detail" | "generate">> = {},
+) {
+  const stored = yield* Deferred.make<void>();
+  const context = yield* Layer.build(
+    makeLayer({
+      ...repositories,
+      stored,
+      generate: () => Effect.succeed({ stops: [] }),
+      ...options,
+    }),
+  );
+  const service = Context.get(context, PullRequestReviewGuideService.PullRequestReviewGuideService);
+  const runs = yield* watchRuns;
+  yield* runs.generate(service, reference);
+  const result = yield* runs.settled(service, reference);
+  assert.notStrictEqual(result.run?._tag, "Failed", JSON.stringify(result.run));
+  return result.guide;
+});
 
 it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideService", (it) => {
   it.effect.each([
@@ -664,6 +686,88 @@ it.layer(layerBase, { excludeTestServices: true })("PullRequestReviewGuideServic
       );
       const result = yield* Effect.flip(service.generate(reference));
       assert.include(result.message, "in another repository");
+    }),
+  );
+
+  it.effect.each(["feature", "upper"] as const)(
+    "measures a pull request landed by merging %s from before the merge",
+    (branch) =>
+      Effect.gen(function* () {
+        const repositories = yield* makeRepositories;
+        const { remote } = repositories;
+        yield* git(remote, ["checkout", "--quiet", "stack-base"]);
+        yield* git(remote, ["merge", "--quiet", "--no-ff", "-m", "Land it", branch]);
+        const guide = yield* writeGuide(repositories, {
+          detail: { state: "merged", mergedAt: "2026-07-03T00:00:00Z" },
+        });
+        assert.deepStrictEqual(guide?.stops[0]?.files, [{ path: "feature.txt" }]);
+      }),
+  );
+
+  it.effect("lists a submodule update that Git settings hide", () =>
+    Effect.gen(function* () {
+      const repositories = yield* makeRepositories;
+      const { remote, workspace } = repositories;
+      yield* git(workspace, ["config", "diff.ignoreSubmodules", "all"]);
+      yield* git(remote, ["checkout", "--quiet", "feature"]);
+      yield* git(remote, ["update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`]);
+      yield* git(remote, ["commit", "--quiet", "-m", "bump the submodule"]);
+      const headSha = yield* git(remote, ["rev-parse", "HEAD"]);
+      const guide = yield* writeGuide({ ...repositories, headSha });
+      assert.sameDeepMembers(guide?.stops[0]?.files.slice() ?? [], [
+        { path: "feature.txt" },
+        { path: "sub" },
+      ]);
+    }),
+  );
+
+  it.effect("leaves unchanged lines out of excerpts when Git joins nearby edits", () =>
+    Effect.gen(function* () {
+      const repositories = yield* makeRepositories;
+      const { remote, workspace } = repositories;
+      const fs = yield* FileSystem.FileSystem;
+      const lines = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`);
+      const save = (message: string) =>
+        fs
+          .writeFileString(`${remote}/feature.txt`, `${lines.join("\n")}\n`)
+          .pipe(
+            Effect.andThen(git(remote, ["add", "feature.txt"])),
+            Effect.andThen(git(remote, ["commit", "--quiet", "-m", message])),
+          );
+      yield* git(workspace, ["config", "diff.interHunkContext", "50"]);
+      yield* git(remote, ["checkout", "--quiet", "stack-base"]);
+      yield* save("the file");
+      yield* git(remote, ["checkout", "--quiet", "-B", "feature"]);
+      lines[1] = "edited";
+      lines[17] = "edited";
+      yield* save("two edits");
+      const headSha = yield* git(remote, ["rev-parse", "HEAD"]);
+      const guide = yield* writeGuide(
+        { ...repositories, headSha },
+        {
+          generate: () =>
+            Effect.succeed({
+              stops: [
+                {
+                  title: "The feature",
+                  summary: "The change.",
+                  attention: null,
+                  excerpts: [{ path: "feature.txt", side: "new", start: 1, end: 20, caption: "" }],
+                  files: [],
+                  notes: [],
+                  questions: [],
+                },
+              ],
+            }),
+        },
+      );
+      assert.deepStrictEqual(
+        guide?.stops[0]?.excerpts.map(({ start, end }) => [start, end]),
+        [
+          [2, 2],
+          [18, 18],
+        ],
+      );
     }),
   );
 });

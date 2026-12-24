@@ -36,6 +36,7 @@ it("distinguishes unsupported tools from input items without exposing the raw re
   for (const [detail, expected] of [
     ["tool 'namespace' is not supported", "tool namespace"],
     ["input item 'additional_tools' is not supported", "input item"],
+    ["subscription sharing supports text, image, and file input.", "text, images, and files"],
   ]) {
     const response = { error: { code, message: `${detail}; dummy-sensitive` } };
     for (const value of [response, JSON.stringify(response)]) {

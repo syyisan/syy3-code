@@ -159,6 +159,7 @@ const CLEAN_WORKTREE_ENTRIES = new Set([
   "index",
   "info",
   "logs",
+  "refs",
 ]);
 
 /** A push would run hooks nobody approved as they are now. Nothing was pushed. */
@@ -1166,6 +1167,13 @@ export const make = Effect.gen(function* () {
       const entries = yield* fileSystem.readDirectory(adminDir);
       if (!entries.includes("index") || !entries.every((name) => CLEAN_WORKTREE_ENTRIES.has(name)))
         return false;
+      // Newer Git versions always make this folder; a ref in it belongs to this worktree alone.
+      if (
+        entries.includes("refs") &&
+        (yield* fileSystem.readDirectory(path.join(adminDir, "refs"))).length > 0
+      ) {
+        return false;
+      }
       const staged = yield* gitCore.execute({
         operation: "GitManager.holdsOnlyCleanCheckout.staged",
         cwd,
@@ -4765,7 +4773,9 @@ export const make = Effect.gen(function* () {
           ],
           timeoutMs: 5_000,
         });
-        const reservedPath = stdout.replace(/\n$/, "");
+        const reported = stdout.replace(/\n$/, "");
+        // Git writes `/` on Windows too, where a managed path has `\\`.
+        const reservedPath = reported === "" ? "" : path.resolve(reported);
         if (
           reservedPath === "" ||
           (yield* fileSystem.exists(reservedPath).pipe(Effect.orElseSucceed(() => true)))
