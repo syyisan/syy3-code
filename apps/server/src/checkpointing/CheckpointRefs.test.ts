@@ -30,10 +30,20 @@ import * as CheckpointStore from "./CheckpointStore.ts";
 const threadId = ThreadId.make("import:codex:shared-session");
 const projectId = ProjectId.make("project:two-homes");
 const nodeId = NodeId.make("node:two-homes");
-const createdAt = DateTime.makeUnsafe("2026-12-24T00:00:00.000Z");
+// Git dates a snapshot by the real clock, which the test clock does not move.
+const createdAt = DateTime.nowUnsafe();
+const earlier = (parts: Parameters<typeof DateTime.subtract>[1]) =>
+  DateTime.subtract(createdAt, parts);
 const layerPlatform = VcsProcess.layer.pipe(
   Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
 );
+
+const identity = {
+  GIT_AUTHOR_NAME: "Test",
+  GIT_AUTHOR_EMAIL: "test@test.com",
+  GIT_COMMITTER_NAME: "Test",
+  GIT_COMMITTER_EMAIL: "test@test.com",
+};
 
 /** A repository with a submodule, which a capture of the repository also writes to. */
 const makeRepository = Effect.gen(function* () {
@@ -68,6 +78,19 @@ const makeRepository = Effect.gen(function* () {
     write: (text: string) =>
       Effect.forEach(files, (file) => fs.writeFileString(file, text), { discard: true }),
     read: Effect.forEach(files, (file) => fs.readFileString(file)),
+    /** Makes a snapshot, in the submodule too, one that was taken at `date`. */
+    date: Effect.fn(function* (ref: string, date: DateTime.DateTime) {
+      for (const cwd of [root, nested]) {
+        const { stdout } = yield* process.run({
+          operation: "test.git",
+          command: "git",
+          cwd,
+          args: ["commit-tree", `${ref}^{tree}`, "-p", `${ref}^1`, "-m", "snapshot"],
+          env: { GIT_COMMITTER_DATE: DateTime.formatIso(date), ...identity },
+        });
+        yield* git(cwd, ["update-ref", ref, stdout.trim()]);
+      }
+    }),
     refs: (cwd: string) =>
       git(cwd, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/t3/"]).pipe(
         Effect.map((stdout) => stdout.split("\n").filter(Boolean)),
@@ -104,17 +127,20 @@ const openHome = Effect.fn(function* (name: string, root: string) {
     cwd: root,
     createdAt,
   });
+  /** A baseline's row has no run. */
   const record = (
     checkpoint: Pick<OrchestrationV2Checkpoint, "ordinalWithinScope" | "ref" | "status">,
+    { capturedAt = createdAt, baseline = false } = {},
   ) =>
     sql`INSERT INTO orchestration_v2_projection_checkpoints ${sql.insert({
       checkpoint_id: `checkpoint:${checkpoint.ordinalWithinScope}`,
       thread_id: threadId,
       scope_id: scope.id,
+      run_id: baseline ? null : `run:${checkpoint.ordinalWithinScope}`,
       node_id: nodeId,
       ordinal_within_scope: checkpoint.ordinalWithinScope,
       status: checkpoint.status,
-      captured_at: DateTime.formatIso(createdAt),
+      captured_at: DateTime.formatIso(capturedAt),
       payload_json: JSON.stringify({ ref: checkpoint.ref }),
     })}`;
   return {
@@ -143,8 +169,9 @@ const openHome = Effect.fn(function* (name: string, root: string) {
       });
       return { baseline, checkpoint };
     }),
-    rewind: (checkpoint: OrchestrationV2Checkpoint) =>
-      checkpoints.restore({ targets: [{ scope, checkpoint }], scopes: [scope] }),
+    rewind: (
+      checkpoint: Pick<OrchestrationV2Checkpoint, "ordinalWithinScope" | "ref" | "status">,
+    ) => checkpoints.restore({ targets: [{ scope, checkpoint }], scopes: [scope] }),
     clear: checkpoints.clearThreadSnapshots({
       thread: { id: threadId, projectId, worktreePath: null },
       workspaceRoot: root,
@@ -316,5 +343,150 @@ it.effect("rolling back leaves the refs of the home a database was copied from",
       checkpoints: [checkpoint],
     });
     assert.lengthOf(yield* repository.refs(repository.root), before.length - 1);
+  }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
+);
+
+/** Why a restore was refused, when it was because another home replaced the snapshot. */
+const replacedRef = Effect.fn(function* (
+  restore: Effect.Effect<void, CheckpointService.CheckpointServiceV2Error>,
+) {
+  const error = yield* Effect.flip(restore);
+  assert.instanceOf(error, CheckpointService.CheckpointRestoreError);
+  assert.instanceOf(error.cause, CheckpointService.CheckpointReplacedError);
+  return error.cause.checkpointRef;
+});
+
+it.effect("refuses an old-name snapshot that another home has since taken again", () =>
+  Effect.gen(function* () {
+    const repository = yield* makeRepository;
+    const { root } = repository;
+    const home = yield* openHome("home", root);
+    const store = yield* CheckpointStore.make.pipe(Effect.provide(VcsDriverRegistry.layer));
+    const oldPrefix = yield* home.refs.legacyScopePrefix(home.scope.id);
+    const [start, end] = [0, 1].map((ordinalWithinScope) => ({
+      ordinalWithinScope,
+      status: "ready" as const,
+      ref: `${oldPrefix}/ordinal/${ordinalWithinScope}` as OrchestrationV2Checkpoint["ref"],
+    })) as [Parameters<typeof home.rewind>[0], Parameters<typeof home.rewind>[0]];
+
+    // The run waited in the queue for hours, so its baseline is far newer than the row says.
+    yield* repository.write("before this home's run\n");
+    yield* store.captureCheckpoint({ cwd: root, checkpointRef: start.ref });
+    yield* repository.date(start.ref, earlier({ days: 3 }));
+    yield* home.record(start, { baseline: true, capturedAt: earlier({ days: 4 }) });
+    yield* repository.write("this home's agent\n");
+    yield* store.captureCheckpoint({ cwd: root, checkpointRef: end.ref });
+    yield* repository.date(end.ref, earlier({ days: 3 }));
+    yield* home.record(end, { capturedAt: earlier({ days: 3 }) });
+
+    yield* home.rewind(start);
+    assert.deepEqual(yield* repository.read, Array(2).fill("before this home's run\n"));
+    yield* home.rewind(end);
+    assert.deepEqual(yield* repository.read, Array(2).fill("this home's agent\n"));
+
+    // A version that does not name the home runs the same imported thread in another one.
+    yield* repository.write("other home's agent\n");
+    for (const { ref } of [start, end])
+      yield* store.captureCheckpoint({ cwd: root, checkpointRef: ref });
+    yield* repository.write("current\n");
+    const before = yield* repository.refs(root);
+    assert.strictEqual(yield* replacedRef(home.rewind(start)), start.ref);
+    assert.strictEqual(yield* replacedRef(home.rewind(end)), end.ref);
+    assert.deepEqual(yield* repository.read, Array(2).fill("current\n"));
+    assert.deepEqual(yield* repository.refs(root), before);
+  }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
+);
+
+it.effect("a copied database refuses only the snapshot its original has since taken again", () =>
+  Effect.gen(function* () {
+    const repository = yield* makeRepository;
+    const original = yield* openHome("original-home", repository.root);
+    const copy = yield* openHome("copied-home", repository.root);
+    yield* repository.write("before the run\n");
+    const { baseline, checkpoint } = yield* original.run(1, repository.write("first answer\n"));
+    yield* repository.date(baseline.ref, earlier({ days: 3 }));
+    yield* repository.date(checkpoint.ref, earlier({ days: 3 }));
+    yield* copy.record(baseline, { baseline: true, capturedAt: earlier({ days: 3 }) });
+    yield* copy.record(checkpoint, { capturedAt: earlier({ days: 3 }) });
+
+    yield* copy.rewind(checkpoint);
+    assert.deepEqual(yield* repository.read, Array(2).fill("first answer\n"));
+
+    yield* original.rewind(baseline);
+    const again = yield* original.run(1, repository.write("second answer\n"));
+    assert.strictEqual(again.checkpoint.ref, checkpoint.ref);
+    yield* repository.write("current\n");
+    assert.strictEqual(yield* replacedRef(copy.rewind(checkpoint)), checkpoint.ref);
+    assert.deepEqual(yield* repository.read, Array(2).fill("current\n"));
+
+    yield* copy.rewind(baseline);
+    assert.deepEqual(yield* repository.read, Array(2).fill("before the run\n"));
+    yield* original.rewind(again.checkpoint);
+    assert.deepEqual(yield* repository.read, Array(2).fill("second answer\n"));
+  }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
+);
+
+it.effect.each([
+  {
+    name: "its capture waited for the folder",
+    baseline: false,
+    capturedAt: earlier({ minutes: 50 }),
+  },
+  {
+    name: "no run says when its baseline was due",
+    baseline: true,
+    capturedAt: earlier({ days: 4 }),
+  },
+])("restores an old-name snapshot newer than its row when $name", ({ baseline, capturedAt }) =>
+  Effect.gen(function* () {
+    const repository = yield* makeRepository;
+    const home = yield* openHome("home", repository.root);
+    const store = yield* CheckpointStore.make.pipe(Effect.provide(VcsDriverRegistry.layer));
+    const oldPrefix = yield* home.refs.legacyScopePrefix(home.scope.id);
+    const recorded = {
+      ordinalWithinScope: 1,
+      status: "ready" as const,
+      ref: `${oldPrefix}/ordinal/1` as OrchestrationV2Checkpoint["ref"],
+    };
+    yield* repository.write("after the turn\n");
+    yield* store.captureCheckpoint({ cwd: repository.root, checkpointRef: recorded.ref });
+    yield* home.record(recorded, { baseline, capturedAt });
+    yield* repository.write("current\n");
+    yield* home.rewind(recorded);
+    assert.deepEqual(yield* repository.read, Array(2).fill("after the turn\n"));
+  }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
+);
+
+it.effect("a turn after a snapshot another home replaced lists what changed since its start", () =>
+  Effect.gen(function* () {
+    const repository = yield* makeRepository;
+    const { root, git } = repository;
+    const home = yield* openHome("home", root);
+    const store = yield* CheckpointStore.make.pipe(Effect.provide(VcsDriverRegistry.layer));
+    const recorded = {
+      ordinalWithinScope: 1,
+      status: "ready" as const,
+      ref: `${yield* home.refs.legacyScopePrefix(home.scope.id)}/ordinal/1` as OrchestrationV2Checkpoint["ref"],
+    };
+    yield* home.record(recorded, { capturedAt: earlier({ days: 3 }) });
+    // The other home's turn left the files as this home's next turn will.
+    yield* repository.write("the answer\n");
+    yield* store.captureCheckpoint({ cwd: root, checkpointRef: recorded.ref });
+    yield* repository.write("before the turn\n");
+
+    const { checkpoint } = yield* home.run(2, repository.write("the answer\n"));
+    assert.deepEqual(
+      checkpoint.files.map((file) => file.path),
+      ["file.txt"],
+    );
+
+    // A rewind past both turns leaves no start for a later turn of the same number.
+    const own = yield* home.refs.forOrdinal({ scopeId: home.scope.id, ordinalWithinScope: 1 });
+    assert.notStrictEqual(yield* git(root, ["for-each-ref", own]), "");
+    yield* home.checkpoints.deleteStaleRefs({
+      scope: home.scope,
+      checkpoints: [{ ...checkpoint, ...recorded }, checkpoint],
+    });
+    assert.strictEqual(yield* git(root, ["for-each-ref", own]), "");
   }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
 );

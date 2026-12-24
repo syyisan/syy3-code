@@ -695,6 +695,45 @@ it.live("refuses a project folder whose own snapshot is missing, before anything
   ),
 );
 
+it.live("refuses a snapshot another home replaced, before the conversation is rewound", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, folders, write, read, run } = thread;
+      const names = yield* CheckpointRefs.CheckpointRefs.pipe(
+        Effect.provide(CheckpointRefsTestkit.layerCheckpointRefs()),
+      );
+      yield* thread.turn(1, write(path.join(folders.api, "a.txt"), "1"));
+      yield* thread.turn(2, write(path.join(folders.api, "a.txt"), "2"));
+      const { checkpoints, checkpointScopes } = yield* thread.records;
+      const api = checkpointScopes.find(({ cwd }) => cwd === folders.api)!;
+      const target = checkpoints.find(
+        (checkpoint) => checkpoint.scopeId === api.id && checkpoint.ordinalWithinScope === 1,
+      )!;
+      // Recorded long ago under a name both homes use, which now names a snapshot from today.
+      const ref = CheckpointRef.make(`${yield* names.legacyScopePrefix(api.id)}/ordinal/1`);
+      yield* run(folders.api, "update-ref", ref, target.ref);
+      yield* thread.apply({
+        type: "checkpoint.captured",
+        nodeId: target.nodeId,
+        payload: {
+          ...target,
+          ref,
+          capturedAt: DateTime.subtract(target.capturedAt, { days: 3 }),
+        },
+      });
+
+      const error = yield* thread.rewind(1).pipe(Effect.flip);
+      assert.include(
+        CheckpointRollbackService.rollbackFailureClientMessage(error),
+        "replaced by another T3 Code or syy3code installation",
+      );
+      assert.equal(yield* read(path.join(folders.api, "a.txt")), "2");
+      assert.deepEqual((yield* thread.recorded).runs, ["completed", "completed"]);
+      assert.equal(thread.conversationRewinds(), 0);
+    }),
+  ),
+);
+
 it.live("puts restored folders back when a later folder's restore fails", () =>
   withThread({ projectIsRepository: true }, (thread) =>
     Effect.gen(function* () {
