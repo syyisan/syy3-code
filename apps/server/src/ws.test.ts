@@ -3779,13 +3779,14 @@ it.effect.each(["thread", "shell"] as const)(
       const changes = yield* PubSub.unbounded();
       const resume = (cursorLogId: string) => {
         const input = { afterSequence: last!.sequence, eventLogId: cursorLogId };
-        return (
-          scope === "thread"
-            ? subscribeOrchestrationV2Thread({ threadId, ...input }).pipe(Effect.asVoid)
-            : subscribeOrchestrationV2Shell(input).pipe(
-                Effect.flatMap((stream) => stream.pipe(Stream.take(1), Stream.runDrain)),
-              )
-        ).pipe(
+        return Effect.gen(function* () {
+          if (scope === "thread") {
+            yield* Effect.asVoid(subscribeOrchestrationV2Thread({ threadId, ...input }));
+            return;
+          }
+          const stream = yield* subscribeOrchestrationV2Shell(input);
+          yield* stream.pipe(Stream.take(1), Stream.runDrain);
+        }).pipe(
           Effect.provideService(ThreadManagement.ThreadManagementService, {
             ensureLegacyTranscript: () => Effect.void,
             getThreadSnapshot: () => Effect.die("snapshot"),
