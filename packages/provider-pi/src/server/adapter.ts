@@ -963,10 +963,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         connection = started.connection;
         // The replaced Pi's compaction never ends, so prompts it held would wait forever.
         yield* sessionEventPermit.withPermits(1)(
-          Effect.sync(() => {
+          Effect.gen(function* () {
             nativeCompacting = false;
             rejectedHeldCount = 0;
             heldPrompts.length = 0;
+            yield* clearExtensionStatuses();
           }),
         );
       });
@@ -3322,7 +3323,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 (error._tag === "PiRpcError" || error._tag === "PiRpcTimeoutError") &&
                 !closed &&
                 !stopRequested &&
-                !unsolicitedActivityDetected
+                !unsolicitedActivityDetected &&
+                // Background work died with that Pi; retiring the runtime settles it.
+                piAsyncRuns.size === 0 &&
+                asyncCompletionWakeHolds.size === 0 &&
+                openTools.size === 0
                   ? replaceConnection().pipe(Effect.ignore)
                   : Effect.void,
               ),
