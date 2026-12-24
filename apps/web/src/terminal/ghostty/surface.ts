@@ -291,7 +291,9 @@ function isSameTerminalLink(
 ): boolean {
   return (
     right?.text === left.text &&
-    right.fallback?.text === left.fallback?.text &&
+    (left.fallback
+      ? isSameTerminalLink(left.fallback, right.fallback ?? null)
+      : right.fallback === undefined) &&
     right.range.start.x === left.range.start.x &&
     right.range.start.y === left.range.start.y &&
     right.range.end.x === left.range.end.x &&
@@ -311,8 +313,8 @@ export function terminalLinkAtPositionWithRange(
   rows: GhosttySnapshot["rowData"],
   rowIndex: number,
   column: number,
-  folder?: string,
 ): TerminalLinkWithRange | null {
+  if (rows[rowIndex]?.cells[column]?.wide === GHOSTTY_CELL_WIDE.spacerHead) return null;
   const wrappedLine = collectWrappedTerminalLinkLine(rowIndex + 1, (index) => {
     const row = rows[index];
     if (!row) return null;
@@ -360,25 +362,14 @@ export function terminalLinkAtPositionWithRange(
       },
     };
   };
-  for (const match of extractTerminalLinks(wrappedLine.text, folder)) {
-    if (offset >= match.start && offset < match.end) {
-      if (match.end === wrappedLine.text.length && continuesBelowViewport) return null;
-      const range = rangeOf(match.start, match.end);
-      if (!range) return null;
-      const fallbackRange =
-        match.fallback && offset < match.fallback.end
-          ? rangeOf(match.start, match.fallback.end)
-          : null;
-      return {
-        text: match.text,
-        range,
-        ...(match.fallback && fallbackRange
-          ? { fallback: { text: match.fallback.text, range: fallbackRange } }
-          : {}),
-      };
-    }
+  let link: TerminalLinkWithRange | null = null;
+  for (const match of extractTerminalLinks(wrappedLine.text).toReversed()) {
+    if (offset < match.start || offset >= match.end) continue;
+    if (match.end === wrappedLine.text.length && continuesBelowViewport) continue;
+    const range = rangeOf(match.start, match.end);
+    if (range) link = { text: match.text, range, ...(link ? { fallback: link } : {}) };
   }
-  return null;
+  return link;
 }
 
 export function isTerminalCopyShortcut(
@@ -627,13 +618,12 @@ export interface GhosttyTerminalSurfaceOptions {
   readonly onLinkActivate: (text: string, event: MouseEvent) => void;
   readonly canActivateLink?: (text: string) => boolean;
   readonly validateLink?: (text: string) => Promise<boolean>;
-  /** The terminal's working folder: an unquoted path under it may hold the folder's spaces. */
-  readonly linkFolder?: string;
   /**
    * Reports hovered candidates once their rendered text is stable for 250 ms; null cancels.
-   * `fallbackText` is the candidate's shorter reading, used when `text` is no file.
+   * `fallbackTexts` are the candidate's shorter readings in order, each used when none before it
+   * is a file.
    */
-  readonly onLinkHover?: (text: string | null, fallbackText?: string) => void;
+  readonly onLinkHover?: (text: string | null, ...fallbackTexts: string[]) => void;
   /** The host must prevent the default menu; native Paste cannot reach a canvas terminal. */
   readonly onContextMenu?: (event: MouseEvent) => void;
 }
@@ -1960,10 +1950,9 @@ export class GhosttyTerminalSurface {
         changedAt = Math.max(changedAt, this.linkRowStability[y]?.changedAt ?? now);
       }
       const delay = Math.max(0, TERMINAL_LINK_HOVER_DELAY_MS - (now - changedAt));
-      const report = () =>
-        link.fallback
-          ? this.options.onLinkHover?.(link.text, link.fallback.text)
-          : this.options.onLinkHover?.(link.text);
+      const fallbackTexts: string[] = [];
+      for (let next = link.fallback; next; next = next.fallback) fallbackTexts.push(next.text);
+      const report = () => this.options.onLinkHover?.(link.text, ...fallbackTexts);
       if (delay === 0) {
         report();
         return;
@@ -2554,8 +2543,11 @@ export class GhosttyTerminalSurface {
 
   private activatableLink(link: TerminalLinkWithRange): TerminalLinkWithRange | null {
     const canActivate = this.options.canActivateLink;
-    if (!canActivate || canActivate(link.text)) return link;
-    return link.fallback && canActivate(link.fallback.text) ? link.fallback : null;
+    if (!canActivate) return link;
+    for (let next: TerminalLinkWithRange | undefined = link; next; next = next.fallback) {
+      if (canActivate(next.text)) return next;
+    }
+    return null;
   }
 
   private validateLink(text: string): Promise<boolean> | undefined {
@@ -2620,6 +2612,9 @@ export class GhosttyTerminalSurface {
       originY: this.originY,
     });
     if (!cell) return null;
+    // Ghostty gives the blank cell before a wrapped wide character that character's OSC 8 link.
+    if (this.snapshot.rowData[cell.y]?.cells[cell.x]?.wide === GHOSTTY_CELL_WIDE.spacerHead)
+      return null;
     const explicitHyperlink = this.core.hyperlinkAt(cell.x, cell.y);
     if (explicitHyperlink) {
       const start = { ...cell };
@@ -2651,12 +2646,7 @@ export class GhosttyTerminalSurface {
         range: { start, end },
       };
     }
-    return terminalLinkAtPositionWithRange(
-      this.snapshot.rowData,
-      cell.y,
-      cell.x,
-      this.options.linkFolder,
-    );
+    return terminalLinkAtPositionWithRange(this.snapshot.rowData, cell.y, cell.x);
   }
 
   private sendMouse(
