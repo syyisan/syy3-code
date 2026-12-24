@@ -18,7 +18,7 @@ import { welcomeGuidesInstance } from "../../onboarding/welcomePage.logic";
 import { formatProviderDriverKindLabel } from "../../providerModels";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { useEnvironments } from "../../state/environments";
+import { useEnvironmentLabel } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -170,7 +170,7 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
   const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
-  const { environments } = useEnvironments();
+  const environmentLabel = useEnvironmentLabel(environmentId);
   const canRefresh = useAtomValue(serverEnvironment.refreshProviders.permissionAtom(environmentId));
   // Welcome refuses Set up without this, so the banner offers it only with it.
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
@@ -218,9 +218,7 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
     }
   };
   if (setup !== null) {
-    const computer =
-      environments.find((environment) => environment.environmentId === environmentId)?.label ??
-      gt("this computer");
+    const computer = environmentLabel ?? gt("this computer");
     return (
       <div className="pointer-events-auto mx-auto w-fit max-w-[calc(100%-2rem)] pt-3">
         <Alert role="status" surface="glass" controlAlignment="first-line">

@@ -1296,7 +1296,10 @@ function CopyCodeStep({
   if (done) {
     return (
       <StepTitle done>
-        {gt("Your code")} <code className="font-mono text-foreground select-all">{code}</code>
+        {gt("Your code")}{" "}
+        <code data-broadcast-private className="font-mono text-foreground select-all">
+          {code}
+        </code>
       </StepTitle>
     );
   }
@@ -1305,7 +1308,10 @@ function CopyCodeStep({
   return (
     <>
       {title}
-      <code className="mt-1 block font-mono text-2xl tracking-widest text-foreground select-all">
+      <code
+        data-broadcast-private
+        className="mt-1 block font-mono text-2xl tracking-widest text-foreground select-all"
+      >
         {code}
       </code>
       {error}
