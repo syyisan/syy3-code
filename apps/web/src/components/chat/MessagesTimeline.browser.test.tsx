@@ -1899,15 +1899,20 @@ describe("MessagesTimeline messages", () => {
     expect(assistant?.querySelector<HTMLElement>(".chat-markdown")?.innerText).toBe(
       "Plan Step one Detail",
     );
+    // Leading whitespace matches any run of it, so the line break joins the hit.
     const query = "   Step one";
+    const rowIdOf = (row: HTMLElement | undefined) =>
+      row?.closest("[data-timeline-row-id]")?.getAttribute("data-timeline-row-id");
     const indexed = searchableMessageSegments({ role: "user", text: source, streaming: false });
     const ranges = collectThreadFindRanges(screen.container, query);
     expect(ranges.map(({ rowId, range }) => [rowId, range.toString()])).toEqual([
-      [user?.closest("[data-timeline-row-id]")?.getAttribute("data-timeline-row-id"), query],
+      [rowIdOf(user), "\n   Step one"],
+      [rowIdOf(assistant), "\nStep one"],
     ]);
+    const userRanges = ranges.filter(({ rowId }) => rowId === rowIdOf(user));
     expect(
       indexed?.reduce((count, segment) => count + countThreadSearchOccurrences(segment, query), 0),
-    ).toBe(ranges.length);
+    ).toBe(userRanges.length);
   });
 
   it("keeps single tildes in user paths literal without changing double tildes or assistant text", async () => {

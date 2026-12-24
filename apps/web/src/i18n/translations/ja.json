@@ -13776,5 +13776,6 @@
   ],
   "ada62b41d24cfd85": "{count, plural, other {{count}+ 個のファイル}}",
   "fe099d9be146c2af": "{count, plural, other {{count} 件のスレッドのピン留めを解除しますか？}}",
-  "53ea14bd731b00dd": "これらのスレッドがピン留めセクションから移動します。"
+  "53ea14bd731b00dd": "これらのスレッドがピン留めセクションから移動します。",
+  "caaba3154aaea948": "Issue"
 }

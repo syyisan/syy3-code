@@ -13871,5 +13871,6 @@
   ],
   "ada62b41d24cfd85": "{count, plural, one {{count}+ fichiers} other {{count}+ fichiers}}",
   "fe099d9be146c2af": "{count, plural, one {Désépingler {count} fil ?} other {Désépingler {count} fils ?}}",
-  "53ea14bd731b00dd": "Ces fils seront retirés de votre section des épinglés."
+  "53ea14bd731b00dd": "Ces fils seront retirés de votre section des épinglés.",
+  "caaba3154aaea948": "Ticket"
 }

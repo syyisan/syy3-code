@@ -43,16 +43,19 @@ export function collectThreadFindRanges(container: HTMLElement, query: string): 
     const flush = () => {
       let startIndex = 0;
       let endIndex = 0;
-      for (const offset of findThreadSearchOccurrences(text, query)) {
+      const lengths: number[] = [];
+      for (const [index, offset] of findThreadSearchOccurrences(text, query, lengths).entries()) {
+        // Accents stored as their own marks and repeated spaces make a match longer than the query.
+        const matchEnd = offset + lengths[index]!;
         while (startIndex < nodes.length && nodes[startIndex]!.end <= offset) startIndex++;
         if (endIndex < startIndex) endIndex = startIndex;
-        while (endIndex < nodes.length && nodes[endIndex]!.end < offset + query.length) endIndex++;
+        while (endIndex < nodes.length && nodes[endIndex]!.end < matchEnd) endIndex++;
         const start = nodes[startIndex];
         const end = nodes[endIndex];
         if (!start || !end) continue;
         const range = container.ownerDocument.createRange();
         range.setStart(start.node, domOffset(start, offset));
-        range.setEnd(end.node, domOffset(end, offset + query.length));
+        range.setEnd(end.node, domOffset(end, matchEnd));
         const occurrence = occurrenceByRowId.get(rowId) ?? 0;
         ranges.push({ rowId, occurrence, range });
         occurrenceByRowId.set(rowId, occurrence + 1);
