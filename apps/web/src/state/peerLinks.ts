@@ -99,6 +99,7 @@ export function useLinkedEnvironmentLabel(
   const links = useEnvironmentQuery(
     active ? peerLinkEnvironment.names({ environmentId, input: {} }) : null,
   );
+  usePrivateNames((links.data?.links ?? []).map((link) => link.label));
   const localLabel = useEnvironmentLabel(active ? targetEnvironmentId : null);
   const registry = useContext(RegistryContext);
   const queried = active ? environmentId : null;

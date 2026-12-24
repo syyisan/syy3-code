@@ -7,6 +7,7 @@ import { Profiler } from "react";
 import { expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
+import { redactPrivateText, setBroadcastMask, startBroadcastMask } from "../../broadcastMask";
 import { isMacPlatform } from "../../lib/utils";
 import { linkedThreadSurface } from "../../linkedThreadSurface";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
@@ -191,6 +192,25 @@ function linkMachine(registry: AtomRegistry.AtomRegistry, id: string) {
     AsyncResult.success({ links: [{ environmentId: EnvironmentId.make(id), label: "fs-17" }] }),
   );
 }
+
+it("hides the name of a linked machine in broadcast mode", async () => {
+  const { registry } = setup();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  linkMachine(registry, "fs");
+  startBroadcastMask();
+  using _mask = { [Symbol.dispose]: () => setBroadcastMask(false) };
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <MarkdownThreadLink
+        environmentId={EnvironmentId.make("environment")}
+        link={{ environmentId: EnvironmentId.make("fs"), threadId: ThreadId.make("far") }}
+        label={null}
+      />
+    </RegistryContext>,
+  );
+  await expect.element(screen.getByText("Thread on fs-17")).toBeVisible();
+  expect(redactPrivateText("Thread on fs-17")).not.toContain("fs-17");
+});
 
 it.each([
   { legacy: false, encoded: false },
