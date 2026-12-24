@@ -81,17 +81,20 @@ interface ThreadFindTimeline {
   readonly navigate: () => void;
 }
 
-let attachedTimeline: ThreadFindTimeline | null = null;
+// One per mounted timeline, as a side chat shows its own beside the thread's.
+const attachedTimelines = new Set<ThreadFindTimeline>();
 
 function timelineFor(threadKey: string): ThreadFindTimeline | null {
-  return attachedTimeline?.threadKey === threadKey ? attachedTimeline : null;
+  let found: ThreadFindTimeline | null = null;
+  for (const timeline of attachedTimelines) if (timeline.threadKey === threadKey) found = timeline;
+  return found;
 }
 
 /** Attaches the timeline showing a thread; returns the detach. */
 export function attachThreadFindTimeline(timeline: ThreadFindTimeline): () => void {
-  attachedTimeline = timeline;
+  attachedTimelines.add(timeline);
   return () => {
-    if (attachedTimeline === timeline) attachedTimeline = null;
+    attachedTimelines.delete(timeline);
   };
 }
 
@@ -132,6 +135,8 @@ export function openThreadFind(threadKey: string): void {
       : {}),
   });
 }
+
+const NEAR_LENGTH = 120;
 
 export interface PendingThreadFind {
   readonly query: string;
@@ -231,8 +236,22 @@ export function findForMessageMatch(
     words.find((range) => isMessageWordAt(snippet, range)) ??
     words.find((range) => isMessageWordStartAt(snippet, range)) ??
     words[0];
+  if (!shown)
+    return { query: word, ...(messageId ? { start: { entryId: messageId, occurrence: 0 } } : {}) };
   return {
-    query: shown ? snippet.slice(shown.start, shown.end) : word,
-    ...(messageId ? { start: { entryId: messageId, occurrence: 0 } } : {}),
+    query: snippet.slice(shown.start, shown.end),
+    ...(messageId
+      ? {
+          start: {
+            entryId: messageId,
+            occurrence: 0,
+            // The message can hold the same text earlier, as in "décafé, then café".
+            near: {
+              before: snippet.slice(0, shown.start).slice(-NEAR_LENGTH),
+              after: snippet.slice(shown.end, shown.end + NEAR_LENGTH),
+            },
+          },
+        }
+      : {}),
   };
 }

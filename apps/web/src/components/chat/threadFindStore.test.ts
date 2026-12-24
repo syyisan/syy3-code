@@ -69,6 +69,26 @@ describe("thread find store", () => {
     detach();
   });
 
+  it("reads the viewport of the thread's own timeline while a side chat timeline is mounted", () => {
+    const { navigate, readPosition, timeline } = setup();
+    const sideChat = {
+      threadKey: "env-1:side-chat",
+      navigate: vi.fn(),
+      readPosition: vi.fn(() => undefined),
+    };
+    const detachMain = attachThreadFindTimeline(timeline);
+    const detachSideChat = attachThreadFindTimeline(sideChat);
+    openThreadFind(threadKey);
+    expect(navigate).toHaveBeenCalledTimes(1);
+    setThreadFindQuery(threadKey, "needle");
+    openThreadFind(threadKey);
+    expect(readPosition).toHaveBeenLastCalledWith("needle");
+    expect(useThreadFindStore.getState().start).toEqual({ entryId: "entry-9", occurrence: 1 });
+    expect(sideChat.readPosition).not.toHaveBeenCalled();
+    detachSideChat();
+    detachMain();
+  });
+
   it("keeps find over Settings and Usage, and closes it on any other route", () => {
     setup();
     openThreadFindOnQuery(threadKey, { query: "x" });
@@ -132,7 +152,7 @@ describe("findForMessageMatch", () => {
         { snippet: "The cafeteria, then the Café", messageId: MessageId.make("message-1") },
         "cafe",
       ),
-    ).toEqual({ query: "Café", start: { entryId: "message-1", occurrence: 0 } });
+    ).toMatchObject({ query: "Café", start: { entryId: "message-1", occurrence: 0 } });
     expect(findForMessageMatch({ snippet: "fix the sidebar lag" }, "fix sidebar")).toEqual({
       query: "sidebar",
     });
@@ -182,5 +202,18 @@ describe("findForMessageMatch", () => {
       expect(find.query).toBe(query);
       expect(countThreadSearchOccurrences(snippet, find.query)).toBe(occurrences);
     }
+  });
+
+  it("starts at the snippet's hit, which the message can hold earlier too", () => {
+    const messageId = MessageId.make("message-1");
+    const snippet = "…offer décafé, then café with dessert.";
+    expect(findForMessageMatch({ snippet, messageId }, "cafe")).toEqual({
+      query: "café",
+      start: {
+        entryId: messageId,
+        occurrence: 0,
+        near: { before: "…offer décafé, then ", after: " with dessert." },
+      },
+    });
   });
 });
