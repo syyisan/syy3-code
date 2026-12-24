@@ -16,6 +16,7 @@ import {
   type CodexArtifactTemplate,
 } from "./codexArtifactTemplates.ts";
 import { codexFileCitationMarkdown, resolveCodexFileCitationLink } from "./codexFileCitations.ts";
+import { remarkEndAutolinksAtScriptPunctuation } from "./markdownScriptPunctuationAutolinks.ts";
 
 const COLON = 58;
 const DASH = 45;
@@ -282,6 +283,7 @@ const directiveParser = unified().use(remarkParse).use(remarkCodexDirectives).fr
 const gfmDirectiveParser = unified()
   .use(remarkParse)
   .use(remarkGfm)
+  .use(remarkEndAutolinksAtScriptPunctuation)
   .use(remarkCodexDirectives)
   .freeze();
 

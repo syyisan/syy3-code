@@ -794,6 +794,14 @@ describe("wordsHast", () => {
     expect(section).toContain('href="#user-content-fnref-1-2"');
     expect(section).toContain('id="user-content-user-content-fn-3"');
 
+    // An HTML block still open at the end takes the section in.
+    const open = "<details>\n\nInside[^a].\n\n[^a]: Note";
+    const nested = (footnotes: "omit" | "only") =>
+      toHtml(wordsHast(open, { ...ASSISTANT, extensions: { footnotes } }));
+    expect(nested("omit")).toContain("Inside");
+    expect(nested("omit")).not.toContain("data-footnotes");
+    expect(nested("only")).toMatch(/^<section data-footnotes=""/);
+
     // Only drops a synthetic footnote-only seed paragraph, never an earlier non-seed paragraph.
     const preserved = toHtml(
       wordsHast("[^a]: .\n\n[ ]: pending\n\n[^a]\n\nBody[^a].", {

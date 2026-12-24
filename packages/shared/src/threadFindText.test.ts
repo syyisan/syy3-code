@@ -120,6 +120,10 @@ it("tells apart same-named files cited right after a bare URL's script punctuati
   expect(assistantSegments(text, "/work")).toEqual([
     "参考 https://example.com。app.ts · work/src · L3 app.ts · work/lib · L3",
   ]);
+  // `[^` turns on footnote parsing, which must end the URL at the same place.
+  expect(assistantSegments(`${text} 正規表現 \`[^a]\``, "/work")).toEqual([
+    "参考 https://example.com。app.ts · work/src · L3 app.ts · work/lib · L3 正規表現 [^a]",
+  ]);
 });
 
 it("searches displayed prose and file-chip labels without hidden paths", () => {

@@ -226,6 +226,7 @@ export function PullRequestMarkdown({
         className,
       )}
       data-image-gallery
+      data-markdown-document
     >
       {segments.map((segment) => (
         <PullRequestBodySegmentView
