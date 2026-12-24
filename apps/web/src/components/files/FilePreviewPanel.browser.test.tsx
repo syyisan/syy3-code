@@ -2056,4 +2056,28 @@ describe("rendered Markdown footnotes across chunks", () => {
       expect(scroller.scrollTop).toBeLessThan(200);
     });
   });
+
+  it("copies the file once, with its footnotes as written, when all of it is selected", async () => {
+    using _settings = setup();
+    using _style = withAppCss();
+    const contents = `Intro.[^1]\n\n${"## Part\n\nBody text.\n\n".repeat(600)}End.[^b]\n\n[^1]: First.\n[^b]: Last.\n`;
+    await using screen = await render(sized(markdownPreview(false, contents, "notes.md")));
+    const heading = await vi.waitFor(() => {
+      const first = screen.container.querySelector("h2");
+      expect(first).not.toBeNull();
+      return first!;
+    });
+    await userEvent.click(heading);
+    await userEvent.keyboard(
+      isMacPlatform(navigator.platform) ? "{Meta>}a{/Meta}" : "{Control>}a{/Control}",
+    );
+    let copied: string | undefined;
+    const read = (event: ClipboardEvent) => {
+      copied = event.clipboardData?.getData("text/plain");
+    };
+    window.addEventListener("copy", read);
+    using _listener = { [Symbol.dispose]: () => window.removeEventListener("copy", read) };
+    document.execCommand("copy");
+    expect(copied).toBe(contents);
+  });
 });
