@@ -981,21 +981,18 @@ export const make = Effect.gen(function* () {
   const readThreadContext = Effect.fnUntraced(
     function* (threadId: ThreadId | undefined) {
       if (threadId === undefined) return NO_THREAD_CONTEXT;
-      const { thread, runs, visibleTurnItems } = yield* threads.getThreadProjection(threadId);
+      const { thread, runs, visibleItems, history } =
+        yield* threads.getPullRequestThreadContext(threadId);
       const selected = selectHistory({
-        messages: visibleTurnItems.flatMap(
-          ({ item }) => historicalMessage(limitCommandOutput(item)) ?? [],
-        ),
+        messages: history.flatMap((item) => historicalMessage(limitCommandOutput(item)) ?? []),
         coverage: "Digest of the thread that made this change, oldest first.",
         budget: PR_THREAD_CONTEXT_BYTES,
       });
       // A thread can switch models mid-way, and a fork inherits its ancestors' history; credit
       // every model behind a turn still visible here. Ancestor runs are best-effort.
-      const visibleRunIds = new Set(visibleTurnItems.flatMap(({ item }) => item.runId ?? []));
+      const visibleRunIds = new Set(visibleItems.flatMap((item) => item.runId ?? []));
       const ancestorRuns = yield* Effect.forEach(
-        new Set(
-          visibleTurnItems.flatMap(({ item }) => (item.threadId === threadId ? [] : item.threadId)),
-        ),
+        new Set(visibleItems.flatMap((item) => (item.threadId === threadId ? [] : item.threadId))),
         (ancestorId) =>
           threads.getThreadRecords(ancestorId, ["runs"]).pipe(
             Effect.map((records) => records.runs),
@@ -1434,7 +1431,8 @@ export const make = Effect.gen(function* () {
 
   // The checkout's own SSH access says nothing about the other forge's, so a head SSH cannot
   // reach is read over HTTPS, which serves a public repository to anyone. Like clone and publish,
-  // the remote then moves to HTTPS, or every later fetch from it would fail first.
+  // the remote moves to HTTPS only when SSH was refused: offline or behind a VPN, it still works
+  // later, and an HTTPS remote could ask for a login on the next push.
   const fetchChangeRequestHead = Effect.fn("GitManager.fetchChangeRequestHead")(function* <A, E, R>(
     cwd: string,
     pullRequest: { readonly number: number; readonly url: string },
@@ -1457,7 +1455,7 @@ export const make = Effect.gen(function* () {
       Effect.catch((sshError) =>
         fetch({ ref, remoteName: cloneUrls.url }).pipe(
           Effect.mapError(() => sshError),
-          Effect.tap(() => switchToHttps),
+          Effect.tap(() => (GitVcsDriver.isSshRejection(sshError) ? switchToHttps : Effect.void)),
         ),
       ),
     );
@@ -3050,6 +3048,7 @@ export const make = Effect.gen(function* () {
       kind: "phase_started",
       phase: "commit",
       label: "Committing...",
+      ...(preResolvedSuggestion && branch ? { createdBranch: branch } : {}),
     });
 
     let currentHookName: string | null = null;

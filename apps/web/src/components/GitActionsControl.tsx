@@ -28,7 +28,18 @@ import type {
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
-import { memo, useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import {
+  memo,
+  use,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
+  useSyncExternalStore,
+  useRef,
+  useState,
+} from "react";
+import { CommitDialogDraftsContext, createCommitDialogDrafts } from "./commitDialogDrafts";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { useNowSecond } from "../hooks/useNowSecond";
 import { flushSync } from "react-dom";
@@ -334,35 +345,16 @@ function GitQuickActionIcon({
   return <InfoIcon className={className} />;
 }
 
-function GitActionElapsedTime({
-  startedAtMs,
-  className,
-}: {
-  startedAtMs: number | null;
-  className?: string;
-}) {
-  return startedAtMs === null ? null : (
-    <RunningGitActionElapsedTime startedAtMs={startedAtMs} className={className} />
-  );
-}
-
-function RunningGitActionElapsedTime({
-  startedAtMs,
-  className,
-}: {
-  startedAtMs: number;
-  className: string | undefined;
-}) {
+function GitActionElapsedTime({ startedAtMs }: { startedAtMs: number }) {
   const messages = useMessages();
   const nowMs = useNowSecond();
-  const elapsed = formatGitActionElapsed(startedAtMs, nowMs, messages);
-  if (!elapsed) {
-    return null;
-  }
 
   return (
-    <p aria-live="off" className={className}>
-      {elapsed}
+    <p
+      aria-live="off"
+      className="col-start-3 row-start-1 self-baseline text-2xs font-normal tabular-nums text-muted-foreground"
+    >
+      {formatGitActionElapsed(startedAtMs, nowMs, messages)}
     </p>
   );
 }
@@ -370,9 +362,11 @@ function RunningGitActionElapsedTime({
 function GitActionProgressButtonContent({
   progress,
   id,
+  showElapsed,
 }: {
   progress: GitActionProgressPresentation;
   id: string;
+  showElapsed: boolean;
 }) {
   const hasOutput = progress.output !== null;
 
@@ -383,7 +377,7 @@ function GitActionProgressButtonContent({
       aria-live="polite"
       className={cn(
         "grid min-w-0 flex-1 items-center",
-        "grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[1.125rem] gap-x-3",
+        "grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[1.125rem] gap-x-2.5",
       )}
       role="status"
     >
@@ -396,10 +390,9 @@ function GitActionProgressButtonContent({
       >
         {progress.status}
       </p>
-      <GitActionElapsedTime
-        startedAtMs={progress.startedAtMs}
-        className="col-start-3 row-start-1 self-baseline text-2xs font-normal tabular-nums text-muted-foreground"
-      />
+      {showElapsed && progress.startedAtMs !== null ? (
+        <GitActionElapsedTime startedAtMs={progress.startedAtMs} />
+      ) : null}
       <div
         className={cn(
           "col-start-2 grid min-w-0 transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none",
@@ -1010,10 +1003,11 @@ export const GitActionsControl = memo(function GitActionsControl(props: GitActio
     props.target?.key ?? null,
     props.target?.cwd ?? null,
   ]);
-  return <CheckoutGitActionsControl key={checkoutKey} {...props} />;
+  return <CheckoutGitActionsControl key={checkoutKey} checkoutKey={checkoutKey} {...props} />;
 });
 
 function CheckoutGitActionsControl({
+  checkoutKey,
   target,
   threadRef: activeThreadRef,
   owner,
@@ -1025,7 +1019,7 @@ function CheckoutGitActionsControl({
   showChanges = true,
   onOpenChanges,
   workspaceMutationId = null,
-}: GitActionsControlProps) {
+}: GitActionsControlProps & { checkoutKey: string }) {
   const gt = useGT();
   const formatDiffTotal = useDiffTotalFormat();
   const messages = useMessages();
@@ -1050,13 +1044,28 @@ function CheckoutGitActionsControl({
   );
   const threadToastData = activeThreadRef ? { threadRef: activeThreadRef } : undefined;
   const canCreateFeatureBranch = canWriteSourceControl && (branchFollower?.canFollow() ?? true);
-  const [isCommitDialogOpen, setIsCommitDialogOpen] = useState(false);
-  const [dialogCommitMessage, setDialogCommitMessage] = useState("");
-  const [excludedFiles, setExcludedFiles] = useState<ReadonlySet<string>>(new Set());
-  const [featureCommitSelection, setFeatureCommitSelection] = useState<{
-    readonly createdBranch: string | null;
-  } | null>(null);
-  const [isEditingFiles, setIsEditingFiles] = useState(false);
+  const sharedDrafts = use(CommitDialogDraftsContext);
+  const [ownDrafts] = useState(createCommitDialogDrafts);
+  const drafts = sharedDrafts ?? ownDrafts;
+  const draft = useSyncExternalStore(drafts.subscribe, () => drafts.read(checkoutKey));
+  const updateDraft = (change: Parameters<typeof drafts.update>[1]) =>
+    drafts.update(checkoutKey, change);
+  const discardDraft = () =>
+    updateDraft(() => ({
+      open: false,
+      message: "",
+      excludedFiles: new Set(),
+      editingFiles: false,
+    }));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the drafts' owner whether a row still shows this checkout's dialog
+  useLayoutEffect(() => drafts.mountRow(checkoutKey), [drafts, checkoutKey]);
+  const {
+    open: isCommitDialogOpen,
+    message: dialogCommitMessage,
+    excludedFiles,
+    editingFiles: isEditingFiles,
+    featureCommit,
+  } = draft;
   const [isPublishDialogOpen, setIsPublishDialogOpen] = useState(false);
   const [inlineSuccess, setInlineSuccess] = useState<InlineGitActionSuccess | null>(null);
   const [pendingDefaultBranchAction, setPendingDefaultBranchAction] =
@@ -1126,19 +1135,21 @@ function CheckoutGitActionsControl({
       : gt("vs {ref}", { ref: resolvedChangesTotals.baseRef })
     : null;
 
-  const [selectionBranch, setSelectionBranch] = useState(gitStatusForActions?.refName ?? null);
+  const statusBranch = gitStatusForActions?.refName;
   // Status can announce the checkout before the commit action reports its outcome.
-  if (
-    gitStatusForActions &&
-    selectionBranch !== gitStatusForActions.refName &&
-    featureCommitSelection?.createdBranch !== null
-  ) {
-    setSelectionBranch(gitStatusForActions.refName);
-    setFeatureCommitSelection(null);
-    if (featureCommitSelection?.createdBranch !== gitStatusForActions.refName) {
-      setExcludedFiles(new Set());
-    }
-  }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the drafts' owner outlives this row, so exclusions from a branch left meanwhile are dropped there
+  useLayoutEffect(() => {
+    if (statusBranch === undefined) return;
+    if (drafts.read(checkoutKey).branch === statusBranch || featureCommit?.createdBranch === null)
+      return;
+    drafts.update(checkoutKey, (current) => ({
+      branch: statusBranch,
+      featureCommit: null,
+      ...(featureCommit?.createdBranch === statusBranch
+        ? { excludedFiles: current.excludedFiles }
+        : { excludedFiles: new Set<string>() }),
+    }));
+  }, [drafts, checkoutKey, statusBranch, featureCommit]);
   const allFiles = gitStatusForActions?.workingTree.files ?? [];
   // Changed-file paths are repository-relative, so they must resolve against
   // the worktree root from the same status snapshot, not the project cwd.
@@ -1272,7 +1283,8 @@ function CheckoutGitActionsControl({
     const submittedSelection =
       action === "commit" && featureBranch && filePaths ? { createdBranch: null } : null;
     let createdBranch: string | undefined;
-    if (submittedSelection) setFeatureCommitSelection(submittedSelection);
+    let pushStarted = false;
+    if (submittedSelection) updateDraft(() => ({ featureCommit: submittedSelection }));
 
     const result = await runImmediateGitAction.run({
       actionId,
@@ -1284,22 +1296,44 @@ function CheckoutGitActionsControl({
       ...(owner?.threadId ? { threadId: owner.threadId } : {}),
       ...(owner?.projectId ? { projectId: owner.projectId } : {}),
       onProgress: (event) => {
-        if (event.kind === "action_failed") createdBranch = event.createdBranch;
+        if (event.kind === "phase_started" && event.phase === "push") pushStarted = true;
+        if (action !== "commit_push" && event.kind !== "action_failed") return;
+        if ("createdBranch" in event) createdBranch = event.createdBranch;
       },
     });
 
     if (submittedSelection) {
-      setFeatureCommitSelection((current) =>
-        current === submittedSelection
-          ? createdBranch === undefined
-            ? null
-            : { createdBranch }
-          : current,
+      updateDraft((current) =>
+        current.featureCommit === submittedSelection
+          ? { featureCommit: createdBranch === undefined ? null : { createdBranch } }
+          : {},
       );
     }
 
     if (result._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) {
+        if (pushStarted) {
+          toastManager.add({
+            type: "info",
+            title: gt("Push stopped"),
+            description: gt("The push may already have finished."),
+            data: scopedToastData,
+          });
+        }
+        if (featureBranch && createdBranch && gitCwd !== null && branchFollower?.canFollow()) {
+          const status = await refreshVcsStatus({
+            environmentId: activeEnvironmentId,
+            input: { cwd: gitCwd, localOnly: true },
+          });
+          if (
+            status._tag === "Success" &&
+            !("omitted" in status.value) &&
+            status.value.refName === createdBranch &&
+            branchFollower.canFollow()
+          ) {
+            branchFollower.follow(createdBranch);
+          }
+        }
         return false;
       }
 
@@ -1319,7 +1353,9 @@ function CheckoutGitActionsControl({
 
     const actionResult = result.value;
     if (actionResult.commit.status === "created") {
-      setExcludedFiles((current) => (current === excludedFiles ? new Set() : current));
+      updateDraft((current) =>
+        current.excludedFiles === excludedFiles ? { excludedFiles: new Set() } : {},
+      );
     }
     const branchUpdate = resolveThreadBranchUpdate(actionResult);
     if (branchUpdate) branchFollower?.follow(branchUpdate.branch);
@@ -1358,9 +1394,7 @@ function CheckoutGitActionsControl({
     if (!isCommitDialogOpen) return;
     const commitMessage = dialogCommitMessage.trim();
 
-    setIsCommitDialogOpen(false);
-    setDialogCommitMessage("");
-    setIsEditingFiles(false);
+    updateDraft(() => ({ open: false, message: "", editingFiles: false }));
 
     const committed = await runGitActionWithToast({
       action: "commit",
@@ -1371,7 +1405,7 @@ function CheckoutGitActionsControl({
     });
     if (!committed && commitMessage) {
       // Keep a typed message for the retry unless the user already started a new one.
-      setDialogCommitMessage((current) => current || commitMessage);
+      updateDraft((current) => ({ message: current.message || commitMessage }));
     }
   };
 
@@ -1445,8 +1479,7 @@ function CheckoutGitActionsControl({
       void runGitActionWithToast({ action: "create_pr" });
       return;
     }
-    setIsEditingFiles(false);
-    setIsCommitDialogOpen(true);
+    updateDraft(() => ({ open: true, editingFiles: false }));
   };
 
   const openChangedFileInEditor = (filePath: string) => {
@@ -1631,7 +1664,11 @@ function CheckoutGitActionsControl({
               size="xs"
               variant="ghost"
             >
-              <GitActionProgressButtonContent id={progressLabelId} progress={gitActionProgress} />
+              <GitActionProgressButtonContent
+                id={progressLabelId}
+                progress={gitActionProgress}
+                showElapsed={!vcsActionState.cancel}
+              />
             </ThreadDetailsControl>
           ) : visibleInlineSuccess ? (
             <ThreadDetailsControl part="primary" multiline disabled size="xs" variant="ghost">
@@ -1701,6 +1738,18 @@ function CheckoutGitActionsControl({
               <TooltipPopup side="top">{quickAction.label}</TooltipPopup>
             </Tooltip>
           )}
+          {gitActionProgress && vcsActionState.cancel ? (
+            <div className="flex h-8 shrink-0 items-center self-start overflow-clip pe-2">
+              <Button
+                size="xs"
+                variant="ghost-destructive"
+                aria-describedby={progressLabelId}
+                onClick={vcsActionState.cancel}
+              >
+                <T>Cancel</T>
+              </Button>
+            </div>
+          ) : null}
           {!gitActionProgress ? (
             <>
               <span aria-hidden="true" className={THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS} />
@@ -1836,12 +1885,7 @@ function CheckoutGitActionsControl({
       <Dialog
         open={isCommitDialogOpen}
         onOpenChange={(open) => {
-          if (!open) {
-            setIsCommitDialogOpen(false);
-            setDialogCommitMessage("");
-            setExcludedFiles(new Set());
-            setIsEditingFiles(false);
-          }
+          if (!open) discardDraft();
         }}
       >
         <DialogPopup>
@@ -1879,9 +1923,9 @@ function CheckoutGitActionsControl({
                         checked={allSelected}
                         indeterminate={!allSelected && !noneSelected}
                         onCheckedChange={() => {
-                          setExcludedFiles(
-                            allSelected ? new Set(allFiles.map((f) => f.path)) : new Set(),
-                          );
+                          updateDraft(() => ({
+                            excludedFiles: new Set(allSelected ? allFiles.map((f) => f.path) : []),
+                          }));
                         }}
                       />
                     )}
@@ -1901,7 +1945,9 @@ function CheckoutGitActionsControl({
                     <Button
                       variant="ghost"
                       size="xs"
-                      onClick={() => setIsEditingFiles((prev) => !prev)}
+                      onClick={() =>
+                        updateDraft((current) => ({ editingFiles: !current.editingFiles }))
+                      }
                     >
                       {isEditingFiles ? (
                         <T context="button, finish editing the file list">Done</T>
@@ -1923,14 +1969,14 @@ function CheckoutGitActionsControl({
                           {allFiles.map((file) => {
                             const isExcluded = excludedFiles.has(file.path);
                             const toggleExcluded = () => {
-                              setExcludedFiles((prev) => {
-                                const next = new Set(prev);
+                              updateDraft((current) => {
+                                const next = new Set(current.excludedFiles);
                                 if (next.has(file.path)) {
                                   next.delete(file.path);
                                 } else {
                                   next.add(file.path);
                                 }
-                                return next;
+                                return { excludedFiles: next };
                               });
                             };
                             return (
@@ -2029,23 +2075,17 @@ function CheckoutGitActionsControl({
               </p>
               <Textarea
                 value={dialogCommitMessage}
-                onChange={(event) => setDialogCommitMessage(event.target.value)}
+                onChange={(event) => {
+                  const message = event.target.value;
+                  updateDraft(() => ({ message }));
+                }}
                 placeholder={gt("Leave empty to auto-generate")}
                 size="sm"
               />
             </div>
           </DialogPanel>
           <DialogFooter variant="bare">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setIsCommitDialogOpen(false);
-                setDialogCommitMessage("");
-                setExcludedFiles(new Set());
-                setIsEditingFiles(false);
-              }}
-            >
+            <Button variant="outline" size="sm" onClick={discardDraft}>
               <T>Cancel</T>
             </Button>
             <Button
@@ -2144,12 +2184,9 @@ export default function ThreadGitActionsControl({
   // Subscribed so a granted or revoked scope re-renders the control that reads it on demand.
   useEnvironmentScope(activeEnvironmentId, AuthOrchestrationOperateScope);
   const activeServerThreadShell = useQuietThreadShell(activeThreadRef);
+  const draftTarget = draftId ?? activeThreadRef;
   const activeDraftThread = useComposerDraftStore((store) =>
-    draftId
-      ? store.getDraftSession(draftId)
-      : activeThreadRef
-        ? store.getDraftThreadByRef(activeThreadRef)
-        : null,
+    draftTarget ? store.getDraftThread(draftTarget) : null,
   );
   const activeServerThreadProjection = useQuietThreadProjection(
     activeDraftThread !== null && activeServerThreadShell === null ? null : activeThreadRef,
@@ -2157,7 +2194,6 @@ export default function ThreadGitActionsControl({
   const activeServerThread =
     activeServerThreadShell ?? activeServerThreadProjection?.projection.thread ?? null;
   const isLocalDraftThread = activeDraftThread !== null && activeServerThread === null;
-  const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
   const changesBaseRef = useDiffPanelStore((state) =>
     selectThreadBranchBaseRef(state, activeThreadRef),
   );
@@ -2197,17 +2233,29 @@ export default function ThreadGitActionsControl({
       return;
     }
 
-    if (!activeDraftThread || activeDraftThread.branch === branch) {
+    if (!draftTarget || !activeDraftThread || activeDraftThread.branch === branch) {
       return;
     }
 
-    setDraftThreadContext(draftId ?? activeThreadRef, {
+    const drafts = useComposerDraftStore.getState();
+    const draft = drafts.getDraftThread(draftTarget);
+    if (
+      !draft ||
+      draft.promotedTo ||
+      draft.environmentId !== activeDraftThread.environmentId ||
+      draft.projectId !== activeDraftThread.projectId ||
+      draft.envMode !== activeDraftThread.envMode ||
+      draft.worktreePath !== activeDraftThread.worktreePath ||
+      draft.branch !== activeDraftThread.branch
+    ) {
+      return;
+    }
+
+    drafts.setDraftThreadContext(draftTarget, {
       branch,
-      worktreePath: activeDraftThread.worktreePath,
       environmentSelection: manualSelection
         ? "manual"
-        : (activeDraftThread.environmentSelection ??
-          (activeDraftThread.branch ? "manual" : "auto")),
+        : (draft.environmentSelection ?? (draft.branch ? "manual" : "auto")),
     });
   };
   const persistLiveThreadBranch = useEffectEvent((branch: string | null) => {

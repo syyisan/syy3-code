@@ -4,6 +4,14 @@ import { serializeAssistantCitation } from "./assistantCitations.ts";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "./composerContextReferences.ts";
 import { searchableMessageSegments, searchablePlanSegments } from "./threadFindText.ts";
 
+it("skips the footnotes label that only screen readers get", () => {
+  const text = "Release notes are out.[^1]\n\n[^1]: Footnotes live here.";
+  expect(searchableMessageSegments({ role: "assistant", text, streaming: false })).toEqual([
+    "Release notes are out.1",
+    "Footnotes live here. ↩",
+  ]);
+});
+
 it("excludes review attachments rendered as context chips", () => {
   const text = [
     "Before **review**",
@@ -95,6 +103,28 @@ it("excludes repeated legacy attachments containing literal context tags", () =>
 
 const assistantSegments = (text: string, cwd?: string) =>
   searchableMessageSegments({ role: "assistant", text, streaming: false }, cwd);
+
+it("tells apart same-named files cited in a footnote's continuation paragraph", () => {
+  const cite = (path: string) => `:codex-file-citation{path="${path}" line_range_start="3"}`;
+  const text = `Edited ${cite("src/app.ts")}.[^1]\n\n[^1]: Summary\n\n    Also ${cite("lib/app.ts")}.`;
+  expect(assistantSegments(text, "/work")).toEqual([
+    "Edited app.ts · work/src · L3.1",
+    "Summary",
+    "Also app.ts · work/lib · L3. ↩",
+  ]);
+});
+
+it("tells apart same-named files cited right after a bare URL's script punctuation", () => {
+  const cite = (path: string) => `:codex-file-citation{path="${path}" line_range_start="3"}`;
+  const text = `参考 https://example.com。${cite("src/app.ts")} ${cite("lib/app.ts")}`;
+  expect(assistantSegments(text, "/work")).toEqual([
+    "参考 https://example.com。app.ts · work/src · L3 app.ts · work/lib · L3",
+  ]);
+  // `[^` turns on footnote parsing, which must end the URL at the same place.
+  expect(assistantSegments(`${text} 正規表現 \`[^a]\``, "/work")).toEqual([
+    "参考 https://example.com。app.ts · work/src · L3 app.ts · work/lib · L3 正規表現 [^a]",
+  ]);
+});
 
 it("searches displayed prose and file-chip labels without hidden paths", () => {
   expect(

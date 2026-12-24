@@ -1,6 +1,7 @@
-import { ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { orderItemsByPreferredIds } from "./components/Sidebar.logic";
 import {
   legacyProjectCwdPreferenceKey,
   markThreadUnread,
@@ -11,6 +12,7 @@ import {
   persistState,
   reorderProjects,
   resolveProjectExpanded,
+  resolveProjectMove,
   setProjectExpanded,
   type UiState,
 } from "./uiStateStore";
@@ -20,6 +22,7 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     projectExpandedById: {},
     projectOrder: [],
     sidebarProjectScopeKeys: [],
+    sidebarExcludedEnvironmentIds: [],
     threadLastVisitedAtById: {},
     defaultAdvertisedEndpointKey: null,
     pullRequestMergeMethod: "merge",
@@ -95,9 +98,82 @@ describe("uiStateStore pure functions", () => {
   });
 });
 
+describe("moving a project while an environment filter hides some", () => {
+  type Member = { readonly physicalProjectKey: string; readonly workspaceRoot: string };
+  const member = (key: string): Member => ({
+    physicalProjectKey: key,
+    workspaceRoot: `/${key.split(":")[1]}`,
+  });
+  // Groups as the sidebar builds them: members in saved order, grouped by project name.
+  const groupsOf = (keys: readonly string[], order: readonly string[]) => {
+    const byName = new Map<string, Member[]>();
+    for (const item of orderItemsByPreferredIds({
+      items: keys.map(member),
+      preferredIds: order,
+      getId: (project) => project.physicalProjectKey,
+    })) {
+      const name = item.physicalProjectKey.split(":")[1]!;
+      byName.set(name, [...(byName.get(name) ?? []), item]);
+    }
+    return Array.from(byName, ([name, memberProjects]) => ({ name, memberProjects }));
+  };
+
+  it.each([
+    {
+      name: "a project in both environments moves to the end",
+      projects: ["here:A", "hidden:A", "here:B", "here:C", "here:D"],
+      saved: ["hidden:A", "here:A", "here:B", "here:C", "here:D"],
+      drag: "A",
+      onto: "D",
+      shown: "BCDA",
+      all: "BCDA",
+    },
+    {
+      name: "a hidden project stays first when no order was saved",
+      projects: ["hidden:D", "here:A", "here:B", "here:C"],
+      saved: [],
+      drag: "A",
+      onto: "C",
+      shown: "BCA",
+      all: "DBCA",
+    },
+    {
+      name: "a project the hidden member already puts first moves up",
+      projects: ["here:A", "hidden:A", "here:B", "here:C"],
+      saved: ["hidden:A", "here:B", "here:C", "here:A"],
+      drag: "A",
+      onto: "B",
+      shown: "ABC",
+      all: "ABC",
+    },
+  ])("$name", (row) => {
+    const visible = row.projects.filter((key) => key.startsWith("here:"));
+    const names = (keys: readonly string[], order: readonly string[]) =>
+      groupsOf(keys, order)
+        .map((group) => group.name)
+        .join("");
+    const order: readonly string[] = row.saved;
+    const all = groupsOf(row.projects, order);
+    const shown = groupsOf(visible, order);
+    const find = (name: string) => shown.find((group) => group.name === name)!;
+
+    const move = resolveProjectMove(all, shown, find(row.drag), find(row.onto))!;
+    const next = reorderProjects(
+      makeUiState({ projectOrder: [...order] }),
+      all,
+      move.from,
+      move.to,
+    );
+
+    expect(names(visible, next.projectOrder)).toBe(row.shown);
+    expect(names(row.projects, next.projectOrder)).toBe(row.all);
+  });
+});
+
 describe("parsePersistedState", () => {
   it("hydrates raw UI-owned state without server entities", () => {
     const parsed = parsePersistedState({
+      sidebarExcludedEnvironmentIds: ["studio", "", " ", "offline-host", "studio"],
       projectExpandedById: {
         logical: false,
         invalid: "no" as unknown as boolean,
@@ -120,6 +196,7 @@ describe("parsePersistedState", () => {
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
+      sidebarExcludedEnvironmentIds: ["studio", "offline-host"],
       pullRequestMergeMethod: "merge",
     });
   });
@@ -213,6 +290,53 @@ describe("uiStateStore persistence", () => {
     });
   });
 
+  it("adopts another tab's changes without dropping this tab's unsaved ones", async () => {
+    const tab = Object.assign(new EventTarget(), {
+      localStorage: localStorageStub,
+      sessionStorage: createLocalStorageStub(),
+    });
+    vi.stubGlobal("window", tab);
+    vi.resetModules();
+    const { useUiStateStore } = await import("./uiStateStore");
+    const groups = (state: UiState) =>
+      state.projectOrder.map((key) => ({
+        memberProjects: [{ physicalProjectKey: key, workspaceRoot: `/${key}` }],
+      }));
+    useUiStateStore.getState().setSidebarProjectScopeKeys(["mine"]);
+    useUiStateStore.getState().setProjectExpanded("local", false);
+
+    persistState(
+      makeUiState({
+        projectOrder: ["b", "c", "a"],
+        projectExpandedById: { local: true, other: false },
+        sidebarProjectScopeKeys: ["theirs"],
+        pullRequestMergeMethod: "squash",
+      }),
+    );
+    tab.dispatchEvent(
+      Object.assign(new Event("storage"), {
+        key: PERSISTED_STATE_KEY,
+        newValue: localStorageStub.getItem(PERSISTED_STATE_KEY),
+      }),
+    );
+
+    const adopted = useUiStateStore.getState();
+    expect(adopted).toMatchObject({
+      projectOrder: ["b", "c", "a"],
+      projectExpandedById: { local: false, other: false },
+      sidebarProjectScopeKeys: ["mine"],
+      pullRequestMergeMethod: "squash",
+    });
+
+    adopted.reorderProjects(groups(adopted), 2, 0);
+    tab.dispatchEvent(new Event("beforeunload"));
+    expect(JSON.parse(localStorageStub.getItem(PERSISTED_STATE_KEY)!)).toMatchObject({
+      projectOrder: ["a", "b", "c"],
+      projectExpandedById: { local: false, other: false },
+      pullRequestMergeMethod: "squash",
+    });
+  });
+
   it("restores each tab's own project filter after a reload", async () => {
     const openTab = () =>
       Object.assign(new EventTarget(), {
@@ -239,6 +363,7 @@ describe("uiStateStore persistence", () => {
 
   it("persists raw UI preferences including thread visit markers", () => {
     const state = makeUiState({
+      sidebarExcludedEnvironmentIds: [EnvironmentId.make("studio")],
       projectExpandedById: {
         logical: false,
       },
@@ -265,6 +390,7 @@ describe("uiStateStore persistence", () => {
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
       sidebarProjectScopeKey: null,
+      sidebarExcludedEnvironmentIds: ["studio"],
       pullRequestMergeMethod: "merge",
     });
     expect(parsePersistedState(persisted)).toEqual({

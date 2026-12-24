@@ -643,6 +643,10 @@
       "types": "./src/threadSearch.ts",
       "import": "./src/threadSearch.ts"
     },
+    "./markdownLines": {
+      "types": "./src/markdownLines.ts",
+      "import": "./src/markdownLines.ts"
+    },
     "./markdownLinks": {
       "types": "./src/markdownLinks.ts",
       "import": "./src/markdownLinks.ts"
@@ -706,6 +710,18 @@
     "./pinOrderKey": {
       "types": "./src/pinOrderKey.ts",
       "import": "./src/pinOrderKey.ts"
+    },
+    "./backgroundWorkStopped": {
+      "types": "./src/backgroundWorkStopped.ts",
+      "import": "./src/backgroundWorkStopped.ts"
+    },
+    "./codexUpdatedNotice": {
+      "types": "./src/codexUpdatedNotice.ts",
+      "import": "./src/codexUpdatedNotice.ts"
+    },
+    "./mcpServersLeftOut": {
+      "types": "./src/mcpServersLeftOut.ts",
+      "import": "./src/mcpServersLeftOut.ts"
     },
     "./worktreeSetAside": {
       "types": "./src/worktreeSetAside.ts",
