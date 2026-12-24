@@ -456,3 +456,37 @@ it.effect.each([
     assert.deepEqual(yield* repository.read, Array(2).fill("after the turn\n"));
   }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
 );
+
+it.effect("a turn after a snapshot another home replaced lists what changed since its start", () =>
+  Effect.gen(function* () {
+    const repository = yield* makeRepository;
+    const { root, git } = repository;
+    const home = yield* openHome("home", root);
+    const store = yield* CheckpointStore.make.pipe(Effect.provide(VcsDriverRegistry.layer));
+    const recorded = {
+      ordinalWithinScope: 1,
+      status: "ready" as const,
+      ref: `${yield* home.refs.legacyScopePrefix(home.scope.id)}/ordinal/1` as OrchestrationV2Checkpoint["ref"],
+    };
+    yield* home.record(recorded, { capturedAt: earlier({ days: 3 }) });
+    // The other home's turn left the files as this home's next turn will.
+    yield* repository.write("the answer\n");
+    yield* store.captureCheckpoint({ cwd: root, checkpointRef: recorded.ref });
+    yield* repository.write("before the turn\n");
+
+    const { checkpoint } = yield* home.run(2, repository.write("the answer\n"));
+    assert.deepEqual(
+      checkpoint.files.map((file) => file.path),
+      ["file.txt"],
+    );
+
+    // A rewind past both turns leaves no start for a later turn of the same number.
+    const own = yield* home.refs.forOrdinal({ scopeId: home.scope.id, ordinalWithinScope: 1 });
+    assert.notStrictEqual(yield* git(root, ["for-each-ref", own]), "");
+    yield* home.checkpoints.deleteStaleRefs({
+      scope: home.scope,
+      checkpoints: [{ ...checkpoint, ...recorded }, checkpoint],
+    });
+    assert.strictEqual(yield* git(root, ["for-each-ref", own]), "");
+  }).pipe(Effect.scoped, Effect.provide(layerPlatform)),
+);

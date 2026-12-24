@@ -441,7 +441,7 @@ export const layer: Layer.Layer<
     /**
      * Where to read an earlier turn's snapshot: a turn from before names carried the home keeps
      * its old ref. Only a checkpoint row says that ref is this home's, so without one it is not
-     * looked for.
+     * looked for. One another home replaced counts as lost.
      */
     const existingRefFor = Effect.fnUntraced(function* (input: {
       readonly cwd: string;
@@ -452,7 +452,8 @@ export const layer: Layer.Layer<
       const recorded = yield* checkpointRefs.recorded(input);
       return recorded === undefined ||
         recorded === own ||
-        !(yield* checkpointStore.hasCheckpointRef({ cwd: input.cwd, checkpointRef: recorded }))
+        !(yield* checkpointStore.hasCheckpointRef({ cwd: input.cwd, checkpointRef: recorded })) ||
+        (yield* isReplaced({ ...input, ref: recorded }))
         ? own
         : recorded;
     });
@@ -1510,16 +1511,20 @@ export const layer: Layer.Layer<
     const deleteStaleRefs: CheckpointServiceV2Shape["deleteStaleRefs"] = (input) =>
       withWorkspaceLock(
         input.scope.cwd,
-        Effect.filter(input.checkpoints, (checkpoint) =>
-          checkpointRefs.mayDelete(input.scope.id, checkpoint),
-        ).pipe(
-          Effect.flatMap((deletable) =>
-            checkpointStore.deleteCheckpointRefs({
-              cwd: input.scope.cwd,
-              checkpointRefs: deletable.map((checkpoint) => checkpoint.ref),
-            }),
-          ),
-        ),
+        Effect.gen(function* () {
+          const deletable = yield* Effect.filter(input.checkpoints, (checkpoint) =>
+            checkpointRefs.mayDelete(input.scope.id, checkpoint),
+          );
+          // A later turn may have taken its start again under this home's name, in place of a
+          // recorded ref that was lost or replaced.
+          const own = yield* Effect.forEach(input.checkpoints, ({ ordinalWithinScope }) =>
+            checkpointRefFor({ scopeId: input.scope.id, ordinalWithinScope }),
+          );
+          yield* checkpointStore.deleteCheckpointRefs({
+            cwd: input.scope.cwd,
+            checkpointRefs: [...new Set([...deletable.map(({ ref }) => ref), ...own])],
+          });
+        }),
       ).pipe(
         Effect.mapError(
           (cause) =>
