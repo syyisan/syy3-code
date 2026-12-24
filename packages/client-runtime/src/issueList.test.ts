@@ -207,9 +207,59 @@ describe("holdIssuePages", () => {
       ),
     ).toBe(reread);
   });
+
+  it("keeps the rows and depth held when a page fails to read again", async () => {
+    const cursors = { "github.com acme/api": "page-2" };
+    const continued = continueIssuePage(
+      hold(answer({ entries: [entry({ key: "3" })], nextCursors: cursors })),
+      answer({ entries: [entry({ key: "2" })] }),
+      cursors,
+    );
+    const refreshed = answer({
+      entries: [entry({ key: "4" }), entry({ key: "3", title: "Renamed" })],
+      nextCursors: cursors,
+    });
+    const reread = await rereadIssuePage({ ...continued, rereading: refreshed }, async () => ({
+      failure: "Offline",
+    }));
+    expect(reread.entries.map((issue) => issue.key).sort()).toEqual(["2", "3", "4"]);
+    expect(reread.entries.find((issue) => issue.key === "3")?.title).toBe("Renamed");
+    expect(reread.depth).toEqual(continued.depth);
+    expect(issueMoreFailureForHost(reread, "github.com")).toBe("Offline");
+    // The retry stays on offer, though these rows had reached the tracker's end.
+    expect(reread.nextCursors).toEqual(cursors);
+    const pages = new Map([[environmentId, reread]]);
+    expect(holdIssuePages([[environmentId, refreshed]], pages).get(environmentId)).toBe(reread);
+    const next = holdIssuePages([[environmentId, answer({ nextCursors: cursors })]], pages);
+    expect(next.get(environmentId)?.rereading).not.toBeNull();
+  });
 });
 
 describe("createIssuePageRereader", () => {
+  it("reads as deep as a Load more that answers during the reread", async () => {
+    const scope = "github.com acme/api";
+    const list = (key: string, next?: string) =>
+      answer({ entries: [entry({ key })], nextCursors: next ? { [scope]: next } : {} });
+    const page = continueIssuePage(hold(list("1", "old-2")), list("2", "old-3"));
+    const refreshed = list("4", "new-2");
+    let pages: ReadonlyMap<EnvironmentId, HeldIssuePage> = new Map([[environmentId, page]]);
+    const load = async (_: EnvironmentId, cursors: Readonly<Record<string, string>>) =>
+      cursors[scope] === "new-2" ? list("5", "new-3") : list("6", "new-4");
+    const settled: string[][] = [];
+    const reread = createIssuePageRereader();
+    const read = () =>
+      reread(holdIssuePages([[environmentId, refreshed]], pages), load, (id, next) => {
+        pages = new Map(pages).set(id, next);
+        settled.push(next.entries.map((issue) => issue.key));
+      });
+    read();
+    pages = applyIssueContinuations(pages, [[environmentId, refreshed]], "", [
+      { environmentId, page, result: list("3", "old-4"), cursors: page.nextCursors },
+    ]);
+    read();
+    await expect.poll(() => settled).toEqual([["4", "5", "6"]]);
+  });
+
   it("keeps the newest refresh when an older reread answers after it", async () => {
     const cursors = { "github.com acme/api": "page-2" };
     const continued = continueIssuePage(

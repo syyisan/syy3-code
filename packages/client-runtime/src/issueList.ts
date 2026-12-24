@@ -106,7 +106,7 @@ export function applyIssueContinuations(
     if (
       current?.list === page.list &&
       current.answer === page.answer &&
-      current.rereading === null &&
+      (current.rereading === null || !("failure" in result)) &&
       current.nextCursors === page.nextCursors
     ) {
       updated ??= new Map(pages);
@@ -114,7 +114,6 @@ export function applyIssueContinuations(
     } else if (
       current?.list === page.list &&
       current.answer !== page.answer &&
-      current.rereading === null &&
       !("failure" in result)
     ) {
       // A refresh replaced the first page before "Load more" answered: keep the page under the
@@ -126,7 +125,10 @@ export function applyIssueContinuations(
   return updated ?? pages;
 }
 
-/** Reads the pages "Load more" had reached again under the newer first page, so they show what changed. */
+/**
+ * Reads the pages "Load more" had reached again under the newer first page, so they show what
+ * changed. A page that fails leaves the rows and depth held, for the next refresh to read again.
+ */
 export async function rereadIssuePage(
   page: HeldIssuePage & { readonly rereading: IssueListResult },
   load: (cursors: IssueListCursors) => Promise<IssueListResult | { readonly failure: string }>,
@@ -140,16 +142,29 @@ export async function rereadIssuePage(
     );
     if (Object.keys(asked).length === 0) return next;
     next = continueIssuePage(next, await load(asked), asked);
-    if (next.moreFailure !== null) return next;
+    if (next.moreFailure !== null) {
+      return {
+        ...page,
+        answer: next.answer,
+        entries: mergeIssueListPage(page.entries, next.entries),
+        errors: [...next.answer.errors, ...page.moreErrors.flatMap((more) => more.errors)],
+        // A tracker read to its end has no cursor left, and only a cursor offers the retry.
+        nextCursors: { ...asked, ...page.nextCursors },
+        moreFailure: next.moreFailure,
+        moreFailures: next.moreFailures,
+        rereading: null,
+      };
+    }
   }
 }
 
 /**
- * Starts one reread per newer first page an environment shows. Only the reread of the first page
- * it shows last is committed, so an older one that answers later cannot overwrite it.
+ * Starts one reread per newer first page an environment shows, and another when "Load more"
+ * reaches deeper meanwhile. Only the last one started is committed, so an older one that answers
+ * later cannot overwrite it.
  */
 export function createIssuePageRereader() {
-  const latest = new Map<EnvironmentId, IssueListResult>();
+  const latest = new Map<EnvironmentId, Pick<HeldIssuePage, "rereading" | "depth">>();
   return (
     held: ReadonlyMap<EnvironmentId, HeldIssuePage>,
     load: (
@@ -161,11 +176,13 @@ export function createIssuePageRereader() {
     for (const [environmentId, page] of held) {
       const rereading = page.rereading;
       if (rereading === null) latest.delete(environmentId);
-      if (rereading === null || latest.get(environmentId) === rereading) continue;
-      latest.set(environmentId, rereading);
+      const started = latest.get(environmentId);
+      if (rereading === null || (started?.rereading === rereading && started.depth === page.depth))
+        continue;
+      latest.set(environmentId, page);
       void rereadIssuePage({ ...page, rereading }, (cursors) => load(environmentId, cursors)).then(
         (next) => {
-          if (latest.get(environmentId) === rereading) commit(environmentId, next);
+          if (latest.get(environmentId) === page) commit(environmentId, next);
         },
       );
     }

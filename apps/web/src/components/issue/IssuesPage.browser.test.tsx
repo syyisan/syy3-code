@@ -196,7 +196,7 @@ function issuePage(key: string, title: string, next: string): IssueListResult {
   };
 }
 
-it("ignores a continuation that settles before React renders the published refresh", async () => {
+it("reads a continuation again that settles before React renders the published refresh", async () => {
   using setupState = setup();
   const { registry } = setupState;
   registry.set(answers, [[environmentId, issuePage("1", "Old first page", "old-2")]]);
@@ -205,7 +205,7 @@ it("ignores a continuation that settles before React renders the published refre
     .mockResolvedValueOnce(AsyncResult.success(issuePage("2", "Old second page", "old-3")))
     .mockReturnValueOnce(late.promise)
     .mockResolvedValueOnce(AsyncResult.success(issuePage("5", "Refreshed second page", "new-3")))
-    .mockResolvedValue(AsyncResult.success(issuePage("6", "Unexpected third page", "new-4")));
+    .mockResolvedValue(AsyncResult.success(issuePage("6", "Refreshed third page", "new-4")));
   // Hold the first-page notification until the pending command has completed. The
   // registry value is still available synchronously to code applying the response.
   const subscribe = registry.subscribe.bind(registry);
@@ -244,13 +244,42 @@ it("ignores a continuation that settles before React renders the published refre
 
   await expect.element(screen.getByText("Refreshed first page")).toBeVisible();
   expect(screen.getByText("Refreshed second page").element()).toBeVisible();
+  expect(screen.getByText("Refreshed third page").element()).toBeVisible();
   expect(screen.getByText("Old first page").query()).toBeNull();
   expect(screen.getByText("Delayed third page").query()).toBeNull();
   expect(state.loadPage.mock.calls.map(([request]) => request.input.cursors?.[cursorKey])).toEqual([
     "old-2",
     "old-3",
     "new-2",
+    "new-3",
   ]);
+});
+
+it("shows Load more as loading while a refresh reads the loaded pages again", async () => {
+  using setupState = setup();
+  const { registry } = setupState;
+  registry.set(answers, [[environmentId, issuePage("1", "Old first page", "old-2")]]);
+  const reread = Promise.withResolvers<AsyncResult.AsyncResult<IssueListResult>>();
+  state.loadPage
+    .mockResolvedValueOnce(AsyncResult.success(issuePage("2", "Old second page", "old-3")))
+    .mockReturnValueOnce(reread.promise);
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <IssuesPage />
+    </RegistryContext>,
+  );
+  const loadMore = screen.getByRole("button", { name: "Load more", exact: true });
+  await loadMore.click();
+  await expect.element(screen.getByText("Old second page")).toBeVisible();
+  await act(() =>
+    registry.set(answers, [[environmentId, issuePage("4", "Refreshed first page", "new-2")]]),
+  );
+  await expect.element(screen.getByRole("button", { name: "Loading…" })).toBeDisabled();
+  await act(() =>
+    reread.resolve(AsyncResult.success(issuePage("5", "Refreshed second page", "new-3"))),
+  );
+  await expect.element(loadMore).toBeEnabled();
+  await expect.element(screen.getByText("Refreshed second page")).toBeVisible();
 });
 
 describe("IssuesPage selection", () => {

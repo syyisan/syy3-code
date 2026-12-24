@@ -690,6 +690,7 @@ export function IssuesPage() {
             {group.more.map((environmentId) => {
               const page = held.get(environmentId);
               const moreFailure = page ? issueMoreFailureForHost(page, group.tracker.host) : null;
+              const rereading = page != null && page.rereading !== null;
               return (
                 <Fragment key={environmentId}>
                   {moreFailure === null ? null : (
@@ -699,10 +700,10 @@ export function IssuesPage() {
                     size="sm"
                     variant="ghost-muted"
                     className="self-start"
-                    disabled={loadingMore !== null}
+                    disabled={loadingMore !== null || rereading}
                     onClick={() => void loadMore(environmentId, group.tracker.host)}
                   >
-                    {loadingMore === `${environmentId} ${group.tracker.host}` ? (
+                    {rereading || loadingMore === `${environmentId} ${group.tracker.host}` ? (
                       <T>Loading…</T>
                     ) : moreFailure === null ? (
                       <T>Load more</T>
