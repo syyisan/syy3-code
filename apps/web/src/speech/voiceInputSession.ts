@@ -503,11 +503,13 @@ export function useRetainedVoiceInputSession(input: {
   readonly cloudProvider?: CloudSpeechProvider | undefined;
   readonly cloudModel?: CloudSpeechModelId | undefined;
   readonly acceptsLongRecordings?: boolean | undefined;
+  /** The environment refused this client or was removed, unlike a connection that may return. */
+  readonly accessLost?: boolean | undefined;
 }): VoiceInputSession | null {
   const { prepared, grantId, cloudProvider, cloudModel, acceptsLongRecordings = false } = input;
   const onDevice = input.onDevice === true;
   // `onDevice` is false, not absent, when the person chose Apple Speech and this Mac lacks it.
-  const ready = grantId !== null && input.onDevice !== false;
+  const ready = grantId !== null && input.onDevice !== false && input.accessLost !== true;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retains the shared recording session for this destination while mounted
   useEffect(() => {
     if (!ready || !grantId || typeof navigator === "undefined") return;

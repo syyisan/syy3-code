@@ -37,8 +37,12 @@ import {
   readEnvironmentSettings,
   useClientSettingsHydrated,
 } from "../hooks/useSettings";
-import { environmentPresentations } from "../state/presentation";
-import { useEnvironmentScope, usePreparedConnection } from "../state/session";
+import { environmentPresentations, environmentUnreachableAtom } from "../state/presentation";
+import {
+  useEnvironmentScope,
+  useEnvironmentScopeDenied,
+  usePreparedConnection,
+} from "../state/session";
 import { useAppleSpeechLocales } from "./appleSpeech";
 import { preferredSpeechLanguages } from "./preferredSpeechLanguages";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
@@ -131,8 +135,8 @@ type HookInput = {
 
 /**
  * Microphone audio goes only to the environment chosen in Voice settings, never one inferred from
- * the primary or the draft. Changing that choice abandons the recording; a dropped connection
- * keeps it for the next connection to the same environment. Apple Speech needs no environment.
+ * the primary or the draft. Changing that choice, or losing access to that environment,
+ * abandons the recording; a dropped connection keeps it for the next connection to the same environment. Apple Speech needs no environment.
  */
 export function useVoiceTranscriptionDestination() {
   const gt = useGT();
@@ -155,6 +159,8 @@ export function useVoiceTranscriptionDestination() {
   );
   const connection = Option.getOrNull(usePreparedConnection(environmentId));
   const canDictate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const scopeDenied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
+  const removed = useAtomValue(environmentUnreachableAtom(environmentId));
   const cloud = grant?.destination.kind === "cloud" ? grant.destination : undefined;
   const provider = cloud?.provider;
   const model = cloud?.provider === "openrouter" ? cloud.model : undefined;
@@ -186,6 +192,7 @@ export function useVoiceTranscriptionDestination() {
           })
         : environmentLabel,
     prepared: supported && canDictate ? connection : null,
+    ...(scopeDenied || removed ? { accessLost: true } : {}),
     ...(acceptsLongRecordings ? { acceptsLongRecordings } : {}),
   };
 }
@@ -234,6 +241,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     cloudProvider,
     cloudModel,
     acceptsLongRecordings: destination.acceptsLongRecordings,
+    accessLost: destination.accessLost,
   });
   const snapshot = useVoiceInputSessionSnapshot(session);
   const owns = snapshot.target?.ownerKey === input.ownerKey;

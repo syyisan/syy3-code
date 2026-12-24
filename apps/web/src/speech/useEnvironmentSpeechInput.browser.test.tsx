@@ -6,7 +6,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import type { Atom } from "effect/reactivity";
+import { Atom } from "effect/reactivity";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import {
   getEnvironmentSpeechModels,
@@ -46,6 +46,8 @@ const mocks = vi.hoisted(() => ({
   voiceCapable: new Set<string>(),
   cloudVoiceCapable: new Set<string>(),
   canDictate: new Set<string>(),
+  scopeDenied: new Set<string>(),
+  unreachable: null as Atom.Writable<boolean> | null,
   longRecordings: true,
   prepared: new Map<string, unknown>(),
   primaryEnvironmentId: "primary-env",
@@ -80,6 +82,7 @@ vi.mock("../components/sidebar/mainAppLocation", () => ({
 }));
 vi.mock("../state/session", () => ({
   useEnvironmentScope: (id: string) => mocks.canDictate.has(id),
+  useEnvironmentScopeDenied: (id: string) => mocks.scopeDenied.has(id),
   usePreparedConnection: (environmentId: string | null) => {
     if (!environmentId || !mocks.connected.has(environmentId)) return Option.none();
     let prepared = mocks.prepared.get(environmentId);
@@ -98,6 +101,7 @@ vi.mock("../state/environments", () => ({
 vi.mock("../state/presentation", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
+    environmentUnreachableAtom: () => mocks.unreachable!,
     environmentPresentations: {
       presentationAtom: (environmentId: string) =>
         (environmentId === THREAD_ENV ? mocks.pinnedPresentation : null) ??
@@ -261,6 +265,8 @@ function setup(options: { readonly destination?: string | null } = {}) {
   mocks.voiceCapable = new Set(["primary-env", THREAD_ENV, "env-a", "env-b"]);
   mocks.cloudVoiceCapable.clear();
   mocks.longRecordings = true;
+  mocks.scopeDenied.clear();
+  mocks.unreachable = Atom.make(false).pipe(Atom.keepAlive);
   mocks.canDictate = new Set(mocks.voiceCapable);
   mocks.prepared.clear();
   mocks.statusRequests = [];
@@ -557,6 +563,27 @@ it.each([
   expect(mocks.transcribeCalls).toEqual(["env-a"]);
   expect(mocks.microphoneRequests).toEqual(["env-a"]);
   expect(toastManager.add).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["refuses this client", () => mocks.scopeDenied.add("env-a")],
+  ["is removed", () => appAtomRegistry.set(mocks.unreachable!, true)],
+])("abandons a recording when its environment %s", async (_name, loseAccess) => {
+  setup({ destination: "env-a" });
+  const view = () => (
+    <AppAtomRegistryProvider>
+      <Probe />
+    </AppAtomRegistryProvider>
+  );
+  await using screen = await render(view());
+  await act(() => mocks.voice.start());
+  mocks.connected.delete("env-a");
+  await act(async () => void loseAccess());
+  await screen.rerender(view());
+  expect(mocks.voice.state.phase).toBe("idle");
+  expect(mocks.voice.available).toBe(false);
+  await act(() => mocks.voice.stop());
+  expect(mocks.transcribeCalls).toEqual([]);
 });
 
 it("starts nothing while the draft's environment is offline, and stops once it takes no text", async () => {
