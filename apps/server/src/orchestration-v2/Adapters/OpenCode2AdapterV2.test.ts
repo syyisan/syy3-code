@@ -3375,7 +3375,27 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
-  it.effect("declines a form T3 cannot show with the reason, instead of leaving it open", () =>
+  it.effect.each([
+    {
+      reason: "asked for a link to open",
+      field: {
+        key: "authorization",
+        type: "external",
+        url: "https://example.com/authorize",
+        title: "Authorize",
+      },
+    },
+    {
+      reason: "asked for more choices than it offers",
+      field: {
+        key: "pair",
+        type: "multiselect",
+        title: "Pair",
+        minItems: 2,
+        options: [{ value: "red", label: "Red" }],
+      },
+    },
+  ])("declines a form that $reason, instead of leaving it open", ({ reason, field }) =>
     Effect.gen(function* () {
       const { runtime, thread } = yield* resumed([
         out("session.prompt", { sessionID: SESSION, text: "<any>" }),
@@ -3386,14 +3406,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             sessionID: SESSION,
             title: "MCP authorization",
             metadata: { kind: "mcp" },
-            fields: [
-              {
-                key: "authorization",
-                type: "external",
-                url: "https://example.com/authorize",
-                title: "Authorize",
-              },
-            ],
+            fields: [field],
           },
         }),
         out("session.form.cancel", {
@@ -3406,10 +3419,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       yield* runtime.startTurn(turnInput(thread));
       const ended = yield* Fiber.join(terminal);
       assert.equal(ended?.status, "failed");
-      assert.include(
-        ended?.status === "failed" ? ended.failure.message : "",
-        "asked for a link to open",
-      );
+      assert.include(ended?.status === "failed" ? ended.failure.message : "", reason);
     }),
   );
 

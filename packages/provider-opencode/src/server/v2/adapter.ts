@@ -542,6 +542,9 @@ const formQuestions = (
     if ((field.when?.length ?? 0) > 0) return { unsupported: "a field that depends on another" };
     const header = text(field.title, `Question ${index + 1}`);
     const minItems = field.type === "multiselect" ? (field.minItems ?? 0) : 0;
+    if (minItems > new Set((field.options ?? []).map((option) => option.value)).size) {
+      return { unsupported: "more choices than it offers" };
+    }
     const options = (field.options ?? []).map((option) => {
       const label = text(option.label, text(option.value, "Option"));
       return { label, description: text(option.description, label), value: option.value };
