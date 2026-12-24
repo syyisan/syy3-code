@@ -4700,6 +4700,7 @@ export const make = Effect.gen(function* () {
 
       // Git keeps a branch reserved for a worktree whose folder was deleted by hand. Only that entry
       // goes: `git worktree prune` also drops worktrees that were moved or are on an unmounted drive.
+      // A drive takes the parent away too, and the registration holds what was staged there.
       const releaseDeletedWorktree = Effect.fn("releaseDeletedWorktree")(function* () {
         const { stdout } = yield* gitCore.execute({
           operation: "GitManager.preparePullRequestThread.reservedWorktree",
@@ -4714,7 +4715,10 @@ export const make = Effect.gen(function* () {
         const reservedPath = stdout.replace(/\n$/, "");
         if (
           reservedPath === "" ||
-          (yield* fileSystem.exists(reservedPath).pipe(Effect.orElseSucceed(() => true)))
+          (yield* fileSystem.exists(reservedPath).pipe(Effect.orElseSucceed(() => true))) ||
+          !(yield* fileSystem
+            .exists(path.dirname(reservedPath))
+            .pipe(Effect.orElseSucceed(() => false)))
         ) {
           return false;
         }

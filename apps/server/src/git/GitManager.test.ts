@@ -8757,6 +8757,55 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
   );
 
+  it.effect("keeps the PR branch's worktree and what it staged while its drive is away", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["branch", "feature/pr-away"]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/pr-away"]);
+      const drive = NodePath.join(yield* makeTempDir("t3code-git-manager-"), "drive");
+      const worktreePath = NodePath.join(drive, "worktree");
+      yield* runGit(repoDir, ["worktree", "add", worktreePath, "feature/pr-away"]);
+      NodeFS.writeFileSync(NodePath.join(worktreePath, "staged.txt"), "staged\n");
+      yield* runGit(worktreePath, ["add", "staged.txt"]);
+      NodeFS.renameSync(drive, `${drive}-away`);
+
+      const { manager } = yield* makeManager({
+        providerScenario: {
+          pullRequest: {
+            number: 90,
+            title: "Away worktree PR",
+            headSha: (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim(),
+            url: "https://github.com/pingdotgg/codething-mvp/pull/90",
+            baseRefName: "main",
+            headRefName: "feature/pr-away",
+            state: "open",
+            isCrossRepository: false,
+            headRepositoryNameWithOwner: "pingdotgg/codething-mvp",
+            headRepositoryOwnerLogin: "pingdotgg",
+          },
+          repositoryCloneUrls: {
+            "pingdotgg/codething-mvp": { url: remoteDir, sshUrl: remoteDir },
+          },
+        },
+      });
+      const error = yield* preparePullRequestThread(manager, {
+        cwd: repoDir,
+        reference: "90",
+        mode: "worktree",
+      }).pipe(Effect.flip);
+
+      expect(error).toMatchObject({ _tag: "GitCommandError" });
+      NodeFS.renameSync(`${drive}-away`, drive);
+      expect((yield* runGit(worktreePath, ["status", "--porcelain"])).stdout).toBe(
+        "A  staged.txt\n",
+      );
+    }),
+  );
+
   it.effect.each(["adds", "removes"] as const)(
     "checks out the submodules of the head an existing PR branch moves onto (head %s one)",
     (headChange) =>
