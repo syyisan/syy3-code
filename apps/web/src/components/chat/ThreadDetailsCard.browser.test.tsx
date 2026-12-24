@@ -1,7 +1,8 @@
-import { StrictMode } from "react";
+import { StrictMode, useState } from "react";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
-import { expect, it } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+import { startWorkspaceFocusIn } from "../../lib/workspaceFocus";
 import { act, render } from "../../../test/render";
 import { selectThreadPanelOpen, useRightPanelStore } from "../../rightPanelStore";
 import { PopoverCreateHandle } from "../ui/popover";
@@ -45,6 +46,7 @@ function Card({
   rows = 1,
   automationRows = 0,
   serverOverflowRows = 0,
+  onMeasure = () => {},
 }: {
   threadRef: ScopedThreadRef;
   inline: boolean;
@@ -55,6 +57,7 @@ function Card({
   automationRows?: number;
   /** Rows of 100px that expanded server lists add, which density ignores. */
   serverOverflowRows?: number;
+  onMeasure?: () => void;
 }) {
   return (
     // The web root renders in StrictMode, which re-runs ref callbacks on every mount.
@@ -65,7 +68,7 @@ function Card({
           lane: { padding: 48, minChatWidth: 640 },
           layout: resolveChatCanvasLayout({ container, preview: null }),
           previewKey: null,
-          measureDetailsCard: () => {},
+          measureDetailsCard: onMeasure,
           detailsCardTopInset: 0,
           preferredDetailsCard: placement,
           detailsCardPlacement: inline ? placement : null,
@@ -82,6 +85,7 @@ function Card({
               <p style={{ height: density === "full" ? rows * 100 : 50 }}>
                 Details for {threadRef.threadId}
               </p>
+              <button type="button">Details action</button>
               {density === "full" && automationRows > 0 ? (
                 <section data-thread-automations-panel style={{ height: automationRows * 100 }} />
               ) : null}
@@ -123,6 +127,47 @@ it("moves an open popover inline, and does not reopen it on the way back", async
   await expect.element(page.getByText("Details for thread-b")).not.toBeInTheDocument();
   await act(() => panels.setThreadPanelOpen(threadB, "popover", true));
   await expect.element(page.getByText("Details for thread-b")).toBeVisible();
+});
+
+it("keeps keyboard focus in a card that turns inline after it took focus", async () => {
+  using fixture = setup();
+  using cleanup = new DisposableStack();
+  cleanup.defer(startWorkspaceFocusIn(document));
+  let fitInline = () => {};
+  function MeasuredCard() {
+    const [measured, setMeasured] = useState(false);
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => useRightPanelStore.getState().setThreadPanelOpen(threadB, "popover", true)}
+        >
+          Toggle details
+        </button>
+        <Card
+          threadRef={threadB}
+          inline={measured}
+          fixture={fixture}
+          onMeasure={() => {
+            fitInline = () => setMeasured(true);
+          }}
+        />
+      </>
+    );
+  }
+  useRightPanelStore.getState().setThreadPanelOpen(threadB, "inline", false);
+  await using _screen = await render(<MeasuredCard />);
+  page.getByRole("button", { name: "Toggle details" }).element().focus();
+  await userEvent.keyboard("{Enter}");
+
+  const action = page.getByRole("button", { name: "Details action" });
+  await expect.element(action).toHaveFocus();
+  await act(() => fitInline());
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-slot="popover-popup"]')).toBeNull();
+    expect(action.element().closest('[data-thread-details-panel="inline"]')).not.toBeNull();
+    expect(document.activeElement).toBe(action.element());
+  });
 });
 
 it("removes the leaving thread's popup on a thread switch", async () => {

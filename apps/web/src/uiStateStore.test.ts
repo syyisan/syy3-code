@@ -213,6 +213,53 @@ describe("uiStateStore persistence", () => {
     });
   });
 
+  it("adopts another tab's changes without dropping this tab's unsaved ones", async () => {
+    const tab = Object.assign(new EventTarget(), {
+      localStorage: localStorageStub,
+      sessionStorage: createLocalStorageStub(),
+    });
+    vi.stubGlobal("window", tab);
+    vi.resetModules();
+    const { useUiStateStore } = await import("./uiStateStore");
+    const groups = (state: UiState) =>
+      state.projectOrder.map((key) => ({
+        memberProjects: [{ physicalProjectKey: key, workspaceRoot: `/${key}` }],
+      }));
+    useUiStateStore.getState().setSidebarProjectScopeKeys(["mine"]);
+    useUiStateStore.getState().setProjectExpanded("local", false);
+
+    persistState(
+      makeUiState({
+        projectOrder: ["b", "c", "a"],
+        projectExpandedById: { local: true, other: false },
+        sidebarProjectScopeKeys: ["theirs"],
+        pullRequestMergeMethod: "squash",
+      }),
+    );
+    tab.dispatchEvent(
+      Object.assign(new Event("storage"), {
+        key: PERSISTED_STATE_KEY,
+        newValue: localStorageStub.getItem(PERSISTED_STATE_KEY),
+      }),
+    );
+
+    const adopted = useUiStateStore.getState();
+    expect(adopted).toMatchObject({
+      projectOrder: ["b", "c", "a"],
+      projectExpandedById: { local: false, other: false },
+      sidebarProjectScopeKeys: ["mine"],
+      pullRequestMergeMethod: "squash",
+    });
+
+    adopted.reorderProjects(groups(adopted), 2, 0);
+    tab.dispatchEvent(new Event("beforeunload"));
+    expect(JSON.parse(localStorageStub.getItem(PERSISTED_STATE_KEY)!)).toMatchObject({
+      projectOrder: ["a", "b", "c"],
+      projectExpandedById: { local: false, other: false },
+      pullRequestMergeMethod: "squash",
+    });
+  });
+
   it("restores each tab's own project filter after a reload", async () => {
     const openTab = () =>
       Object.assign(new EventTarget(), {

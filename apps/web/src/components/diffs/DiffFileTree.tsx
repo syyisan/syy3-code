@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useTheme } from "~/hooks/useTheme";
+import { ScopedViewState, useRetainedViewState } from "~/lib/scopedViewState";
 import { cn } from "~/lib/utils";
 import {
   PIERRE_TREE_UNSAFE_CSS,
@@ -33,7 +34,7 @@ export type { DiffFileTreeEntry } from "./diffFileTree.logic";
 
 // Session-only: a remounted tree with the same expansionKey collapses the folders it left collapsed,
 // including folders from later diff pages once they load again.
-const collapsedDirectoriesByExpansionKey = new Map<string, ReadonlyArray<string>>();
+const collapsedDirectoriesByExpansionKey = new ScopedViewState<ReadonlyArray<string>>();
 
 interface DiffFileTreeProps {
   readonly entries: ReadonlyArray<DiffFileTreeEntry>;
@@ -58,6 +59,7 @@ export function DiffFileTree({
   footer,
   className,
 }: DiffFileTreeProps) {
+  useRetainedViewState(collapsedDirectoriesByExpansionKey, expansionKey ?? null);
   const gt = useGT();
   const { resolvedTheme } = useTheme();
   const paths = entries.map((entry) => entry.path);

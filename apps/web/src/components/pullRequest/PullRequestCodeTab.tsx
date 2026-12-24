@@ -138,6 +138,7 @@ import {
   DropdownMenuTrigger,
 } from "../ui/menu";
 import { toastManager } from "../ui/toast";
+import { ScopedViewState, useRetainedViewState } from "~/lib/scopedViewState";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Tooltip, TooltipPath, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
@@ -439,7 +440,7 @@ function isRemovedLine(fileDiff: FileDiffMetadata, oldLine: number): boolean {
 }
 
 // Session-only: switching threads unmounts the panel, and the Code tab comes back as it was left.
-const foldsByScopeKey = new Map<string, PullRequestDiffFolds>();
+const foldsByScopeKey = new ScopedViewState<PullRequestDiffFolds>();
 
 function PullRequestCodeTab({
   scrollerRef,
@@ -526,6 +527,7 @@ function PullRequestCodeTab({
       ? selectedCommitOid
       : null;
   const scopeKey = JSON.stringify([environmentId, referenceKey, commit]);
+  useRetainedViewState(foldsByScopeKey, scopeKey);
   // The panel keeps this mounted across pull requests, so an open composer would otherwise
   // survive the switch and attach its comment to whichever one is on screen when it is sent.
   const [stateScopeKey, setStateScopeKey] = useState(scopeKey);

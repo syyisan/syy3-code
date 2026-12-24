@@ -13979,5 +13979,7 @@
     },
     " cannot create pairing codes."
   ],
-  "906ff163a619191c": "Use a pairing code instead"
+  "906ff163a619191c": "Use a pairing code instead",
+  "1f215f3a4f65e4ac": "Voice input stopped",
+  "35dcb68ee66168d6": "The recording was discarded because its text field was closed or became unavailable."
 }

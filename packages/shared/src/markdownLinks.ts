@@ -489,7 +489,8 @@ export function parseMarkdownFileLink(href: string): FilePathPosition | null {
     safeDecodeURIComponent(source.path.trim()).replace(STRAY_INVISIBLE_ABSOLUTE_PATH_PREFIX, ""),
   );
   const hash = safeDecodeURIComponent(source.hash.trim());
-  if (path.length === 0 || hasExternalScheme(path)) return null;
+  if (path.length === 0 || path.includes("\0") || hasExternalScheme(path)) return null;
+  if (fileUrl !== null && /^\/+$/.test(path)) return null;
 
   const position = parseFilePathLink(path, hash, fileUrl !== null);
   // `src\a.ts` is Windows-relative. A link that already parses keeps its spelling, since POSIX

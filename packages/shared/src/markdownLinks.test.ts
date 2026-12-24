@@ -190,6 +190,10 @@ describe("parseMarkdownFileLink", () => {
     "sandbox:/%2Fserver/share/notes.txt",
     "sandbox:/%5Cserver/share/notes.txt",
     "sandbox:/tmp/bad%00name.txt",
+    "/tmp/bad%00name.txt",
+    "file:///tmp/bad%00name.txt",
+    "file:///",
+    "file:///#L3",
   ])("does not treat %s as a file", (href) => {
     expect(parseMarkdownFileLink(href)).toBeNull();
   });

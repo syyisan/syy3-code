@@ -73,7 +73,11 @@ export function ThreadDetailsCard({
     const panels = useRightPanelStore.getState();
     panels.setThreadPanelOpen(threadRef, "popover", false);
     panels.setThreadPanelOpen(threadRef, "inline", true);
-  }, [mode, popoverOpen, threadRef]);
+    // The popover took focus when it opened, and its content has just left the page.
+    const active = ownerDocument.activeElement;
+    if (!active || active === ownerDocument.body || active.closest('[data-slot="popover-popup"]'))
+      requestWorkspaceFocus({ area: "details" }, ownerDocument);
+  }, [mode, popoverOpen, threadRef, ownerDocument]);
   const [contentElement, setContentElement] = useState<HTMLDivElement | null>(null);
   const { environmentId, threadId } = threadRef;
   // Re-measures when the density or measurement key changes, so each density's
@@ -185,6 +189,8 @@ export function ThreadDetailsCard({
           requestWorkspaceFocus({ area: "details" }, ownerDocument);
           return false;
         }}
+        // The card stays on screen when it turns inline, so focus stays in it.
+        finalFocus={mode === "popover" ? undefined : false}
         anchor={anchor}
         align="end"
         // Account for the find panel's 8px card padding.

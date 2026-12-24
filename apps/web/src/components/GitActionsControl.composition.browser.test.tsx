@@ -14,6 +14,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
+import { CommitDialogDraftsContext, createCommitDialogDrafts } from "./commitDialogDrafts";
 import { GitActionsControl, PublishRepositoryDialog } from "./GitActionsControl";
 
 const publish = vi.hoisted(() => ({ run: vi.fn() }));
@@ -179,6 +180,109 @@ it("keeps edits to a retry selection when branch status arrives after the failur
   await expect
     .element(page.getByRole("checkbox", { name: "Include also-later.txt" }))
     .not.toBeChecked();
+});
+
+const twoFileStatus: VcsStatusResult = {
+  isRepo: true,
+  hasPrimaryRemote: false,
+  isDefaultRef: false,
+  refName: "feature",
+  hasWorkingTreeChanges: true,
+  workingTree: {
+    files: ["include.txt", "later.txt"].map((path) => ({ path, insertions: 1, deletions: 0 })),
+    insertions: 2,
+    deletions: 0,
+  },
+  hasUpstream: false,
+  aheadCount: 0,
+  behindCount: 0,
+  pr: null,
+};
+
+function rowWithDrafts() {
+  const drafts = createCommitDialogDrafts();
+  // A new key stands for the details card remounting the row; null, for a closed card.
+  return (row: string | null) => (
+    <CommitDialogDraftsContext value={drafts}>
+      {row === null ? null : (
+        <GitActionsControl
+          key={row}
+          threadRef={{ environmentId: EnvironmentId.make("test"), threadId: ThreadId.make("test") }}
+          target={{ key: "repo", cwd: "/repo", name: "Repo" }}
+          showChanges={false}
+        />
+      )}
+    </CommitDialogDraftsContext>
+  );
+}
+
+async function openCommitFiles() {
+  await page.getByRole("button", { name: "Git action options" }).click();
+  await page.getByRole("menuitem", { name: "Commit", exact: true }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+}
+
+it.each([
+  { outcome: "succeeds", during: null },
+  { outcome: "succeeds", during: "second" },
+  { outcome: "fails", during: null },
+  { outcome: "fails", during: "second" },
+])(
+  "settles the draft when a commit $outcome after its row was replaced by $during",
+  async (test) => {
+    commit.status = twoFileStatus;
+    const finish = Promise.withResolvers<unknown>();
+    commit.run.mockReset();
+    commit.run.mockReturnValue(finish.promise);
+    const ui = rowWithDrafts();
+    await using screen = await render(ui("first"));
+    await openCommitFiles();
+    await page.getByRole("checkbox", { name: "Include later.txt" }).click();
+    const message = page.getByPlaceholder("Leave empty to auto-generate");
+    await message.fill("typed message");
+    await page.getByRole("button", { name: "Commit", exact: true }).click();
+    expect(commit.run).toHaveBeenCalledOnce();
+
+    await screen.rerender(ui(test.during));
+    await act(async () => {
+      finish.resolve(
+        test.outcome === "succeeds"
+          ? AsyncResult.success({
+              action: "commit",
+              branch: { status: "skipped_not_requested" },
+              commit: { status: "created" },
+              push: { status: "skipped_not_requested" },
+              pr: { status: "skipped_not_requested" },
+              toast: { title: "Committed", cta: { kind: "none" } },
+            })
+          : AsyncResult.failure(Cause.fail(new Error("Commit rejected"))),
+      );
+      await finish.promise;
+    });
+    await screen.rerender(ui("second"));
+    await openCommitFiles();
+    const later = page.getByRole("checkbox", { name: "Include later.txt" });
+    if (test.outcome === "succeeds") {
+      await expect.element(later).toBeChecked();
+      await expect.element(message).toHaveValue("");
+    } else {
+      await expect.element(later).not.toBeChecked();
+      await expect.element(message).toHaveValue("typed message");
+    }
+  },
+);
+
+it("drops exclusions when the branch changed while the row was gone", async () => {
+  commit.status = twoFileStatus;
+  const ui = rowWithDrafts();
+  await using screen = await render(ui("first"));
+  await openCommitFiles();
+  await page.getByRole("checkbox", { name: "Include later.txt" }).click();
+  await screen.rerender(ui(null));
+  commit.status = { ...twoFileStatus, refName: "other" };
+  await screen.rerender(ui("second"));
+  await openCommitFiles();
+  await expect.element(page.getByRole("checkbox", { name: "Include later.txt" })).toBeChecked();
 });
 
 it("includes or excludes a file from its row while editing the commit selection", async () => {

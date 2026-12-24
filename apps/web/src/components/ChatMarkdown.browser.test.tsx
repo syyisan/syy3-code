@@ -122,6 +122,12 @@ vi.mock(import("../state/filesystem"), async (original) => {
         : actual.useFilesystemReadAccess(environmentId)) as never,
   };
 });
+const localEnvironmentId = vi.hoisted(() => "local-environment" as EnvironmentId);
+vi.mock(import("../state/primaryEnvironment"), async (original) => ({
+  ...(await original()),
+  readLocalEnvironmentId: () => localEnvironmentId,
+  isKnownEnvironment: (environmentId) => environmentId === "known-environment",
+}));
 const contextMenuChoice = vi.hoisted(() => ({ value: null as string | null }));
 vi.mock(import("../localApi"), async (original) => {
   const actual = await original();
@@ -344,6 +350,25 @@ it("treats a thread link on the app's own origin as a thread, not a web page", a
     (anchor) => anchor.textContent,
   );
   expect(webLinks).toEqual(["Elsewhere"]);
+});
+
+it("keeps another machine's localhost link a web page unless it names a known environment", async () => {
+  setup();
+  const text = `[Page](${window.location.origin}/users/42) [Thread](${window.location.origin}/env-1/thread-1) [Known](${window.location.origin}/known-environment/thread-1)`;
+  const webLinks = (root: Element) =>
+    [...root.querySelectorAll("a[target=_blank]")].map((anchor) => anchor.textContent);
+
+  await using remote = await render(
+    <ChatMarkdown cwd={undefined} environmentId={EnvironmentId.make("remote")} text={text} />,
+  );
+  await expect.element(remote.getByText("Page")).toBeVisible();
+  expect(webLinks(remote.container)).toEqual(["Page", "Thread"]);
+
+  await using local = await render(
+    <ChatMarkdown cwd={undefined} environmentId={localEnvironmentId} text={text} />,
+  );
+  await expect.element(local.getByText("Thread")).toBeVisible();
+  expect(webLinks(local.container)).toEqual([]);
 });
 
 it("loads the <picture> source for the current theme through the image route", async () => {

@@ -28,7 +28,18 @@ import type {
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
-import { memo, useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import {
+  memo,
+  use,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
+  useSyncExternalStore,
+  useRef,
+  useState,
+} from "react";
+import { CommitDialogDraftsContext, createCommitDialogDrafts } from "./commitDialogDrafts";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { useNowSecond } from "../hooks/useNowSecond";
 import { flushSync } from "react-dom";
@@ -1010,10 +1021,11 @@ export const GitActionsControl = memo(function GitActionsControl(props: GitActio
     props.target?.key ?? null,
     props.target?.cwd ?? null,
   ]);
-  return <CheckoutGitActionsControl key={checkoutKey} {...props} />;
+  return <CheckoutGitActionsControl key={checkoutKey} checkoutKey={checkoutKey} {...props} />;
 });
 
 function CheckoutGitActionsControl({
+  checkoutKey,
   target,
   threadRef: activeThreadRef,
   owner,
@@ -1025,7 +1037,7 @@ function CheckoutGitActionsControl({
   showChanges = true,
   onOpenChanges,
   workspaceMutationId = null,
-}: GitActionsControlProps) {
+}: GitActionsControlProps & { checkoutKey: string }) {
   const gt = useGT();
   const formatDiffTotal = useDiffTotalFormat();
   const messages = useMessages();
@@ -1050,13 +1062,28 @@ function CheckoutGitActionsControl({
   );
   const threadToastData = activeThreadRef ? { threadRef: activeThreadRef } : undefined;
   const canCreateFeatureBranch = canWriteSourceControl && (branchFollower?.canFollow() ?? true);
-  const [isCommitDialogOpen, setIsCommitDialogOpen] = useState(false);
-  const [dialogCommitMessage, setDialogCommitMessage] = useState("");
-  const [excludedFiles, setExcludedFiles] = useState<ReadonlySet<string>>(new Set());
-  const [featureCommitSelection, setFeatureCommitSelection] = useState<{
-    readonly createdBranch: string | null;
-  } | null>(null);
-  const [isEditingFiles, setIsEditingFiles] = useState(false);
+  const sharedDrafts = use(CommitDialogDraftsContext);
+  const [ownDrafts] = useState(createCommitDialogDrafts);
+  const drafts = sharedDrafts ?? ownDrafts;
+  const draft = useSyncExternalStore(drafts.subscribe, () => drafts.read(checkoutKey));
+  const updateDraft = (change: Parameters<typeof drafts.update>[1]) =>
+    drafts.update(checkoutKey, change);
+  const discardDraft = () =>
+    updateDraft(() => ({
+      open: false,
+      message: "",
+      excludedFiles: new Set(),
+      editingFiles: false,
+    }));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the drafts' owner whether a row still shows this checkout's dialog
+  useLayoutEffect(() => drafts.mountRow(checkoutKey), [drafts, checkoutKey]);
+  const {
+    open: isCommitDialogOpen,
+    message: dialogCommitMessage,
+    excludedFiles,
+    editingFiles: isEditingFiles,
+    featureCommit,
+  } = draft;
   const [isPublishDialogOpen, setIsPublishDialogOpen] = useState(false);
   const [inlineSuccess, setInlineSuccess] = useState<InlineGitActionSuccess | null>(null);
   const [pendingDefaultBranchAction, setPendingDefaultBranchAction] =
@@ -1126,19 +1153,21 @@ function CheckoutGitActionsControl({
       : gt("vs {ref}", { ref: resolvedChangesTotals.baseRef })
     : null;
 
-  const [selectionBranch, setSelectionBranch] = useState(gitStatusForActions?.refName ?? null);
+  const statusBranch = gitStatusForActions?.refName;
   // Status can announce the checkout before the commit action reports its outcome.
-  if (
-    gitStatusForActions &&
-    selectionBranch !== gitStatusForActions.refName &&
-    featureCommitSelection?.createdBranch !== null
-  ) {
-    setSelectionBranch(gitStatusForActions.refName);
-    setFeatureCommitSelection(null);
-    if (featureCommitSelection?.createdBranch !== gitStatusForActions.refName) {
-      setExcludedFiles(new Set());
-    }
-  }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the drafts' owner outlives this row, so exclusions from a branch left meanwhile are dropped there
+  useLayoutEffect(() => {
+    if (statusBranch === undefined) return;
+    if (drafts.read(checkoutKey).branch === statusBranch || featureCommit?.createdBranch === null)
+      return;
+    drafts.update(checkoutKey, (current) => ({
+      branch: statusBranch,
+      featureCommit: null,
+      ...(featureCommit?.createdBranch === statusBranch
+        ? { excludedFiles: current.excludedFiles }
+        : { excludedFiles: new Set<string>() }),
+    }));
+  }, [drafts, checkoutKey, statusBranch, featureCommit]);
   const allFiles = gitStatusForActions?.workingTree.files ?? [];
   // Changed-file paths are repository-relative, so they must resolve against
   // the worktree root from the same status snapshot, not the project cwd.
@@ -1272,7 +1301,7 @@ function CheckoutGitActionsControl({
     const submittedSelection =
       action === "commit" && featureBranch && filePaths ? { createdBranch: null } : null;
     let createdBranch: string | undefined;
-    if (submittedSelection) setFeatureCommitSelection(submittedSelection);
+    if (submittedSelection) updateDraft(() => ({ featureCommit: submittedSelection }));
 
     const result = await runImmediateGitAction.run({
       actionId,
@@ -1289,12 +1318,10 @@ function CheckoutGitActionsControl({
     });
 
     if (submittedSelection) {
-      setFeatureCommitSelection((current) =>
-        current === submittedSelection
-          ? createdBranch === undefined
-            ? null
-            : { createdBranch }
-          : current,
+      updateDraft((current) =>
+        current.featureCommit === submittedSelection
+          ? { featureCommit: createdBranch === undefined ? null : { createdBranch } }
+          : {},
       );
     }
 
@@ -1319,7 +1346,9 @@ function CheckoutGitActionsControl({
 
     const actionResult = result.value;
     if (actionResult.commit.status === "created") {
-      setExcludedFiles((current) => (current === excludedFiles ? new Set() : current));
+      updateDraft((current) =>
+        current.excludedFiles === excludedFiles ? { excludedFiles: new Set() } : {},
+      );
     }
     const branchUpdate = resolveThreadBranchUpdate(actionResult);
     if (branchUpdate) branchFollower?.follow(branchUpdate.branch);
@@ -1358,9 +1387,7 @@ function CheckoutGitActionsControl({
     if (!isCommitDialogOpen) return;
     const commitMessage = dialogCommitMessage.trim();
 
-    setIsCommitDialogOpen(false);
-    setDialogCommitMessage("");
-    setIsEditingFiles(false);
+    updateDraft(() => ({ open: false, message: "", editingFiles: false }));
 
     const committed = await runGitActionWithToast({
       action: "commit",
@@ -1371,7 +1398,7 @@ function CheckoutGitActionsControl({
     });
     if (!committed && commitMessage) {
       // Keep a typed message for the retry unless the user already started a new one.
-      setDialogCommitMessage((current) => current || commitMessage);
+      updateDraft((current) => ({ message: current.message || commitMessage }));
     }
   };
 
@@ -1445,8 +1472,7 @@ function CheckoutGitActionsControl({
       void runGitActionWithToast({ action: "create_pr" });
       return;
     }
-    setIsEditingFiles(false);
-    setIsCommitDialogOpen(true);
+    updateDraft(() => ({ open: true, editingFiles: false }));
   };
 
   const openChangedFileInEditor = (filePath: string) => {
@@ -1836,12 +1862,7 @@ function CheckoutGitActionsControl({
       <Dialog
         open={isCommitDialogOpen}
         onOpenChange={(open) => {
-          if (!open) {
-            setIsCommitDialogOpen(false);
-            setDialogCommitMessage("");
-            setExcludedFiles(new Set());
-            setIsEditingFiles(false);
-          }
+          if (!open) discardDraft();
         }}
       >
         <DialogPopup>
@@ -1879,9 +1900,9 @@ function CheckoutGitActionsControl({
                         checked={allSelected}
                         indeterminate={!allSelected && !noneSelected}
                         onCheckedChange={() => {
-                          setExcludedFiles(
-                            allSelected ? new Set(allFiles.map((f) => f.path)) : new Set(),
-                          );
+                          updateDraft(() => ({
+                            excludedFiles: new Set(allSelected ? allFiles.map((f) => f.path) : []),
+                          }));
                         }}
                       />
                     )}
@@ -1901,7 +1922,9 @@ function CheckoutGitActionsControl({
                     <Button
                       variant="ghost"
                       size="xs"
-                      onClick={() => setIsEditingFiles((prev) => !prev)}
+                      onClick={() =>
+                        updateDraft((current) => ({ editingFiles: !current.editingFiles }))
+                      }
                     >
                       {isEditingFiles ? (
                         <T context="button, finish editing the file list">Done</T>
@@ -1923,14 +1946,14 @@ function CheckoutGitActionsControl({
                           {allFiles.map((file) => {
                             const isExcluded = excludedFiles.has(file.path);
                             const toggleExcluded = () => {
-                              setExcludedFiles((prev) => {
-                                const next = new Set(prev);
+                              updateDraft((current) => {
+                                const next = new Set(current.excludedFiles);
                                 if (next.has(file.path)) {
                                   next.delete(file.path);
                                 } else {
                                   next.add(file.path);
                                 }
-                                return next;
+                                return { excludedFiles: next };
                               });
                             };
                             return (
@@ -2029,23 +2052,17 @@ function CheckoutGitActionsControl({
               </p>
               <Textarea
                 value={dialogCommitMessage}
-                onChange={(event) => setDialogCommitMessage(event.target.value)}
+                onChange={(event) => {
+                  const message = event.target.value;
+                  updateDraft(() => ({ message }));
+                }}
                 placeholder={gt("Leave empty to auto-generate")}
                 size="sm"
               />
             </div>
           </DialogPanel>
           <DialogFooter variant="bare">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setIsCommitDialogOpen(false);
-                setDialogCommitMessage("");
-                setExcludedFiles(new Set());
-                setIsEditingFiles(false);
-              }}
-            >
+            <Button variant="outline" size="sm" onClick={discardDraft}>
               <T>Cancel</T>
             </Button>
             <Button

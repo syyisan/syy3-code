@@ -1,4 +1,5 @@
 import type { Editor, EditorEvents } from "@tiptap/core";
+import type { Node } from "@tiptap/pm/model";
 import { Selection } from "@tiptap/pm/state";
 import {
   flatToMarkdown,
@@ -17,6 +18,47 @@ import { markAsClipboardEdit } from "../composer-undo-grouping";
 
 const INSERTION_ORDER_META = "composerAttachmentInsertionOrder";
 let nextInsertionOrder = 0;
+
+/**
+ * Where a paste over `start` to `end` lands after a rewrite of the draft, or null when the text
+ * around it changed. A selection whose text changed shrinks to its start, so the paste adds to
+ * the new text instead of replacing it.
+ */
+function rangeAfterRewrite(
+  before: Node,
+  after: Node,
+  start: number,
+  end: number,
+): { from: number; to: number } | null {
+  const from = serializeEditorDoc(before);
+  const to = serializeEditorDoc(after);
+  const startOffset = flatToMarkdown(from, pmToFlat(from, start));
+  const endOffset = flatToMarkdown(from, pmToFlat(from, end));
+  const shared = Math.min(from.value.length, to.value.length);
+  let prefix = 0;
+  while (prefix < shared && from.value[prefix] === to.value[prefix]) prefix += 1;
+  let suffix = 0;
+  while (
+    suffix < shared - prefix &&
+    from.value[from.value.length - 1 - suffix] === to.value[to.value.length - 1 - suffix]
+  )
+    suffix += 1;
+  const carry = (offset: number) =>
+    offset <= prefix
+      ? offset
+      : offset >= from.value.length - suffix
+        ? offset + to.value.length - from.value.length
+        : null;
+  const keptStart = carry(startOffset);
+  if (keptStart === null) return null;
+  const keptEnd = carry(endOffset);
+  const unchanged =
+    keptEnd !== null &&
+    to.value.slice(keptStart, keptEnd) === from.value.slice(startOffset, endOffset);
+  const position = (offset: number) => flatToPm(to, markdownToFlat(to, offset));
+  const keptFrom = position(keptStart);
+  return { from: keptFrom, to: unchanged ? Math.max(keptFrom, position(keptEnd)) : keptFrom };
+}
 
 export function captureComposerAttachmentInsertion(editor: Editor, readDraftKey: () => string) {
   const order = nextInsertionOrder++;
@@ -54,9 +96,17 @@ export function captureComposerAttachmentInsertion(editor: Editor, readDraftKey:
         from = to = insertion.end;
         continue;
       }
-      // A replacement spanning the paste point (such as a controlled setContent) leaves no
-      // position to keep, so the caller falls back to the current caret.
-      lost ||= start.deletedAcross || end.deletedAcross;
+      // A controlled setContent replaces the whole document even for a small edit, such as an
+      // added transcript. When the text around the paste point itself is gone, the caller falls
+      // back to the current caret.
+      if (start.deletedAcross || end.deletedAcross) {
+        const kept = rangeAfterRewrite(tr.before, tr.doc, from, to);
+        if (kept === null) lost = true;
+        else {
+          ({ from, to } = kept);
+          continue;
+        }
+      }
       from = start.pos;
       to = start.deletedAfter || end.deletedBefore ? from : end.pos;
     }

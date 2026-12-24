@@ -13963,5 +13963,7 @@
     },
     " no puede crear códigos de emparejamiento."
   ],
-  "906ff163a619191c": "Usar un código de emparejamiento en su lugar"
+  "906ff163a619191c": "Usar un código de emparejamiento en su lugar",
+  "1f215f3a4f65e4ac": "Entrada de voz detenida",
+  "35dcb68ee66168d6": "La grabación se descartó porque su campo de texto se cerró o dejó de estar disponible."
 }
