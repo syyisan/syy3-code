@@ -121,6 +121,7 @@ import {
 } from "@t3tools/client-runtime/state/project-grouping";
 import {
   buildSidebarProjectPickerEntries,
+  hidesSidebarEnvironment,
   projectGroupsSpanEnvironments,
   resolveSidebarProjectScopeKeys,
   filterSidebarProjectScopeKeysByEnvironment,
@@ -128,7 +129,7 @@ import {
   getSidebarProjectSettingsKey,
   type SidebarProjectSnapshot,
 } from "../sidebarProjectGrouping";
-import { resolveProjectExpanded, useUiStateStore } from "../uiStateStore";
+import { resolveProjectExpanded, resolveProjectMove, useUiStateStore } from "../uiStateStore";
 import {
   getThreadKeysToDeselectAfterDelete,
   useThreadSelectionStore,
@@ -140,7 +141,7 @@ import {
 } from "../hooks/useThreadActions";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
-import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
+import { useSidebarProjectGroupsBuilder } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { openAddProjectDialog } from "./AddProjectDialog";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
@@ -223,6 +224,7 @@ import {
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
   shouldNavigateAfterThreadPark,
+  countHiddenThreadsNeedingUser,
   sidebarListItemId,
   sidebarThreadKeyAtY,
   sortInboxThreadsByReturn,
@@ -967,7 +969,8 @@ function useSidebarLookups(excludedEnvironmentIds: ReadonlySet<EnvironmentId>) {
   const environments = useEnvironmentIdentities();
   const serverConfigs = useServerConfigEnvironmentIds();
   const providerEntriesByEnvironment = useAtomValue(sidebarProviderEntriesAtom);
-  const projectGroups = useSidebarProjectGroups(excludedEnvironmentIds);
+  const buildProjectGroups = useSidebarProjectGroupsBuilder();
+  const projectGroups = buildProjectGroups(excludedEnvironmentIds);
   const environmentLabelById = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
@@ -1003,6 +1006,7 @@ function useSidebarLookups(excludedEnvironmentIds: ReadonlySet<EnvironmentId>) {
     projects,
     serverConfigs,
     projectGroups,
+    buildProjectGroups,
     environmentLabelById,
     providerEntriesByEnvironment,
     projectByKey,
@@ -1065,6 +1069,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projects,
     serverConfigs,
     projectGroups,
+    buildProjectGroups,
     environmentLabelById,
     providerEntriesByEnvironment,
     projectByKey,
@@ -1331,6 +1336,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : [...persistedProjectScopeKeys, key],
     ),
   );
+  const isEnvironmentFiltered = hidesSidebarEnvironment(environments, excludedEnvironmentIds);
   // The widened scope outlives the reveal, so it is written back to the persisted
   // scope. Route changes arrive from history, links and the palette, and only this
   // component holds the project groups that decide a widening, so no single
@@ -1389,13 +1395,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : projectGroups.find((group) => group.projectKey === draggedProjectKey);
   const dropProject = useStableCallback((target: SidebarProjectSnapshot) => {
     if (!draggedProject) return;
-    useUiStateStore
-      .getState()
-      .reorderProjects(
-        projectGroups,
-        projectGroups.indexOf(draggedProject),
-        projectGroups.indexOf(target),
-      );
+    const allGroups = buildProjectGroups();
+    const move = resolveProjectMove(allGroups, projectGroups, draggedProject, target);
+    if (move) useUiStateStore.getState().reorderProjects(allGroups, move.from, move.to);
     setDraggedProjectKey(null);
   });
   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
@@ -3468,10 +3470,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       )
     : null;
 
+  const hiddenNeedingUser = countHiddenThreadsNeedingUser({
+    threads,
+    excludedEnvironmentIds,
+    delegatedUnderParent,
+    now: snoozeNow,
+  });
   const viewed = newThreadContext.activeThread ?? newThreadContext.activeDraftThread;
-  const hasEnvironmentFilter = excludedEnvironmentIds.size > 0;
   const canReuseCurrentProject = shouldCreateNewThreadInCurrentProject(
-    hasEnvironmentFilter,
+    isEnvironmentFiltered,
     scopeGroups.length,
     projectGroups.length,
   );
@@ -3479,7 +3486,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
       shiftKey: event?.shiftKey ?? false,
       scopedProjectGroups:
-        hasEnvironmentFilter && scopeGroups.length === 1
+        isEnvironmentFiltered && scopeGroups.length === 1
           ? scopeGroups
           : boringSidebarEnabled
             ? []
@@ -3526,6 +3533,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 <SidebarProjectScopeMenu
                   environments={environments}
                   excludedEnvironmentIds={excludedEnvironmentIds}
+                  hiddenNeedingUser={hiddenNeedingUser}
                   onChangeEnvironmentFilter={changeEnvironmentFilter}
                   scopeGroups={scopeGroups}
                   scopedProjectGroups={scopedProjectGroups}
@@ -3685,7 +3693,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     <T>Show all projects</T>
                   </button>
                 </>
-              ) : hasEnvironmentFilter ? (
+              ) : isEnvironmentFiltered ? (
                 <>
                   <span>
                     <T>No threads in the selected environments</T>

@@ -18,7 +18,7 @@ import {
 import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
 import { useProjectPin } from "~/hooks/useProjectGroupUpdate";
 import { shortcutLabelForCommand } from "~/keybindings";
-import type { SidebarProjectSnapshot } from "~/sidebarProjectGrouping";
+import { hidesSidebarEnvironment, type SidebarProjectSnapshot } from "~/sidebarProjectGrouping";
 import { textDirection } from "~/textDirection";
 import { SidebarEnvironmentFilter } from "./SidebarEnvironmentFilter";
 import { ProjectRowActions } from "../ProjectComboboxRow";
@@ -68,6 +68,8 @@ function ProjectScopeRowIcon(props: {
 export interface SidebarProjectScopeMenuProps {
   readonly environments: readonly { environmentId: EnvironmentId; label: string }[];
   readonly excludedEnvironmentIds: ReadonlySet<EnvironmentId>;
+  /** Threads in hidden environments that wait for the user. */
+  readonly hiddenNeedingUser: number;
   readonly onChangeEnvironmentFilter: (next: ReadonlySet<EnvironmentId>) => void;
   readonly scopeGroups: readonly SidebarProjectSnapshot[];
   readonly scopedProjectGroups: readonly SidebarProjectSnapshot[];
@@ -89,6 +91,7 @@ export interface SidebarProjectScopeMenuProps {
 export function SidebarProjectScopeMenu({
   environments,
   excludedEnvironmentIds,
+  hiddenNeedingUser,
   onChangeEnvironmentFilter,
   scopeGroups,
   scopedProjectGroups,
@@ -106,7 +109,7 @@ export function SidebarProjectScopeMenu({
   const selected = environments.filter(
     (environment) => !excludedEnvironmentIds.has(environment.environmentId),
   );
-  const filtered = selected.length < environments.length;
+  const filtered = hidesSidebarEnvironment(environments, excludedEnvironmentIds);
   const showEnvironmentFilter = environments.length > 1 || filtered;
   const environmentLabel = !filtered
     ? gt("All environments")
@@ -270,7 +273,13 @@ export function SidebarProjectScopeMenu({
               filtered
                 ? gt("{projects} · {environments}", {
                     projects: projectLabel,
-                    environments: environmentLabel,
+                    environments:
+                      hiddenNeedingUser > 0
+                        ? gt(
+                            "{environments} · {count, plural, one {{count} hidden thread needs you} other {{count} hidden threads need you}}",
+                            { environments: environmentLabel, count: hiddenNeedingUser },
+                          )
+                        : environmentLabel,
                   })
                 : projectLabel
             }
@@ -308,7 +317,14 @@ export function SidebarProjectScopeMenu({
         ) : (
           <ListFilterIcon className="size-4" />
         )}
-        {filtered ? (
+        {filtered && hiddenNeedingUser > 0 ? (
+          <span
+            aria-hidden
+            className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-warning px-0.5 text-3xs font-semibold tabular-nums text-black ring-2 ring-sidebar"
+          >
+            {hiddenNeedingUser > 9 ? "9+" : hiddenNeedingUser}
+          </span>
+        ) : filtered ? (
           <span
             aria-hidden
             className="absolute top-1 right-1 size-1.5 rounded-full bg-warning ring-2 ring-sidebar"

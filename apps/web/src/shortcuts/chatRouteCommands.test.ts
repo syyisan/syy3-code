@@ -13,6 +13,7 @@ import * as threadActions from "../lib/chatThreadActions";
 import * as previewFocus from "../lib/previewFocus";
 import { useRightPanelStore } from "../rightPanelStore";
 import * as entities from "../state/entities";
+import { environmentSummaries } from "../state/presentation";
 import * as projectsState from "../state/projects";
 import * as session from "../state/session";
 import { useUiStateStore } from "../uiStateStore";
@@ -126,11 +127,23 @@ describe("new thread commands", () => {
       sidebarProjectScopeKeys: [],
       sidebarExcludedEnvironmentIds: [EnvironmentId.make("local")],
     });
+    using identities = vi.spyOn(environmentSummaries, "identitiesAtom", "get");
+    const studio = { environmentId: remote.environmentId, label: "Studio" };
+    const local = { environmentId: EnvironmentId.make("local"), label: "Laptop" };
+    identities.mockReturnValue(Atom.make([local, studio]));
     start();
     expect(handleNewThread).toHaveBeenLastCalledWith({
       environmentId: "studio",
       projectId: "remote",
     });
+
+    // An environment that is gone hides nothing, so its leftover id is no filter.
+    handleNewThread.mockClear();
+    identities.mockReturnValue(Atom.make([studio]));
+    using startLocal = vi.spyOn(threadActions, "startNewThreadFromContext").mockResolvedValue(true);
+    start();
+    expect(handleNewThread).not.toHaveBeenCalled();
+    expect(startLocal).toHaveBeenCalledOnce();
   });
 });
 

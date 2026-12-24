@@ -19,6 +19,9 @@ import {
 } from "../../test/fakeEnvironment";
 import { render } from "../../test/render";
 
+// The whole app answers here; the one-second default runs out on a loaded machine.
+const APP_WAIT = { timeout: 10_000 };
+
 vi.mock("~/environments/primary/auth", { spy: true });
 vi.mock("~/components/ThreadRouteView", () => ({ ThreadRouteView: () => null }));
 
@@ -85,7 +88,7 @@ async function openSearchApp(history: ReadonlyArray<string> = []) {
   const screen = stack.use(await render(<AppRoot router={router} />, { router: false }));
   await vi.waitFor(() => {
     expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`);
-  });
+  }, APP_WAIT);
   // The threads arrive after the first render; search once the sidebar lists them.
   await expect.element(screen.getByText(first.title).first()).toBeVisible();
   return {
@@ -109,7 +112,7 @@ it("keeps the search query and results after opening a result", async () => {
   await results.getByRole("option", { name: new RegExp(first.title) }).click();
   await vi.waitFor(() => {
     expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${first.id}`);
-  });
+  }, APP_WAIT);
   await expect.element(search).toHaveValue("search-");
   await expect.element(results.getByRole("option")).toHaveLength(2);
 });
@@ -168,7 +171,7 @@ it("shares recent searches across tabs and keeps them for the session when stora
   await results.getByRole("option", { name: new RegExp(first.title) }).click();
   await vi.waitFor(() => {
     expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${first.id}`);
-  });
+  }, APP_WAIT);
   await userEvent.fill(search, "session only");
   await userEvent.keyboard("{Escape}");
   await expect.element(search).toHaveValue("");

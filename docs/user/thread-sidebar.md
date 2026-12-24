@@ -23,6 +23,7 @@ the same menu, or use its reset button to show them all.
 
 On web and desktop, open **Projects** beside Search. With more than one environment, expand
 **All environments** and uncheck the ones to hide. Their drafts and search results are hidden too.
+If a hidden thread needs your approval or answer, the filter button shows how many are waiting.
 Check **All environments** to show everything again.
 
 syy3code remembers the choice on this device, and new environments appear by default. If you hide

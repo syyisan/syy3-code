@@ -145,6 +145,14 @@ export function filterSidebarProjectScopeKeysByEnvironment(input: {
   );
 }
 
+/** Whether a filter hides a known environment; a removed one leaves its id behind. */
+export function hidesSidebarEnvironment(
+  environments: readonly { readonly environmentId: EnvironmentId }[],
+  excludedEnvironmentIds: ReadonlySet<EnvironmentId>,
+): boolean {
+  return environments.some(({ environmentId }) => excludedEnvironmentIds.has(environmentId));
+}
+
 export function buildPhysicalToLogicalProjectKeyMap(input: {
   projects: ReadonlyArray<Project>;
   settings: ProjectGroupingSettings;
