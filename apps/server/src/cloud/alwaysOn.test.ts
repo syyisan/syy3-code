@@ -17,7 +17,8 @@ import {
 
 const SLOT = 5 * 60_000;
 const DAY = 288;
-const NOW_SLOT = 600_000;
+// 2026-08-01.
+const NOW_SLOT = Date.UTC(2026, 7, 1) / SLOT;
 const NOW = NOW_SLOT * SLOT;
 
 /** A history that answered `answered[n]` slots in the day that ended `n` days before this slot. */
@@ -41,19 +42,44 @@ describe("classifyAlwaysOn", () => {
     expect(classifyAlwaysOn(history(answered), NOW)).toBe(expected);
   });
 
-  it("builds a history that classifies from recorded checks", () => {
+  const at = (days: number) => NOW + days * DAY * SLOT;
+  /** Two days and one check, every five minutes. */
+  const twoDays = () => {
     let recorded: UptimeHistory | null = null;
-    // Two days and one check, every five minutes, then asleep for a day.
-    for (let slot = 0; slot <= DAY * 2; slot++) recorded = recordUptime(recorded, slot * SLOT);
-    const awake = recorded!;
-    expect(recordUptime(awake, DAY * 2 * SLOT + 1)).toBe(awake);
+    for (let slot = 0; slot <= DAY * 2; slot++)
+      recorded = recordUptime(recorded, NOW + slot * SLOT);
+    return recorded!;
+  };
+
+  it("builds a history that classifies from recorded checks", () => {
+    const awake = twoDays();
+    expect(recordUptime(awake, at(2) + 1)).toBe(awake);
     // The slot whose check may still be running does not count.
-    expect(classifyAlwaysOn(awake, (DAY * 2 - 1) * SLOT)).toBeUndefined();
-    expect(classifyAlwaysOn(awake, DAY * 2 * SLOT)).toBe(true);
-    expect(classifyAlwaysOn(awake, DAY * 3 * SLOT)).toBe(true);
-    expect(classifyAlwaysOn(awake, DAY * 4 * SLOT)).toBe(false);
+    expect(classifyAlwaysOn(awake, at(2) - SLOT)).toBeUndefined();
+    expect(classifyAlwaysOn(awake, at(2))).toBe(true);
+    expect(classifyAlwaysOn(awake, at(3))).toBe(true);
+    expect(classifyAlwaysOn(awake, at(4))).toBe(false);
     // Slots older than three days are dropped.
-    expect(recordUptime(awake, DAY * 6 * SLOT).slots).toEqual([DAY * 6]);
+    expect(recordUptime(awake, at(6))?.slots).toEqual([NOW_SLOT + DAY * 6]);
+  });
+
+  it("starts over when the clock comes back from the future", () => {
+    const ahead = recordUptime(twoDays(), at(30));
+    const back = recordUptime(ahead, at(2) + SLOT)!;
+    expect(back).toEqual({ since: NOW_SLOT + DAY * 2 + 1, slots: [NOW_SLOT + DAY * 2 + 1] });
+    expect(classifyAlwaysOn(back, at(2) + SLOT)).toBeUndefined();
+  });
+
+  it("keeps its history over a small clock correction", () => {
+    const corrected = recordUptime(twoDays(), at(2) - 12 * SLOT)!;
+    expect(corrected.since).toBe(NOW_SLOT);
+    expect(corrected.slots).toHaveLength(DAY * 2 - 12 + 1);
+  });
+
+  it("records nothing while the clock is not set", () => {
+    const awake = twoDays();
+    expect(recordUptime(null, SLOT)).toBeNull();
+    expect(recordUptime(awake, SLOT)).toBe(awake);
   });
 });
 
@@ -84,6 +110,7 @@ describe("layerUptimeRecorder", () => {
   it.effect("measures a running server without T3 Connect, across a restart and a sleep", () =>
     Effect.gen(function* () {
       const { secrets, recorder } = makeSecrets();
+      yield* TestClock.setTime(NOW);
       const run = Effect.fnUntraced(function* (hours: number) {
         yield* Effect.scoped(
           Layer.build(recorder).pipe(Effect.andThen(TestClock.adjust(`${hours} hours`))),
@@ -104,6 +131,7 @@ describe("layerUptimeRecorder", () => {
   it.effect("records nothing on a standby server until it takes over", () =>
     Effect.gen(function* () {
       const { writes, recorder } = makeSecrets();
+      yield* TestClock.setTime(NOW);
       const activated = yield* Deferred.make<void>();
       yield* Layer.build(recorder).pipe(
         Effect.provideService(ServerActivation, Deferred.await(activated)),

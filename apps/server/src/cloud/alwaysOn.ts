@@ -18,6 +18,12 @@ const HISTORY_DAYS = 3;
 // 22 of 24 hours. A portable machine rarely stays awake that long; a restart or an update fits.
 const ALWAYS_ON_SLOTS_PER_DAY = 264;
 
+// A small step back is an ordinary clock correction. A larger one means the slots were dated by
+// a wrong clock, and the days they replaced are gone.
+const MAX_CLOCK_STEP_BACK_SLOTS = 12;
+// A clock before this feature existed is one that has not been set since the machine started.
+const OLDEST_PLAUSIBLE_MILLIS = Date.UTC(2026, 0, 1);
+
 export const UptimeHistory = Schema.Struct({
   /** The first slot this server measured. Days before it are unknown, not offline. */
   since: Schema.Int,
@@ -28,10 +34,21 @@ export type UptimeHistory = typeof UptimeHistory.Type;
 
 const slotOf = (nowMillis: number) => Math.floor(nowMillis / SLOT_MILLIS);
 
-/** Marks the current slot as answered. Returns `history` itself when it already is. */
-export function recordUptime(history: UptimeHistory | null, nowMillis: number): UptimeHistory {
+/**
+ * Marks the current slot as answered. Returns `history` itself when it already is, or when the
+ * clock cannot be right.
+ */
+export function recordUptime(
+  history: UptimeHistory | null,
+  nowMillis: number,
+): UptimeHistory | null {
+  if (nowMillis < OLDEST_PLAUSIBLE_MILLIS) return history;
   const slot = slotOf(nowMillis);
-  if (history !== null && history.slots.at(-1) === slot) return history;
+  const last = history?.slots.at(-1);
+  if (last === slot) return history;
+  if (last !== undefined && last - slot > MAX_CLOCK_STEP_BACK_SLOTS) {
+    return { since: slot, slots: [slot] };
+  }
   const oldest = slot - SLOTS_PER_DAY * HISTORY_DAYS;
   // A slot after this one comes from a clock that moved back.
   const kept = (history?.slots ?? []).filter((recorded) => recorded >= oldest && recorded < slot);
@@ -76,7 +93,7 @@ const saveUptime = Effect.fn("alwaysOn.saveUptime")(
   function* (secrets: ServerSecretStore.ServerSecretStore["Service"]) {
     const history = Option.getOrNull(yield* readHistory(secrets));
     const next = recordUptime(history, yield* Clock.currentTimeMillis);
-    if (next === history) return;
+    if (next === null || next === history) return;
     yield* secrets.set(UPTIME_HISTORY_SECRET, new TextEncoder().encode(encodeHistory(next)));
   },
   Effect.ignoreCause({ log: true }),
