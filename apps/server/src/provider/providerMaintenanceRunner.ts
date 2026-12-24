@@ -54,6 +54,8 @@ const UPDATE_PROGRESS_MAX_LENGTH = 200;
 const UPDATE_PARTIAL_LINE_MAX_LENGTH = 4_096;
 // New provider work queues behind a waiting update, so one long task must not hold it for minutes.
 const UPDATE_DRAIN_TIMEOUT = Duration.seconds(5);
+// Launchers kill a server that takes 5 seconds to stop, and its sessions need part of that.
+const UPDATE_SHUTDOWN_WAIT = Duration.seconds(2);
 const UPDATE_BUSY_MESSAGE =
   "This provider is still working on another task. Wait for it to finish, then try updating again.";
 
@@ -73,6 +75,18 @@ export interface ProviderMaintenanceRunnerShape {
           readonly provider: ProviderDriverKind;
           readonly instanceId?: ProviderInstanceId | undefined;
           readonly targetVersion?: string | undefined;
+          /**
+           * Read once the update holds its lock, with the version it would install; false drops it
+           * without installing and puts back the update state it replaced.
+           */
+          readonly canStart?:
+            | ((candidateVersion: string | null) => Effect.Effect<boolean>)
+            | undefined;
+          /**
+           * For updates nobody asked for: drops the update, without a failure, while this server's
+           * work or sessions stay open, and does not restart a service other clients can use.
+           */
+          readonly dropIfBusy?: boolean | undefined;
         },
   ) => Effect.Effect<ServerProviderUpdatedPayload, ServerProviderUpdateError>;
 }
@@ -236,8 +250,22 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
 
     // No timeout: killing an installer mid-install leaves the provider half-replaced (npm has moved
     // the old package and its shims aside; `claude update` leaves a truncated binary), and an
-    // installer still running must keep the update's locks until it exits.
-    return yield* collectCommandResult().pipe(Effect.scoped);
+    // installer still running must keep the update's locks until it exits. Only server shutdown
+    // interrupts this; it waits briefly, then leaves the installer running rather than kill it.
+    return yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const running = yield* collectCommandResult().pipe(
+          Effect.scoped,
+          Effect.interruptible,
+          Effect.forkDetach,
+        );
+        return yield* restore(Fiber.join(running)).pipe(
+          Effect.onInterrupt(() =>
+            Fiber.await(running).pipe(Effect.timeoutOption(UPDATE_SHUTDOWN_WAIT)),
+          ),
+        );
+      }),
+    );
   },
 );
 
@@ -266,7 +294,7 @@ function updateLockKey(capabilities: ProviderMaintenanceCapabilities): string | 
   return capabilities.update?.lockKey ?? capabilities.managedUpdate?.lockKey ?? null;
 }
 
-function installationTargetKey(
+export function installationTargetKey(
   provider: ProviderDriverKind,
   capabilities: ProviderMaintenanceCapabilities,
 ): string | null {
@@ -528,6 +556,8 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
         ? defaultInstanceIdForDriver(provider)
         : (target.instanceId ?? defaultInstanceIdForDriver(provider));
     const targetVersion = typeof target === "string" ? undefined : target.targetVersion;
+    const canStart = typeof target === "string" ? undefined : target.canStart;
+    const dropIfBusy = typeof target === "string" ? false : target.dropIfBusy === true;
     const capabilities = yield* providerRegistry.getProviderMaintenanceCapabilitiesForInstance(
       instanceId,
       provider,
@@ -550,6 +580,10 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
         { enabledOnly: true },
       );
     const stateRecipientsRef = yield* Ref.make(yield* siblingsOnInstallation(targetKey));
+    const previousUpdateState =
+      (yield* providerRegistry.getProviders).find(
+        (candidate) => candidate.instanceId === instanceId,
+      )?.updateState ?? null;
 
     const startedAtRef = yield* Ref.make<string | null>(null);
     const settled = yield* Ref.make(false);
@@ -576,7 +610,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
     const runProviderUpdate = Effect.fn("ProviderMaintenanceRunner.runProviderUpdate")(
       function* () {
         // Uninterruptible, so a dropped request cannot leave settled set without the state.
-        const finish = (state: ServerProviderUpdateState) =>
+        const finish = (state: ServerProviderUpdateState | null) =>
           Ref.set(settled, true).pipe(
             Effect.andThen(setUpdateState(state)),
             Effect.map((providers) => ({ providers })),
@@ -684,6 +718,11 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                 }),
               );
             }
+            // The wait for another installer can outlast the reason an automatic update was
+            // started, and a newer release can land after it was chosen.
+            if (canStart && !(yield* canStart(candidateVersion))) {
+              return yield* finish(previousUpdateState);
+            }
 
             if (targetVersion === undefined) {
               const prior = (yield* providerRegistry.getProviders).find(
@@ -723,6 +762,8 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
 
             let postDrainFailure: string | null = null;
             let sessionsStillOpen = 0;
+            // The drain can also outlast the reason an automatic update was started.
+            let drainedOut = false;
             const result = yield* command
               ? setRunningMessage("Waiting for running provider work to finish.").pipe(
                   Effect.andThen(
@@ -767,9 +808,21 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                             return MANAGED_UPDATE_SUCCEEDED;
                           }
                         }
+                        // The latest release can change while the drain runs.
+                        if (
+                          canStart &&
+                          !(yield* canStart((yield* resolveCandidate).candidateVersion))
+                        ) {
+                          drainedOut = true;
+                          return MANAGED_UPDATE_SUCCEEDED;
+                        }
                         // On Windows an idle session's process keeps the binary locked.
                         sessionsStillOpen =
                           yield* providerSessions.releaseIdleInstances(sharingInstances);
+                        if (sessionsStillOpen > 0 && dropIfBusy) {
+                          drainedOut = true;
+                          return MANAGED_UPDATE_SUCCEEDED;
+                        }
                         if (sessionsStillOpen > 0 && fresh.sessionsNeedInstallation) {
                           postDrainFailure = UPDATE_BUSY_MESSAGE;
                           return MANAGED_UPDATE_SUCCEEDED;
@@ -781,7 +834,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                           setRunningMessage,
                         );
                         // Still inside the gate, so no session opens on a service about to restart.
-                        if (commandResult.exitCode === 0) {
+                        // It can end work of another client that T3 cannot see, so an automatic update
+                        // leaves the restart to the person.
+                        if (commandResult.exitCode === 0 && !dropIfBusy) {
                           yield* providerRegistry.finishUpdate(instanceId);
                         }
                         return commandResult;
@@ -790,7 +845,8 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                       {
                         drainTimeout: UPDATE_DRAIN_TIMEOUT,
                         onTimeout: Effect.sync(() => {
-                          postDrainFailure = UPDATE_BUSY_MESSAGE;
+                          if (dropIfBusy) drainedOut = true;
+                          else postDrainFailure = UPDATE_BUSY_MESSAGE;
                           return MANAGED_UPDATE_SUCCEEDED;
                         }),
                       },
@@ -802,6 +858,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                   Effect.andThen(managedUpdate!.run(setRunningMessage)),
                   Effect.as(MANAGED_UPDATE_SUCCEEDED),
                 );
+            if (drainedOut) return yield* finish(previousUpdateState);
             const finishedAt = yield* nowIso;
             if (postDrainFailure !== null) {
               return yield* finish(

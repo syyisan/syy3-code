@@ -22,6 +22,7 @@ import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -31,18 +32,22 @@ import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as TextGenerators from "../textGeneration/TextGenerators.ts";
+import * as ProviderAutoUpdate from "./ProviderAutoUpdate.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import * as ModelManifest from "./ModelManifest.ts";
+import { machineHasWork, workLease } from "./providerMaintenanceCommandCoordinator.ts";
 import * as ProviderMaintenanceRunner from "./providerMaintenanceRunner.ts";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import {
+  createProviderVersionAdvisory,
   enrichProviderSnapshotWithVersionAdvisory,
   makeManualOnlyProviderMaintenanceCapabilities,
   makeProviderMaintenanceCapabilities,
@@ -139,12 +144,13 @@ function mockHandle(result: {
   readonly stderr?: string;
   readonly code?: number;
   readonly exitCode?: Effect.Effect<ChildProcessSpawner.ExitCode>;
+  readonly kill?: () => Effect.Effect<void>;
 }) {
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(1),
     exitCode: result.exitCode ?? Effect.succeed(ChildProcessSpawner.ExitCode(result.code ?? 0)),
     isRunning: Effect.succeed(false),
-    kill: () => Effect.void,
+    kill: result.kill ?? (() => Effect.void),
     unref: Effect.succeed(Effect.void),
     stdin: Sink.drain,
     stdout: Stream.make(encoder.encode(result.stdout ?? "")),
@@ -165,6 +171,7 @@ function layerMockSpawner(
     readonly stderr?: string;
     readonly code?: number;
     readonly exitCode?: Effect.Effect<ChildProcessSpawner.ExitCode>;
+    readonly kill?: () => Effect.Effect<void>;
   },
 ) {
   return Layer.succeed(
@@ -368,6 +375,284 @@ describe("providerMaintenanceRunner", () => {
       ),
     );
   });
+
+  it.effect("auto-updates a day-old release when idle and retries a failure once", () => {
+    const installed: string[] = [];
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const versionAdvisory = createProviderVersionAdvisory({
+        driver: NATIVE_CLI_DRIVER,
+        currentVersion: baseNativeCliProvider.version,
+        latestVersion: "1.0.0",
+        maintenanceCapabilities: lifecycleFor(NATIVE_CLI_DRIVER),
+      });
+      const candidate = { ...baseNativeCliProvider, versionAdvisory };
+      const { registry, providersRef } = yield* makeRegistry([
+        candidate,
+        { ...candidate, instanceId: ProviderInstanceId.make("native_work") },
+        { ...baseProvider, versionAdvisory: { ...versionAdvisory, canUpdate: false } },
+        { ...baseOpenCodeProvider, enabled: false, versionAdvisory },
+        {
+          ...baseProvider,
+          instanceId: ProviderInstanceId.make("broken"),
+          versionAdvisory,
+          compatibilityAdvisory: {
+            status: "supported",
+            latestVersionStatus: "broken",
+            message: null,
+            recommendedVersion: "1.0.0",
+            recommendedRange: null,
+          },
+        },
+      ]);
+      const runner = yield* makeTestRunner(registry);
+      const otherServerBusy = yield* Ref.make(false);
+      // Counts eligibility reads, so work can start at an exact point inside a sweep.
+      const eligibilityReads = yield* Ref.make(0);
+      const busyFromRead = yield* Ref.make(Number.POSITIVE_INFINITY);
+      const machineBusy = Effect.all([
+        Ref.get(otherServerBusy),
+        Ref.getAndUpdate(eligibilityReads, (reads) => reads + 1),
+        Ref.get(busyFromRead),
+      ]).pipe(Effect.map(([busy, read, busyFrom]) => busy || read >= busyFrom));
+      const sweep = ProviderAutoUpdate.sweep(machineBusy).pipe(
+        Effect.provideService(ProviderRegistry.ProviderRegistry, registry),
+        Effect.provideService(ProviderMaintenanceRunner.ProviderMaintenanceRunner, runner),
+      );
+      yield* sweep;
+      yield* settings.updateSettings({ autoUpdateProviders: true });
+      // Seeing the release starts its one-day wait.
+      yield* sweep;
+      yield* TestClock.adjust("1 day");
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES ('run-1', 'thread-1', 1, 'codex', 'waiting', '2026-12-01', '{}')`;
+      yield* sweep;
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'completed'`;
+      yield* settings.updateSettings({ enableProviderUpdateChecks: false });
+      yield* sweep;
+      yield* settings.updateSettings({ enableProviderUpdateChecks: true });
+      yield* Ref.set(otherServerBusy, true);
+      yield* sweep;
+      assert.deepStrictEqual(installed, []);
+
+      yield* Ref.set(otherServerBusy, false);
+      yield* sweep;
+      yield* sweep;
+      assert.deepStrictEqual(installed, ["native-agent"]);
+      assert.strictEqual((yield* registry.getProviders)[1]?.updateState?.status, "failed");
+
+      yield* TestClock.adjust("1 day");
+      // Work starts elsewhere once the retry has taken its lock, after this server's work drains
+      // (the fourth read): the retry is not spent.
+      yield* Ref.set(eligibilityReads, 0);
+      yield* Ref.set(busyFromRead, 3);
+      yield* sweep;
+      assert.deepStrictEqual(installed, ["native-agent"]);
+      assert.strictEqual((yield* registry.getProviders)[0]?.updateState?.status, "failed");
+      yield* Ref.set(busyFromRead, Number.POSITIVE_INFINITY);
+      yield* sweep;
+      assert.deepStrictEqual(installed, ["native-agent", "native-agent"]);
+      yield* TestClock.adjust("1 day");
+      yield* sweep;
+      assert.deepStrictEqual(installed, ["native-agent", "native-agent"]);
+
+      // A newer release waits its own day, and the older release's failure is not its retry.
+      const advise = (latestVersion: string) =>
+        Ref.update(providersRef, (providers) =>
+          providers.map((provider) =>
+            provider.driver === NATIVE_CLI_DRIVER
+              ? {
+                  ...provider,
+                  versionAdvisory: createProviderVersionAdvisory({
+                    driver: NATIVE_CLI_DRIVER,
+                    currentVersion: provider.version,
+                    latestVersion,
+                    maintenanceCapabilities: lifecycleFor(NATIVE_CLI_DRIVER),
+                  }),
+                }
+              : provider,
+          ),
+        );
+      yield* advise("1.1.0");
+      yield* sweep;
+      yield* TestClock.adjust("1 day");
+      yield* sweep;
+      assert.strictEqual(installed.length, 3);
+      yield* TestClock.adjust("1 day");
+      yield* sweep;
+      assert.strictEqual(installed.length, 4);
+      // The older release coming back as the latest starts its day again.
+      yield* advise("1.0.0");
+      yield* TestClock.adjust("1 day");
+      yield* sweep;
+      assert.strictEqual(installed.length, 4);
+
+      const target = { provider: NATIVE_CLI_DRIVER, instanceId: candidate.instanceId };
+      // The installer's version reaches `canStart`, which can refuse a newer release.
+      const offered: Array<string | null> = [];
+      yield* runner.updateProvider({
+        provider: baseProvider.driver,
+        instanceId: baseProvider.instanceId,
+        canStart: (version) => Effect.sync(() => offered.push(version)).pipe(Effect.as(false)),
+      });
+      assert.deepStrictEqual(offered, ["1.0.0"]);
+      // Eligibility lost while this server's work drains still drops the install.
+      const answers = [true, false];
+      yield* runner.updateProvider({
+        provider: baseProvider.driver,
+        instanceId: baseProvider.instanceId,
+        canStart: () => Effect.sync(() => answers.shift() ?? false),
+      });
+      assert.deepStrictEqual(answers, []);
+      yield* runner.updateProvider({ ...target, canStart: () => Effect.succeed(false) });
+      assert.strictEqual(installed.length, 4);
+      assert.strictEqual((yield* registry.getProviders)[0]?.updateState?.status, "failed");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          SqlitePersistence.layerMemory,
+          ServerSettings.ServerSettingsService.layerTest(),
+          ProviderInstallationGate.layer,
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner((command) => {
+            installed.push(command);
+            return { exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)) };
+          }),
+        ),
+      ),
+    );
+  });
+
+  it.effect("a release's one-day wait survives a server restart", () => {
+    const installed: string[] = [];
+    return Effect.gen(function* () {
+      const { registry } = yield* makeRegistry({
+        ...baseNativeCliProvider,
+        versionAdvisory: createProviderVersionAdvisory({
+          driver: NATIVE_CLI_DRIVER,
+          currentVersion: baseNativeCliProvider.version,
+          latestVersion: "1.0.0",
+          maintenanceCapabilities: lifecycleFor(NATIVE_CLI_DRIVER),
+        }),
+      });
+      const runner = yield* makeTestRunner(registry);
+      // A sweep keeps nothing in memory, so each one stands for a newly started server's first.
+      const firstSweepAfterStart = ProviderAutoUpdate.sweep(Effect.succeed(false)).pipe(
+        Effect.provideService(ProviderRegistry.ProviderRegistry, registry),
+        Effect.provideService(ProviderMaintenanceRunner.ProviderMaintenanceRunner, runner),
+      );
+      yield* firstSweepAfterStart;
+      assert.deepStrictEqual(installed, []);
+      yield* TestClock.adjust("1 day");
+      yield* firstSweepAfterStart;
+      assert.deepStrictEqual(installed, ["native-agent"]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          SqlitePersistence.layerMemory,
+          ServerSettings.ServerSettingsService.layerTest({ autoUpdateProviders: true }),
+          ProviderInstallationGate.layer,
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner((command) => {
+            installed.push(command);
+            return { stdout: "updated" };
+          }),
+        ),
+      ),
+    );
+  });
+
+  it.effect("stops retrying an auto-update that server shutdowns keep cutting short", () => {
+    const installs: string[] = [];
+    const events: string[] = [];
+    let started = Deferred.makeUnsafe<void>();
+    let installTakes: Effect.Effect<void> = Effect.sleep("10 seconds");
+    return Effect.gen(function* () {
+      const provider = {
+        ...baseNativeCliProvider,
+        versionAdvisory: createProviderVersionAdvisory({
+          driver: NATIVE_CLI_DRIVER,
+          currentVersion: baseNativeCliProvider.version,
+          latestVersion: "1.0.0",
+          maintenanceCapabilities: lifecycleFor(NATIVE_CLI_DRIVER),
+        }),
+      };
+      const startServer = Effect.gen(function* () {
+        const { registry } = yield* makeRegistry(provider);
+        const runner = yield* makeTestRunner(registry);
+        return ProviderAutoUpdate.sweep(Effect.succeed(false)).pipe(
+          Effect.provideService(ProviderRegistry.ProviderRegistry, registry),
+          Effect.provideService(ProviderMaintenanceRunner.ProviderMaintenanceRunner, runner),
+        );
+      });
+      yield* Effect.scoped(Effect.flatten(startServer));
+      for (let start = 0; start < 2; start++) {
+        yield* TestClock.adjust("1 day");
+        started = Deferred.makeUnsafe<void>();
+        const server = yield* Scope.make();
+        const sweep = yield* startServer.pipe(Scope.provide(server));
+        yield* sweep.pipe(Effect.forkIn(server));
+        yield* Deferred.await(started);
+        const closing = yield* Scope.close(server, Exit.void).pipe(
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("2 seconds");
+        yield* Fiber.join(closing);
+        events.push("closed");
+      }
+      assert.lengthOf(installs, 2);
+      // Each installer outlived its server and was only cleaned up after it exited.
+      assert.deepStrictEqual(events, ["closed", "exited", "cleaned", "closed"]);
+      // Nothing holds this server up: the release is out of attempts.
+      yield* TestClock.adjust("1 day");
+      installTakes = Effect.void;
+      yield* Effect.scoped(Effect.flatten(startServer));
+      assert.lengthOf(installs, 2);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          SqlitePersistence.layerMemory,
+          ServerSettings.ServerSettingsService.layerTest({ autoUpdateProviders: true }),
+          ProviderInstallationGate.layer,
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner((command) => {
+            installs.push(command);
+            return {
+              kill: () => Effect.sync(() => void events.push("cleaned")),
+              exitCode: Effect.suspend(() => Deferred.succeed(started, undefined)).pipe(
+                Effect.andThen(Effect.suspend(() => installTakes)),
+                Effect.andThen(Effect.sync(() => void events.push("exited"))),
+                Effect.as(ChildProcessSpawner.ExitCode(0)),
+              ),
+            };
+          }),
+        ),
+      ),
+    );
+  });
+
+  it.effect("a work lease shows as machine work until it is released", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-work-lease-" });
+      assert.isFalse(yield* machineHasWork(directory));
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* workLease(directory);
+          assert.isTrue(yield* machineHasWork(directory));
+        }),
+      );
+      assert.isFalse(yield* machineHasWork(directory));
+      assert.isFalse(yield* machineHasWork(`${directory}/missing`));
+      yield* fileSystem.writeFileString(`${directory}/file`, "");
+      assert.isTrue(yield* machineHasWork(`${directory}/file`));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 
   it.live("runs the update command without the server's AppImage runtime", () =>
     Effect.gen(function* () {
@@ -1427,7 +1712,11 @@ describe("providerMaintenanceRunner", () => {
       const updater = yield* makeTestRunner(registry).pipe(Scope.provide(serverScope));
       yield* updater.updateProvider(NATIVE_CLI_DRIVER).pipe(Effect.forkScoped);
       yield* Deferred.await(started);
-      yield* Scope.close(serverScope, Exit.void);
+      const closing = yield* Scope.close(serverScope, Exit.void).pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* TestClock.adjust("2 seconds");
+      yield* Fiber.join(closing);
       const last = (yield* Ref.get(updateStatesRef)).at(-1);
       assert.deepStrictEqual(
         [last?.status, last?.message],
@@ -1989,6 +2278,8 @@ describe("providerMaintenanceRunner", () => {
           Deferred.await(respawned).pipe(Effect.as("a second installer started")),
         );
         assert.include(retry, "already running");
+        // Lets the closing server see the installer finish instead of waiting for it.
+        yield* Deferred.succeed(exit, ChildProcessSpawner.ExitCode(0));
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -2634,3 +2925,110 @@ it.effect("fails an update whose provider stays busy and lets queued work go on"
     ),
   );
 });
+
+it.effect("fails a manual update and drops an auto-update when provider work stays busy", () => {
+  const calls: string[] = [];
+  return Effect.gen(function* () {
+    const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
+    const { registry } = yield* makeRegistry();
+    let waitingForDrain = Deferred.makeUnsafe<void>();
+    const updater = yield* makeTestRunner({
+      ...registry,
+      setProviderMaintenanceActionState: (input) =>
+        registry
+          .setProviderMaintenanceActionState(input)
+          .pipe(
+            Effect.tap(() =>
+              input.state?.message === "Waiting for running provider work to finish."
+                ? Deferred.succeed(waitingForDrain, undefined)
+                : Effect.void,
+            ),
+          ),
+    });
+    const workStarted = yield* Deferred.make<void>();
+    const releaseWork = yield* Deferred.make<void>();
+    const activeWork = yield* gate
+      .execute(
+        CODEX_INSTANCE_ID,
+        Deferred.succeed(workStarted, undefined).pipe(Effect.andThen(Deferred.await(releaseWork))),
+      )
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(workStarted);
+
+    const runBusy = (dropIfBusy: boolean) =>
+      Effect.gen(function* () {
+        waitingForDrain = Deferred.makeUnsafe<void>();
+        const fiber = yield* updater
+          .updateProvider({ provider: CODEX_DRIVER, dropIfBusy })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(waitingForDrain);
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("5 seconds");
+        return yield* Fiber.join(fiber);
+      });
+
+    assert.isUndefined((yield* runBusy(true)).providers[0]?.updateState);
+    const manual = (yield* runBusy(false)).providers[0]?.updateState;
+    assert.strictEqual(manual?.status, "failed");
+    assert.match(manual?.message ?? "", /still working on another/);
+    assert.deepStrictEqual(calls, []);
+
+    yield* Deferred.succeed(releaseWork, undefined);
+    yield* Fiber.join(activeWork);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        ProviderInstallationGate.layer,
+        layerNonWindowsPlatform,
+        layerLatestVersionHttpClient("1.0.0"),
+        layerMockSpawner((_command, args) => {
+          calls.push(args.join(" "));
+          return { stdout: "updated" };
+        }),
+      ),
+    ),
+  );
+});
+
+it.effect(
+  "drops an auto-update while a session stays open after its idle ones are released",
+  () => {
+    const calls: string[] = [];
+    const finished: ProviderInstanceId[] = [];
+    const stillOpen = { current: 1 };
+    return Effect.gen(function* () {
+      const { registry } = yield* makeRegistry();
+      const updater = yield* makeTestRunner(
+        {
+          ...registry,
+          finishUpdate: (instanceId) => Effect.sync(() => void finished.push(instanceId)),
+        },
+        undefined,
+        undefined,
+        layerProviderSessions(() => Effect.sync(() => stillOpen.current)),
+      );
+      const update = updater.updateProvider({ provider: CODEX_DRIVER, dropIfBusy: true });
+      assert.isUndefined((yield* update).providers[0]?.updateState);
+      assert.deepStrictEqual(calls, []);
+
+      stillOpen.current = 0;
+      yield* update;
+      assert.lengthOf(calls, 1);
+      // Restarting a service other clients can use is left to the person.
+      assert.deepStrictEqual(finished, []);
+      yield* updater.updateProvider({ provider: CODEX_DRIVER });
+      assert.deepStrictEqual(finished, [CODEX_INSTANCE_ID]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner((_command, args) => {
+            calls.push(args.join(" "));
+            return { stdout: "updated" };
+          }),
+        ),
+      ),
+    );
+  },
+);

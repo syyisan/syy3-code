@@ -80,7 +80,7 @@ it.effect("adds the pairs of rarer Han letters to older messages in the backgrou
     });
     assert.deepEqual(yield* found("𠮷野"), ["rare"]);
 
-    yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 179`;
+    yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 179`;
     yield* runMigrations();
     while (yield* refreshMessageSearchPage(sql));
     assert.deepEqual(yield* stored, once);

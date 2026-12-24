@@ -17,6 +17,8 @@ import {
   type WorkflowRun,
   type WorkflowStep,
   AuthSessionId,
+  CommandId,
+  RuntimeRequestId,
   AuthSourceControlWriteScope,
   AuthTerminalOperateScope,
   ORCHESTRATION_PROTOCOL_VERSION,
@@ -113,6 +115,7 @@ import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ModelManifest from "./provider/ModelManifest.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
+import { CanRememberProjectApproval } from "./orchestration-v2/CommandPolicy.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
@@ -3997,5 +4000,77 @@ it.effect("a worktree's thread ids include an archived thread that still uses it
       [ThreadId.make("thread:active"), ThreadId.make("thread:archived")],
       "removing the worktree must warn about the archived thread that still uses it",
     );
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+const dispatchRpcs = WsRpcGroup.omit(
+  ...[...WsRpcGroup.requests.keys()].filter(
+    (
+      tag,
+    ): tag is Exclude<
+      keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+      typeof ORCHESTRATION_V2_WS_METHODS.dispatchCommand
+    > => tag !== ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+  ),
+);
+
+it.effect.each([
+  { scopes: [AuthOrchestrationReadScope], outcome: "refused" },
+  { scopes: [AuthSettingsWriteScope], outcome: "refused" },
+  { scopes: [AuthOrchestrationOperateScope], outcome: false },
+  { scopes: [AuthOrchestrationOperateScope, AuthProvidersManageScope], outcome: false },
+  { scopes: [AuthOrchestrationOperateScope, AuthSettingsWriteScope], outcome: true },
+])("a session with $scopes may remember a project's tool approval: $outcome", (testCase) =>
+  Effect.gen(function* () {
+    const mayRemember: Array<boolean> = [];
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+      Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({ enqueueCommand: (effect) => effect }),
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        dispatch: () =>
+          Effect.gen(function* () {
+            mayRemember.push(yield* CanRememberProjectApproval);
+            return { sequence: 1, storedEvents: [] };
+          }),
+      }),
+    );
+    const client = yield* RpcTest.makeClient(dispatchRpcs).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("approval-test"),
+            subject: "approval-test",
+            method: "browser-session-cookie",
+            scopes: testCase.scopes,
+          },
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(testCase.scopes))),
+      ),
+    );
+    const respond = client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+      type: "runtime-request.respond",
+      commandId: CommandId.make("remember"),
+      threadId: ThreadId.make("thread"),
+      requestId: RuntimeRequestId.make("request"),
+      decision: "acceptAlways",
+    });
+    if (testCase.outcome === "refused") {
+      assert.equal((yield* Effect.flip(respond))._tag, "EnvironmentAuthorizationError");
+      assert.deepEqual(mayRemember, []);
+    } else {
+      yield* respond;
+      assert.deepEqual(mayRemember, [testCase.outcome]);
+    }
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );

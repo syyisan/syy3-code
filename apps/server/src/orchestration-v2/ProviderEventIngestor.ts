@@ -33,7 +33,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
 import * as EventSink from "./EventSink.ts";
-import { isLaunchNoticeItem } from "./NotificationMailbox.ts";
+import { isLaunchNoticeItem, unconfirmedSteerItems } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -755,11 +755,40 @@ export const layer: Layer.Layer<
                 item.status === input.event.status ||
                 (item.status !== "pending" && item.status !== "completed") ||
                 // A launch notice the provider dropped unread stays pending so it is requeued.
-                (input.event.status === "cancelled" && isLaunchNoticeItem(item))
+                (input.event.status === "cancelled" && isLaunchNoticeItem(item)) ||
+                // A notification is resent rather than reported: nobody would send it again.
+                (input.event.unconfirmed && item.type === "notification")
               ) {
                 return [];
               }
               const occurredAt = yield* DateTime.now;
+              if (input.event.unconfirmed && item.type === "user_message") {
+                const stopped = yield* projections.hasRunInterruptRequest(
+                  input.event.threadId,
+                  input.event.runId,
+                );
+                return yield* Effect.forEach(
+                  unconfirmedSteerItems({
+                    item,
+                    noticeId: idAllocator.derive.runSignalTurnItem({
+                      runId: input.event.runId,
+                      signal: `unread-steer:${input.event.messageId}`,
+                    }),
+                    text: item.text,
+                    end: stopped ? "Stop" : "its turn ended",
+                    now: occurredAt,
+                  }),
+                  (payload) =>
+                    makeDomainEvent(input, {
+                      type: "turn-item.updated",
+                      threadId: item.threadId,
+                      payload,
+                      runId: item.runId,
+                      nodeId: item.nodeId,
+                      occurredAt,
+                    }),
+                );
+              }
               return [
                 yield* makeDomainEvent(input, {
                   type: "turn-item.updated",

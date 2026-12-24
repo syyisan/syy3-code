@@ -6,11 +6,16 @@ import { expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
 
-const state = vi.hoisted(() => ({ respond: vi.fn(), approvalsAtom: null as unknown }));
+const state = vi.hoisted(() => ({
+  respond: vi.fn(),
+  approvalsAtom: null as unknown,
+  canWriteSettings: true,
+}));
 
 vi.mock("../../state/session", async (original) => ({
   ...(await original<typeof import("../../state/session")>()),
-  useEnvironmentScope: () => true,
+  useEnvironmentScope: (_: unknown, scope: string) =>
+    scope !== "settings:write" || state.canWriteSettings,
 }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => state.respond }));
 vi.mock("../../state/threads", () => ({
@@ -90,3 +95,45 @@ it("shows the runtime mode reset hint beside thread-scoped approval options", as
     )
     .toBeVisible();
 });
+
+it.each([true, false])(
+  "offers a project approval only with permission to change settings: %s",
+  async (canWriteSettings) => {
+    const thread = setup();
+    state.canWriteSettings = canWriteSettings;
+    state.approvalsAtom = Atom.make<ReadonlyArray<ChildThreadApproval>>([
+      {
+        thread,
+        title: "Codex child",
+        approval: {
+          requestId: RuntimeRequestId.make("t3-tool"),
+          requestKind: "mcp-elicitation",
+          detail: "delegate_task",
+          createdAt: "2026-11-01T00:00:00.000Z",
+          options: [
+            { decision: "accept", label: "Allow once" },
+            { decision: "acceptForSession", label: "Allow for this session" },
+            { decision: "acceptAlways", label: "Always allow in this project", scope: "project" },
+            { decision: "decline", label: "Deny" },
+          ],
+          responseCapability: "live",
+        },
+      },
+    ]);
+    await using screen = await render(<ChildThreadApprovals threadRef={thread} />);
+    await screen.getByRole("button", { name: "More approval options" }).click();
+    await expect
+      .element(screen.getByRole("menuitem", { name: "Allow for this session" }))
+      .toBeVisible();
+    const always = screen.getByRole("menuitem", { name: "Always allow in this project" });
+    expect(always.elements()).toHaveLength(canWriteSettings ? 1 : 0);
+    if (canWriteSettings) {
+      await expect
+        .element(always)
+        .toHaveAccessibleDescription(
+          "Allows every future call to this tool, whatever its arguments.",
+        );
+    }
+    state.canWriteSettings = true;
+  },
+);

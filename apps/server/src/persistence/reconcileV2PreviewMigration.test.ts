@@ -138,6 +138,7 @@ describe("V2 preview upgrade", () => {
         [177, "WorkflowRunsParentWaitIndex"],
         [178, "RefreshReadableMessageSearch"],
         [179, "RefreshRareHanSearch"],
+        [180, "ProviderAutoUpdateReleases"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -319,6 +320,7 @@ describe("V2 preview upgrade", () => {
         [177, "WorkflowRunsParentWaitIndex"],
         [178, "RefreshReadableMessageSearch"],
         [179, "RefreshRareHanSearch"],
+        [180, "ProviderAutoUpdateReleases"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

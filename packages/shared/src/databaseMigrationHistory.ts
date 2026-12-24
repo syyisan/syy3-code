@@ -157,6 +157,7 @@ export const migrationManifest = [
   [177, "WorkflowRunsParentWaitIndex"],
   [178, "RefreshReadableMessageSearch"],
   [179, "RefreshRareHanSearch"],
+  [180, "ProviderAutoUpdateReleases"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -211,8 +212,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [172, "PullRequestWatchCandidateIndex"],
   [174, "DeletedThreadIndex"],
   [175, "RunProviderInstanceIndex"],
-  // A provider_auto_update_releases table nothing here reads.
-  [177, "ProviderAutoUpdateReleases"],
   // scheduled_tasks.created_from_json, null for every task saved here.
   [178, "ScheduledTaskCreatedFrom"],
   [179, "ContextHandoffWindowIndex"],
