@@ -6705,6 +6705,81 @@ it.effect.each([false, true])(
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
 );
 
+it.effect("rewinding a native OpenCode fork to its start keeps the inherited conversation", () =>
+  Effect.gen(function* () {
+    const events = asyncEventStream();
+    const session = (id: string) => ({ data: { id, time: { created: 1, updated: 1 } } });
+    const history = [
+      nativeUser("parent", "remember this"),
+      nativeAssistant("reply", [{ type: "text", text: "remembered" }]),
+      nativeUser("child", "edit this"),
+    ];
+    let retained: typeof history = history;
+    const harness = yield* makeOpenCodeRuntimeHarness("rewind-native-fork", "root", {
+      event: {
+        subscribe: async (_input: unknown, options: { signal?: AbortSignal }) => {
+          options.signal?.addEventListener("abort", () => events.close(), { once: true });
+          return { stream: events.stream };
+        },
+      },
+      session: {
+        create: async () => session("root"),
+        get: async ({ sessionID }: { sessionID: string }) => session(sessionID),
+        messages: async ({ sessionID }: { sessionID: string }) => ({
+          data: sessionID === "rewound" ? retained : history,
+        }),
+        fork: async ({ messageID }: { messageID?: string }) => {
+          if (messageID === undefined) return session("fork");
+          retained = history.slice(
+            0,
+            history.findIndex(({ info }) => info.id === messageID),
+          );
+          return session("rewound");
+        },
+        update: async () => ({ data: {} }),
+      },
+    });
+    const providerThread = yield* harness.runtime.forkThread({
+      sourceProviderThread: harness.providerThread,
+      targetThreadId: ThreadId.make("child-thread"),
+    });
+    const dropped = {
+      ...providerTurn({ id: "dropped-turn", ordinal: 1, nativeId: "never-sent" }),
+      promptDropped: true as const,
+    };
+    const rewind = (...turns: ReadonlyArray<OrchestrationV2ProviderTurn>) =>
+      harness.runtime.rollbackThread({
+        providerThread,
+        target: {
+          type: "thread_start",
+          checkpointId: CheckpointId.make("child-start"),
+          appRunOrdinal: 0,
+        },
+        providerThreadTurns: turns.map((turn) => ({
+          ...turn,
+          providerThreadId: providerThread.id,
+        })),
+      });
+
+    const result = yield* rewind(
+      dropped,
+      providerTurn({ id: "child-turn", ordinal: 2, nativeId: "child" }),
+    );
+    assert.deepEqual(
+      result.messages.map((message) => message.text),
+      ["remember this", "remembered"],
+    );
+    const unlocatable = yield* rewind(
+      providerTurn({ id: "child-turn", ordinal: 1, nativeId: null }),
+    ).pipe(Effect.flip);
+    assert.equal(unlocatable._tag, "ProviderAdapterRollbackThreadError");
+    assert.equal(
+      (yield* rewind(dropped)).providerThread.nativeThreadRef?.nativeId,
+      providerThread.nativeThreadRef?.nativeId,
+    );
+  }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+);
+
 it.live.each([true, false])("opens an authenticated OpenCode session (external=%s)", (external) =>
   Effect.gen(function* () {
     const password = external ? "settings-password" : "environment-password";
