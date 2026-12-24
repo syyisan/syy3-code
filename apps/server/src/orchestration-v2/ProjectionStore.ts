@@ -800,6 +800,10 @@ export interface ProjectionStoreV2Shape {
   readonly getShellSnapshot: (
     options?: ShellSnapshotOptions,
   ) => Effect.Effect<OrchestrationV2ThreadShellSnapshot, ProjectionStoreV2Error>;
+  readonly getPendingHandoffSnapshot: () => Effect.Effect<
+    { readonly threadIds: ReadonlyArray<ThreadId>; readonly snapshotSequence: number },
+    ProjectionStoreV2Error
+  >;
   readonly listActiveSubagentThreadIds: () => Effect.Effect<
     ReadonlyArray<ThreadId>,
     ProjectionStoreV2Error
@@ -4612,7 +4616,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       sql<PayloadRow>`
         SELECT payload_json
         FROM orchestration_v2_projection_turn_items
-          INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
+          INDEXED BY orchestration_v2_projection_turn_items_user_message_run_idx
         WHERE thread_id = ${threadId} AND type = 'user_message'
           AND run_id IN (SELECT value FROM json_each(${encodeIdList(runIds)}))
       `.pipe(Effect.flatMap(decodeRows(decodeTurnItemPayload, threadId)));
@@ -11590,14 +11594,39 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         .withTransaction(readShellSnapshotRows(options))
         .pipe(Effect.mapError(shellSnapshotReadError), Effect.flatMap(decodeShellSnapshot));
 
+    const getPendingHandoffSnapshot = Effect.fn("ProjectionStore.getPendingHandoffSnapshot")(
+      function* () {
+        const rows = yield* sql<{ readonly thread_id: string }>`
+          SELECT t.thread_id FROM orchestration_v2_projection_threads t
+          WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+            AND ${indexedField("$.handoff.state")} IN ('pending', 'departing')
+          ORDER BY t.updated_at, t.thread_id
+        `;
+        // Replay from the same snapshot, including turns that end while recovery is running.
+        const [latest] = yield* sql<{ readonly sequence: number | null }>`
+          SELECT MAX(sequence) AS sequence FROM orchestration_events
+            INDEXED BY idx_orchestration_events_application_sequence
+          WHERE application_event_version = 2 AND aggregate_kind = 'thread'
+        `;
+        return {
+          threadIds: rows.map((row) => ThreadId.make(row.thread_id)),
+          snapshotSequence: latest?.sequence ?? 0,
+        };
+      },
+      sql.withTransaction,
+      Effect.mapError(shellSnapshotReadError),
+    );
+
     const listActiveSubagentThreadIds = Effect.fn("ProjectionStore.listActiveSubagentThreadIds")(
       function* () {
         const rows = yield* sql<{ readonly thread_id: string }>`
         SELECT thread_id
-        FROM orchestration_v2_projection_threads
+        FROM orchestration_v2_projection_threads t
         WHERE deleted_at IS NULL
           AND archived_at IS NULL
-          AND json_extract(payload_json, '$.lineage.relationshipToParent') = 'subagent'
+          AND ${indexedField("$.lineage.relationshipToParent")} = 'subagent'
+        -- This order lets SQLite read the relationship from the active shell index without parsing each payload.
+        ORDER BY updated_at
       `;
         return rows.map((row) => ThreadId.make(row.thread_id));
       },
@@ -12120,6 +12149,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getShellSnapshot: readOnReader(getShellSnapshot),
       getLiveSessionCwds: readOnReader(getLiveSessionCwds),
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),
+      getPendingHandoffSnapshot: readOnReader(getPendingHandoffSnapshot),
       listActiveSubagentThreadIds: readOnReader(listActiveSubagentThreadIds),
       countThreads: readOnReader(countThreads),
       listActiveShellIndex: readOnReader(listActiveShellIndex),

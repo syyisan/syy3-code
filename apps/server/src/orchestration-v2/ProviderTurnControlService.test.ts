@@ -138,6 +138,7 @@ function layerProjectionStore(
       getOpenRemoteDelegatedTasks: Effect.die("unused getOpenRemoteDelegatedTasks"),
       getAgentAwarenessSnapshot: () => Effect.die("unused awareness snapshot"),
       getShellSnapshot: () => Effect.die("unused getShellSnapshot"),
+      getPendingHandoffSnapshot: () => Effect.die("unused getPendingHandoffSnapshot"),
       getCheckpointScopeCwds: () => Effect.die("unused getCheckpointScopeCwds"),
       getLiveSessionCwds: () => Effect.die("unused getLiveSessionCwds"),
       getRestoreIsolationThreads: () => Effect.die("unused getRestoreIsolationThreads"),

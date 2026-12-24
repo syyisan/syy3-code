@@ -34,6 +34,7 @@ import {
   OrchestrationV2ThreadFamily,
   OrchestrationV2ThreadShellJson,
   OrchestrationV2SubagentJson,
+  OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
@@ -308,6 +309,34 @@ describe("orchestration V2 contracts", () => {
     });
     expect(page).toMatchObject({ items: [{ item: { updatedAt: DateTime.formatIso(now) } }] });
     expect(timestampChecks, "redundant history row validations").toBe(1);
+  });
+
+  it("keeps shell synchronized completion markers wire-compatible across old and new peers", () => {
+    const codec = Schema.toCodecJson(OrchestrationV2ShellStreamItem);
+    const encode = Schema.encodeSync(codec);
+    const decode = Schema.decodeUnknownSync(codec);
+    const decodeLegacy = Schema.decodeUnknownSync(
+      Schema.toCodecJson(
+        Schema.Union([
+          Schema.Struct({ kind: Schema.Literal("synchronized") }),
+          Schema.Struct({ kind: Schema.Literal("snapshot-required") }),
+        ]),
+      ),
+    );
+
+    // New server -> new client & old client.
+    const withSequence = encode({ kind: "synchronized", throughSequence: 10_900 });
+    expect(withSequence).toEqual({ kind: "synchronized", throughSequence: 10_900 });
+    expect(decode(withSequence)).toEqual({ kind: "synchronized", throughSequence: 10_900 });
+    expect(decodeLegacy(withSequence)).toEqual({ kind: "synchronized" });
+
+    // Old server -> new client & old client.
+    const bare = encode({ kind: "synchronized" });
+    expect(bare).toEqual({ kind: "synchronized" });
+    expect(decode(bare)).toEqual({ kind: "synchronized" });
+    expect(decodeLegacy(bare)).toEqual({ kind: "synchronized" });
+
+    expect(() => decode({ kind: "synchronized", throughSequence: -1 })).toThrow();
   });
 
   it("decodes persisted capability snapshots that predate runtimePolicy", () => {

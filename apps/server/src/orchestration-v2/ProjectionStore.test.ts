@@ -1453,6 +1453,20 @@ it.effect("command reads narrow records and prompts without compaction", () =>
       "orchestration_v2_projection_provider_turns_attempt_idx",
     );
 
+    // Finding a run's prompt must not visit every tool row of the run.
+    const promptPlan = yield* queryPlan(
+      trace.statements.find(
+        (query) =>
+          query.includes("SELECT payload_json") &&
+          query.includes("FROM orchestration_v2_projection_turn_items") &&
+          query.includes("type = 'user_message'"),
+      ),
+    );
+    assert.include(
+      promptPlan.join("\n"),
+      "USING INDEX orchestration_v2_projection_turn_items_user_message_run_idx (run_id=?)",
+    );
+
     const turnTrace = traceSqlStatements();
     const live = yield* store
       .getThreadRecords(threadId, ["providerTurns"], { runningProviderTurnsOnly: true })
@@ -4274,6 +4288,15 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
       payload: { ...payloadOf({ name: "root", worktreePath }), deletedAt: now },
     });
     assert.sameMembers([...(yield* family(id("root")))], [id("child"), id("grandchild")]);
+
+    yield* sql`UPDATE orchestration_v2_projection_threads
+      SET deleted_at = ${DateTime.formatIso(now)} WHERE thread_id = ${id("other-child")}`;
+    yield* sql`UPDATE orchestration_v2_projection_threads
+      SET payload_json = '{' WHERE thread_id = ${id("aliased-child")}`;
+    assert.sameMembers(
+      [...(yield* store.listActiveSubagentThreadIds())],
+      [id("child"), id("grandchild")],
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

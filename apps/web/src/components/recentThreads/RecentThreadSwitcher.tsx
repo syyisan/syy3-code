@@ -139,7 +139,7 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
 
   const readList = (backwards: boolean) => {
     const { keys, ownCount } = recentThreadList(readThreadVisits(), openableThreadKeys(), () =>
-      registry.get(environmentThreadShells.navigationThreadShellsAtom).map((thread) => ({
+      registry.get(environmentThreadShells.liveNavigationThreadShellsAtom).map((thread) => ({
         key: threadKeyOf(thread),
         // Not `threadSearchSubject`: its cache holds one subject per shell, the palette's.
         recentUse: threadRecentUse(threadSearchRecency(thread)),

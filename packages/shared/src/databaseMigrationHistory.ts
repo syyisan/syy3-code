@@ -159,6 +159,10 @@ export const migrationManifest = [
   [179, "RefreshRareHanSearch"],
   [180, "ProviderAutoUpdateReleases"],
   [181, "CleanMessageSearchIndex"],
+  [186, "DropUnusedNodeAndTurnItemIndexes"],
+  [187, "EffectClaimIndex"],
+  [188, "TurnItemUserMessageRunIndex"],
+  [189, "RunUpdatedEventIndex"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -182,9 +186,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   // Stored search_text with more of a link label's escapes undone, which migration 178 has the
   // refresh check in every database.
   [134, "RefreshLinkLabelSearchText"],
-  // 136 and 137 drop or redefine indexes that no query here names with INDEXED BY.
-  [136, "DropUnusedNodeAndTurnItemIndexes"],
-  [137, "EffectClaimIndex"],
   [139, "TurnItemFoldPlanningIndexes"],
   [140, "LimitRecoveryWakeIndex"],
   [141, "PendingHandoffIndex"],
@@ -198,7 +199,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [148, "HomeWidgets"],
   [149, "HomeWidgetInlineWorkOutput"],
   [152, "GuestShareLookupIndex"],
-  [153, "RunUpdatedEventIndex"],
   [157, "FreshContextRunIndex"],
   [160, "ProjectSettledThreadsIndex"],
   // A bucket-count table that three turn-item triggers keep, which nothing here reads.
