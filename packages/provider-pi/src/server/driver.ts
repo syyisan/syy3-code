@@ -10,7 +10,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import { makePiUsageReader, piUsageReader } from "./usage.ts";
+import { makePiUsageReader, piUsageReader, type PiUsageReaderEnv } from "./usage.ts";
 import { makePiTextGeneration } from "./textGeneration.ts";
 import { makePiGatewaySource } from "./gateway.ts";
 import { createPiAdapterV2Driver, type PiAdapterV2DriverEnv } from "./adapter.ts";
@@ -73,7 +73,7 @@ export function createPiDriver(options: {
   readonly flavor: PiFlavor;
   readonly configSchema: typeof PiSettings;
   readonly defaultConfig: () => PiSettings;
-}): ProviderDriver<PiSettings, PiDriverEnv, Path.Path> {
+}): ProviderDriver<PiSettings, PiDriverEnv, PiUsageReaderEnv> {
   const { flavor, configSchema, defaultConfig } = options;
   const updateResolver = makePackageManagedProviderMaintenanceResolver({
     provider: flavor.driverKind,
@@ -271,7 +271,7 @@ export function createPiDriver(options: {
   };
 }
 
-export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, Path.Path> = createPiDriver({
+export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, PiUsageReaderEnv> = createPiDriver({
   flavor: PI_FLAVOR,
   configSchema: PiSettings,
   defaultConfig: () => decodePiSettings({}),

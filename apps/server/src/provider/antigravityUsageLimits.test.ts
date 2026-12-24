@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -245,9 +246,16 @@ describe("makeAntigravityUsageProbe", () => {
       const { probe, accountEmail } = yield* makeAntigravityUsageProbe({
         profileDirectory,
         authMethod: "oauth-personal",
-        baseEnv: { PATH: "/usr/bin", DISPLAY: ":0", agy_cli_force_file_token_storage: "0" },
+        baseEnv: {
+          PATH: "/usr/bin",
+          HOME: "/home/person",
+          MISE_CONFIG_DIR: "/custom/mise",
+          DISPLAY: ":0",
+          agy_cli_force_file_token_storage: "0",
+        },
         resolveExecutable: Effect.succeed({ executablePath: "/usr/local/bin/agy", version }),
       }).pipe(
+        Effect.provideService(HostProcess.Platform, "linux"),
         Effect.provideService(
           ChildProcessSpawner.ChildProcessSpawner,
           makeMockSpawner((command) => {
@@ -263,6 +271,10 @@ describe("makeAntigravityUsageProbe", () => {
         expect(capturedCommand.args).toEqual(args);
         expect(capturedCommand.options.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
         expect(capturedCommand.options.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
+        // A mise shim looks under HOME, which the probe moves away from the user's.
+        expect(capturedCommand.options.env?.HOME).not.toBe("/home/person");
+        expect(capturedCommand.options.env?.MISE_DATA_DIR).toBe("/home/person/.local/share/mise");
+        expect(capturedCommand.options.env?.MISE_CONFIG_DIR).toBe("/custom/mise");
         expect(capturedCommand.options.env?.agy_cli_force_file_token_storage).toBeUndefined();
       }
       expect(result.unavailable).toBeUndefined();
