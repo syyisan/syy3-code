@@ -101,7 +101,7 @@ import {
 import { openThreadFind } from "./chat/threadFindStore";
 import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload";
 import { openRemoteOpenSetup } from "./chat/RemoteOpenSetup";
-import { useRemoteOpenState } from "../remoteOpen";
+import { useRemoteCapableEditors, useRemoteOpenState } from "../remoteOpen";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { previewBridge } from "./preview/previewBridge";
 import {
@@ -614,6 +614,7 @@ function OpenCommandPaletteDialog(props: {
     : undefined;
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
   const activeThreadRemoteOpen = useRemoteOpenState(activeThread?.environmentId ?? null);
+  const remoteCapableEditors = useRemoteCapableEditors();
   const serverConfigs = useServerConfigs();
   const activeThreadServerConfig = serverConfigs.get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
@@ -1594,7 +1595,8 @@ function OpenCommandPaletteDialog(props: {
   if (
     activeThread &&
     activeThreadRemoteOpen.mode === "remote-unavailable" &&
-    activeThreadRemoteOpen.confirmed
+    activeThreadRemoteOpen.confirmed &&
+    remoteCapableEditors.length > 0
   ) {
     const { environmentId } = activeThread;
     actionItems.push({

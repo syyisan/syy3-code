@@ -34,6 +34,10 @@ example:
 https://<environment-address>/mcp
 ```
 
+On a host without a screen, `syy3code mcp url` prints the running server's
+`localhost` URL, for agents on that host. Add `--json` for scripts. If the server
+listens only on a plain-`http` address, the command says why and prints no URL.
+
 The copied URL uses the route this device is connected over, so an agent on the
 same device can reach it.
 

@@ -14,6 +14,8 @@ type Entry<A> =
       readonly _tag: "Ready";
       readonly value: A;
       readonly expiresAtNanos: bigint;
+      /** When the last scan ended, whatever its outcome; `cooldown` counts from here. */
+      readonly scannedAtNanos: bigint;
       /** The refresh in flight; it resolves to the kept value when the scan fails. */
       readonly refresh: Deferred.Deferred<A> | null;
     };
@@ -25,10 +27,13 @@ export const makeStaleWhileRevalidate = <A>(discover: Effect.Effect<A>, ttl: Dur
 
 /**
  * As `makeStaleWhileRevalidate`, plus `refresh`: answer with a scan's result instead of the
- * cache. It joins the scan in flight if there is one, so callers cannot stack scans.
+ * cache. It joins the scan in flight if there is one, so callers cannot stack scans, and its
+ * scan starts no sooner than `cooldown` after the last one ended. Callers wait that out rather
+ * than get the old value, which they asked to have checked.
  */
 export const makeRefreshableStaleWhileRevalidate = Effect.fn("StaleWhileRevalidate.make")(
-  function* <A>(discover: Effect.Effect<A>, ttl: Duration.Input) {
+  function* <A>(discover: Effect.Effect<A>, ttl: Duration.Input, cooldown: Duration.Input = 0) {
+    const cooldownNanos = Duration.toNanosUnsafe(Duration.fromInputUnsafe(cooldown));
     const ttlNanos = Duration.toNanosUnsafe(Duration.fromInputUnsafe(ttl));
     const scope = yield* Effect.scope;
     const state = yield* Ref.make<Entry<A>>({ _tag: "Empty" });
@@ -41,24 +46,27 @@ export const makeRefreshableStaleWhileRevalidate = Effect.fn("StaleWhileRevalida
               _tag: "Ready",
               value: exit.value,
               expiresAtNanos: now + ttlNanos,
+              scannedAtNanos: now,
               refresh: null,
             }
           : entry._tag === "Ready"
-            ? { ...entry, refresh: null }
+            ? { ...entry, scannedAtNanos: now, refresh: null }
             : { _tag: "Empty" },
       );
     });
     const fork = (scan: Effect.Effect<unknown>) =>
       scan.pipe(Effect.ignoreCause({ log: true }), Effect.interruptible, Effect.forkIn(scope));
+    // No timeout here: without a kept value, giving up would fail every caller waiting on it.
     const firstScan = (scan: Deferred.Deferred<A>) =>
       fork(
         discover.pipe(
           Effect.onExit((exit) => settle(exit).pipe(Effect.andThen(Deferred.done(scan, exit)))),
         ),
       );
-    const refreshScan = (scan: Deferred.Deferred<A>, stale: A) =>
+    const refreshScan = (scan: Deferred.Deferred<A>, stale: A, delayNanos: bigint) =>
       fork(
         discover.pipe(
+          Effect.delay(Duration.nanos(delayNanos)),
           Effect.onExit((exit) =>
             settle(exit).pipe(
               Effect.andThen(
@@ -92,8 +100,10 @@ export const makeRefreshableStaleWhileRevalidate = Effect.fn("StaleWhileRevalida
               }
               if (!wait && entry.expiresAtNanos > now) return [[Effect.void, cached], entry];
               const scan = Deferred.makeUnsafe<A>();
+              const readyAtNanos = entry.scannedAtNanos + cooldownNanos;
+              const delayNanos = readyAtNanos > now ? readyAtNanos - now : 0n;
               return [
-                [refreshScan(scan, entry.value), wait ? Deferred.await(scan) : cached],
+                [refreshScan(scan, entry.value, delayNanos), wait ? Deferred.await(scan) : cached],
                 { ...entry, refresh: scan },
               ];
             }

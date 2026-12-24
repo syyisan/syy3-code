@@ -17,6 +17,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#107 ブラウザーの操作と録画、注釈チップ、ファイルツリー（区切り 1）](upstream-ledger/syy3-107-1.md)
 - [#107 ファイルの行の引用（区切り 2）](upstream-ledger/syy3-107-2.md)
 - [#107 端末が開くページをスレッドのブラウザーに出す（区切り 3）](upstream-ledger/syy3-107-3.md)
+- [#108 MCP の URL の表示、秘密の入力カード](upstream-ledger/syy3-108.md)
 - [#109 端末パネルの検索・表示・操作の改善](upstream-ledger/109.md)
 - [#110 委譲・サブエージェント・バックグラウンド待機](upstream-ledger/110.md)
 - [#103 の区切り 1: 音声入力の録音と入力を失わないようにする](upstream-ledger/syy3-103-1.md)
@@ -149,6 +150,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#351 サイドバーと、スレッドの整理・題名・スヌーズを直す（区切り 4）](upstream-ledger/syy3-351-4.md)
 - [#351 サイドバーと、スレッドの整理・題名・スヌーズを直す（区切り 5）](upstream-ledger/syy3-351-5.md)
 - [#351 サイドバーと、スレッドの整理・題名・スヌーズを直す（区切り 6）](upstream-ledger/syy3-351-6.md)
+- [#351 と #92 の残り](upstream-ledger/syy3-351-7.md)
 - [#352 の区切り 1: プロジェクトと作業フォルダーの表示・選択を正しく行う](upstream-ledger/syy3-352-1.md)
 - [#352 の区切り 2: 初回に正しいプロジェクトと実行環境を選ぶ](upstream-ledger/syy3-352-2.md)
 - [#352 の区切り 3: プロジェクトのアイコンと略称を正しく表示する](upstream-ledger/syy3-352-3.md)
@@ -221,6 +223,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#92 スレッドの移動と履歴ナビゲーション](upstream-ledger/syy3-92.md)
 - [#791 引用へ移動した後の「最後へ移動」](upstream-ledger/syy3-791.md)
 - [#836 上流の移行 182 まで適用した DB の引き取り](upstream-ledger/syy3-836.md)
+- [#840 入力の消失と、固まる・止まる不具合（区切り 1）](upstream-ledger/syy3-840-1.md)
 - [#840 リンク、検索、ファイルの修正 26 件](upstream-ledger/syy3-840-c.md)
 - [#840 表示と小さな改善 26 件](upstream-ledger/syy3-840-d.md)
 - [#104 バックグラウンドのコンテキスト圧縮](upstream-ledger/syy3-104.md)
@@ -279,6 +282,26 @@ node scripts/check-upstream-database.ts FETCH_HEAD
 1. 報告された変化が、引き取った DB で問題ないかを確かめる。migration は `packages/shared/src/databaseMigrationHistory.ts` に登録するか、取り込む。
 2. 確かめたことを[台帳](upstream-ledger/syy3-369.md)に書く。
 3. 台帳の「テスト用の DB」の手順で、変化を含む nightly の DB に作り直す。
+
+### migration を伴わない変化
+
+スクリプトは、migration・イベント・turn item の種類が増えない変化を見つけない（例: 上流の `82b9c81219` は、migration なしで古い行を消す）。スクリプトが表示した基準のコミットから、次の 2 つも読む。
+
+```sh
+# 保存済みの行を消す・書き換える文が変わったコミット（migration とテストを除く）
+git log --oneline --no-merges -G'DELETE FROM|UPDATE [a-z_0-9]+|json_(set|remove|replace)\(' <基準>..FETCH_HEAD \
+  -- apps/server/src ':!*.test.ts' ':!apps/server/src/persistence/Migrations'
+# 保存する中身の型が変わったコミット
+git log --oneline --no-merges <基準>..FETCH_HEAD -- packages/contracts/src/orchestrationV2.ts
+```
+
+どちらも候補を並べるだけなので、差分を読み、次のどれかに当たるものを探す。
+
+- 行・ノード・イベントを、定期的に、または設定で消す。
+- 保存済みの `payload_json` を縮める、または新しい印（`outputExpired` など）を付ける。
+- 上流の読み取り側に、欠けた記録を補う処理が入った。
+
+当たったら、消した後の合成の DB を `upstreamDatabases.integration.test.ts` に足し、表示・検索・続行を確かめる。直せないものは台帳に「未対応」と書く。
 
 ## Upstream watch の基準
 

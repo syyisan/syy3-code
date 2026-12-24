@@ -289,6 +289,7 @@ describe("tailscale", () => {
       assert.deepEqual(status, {
         running: null,
         magicDnsName: "desktop.tail.ts.net",
+        magicDnsEnabled: null,
         tailnetIpv4Addresses: ["100.100.100.100"],
         httpsServeEnabled: null,
       });

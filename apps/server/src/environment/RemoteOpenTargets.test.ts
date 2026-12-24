@@ -190,6 +190,18 @@ const TAILSCALE_NO_MAGIC_DNS = {
   },
   prefs: prefsJson({ RunSSH: false, WantRunning: true }),
 };
+// Tailscale still reports the node's full name when the tailnet has MagicDNS turned off.
+const TAILSCALE_MAGIC_DNS_OFF = {
+  ...TAILSCALE_UP,
+  status: {
+    exitCode: 0,
+    stdout: JSON.stringify({
+      BackendState: "Running",
+      CurrentTailnet: { MagicDNSEnabled: false },
+      Self: { DNSName: "bb-1.tail1234.ts.net.", TailscaleIPs: ["100.64.1.2"] },
+    }),
+  },
+};
 const TAILSCALE_DOWN = { status: { exitCode: 1, stdout: "" }, prefs: { exitCode: 1, stdout: "" } };
 
 const NO_ROUTE = {
@@ -437,25 +449,44 @@ describe("RemoteOpenTargets", () => {
       name: "Tailscale running without MagicDNS",
       tailscale: TAILSCALE_NO_MAGIC_DNS,
       platform: "linux" as const,
-      reasons: ["sshd-not-listening"],
+      reasons: ["sshd-not-listening", "tailscale-magicdns-off"],
+    },
+    {
+      name: "MagicDNS turned off for the tailnet",
+      tailscale: TAILSCALE_MAGIC_DNS_OFF,
+      platform: "linux" as const,
+      reasons: ["sshd-not-listening", "tailscale-magicdns-off"],
+    },
+    {
+      name: "sshd on a tailnet address that has no name",
+      tailscale: TAILSCALE_MAGIC_DNS_OFF,
+      platform: "win32" as const,
+      tailnet: true,
+      reasons: ["tailscale-magicdns-off"],
     },
     {
       name: "a Windows host with Tailscale running without MagicDNS",
       tailscale: TAILSCALE_NO_MAGIC_DNS,
       platform: "win32" as const,
-      reasons: ["sshd-not-listening", "tailscale-ssh-unsupported-on-windows"],
+      reasons: [
+        "sshd-not-listening",
+        "tailscale-magicdns-off",
+        "tailscale-ssh-unsupported-on-windows",
+      ],
     },
-  ])("says why nothing is advertised with $name", ({ tailscale, platform, reasons }) =>
-    Effect.gen(function* () {
-      const discovery = yield* resolveDiscovery({
-        sshd: { ipv4: false, ipv6: false },
-        tailscale,
-        hostname: "bb-1",
-        username: "t3-user",
-        platform,
-      });
-      expect(discovery).toEqual({ targets: [], unavailableReasons: reasons });
-    }),
+  ])(
+    "says why nothing is advertised with $name",
+    ({ tailscale, platform, reasons, tailnet = false }) =>
+      Effect.gen(function* () {
+        const discovery = yield* resolveDiscovery({
+          sshd: { ipv4: false, ipv6: false, tailnet },
+          tailscale,
+          hostname: "bb-1",
+          username: "t3-user",
+          platform,
+        });
+        expect(discovery).toEqual({ targets: [], unavailableReasons: reasons });
+      }),
   );
 
   it.effect("does not ask Tailscale for its SSH setting on a Windows host", () =>
@@ -483,6 +514,7 @@ describe("RemoteOpenTargets", () => {
         // sshd starts within the cache's TTL: a cached read still says "no route".
         sshd.listening = true;
         expect((yield* service.resolve()).targets).toEqual([]);
+        yield* TestClock.adjust("3 seconds");
         expect(yield* service.refresh()).toEqual(ROUTE);
         expect((yield* service.resolve()).targets).toEqual(ROUTE.targets);
         expect(Array.from(yield* changes.pipe(Stream.take(2), Stream.runCollect))).toEqual([
@@ -501,10 +533,12 @@ describe("RemoteOpenTargets", () => {
         // The connection reads "no route", and a probe finds the route before it is listening.
         expect(yield* service.resolve()).toEqual(NO_ROUTE);
         sshd.listening = true;
+        yield* TestClock.adjust("3 seconds");
         expect(yield* service.refresh()).toEqual(ROUTE);
         const changes = yield* service.subscribeChanges;
 
         // Its own "check again" finds what the server already knew, and must still be told.
+        yield* TestClock.adjust("3 seconds");
         expect(yield* service.refresh()).toEqual(ROUTE);
         expect(Array.from(yield* changes.pipe(Stream.take(1), Stream.runCollect))).toEqual([ROUTE]);
       }).pipe(provideMutableSshd(sshd));

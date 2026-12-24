@@ -32,6 +32,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
+import { projectTurnItemForWire } from "../orchestration-v2/WireProjection.ts";
 import { listDueTasks } from "../scheduledTasks/ScheduledTaskService.ts";
 import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
 import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
@@ -60,17 +61,20 @@ const upstreamCjkPairs = (text: string) =>
     " ",
   ) || null;
 
-/** Rows as upstream's own writers store them, added before this build opens the file. */
-const seed = (db: NodeSqlite.DatabaseSync) => {
-  const has = (table: string, column: string) =>
-    db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, column) !==
-    undefined;
-  const insert = (table: string, row: Record<string, string | number | null>) => {
+const insertInto =
+  (db: NodeSqlite.DatabaseSync) => (table: string, row: Record<string, string | number | null>) => {
     const names = Object.keys(row);
     db.prepare(
       `INSERT INTO ${table} (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`,
     ).run(...Object.values(row));
   };
+
+/** Rows as upstream's own writers store them, added before this build opens the file. */
+const seed = (db: NodeSqlite.DatabaseSync) => {
+  const has = (table: string, column: string) =>
+    db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, column) !==
+    undefined;
+  const insert = insertInto(db);
   insert("projection_projects", {
     project_id: "project:1",
     title: "Project",
@@ -257,6 +261,261 @@ const seed = (db: NodeSqlite.DatabaseSync) => {
   if (has("scheduled_tasks", "gate_script")) {
     task("task:gated", { gate_script: "test -f /tmp/harbor-open" });
   }
+};
+
+const steppedId = ThreadId.make("thread:stepped");
+const childId = ThreadId.make("thread:child");
+// More steps than a snapshot shows inline, so each attempt folds.
+const STEPS_PER_ATTEMPT = 160;
+
+/** A steered run with many steps, a cancelled subagent, and a tool call from before a compaction. */
+const seedSteps = (db: NodeSqlite.DatabaseSync) => {
+  const insert = insertInto(db);
+  for (const id of [steppedId, childId]) {
+    db.prepare(`
+      INSERT INTO orchestration_v2_projection_threads (
+        thread_id, project_id, title, default_provider, provider_instance_id, runtime_mode,
+        interaction_mode, created_at, updated_at, payload_json
+      )
+      SELECT $id, project_id, $id, default_provider, provider_instance_id, runtime_mode,
+        interaction_mode, created_at, updated_at,
+        json_set(payload_json, '$.id', $id, '$.title', $id, '$.lineage', json($lineage))
+      FROM orchestration_v2_projection_threads WHERE thread_id = '${threadId}'
+    `).run({
+      $id: id,
+      $lineage: encodeJson({
+        parentThreadId: id === childId ? steppedId : null,
+        relationshipToParent: id === childId ? "subagent" : null,
+        rootThreadId: steppedId,
+      }),
+    });
+  }
+  const steppedRun = "run:stepped";
+  const root = (attempt: number) => `node:root:${attempt}`;
+  insert("orchestration_v2_projection_runs", {
+    run_id: steppedRun,
+    thread_id: steppedId,
+    ordinal: 1,
+    provider: "codex",
+    provider_instance_id: providerInstanceId,
+    status: "completed",
+    requested_at: at,
+    completed_at: at,
+    payload_json: encodeJson({
+      id: steppedRun,
+      threadId: steppedId,
+      ordinal: 1,
+      providerInstanceId,
+      modelSelection,
+      providerThreadId: null,
+      userMessageId: "message:stepped",
+      rootNodeId: root(2),
+      activeAttemptId: "attempt:2",
+      status: "completed",
+      requestedAt: at,
+      startedAt: at,
+      completedAt: at,
+      checkpointId: null,
+      contextHandoffId: null,
+    }),
+  });
+  const node = (
+    thread: string,
+    id: string,
+    fields: { run: string | null; root: string; kind: string; status: string },
+  ) =>
+    insert("orchestration_v2_projection_nodes", {
+      node_id: id,
+      thread_id: thread,
+      run_id: fields.run,
+      parent_node_id: id === fields.root ? null : fields.root,
+      root_node_id: fields.root,
+      kind: fields.kind,
+      status: fields.status,
+      started_at: at,
+      completed_at: at,
+      payload_json: encodeJson({
+        id,
+        threadId: thread,
+        runId: fields.run,
+        parentNodeId: id === fields.root ? null : fields.root,
+        rootNodeId: fields.root,
+        kind: fields.kind,
+        status: fields.status,
+        countsForRun: id === fields.root,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        runtimeRequestId: null,
+        checkpointScopeId: null,
+        startedAt: at,
+        completedAt: at,
+      }),
+    });
+  const item = (
+    thread: string,
+    id: string,
+    ordinal: number,
+    fields: { run: string | null; node: string | null; type: string; status?: string },
+    more: object,
+  ) => {
+    const status = fields.status ?? "completed";
+    insert("orchestration_v2_projection_turn_items", {
+      turn_item_id: id,
+      thread_id: thread,
+      run_id: fields.run,
+      node_id: fields.node,
+      ordinal,
+      type: fields.type,
+      status,
+      updated_at: at,
+      payload_json: encodeJson({
+        id,
+        threadId: thread,
+        runId: fields.run,
+        nodeId: fields.node,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status,
+        title: null,
+        startedAt: at,
+        completedAt: at,
+        updatedAt: at,
+        type: fields.type,
+        ...more,
+      }),
+    });
+  };
+  item(
+    steppedId,
+    "item:stepped",
+    1,
+    { run: steppedRun, node: null, type: "user_message" },
+    {
+      createdBy: "user",
+      creationSource: "web",
+      messageId: "message:stepped",
+      inputIntent: "turn_start",
+      text: "Survey the harbor",
+      attachments: [],
+    },
+  );
+  let ordinal = 1;
+  for (const attempt of [1, 2]) {
+    const status = attempt === 1 ? "superseded" : "completed";
+    insert("orchestration_v2_projection_run_attempts", {
+      attempt_id: `attempt:${attempt}`,
+      thread_id: steppedId,
+      run_id: steppedRun,
+      attempt_ordinal: attempt,
+      root_node_id: root(attempt),
+      provider: "codex",
+      provider_thread_id: "provider-thread:stepped",
+      status,
+      provider_instance_id: providerInstanceId,
+      payload_json: encodeJson({
+        id: `attempt:${attempt}`,
+        runId: steppedRun,
+        attemptOrdinal: attempt,
+        rootNodeId: root(attempt),
+        providerInstanceId,
+        providerThreadId: "provider-thread:stepped",
+        providerTurnId: null,
+        reason: attempt === 1 ? "initial" : "steering_restart",
+        status,
+        startedAt: at,
+        completedAt: at,
+      }),
+    });
+    node(steppedId, root(attempt), {
+      run: steppedRun,
+      root: root(attempt),
+      kind: "root_turn",
+      status: "completed",
+    });
+    for (let step = 1; step <= STEPS_PER_ATTEMPT; step++) {
+      const id = `step:${attempt}:${String(step).padStart(3, "0")}`;
+      node(steppedId, `node:${id}`, {
+        run: steppedRun,
+        root: root(attempt),
+        kind: "tool_call",
+        status: "completed",
+      });
+      ordinal += 1;
+      item(
+        steppedId,
+        `item:${id}`,
+        ordinal,
+        { run: steppedRun, node: `node:${id}`, type: "command_execution" },
+        { input: `sound ${step}`, output: `depth ${step}`, exitCode: 0 },
+      );
+    }
+  }
+  item(
+    steppedId,
+    "item:stepped:tool",
+    ordinal + 1,
+    { run: steppedRun, node: null, type: "dynamic_tool" },
+    { toolName: "chart", input: { area: "harbor" }, output: "x".repeat(8_000) },
+  );
+  item(
+    steppedId,
+    "item:stepped:reply",
+    ordinal + 2,
+    { run: steppedRun, node: null, type: "assistant_message" },
+    { messageId: "message:stepped:reply", text: "The harbor is deep.", streaming: false },
+  );
+  // A provider's own subagent: its turn and its steps have no run.
+  node(childId, "node:child:root", {
+    run: null,
+    root: "node:child:root",
+    kind: "root_turn",
+    status: "cancelled",
+  });
+  node(childId, "node:child:step", {
+    run: null,
+    root: "node:child:root",
+    kind: "tool_call",
+    status: "cancelled",
+  });
+  item(
+    childId,
+    "item:child:step",
+    1,
+    { run: null, node: "node:child:step", type: "command_execution", status: "cancelled" },
+    { input: "sound" },
+  );
+};
+
+/** What upstream's `deleteStepNodes` leaves: only the last attempt can be told from the run. */
+const dropStepNodes = (db: NodeSqlite.DatabaseSync) => {
+  const dropped = db
+    .prepare(`
+    DELETE FROM orchestration_v2_projection_nodes
+    WHERE kind = 'tool_call' AND root_node_id IN ('node:root:2', 'node:child:root')
+  `)
+    .run();
+  assert.equal(dropped.changes, STEPS_PER_ATTEMPT + 1);
+};
+
+/** What upstream's `deleteIdleSteps` and `expireCompactedOutput` leave. */
+const dropOldSteps = (db: NodeSqlite.DatabaseSync) => {
+  db.exec(`
+    DELETE FROM orchestration_v2_projection_turn_items WHERE type = 'command_execution';
+    DELETE FROM orchestration_v2_turn_item_positions WHERE turn_item_id NOT IN (
+      SELECT turn_item_id FROM orchestration_v2_projection_turn_items
+    );
+    DELETE FROM orchestration_v2_projection_nodes WHERE kind = 'tool_call';
+    UPDATE orchestration_v2_projection_turn_items
+    SET payload_json = json_set(json_remove(payload_json, '$.output'), '$.outputExpired', json('true'))
+    WHERE turn_item_id = 'item:stepped:tool';
+    INSERT INTO orchestration_v2_projection_metadata
+      (projection_name, schema_version, last_sequence, updated_at)
+    VALUES ('expired-output:${steppedId}', 1, 400, '${at}');
+  `);
 };
 
 /** A database file upstream `version` made and used, closed again. */
@@ -515,6 +774,117 @@ describe("databases upstream releases created", () => {
           1,
         );
         assert.deepEqual(yield* found("breakwater"), [threadId]);
+      }).pipe(Effect.provide(openedBy(file)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("threads read the same after upstream dropped the nodes of finished steps", () =>
+    Effect.gen(function* () {
+      const readThreads = (drop: boolean) =>
+        Effect.gen(function* () {
+          const { file } = yield* upstreamDatabase(newest, (db) => {
+            seedSteps(db);
+            if (drop) dropStepNodes(db);
+          });
+          return yield* Effect.gen(function* () {
+            const store = yield* ProjectionStore.ProjectionStoreV2;
+            const sorted = <P extends { readonly nodes: ReadonlyArray<{ readonly id: string }> }>(
+              projection: P,
+            ) => ({
+              ...projection,
+              nodes: projection.nodes.toSorted((left, right) => left.id.localeCompare(right.id)),
+            });
+            const whole = sorted(yield* store.getThreadProjection(steppedId));
+            const folded = sorted(
+              (yield* store.getThreadSnapshotWindow(steppedId, {
+                rowLimit: 500,
+                userTurnLimit: 10,
+                deferWork: true,
+              })).projection,
+            );
+            const folds = folded.visibleTurnItems.flatMap(({ sourceItemId, item }) =>
+              item.deferredWork === undefined ? [] : [{ sourceItemId, ...item.deferredWork }],
+            );
+            const pages = yield* Effect.forEach(folds, (fold) =>
+              store.getThreadHistoryPage(steppedId, fold.cursor, fold.sourceItemId, false, "work"),
+            );
+            const child = (yield* store.getThreadSnapshotWindow(childId, { rowLimit: 50 }))
+              .projection.nodes;
+            return {
+              whole,
+              folded,
+              folds,
+              pages,
+              childRoot: child.find((n) => n.kind === "root_turn"),
+            };
+          }).pipe(Effect.provide(openedBy(file)));
+        });
+      const intact = yield* readThreads(false);
+      assert.deepEqual(
+        intact.folds.map((fold) => fold.itemCount),
+        [STEPS_PER_ATTEMPT, STEPS_PER_ATTEMPT],
+      );
+      assert.equal(intact.childRoot?.status, "cancelled");
+      assert.deepEqual(yield* readThreads(true), intact);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("threads open, search and continue after upstream deleted their old steps", () =>
+    Effect.gen(function* () {
+      const { file } = yield* upstreamDatabase(newest, (db) => {
+        seedSteps(db);
+        dropOldSteps(db);
+      });
+      yield* Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { search } = yield* ThreadSearch.ThreadSearch;
+        const window = { rowLimit: 500, userTurnLimit: 10, deferWork: true };
+        const shown = (id: ThreadId) =>
+          Effect.map(store.getThreadSnapshotWindow(id, window), ({ projection }) =>
+            projection.visibleTurnItems.map(({ item }) => item),
+          );
+        const stepped = yield* shown(steppedId);
+        assert.deepEqual(
+          stepped.map((item) => String(item.id)),
+          ["item:stepped", "item:stepped:tool", "item:stepped:reply"],
+        );
+        assert.deepInclude(projectTurnItemForWire(stepped[1]!), {
+          input: { area: "harbor" },
+          outputOmitted: true,
+          outputExpired: true,
+        });
+        assert.deepEqual(yield* shown(childId), []);
+
+        assert.deepEqual(
+          (yield* shown(threadId)).map((item) => String(item.id)),
+          ["item:prompt", "item:reply"],
+        );
+        assert.deepEqual(
+          (yield* search({ query: "灯台" })).matches.map((match) => match.threadId),
+          [threadId],
+        );
+        for (const id of [threadId, steppedId]) {
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`continue:${id}`),
+            threadId: id,
+            messageId: MessageId.make(`message:continue:${id}`),
+            text: "Go on to the breakwater",
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const { runs } = yield* orchestrator.getThreadProjection(id);
+          assert.deepEqual(
+            runs.map((run) => run.status),
+            ["completed", "starting"],
+          );
+          const context = yield* store.getTurnStartContext(id, runs[1]!.id);
+          assert.include(encodeJson(context), "Go on to the breakwater");
+        }
       }).pipe(Effect.provide(openedBy(file)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

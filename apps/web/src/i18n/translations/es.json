@@ -10963,7 +10963,6 @@
   "c14b0386a7b5ea1e": "{count, plural, one {{count} máquina aún ejecuta {track}.} other {{count} máquinas aún ejecutan {track}.}}",
   "d549b07e6da417d6": "Cambia esta app y todas las máquinas conectadas cuya base de datos admita la versión de destino.",
   "a7963e0a4a243657": "Canal de actualizaciones",
-  "0dbc9c6e12b33a8f": "Cambia el canal de versiones de la app alojada.",
   "54249ccba9ceef5f": "Elementos de navegación",
   "fe5ee6266a8106e0": "Tema",
   "3540317917c8f48b": "Seguir al sistema",
@@ -11128,7 +11127,6 @@
   "e39a57514be028e9": "Revisar",
   "7c0512387c3a42ea": "Estable",
   "3476687eaa175b32": "Nightly",
-  "0dde92a0e2d0258a": "Última",
   "80a5a5cada75eaa6": "Aprobaciones, preguntas y fallos. Los turnos terminados no avisan.",
   "cbf6a6bbc17e75e1": "Muestra un aviso cuando otro hilo termina, falla o necesita una respuesta o aprobación mientras la app está en primer plano.",
   "83ca942c7163904f": "Combina los repositorios coincidentes de distintos entornos.",
@@ -14139,5 +14137,8 @@
   "9eed6b8050b41f7a": "Ninguna pull request cargada hasta ahora coincide. Carga más pull requests para buscar en las más antiguas o prueba con menos palabras.",
   "c0bfb4787415f8b3": "Contexto fusionado de vuelta. Tu próximo mensaje lo incluirá.",
   "6df97d753d16fa67": "{hidden, plural, one {{hidden} oculto} other {{hidden} ocultos}}",
-  "295bd730779b047f": "Descargando el archivo…"
+  "295bd730779b047f": "Descargando el archivo…",
+  "c16fdf82127754c1": "Acceso del agente 24 h",
+  "7fa3bb0cb95be789": "Oculto para el agente",
+  "095cc989ec10d2aa": "Tailscale está en ejecución sin MagicDNS, así que el host no tiene un nombre de tailnet que ofrecer. Activa MagicDNS en la consola de administración de Tailscale."
 }

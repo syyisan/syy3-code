@@ -1,8 +1,9 @@
 import { EnvironmentId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import { expect, it } from "vite-plus/test";
 
+import "~/index.css";
 import { act, render } from "../../../test/render";
 import { fillPendingSecretRequest, SecretRequestCard } from "./SecretRequestCard";
 
@@ -67,4 +68,38 @@ it("fills the newest of two open requests, whichever was shown first", async () 
   const [first, second] = document.querySelectorAll<HTMLInputElement>('input[type="password"]');
   expect(first?.value).toBe("dummy-value");
   expect(second?.value).toBe("");
+});
+
+it("shows the reason's line breaks, its link once, and the variable name before the value", async () => {
+  const url = "https://dash.example/keys?tab=api";
+  await using _screen = await render(
+    <SecretRequestCard
+      environmentId={environmentId}
+      item={{ ...item, url, reason: `Needed to deploy.\nCreate one at ${url}.` }}
+      visibility="local"
+    />,
+  );
+  const links = document.querySelectorAll<HTMLAnchorElement>("a[href]");
+  expect([...links].map((link) => [link.textContent, link.href])).toEqual([["dash.example", url]]);
+  const reason = links[0]!.closest("p")!;
+  expect(reason.textContent).toBe("Needed to deploy.\nCreate one at dash.example.");
+  expect(getComputedStyle(reason).whiteSpace).toBe("pre-line");
+  const group = document.querySelector("input")!.closest('[data-slot="input-group"]');
+  expect(group?.textContent).toBe("DEPLOY_TOKEN");
+});
+
+it("keeps the header short and opens the whole privacy note from it", async () => {
+  await using _screen = await render(
+    <SecretRequestCard
+      environmentId={environmentId}
+      item={{ ...item, delivery: "file" }}
+      visibility="local"
+    />,
+  );
+  const note = "Kept out of chat, in a private file this agent's commands can read for 24 hours";
+  const input = document.querySelector("input")!;
+  const described = input.getAttribute("aria-describedby")!;
+  expect(document.getElementById(described)?.textContent).toBe(note);
+  await userEvent.click(page.getByRole("button", { name: "Agent access for 24h" }));
+  await expect.element(page.getByRole("dialog").getByText(note)).toBeVisible();
 });
