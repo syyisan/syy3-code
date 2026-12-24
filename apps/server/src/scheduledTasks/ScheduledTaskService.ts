@@ -321,7 +321,7 @@ interface ScheduledTaskRow {
   readonly last_run_status: string;
   readonly last_run_error: string | null;
   readonly last_run_queued: number;
-  readonly pending_outcome_message_id: string | null;
+  readonly pending_outcome_message_id: MessageId | null;
   readonly run_count: number;
   readonly webhook_token: string | null;
   readonly webhook_secret: string | null;
