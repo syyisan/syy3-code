@@ -223,6 +223,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#104 バックグラウンドのコンテキスト圧縮](upstream-ledger/syy3-104.md)
 - [#93 定期タスクのゲートスクリプトと送信方式](upstream-ledger/syy3-93.md)
 - [#841 プロバイダーと CLI の修正（区切り 1）](upstream-ledger/syy3-841.md)
+- [#841 Claude、共有の部品、テスト（区切り 2）](upstream-ledger/syy3-841-2.md)
 
 ## 台帳の書き方
 
