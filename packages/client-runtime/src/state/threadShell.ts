@@ -322,20 +322,24 @@ export interface ThreadWorkspace {
   readonly worktreePath: OrchestrationV2ThreadShell["worktreePath"];
 }
 
-// While a run streams, the server bumps the shell's timestamps, item counts and
-// latest message several times a second. Only the zero crossing of the counts
-// says anything (whether the thread has started). Once the run stops every
-// field counts again, so snooze wakes and failure times read the current value.
-function sameRunningThread(
+// Quiet shells hold through recorded opens (which only rank search, read from live
+// shells) and, while a run streams, through timestamps, item counts and latest message.
+// Only the zero crossing of the counts says whether a running thread has started. Once
+// the run stops every other field counts again, so snooze wakes and failure times update.
+function sameQuietThread(
   before: OrchestrationV2ThreadShell,
   after: OrchestrationV2ThreadShell,
 ): boolean {
+  if (!threadRuntimeIsActive(shellRuntime(after))) {
+    return sameData({ ...before, opens: after.opens }, after);
+  }
   return (
     before.itemCount > 0 === after.itemCount > 0 &&
     before.visibleItemCount > 0 === after.visibleItemCount > 0 &&
     sameData(
       {
         ...before,
+        opens: after.opens,
         updatedAt: after.updatedAt,
         itemCount: after.itemCount,
         visibleItemCount: after.visibleItemCount,
@@ -346,7 +350,7 @@ function sameRunningThread(
   );
 }
 
-function sameApartFromStreaming(
+function sameQuietThreadShell(
   previous: EnvironmentThreadShell,
   next: EnvironmentThreadShell,
 ): boolean {
@@ -355,8 +359,7 @@ function sameApartFromStreaming(
     previous.connectionPhase === next.connectionPhase &&
     previous.pendingSubagentRequest === next.pendingSubagentRequest &&
     previous.remoteWorking === next.remoteWorking &&
-    threadRuntimeIsActive(next.runtime) &&
-    sameRunningThread(previous.source, next.source)
+    sameQuietThread(previous.source, next.source)
   );
 }
 
@@ -396,7 +399,13 @@ const shellKey = (thread: EnvironmentThreadShell) =>
  * so a picker that opens mid-run sorts by current timestamps rather than ones the shared list held.
  */
 export function quietThreadShellList(source: Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>) {
-  return quietRows(source, shellKey, sameApartFromStreaming);
+  // Pickers rank by recorded opens, so an open replaces the row here.
+  return quietRows(
+    source,
+    shellKey,
+    (held, live) =>
+      sameData(held.source.opens, live.source.opens) && sameQuietThreadShell(held, live),
+  );
 }
 
 export function createEnvironmentThreadShellAtoms(input: {
@@ -707,14 +716,13 @@ export function createEnvironmentThreadShellAtoms(input: {
     }).pipe(Atom.withLabel(`environment-thread-shell:${key}`));
   });
 
-  // Keeps the previous shell while only streaming ticks changed. During a run,
-  // its timestamps, item counts and latest message are as of the last kept
-  // change; anything that needs them current reads threadShellAtom.
+  // Keeps the previous shell while only recorded opens or (during a run) streaming
+  // ticks changed; anything that needs live opens or counts reads threadShellAtom.
   const quietThreadShellAtomFamily = Atom.family((key: string) => {
     let previous: EnvironmentThreadShell | null = null;
     return Atom.make((get) => {
       const next = get(threadShellAtomFamily(key));
-      if (previous !== null && next !== null && sameApartFromStreaming(previous, next)) {
+      if (previous !== null && next !== null && sameQuietThreadShell(previous, next)) {
         return previous;
       }
       previous = next;
@@ -1035,7 +1043,7 @@ export function createEnvironmentThreadShellAtoms(input: {
   const quietThreadShellsAtom = quietRows(
     visibleThreadShellsAtom,
     shellKey,
-    sameApartFromStreaming,
+    sameQuietThreadShell,
   ).pipe(Atom.withLabel("environment-quiet-thread-shell-list"));
 
   let previousDelegatedUnderParent: ReadonlySet<string> = new Set();
@@ -1103,10 +1111,13 @@ export function createEnvironmentThreadShellAtoms(input: {
     Atom.withLabel("environment-live-navigation-thread-shells"),
   );
 
-  // Lists that arrange threads read this, so a running thread's streaming ticks leave them alone.
-  const navigationThreadShellsAtom = quietThreadShellList(liveNavigationThreadShellsAtom).pipe(
-    Atom.withLabel("environment-navigation-thread-shells"),
-  );
+  // Lists that arrange threads read this, so recorded opens and a running thread's streaming ticks
+  // leave them alone.
+  const navigationThreadShellsAtom = quietRows(
+    liveNavigationThreadShellsAtom,
+    shellKey,
+    sameQuietThreadShell,
+  ).pipe(Atom.withLabel("environment-navigation-thread-shells"));
 
   // Hidden members (including older subagents with a group) must not keep a settled group in pickers.
   const readListedGroups = createListedThreadGroupsCache();
@@ -1120,7 +1131,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     const quietThreads = quietRows(
       environmentThreadsAtom(environmentId),
       (thread) => thread.id,
-      (held, live) => threadRuntimeIsActive(shellRuntime(live)) && sameRunningThread(held, live),
+      sameQuietThread,
     );
     type ChildrenByParent = ReadonlyMap<ThreadId, ReadonlyArray<OrchestrationV2ThreadShell>>;
     return Atom.make((get): ChildrenByParent => {
