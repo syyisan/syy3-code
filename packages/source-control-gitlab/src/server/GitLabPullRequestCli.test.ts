@@ -1770,22 +1770,25 @@ layer("GitLabPullRequestCli.layer", (it) => {
   it.effect.each([
     ["GitLab 19.5 canceled it", undefined, mergeRequestJson({}), null, [cancelPath]],
     [
-      "GitLab 19.5 refused",
-      "command-failed",
+      "GitLab 19.5 found it off",
+      409,
       "",
       "GitLab refused it: auto-merge is not on, or you may not turn it off",
       [cancelPath],
     ],
     [
-      "older GitLab canceled it",
-      "not-found",
-      '{"status":"success"}',
-      null,
-      [cancelPath, olderCancelPath],
+      "GitLab 19.5 forbade it",
+      403,
+      "",
+      "GitLab refused it: auto-merge is not on, or you may not turn it off",
+      [cancelPath],
     ],
+    ["GitLab failed", 502, "", "GitLab CLI command failed.", [cancelPath]],
+    ["the connection was lost", "lost", "", "GitLab CLI command failed.", [cancelPath]],
+    ["older GitLab canceled it", 404, '{"status":"success"}', null, [cancelPath, olderCancelPath]],
     [
       "older GitLab answered 201 with an error",
-      "not-found",
+      404,
       olderRefusal,
       "GitLab refused it: Can't cancel the automatic merge",
       [cancelPath, olderCancelPath],
@@ -1796,7 +1799,10 @@ layer("GitLabPullRequestCli.layer", (it) => {
       Effect.gen(function* () {
         mockedExecute.mockImplementation(({ args }) =>
           failure !== undefined && args[1] === cancelPath
-            ? refusal(failure)
+            ? refusal(
+                failure === 404 ? "not-found" : "command-failed",
+                failure === "lost" ? undefined : failure,
+              )
             : Effect.succeed(output(answer)),
         );
         const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;

@@ -3006,18 +3006,15 @@ export const make = Effect.gen(function* () {
               operation: "runMergeRequestAction",
               reasons: [reason],
             });
-          const exitedWith =
-            (kind: "not-found" | "command-failed") => (error: GitLabCli.GitLabCliError) =>
-              error._tag === "GitLabCliCommandError" &&
-              isVcsProcessExitError(error.cause) &&
-              error.cause.failureKind === kind;
           const result = yield* cancel("cancel_auto_merge").pipe(
             // GitLab before 19.5 has only this endpoint.
-            Effect.catchIf(exitedWith("not-found"), () =>
-              cancel("cancel_merge_when_pipeline_succeeds"),
+            Effect.catchIf(
+              (error) => answeredHttpStatus(error) === 404,
+              () => cancel("cancel_merge_when_pipeline_succeeds"),
             ),
-            Effect.catchIf(exitedWith("command-failed"), () =>
-              Effect.fail(refused("auto-merge is not on, or you may not turn it off")),
+            Effect.catchIf(
+              (error) => [403, 409].includes(answeredHttpStatus(error) ?? 0),
+              () => Effect.fail(refused("auto-merge is not on, or you may not turn it off")),
             ),
           );
           // The older endpoint answers 201 even when it canceled nothing.
