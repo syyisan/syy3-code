@@ -2587,7 +2587,8 @@ describe("PiAdapterV2", () => {
       const fileSystem = yield* FileSystem.FileSystem;
       const fake = yield* makeFakePi;
       const forkFake = yield* makeFakePi;
-      const forkFile = "/fake/forked-into-worktree.jsonl";
+      // An absolute path stays exactly as Pi reported it, so it still matches after a restart.
+      const forkFile = "/fake/./forked-into-worktree.jsonl";
       const { runtime } = yield* openRuntime(fake, "default", THREAD_ID, SESSION_ID, forkFake);
       // A relative --session-dir makes Pi report a cwd-relative file; another cwd must not reread it.
       fake.queueState({ sessionFile: ".pi-sessions/source.jsonl" });
