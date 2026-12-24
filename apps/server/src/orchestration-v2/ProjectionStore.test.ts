@@ -452,7 +452,6 @@ it.effect("opens a thread of only very large runs without reading their work", (
           completedAt: run.requestedAt,
         },
       });
-      const item = { ...command, runId, nodeId: null, status: "completed" as const };
       yield* store.apply({
         id: EventId.make(`event:large-runs:prompt:${index}`),
         type: "turn-item.updated",
@@ -460,9 +459,20 @@ it.effect("opens a thread of only very large runs without reading their work", (
         driver,
         occurredAt: run.requestedAt,
         payload: {
-          ...item,
           id: TurnItemId.make(`item:large-runs:prompt:${index}`),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
           ordinal: start,
+          status: "completed",
+          title: null,
+          startedAt: null,
+          completedAt: null,
+          updatedAt: run.requestedAt,
           type: "user_message",
           createdBy: "user",
           creationSource: "web",
