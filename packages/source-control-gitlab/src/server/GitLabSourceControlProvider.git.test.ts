@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 
@@ -201,6 +202,9 @@ it.effect("names a fork merge request's source project from real glab list outpu
 // checked out as origin gets merge requests created in upstream; GitManager must learn that.
 it.effect("reports that a fork as origin does not receive the merge requests glab creates", () =>
   Effect.gen(function* () {
+    const asked: Array<string> = [];
+    let remotes =
+      "remote.origin.url https://gitlab.com/you/repo.git\nremote.upstream.url https://gitlab.com/group/repo.git\n";
     const provider = yield* GitLabSourceControlProvider.make.pipe(
       Effect.provide(
         GitLabCli.layer.pipe(
@@ -208,8 +212,9 @@ it.effect("reports that a fork as origin does not receive the merge requests gla
             TestSourceControlHost.layer({
               process: {
                 run: (input) =>
-                  Effect.sync(() =>
-                    TestSourceControlHost.processOutput(
+                  Effect.sync(() => {
+                    asked.push(input.args.join(" "));
+                    return TestSourceControlHost.processOutput(
                       input.args[0] === "api" && input.args[1] === "projects/:fullpath"
                         ? JSON.stringify({
                             id: 100,
@@ -218,8 +223,18 @@ it.effect("reports that a fork as origin does not receive the merge requests gla
                             default_branch: "master",
                           })
                         : "",
-                    ),
-                  ),
+                    );
+                  }),
+              },
+              git: {
+                execute: () =>
+                  Effect.sync(() => ({
+                    exitCode: ChildProcessSpawner.ExitCode(0),
+                    stdout: remotes,
+                    stderr: "",
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                  })),
               },
             }),
           ),
@@ -227,25 +242,29 @@ it.effect("reports that a fork as origin does not receive the merge requests gla
         ),
       ),
     );
-    const createsChangeRequestsIn = provider.createsChangeRequestsIn;
-    // Absent means the remote's own repository receives change requests.
-    const targetsFork =
-      createsChangeRequestsIn === undefined
-        ? true
-        : yield* createsChangeRequestsIn({
-            cwd: "/repo",
-            context: {
-              provider: {
-                kind: SourceControlProviderKind.make("gitlab"),
-                name: "GitLab",
-                baseUrl: "https://gitlab.com",
-              },
-              remoteName: "origin",
-              remoteUrl: "https://gitlab.com/you/repo.git",
-            },
-            repository: "you/repo",
-          });
-    expect(targetsFork).toBe(false);
+    const targets = (repository: string) =>
+      provider.createsChangeRequestsIn!({
+        cwd: "/repo",
+        context: {
+          provider: {
+            kind: SourceControlProviderKind.make("gitlab"),
+            name: "GitLab",
+            baseUrl: "https://gitlab.com",
+          },
+          remoteName: "origin",
+          remoteUrl: `https://gitlab.com/${repository}.git`,
+        },
+        repository,
+      });
+    expect(yield* targets("group/repo")).toBe(true);
+    // Every status asks, so an answered checkout is not asked about again until a remote changes.
+    expect(yield* targets("group/repo")).toBe(true);
+    expect(asked).toEqual(["api projects/:fullpath"]);
+    remotes += "remote.origin.glab-resolved base\n";
+    expect(yield* targets("group/repo")).toBe(true);
+    expect(asked).toHaveLength(2);
+
+    expect(yield* targets("you/repo")).toBe(false);
   }),
 );
 

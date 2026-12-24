@@ -379,9 +379,6 @@ const refineRepositoryIdentity: NonNullable<
 
 const PULL_REQUEST_NOT_FOUND = "Pull request not found. Check the PR number or URL and try again.";
 const REPOSITORY_NOT_FOUND = "Repository not found. Check the owner and name and try again.";
-/** For lookups that name no pull request: only the repository can be what GitHub would not show. */
-const repositoryUnreadable = (locator: GitHubRepositoryLocator) =>
-  `GitHub could not find the repository ${locator.owner}/${locator.name} on ${locator.host}, or the credential cannot see it.`;
 const isGitHubApiNotFoundError = Schema.is(GitHubRequestPolicy.GitHubApiNotFoundError);
 
 function rateLimitReset(retryAt: number | undefined): string {
@@ -417,10 +414,7 @@ function fromGitHubApiError(
         error,
       );
     case "GitHubApiNotFoundError":
-      return failure(
-        error.accessHint === undefined ? notFound : `${notFound} ${error.accessHint}`,
-        error,
-      );
+      return failure(notFound, error);
     case "GitHubCliFailedError":
     case "GitHubCliTimeoutError":
     case "GitHubAppSessionError":
@@ -637,14 +631,13 @@ export const make = Effect.gen(function* () {
     target: GitHubGraphQlClient.GitHubGraphQlTarget["Service"],
     decodeDetail: string,
     effect: Effect.Effect<A, E, R>,
-    notFoundDetail?: string,
   ) =>
     effect.pipe(
       GitHubGraphQlClient.call(target),
       Effect.mapError((error) =>
         GraphQLClientError.isGraphQLClientError(error)
           ? failure(decodeDetail, error)
-          : fromGitHubApiError(error as GitHubRequestPolicy.GitHubApiError, notFoundDetail),
+          : fromGitHubApiError(error as GitHubRequestPolicy.GitHubApiError),
       ),
     );
 
@@ -691,15 +684,12 @@ export const make = Effect.gen(function* () {
         direction: "desc",
         per_page: String(OWNER_HEAD_SCAN_LIMIT),
       });
-      const response = yield* rest(
-        {
-          host: locator.host,
-          operation: "listPullRequestsByHead",
-          allowReserve: input.allowReserve,
-          path: `repos/${encodeURIComponent(locator.owner)}/${encodeURIComponent(locator.name)}/pulls?${query}`,
-        },
-        repositoryUnreadable(locator),
-      );
+      const response = yield* rest({
+        host: locator.host,
+        operation: "listPullRequestsByHead",
+        allowReserve: input.allowReserve,
+        path: `repos/${encodeURIComponent(locator.owner)}/${encodeURIComponent(locator.name)}/pulls?${query}`,
+      });
       const decoded = decodeRestPullRequests(response.body);
       if (Result.isFailure(decoded)) {
         return yield* failure("GitHub returned an invalid change request list.", decoded.failure);
@@ -732,17 +722,8 @@ export const make = Effect.gen(function* () {
         },
         input.allowReserve ? interactiveHeadResolver : backgroundHeadResolver,
       ),
-      repositoryUnreadable(locator),
     );
-    if (result.repository === null) {
-      return yield* fromGitHubApiError(
-        new GitHubRequestPolicy.GitHubApiNotFoundError({
-          host: locator.host,
-          operation: "listPullRequestsByHead",
-        }),
-        repositoryUnreadable(locator),
-      );
-    }
+    if (result.repository === null) return yield* notFound("The repository could not be read.");
     return (result.repository.pullRequests.nodes ?? []).flatMap((entry) => {
       const node = Option.getOrNull(decodePullRequestNode(entry));
       const record = node === null ? null : toPullRequestRecord(node);
@@ -1156,25 +1137,22 @@ export const make = Effect.gen(function* () {
               failure("The pull request description could not be read.", cause),
             ),
           );
-        yield* rest(
-          {
-            host: locator.host,
-            operation: "createPullRequest",
-            method: "POST",
-            allowReserve: true,
-            path: `repos/${encodeURIComponent(locator.owner)}/${encodeURIComponent(locator.name)}/pulls`,
-            // Explicitly allow maintainer edits to match gh; the API default is undocumented.
-            body: {
-              base: input.baseRefName,
-              head: input.headSelector,
-              title: input.title,
-              body,
-              maintainer_can_modify: true,
-              ...(input.draft === true ? { draft: true } : {}),
-            },
+        yield* rest({
+          host: locator.host,
+          operation: "createPullRequest",
+          method: "POST",
+          allowReserve: true,
+          path: `repos/${encodeURIComponent(locator.owner)}/${encodeURIComponent(locator.name)}/pulls`,
+          // Explicitly allow maintainer edits to match gh; the API default is undocumented.
+          body: {
+            base: input.baseRefName,
+            head: input.headSelector,
+            title: input.title,
+            body,
+            maintainer_can_modify: true,
+            ...(input.draft === true ? { draft: true } : {}),
           },
-          repositoryUnreadable(locator),
-        );
+        });
       },
       (effect, input) =>
         effect.pipe(

@@ -26,6 +26,12 @@ function fetchWith(
         Effect.sync(() => {
           const [command, , key] = input.args;
           if (command === "config" && key === "is_oauth2") lookups++;
+          if (command === "auth" && token !== null) {
+            const { host } = new URL(url);
+            return TestSourceControlHost.processOutput(
+              `${host}\n  ✓ Logged in to ${host} as user\n`,
+            );
+          }
           const host = input.args[4];
           if (command !== "config" || key !== "token" || token === null || host === undefined)
             return TestSourceControlHost.processOutput("");

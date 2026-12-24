@@ -1040,7 +1040,6 @@ describe("source control tools", () => {
         placeholder: true,
       },
       { name: "Docs", status: "skipped", description: null, url: null },
-      { name: "Preview", status: "neutral", description: null, url: null },
     ],
   } as unknown as PullRequestDetail;
   const reviewThread = (id: string, isResolved: boolean) => ({
@@ -1063,46 +1062,19 @@ describe("source control tools", () => {
   it.effect("reads the thread's branch PR compactly, adding only the sections asked", () =>
     Effect.gen(function* () {
       const asked: Array<PullRequestRef> = [];
-      const edited = {
-        id: "edited",
-        author: null,
-        body: "Review completed",
-        createdAt: "2026-11-01T00:00:00Z",
-        editedAt: "2026-11-01T00:03:00Z",
-        url: null,
-      };
       let reviewThreadsTruncated = false;
       const harness = yield* makeHarness({
         thread: branchThread,
         pullRequests: {
           detail: (ref) => Effect.sync(() => asked.push(ref)).pipe(Effect.as(detail)),
-          activity: () =>
-            Effect.sync(() => ({
-              ...activity,
-              comments: [
-                { ...edited, kind: "issue-comment" as const, path: null, reviewState: null },
-              ],
-              commentCount: 1,
-              reviewThreads: activity.reviewThreads.map((thread) => ({
-                ...thread,
-                comments: [edited],
-              })),
-              reviewThreadsTruncated,
-            })),
+          activity: () => Effect.sync(() => ({ ...activity, reviewThreadsTruncated })),
         },
       });
       const compact = yield* harness.call("pull_request_read", {});
       expect(compact).toMatchObject({
         visibility: "private",
         headSha: "abc123",
-        checks: {
-          passed: 1,
-          skipped: 1,
-          neutral: 1,
-          pending: 1,
-          failed: ["Lint", "E2E"],
-          incomplete: true,
-        },
+        checks: { passed: 2, pending: 1, failed: ["Lint", "E2E"], incomplete: true },
         unresolvedThreads: 1,
       });
       expect(compact.body).toBeUndefined();
@@ -1131,11 +1103,52 @@ describe("source control tools", () => {
       });
       const commentsOnly = yield* harness.call("pull_request_read", { include: ["comments"] });
       expect(commentsOnly.conversation?.truncated).toBe(false);
-      const timestamps = { createdAt: edited.createdAt, editedAt: edited.editedAt };
-      expect(commentsOnly.conversation?.comments?.[0]).toMatchObject(timestamps);
-      expect(result.conversation?.reviewThreads?.[0]?.comments[0]).toMatchObject(timestamps);
       const threadsOnly = yield* harness.call("pull_request_read", { include: ["threads"] });
       expect(threadsOnly.conversation?.truncated).toBe(true);
+    }),
+  );
+
+  // Models read this shape; changing it needs an eval first.
+  it.effect("keeps the check counts and comment fields models were evaluated with", () =>
+    Effect.gen(function* () {
+      const edited = {
+        id: "edited",
+        author: null,
+        body: "Review completed",
+        createdAt: "2026-11-01T00:00:00Z",
+        editedAt: "2026-11-01T00:03:00Z",
+        url: null,
+      };
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          detail: () =>
+            Effect.succeed({
+              ...detail,
+              checks: [
+                { name: "CI", status: "success", description: null, url: null },
+                { name: "Docs", status: "skipped", description: null, url: null },
+                { name: "Preview", status: "neutral", description: null, url: null },
+              ],
+            }),
+          activity: () =>
+            Effect.succeed({
+              ...activity,
+              comments: [
+                { ...edited, kind: "issue-comment" as const, path: null, reviewState: null },
+              ],
+              commentCount: 1,
+              reviewThreads: [{ ...reviewThread("open-thread", false), comments: [edited] }],
+            }),
+        },
+      });
+      const result = yield* harness.call("pull_request_read", { include: ["comments", "threads"] });
+      expect(result.checks).toEqual({ passed: 3, pending: 0, failed: [] });
+      const shown = { author: null, body: edited.body, createdAt: edited.createdAt };
+      expect(result.conversation?.comments).toEqual([
+        { id: "edited", kind: "issue-comment", ...shown, path: null, reviewState: null },
+      ]);
+      expect(result.conversation?.reviewThreads?.[0]?.comments).toEqual([shown]);
     }),
   );
 
