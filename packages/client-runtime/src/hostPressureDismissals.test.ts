@@ -1,3 +1,4 @@
+// @effect-diagnostics globalDate:off -- Tests exercise the local calendar's DST boundary.
 import {
   CALM_HOST_PRESSURE,
   EnvironmentId,
