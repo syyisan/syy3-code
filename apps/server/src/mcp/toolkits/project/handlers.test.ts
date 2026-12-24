@@ -851,7 +851,10 @@ it.effect("a launch wakes its caller when the first run ends only if it asked fo
       type: "message.dispatch",
       threadId: "thread:bot",
       text: expect.stringContaining(`t3_thread_read threadId ${launched[1]?.threadId}`),
-      notification: { outcome: "failed" },
+      notification: {
+        source: { kind: "system", launchedThreadId: launched[1]?.threadId },
+        outcome: "failed",
+      },
       dispatchMode: { type: "queue_after_active" },
     });
     expect(yield* Queue.size(woken)).toBe(0);

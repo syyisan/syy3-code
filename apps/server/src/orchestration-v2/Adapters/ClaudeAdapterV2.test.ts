@@ -6903,12 +6903,19 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       title: "does not warn about a steer on a CLI that never echoes prompt uuids",
     },
     {
+      readBy: "none",
+      echoes: true,
+      requeuedIfUnread: true,
+      title: "asks nobody to resend an unread steer the orchestrator requeues",
+    },
+    {
       readBy: "assistant",
       echoes: true,
       title: "does not warn about a steer Claude read before Stop",
     },
-  ] as const)("$title", ({ readBy, echoes }) =>
+  ] as const)("$title", ({ readBy, echoes, ...row }) =>
     Effect.gen(function* () {
+      const requeued = "requeuedIfUnread" in row;
       const harness = yield* makeWakeHarnessWithOptions({
         close: (sdkMessages) => Queue.shutdown(sdkMessages),
         freshQueueOnReopen: true,
@@ -6970,6 +6977,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         runId: firstInput.runId,
         providerThread: harness.providerThread,
         providerTurnId,
+        ...(requeued ? { requeuedIfUnread: true } : {}),
         message: {
           createdBy: "user",
           creationSource: "web",
@@ -7015,8 +7023,17 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const undelivered = notices.find((message) =>
         /not (have )?(been )?delivered|never (reached|delivered)/i.test(message ?? ""),
       );
-      if (readBy !== "none" || !echoes) {
+      if (readBy !== "none" || !echoes || requeued) {
         assert.isUndefined(undelivered);
+        if (requeued) {
+          // Any "completed" here would tell the orchestrator Claude read it.
+          assert.deepEqual(
+            harness.events.flatMap((event) =>
+              event.type === "steer.updated" ? [event.status] : [],
+            ),
+            ["pending", "cancelled"],
+          );
+        }
         return;
       }
       assert.isDefined(

@@ -61,6 +61,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 
@@ -540,6 +541,10 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error> = () => Effect.void,
   extraAdapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]> = [],
   switchesRuntimeModeInSession = true,
+  steering: {
+    readonly reportsSteerAcceptance?: boolean;
+    readonly activeSteeringInterruptsTools?: boolean;
+  } = {},
 ) {
   const driver = ProviderDriverKind.make(nativeGoals === undefined ? "codex" : "opencode");
   const cwd = yield* checkpointWorkspace(name);
@@ -559,6 +564,9 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
       supportsActiveSteering: canSteer,
       supportsSteeringByInterruptRestart: canRestart,
       activeSteeringAcceptsAttachments: steeringAcceptsAttachments,
+      ...(steering.activeSteeringInterruptsTools === undefined
+        ? {}
+        : { activeSteeringInterruptsTools: steering.activeSteeringInterruptsTools }),
       ...(nativeGoals === undefined ? {} : { supportsNativeGoals: nativeGoals }),
     },
   };
@@ -615,6 +623,9 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
             lastError: null,
           },
           events: Stream.fromQueue(events),
+          ...(steering.reportsSteerAcceptance === undefined
+            ? {}
+            : { reportsSteerAcceptance: steering.reportsSteerAcceptance }),
           ensureThread: ({ threadId }) =>
             Effect.succeed({
               id: ProviderThreadId.make(`provider-thread:${threadId}`),
@@ -6206,5 +6217,411 @@ it.effect("an agent's auto send steers past its own explicitly queued message", 
         ),
       ),
     );
+  }),
+);
+
+const launchNoticeId = MessageId.make("message:launch-notice");
+const launchNoticeItemId = IdAllocator.derive.userTurnItem({ messageId: launchNoticeId });
+
+const launchNoticeHarness = Effect.fn("launchNoticeHarness")(function* (
+  name: string,
+  options: {
+    readonly refusesSteer?: "fails" | "declines" | undefined;
+    readonly reportsSteerAcceptance?: boolean;
+    readonly activeSteeringInterruptsTools?: boolean;
+  } = {},
+) {
+  const requeuedIfUnread: Array<boolean | undefined> = [];
+  const harness = yield* nextTurnSelectionHarness(
+    name,
+    false,
+    true,
+    Effect.void,
+    true,
+    undefined,
+    (turn) =>
+      Effect.sync(() => requeuedIfUnread.push(turn.requeuedIfUnread)).pipe(
+        Effect.andThen(
+          options.refusesSteer === "fails"
+            ? new ProviderAdapter.ProviderAdapterSteerRunError({
+                driver,
+                providerThreadId: turn.providerThread.id,
+                providerTurnId: turn.providerTurnId,
+                cause: "connection reset",
+              })
+            : options.refusesSteer === "declines"
+              ? new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                  driver,
+                  providerThreadId: turn.providerThread.id,
+                  providerTurnId: turn.providerTurnId,
+                })
+              : Effect.void,
+        ),
+      ),
+    [],
+    true,
+    {
+      reportsSteerAcceptance: options.reportsSteerAcceptance ?? true,
+      ...(options.activeSteeringInterruptsTools === undefined
+        ? {}
+        : { activeSteeringInterruptsTools: options.activeSteeringInterruptsTools }),
+    },
+  );
+  const sendNotice = (threadId: ThreadId) =>
+    Effect.gen(function* () {
+      yield* (yield* Orchestrator.OrchestratorV2).dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("launch-notice"),
+        threadId,
+        messageId: launchNoticeId,
+        text: "launch completed",
+        notification: {
+          source: { kind: "system", launchedThreadId: ThreadId.make("thread:launched") },
+          outcome: "completed",
+          summary: "Launched thread completed",
+        },
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+    });
+  const receipt = (threadId: ThreadId, status: "completed" | "cancelled") =>
+    Queue.offer(harness.events, {
+      type: "steer.updated",
+      driver,
+      threadId,
+      runId: harness.started[0]!.runId,
+      messageId: launchNoticeId,
+      status,
+    });
+  const endTurn = (threadId: ThreadId, index: number) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const turn = harness.started[index]!;
+      const providerTurnId = ProviderTurnId.make(`provider-turn:${turn.attemptId}`);
+      const settled = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === turn.runId &&
+            event.payload.status === "completed",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      const providerTurn = (yield* orchestrator.getThreadProjection(threadId)).providerTurns.find(
+        (candidate) => candidate.id === providerTurnId,
+      )!;
+      yield* Queue.offer(harness.events, {
+        type: "provider_turn.updated",
+        driver,
+        providerTurn: { ...providerTurn, status: "completed", completedAt: yield* DateTime.now },
+      });
+      yield* Queue.offer(harness.events, {
+        type: "turn.terminal",
+        driver,
+        providerThreadId: turn.providerThread.id,
+        providerTurnId,
+        runOrdinal: turn.runOrdinal,
+        status: "completed",
+        failure: null,
+        threadDisposition: "reusable",
+      });
+      yield* Fiber.join(settled);
+      yield* worker.drain();
+      yield* orchestrator.resumeQueuedRuns;
+      yield* worker.drain();
+    });
+  return { ...harness, requeuedIfUnread, sendNotice, receipt, endTurn };
+});
+
+const startedNotices = (started: ReadonlyArray<ProviderAdapter.ProviderAdapterV2TurnInput>) =>
+  started.filter((turn) => turn.message.messageId === launchNoticeId).length;
+
+it.effect.each([
+  { receipt: "completed", refusesSteer: undefined, resent: 0, title: "read" },
+  { receipt: null, refusesSteer: undefined, resent: 1, title: "never reported" },
+  { receipt: "cancelled", refusesSteer: undefined, resent: 1, title: "dropped" },
+  { receipt: null, refusesSteer: "fails", resent: 1, title: "refused" },
+  { receipt: null, refusesSteer: "declines", resent: 1, title: "declined" },
+] as const)(
+  "a launch notice reaches a caller that stays in its turn: $title by the provider",
+  ({ receipt, refusesSteer, resent, title }) =>
+    Effect.gen(function* () {
+      const harness = yield* launchNoticeHarness(`launch-notice-${title.replaceAll(" ", "-")}`, {
+        refusesSteer,
+      });
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = yield* harness.startFirstTurn;
+        yield* harness.sendNotice(threadId);
+        // A refused steer is retried until its attempts run out.
+        for (let attempt = 0; refusesSteer === "fails" && attempt < 5; attempt++) {
+          yield* TestClock.adjust("2 seconds");
+          yield* worker.drain();
+        }
+        assert.equal(harness.steered[0], "launch completed");
+        assert.equal(harness.requeuedIfUnread[0], true);
+        const sent = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(
+          sent.turnItems.find((item) => item.id === launchNoticeItemId)?.status,
+          "pending",
+        );
+        if (receipt !== null) yield* harness.receipt(threadId, receipt);
+        const noticeRunning = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "provider-turn.updated" &&
+              event.payload.status === "running" &&
+              event.payload.runAttemptId !== harness.started[0]!.attemptId,
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const noticeStarting = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.userMessageId === launchNoticeId &&
+              event.payload.status === "starting",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* harness.endTurn(threadId, 0);
+        if (resent > 0) {
+          yield* Fiber.join(noticeStarting);
+          yield* worker.drain();
+          yield* Fiber.join(noticeRunning);
+          yield* harness.endTurn(threadId, 1);
+        }
+        yield* orchestrator.recoverDelegatedTasks;
+        yield* orchestrator.resumeQueuedRuns;
+        yield* worker.drain();
+
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(startedNotices(harness.started), resent);
+        assert.deepEqual(
+          after.runs.map((run) => run.status),
+          resent > 0 ? ["completed", "completed"] : ["completed"],
+        );
+        const item = after.turnItems.find((candidate) => candidate.id === launchNoticeItemId);
+        assert.equal(item?.type, "notification");
+        assert.equal(item?.status, "completed");
+        assert.deepEqual(steerNotices(after), []);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+it.effect.each(["unread", "read"] as const)(
+  "holds an unread launch notice across Stop, and never repeats a read one: %s",
+  (state) =>
+    Effect.gen(function* () {
+      const harness = yield* launchNoticeHarness(`launch-notice-stop-${state}`);
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = yield* harness.startFirstTurn;
+        const runId = harness.started[0]!.runId;
+        yield* harness.sendNotice(threadId);
+        yield* harness.receipt(threadId, state === "read" ? "completed" : "cancelled");
+        const settled = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === runId &&
+              event.payload.status === "interrupted",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* orchestrator.dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make("stop"),
+          threadId,
+          runId,
+          holdQueue: true,
+        });
+        yield* worker.drain();
+        yield* Fiber.join(settled);
+        yield* worker.drain();
+        yield* orchestrator.recoverDelegatedTasks;
+        yield* orchestrator.resumeQueuedRuns;
+        yield* worker.drain();
+
+        const stopped = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          stopped.runs.map((run) => [run.status, run.queueHeld === true]),
+          state === "read"
+            ? [["interrupted", false]]
+            : [
+                ["interrupted", false],
+                ["queued", true],
+              ],
+        );
+        assert.lengthOf(harness.started, 1);
+        assert.deepEqual(steerNotices(stopped), []);
+        if (state === "read") return;
+        yield* orchestrator.dispatch({
+          type: "queue.resume",
+          commandId: CommandId.make("resume"),
+          threadId,
+        });
+        yield* worker.drain();
+        assert.equal(startedNotices(harness.started), 1);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+it.effect("queues a launch notice that a server restart left unread, once", () =>
+  Effect.gen(function* () {
+    const harness = yield* launchNoticeHarness("launch-notice-restart");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+      const threadId = yield* harness.startFirstTurn;
+      yield* harness.sendNotice(threadId);
+      yield* recovery.reconcile("startup");
+      yield* orchestrator.recoverDelegatedTasks;
+      yield* orchestrator.recoverDelegatedTasks;
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.lengthOf(
+        after.runs.filter((run) => run.userMessageId === launchNoticeId && run.status === "queued"),
+        1,
+      );
+      assert.lengthOf(harness.steered, 1);
+      assert.deepEqual(steerNotices(after), []);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect.each([
+  { because: "the provider reports no receipts", reportsSteerAcceptance: false },
+  { because: "steering would interrupt tools", activeSteeringInterruptsTools: true },
+  { because: "the turn waits on a question", question: true },
+  { because: "the user holds the queue", heldQueue: true },
+] as const)("queues a launch notice when $because", ({ because, ...row }) =>
+  Effect.gen(function* () {
+    const harness = yield* launchNoticeHarness(`launch-notice-${because.replaceAll(" ", "-")}`, {
+      ...("reportsSteerAcceptance" in row
+        ? { reportsSteerAcceptance: row.reportsSteerAcceptance }
+        : {}),
+      ...("activeSteeringInterruptsTools" in row
+        ? { activeSteeringInterruptsTools: row.activeSteeringInterruptsTools }
+        : {}),
+    });
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = yield* harness.startFirstTurn;
+      const first = harness.started[0]!;
+      const now = yield* DateTime.now;
+      if ("question" in row) {
+        const requestId = RuntimeRequestId.make("request:launch-notice");
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("event:launch-notice:question"),
+              type: "runtime-request.updated",
+              threadId,
+              runId: first.runId,
+              occurredAt: now,
+              payload: {
+                id: requestId,
+                nodeId: first.rootNodeId,
+                providerTurnId: ProviderTurnId.make(`provider-turn:${first.attemptId}`),
+                nativeRequestRef: null,
+                kind: "user_input",
+                status: "pending",
+                responseCapability: {
+                  type: "live",
+                  providerSessionId: (yield* orchestrator.getThreadProjection(threadId))
+                    .providerSessions[0]!.id,
+                },
+                createdAt: now,
+                resolvedAt: null,
+              },
+            },
+          ],
+        });
+      }
+      if ("heldQueue" in row) {
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("held"),
+          threadId,
+          messageId: MessageId.make("message:held"),
+          text: "held",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const held = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+          (run) => run.status === "queued",
+        )!;
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("event:launch-notice:held"),
+              type: "run.updated",
+              threadId,
+              runId: held.id,
+              occurredAt: now,
+              payload: { ...held, queueHeld: true },
+            },
+          ],
+        });
+      }
+      yield* harness.sendNotice(threadId);
+
+      assert.deepEqual(harness.steered, []);
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(after.runs.find((run) => run.id === first.runId)?.status, "running");
+      assert.equal(
+        after.runs.find((run) => run.userMessageId === launchNoticeId)?.status,
+        "queued",
+      );
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("a person's steer still starts completed on a provider that reports receipts", () =>
+  Effect.gen(function* () {
+    const harness = yield* launchNoticeHarness("launch-notice-user-steer");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = yield* harness.startFirstTurn;
+      const messageId = MessageId.make("message:steer");
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("steer"),
+        threadId,
+        messageId,
+        text: "steer",
+        attachments: [],
+        dispatchMode: { type: "steer_active", targetRunId: harness.started[0]!.runId },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+      assert.deepEqual(harness.requeuedIfUnread, [undefined]);
+      const sent = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(
+        sent.turnItems.find((item) => item.type === "user_message" && item.messageId === messageId)
+          ?.status,
+        "completed",
+      );
+      yield* harness.endTurn(threadId, 0);
+      assert.lengthOf(harness.started, 1);
+    }).pipe(Effect.provide(harness.layer));
   }),
 );

@@ -2477,6 +2477,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           gateway,
         });
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
+        // Steers the orchestrator requeues if unread, by the client id sent with each. Codex can drop
+        // one after acknowledging it, so only its recorded user message proves delivery. Kept per
+        // session: a capacity retry records the steer under its own native turn.
+        const unreadSteers = new Map<
+          string,
+          Extract<ProviderAdapter.ProviderAdapterV2Event, { readonly type: "steer.updated" }>
+        >();
+        const markSteerRecorded = (clientId: string | null | undefined) => {
+          const steer = clientId == null ? undefined : unreadSteers.get(clientId);
+          if (clientId == null || steer === undefined) return Effect.void;
+          unreadSteers.delete(clientId);
+          return emitProviderEvent(steer);
+        };
         const additionalContextByThread = yield* Ref.make(
           new Map<string, NonNullable<CodexTurnStartParams["additionalContext"]>>(),
         );
@@ -6341,6 +6354,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
             if (payload.item.type === "userMessage") {
               context.promptPending = false;
+              yield* markSteerRecorded(payload.item.clientId);
               yield* emitSubagentUserMessage(
                 context,
                 payload.item,
@@ -6523,6 +6537,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
             if (payload.item.type === "userMessage") {
               context.promptPending = false;
+              yield* markSteerRecorded(payload.item.clientId);
               if (yield* emitSubagentUserMessage(context, payload.item)) {
                 return;
               }
@@ -9098,6 +9113,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             return withStartupPhase(session);
           },
           events: Stream.fromEffectRepeat(Queue.take(events)),
+          reportsSteerAcceptance: true,
           canReuseContextUsage: canReuseCodexContextUsage,
           normalizeThreadLoadModelSelection: normalizeCodexThreadLoadModelSelection,
           // Exec sessions, background terminals and subagents all live in the app-server process.
@@ -9455,7 +9471,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const unsentNotes = (turnInput.appContext ?? []).filter(
                 (entry) => sentContext?.[entry.key]?.value !== entry.text,
               );
+              const clientUserMessageId =
+                turnInput.requeuedIfUnread === true ? turnInput.message.messageId : undefined;
+              // Register before sending: Codex can record the steer before it answers the request.
+              if (clientUserMessageId !== undefined) {
+                unreadSteers.set(clientUserMessageId, {
+                  type: "steer.updated",
+                  driver: CODEX_PROVIDER,
+                  threadId: turnInput.threadId,
+                  runId: turnInput.runId,
+                  messageId: turnInput.message.messageId,
+                  status: "completed",
+                });
+              }
               yield* client.request("turn/steer", {
+                ...(clientUserMessageId === undefined ? {} : { clientUserMessageId }),
                 expectedTurnId: activeTurn.nativeTurnId,
                 input: [
                   ...unsentNotes.map((entry) => ({
