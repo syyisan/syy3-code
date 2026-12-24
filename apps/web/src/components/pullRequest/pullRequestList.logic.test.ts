@@ -1,4 +1,5 @@
 import { SourceControlProviderKind } from "@t3tools/contracts";
+import { toSortableTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import type {
   EnvironmentId,
   ProjectId,
@@ -7,7 +8,7 @@ import type {
   PullRequestSummary,
   ThreadPullRequestSnapshot,
 } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   pullRequestHostActions,
@@ -408,6 +409,98 @@ describe("blocked-on-me ranking", () => {
         newerFailing,
       ]).map((row) => row.number),
     ).toEqual([1, 3, 9, 2, 5, 6, 4, 8, 7]);
+  });
+});
+
+describe("sorting a large list", () => {
+  const rows = Array.from({ length: 240 }, (_, index) =>
+    entry({
+      number: index + 1,
+      mergeability: index % 11 === 0 ? "conflicting" : "mergeable",
+      state: index % 13 === 0 ? "merged" : "open",
+      isDraft: index % 7 === 0,
+      checksState: index % 3 === 0 ? "passing" : "pending",
+      reviewDecision: index % 2 === 0 ? "approved" : "review-required",
+      additions: index % 5 === 0 ? 0 : index % 17,
+      deletions: index % 4,
+      createdAt: index % 9 === 0 ? "" : `2026-0${1 + (index % 6)}-0${1 + (index % 3)}T00:00:00Z`,
+      updatedAt: index % 10 === 0 ? "" : `2026-07-0${1 + (index % 4)}T00:00:00Z`,
+    }),
+  );
+  // Rows with no counts yet are measured when their number is a multiple of three: measured zero
+  // beats unknown.
+  const measured = (row: EnvironmentPullRequestEntry) =>
+    row.additions + row.deletions > 0 || row.number % 3 === 0;
+  const timestamp = (row: EnvironmentPullRequestEntry) =>
+    toSortableTimestamp(row.updatedAt) ?? toSortableTimestamp(row.createdAt) ?? 0;
+  const size = (row: EnvironmentPullRequestEntry) => row.additions + row.deletions;
+  const created = (row: EnvironmentPullRequestEntry) => toSortableTimestamp(row.createdAt);
+  const updated = (row: EnvironmentPullRequestEntry) => toSortableTimestamp(row.updatedAt);
+  const tier = (row: EnvironmentPullRequestEntry) => {
+    if (row.mergeability === "conflicting") return 4;
+    if (row.state !== "open") return 3;
+    if (row.isDraft || row.checksState !== "passing") return 2;
+    return row.reviewDecision === "approved" ? 0 : 1;
+  };
+  const expected = {
+    ready: rows.toSorted(
+      (left, right) =>
+        tier(left) - tier(right) ||
+        Number(measured(right)) - Number(measured(left)) ||
+        size(left) - size(right) ||
+        Number(updated(left) === null) - Number(updated(right) === null) ||
+        (updated(right) ?? 0) - (updated(left) ?? 0),
+    ),
+    largest: rows.toSorted(
+      (left, right) =>
+        Number(measured(right)) - Number(measured(left)) ||
+        size(right) - size(left) ||
+        timestamp(right) - timestamp(left),
+    ),
+    smallest: rows.toSorted(
+      (left, right) =>
+        Number(measured(right)) - Number(measured(left)) ||
+        size(left) - size(right) ||
+        timestamp(right) - timestamp(left),
+    ),
+    newest: rows.toSorted(
+      (left, right) =>
+        Number(created(right) !== null) - Number(created(left) !== null) ||
+        (created(right) ?? 0) - (created(left) ?? 0) ||
+        timestamp(right) - timestamp(left),
+    ),
+    oldest: rows.toSorted(
+      (left, right) =>
+        Number(created(right) !== null) - Number(created(left) !== null) ||
+        (created(left) ?? 0) - (created(right) ?? 0) ||
+        timestamp(right) - timestamp(left),
+    ),
+  };
+
+  it("orders each sort like a pairwise comparison, reading each row's keys once", () => {
+    const parse = vi.spyOn(Date, "parse");
+    for (const sort of ["ready", "largest", "smallest", "newest", "oldest"] as const) {
+      let reads = 0;
+      parse.mockClear();
+      const [group] = sortPullRequestGroups(
+        [{ key: "others", label: "Others", entries: rows }],
+        sort,
+        "",
+        (row) => {
+          reads += 1;
+          return measured(row);
+        },
+      );
+      const parses = parse.mock.calls.length;
+      expect(group!.entries, sort).toHaveLength(rows.length);
+      expect(
+        group!.entries.every((row, index) => row === expected[sort][index]),
+        sort,
+      ).toBe(true);
+      expect(reads, sort).toBe(sort === "newest" || sort === "oldest" ? 0 : rows.length);
+      expect(parses, sort).toBeLessThanOrEqual(rows.length * 2);
+    }
+    parse.mockRestore();
   });
 });
 

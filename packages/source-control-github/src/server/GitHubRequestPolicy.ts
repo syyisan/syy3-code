@@ -236,6 +236,8 @@ export class GitHubRequestPolicy extends Context.Service<
     readonly appCredential: (
       host: string,
     ) => Effect.Effect<Option.Option<GitHubHeldCredential>, GitHubAppSignIn.GitHubAppSessionError>;
+    /** Whether a background read would go out now, past both quota reserves and any pause. */
+    readonly admitsRead: (host: string) => Effect.Effect<boolean>;
   }
 >()("@t3tools/source-control-github/server/GitHubRequestPolicy") {}
 
@@ -339,6 +341,24 @@ export const make = Effect.gen(function* () {
         ...(source === undefined ? {} : { source }),
       })),
     );
+
+  // Sends nothing, so it adds no span of its own.
+  const admitsRead: GitHubRequestPolicy["Service"]["admitsRead"] = Effect.fnUntraced(
+    function* (input) {
+      const host = normalizeHost(input);
+      const held = yield* credential(host);
+      // The app can hand a read over to the user's own credential, which has a quota of its own.
+      if (held.source === "app") return false;
+      const scope = (yield* SourceControlRateLimit.CredentialScope) || held.fingerprint;
+      const key = { provider: SourceControlProviderKind.make("github"), host };
+      yield* Effect.all(
+        [quota.admit(host, "graphql"), quota.admit(host, "core"), limits.check(key)],
+        { discard: true },
+      ).pipe(Effect.provideService(SourceControlRateLimit.CredentialScope, scope));
+      return true;
+    },
+    Effect.orElseSucceed(() => false),
+  );
 
   // The REST/GraphQL transport span owns request and quota metadata.
   const request: GitHubRequestPolicy["Service"]["request"] = Effect.fnUntraced(function* <A, E, R>(
@@ -463,7 +483,7 @@ export const make = Effect.gen(function* () {
     }
   });
 
-  return GitHubRequestPolicy.of({ request, credential, appCredential });
+  return GitHubRequestPolicy.of({ request, credential, appCredential, admitsRead });
 });
 
 export const layer = Layer.effect(GitHubRequestPolicy, make);

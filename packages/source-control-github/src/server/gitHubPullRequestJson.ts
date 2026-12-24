@@ -1851,6 +1851,7 @@ export interface GitHubViewerAccess {
   readonly canUpdateBranch?: boolean;
   /** Detail-only readiness; omitted by the lightweight action permission read. */
   readonly canMergeNow?: boolean;
+  readonly headSha?: string | undefined;
 }
 
 export function toViewerPermissions(
@@ -1869,6 +1870,7 @@ export function toViewerPermissions(
     canDeleteBranch: toCanWrite(repository.pullRequest?.headRepository?.viewerPermission),
     canTriage: toCanTriage(repository.viewerPermission),
     ...toPullRequestViewerFields(repository.pullRequest),
+    headSha: repository.pullRequest?.headRefOid,
   };
 }
 
