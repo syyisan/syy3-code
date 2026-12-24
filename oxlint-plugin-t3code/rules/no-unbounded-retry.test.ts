@@ -134,4 +134,30 @@ describe("t3code/no-unbounded-retry", () => {
       export const there = connect.pipe(Effect.retry(BOUNDED.pipe(Schedule.jittered)));
     `,
   );
+
+  rule.valid(
+    "reads the count of a policy declared as const",
+    `
+      import * as Effect from "effect/Effect";
+      import * as Schedule from "effect/Schedule";
+
+      declare const connect: Effect.Effect<void, Error>;
+      const POLICY = { times: 3, schedule: Schedule.spaced("2 seconds") } as const;
+
+      export const program = connect.pipe(Effect.retry(POLICY));
+    `,
+  );
+
+  rule.invalid(
+    "reads an unbounded policy declared as const",
+    `
+      import * as Effect from "effect/Effect";
+      import * as Schedule from "effect/Schedule";
+
+      declare const connect: Effect.Effect<void, Error>;
+      const POLICY = { schedule: Schedule.spaced("2 seconds") } as const;
+
+      export const program = connect.pipe(Effect.retry(POLICY));
+    `,
+  );
 });

@@ -25,8 +25,11 @@ export default defineRule({
   create(context) {
     const { sourceCode } = context;
 
-    /** Follows a same-file `const` binding to its initializer. */
+    /** Follows a same-file `const` binding to its initializer, without `as const` or `satisfies`. */
     const resolveConst = (node: ESTree.Node): ESTree.Node => {
+      if (node.type === "TSAsExpression" || node.type === "TSSatisfiesExpression") {
+        return resolveConst(node.expression);
+      }
       if (node.type !== "Identifier") return node;
       let scope = sourceCode.getScope(node);
       while (true) {
@@ -38,8 +41,9 @@ export default defineRule({
             def.parent?.type === "VariableDeclaration" &&
             def.parent.kind === "const" &&
             def.node.type === "VariableDeclarator" &&
-            def.node.init !== null
-            ? def.node.init
+            def.node.init !== null &&
+            def.node.init.type !== "Identifier"
+            ? resolveConst(def.node.init)
             : node;
         }
         if (scope.upper === null) return node;
