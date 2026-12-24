@@ -382,6 +382,17 @@ describe("summarizeToolGroup follow-on clauses", () => {
       "1 Befehl ausgeführt and code 1-mal durchsucht",
     );
   });
+
+  it("joins three or more labels with the locale's list punctuation", () => {
+    const edited = {
+      ...entry("web", "command_execution", "Searched the web"),
+      itemType: "web_search" as const,
+    };
+    const summary = (locale?: string) =>
+      summarizeToolGroup([...entries, edited], mFallback, locale).summary;
+    expect(summary("ja").match(/、/g)).toHaveLength(2);
+    expect(summary()).toMatch(/^[^,]+, [^,]+, and [^,]+$/);
+  });
 });
 
 describe("provider-reported activity labels", () => {

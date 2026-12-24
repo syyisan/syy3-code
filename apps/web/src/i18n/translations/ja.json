@@ -1042,7 +1042,6 @@
   "caf1f6469208ea0d": "{count, plural, other {{count} 個のツールを使用しました}}",
   "8607edc6cc0ea393": "{count, plural, other {{count} 件の更新を受信しました}}",
   "0435b01700ac8046": "{first}、{second}",
-  "fbf1dd24dd681515": "{items}、{last}",
   "219a211a44b89d07": "思考",
   "de377e9ebfd7e1f2": "思考 (×{count})",
   "eb3de8871016043c": "{count, plural, =1 {{names} 連携を使用しました} other {{names} 連携を使用しました}}",

@@ -1042,7 +1042,6 @@
   "caf1f6469208ea0d": "{count, plural, other {도구 {count}개 사용함}}",
   "8607edc6cc0ea393": "{count, plural, other {업데이트 {count}개 받음}}",
   "0435b01700ac8046": "{first} 및 {second}",
-  "fbf1dd24dd681515": "{items} 및 {last}",
   "219a211a44b89d07": "생각",
   "de377e9ebfd7e1f2": "생각(×{count})",
   "eb3de8871016043c": "{count, plural, =1 {{names} 통합 사용함} other {{names} 통합 사용함}}",

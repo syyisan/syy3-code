@@ -27,5 +27,8 @@ it("explains a denied clipboard write and lets the same message be copied again"
   await copy.click();
 
   await expect.element(page.getByText("Copied!", { exact: true })).not.toBeInTheDocument();
-  await expect.element(copy).toBeDisabled();
+  // The name changes, and the button keeps focus, so screen readers hear the copy.
+  const copied = screen.getByRole("button", { name: "Copied" });
+  await expect.element(copied).toBeEnabled();
+  await expect.element(copied).toHaveFocus();
 });

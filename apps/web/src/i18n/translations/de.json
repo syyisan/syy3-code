@@ -1042,7 +1042,6 @@
   "caf1f6469208ea0d": "{count, plural, one {{count} Tool verwendet} other {{count} Tools verwendet}}",
   "8607edc6cc0ea393": "{count, plural, one {{count} Update erhalten} other {{count} Updates erhalten}}",
   "0435b01700ac8046": "{first} und {second}",
-  "fbf1dd24dd681515": "{items} und {last}",
   "219a211a44b89d07": "Gedanke",
   "de377e9ebfd7e1f2": "Gedanke (×{count})",
   "eb3de8871016043c": "{count, plural, =1 {Integration {names} verwendet} other {Integrationen {names} verwendet}}",
