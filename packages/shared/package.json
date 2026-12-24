@@ -707,6 +707,18 @@
       "types": "./src/pinOrderKey.ts",
       "import": "./src/pinOrderKey.ts"
     },
+    "./backgroundWorkStopped": {
+      "types": "./src/backgroundWorkStopped.ts",
+      "import": "./src/backgroundWorkStopped.ts"
+    },
+    "./codexUpdatedNotice": {
+      "types": "./src/codexUpdatedNotice.ts",
+      "import": "./src/codexUpdatedNotice.ts"
+    },
+    "./mcpServersLeftOut": {
+      "types": "./src/mcpServersLeftOut.ts",
+      "import": "./src/mcpServersLeftOut.ts"
+    },
     "./worktreeSetAside": {
       "types": "./src/worktreeSetAside.ts",
       "import": "./src/worktreeSetAside.ts"
