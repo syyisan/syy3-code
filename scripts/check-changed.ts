@@ -652,7 +652,10 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   ].filter((dir) => files.some((file) => file.startsWith(`${dir}/`)));
   // CI's Lint job checks the GT catalogs, which gt generates from these apps and the
   // packages they depend on.
-  const runI18n = ["@t3tools/desktop", "@t3tools/web"].some((app) => affected.includes(app));
+  const i18nApps = [
+    { dir: "apps/web", name: "@t3tools/web" },
+    { dir: "apps/desktop", name: "@t3tools/desktop" },
+  ].flatMap(({ dir, name }) => (affected.includes(name) ? [dir] : []));
   const filters = (names: ReadonlyArray<string>) => names.flatMap((name) => ["--filter", name]);
   const typecheckWorkers = Math.min(concurrency, affected.length);
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
@@ -679,7 +682,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     )
       ? [command("HTML preview assets", ["run", "html-render:generate", "--check"])]
       : []),
-    ...(runI18n ? [command("i18n", ["run", "i18n:check"])] : []),
+    ...(i18nApps.length > 0 ? [command("i18n", ["run", "i18n:check", ...i18nApps])] : []),
     ...(affected.length > 0
       ? [
           {
