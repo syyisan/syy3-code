@@ -24,6 +24,7 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunId,
+  RuntimeRequestId,
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
@@ -2424,6 +2425,109 @@ describe("orchestration v2 provider switching", () => {
     ),
   );
 
+  it.live("names the model used last as the source of a handoff", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("handoff-last-model");
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const codexMini = {
+        ...CODEX_MODEL_SELECTION,
+        model: "gpt-5.4-mini",
+      } satisfies ModelSelection;
+      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+        makeTestAdapter({
+          instanceId: CODEX_MODEL_SELECTION.instanceId,
+          driver: CODEX_DRIVER,
+          capabilities: CodexProviderCapabilitiesV2,
+          modelSelection: CODEX_MODEL_SELECTION,
+          responseByRunOrdinal: {},
+          capturedTurns,
+        }),
+        makeTestAdapter({
+          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          responseByRunOrdinal: {},
+          capturedTurns,
+        }),
+      ]);
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("handoff-last-model:create"),
+          threadId,
+          projectId,
+          createdBy: "user",
+          creationSource: "web",
+          title: "Handoff last model",
+          modelSelection: CODEX_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        const selections = [
+          CODEX_MODEL_SELECTION,
+          codexMini,
+          CODEX_MODEL_SELECTION,
+          CLAUDE_MODEL_SELECTION,
+        ];
+        for (const [index, modelSelection] of selections.entries()) {
+          const ordinal = index + 1;
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`handoff-last-model:${ordinal}`),
+            threadId,
+            messageId: MessageId.make(`handoff-last-model:${ordinal}`),
+            createdBy: "user",
+            creationSource: "web",
+            text: `Request ${ordinal}`,
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* orchestrator.streamStoredEvents.pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.ordinal === ordinal &&
+                (event.payload.status === "completed" || event.payload.status === "failed"),
+            ),
+            Stream.runHead,
+          );
+          yield* worker.drain();
+        }
+
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          projection.runs.map((run) => run.status),
+          selections.map(() => "completed"),
+        );
+        const handoffs = projection.turnItems.filter((item) => item.type === "handoff");
+        assert.deepEqual(
+          handoffs.at(-1)?.fromModelSelections?.map(({ model }) => model),
+          [codexMini.model, CODEX_MODEL_SELECTION.model],
+        );
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            {
+              name: "handoff-last-model",
+              runtimePolicyOverride: {
+                cwd,
+                approvalPolicy: "never",
+                sandboxPolicy: { type: "readOnly" },
+              },
+            },
+            layerRegistry,
+          ),
+        ),
+      );
+    }),
+  );
+
   it.live.each(["native", "legacy"] as const)(
     "starts a replacement native thread as new after the resume fallback with %s attempts",
     (attempts) =>
@@ -4335,7 +4439,7 @@ describe("orchestration v2 provider switching", () => {
 
   // regression: #15993 t3_worktree_handoff releases the Claude session that runs it. Nothing
   // was left to report how the call ended, so it stayed running and the thread stayed Waiting.
-  it.live("interrupts the handoff tool call that releases its own session", () =>
+  it.live("completes the handoff tool call that releases its own session", () =>
     Effect.gen(function* () {
       const key = "handoff-cuts-off-tool-call";
       const worktreePath = yield* checkpointWorkspace(key);
@@ -4431,7 +4535,7 @@ describe("orchestration v2 provider switching", () => {
         const projection = yield* orchestrator.getThreadProjection(scenarioThreadId);
         assert.equal(projection.runs.at(-1)?.status, "completed");
         const toolCall = projection.turnItems.find((item) => item.id === toolCallId);
-        assert.equal(toolCall?.status, "interrupted");
+        assert.equal(toolCall?.status, "completed");
         assert.isNotNull(toolCall?.completedAt);
         assert.deepEqual(
           derivePendingBackgroundWork({
@@ -6451,6 +6555,195 @@ describe("orchestration v2 provider switching", () => {
             ProviderReplayHarness.layerWithRegistry(
               {
                 name: "scheduled-fresh-background",
+                runtimePolicyOverride: {
+                  cwd,
+                  approvalPolicy: "never",
+                  sandboxPolicy: {
+                    type: "readOnly",
+                    access: { type: "fullAccess" },
+                    networkAccess: false,
+                  },
+                },
+              },
+              layerRegistry,
+            ),
+          ),
+        );
+      }),
+  );
+
+  it.live.each(["idle", "busy", "stopped"] as const)(
+    "sends the answer to a scheduled run's question to the session that asked (%s thread)",
+    (state) =>
+      Effect.gen(function* () {
+        const name = `scheduled-question-${state}`;
+        const cwd = yield* checkpointWorkspace(name);
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+          makeTestAdapter({
+            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+            driver: CLAUDE_DRIVER,
+            capabilities: ClaudeProviderCapabilitiesV2,
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            responseByRunOrdinal: {},
+            capturedTurns,
+            nativeThreadGeneration: yield* Ref.make(0),
+            ...(state === "busy"
+              ? { holdFirstTurn: started, releaseFirstTurn: release, holdRunOrdinal: 3 }
+              : {}),
+            ...(state === "stopped"
+              ? {
+                  interruptedRunOrdinals: new Set([3]),
+                  promptDroppedRunOrdinals: new Set([3]),
+                }
+              : {}),
+          }),
+        ]);
+        const threadId = ThreadId.make(`thread:${name}`);
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const send = (
+            text: string,
+            extra: Partial<Extract<OrchestrationV2Command, { type: "message.dispatch" }>> = {},
+          ) =>
+            orchestrator.dispatch({
+              type: "message.dispatch",
+              createdBy: "user",
+              creationSource: "web",
+              commandId: CommandId.make(`command:${name}:${text}`),
+              threadId,
+              messageId: MessageId.make(`message:${name}:${text}`),
+              text,
+              attachments: [],
+              modelSelection: CLAUDE_MODEL_SELECTION,
+              dispatchMode: { type: "queue_after_active" },
+              ...extra,
+            });
+          const settle = worker.drain().pipe(Effect.andThen(waitForIdle(threadId)));
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`command:${name}:create`),
+            threadId,
+            projectId: ProjectId.make(`project:${name}`),
+            title: "A scheduled run asks",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+          });
+          yield* send("plan the release");
+          yield* settle;
+          yield* send("check the branches", {
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+            freshContext: true,
+          });
+          yield* settle;
+
+          const asking = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+          const requestId = RuntimeRequestId.make(`request:${name}`);
+          const nodeId = NodeId.make(`node:${name}`);
+          const now = yield* DateTime.now;
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`event:${name}:request`),
+                type: "runtime-request.updated",
+                threadId,
+                nodeId,
+                occurredAt: now,
+                payload: {
+                  id: requestId,
+                  nodeId,
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: { type: "message" },
+                  createdAt: now,
+                  resolvedAt: null,
+                },
+              },
+              {
+                id: EventId.make(`event:${name}:item`),
+                type: "turn-item.updated",
+                threadId,
+                nodeId,
+                occurredAt: now,
+                payload: {
+                  id: TurnItemId.make(`turn-item:${name}`),
+                  type: "user_input_request",
+                  threadId,
+                  runId: asking.id,
+                  nodeId,
+                  providerThreadId: asking.providerThreadId,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 1_000,
+                  status: "waiting",
+                  title: null,
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                  requestId,
+                  questions: [
+                    { id: "q", header: "Clean up", question: "Delete these?", options: [] },
+                  ],
+                },
+              },
+            ],
+          });
+
+          if (state === "busy") {
+            yield* send("keep planning");
+            yield* worker.drain().pipe(Effect.forkScoped);
+            yield* Deferred.await(started);
+          }
+          yield* orchestrator.dispatch({
+            type: "runtime-request.respond",
+            commandId: CommandId.make(`command:${name}:answer`),
+            threadId,
+            requestId,
+            answers: { q: "Yes" },
+          });
+          yield* Deferred.succeed(release, undefined);
+          yield* settle;
+          if (state === "stopped") {
+            const stopped = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+            assert.equal(stopped.status, "interrupted");
+            yield* send("resume", {
+              text: "",
+              dispatchMode: { type: "start_immediately" },
+              manualContinuationOfRunId: stopped.id,
+            });
+            yield* settle;
+          }
+          yield* send("back to the plan");
+          yield* settle;
+
+          const turns = yield* Ref.get(capturedTurns);
+          const scheduled = turns.find((turn) => turn.text.endsWith("check the branches"))!;
+          const conversation = turns.find((turn) => turn.text.endsWith("plan the release"))!;
+          assert.notEqual(scheduled.nativeThreadId, conversation.nativeThreadId);
+          const answer = turns.findIndex((turn) => turn.text.includes("Delete these?"));
+          assert.isAtLeast(answer, 0);
+          assert.equal(turns[answer]!.nativeThreadId, scheduled.nativeThreadId);
+          if (state === "stopped") {
+            assert.equal(turns[answer + 1]!.nativeThreadId, scheduled.nativeThreadId);
+          }
+          assert.equal(turns.at(-1)!.nativeThreadId, conversation.nativeThreadId);
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              {
+                name,
                 runtimePolicyOverride: {
                   cwd,
                   approvalPolicy: "never",

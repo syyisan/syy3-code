@@ -128,6 +128,8 @@ function makeProjection(input: {
 
 function layerProjectionStore(
   getProviderControlContext: ProjectionStore.ProjectionStoreV2["Service"]["getProviderControlContext"],
+  getThreadRecords: ProjectionStore.ProjectionStoreV2["Service"]["getThreadRecords"] = () =>
+    Effect.die("unused record read"),
 ) {
   return Layer.succeed(
     ProjectionStore.ProjectionStoreV2,
@@ -191,7 +193,7 @@ function layerProjectionStore(
       getNextTurnItemOrdinal: () => Effect.die("unused ordinal read"),
       getTurnItem: () => Effect.die("unused turn item read"),
       getMessagesById: () => Effect.die("unused getMessagesById"),
-      getThreadRecords: () => Effect.die("unused record read"),
+      getThreadRecords,
       getRuntimeRequest: () => Effect.die("unused getRuntimeRequest"),
       getRunningTurnContext: () => Effect.die("unused getRunningTurnContext"),
       getThreadProviderContext: () => Effect.die("unused getThreadProviderContext"),
@@ -414,6 +416,11 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
     } as OrchestrationV2ProviderThread;
     const projection = makeProjection({ now, threadId, providerThread, providerTurnId, attemptId });
     const steered: Array<ProviderAdapter.ProviderAdapterV2SteerInput> = [];
+    const delegatedCompletion = {
+      parentRunId: RunId.make("run:steer-app-context"),
+      generation: 1,
+      taskIds: [NodeId.make("node:steer-task")],
+    };
     const runtime = {
       instanceId: providerInstanceId,
       driver,
@@ -424,27 +431,46 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
     const layerControl = ProviderTurnControlService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
-          layerProjectionStore(() =>
-            Effect.succeed({
-              providerThread,
-              providerTurn: projection.providerTurns[0],
-              attempt: projection.attempts[0],
-              message: {
-                id: MessageId.make("message:steer-app-context"),
-                text: "What did the app report?",
-                attachments: [],
-                createdBy: "agent",
-                creationSource: "mcp",
-                senderThreadId: ThreadId.make("thread:steer-sender"),
-              } as unknown as NonNullable<
-                ProjectionStore.ProjectionProviderControlContext["message"]
-              >,
-              run: {
-                id: RunId.make("run:steer-app-context"),
-                status: "running",
-                activeAttemptId: attemptId,
-              } as OrchestrationV2Run,
-            }),
+          layerProjectionStore(
+            () =>
+              Effect.succeed({
+                providerThread,
+                providerTurn: projection.providerTurns[0],
+                attempt: projection.attempts[0],
+                message: {
+                  id: MessageId.make("message:steer-app-context"),
+                  text: "What did the app report?",
+                  attachments: [],
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  senderThreadId: ThreadId.make("thread:steer-sender"),
+                  delegatedCompletion,
+                } as unknown as NonNullable<
+                  ProjectionStore.ProjectionProviderControlContext["message"]
+                >,
+                run: {
+                  id: RunId.make("run:steer-app-context"),
+                  status: "running",
+                  activeAttemptId: attemptId,
+                } as OrchestrationV2Run,
+              }),
+            () =>
+              Effect.succeed({
+                ...projection,
+                runs: [
+                  {
+                    id: delegatedCompletion.parentRunId,
+                    delegatedCompletion: {
+                      disposition: "open",
+                      delivery: {
+                        messageId: MessageId.make("message:steer-app-context"),
+                        generation: delegatedCompletion.generation,
+                        taskIds: delegatedCompletion.taskIds,
+                      },
+                    },
+                  } as unknown as OrchestrationV2Run,
+                ],
+              }),
           ),
           layerSessions(sessionId, runtime),
           Layer.mock(EventSink.EventSinkV2)({}),
@@ -476,6 +502,7 @@ it.effect("steers a running turn with its sender and the thread's MCP app model 
     }).pipe(Effect.provide(layerControl));
 
     assert.equal(steered.length, 1);
+    assert.deepEqual(steered[0]!.message.delegatedCompletion, delegatedCompletion);
     assert.equal(
       steered[0]!.message.text,
       '[App message: the agent in T3 thread "thread:steer-sender" sent this message, not the user.]\n\nWhat did the app report?',
