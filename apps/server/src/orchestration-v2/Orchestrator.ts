@@ -201,7 +201,12 @@ import {
   isUnreadSteer,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
-import { EventSinkV2, type ReactorEventStream } from "./EventSink.ts";
+import {
+  EventSinkV2,
+  reactorEventsOf,
+  type ReactorEvent,
+  type ReactorEventStream,
+} from "./EventSink.ts";
 import {
   decideGuestMessageSend,
   guestShareAfterCancelledSend,
@@ -711,10 +716,10 @@ export interface OrchestratorV2Shape {
     afterSequence: number,
   ) => Stream.Stream<OrchestrationV2DomainEvent, OrchestratorV2Error>;
   /** `streamDomainEvents` for background reactors, without the streaming progress they skip. */
-  readonly streamReactorEvents: (
-    reactor: ReactorEventStream,
+  readonly streamReactorEvents: <Reactor extends ReactorEventStream>(
+    reactor: Reactor,
     afterSequence?: number,
-  ) => Stream.Stream<OrchestrationV2DomainEvent, OrchestratorV2Error>;
+  ) => Stream.Stream<ReactorEvent<Reactor>, OrchestratorV2Error>;
 }
 
 export class OrchestratorV2 extends Context.Service<OrchestratorV2, OrchestratorV2Shape>()(
@@ -21003,9 +21008,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     streamDomainEvents: domainEventsFromLatest(),
     streamDomainEventsFrom,
     streamReactorEvents: (reactor, afterSequence) =>
-      afterSequence === undefined
-        ? domainEventsFromLatest(reactor)
-        : domainEventsFrom(afterSequence, reactor),
+      reactorEventsOf((stream) =>
+        afterSequence === undefined
+          ? domainEventsFromLatest(stream)
+          : domainEventsFrom(afterSequence, stream),
+      )(reactor),
   });
 });
 

@@ -39,6 +39,7 @@ import * as Ref from "effect/Ref";
 import { ChildProcessSpawner } from "effect/process";
 import { TestClock } from "effect/testing";
 
+import * as EventSink from "./EventSink.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -287,7 +288,7 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
           Effect.andThen(Effect.die(new Error("pull request sync must not read the shell"))),
         ),
       dispatch,
-      streamReactorEvents: () => Stream.fromQueue(domainEvents),
+      streamReactorEvents: EventSink.reactorEventsOf(() => Stream.fromQueue(domainEvents)),
     }),
     Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
     Layer.succeed(SecureRandom.SecureRandom, testCrypto),
