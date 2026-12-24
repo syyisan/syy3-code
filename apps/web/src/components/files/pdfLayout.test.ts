@@ -179,8 +179,10 @@ describe("pdfFindMatchRuns", () => {
       false,
       true,
     ]);
-    expect(pdfFindIncludes("We don\u2019t ship \u201cbeta\u201d", 'don\'t ship "beta"')).toBe(true);
-    expect(pdfFindIncludes("We don't ship", "don\u2019t")).toBe(true);
+    expect(
+      pdfFindIncludes(foldPdfPageText("We don\u2019t ship \u201cbeta\u201d"), 'don\'t ship "beta"'),
+    ).toBe(true);
+    expect(pdfFindIncludes(foldPdfPageText("We don't ship"), "don\u2019t")).toBe(true);
   });
 
   it("highlights nothing for a blank or missing query", () => {
