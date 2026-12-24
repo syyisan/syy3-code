@@ -260,6 +260,7 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServerE2eeIdentity from "./auth/ServerE2eeIdentity.ts";
 import { classifyRequestTransport, transportAllowedByPolicy } from "./auth/transportSecurity.ts";
+import { changesProjectMcpServers } from "./auth/projectMcpServerChanges.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
@@ -2994,9 +2995,17 @@ export const layerWsRpc = (
                 )
               : undefined;
             const nextPatch = { ...patch, ...(deviceHosts ? { deviceHosts } : {}) };
+            // Decided on the settings this save replaces, so no other save can slip in between.
+            let refused = false;
             const settings = yield* providerInstanceMutation === undefined
-              ? serverSettings.updateSettings(nextPatch)
+              ? serverSettings.updateSettings(
+                  nextPatch,
+                  currentSession.scopes.includes(AuthProvidersManageScope)
+                    ? undefined
+                    : (current) => !(refused = changesProjectMcpServers(current, nextPatch)),
+                )
               : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
+            if (refused) return yield* rpcAuthorizationError(AuthProvidersManageScope);
             return ServerSettings.redactServerSettingsForClient(settings, settingsClient);
           }),
         [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,

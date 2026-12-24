@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
+import { ThreadToolOverrides } from "./agentTools.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
   ContextTransferId,
@@ -703,6 +704,7 @@ export const MAX_HANDOFF_SUBAGENT_BRANCHES = 500;
 
 export const OrchestratorMcpThreadImportInput = Schema.Struct({
   group: Schema.optional(ThreadGroup),
+  toolOverrides: Schema.optional(ThreadToolOverrides),
   /** Where the conversation comes from; with `handoffId`, this names the import. */
   source: Schema.Struct({
     environmentId: EnvironmentId,

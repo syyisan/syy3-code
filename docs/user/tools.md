@@ -5,9 +5,9 @@ syy3code can add MCP servers to agent sessions and hide skills from supported ag
 If the file isn't valid JSON or holds a value T3 Code can't read, T3 Code runs on default settings
 until the file is fixed. The server log says where in the file the problem is, without the value.
 
-Changes to these settings apply when an agent's next session starts. A thread you used moments ago
-can finish its next turn with the old settings. **Restart agent session** in the command palette
-makes its next message start a new session.
+Changes to these settings apply from a thread's next message, and the conversation continues. A
+thread whose agent still has background work running, such as a dev server, keeps the old settings
+until that work ends. **Restart agent session** in the command palette applies them without waiting.
 
 ## MCP servers
 

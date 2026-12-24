@@ -1669,6 +1669,70 @@ it.effect("an import takes a repeated subagent branch once, and refuses two comm
   }),
 );
 
+it.effect.each([
+  {
+    ceiling: "full-access",
+    kept: { mcpServers: { linear: false, notes: true }, skills: { qa: false, review: true } },
+  },
+  { ceiling: "auto", kept: { mcpServers: { linear: false }, skills: { qa: false } } },
+] as const)(
+  "an import over a $ceiling link takes the tool switches it may set",
+  ({ ceiling, kept }) =>
+    Effect.gen(function* () {
+      const { modelSelection, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: ceiling,
+        launched: [],
+        linked: true,
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const imported: Array<unknown> = [];
+      yield* toolkit
+        .handle("t3_thread_import", {
+          source: {
+            environmentId: EnvironmentId.make("elsewhere"),
+            threadId: ThreadId.make("thread-there"),
+            handoffId: "handoff-1",
+          },
+          projectId: ProjectId.make("project:client-target"),
+          title: "Moved",
+          modelSelection,
+          messages: [],
+          toolOverrides: {
+            mcpServers: { linear: false, notes: true },
+            skills: { qa: false, review: true },
+          },
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provide(
+            Layer.mergeAll(
+              dependencies,
+              Layer.mock(ThreadImportService.ThreadImportService)({
+                importThread: (input) => {
+                  imported.push(input.toolOverrides);
+                  return Effect.succeed({
+                    threadId: ThreadId.make("thread:imported"),
+                    projectId: input.projectId,
+                    created: true,
+                    runId: null,
+                  });
+                },
+              }),
+              Layer.mock(HandoffImport.HandoffImport)({}),
+            ),
+          ),
+        );
+      expect(imported).toEqual([kept]);
+    }),
+);
+
 it.effect(
   "an import above a lowered mode ceiling does not tell an older sender it was refused",
   () =>
