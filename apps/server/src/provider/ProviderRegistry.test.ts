@@ -91,6 +91,7 @@ import * as ProviderRegistry from "./ProviderRegistry.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
+import { SkipUsageRead } from "@t3tools/provider-core/server/managedProvider";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ProviderHostPathWatcher from "./ProviderHostPathWatcher.ts";
 import * as DesktopHostChannel from "../resourceMonitor/DesktopHostChannel.ts";
@@ -740,6 +741,24 @@ it.layer(
         assert.strictEqual(status.auth.status, "unauthenticated");
         assert.include(status.message ?? "", "CODEX_HOME");
         assert.include(status.message ?? "", homePath);
+      }),
+    );
+
+    it.effect("checks the login without native limits while a timer may not read usage", () =>
+      Effect.gen(function* () {
+        const skipped: Array<boolean | undefined> = [];
+        const status = yield* checkCodexProviderStatus(defaultCodexSettings, (input) =>
+          Effect.sync(() => {
+            skipped.push(input.skipNativeUsage);
+            return makeCodexProbeSnapshot({
+              account: { account: null, requiresOpenaiAuth: false },
+            });
+          }),
+        ).pipe(Effect.provideService(SkipUsageRead, true));
+
+        assert.deepStrictEqual(skipped, [true]);
+        assert.strictEqual(status.status, "ready");
+        assert.strictEqual(status.usageLimits, undefined);
       }),
     );
 
@@ -3822,6 +3841,7 @@ it.layer(
           skills: [],
         } as const satisfies ServerProvider;
         const refreshCalls = yield* Ref.make(0);
+        const skippedUsage: Array<boolean> = [];
         const probeStarted = yield* Deferred.make<void>();
         const releaseProbe = yield* Deferred.make<void>();
         const instances = [
@@ -3842,6 +3862,7 @@ it.layer(
               getSnapshot: Effect.succeed(provider),
               refresh: Effect.gen(function* () {
                 yield* Ref.update(refreshCalls, (count) => count + 1);
+                skippedUsage.push(yield* SkipUsageRead);
                 yield* Deferred.succeed(probeStarted, undefined);
                 yield* Deferred.await(releaseProbe);
                 return provider;
@@ -3893,6 +3914,9 @@ it.layer(
 
           yield* registry.refresh();
           assert.strictEqual(yield* Ref.get(refreshCalls), 2);
+          assert.deepStrictEqual(skippedUsage, [false, false]);
+          yield* registry.refreshWithoutUsage;
+          assert.deepStrictEqual(skippedUsage, [false, false, true]);
         }).pipe(Effect.provide(runtimeServices));
       }),
     );
@@ -5295,6 +5319,23 @@ it.layer(
         const status = yield* Fiber.join(check);
         assert.strictEqual(status.version, "2.1.0");
         assert.strictEqual(status.status, "ready");
+      }),
+    );
+
+    it.effect("reads no limits or reset credits while a timer may not read usage", () =>
+      Effect.gen(function* () {
+        const status = yield* checkClaudeProviderStatus(
+          defaultClaudeSettings,
+          claudeCapabilities({ subscriptionType: "max" }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          () => Effect.die("must not ask for reset credits"),
+        ).pipe(Effect.provideService(SkipUsageRead, true));
+        assert.strictEqual(status.status, "ready");
+        assert.strictEqual(status.auth.status, "authenticated");
+        assert.strictEqual(status.usageLimits, undefined);
       }),
     );
 

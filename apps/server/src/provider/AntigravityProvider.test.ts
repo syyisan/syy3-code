@@ -27,6 +27,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { SkipUsageRead } from "@t3tools/provider-core/server/managedProvider";
 import * as ProviderHostLive from "./ProviderHostLive.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
@@ -1133,6 +1134,44 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(latest);
       expect((yield* Fiber.join(published))?.usageLimits).toEqual(latest);
       expect(yield* Ref.get(harness.probeCalls)).toBe(checks);
+    }),
+  );
+
+  it.effect("an agent's check reads limits again once the interval has passed", () =>
+    Effect.gen(function* () {
+      const first = { ...initialLimits, checkedAt: "1970-01-01T00:00:00.000Z" };
+      const latest = { ...initialLimits, checkedAt: "1970-01-01T00:10:00.000Z" };
+      const usage = yield* Ref.make<ServerProviderUsageLimits>(first);
+      const harness = yield* makeHarness({ probeUsage: Ref.get(usage) });
+      const initial = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+      yield* harness.initialize;
+      yield* initial;
+      yield* Ref.set(usage, latest);
+      const read = harness.provider.snapshot.refreshStaleUsage!("read");
+      yield* TestClock.adjust("9 minutes");
+      yield* read;
+      expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(first);
+      yield* TestClock.adjust("1 minute");
+      yield* read;
+      expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(latest);
+    }),
+  );
+
+  it.effect("a check on a timer keeps the limits it may not read again", () =>
+    Effect.gen(function* () {
+      const reads = yield* Ref.make(0);
+      const harness = yield* makeHarness({
+        probeUsage: Ref.update(reads, (count) => count + 1).pipe(Effect.as(initialLimits)),
+      });
+      const initial = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+      yield* harness.initialize;
+      yield* initial;
+      const before = yield* Ref.get(reads);
+      const checks = yield* Ref.get(harness.probeCalls);
+      yield* harness.provider.snapshot.refresh.pipe(Effect.provideService(SkipUsageRead, true));
+      expect(yield* Ref.get(harness.probeCalls)).toBe(checks + 1);
+      expect(yield* Ref.get(reads)).toBe(before);
+      expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(initialLimits);
     }),
   );
 

@@ -577,6 +577,26 @@ describe("ClientSettings.defaultThreadEnvironmentId", () => {
   });
 });
 
+describe("usage refresh settings", () => {
+  it("reads old settings as an interval of 10 minutes with periodic reads off", () => {
+    expect(decodeServerSettings({})).toMatchObject({
+      agentUsageRefreshMinutes: 10,
+      refreshUsagePeriodically: false,
+    });
+  });
+
+  it("takes whole minutes from 1 to 1440", () => {
+    for (const minutes of [1, 1440]) {
+      expect(decodeServerSettingsPatch({ agentUsageRefreshMinutes: minutes })).toEqual({
+        agentUsageRefreshMinutes: minutes,
+      });
+    }
+    for (const minutes of [0, 1.5, 1441]) {
+      expect(() => decodeServerSettingsPatch({ agentUsageRefreshMinutes: minutes })).toThrow();
+    }
+  });
+});
+
 describe("server model preferences", () => {
   it("distinguishes unmigrated lists from deliberately cleared lists", () => {
     expect(decodeServerSettings({})).toMatchObject({

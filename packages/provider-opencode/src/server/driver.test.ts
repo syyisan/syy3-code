@@ -1175,12 +1175,14 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
     [
       { name: "recovers" },
       { name: "skips without demand", demand: false },
+      { name: "skips while periodic reads are off", periodic: false },
       { name: "respects a disabled interval", intervalOff: true },
       { name: "skips disabled instances", enabled: false },
       { name: "skips unsupported usage", unsupported: true },
     ].map((scenario) => ({
       enabled: true,
       demand: true,
+      periodic: true,
       intervalOff: false,
       unsupported: false,
       ...scenario,
@@ -1291,7 +1293,7 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
                     overrides: { providerHealthRefreshInterval: Duration.zero },
                   },
                 }
-              : { ...DEFAULT_SERVER_SETTINGS, refreshUsagePeriodically: true },
+              : { ...DEFAULT_SERVER_SETTINGS, refreshUsagePeriodically: scenario.periodic },
           }),
         ),
         Effect.provideService(HttpClient.HttpClient, server),
@@ -1321,7 +1323,11 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
       const starts = serverStarts;
 
       const shouldRecover =
-        scenario.enabled && scenario.demand && !scenario.intervalOff && !scenario.unsupported;
+        scenario.enabled &&
+        scenario.demand &&
+        scenario.periodic &&
+        !scenario.intervalOff &&
+        !scenario.unsupported;
       const recovery = shouldRecover
         ? yield* instance.snapshot.streamChanges.pipe(
             Stream.filter((snapshot) => snapshot.usageLimits?.windows.length === 3),
