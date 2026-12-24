@@ -1910,6 +1910,41 @@ describe("environment shell cold start", () => {
       }),
   );
 
+  it.effect("resumes with the event log id that came with its cursor", () =>
+    Effect.gen(function* () {
+      const h = yield* makeColdStart(RECENT_ORIGIN);
+      const first = yield* Queue.take(h.subscriptions);
+      expect(first.input).not.toHaveProperty("eventLogId");
+      const verified = CACHED_SEQUENCE + 900;
+      yield* Queue.offer(first.events, {
+        kind: "synchronized",
+        throughSequence: verified,
+        eventLogId: "log-a",
+      });
+      yield* h.liveAt(verified);
+
+      yield* h.reconnect;
+      const resumed = yield* Queue.take(h.subscriptions);
+      expect(resumed.input).toMatchObject({ afterSequence: verified, eventLogId: "log-a" });
+      // The server refused the cursor: its snapshot is older, from another log.
+      yield* Queue.offerAll(resumed.events, [
+        {
+          kind: "snapshot",
+          snapshot: { ...v2ShellSnapshot, snapshotSequence: CACHED_SEQUENCE, eventLogId: "log-b" },
+        },
+        { kind: "synchronized", eventLogId: "log-b" },
+      ]);
+      yield* h.liveAt(CACHED_SEQUENCE);
+
+      yield* h.reconnect;
+      const restored = yield* Queue.take(h.subscriptions);
+      expect(restored.input).toMatchObject({
+        afterSequence: CACHED_SEQUENCE,
+        eventLogId: "log-b",
+      });
+    }),
+  );
+
   it.effect("reloads over HTTP when the server answers a resume with snapshot-required", () =>
     Effect.gen(function* () {
       const h = yield* makeColdStart(RECENT_ORIGIN);

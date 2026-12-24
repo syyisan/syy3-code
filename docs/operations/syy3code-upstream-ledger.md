@@ -234,6 +234,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#839 委譲、予約、ワークフローの修正](upstream-ledger/syy3-839-delegation.md)
 - [#839 PR、プレビュー、その他の修正](upstream-ledger/syy3-839-pr-preview.md)
 - [#839 再起動や予約の後の、質問の答え](upstream-ledger/syy3-839-restart-answers.md)
+- [#839 復元したバックアップと、利用上限の後の予約](upstream-ledger/syy3-839-restore-limits.md)
 - [#840 リンク、検索、ファイルの修正 26 件](upstream-ledger/syy3-840-c.md)
 - [#840 表示と小さな改善 26 件](upstream-ledger/syy3-840-d.md)
 - [#840 入力の消失と、固まる・止まる不具合（区切り 1）](upstream-ledger/syy3-840-1.md)
