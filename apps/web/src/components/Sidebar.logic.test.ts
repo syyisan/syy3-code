@@ -43,6 +43,7 @@ import {
   sidebarFolderExpansionKeys,
   threadGroupDestinations,
   withoutRemovedCheckout,
+  resolveAdjacentThreadId,
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
@@ -2146,5 +2147,26 @@ describe("applySidebarThreadDrop", () => {
         (thread) => thread.id,
       ),
     ).toEqual(["b1", "a2"]);
+  });
+});
+
+describe("resolveAdjacentThreadId", () => {
+  const threadIds = ["a", "b", "c"];
+  it.each([
+    ["a", "next", "b"],
+    ["c", "next", "a"],
+    ["a", "previous", "c"],
+    [null, "next", "a"],
+    [null, "previous", "c"],
+    ["not listed", "next", "a"],
+    ["not listed", "previous", "c"],
+  ] as const)("from %s, %s goes to %s", (currentThreadId, direction, expected) => {
+    expect(resolveAdjacentThreadId({ threadIds, currentThreadId, direction })).toBe(expected);
+  });
+
+  it("has nowhere to go from the only thread, or without any", () => {
+    const input = { currentThreadId: "a", direction: "next" } as const;
+    expect(resolveAdjacentThreadId({ ...input, threadIds: ["a"] })).toBeNull();
+    expect(resolveAdjacentThreadId({ ...input, threadIds: [] })).toBeNull();
   });
 });

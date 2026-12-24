@@ -185,6 +185,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#727 取りこぼしていたプロバイダーの修正 8 件](upstream-ledger/syy3-727.md)
 - [#113 プロバイダーの修正 129 件](upstream-ledger/113.md)
 - [#744 検索の索引の作り直しが要る上流の修正](upstream-ledger/syy3-744.md)
+- [#92 スレッドの移動と履歴ナビゲーション](upstream-ledger/syy3-92.md)
 
 ## 台帳の書き方
 
