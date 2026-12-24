@@ -74,7 +74,8 @@ import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { mcpToolResultOutput } from "@t3tools/shared/toolOutput";
-import { terminalOutputPlainText } from "@t3tools/shared/terminalOutput";
+import { notebookPlainText } from "@t3tools/shared/notebookOutput";
+import { truncate } from "@t3tools/shared/String";
 import { oauthCallbackUrl } from "@t3tools/shared/oauthCallback";
 import type {
   ChatAttachment,
@@ -1536,11 +1537,21 @@ function failureResetAt(
   );
 }
 
+// A hook can print anything, and one bound to tools runs many times a turn.
+const MAX_HOOK_TEXT_LENGTH = 2_000;
+const MAX_TURN_HOOK_WARNINGS = 10;
+const HOOK_CONTROL_CHARACTERS = /(?![\n\t])[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
+
+const hookPlainText = (text: string) =>
+  notebookPlainText(text).replace(/\r\n?/gu, "\n").replace(HOOK_CONTROL_CHARACTERS, "").trim();
+
 interface ActiveCodexTurnContext {
   /** Codex took this steer into the turn, so the next prompt follows it rather than the opening one. */
   lastAcceptedSteer?: ProviderAdapter.ProviderAdapterV2TurnMessage;
   promptPending?: boolean;
   hookStopReason?: string;
+  /** This turn's hook warning notices by the text each shows; `null` holds the overflow. */
+  hookWarnings?: Map<string | null, { readonly nativeItemId: string; count: number }>;
   appliedServiceTier?: string;
   capacityRetryAttempt?: number;
   capacityRetryPending?: Deferred.Deferred<ActiveCodexTurnContext | undefined>;
@@ -6266,18 +6277,31 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
             if (context?.providerThread.nativeThreadRef?.nativeId !== payload.threadId) return;
             const entryText = (kind: string) =>
-              payload.run.entries
-                .filter((entry) => entry.kind === kind)
-                .map((entry) => terminalOutputPlainText(entry.text).trim())
-                .filter(Boolean)
-                .join("\n");
+              truncate(
+                payload.run.entries
+                  .filter((entry) => entry.kind === kind)
+                  .map((entry) => hookPlainText(entry.text))
+                  .filter(Boolean)
+                  .join("\n"),
+                MAX_HOOK_TEXT_LENGTH,
+              );
             const source = payload.run.source === undefined ? "" : ` (${payload.run.source})`;
             const hookLabel = `${payload.run.eventName} hook${source}`;
             const warning = entryText("warning");
             if (warning) {
-              // run.id names the handler, not the run, so a hook firing twice in a turn needs its own item.
-              const nativeItemId = `hook-warning:${context.providerTurnId}:${payload.run.id}:${context.itemPositions.size}`;
+              const warnings = (context.hookWarnings ??= new Map());
+              const text = `${hookLabel}\n${warning}`;
+              const key =
+                warnings.has(text) || warnings.size < MAX_TURN_HOOK_WARNINGS ? text : null;
+              const notice = warnings.get(key) ?? {
+                nativeItemId: `hook-warning:${context.providerTurnId}:${warnings.size}`,
+                count: 0,
+              };
+              notice.count += 1;
+              warnings.set(key, notice);
+              const { nativeItemId } = notice;
               const { ordinal, startedAt } = yield* resolveItemPosition(context, nativeItemId);
+              const updatedAt = yield* DateTime.now;
               yield* emitProviderEvent({
                 type: "turn_item.updated",
                 driver: CODEX_PROVIDER,
@@ -6297,10 +6321,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   type: "system_notice",
                   status: "completed",
                   title: hookLabel,
-                  message: warning,
+                  message:
+                    key !== null && notice.count > 1 ? `${warning} (×${notice.count})` : warning,
                   startedAt,
-                  completedAt: startedAt,
-                  updatedAt: startedAt,
+                  completedAt: updatedAt,
+                  updatedAt,
                 },
               });
             }
