@@ -6784,12 +6784,13 @@ it.effect("cancels an unread launch notice once its caller is archived", () =>
 );
 
 // A failed read must not use up the requeue's fixed command id, or the steer is lost for good.
-it.effect.each(["the read fails once", "an older server recorded the failure"] as const)(
+it.effect.each(["the read fails twice", "an older server recorded the failure"] as const)(
   "requeues an unread steer later when %s",
   (failure) =>
     Effect.gen(function* () {
       const steerId = MessageId.make("message:steer");
-      let failing = failure === "the read fails once";
+      const failsReads = failure === "the read fails twice";
+      let failures = 0;
       const { events, started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
         `steering-requeue-${failure.replaceAll(" ", "-")}`,
         false,
@@ -6805,11 +6806,11 @@ it.effect.each(["the read fails once", "an older server recorded the failure"] a
           ...store,
           getTurnItem: (input) => {
             if (
-              !failing ||
+              failures === 0 ||
               input.itemId !== IdAllocator.derive.userTurnItem({ messageId: steerId })
             )
               return store.getTurnItem(input);
-            failing = false;
+            failures -= 1;
             return Effect.fail(
               new ProjectionStore.ProjectionStoreReadError({ threadId: input.threadId }),
             );
@@ -6822,8 +6823,6 @@ it.effect.each(["the read fails once", "an older server recorded the failure"] a
         const eventSink = yield* EventSink.EventSinkV2;
         const threadId = yield* startFirstTurn;
         const first = started[0]!;
-        const armed = failing;
-        failing = false;
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           commandId: CommandId.make("steer"),
@@ -6857,7 +6856,7 @@ it.effect.each(["the read fails once", "an older server recorded the failure"] a
           status: "pending",
         });
         yield* Fiber.join(unread);
-        if (!armed) {
+        if (!failsReads) {
           yield* eventSink.commitRejectedCommand({
             commandId: CommandId.make(`command:unread-steer:${first.runId}:${steerId}`),
             threadId,
@@ -6866,7 +6865,7 @@ it.effect.each(["the read fails once", "an older server recorded the failure"] a
             error: "Failed to read the thread.",
           });
         }
-        failing = armed;
+        if (failsReads) failures = 2;
         const settled = yield* orchestrator.streamDomainEvents.pipe(
           Stream.filter(
             (event) =>
@@ -6896,10 +6895,9 @@ it.effect.each(["the read fails once", "an older server recorded the failure"] a
         });
         yield* Fiber.join(settled);
         yield* worker.drain();
-        yield* orchestrator.recoverDelegatedTasks;
-        yield* orchestrator.recoverDelegatedTasks;
+        for (let attempt = 0; attempt < 3; attempt++) yield* orchestrator.recoverDelegatedTasks;
         yield* worker.drain();
-        assert.isFalse(failing, "the injected read failed once");
+        assert.equal(failures, 0, "the injected reads failed");
         assert.deepEqual(
           started.map((entry) => entry.message.messageId),
           [MessageId.make("message:first"), steerId],
