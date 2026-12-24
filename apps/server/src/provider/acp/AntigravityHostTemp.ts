@@ -139,7 +139,7 @@ interface RetiredDir {
 
 /**
  * Deletes a retired folder, unless something else has taken its path since it was checked.
- * False when the emptied folder could not go yet, as with a deletion Windows still holds open.
+ * False when the folder is not empty after all: a file arrived late, or Windows still holds one.
  */
 const removeRetiredDir = Effect.fnUntraced(function* (
   fs: FileSystem.FileSystem,
@@ -248,6 +248,7 @@ export const retireAntigravityHostTempDirs = Effect.fn("retireAntigravityHostTem
     }
     return Effect.forEach(retiredDirs, (retired) =>
       removeRetiredDir(fs, path, retired).pipe(
+        Effect.tap((removed) => (removed ? Effect.void : warnRuntimeTempLeftovers)),
         Effect.catch(() => warnRuntimeTempLeftovers.pipe(Effect.as(false))),
       ),
     ).pipe(Effect.map((outcomes) => !retireFailed && outcomes.every(Boolean)));

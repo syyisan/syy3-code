@@ -10,11 +10,13 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as TestClock from "effect/testing/TestClock";
 
-import { retireAntigravityHostTempDirs } from "./AntigravityHostTemp.ts";
+import { removeEmptyDirectory } from "../../vcs/removeEmptyDirectory.ts";
+import { RemoveEmptyDirectory, retireAntigravityHostTempDirs } from "./AntigravityHostTemp.ts";
 import { isPlainWindowsDirectory, WindowsFileAttributes } from "./windowsFileAttributes.ts";
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
@@ -648,10 +650,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
                 ),
               ),
         });
+        // An empty folder there would be lost, so the last deletion must not even be tried.
+        const emptied: Array<string> = [];
         yield* Effect.flatten(retireAntigravityHostTempDirs(tempRoot)).pipe(
           Effect.provideService(FileSystem.FileSystem, swapping),
+          Effect.provideService(RemoveEmptyDirectory, (target) => {
+            emptied.push(target);
+            return removeEmptyDirectory(target);
+          }),
         );
         expect(removals).toBe(after);
+        expect(emptied).toEqual([]);
         expect((yield* fs.readDirectory(retired)).toSorted()).toEqual([
           "a.dll",
           "b.dll",
@@ -700,6 +709,58 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           );
           expect(swapped).toBe(true);
           expect(yield* fs.readFileString(path.join(retired, "photos", "a.jpg"))).toBe("mine");
+        }),
+    );
+
+    it.effect.each([
+      { arrives: "another folder takes the path", swaps: true },
+      { arrives: "a file is added", swaps: false },
+    ])(
+      "keeps the contents and warns once when $arrives just before the last deletion",
+      ({ swaps }) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const outer = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-host-temp-last-" });
+          const tempRoot = path.join(outer, "temp");
+          const at = DateTime.toDate(DateTime.makeUnsafe("2026-12-02T12:00:00.000Z"));
+          const retired = yield* seedStaleDir(
+            fs,
+            path.join(tempRoot, "t3-antigravity-mei-retired-00000000-0000-4000-8000-000000000034"),
+            markerSegments,
+            at,
+          );
+          const photo = path.join(retired, "a.jpg");
+          let arrivals = 0;
+          const warnings: Array<unknown> = [];
+          const sweep = Effect.flatten(retireAntigravityHostTempDirs(tempRoot)).pipe(
+            Effect.provideService(RemoveEmptyDirectory, (target) =>
+              Effect.gen(function* () {
+                arrivals += 1;
+                if (swaps) {
+                  yield* fs.rename(retired, path.join(outer, "moved"));
+                  yield* fs.makeDirectory(retired);
+                }
+                yield* fs.writeFileString(photo, "mine");
+              }).pipe(Effect.orDie, Effect.andThen(removeEmptyDirectory(target))),
+            ),
+            Effect.provide(
+              Logger.layer([Logger.make((entry) => warnings.push(entry.message))], {
+                mergeWithExisting: false,
+              }),
+            ),
+          );
+
+          expect(yield* sweep).toBe(false);
+          expect(arrivals).toBe(1);
+          expect(yield* fs.readFileString(photo)).toBe("mine");
+          expect(warnings).toHaveLength(1);
+
+          // Without the marker the folder is no longer ours, so later sweeps finish and stay quiet.
+          expect(yield* sweep).toBe(true);
+          expect(arrivals).toBe(1);
+          expect(yield* fs.readFileString(photo)).toBe("mine");
+          expect(warnings).toHaveLength(1);
         }),
     );
 
