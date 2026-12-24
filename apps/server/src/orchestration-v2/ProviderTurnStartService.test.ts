@@ -4726,6 +4726,9 @@ describe("a compacted copy at turn start", () => {
       yield* harness.start;
 
       expect(nativeIds(harness)).toEqual({ thread: "compacted-copy", started: ["compacted-copy"] });
+      expect(harness.projection().providerThreads[0]?.compactedFromNativeIds).toEqual([
+        "existing-native-conversation",
+      ]);
       expect(harness.projection().turnItems).toMatchObject([
         {
           type: "compaction",

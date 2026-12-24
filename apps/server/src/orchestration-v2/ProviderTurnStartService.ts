@@ -793,6 +793,14 @@ export const layer: Layer.Layer<
         // Usage measured before the switch counts what the compaction removed.
         const switched: OrchestrationV2ProviderThread = {
           ...applied,
+          ...(sourceNativeId == null || applied.nativeThreadRef.nativeId === sourceNativeId
+            ? {}
+            : {
+                compactedFromNativeIds: [
+                  ...(providerThread.compactedFromNativeIds ?? []),
+                  sourceNativeId,
+                ],
+              }),
           contextUsage: null,
           updatedAt: now,
         };
@@ -2880,6 +2888,9 @@ export const layer: Layer.Layer<
             ? providerThread.handoffIds
             : [...providerThread.handoffIds, portableForkFallback.id],
         forkedFrom: portableForkFallback === undefined ? providerThread.forkedFrom : null,
+        ...(providerThread.compactedFromNativeIds === undefined
+          ? {}
+          : { compactedFromNativeIds: providerThread.compactedFromNativeIds }),
         status: "active",
         createdAt: providerThread.createdAt,
         updatedAt: now,

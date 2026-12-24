@@ -3537,6 +3537,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             nativeThreadRef: activeProviderThread.nativeThreadRef,
             nativeConversationHeadRef: activeProviderThread.nativeConversationHeadRef,
             nativeMetadata: activeProviderThread.nativeMetadata,
+            ...(activeProviderThread.compactedFromNativeIds === undefined
+              ? {}
+              : { compactedFromNativeIds: activeProviderThread.compactedFromNativeIds }),
           }
         : queuedProviderThread;
       const targetCapabilities = yield* targetAdapter.getCapabilities().pipe(
