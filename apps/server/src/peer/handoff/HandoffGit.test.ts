@@ -607,15 +607,33 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
-  it.effect("finds an LFS pointer among many files, and passes larger files that quote one", () =>
+  it.effect("finds an LFS pointer among many files in one pass, but not in one quoting it", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const handoff = yield* HandoffGit.HandoffGit;
+        const processes = yield* VcsProcess.VcsProcess;
+        const contentReads: Array<string> = [];
+        const handoff = yield* HandoffGit.HandoffGit.pipe(
+          Effect.provide(
+            Layer.fresh(HandoffGit.layer).pipe(
+              Layer.provide(
+                Layer.succeed(
+                  VcsProcess.VcsProcess,
+                  VcsProcess.VcsProcess.of({
+                    run: (input) => {
+                      const reads = input.args.find((arg) => arg === "grep" || arg === "--batch");
+                      if (reads !== undefined) contentReads.push(reads);
+                      return processes.run(input);
+                    },
+                  }),
+                ),
+              ),
+            ),
+          ),
+        );
         const { laptop, outDir } = yield* repos;
         const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${"c".repeat(64)}\nsize 42\n`;
-        // More small files than one `git grep` takes, so the pointer is in a later batch.
         yield* fileSystem.makeDirectory(path.join(laptop, "many"));
         for (let index = 0; index < 300; index++) {
           yield* fileSystem.writeFileString(
@@ -634,6 +652,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
           handoff.pack({ cwd: laptop, handoffId: "lfs-batched", outDir }),
         );
         assert.match(refused.message, /Git LFS files/);
+        assert.lengthOf(contentReads, 1);
 
         yield* fileSystem.remove(path.join(laptop, "zz-pointer.bin"));
         const packed = yield* handoff.pack({ cwd: laptop, handoffId: "lfs-quoted", outDir });
@@ -1389,7 +1408,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         yield* fileSystem.writeFileString(path.join(laptop, "note.md"), "draft\n");
         const onPushed = yield* handoff.pack({ cwd: laptop, handoffId: "lfs-on-pushed", outDir });
         assert.isTrue(onPushed.lfs);
-        // `git grep` colors even piped output when told to, and the blobs it names are compared.
+        // Git colors even piped output when told to, and the blobs it names are compared.
         yield* sh(laptop, ["config", "color.ui", "always"]);
         const colored = yield* handoff.pack({ cwd: laptop, handoffId: "lfs-colored", outDir });
         assert.isTrue(colored.lfs);
