@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useMessages } from "gt-react";
 
 import { orderItemsByPreferredIds, sortSidebarV2ProjectGroups } from "../components/Sidebar.logic";
@@ -12,6 +13,11 @@ import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore"
 import { useClientSettings } from "./useSettings";
 
 export function useSidebarProjectGroups() {
+  return useSidebarProjectGroupsBuilder()();
+}
+
+/** Groups the projects outside the excluded environments, so a handler can also read them all. */
+export function useSidebarProjectGroupsBuilder() {
   const projects = useProjects();
   // Activity order lags a running thread's streaming ticks until its next
   // real change; reading every tick re-rendered the whole sidebar with it.
@@ -36,16 +42,19 @@ export function useSidebarProjectGroups() {
   const labels = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
-  const unsortedGroups = buildSidebarProjectSnapshots(
-    {
-      projects: sortOrder === "manual" ? orderedProjects : projects,
-      groupScratchProjects: true,
-      settings: groupingSettings,
-      primaryEnvironmentId,
-      preferredEnvironmentId: defaultThreadEnvironmentId ?? primaryEnvironmentId,
-      resolveEnvironmentLabel: (environmentId) => labels.get(environmentId) ?? null,
-    },
-    resolve,
-  );
-  return sortSidebarV2ProjectGroups(unsortedGroups, threads, sortOrder, delegatedUnderParent);
+  return (excludedEnvironmentIds?: ReadonlySet<EnvironmentId>) => {
+    const unsortedGroups = buildSidebarProjectSnapshots(
+      {
+        projects: sortOrder === "manual" ? orderedProjects : projects,
+        excludedEnvironmentIds,
+        groupScratchProjects: true,
+        settings: groupingSettings,
+        primaryEnvironmentId,
+        preferredEnvironmentId: defaultThreadEnvironmentId ?? primaryEnvironmentId,
+        resolveEnvironmentLabel: (environmentId) => labels.get(environmentId) ?? null,
+      },
+      resolve,
+    );
+    return sortSidebarV2ProjectGroups(unsortedGroups, threads, sortOrder, delegatedUnderParent);
+  };
 }

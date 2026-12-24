@@ -47,12 +47,19 @@ import {
   useQuietThreadShells,
   useServerConfigEnvironmentIds,
 } from "../state/entities";
-import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
+import {
+  useConnectedEnvironmentIds,
+  useEnvironmentIdentities,
+  usePrimaryEnvironmentId,
+} from "../state/environments";
 import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { readLocalApi } from "../localApi";
 import type { Project } from "../types";
+import { useUiStateStore } from "../uiStateStore";
+import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
+import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
@@ -220,6 +227,240 @@ describe("sidebar project folder new thread", () => {
 
     expect(startThread).toHaveBeenCalledExactlyOnceWith(dev1ProjectRef);
   });
+});
+
+it("hides and restores an environment's threads and drafts from the project picker", async () => {
+  using stack = new DisposableStack();
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  stack.defer(() => style.remove());
+  const ui = useUiStateStore.getState();
+  const drafts = useComposerDraftStore.getState();
+  stack.defer(() => useUiStateStore.setState(ui, true));
+  stack.defer(() => useComposerDraftStore.setState(drafts, true));
+  useUiStateStore.setState({ sidebarProjectScopeKeys: [], sidebarExcludedEnvironmentIds: [] });
+  const local = project("web");
+  const remote = { ...project("api"), environmentId: EnvironmentId.make("remote") };
+  vi.mocked(useEnvironmentIdentities).mockReturnValue([
+    { environmentId: local.environmentId, label: "Laptop" },
+    { environmentId: remote.environmentId, label: "Studio" },
+  ]);
+  vi.mocked(useProjects).mockReturnValue([local, remote]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([
+    threadShell(local.id, 0),
+    { ...threadShell(remote.id, 1), environmentId: remote.environmentId },
+  ]);
+  stack.defer(() => vi.mocked(useEnvironmentIdentities).mockRestore());
+  stack.defer(() => vi.mocked(useProjects).mockRestore());
+  stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+  const draftId = DraftId.make("studio-draft");
+  drafts.setProjectDraftThreadId(scopeProjectRef(remote.environmentId, remote.id), draftId, {
+    threadId: ThreadId.make("studio-thread"),
+  });
+  drafts.setPrompt(draftId, "Unsent on Studio");
+
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+  const draft = screen.getByTestId("sidebar-draft-row");
+  const remoteThread = screen.getByText("Thread 1").first();
+  await expect.element(draft).toBeInTheDocument();
+  await expect.element(remoteThread).toBeInTheDocument();
+  await screen.getByRole("combobox", { name: "Projects", exact: true }).click();
+  await page.getByRole("button", { name: "All environments" }).click();
+  await page.getByRole("checkbox", { name: "Studio" }).click();
+  await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+  await expect.element(remoteThread).not.toBeInTheDocument();
+  await expect.element(draft).not.toBeInTheDocument();
+  await page.getByRole("checkbox", { name: "All environments" }).click();
+  await expect.element(remoteThread).toBeInTheDocument();
+  await expect.element(draft).toBeInTheDocument();
+});
+
+it("offers a way back when the environment filter hides every thread", async () => {
+  using stack = new DisposableStack();
+  const ui = useUiStateStore.getState();
+  stack.defer(() => useUiStateStore.setState(ui, true));
+  const local = project("web");
+  const remote = { ...project("api"), environmentId: EnvironmentId.make("remote") };
+  useUiStateStore.setState({
+    sidebarProjectScopeKeys: [],
+    sidebarExcludedEnvironmentIds: [local.environmentId],
+  });
+  vi.mocked(useEnvironmentIdentities).mockReturnValue([
+    { environmentId: local.environmentId, label: "Laptop" },
+    { environmentId: remote.environmentId, label: "Studio" },
+  ]);
+  vi.mocked(useProjects).mockReturnValue([local, remote]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([threadShell(local.id, 0)]);
+  stack.defer(() => vi.mocked(useEnvironmentIdentities).mockRestore());
+  stack.defer(() => vi.mocked(useProjects).mockRestore());
+  stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+  await expect
+    .element(screen.getByText("No threads in the selected environments"))
+    .toBeInTheDocument();
+  await expect.element(screen.getByText("No threads yet")).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Show all environments" }).click();
+  await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarExcludedEnvironmentIds).toEqual([]);
+});
+
+it("keeps the project filter when the opened thread's environment is hidden", async () => {
+  using stack = new DisposableStack();
+  const ui = useUiStateStore.getState();
+  stack.defer(() => useUiStateStore.setState(ui, true));
+  const local = project("web");
+  const remote = { ...project("api"), environmentId: EnvironmentId.make("remote") };
+  const [group] = buildSidebarProjectSnapshots({
+    projects: [remote],
+    settings: selectProjectGroupingSettings(DEFAULT_CLIENT_SETTINGS),
+    primaryEnvironmentId: null,
+    resolveEnvironmentLabel: () => null,
+  });
+  useUiStateStore.setState({
+    sidebarProjectScopeKeys: [group!.projectKey],
+    sidebarExcludedEnvironmentIds: [local.environmentId],
+  });
+  const hidden = threadShell(local.id, 0);
+  const hiddenRef = scopeThreadRef(hidden.environmentId, hidden.id);
+  vi.mocked(useEnvironmentIdentities).mockReturnValue([
+    { environmentId: local.environmentId, label: "Laptop" },
+    { environmentId: remote.environmentId, label: "Studio" },
+  ]);
+  vi.mocked(useProjects).mockReturnValue([local, remote]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([
+    hidden,
+    { ...threadShell(remote.id, 1), environmentId: remote.environmentId },
+  ]);
+  vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: hiddenRef });
+  stack.defer(() => vi.mocked(useEnvironmentIdentities).mockRestore());
+  stack.defer(() => vi.mocked(useProjects).mockRestore());
+  stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+  stack.defer(() => vi.mocked(useThreadRouteTarget).mockRestore());
+
+  const key = scopedThreadKey(hiddenRef);
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: key, pendingKey: key }} />
+    </SidebarProvider>,
+  );
+  await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
+  expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([group!.projectKey]);
+});
+
+it("counts hidden threads that need the user on the filter button", async () => {
+  using stack = new DisposableStack();
+  const ui = useUiStateStore.getState();
+  stack.defer(() => useUiStateStore.setState(ui, true));
+  const local = project("web");
+  const remote = { ...project("api"), environmentId: EnvironmentId.make("remote") };
+  useUiStateStore.setState({
+    sidebarProjectScopeKeys: [],
+    sidebarExcludedEnvironmentIds: [remote.environmentId],
+  });
+  vi.mocked(useEnvironmentIdentities).mockReturnValue([
+    { environmentId: local.environmentId, label: "Laptop" },
+    { environmentId: remote.environmentId, label: "Studio" },
+  ]);
+  vi.mocked(useProjects).mockReturnValue([local, remote]);
+  const hidden = (index: number, state: Partial<EnvironmentThreadShell>) => ({
+    ...threadShell(remote.id, index),
+    environmentId: remote.environmentId,
+    ...state,
+  });
+  // The visible approval already shows on its own row.
+  const visible = { ...threadShell(local.id, 0), hasPendingApprovals: true };
+  vi.mocked(useQuietThreadShells).mockReturnValue([
+    visible,
+    hidden(1, { hasPendingApprovals: true }),
+    hidden(2, { hasPendingUserInput: true }),
+    hidden(3, {}),
+  ]);
+  stack.defer(() => vi.mocked(useEnvironmentIdentities).mockRestore());
+  stack.defer(() => vi.mocked(useProjects).mockRestore());
+  stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+  const sidebar = () => (
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>
+  );
+  await using screen = await render(sidebar());
+  const button = screen.getByRole("combobox", {
+    name: "Projects · Laptop · 2 hidden threads need you",
+  });
+  await expect.element(button).toHaveTextContent("2");
+
+  vi.mocked(useQuietThreadShells).mockReturnValue([visible, hidden(3, {})]);
+  await screen.rerender(sidebar());
+  await expect
+    .element(screen.getByRole("combobox", { name: "Projects · Laptop", exact: true }))
+    .toHaveTextContent("");
+});
+
+it("keeps a project moved under the environment filter in place once the filter is cleared", async () => {
+  using stack = new DisposableStack();
+  const ui = useUiStateStore.getState();
+  const previousSettings = getClientSettings();
+  stack.defer(() => useUiStateStore.setState(ui, true));
+  stack.defer(() => __setClientSettingsForTests(previousSettings));
+  __setClientSettingsForTests({
+    ...previousSettings,
+    boringSidebarEnabled: true,
+    sidebarProjectSortOrder: "manual",
+  });
+  const local = ["A", "B", "C"].map((name) => project(name));
+  const hidden = { ...project("D"), environmentId: EnvironmentId.make("remote") };
+  useUiStateStore.setState({
+    sidebarProjectScopeKeys: [],
+    sidebarExcludedEnvironmentIds: [hidden.environmentId],
+    projectOrder: [],
+  });
+  vi.mocked(useEnvironmentIdentities).mockReturnValue([
+    { environmentId: local[0]!.environmentId, label: "Laptop" },
+    { environmentId: hidden.environmentId, label: "Studio" },
+  ]);
+  vi.mocked(useProjects).mockReturnValue([hidden, ...local]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([
+    ...local.map((item, index) => threadShell(item.id, index)),
+    { ...threadShell(hidden.id, 9), environmentId: hidden.environmentId },
+  ]);
+  stack.defer(() => vi.mocked(useEnvironmentIdentities).mockRestore());
+  stack.defer(() => vi.mocked(useProjects).mockRestore());
+  stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+  await using _screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+  const folders = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-project-folder]")].map(
+      (folder) => /[ABCD]/.exec(folder.textContent)?.[0],
+    );
+  await vi.waitFor(() => expect(folders()).toEqual(["A", "B", "C"]));
+  const folder = (index: number) =>
+    document.querySelectorAll<HTMLElement>("[data-project-folder]")[index]!;
+  const dataTransfer = new DataTransfer();
+  const fire = (target: HTMLElement, type: string) =>
+    act(() =>
+      target.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer })),
+    );
+  const last = folder(2);
+  await fire(folder(0), "dragstart");
+  await fire(last, "dragover");
+  await fire(last, "drop");
+  await vi.waitFor(() => expect(folders()).toEqual(["B", "C", "A"]));
+
+  await act(() => useUiStateStore.setState({ sidebarExcludedEnvironmentIds: [] }));
+  await vi.waitFor(() => expect(folders()).toEqual(["D", "B", "C", "A"]));
 });
 
 // regression: #38623 unsent drafts are listed above threads but mod+1..9 skipped them

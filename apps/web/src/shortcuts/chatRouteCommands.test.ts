@@ -13,6 +13,7 @@ import * as threadActions from "../lib/chatThreadActions";
 import * as previewFocus from "../lib/previewFocus";
 import { useRightPanelStore } from "../rightPanelStore";
 import * as entities from "../state/entities";
+import { environmentSummaries } from "../state/presentation";
 import * as projectsState from "../state/projects";
 import * as session from "../state/session";
 import { useUiStateStore } from "../uiStateStore";
@@ -106,16 +107,43 @@ describe("new thread commands", () => {
       primaryEnvironmentId: null,
       resolveEnvironmentLabel: () => null,
     })[0]!.projectKey;
+    const previous = useUiStateStore.getState();
+    stack.defer(() => useUiStateStore.setState(previous, true));
     useUiStateStore.setState({ sidebarProjectScopeKeys: [idleKey] });
-    stack.defer(() => useUiStateStore.setState({ sidebarProjectScopeKeys: [] }));
 
-    register.mock.calls[0]![0]["chat.new"]!({
-      preventDefault: vi.fn(),
-      stopPropagation: vi.fn(),
-    } as unknown as KeyboardEvent);
+    const start = () =>
+      register.mock.calls[0]![0]["chat.new"]!({
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      } as unknown as KeyboardEvent);
 
+    start();
     expect(openPicker).not.toHaveBeenCalled();
     expect(handleNewThread).toHaveBeenCalledWith({ environmentId: "local", projectId: "idle" });
+
+    const remote = { ...project("remote"), environmentId: EnvironmentId.make("studio") };
+    _projects.mockReturnValue([project("idle"), remote]);
+    useUiStateStore.setState({
+      sidebarProjectScopeKeys: [],
+      sidebarExcludedEnvironmentIds: [EnvironmentId.make("local")],
+    });
+    using identities = vi.spyOn(environmentSummaries, "identitiesAtom", "get");
+    const studio = { environmentId: remote.environmentId, label: "Studio" };
+    const local = { environmentId: EnvironmentId.make("local"), label: "Laptop" };
+    identities.mockReturnValue(Atom.make([local, studio]));
+    start();
+    expect(handleNewThread).toHaveBeenLastCalledWith({
+      environmentId: "studio",
+      projectId: "remote",
+    });
+
+    // An environment that is gone hides nothing, so its leftover id is no filter.
+    handleNewThread.mockClear();
+    identities.mockReturnValue(Atom.make([studio]));
+    using startLocal = vi.spyOn(threadActions, "startNewThreadFromContext").mockResolvedValue(true);
+    start();
+    expect(handleNewThread).not.toHaveBeenCalled();
+    expect(startLocal).toHaveBeenCalledOnce();
   });
 });
 
