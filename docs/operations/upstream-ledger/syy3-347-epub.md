@@ -141,7 +141,7 @@
 ## 見送り
 
 - `parse5` での読み直し（`0e08cf3404` の一部）: 新しい依存パッケージが要る。整形式でない XHTML の章は「無効な XML」と出し、ほかの章は読める。
-- `0404f700e8`（`44008`） feat(files): unlock password-protected previews — パスワード付きの本。新しい依存パッケージ（`@noble/ciphers`）が要る
+- `0404f700e8`（`44008`） feat(files): unlock password-protected previews — パスワード付きの本。[#52](52.md) で取り込んだ
 - `d8fc104e1c`（`46897`） fix(web): give EPUB media controls a readable name when the authored title is blank — モバイルの WebView だけで使う `EpubMediaDialog` の修正
 - モバイル向けのページ `epub-preview.html`（`f22ff0003b` の一部）と、その名前の切り方 `5ff9f60f9f`（`48273`）: サーバーが配る入口が増えるので、別に決める。公式モバイルは、このページがないと「プレビューできない」と出す。今と同じ。
 - `7c5298b96a`（`49470`） fix(preview): let users load oversized files — 大きいファイルを上限を超えて開く機能。EPUB だけの変更ではない

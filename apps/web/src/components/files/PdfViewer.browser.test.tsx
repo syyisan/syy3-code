@@ -680,6 +680,10 @@ it("retries an incorrect password and renders the encrypted PDF", async () => {
   await screen.getByRole("button", { name: "Unlock" }).click();
   await expect.element(screen.getByText("Incorrect password. Try again.")).toBeVisible();
   await expect.element(password).toHaveFocus();
+  await password.fill("wrong again");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(password).toHaveValue("");
+  await expect.element(password).toHaveFocus();
   await password.fill("open me");
   await userEvent.keyboard("{Enter}");
   await expect.element(screen.getByText("Unlocked PDF")).toBeVisible();
