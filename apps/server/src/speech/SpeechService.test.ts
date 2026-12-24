@@ -297,6 +297,27 @@ it.effect.each(["timeout", "abandoned request timeout", "a model change"])(
     }).pipe(Effect.provide(layer)),
 );
 
+it.effect("removing a model cancels its stalled preparation instead of waiting for it", () =>
+  Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    const started = Promise.withResolvers<AbortSignal>();
+    const stalled = Promise.withResolvers<typeof native>();
+    loadNative.mockImplementationOnce((_path, signal) => {
+      started.resolve(signal);
+      return stalled.promise;
+    });
+    const request = yield* speech.prepareModel.pipe(Effect.forkChild);
+    const signal = yield* Effect.promise(() => started.promise);
+    // Nothing advances the clock, so a removal that waits for the load never ends.
+    yield* speech.removeModel("test-model");
+    expect(signal.aborted).toBe(true);
+    stalled.reject(new Error("cancelled"));
+    yield* Fiber.join(request);
+    expect(readyModels.has("test-model")).toBe(false);
+    expect(yield* speech.status).toMatchObject({ modelId: "fallback-model" });
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect("a recording joins a prewarm in flight, even after its request is abandoned", () =>
   Effect.gen(function* () {
     const speech = yield* SpeechService.SpeechService;

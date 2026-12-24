@@ -226,6 +226,7 @@ const make = Effect.gen(function* () {
   let loadedAcceleration: string | undefined;
   let autoCpuModel: string | undefined;
   let loading: Promise<LoadedModel> | undefined;
+  let loadingModelId: string | undefined;
   const discoverGpuDevices = yield* Effect.tryPromise({
     try: () => listNativeSpeechGpuDevices(),
     catch: (cause) => new SpeechOperationError({ operation: "discover GPU devices", cause }),
@@ -453,6 +454,7 @@ const make = Effect.gen(function* () {
       if (loading === pending) loading = undefined;
     };
     loading = pending;
+    loadingModelId = definition.id;
     signal.addEventListener("abort", release, { once: true });
     try {
       return await pending;
@@ -1073,6 +1075,8 @@ const make = Effect.gen(function* () {
           const definition = getSpeechModel(modelId);
           if (!definition) return yield* new SpeechModelNotFoundError({ modelId });
           yield* attempt("model removal", async () => {
+            // A stalled load of this model is cancelled; waiting could take its whole deadline.
+            if (loading && loadingModelId === modelId) return unloadModel();
             await loading?.catch(() => undefined);
             if (loadedModelId === modelId) await disposeModel();
           });
