@@ -107,7 +107,7 @@ type HookInput = {
   readonly commitDraft: (
     text: string,
     selection: { readonly start: number; readonly end: number },
-  ) => void;
+  ) => boolean | void;
   /** Names the draft in the indicator shown while a recording's editor is off screen. */
   readonly label?: string | null | undefined;
   /** False while the editor stays mounted out of sight, so the indicator still shows. */
@@ -119,7 +119,7 @@ type HookInput = {
   readonly persistentDraft?:
     | {
         readonly readStoredText: () => string | null;
-        readonly commitStoredText: (text: string) => void;
+        readonly commitStoredText: (text: string) => boolean;
         readonly open: () => void;
       }
     | undefined;
@@ -355,12 +355,9 @@ export function useEnvironmentSpeechInput(input: HookInput) {
         return text == null ? null : { text, selection: { start: text.length, end: text.length } };
       },
       commitDraft: (text, selection) => {
-        if (!live()) {
-          persistent?.commitStoredText(text);
-          return;
-        }
-        if (latestRef.current.input.disabled) return;
-        latestRef.current.input.commitDraft(text, selection);
+        if (!live()) return persistent?.commitStoredText(text) ?? false;
+        if (latestRef.current.input.disabled) return false;
+        return latestRef.current.input.commitDraft(text, selection);
       },
       readContext: () => (live() ? readContext() : startContext),
     };

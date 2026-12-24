@@ -63,7 +63,8 @@ export type VoiceInputTarget = {
   readonly open: (() => void) | null;
   readonly waitForDraft?: VoiceInputControllerDependencies["waitForDraft"];
   readonly readDraft: () => DraftInput | null;
-  readonly commitDraft: (text: string, selection: DraftInput["selection"]) => void;
+  /** Returns false when the draft could not take the text. */
+  readonly commitDraft: (text: string, selection: DraftInput["selection"]) => boolean | void;
   readonly readContext: () => VoiceRecordingContext;
 };
 
@@ -248,10 +249,11 @@ export class VoiceInputSession {
       },
       commitDraft: (text, selection) => {
         const ownerKey = this.target?.ownerKey ?? null;
-        this.target?.commitDraft(text, selection);
+        if (this.target?.commitDraft(text, selection) === false) return false;
         if (ownerKey !== null && this.pendingSubmission?.ownerKey === ownerKey) {
           this.pendingSubmission.text = text;
         }
+        return true;
       },
       onStateChange: (state) => {
         if (this.disposed) return;

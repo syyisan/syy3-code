@@ -305,6 +305,7 @@ function Probe(props: {
           readStoredText: () => mocks.storedDraft,
           commitStoredText: (text) => {
             mocks.storedDraft = text;
+            return true;
           },
           open: () => {},
         }
@@ -1088,6 +1089,19 @@ it("delivers a queued submission for a persistent draft after switching owners",
   });
   await vi.waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith("dictated"));
   expect(mocks.storedDraft).toBe("dictated");
+});
+
+it("reports a refused transcript and drops the send queued behind it", async () => {
+  setup({ destination: "env-a" });
+  const submit = vi.fn();
+  mocks.committed.mockReturnValueOnce(false);
+  await using _screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  await act(async () => mocks.voice.submitAfterDictation(submit));
+  await vi.waitFor(() =>
+    expect(mocks.voice.state).toMatchObject({ phase: "error", errorCode: "draft-changed" }),
+  );
+  expect(submit).not.toHaveBeenCalled();
 });
 
 it("drops a queued submission for a non-persistent draft when switching owners", async () => {
