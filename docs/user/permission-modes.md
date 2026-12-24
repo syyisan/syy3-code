@@ -48,13 +48,19 @@ the parent conversation with the subagent's name, so you can respond without swi
 
 When Codex asks to run one of syy3code's own tools, such as starting a delegate, choose **Always
 allow in this project** to stop being asked. It covers that tool, that Codex instance and every
-thread in the project, delegated threads included, on that environment. Subagents that Codex runs
-inside a thread still ask. You need permission to
-change the environment's settings; without it the choice is not shown.
+thread in the project, delegated threads included, on that environment. It allows every call to the
+tool, whatever its arguments, including calls that act on another project. Subagents that Codex
+runs inside a thread still ask. You need permission to change the environment's settings; without
+it the choice is not shown.
+
+A remembered tool also runs without asking in Plan mode, and where an administrator caps the
+permission modes.
 
 To take an approval back, open **Settings → Providers** and revoke it under **T3 Code tools**. The
-next call asks again, in threads that are already open too. **Reset all** clears the approvals
-shown.
+next call asks again, in threads that are already open too. The exception is a thread where you
+also chose **Always allow this session** for that tool: Codex keeps that choice itself, and it
+lasts until Codex's session for the thread ends. **Reset all** clears the approvals shown. Deleting
+the project, or a Codex instance you added, removes its approvals.
 
 ## Provider differences
 
