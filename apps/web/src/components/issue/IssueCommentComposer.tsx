@@ -7,7 +7,7 @@ import { flushSync } from "react-dom";
 
 import { m } from "~/i18n/messages";
 import { TextFieldSpeechControls, useTextFieldSpeech } from "~/speech/useTextFieldSpeech";
-import { issueEnvironment } from "~/state/issues";
+import { issueEnvironment, refreshIssueLists } from "~/state/issues";
 import { useAtomCommand } from "~/state/use-atom-command";
 
 import { ComposerSurface } from "../chat/ComposerSurface";
@@ -53,6 +53,7 @@ export function IssueCommentComposer({
       if (result._tag === "Success") setBody("");
     });
     if (document.activeElement === form) textareaRef.current?.focus({ preventScroll: true });
+    if (result._tag === "Success") refreshIssueLists(environmentId);
     if (result._tag === "Failure") {
       toastManager.add({
         type: "error",

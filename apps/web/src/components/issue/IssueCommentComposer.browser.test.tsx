@@ -7,7 +7,15 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { IssueCommentComposer } from "./IssueCommentComposer";
 
-const { post } = vi.hoisted(() => ({ post: vi.fn() }));
+const { post, refreshIssueLists } = vi.hoisted(() => ({
+  post: vi.fn(),
+  refreshIssueLists: vi.fn(),
+}));
+
+vi.mock(import("~/state/issues"), async (original) => ({
+  ...(await original()),
+  refreshIssueLists,
+}));
 
 vi.mock(import("~/state/use-atom-command"), () => ({
   useAtomCommand: (() => post) as never,
@@ -39,9 +47,12 @@ it("returns focus to the comment field after posting", async () => {
   await field.fill("A comment");
   await screen.getByRole("button", { name: "Comment", exact: true }).click();
   await expect.element(field).toBeDisabled();
+  refreshIssueLists.mockReset();
   resolve(AsyncResult.success(undefined));
   await expect.element(field).toHaveValue("");
   await expect.element(field).toHaveFocus();
+  // The list row counts the new comment.
+  expect(refreshIssueLists).toHaveBeenCalledExactlyOnceWith("test");
 });
 
 it("does not post on Cmd/Ctrl+Alt+Enter", async () => {
