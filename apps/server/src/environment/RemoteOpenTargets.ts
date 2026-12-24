@@ -3,12 +3,15 @@ import {
   type RemoteOpenTarget,
   type RemoteOpenUnavailableReason,
 } from "@t3tools/contracts";
+import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { readTailscaleSshEnabled, readTailscaleStatus } from "@t3tools/tailscale";
+import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -18,7 +21,12 @@ import * as ProcessRunner from "../processRunner.ts";
 import { makeRefreshableStaleWhileRevalidate } from "./staleWhileRevalidate.ts";
 
 const SSH_PORT = 22;
+// Host addresses carry no zone, so dialing one leaves through an arbitrary interface.
+const IPV6_LINK_LOCAL = /^fe[89ab][0-9a-f]:/i;
 const TARGETS_CACHE_TTL = "60 seconds";
+// sshd's default MaxStartups 10:30:100 drops connections past 10 unauthenticated
+// ones; Docker hosts list a gateway address per running bridge network.
+const SSH_PROBE_BATCH = 4;
 
 export class RemoteOpenTargets extends Context.Service<
   RemoteOpenTargets,
@@ -65,14 +73,16 @@ export const make = Effect.gen(function* () {
     return hostname.split(".")[0]?.trim() ?? "";
   });
 
+  const sshdListensOnAny = (addresses: Iterable<string>) =>
+    Effect.findFirst(Arr.chunksOf(Arr.fromIterable(addresses), SSH_PROBE_BATCH), (batch) =>
+      Effect.forEach(batch, (address) => net.hasListenerOnHost(SSH_PORT, address), {
+        concurrency: "unbounded",
+      }).pipe(Effect.map((listening) => listening.includes(true))),
+    ).pipe(Effect.map(Option.isSome));
+
   const discover = Effect.gen(function* () {
-    // Check both loopback families: sshd can be bound IPv6-only.
-    const sshdListening = yield* Effect.zipWith(
-      net.hasListenerOnHost(SSH_PORT, "127.0.0.1"),
-      net.hasListenerOnHost(SSH_PORT, "::1"),
-      (ipv4, ipv6) => ipv4 || ipv6,
-    );
     const username = yield* HostProcess.Username;
+    const isWindows = yield* HostProcess.isWindows;
 
     const tailscaleStatus = yield* readTailscaleStatus.pipe(
       Effect.orElseSucceed(() => null),
@@ -80,33 +90,20 @@ export const make = Effect.gen(function* () {
     );
     const magicDnsName =
       tailscaleStatus?.running === false ? null : (tailscaleStatus?.magicDnsName ?? null);
+    const hostAddresses = [...(yield* yield* HostProcess.Addresses)];
+    // Status lists only IPv4; take the tailnet IPv6 address from the interfaces.
+    const tailnetAddresses = new Set([
+      ...(tailscaleStatus?.tailnetIpv4Addresses ?? []),
+      ...hostAddresses.filter(isTailnetHost),
+    ]);
 
     const targets: Array<RemoteOpenTarget> = [];
-    const unavailable = (...reasons: ReadonlyArray<RemoteOpenUnavailableReason>) => ({
-      targets,
-      unavailableReasons: [
-        "sshd-not-listening",
-        ...reasons,
-      ] satisfies ReadonlyArray<RemoteOpenUnavailableReason>,
-    });
 
-    if (!sshdListening) {
-      const isWindows = yield* HostProcess.isWindows;
-      // sshd may listen only on the tailnet address (ListenAddress), and Tailscale SSH
-      // needs no local sshd; tailscaled alone does not prove an SSH route.
-      if (magicDnsName === null) {
-        // A running tailscaled without MagicDNS is up, just nameless, so say nothing about it.
-        return unavailable(
-          ...(tailscaleStatus?.running === true ? [] : (["tailscale-not-running"] as const)),
-          ...(isWindows ? (["tailscale-ssh-unsupported-on-windows"] as const) : []),
-        );
-      }
-      const tailnetSshdListening = yield* Effect.forEach(
-        tailscaleStatus?.tailnetIpv4Addresses ?? [],
-        (address) => net.hasListenerOnHost(SSH_PORT, address),
-      ).pipe(Effect.map((listening) => listening.includes(true)));
+    // Probe the addresses each peer dials: sshd may be bound (ListenAddress) to
+    // loopback, the LAN or the tailnet alone, and Tailscale SSH needs no sshd.
+    if (magicDnsName !== null) {
       const sshRoute =
-        tailnetSshdListening ||
+        (yield* sshdListensOnAny(tailnetAddresses)) ||
         (!isWindows &&
           (yield* readTailscaleSshEnabled.pipe(
             Effect.orElseSucceed(() => false),
@@ -118,31 +115,39 @@ export const make = Effect.gen(function* () {
           host: magicDnsName,
           ...(username === null ? {} : { username }),
         });
-        return { targets, unavailableReasons: [] };
       }
-      return unavailable(
-        isWindows ? "tailscale-ssh-unsupported-on-windows" : "tailscale-ssh-disabled",
-      );
     }
 
-    if (magicDnsName !== null) {
-      targets.push({
-        kind: "tailscale",
-        host: magicDnsName,
-        ...(username === null ? {} : { username }),
-      });
+    // Dialing a VPN tunnel address can loop inside the VPN client (Zscaler on macOS).
+    const tunnelAddresses = yield* yield* HostProcess.TunnelAddresses;
+    const lanAddresses = hostAddresses.filter(
+      (address) =>
+        !isLocalLoopbackHost(address) &&
+        !IPV6_LINK_LOCAL.test(address) &&
+        !tailnetAddresses.has(address) &&
+        !tunnelAddresses.has(address),
+    );
+    if (yield* sshdListensOnAny(lanAddresses)) {
+      const mdnsHostLabel = yield* readMdnsHostLabel;
+      if (mdnsHostLabel.length > 0) {
+        targets.push({
+          kind: "mdns",
+          host: `${mdnsHostLabel}.local`,
+          ...(username === null ? {} : { username }),
+        });
+      }
+      return { targets, unavailableReasons: [] };
     }
+    if (targets.length > 0) return { targets, unavailableReasons: [] };
 
-    const mdnsHostLabel = yield* readMdnsHostLabel;
-    if (mdnsHostLabel.length > 0) {
-      targets.push({
-        kind: "mdns",
-        host: `${mdnsHostLabel}.local`,
-        ...(username === null ? {} : { username }),
-      });
+    const unavailableReasons: Array<RemoteOpenUnavailableReason> = ["sshd-not-listening"];
+    // A running tailscaled without MagicDNS is up, just nameless, so say nothing about it.
+    if (magicDnsName === null && tailscaleStatus?.running !== true) {
+      unavailableReasons.push("tailscale-not-running");
     }
-
-    return { targets, unavailableReasons: [] };
+    if (isWindows) unavailableReasons.push("tailscale-ssh-unsupported-on-windows");
+    else if (magicDnsName !== null) unavailableReasons.push("tailscale-ssh-disabled");
+    return { targets, unavailableReasons };
   });
 
   const changes = yield* PubSub.unbounded<RemoteOpenDiscovery>();
