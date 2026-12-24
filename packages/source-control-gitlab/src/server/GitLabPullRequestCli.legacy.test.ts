@@ -145,16 +145,34 @@ layer("legacy GitLab diff requests through GitLabCli", (it) => {
         expect(result.patch).toContain("similarity index 100%\nrename from old.ts");
       }),
   );
-  it.effect("does not call an added, renamed or re-moded file without changes truncated", () =>
-    Effect.gen(function* () {
-      run.mockImplementation(({ args }) =>
-        args[1] === "graphql"
-          ? output({ data: { project: { mergeRequest: null } } })
-          : output([{ old_path: "empty.ts", new_path: "empty.ts", new_file: true, diff: "" }]),
-      );
-      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
-      expect((yield* cli.getMergeRequestDiff(input)).truncated).toBe(false);
-    }),
+  it.effect.each([
+    [
+      "no lines counted",
+      {},
+      { diffStats: [{ path: "empty.ts", additions: 0, deletions: 0 }] },
+      false,
+    ],
+    ["counts that leave the file out", {}, { diffStats: [] }, true],
+    ["counts that cannot be read", {}, null, true],
+    ["a commit, which has no counts", { commit: "abc1234" }, null, true],
+  ] as const)(
+    "marks an added file without a diff truncated unless proven empty: %s",
+    ([, target, stats, truncated]) =>
+      Effect.gen(function* () {
+        run.mockImplementation(({ args }) =>
+          args[1] !== "graphql"
+            ? output([{ old_path: "empty.ts", new_path: "empty.ts", new_file: true, diff: "" }])
+            : stats === null
+              ? failure("command-failed")
+              : output({
+                  data: {
+                    project: { mergeRequest: { diffStatsSummary: { fileCount: 1 }, ...stats } },
+                  },
+                }),
+        );
+        const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+        expect((yield* cli.getMergeRequestDiff({ ...input, ...target })).truncated).toBe(truncated);
+      }),
   );
   it.effect("rejects a byte-truncated legacy response", () =>
     Effect.gen(function* () {

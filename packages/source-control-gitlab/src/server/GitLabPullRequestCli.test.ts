@@ -1546,7 +1546,7 @@ layer("GitLabPullRequestCli.layer", (it) => {
     }),
   );
 
-  const refusal = (failureKind: "command-failed" | "not-found") =>
+  const refusal = (failureKind: "command-failed" | "not-found", httpStatus?: number) =>
     Effect.fail(
       new GitLabCli.GitLabCliCommandError({
         operation: "execute",
@@ -1560,6 +1560,7 @@ layer("GitLabPullRequestCli.layer", (it) => {
           detail: "Process exited with a non-zero status.",
           failureKind,
         }),
+        ...(httpStatus === undefined ? {} : { httpStatus }),
       }),
     );
   const trainMergeRequest = mergeRequestJson({
@@ -1576,7 +1577,8 @@ layer("GitLabPullRequestCli.layer", (it) => {
   it.effect.each([
     ["merge", "squash", { squash: true }],
     ["merge", "merge", {}],
-    ["enable-auto-merge", "merge", {}],
+    ["enable-auto-merge", "squash", { squash: true, ...waiting }],
+    ["enable-auto-merge", "merge", waiting],
   ] as const)(
     "puts a %s with %s on the merge train, pinned to the head",
     ([action, mergeMethod, extra]) =>
@@ -1596,11 +1598,23 @@ layer("GitLabPullRequestCli.layer", (it) => {
           mergeTrainsEnabled: true,
         });
 
-        expect(mutations()).toEqual([
-          ["api", trainPath, { sha: "reviewed-head", ...extra, ...waiting }],
-        ]);
+        expect(mutations()).toEqual([["api", trainPath, { sha: "reviewed-head", ...extra }]]);
       }),
   );
+
+  const joinTrain = (action: "merge" | "enable-auto-merge") =>
+    Effect.gen(function* () {
+      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+      return yield* Effect.result(
+        cli.runMergeRequestAction({
+          cwd: "/w",
+          repository: "acme/web",
+          number: 7,
+          action,
+          mergeTrainsEnabled: true,
+        }),
+      );
+    });
 
   it.effect("joins the train directly where GitLab will not wait for a finished pipeline", () =>
     Effect.gen(function* () {
@@ -1608,19 +1622,11 @@ layer("GitLabPullRequestCli.layer", (it) => {
         !args.includes("POST")
           ? Effect.succeed(output(trainMergeRequest))
           : stdin?.includes("auto_merge")
-            ? refusal("command-failed")
+            ? refusal("command-failed", 400)
             : Effect.succeed(output("[]")),
       );
-      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
 
-      yield* cli.runMergeRequestAction({
-        cwd: "/w",
-        repository: "acme/web",
-        number: 7,
-        action: "merge",
-        mergeTrainsEnabled: true,
-      });
-
+      expect((yield* joinTrain("enable-auto-merge"))._tag).toBe("Success");
       expect(mutations()).toEqual([
         ["api", trainPath, { sha: "head", ...waiting }],
         ["api", trainPath, { sha: "head" }],
@@ -1628,64 +1634,74 @@ layer("GitLabPullRequestCli.layer", (it) => {
     }),
   );
 
-  it.effect.each(["command-failed", "not-found"] as const)(
-    "never merges directly when the train refuses it (%s)",
-    (failureKind) =>
+  it.effect.each([
+    [400, "command-failed", "not ready for the merge train"],
+    [403, "command-failed", "you may not add"],
+    [404, "not-found", "GitLab 15.6"],
+    [409, "command-failed", "the head has changed"],
+  ] as const)(
+    "says why the train refused a merge (HTTP %s), and merges nothing",
+    ([status, kind, reason]) =>
       Effect.gen(function* () {
         mockedExecute.mockImplementation(({ args }) =>
-          args.includes("POST") ? refusal(failureKind) : Effect.succeed(output(trainMergeRequest)),
-        );
-        const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
-
-        const error = yield* Effect.flip(
-          cli.runMergeRequestAction({
-            cwd: "/w",
-            repository: "acme/web",
-            number: 7,
-            action: "merge",
-            mergeTrainsEnabled: true,
-          }),
+          args.includes("POST") ? refusal(kind, status) : Effect.succeed(output(trainMergeRequest)),
         );
 
-        expect(error).toMatchObject({
-          _tag: "GitLabMutationRefusedError",
-          detail: "GitLab refused it: it could not join the merge train, so it was not merged",
+        const result = yield* joinTrain("merge");
+
+        expect(result).toMatchObject({
+          _tag: "Failure",
+          failure: { _tag: "GitLabMutationRefusedError", detail: expect.stringContaining(reason) },
         });
-        expect(mutations().map(([command, path]) => [command, path])).toEqual([
-          ["api", trainPath],
-          ["api", trainPath],
-        ]);
+        expect(mutations()).toEqual([["api", trainPath, { sha: "head" }]]);
       }),
   );
 
-  it.effect("does not send a train request again when it timed out", () =>
-    Effect.gen(function* () {
-      mockedExecute.mockImplementation(({ args }) =>
-        args.includes("POST")
-          ? Effect.fail(
-              new GitLabCli.GitLabCliCommandError({
-                operation: "execute",
-                command: "glab",
-                cwd: "/w",
-                cause: new Error("timed out"),
+  it.effect.each(
+    (["merge", "enable-auto-merge"] as const).flatMap((action) =>
+      ([502, undefined, "timeout"] as const).flatMap((failure) => [
+        { action, failure, added: true },
+        { action, failure, added: false },
+      ]),
+    ),
+  )(
+    "checks whether $action reached the train when the answer is lost ($failure, added: $added)",
+    ({ action, failure, added }) =>
+      Effect.gen(function* () {
+        let posted = false;
+        mockedExecute.mockImplementation(({ args }) => {
+          if (args.includes("POST")) {
+            posted = true;
+            return failure === "timeout"
+              ? Effect.fail(
+                  new GitLabCli.GitLabCliCommandError({
+                    operation: "execute",
+                    command: "glab",
+                    cwd: "/w",
+                    cause: new Error("timed out"),
+                  }),
+                )
+              : refusal("command-failed", failure);
+          }
+          return Effect.succeed(
+            output(
+              mergeRequestJson({
+                state: "opened",
+                diff_refs: { base_sha: "base", head_sha: "head", start_sha: "start" },
+                merge_when_pipeline_succeeds: posted && added,
               }),
-            )
-          : Effect.succeed(output(trainMergeRequest)),
-      );
-      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+            ),
+          );
+        });
 
-      yield* Effect.flip(
-        cli.runMergeRequestAction({
-          cwd: "/w",
-          repository: "acme/web",
-          number: 7,
-          action: "merge",
-          mergeTrainsEnabled: true,
-        }),
-      );
+        const result = yield* joinTrain(action);
 
-      expect(mutations()).toHaveLength(1);
-    }),
+        expect(result._tag).toBe(added ? "Success" : "Failure");
+        if (result._tag === "Failure") {
+          expect(result.failure.detail).toContain("GitLab did not confirm the result");
+        }
+        expect(mutations()).toHaveLength(1);
+      }),
   );
 
   it.effect.each([
@@ -1754,22 +1770,25 @@ layer("GitLabPullRequestCli.layer", (it) => {
   it.effect.each([
     ["GitLab 19.5 canceled it", undefined, mergeRequestJson({}), null, [cancelPath]],
     [
-      "GitLab 19.5 refused",
-      "command-failed",
+      "GitLab 19.5 found it off",
+      409,
       "",
       "GitLab refused it: auto-merge is not on, or you may not turn it off",
       [cancelPath],
     ],
     [
-      "older GitLab canceled it",
-      "not-found",
-      '{"status":"success"}',
-      null,
-      [cancelPath, olderCancelPath],
+      "GitLab 19.5 forbade it",
+      403,
+      "",
+      "GitLab refused it: auto-merge is not on, or you may not turn it off",
+      [cancelPath],
     ],
+    ["GitLab failed", 502, "", "GitLab CLI command failed.", [cancelPath]],
+    ["the connection was lost", "lost", "", "GitLab CLI command failed.", [cancelPath]],
+    ["older GitLab canceled it", 404, '{"status":"success"}', null, [cancelPath, olderCancelPath]],
     [
       "older GitLab answered 201 with an error",
-      "not-found",
+      404,
       olderRefusal,
       "GitLab refused it: Can't cancel the automatic merge",
       [cancelPath, olderCancelPath],
@@ -1780,7 +1799,10 @@ layer("GitLabPullRequestCli.layer", (it) => {
       Effect.gen(function* () {
         mockedExecute.mockImplementation(({ args }) =>
           failure !== undefined && args[1] === cancelPath
-            ? refusal(failure)
+            ? refusal(
+                failure === 404 ? "not-found" : "command-failed",
+                failure === "lost" ? undefined : failure,
+              )
             : Effect.succeed(output(answer)),
         );
         const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;

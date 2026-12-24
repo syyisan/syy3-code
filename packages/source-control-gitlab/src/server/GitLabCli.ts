@@ -130,7 +130,12 @@ export class GitLabMergeRequestNotFoundError extends Schema.TaggedError<GitLabMe
 
 export class GitLabCliCommandError extends Schema.TaggedError<GitLabCliCommandError>()(
   "GitLabCliCommandError",
-  { ...gitLabCliExecutionErrorContext, userFacingDetail: Schema.optional(Schema.String) },
+  {
+    ...gitLabCliExecutionErrorContext,
+    userFacingDetail: Schema.optional(Schema.String),
+    /** The status GitLab answered `glab api` with; absent when it is unknown whether it answered. */
+    httpStatus: Schema.optional(Schema.Number),
+  },
 ) {
   get detail(): string {
     return "GitLab CLI command failed.";
@@ -147,6 +152,7 @@ export class GitLabCliCommandError extends Schema.TaggedError<GitLabCliCommandEr
       readonly cwd: string;
     },
     error: VcsError,
+    httpStatus?: number,
   ): GitLabCliError {
     return Match.valueTags(error, {
       VcsProcessSpawnError: (cause) => new GitLabCliUnavailableError({ ...context, cause }),
@@ -159,7 +165,11 @@ export class GitLabCliCommandError extends Schema.TaggedError<GitLabCliCommandEr
           case "not-found":
           case "command-failed":
           case undefined:
-            return new GitLabCliCommandError({ ...context, cause });
+            return new GitLabCliCommandError({
+              ...context,
+              cause,
+              ...(httpStatus === undefined ? {} : { httpStatus }),
+            });
         }
       },
       VcsProcessTimeoutError: (cause) => new GitLabCliCommandError({ ...context, cause }),
@@ -307,7 +317,7 @@ export class GitLabCli extends Context.Service<
     readonly execute: (input: {
       readonly cwd: string;
       readonly host?: string | undefined;
-      /** A host named in the arguments instead of through `host`. See `ENVIRONMENT_TOKEN_VARIABLES`. */
+      /** A host, or a URL on it, named in the arguments instead of through `host`. See `ENVIRONMENT_TOKEN_VARIABLES`. */
       readonly callerNamedHost?: string | undefined;
       readonly args: ReadonlyArray<string>;
       readonly timeoutMs?: number;
@@ -499,6 +509,13 @@ const classifyGlabFailure = (stderr: string): VcsProcessExitFailureKind | null =
   return null;
 };
 
+/** glab ends an API failure with `(HTTP 409)`, or prints `glab: HTTP 502` when there is no message. */
+const glabHttpStatus = (stderr: string): number | undefined => {
+  const match = /\(HTTP (\d{3})\)\s*$|^glab: HTTP (\d{3})\s*$/m.exec(stderr);
+  const status = match?.[1] ?? match?.[2];
+  return status === undefined ? undefined : Number(status);
+};
+
 /**
  * These are the login for glab's default host (GITLAB_HOST, else gitlab.com). glab would use
  * them for whichever host a command resolves to, so a command for any other host runs without
@@ -522,18 +539,34 @@ export const hostOf = (value: string) =>
     .replace(/^[a-z][a-z0-9+.-]*:\/\//, "")
     .replace(/\/.*$/, "");
 
-// A name, a tab and the URL. Partial clones append the promisor filter, e.g. `[blob:none]`.
-const REMOTE_LINE = /^[^\t]+\t(\S+) \((?:fetch|push)\)(?: \[[^\]]+\])?$/;
-// `//host/path` and `file://host/path` name a host, so neither is local here.
-const LOCAL_REMOTE = /^(?:\/(?!\/)|\.{1,2}(?:\/|$)|file:\/\/\/|[a-z]:\\)/i;
+/** `value`'s host without the port its scheme implies, HTTPS when it names none. */
+const hostWithoutDefaultPort = (value: string) =>
+  hostOf(value).replace(/^http:\/\//i.test(value.trim()) ? /:80$/ : /:443$/, "");
+
+// A name, a tab and the URL, both absent for a remote without one. Partial clones append the
+// promisor filter, e.g. `[blob:none]`.
+const REMOTE_LINE = /^([^\t]+)\t(?:(.*) \((?:fetch|push)\)(?: \[[^\]]+\])?)?$/;
+
+/** Whether glab reads no host from this whitespace-free part of a remote. */
+const namesNoHost = (part: string, isWindows: boolean) => {
+  // glab reads `//host/path` and `file://host/path` as naming a host.
+  if (part.startsWith("//")) return false;
+  // It skips a backslash path. Git takes `\\host\share` for a path on Windows only.
+  if (part.startsWith("\\\\")) return isWindows && !part.includes(":");
+  if (/^[a-z]:\\/i.test(part)) return true;
+  if (/^[a-z]:\//i.test(part)) return isWindows;
+  return /^(?:\/|\.{1,2}\/|file:\/\/\/)/i.test(part) || !part.includes(":");
+};
 
 /** @public */
 export const make = Effect.gen(function* () {
   const { process } = yield* SourceControlHost.SourceControlHost;
   const fileSystem = yield* FileSystem.FileSystem;
   const environment = yield* HostProcess.Environment;
+  const isWindows = yield* HostProcess.isWindows;
   const defaultGitLabHost = defaultHost(environment);
   const defaultHostname = defaultGitLabHost.replace(/:\d+$/, "");
+  const defaultWithoutPort = hostWithoutDefaultPort(environment.GITLAB_HOST || "gitlab.com");
 
   // With no host named, glab picks one from the checkout's remotes.
   const checkoutHasOtherHost = (cwd: string) =>
@@ -546,19 +579,25 @@ export const make = Effect.gen(function* () {
         allowNonZeroExit: true,
       })
       .pipe(
-        Effect.map((result) =>
-          result.stdout.split("\n").some((line) => {
-            if (line === "") return false;
-            // A checkout's config may be hostile, so a line that cannot be read counts as another host.
-            const url = REMOTE_LINE.exec(line)?.[1];
-            if (url === undefined) return true;
-            if (LOCAL_REMOTE.test(url)) return false;
-            const remote = parseGitRemoteHost(url);
-            if (remote === null) return true;
-            return /^https?:/i.test(url)
-              ? remote.host !== defaultGitLabHost
-              : remote.hostname !== defaultHostname;
-          }),
+        Effect.map(
+          (result) =>
+            // A remote past the output cap may be on any host.
+            result.stdoutTruncated ||
+            result.stdout.split("\n").some((line) => {
+              if (line === "") return false;
+              // A checkout's config may be hostile, so a line that cannot be read counts as another host.
+              const match = REMOTE_LINE.exec(line);
+              if (match === null) return true;
+              const [, name = "", url = ""] = match;
+              // glab takes what follows the last whitespace as the URL, wherever Git put its tab.
+              const parts = (url.trim() === "" ? name : url).trim().split(/\s+/);
+              if (parts.every((part) => namesNoHost(part, isWindows))) return false;
+              const remote = parts.length > 1 ? null : parseGitRemoteHost(url);
+              if (remote === null) return true;
+              if (!/^https?:/i.test(url)) return remote.hostname !== defaultHostname;
+              const defaultPort = /^http:/i.test(url) ? /:80$/ : /:443$/;
+              return remote.host !== defaultGitLabHost.replace(defaultPort, "");
+            }),
         ),
         Effect.orElseSucceed(() => true),
       );
@@ -566,12 +605,13 @@ export const make = Effect.gen(function* () {
   // Untraced: every caller is a named `GitLabCli.*` span already.
   const run = Effect.fnUntraced(function* (
     input: Parameters<GitLabCli["Service"]["execute"]>[0],
-    mapError: (error: VcsError) => GitLabCliError,
+    mapError: (error: VcsError, httpStatus: number | undefined) => GitLabCliError,
   ) {
+    let httpStatus: number | undefined;
     const namedHosts = [input.host, input.callerNamedHost].filter((host) => host !== undefined);
     const withholdToken =
       namedHosts.length > 0
-        ? namedHosts.some((host) => hostOf(host) !== defaultGitLabHost)
+        ? namedHosts.some((host) => hostWithoutDefaultPort(host) !== defaultWithoutPort)
         : hasEnvironmentToken(environment) && (yield* checkoutHasOtherHost(input.cwd));
     return yield* process
       .run({
@@ -584,20 +624,25 @@ export const make = Effect.gen(function* () {
           ...(input.host === undefined ? {} : { GITLAB_HOST: input.host }),
           ...(withholdToken ? WITHOUT_ENVIRONMENT_TOKEN : {}),
         },
-        classifyFailure: classifyGlabFailure,
+        // The process error keeps no stderr, so the status is read while it is classified.
+        classifyFailure: (stderr) => {
+          httpStatus = glabHttpStatus(stderr);
+          return classifyGlabFailure(stderr);
+        },
         notFoundDetail: "Merge request not found.",
         timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         ...(input.stdin === undefined ? {} : { stdin: input.stdin }),
         ...(input.maxOutputBytes === undefined ? {} : { maxOutputBytes: input.maxOutputBytes }),
       })
-      .pipe(Effect.mapError(mapError));
+      .pipe(Effect.mapError((error) => mapError(error, httpStatus)));
   });
 
   const execute: GitLabCli["Service"]["execute"] = (input) =>
-    run(input, (error) =>
+    run(input, (error, httpStatus) =>
       GitLabCliCommandError.fromVcsError(
         { operation: "execute", command: "glab", cwd: input.cwd },
         error,
+        httpStatus,
       ),
     );
 
@@ -607,9 +652,7 @@ export const make = Effect.gen(function* () {
     readonly args: ReadonlyArray<string>;
   }) => {
     // glab takes the host from a merge request URL, not from the checkout.
-    const callerNamedHost = /^https?:\/\//i.test(input.reference)
-      ? hostOf(input.reference)
-      : undefined;
+    const callerNamedHost = /^https?:\/\//i.test(input.reference) ? input.reference : undefined;
     return run({ ...input, callerNamedHost }, (error) =>
       GitLabMergeRequestNotFoundError.fromVcsError(
         {
