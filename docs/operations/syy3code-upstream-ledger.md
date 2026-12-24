@@ -99,6 +99,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#347 の区切り 3: 表計算プレビューの値・選択・移動を正しく表示する](upstream-ledger/syy3-347-3.md)
 - [#347 の区切り 4: Word 文書プレビューの文字・リンク・コピーを正しくする](upstream-ledger/syy3-347-4.md)
 - [#347 の区切り 6: 画像・音声・動画をプレビューで正しく確かめる](upstream-ledger/syy3-347-6.md)
+- [#347 の区切り 7: 表示だけで完結する残りのプレビューの修正](upstream-ledger/syy3-347-7.md)
 - [#348 差分とソースの表示、ファイルを開く操作を直す](upstream-ledger/syy3-348.md)
 - [#349 の区切り 1: コピーした Markdown の画像と代替テキストを保つ](upstream-ledger/syy3-349-1.md)
 - [#349 の区切り 2: クリップボードへコピーした Markdown の構造を保つ](upstream-ledger/syy3-349-2.md)
