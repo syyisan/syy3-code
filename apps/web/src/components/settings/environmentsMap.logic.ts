@@ -12,6 +12,8 @@ import {
 } from "@t3tools/contracts";
 import type * as DateTime from "effect/DateTime";
 
+import { normalizeSearchText } from "~/lib/utils";
+
 export const FLEET_CLIENT_NODE_ID = "client";
 
 /** What this client knows of the links an environment holds to others. */
@@ -1819,12 +1821,15 @@ export function fleetLinkAction(
   return offer.kind === "link" ? { kind: "single", sourceEnvironmentId, offer } : null;
 }
 
+export function fleetNameMatches(label: string, query: string): boolean {
+  const needle = normalizeSearchText(query);
+  return needle !== "" && normalizeSearchText(label).includes(needle);
+}
+
 /** Machines whose name holds the query, drawn or folded, in name order. */
 export function fleetSearch(graph: FleetGraph, query: string): string[] {
-  const needle = query.trim().toLocaleLowerCase();
-  if (needle === "") return [];
   return graph.nodes
-    .filter((node) => node.kind !== "client" && node.label.toLocaleLowerCase().includes(needle))
+    .filter((node) => node.kind !== "client" && fleetNameMatches(node.label, query))
     .toSorted((left, right) => labelOrder.compare(left.label, right.label))
     .map((node) => node.id);
 }

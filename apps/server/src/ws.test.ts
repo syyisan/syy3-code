@@ -243,6 +243,7 @@ it.effect("resends late editors without rolling back updates already sent", () =
         changes: Stream.empty,
       },
       { resolve: () => Effect.succeed([]) },
+      Effect.succeedNone,
     ).pipe(
       Stream.tap((event) =>
         event.type === "settingsUpdated" ? Deferred.succeed(settingsSent, undefined) : Effect.void,
@@ -283,6 +284,7 @@ it.effect("resends a reveal kind and remote targets that outlast the snapshot ti
         changes: Stream.make(noRoute),
       },
       { resolve: () => Effect.succeed([]) },
+      Effect.succeedNone,
     ).pipe(Stream.runCollect, Effect.forkScoped({ startImmediately: true }));
     yield* TestClock.adjust("6 seconds");
     yield* Deferred.succeed(finishDiscovery, targets);
@@ -307,6 +309,32 @@ it.effect("resends a reveal kind and remote targets that outlast the snapshot ti
         resolved: true,
         unavailableReasons: ["sshd-not-listening"],
       });
+    }
+  }),
+);
+
+it.effect("sends the scratch folder once a Git check that missed the snapshot recovers", () =>
+  Effect.gen(function* () {
+    const events = yield* withLateConfigDiscovery(
+      snapshotConfig({ remoteOpenStatus: { resolved: true, unavailableReasons: [] } }),
+      Stream.empty,
+      {
+        resolveAvailableEditors: () => Effect.succeed([]),
+        resolveFileManagerRevealKind: () => Effect.undefined,
+      },
+      {
+        resolve: () => Effect.succeed({ targets: [], unavailableReasons: [] }),
+        changes: Stream.empty,
+      },
+      { resolve: () => Effect.succeed([]) },
+      Effect.succeedSome("/scratch"),
+    ).pipe(Stream.runCollect);
+
+    const [recovered] = Array.from(events);
+    assert.equal(events.length, 1);
+    assert.equal(recovered?.type, "snapshot");
+    if (recovered?.type === "snapshot") {
+      assert.equal(recovered.config.scratchWorkspaceRoot, "/scratch");
     }
   }),
 );

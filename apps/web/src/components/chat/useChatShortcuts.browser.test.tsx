@@ -74,6 +74,7 @@ function Chat(props: {
   scriptsRan?: string[];
   queued?: string[];
   contextReads?: string[];
+  previewFocus?: boolean;
 }) {
   useChatShortcuts({
     enabled: true,
@@ -90,7 +91,10 @@ function Chat(props: {
     scriptKeybindings: props.scriptKeybindings ?? [],
     getShortcutContext: () => {
       props.contextReads?.push("read");
-      return shortcutContext;
+      return {
+        ...shortcutContext,
+        previewFocus: props.previewFocus ?? shortcutContext.previewFocus,
+      };
     },
     threadFindActive: props.findCloses !== undefined,
     // The stand-in composer implements only the methods these shortcut tests invoke.
@@ -237,6 +241,15 @@ it.each([
   input.dispatchEvent(event);
   expect(event.defaultPrevented).toBe(prevented);
   expect(received).toEqual(prevented ? [] : [key]);
+});
+
+it("does not hijack typing into the composer while the preview panel has focus", async () => {
+  const composerKeys: string[] = [];
+  await using _screen = await render(<Chat composerKeys={composerKeys} previewFocus />, options);
+
+  await userEvent.keyboard("a");
+
+  expect(composerKeys).toEqual([]);
 });
 
 it("reads no context for a key bound only to commands it does not run", async () => {

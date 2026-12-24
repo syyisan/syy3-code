@@ -37,7 +37,10 @@ import {
 } from "@t3tools/client-runtime/operations/projects";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { connectionStatusText } from "@t3tools/client-runtime/connection";
-import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
+import {
+  resolveThreadReferenceCopyTarget,
+  threadChipCopyTarget,
+} from "@t3tools/client-runtime/thread-reference";
 import {
   canPreloadBrowsePath,
   createBrowseNavigationCoordinator,
@@ -1584,6 +1587,7 @@ function OpenCommandPaletteDialog(props: {
       searchTerms: ["find", "search", "browser", "preview", "page"],
       icon: <TextSearchIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "preview.find",
+      shortcutContext: { previewFocus: true },
       run: async () => {
         dispatchPreviewAction("find");
       },
@@ -1648,7 +1652,7 @@ function OpenCommandPaletteDialog(props: {
       value: "action:copy-thread-reference",
       searchTerms:
         activeThreadReferenceCopyTarget.kind === "pull-request"
-          ? ["copy", "pull request", "link", "reference"]
+          ? ["copy", "pull request", "pr", "merge request", "mr", "link", "reference"]
           : ["copy", "thread", "thread id", "reference"],
       title:
         activeThreadReferenceCopyTarget.kind === "pull-request"
@@ -1661,6 +1665,25 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  // The thread menu's Copy link, kept findable when the row above copies a pull request.
+  if (activeThread && activeThreadReferenceCopyTarget?.kind !== "thread") {
+    const target = threadChipCopyTarget(
+      scopeThreadRef(activeThread.environmentId, activeThread.id),
+      activeThread.title,
+      configuredHostedAppUrl(),
+      messages,
+    );
+    actionItems.push({
+      kind: "action",
+      value: "action:copy-thread-link",
+      searchTerms: ["copy", "thread", "link", "reference"],
+      title: gt("Copy thread"),
+      description: target.description,
+      icon: <LinkIcon className={ITEM_ICON_CLASS} />,
+      run: () => copyThreadReference(target),
+    });
+  }
+
   if (
     activeThread !== null &&
     threadPullRequestLinkMode(activeThreadServerConfig?.environment.capabilities) !== "unsupported"
@@ -1669,7 +1692,7 @@ function OpenCommandPaletteDialog(props: {
     actionItems.push({
       kind: "action",
       value: "action:link-pull-request",
-      searchTerms: ["link", "pull request", "pr", "attach", "stack"],
+      searchTerms: ["link", "pull request", "pr", "merge request", "mr", "attach", "stack"],
       title: gt("Link pull request to thread"),
       icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
       run: async () => {
@@ -1679,7 +1702,7 @@ function OpenCommandPaletteDialog(props: {
     actionItems.push({
       kind: "action",
       value: "action:open-thread-pull-requests",
-      searchTerms: ["pull requests", "issues", "linked", "stack", "prs"],
+      searchTerms: ["pull requests", "merge requests", "issues", "linked", "stack", "prs", "mrs"],
       title: gt("Show linked items"),
       disabled:
         visibleThreadPullRequests(activeThread.pullRequests).length === 0 &&
@@ -2879,7 +2902,8 @@ function OpenCommandPaletteDialog(props: {
     const matchingItem =
       isJump || isNewThread
         ? displayedGroups
-            .flatMap((group) => group.items)
+            // A setting row only shows its keybinding; pressing those keys never opens the setting.
+            .flatMap((group) => (group.value === "settings-search" ? [] : group.items))
             .find((item) => item.shortcutCommand === command)
         : undefined;
     if (isJump || matchingItem) {
@@ -2955,6 +2979,12 @@ function OpenCommandPaletteDialog(props: {
       } else {
         void submitBrowseFolder(resolvedAddProjectPath);
       }
+      return;
+    }
+
+    if (event.shiftKey && (event.key === "Home" || event.key === "End")) {
+      // Base UI's list navigation would cancel these; they extend the text selection.
+      (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
       return;
     }
 
@@ -3401,6 +3431,11 @@ function OpenCommandPaletteDialog(props: {
           isActionsOnly={isActionsOnly}
           keybindings={keybindings}
           onExecuteItem={executeItem}
+          onHoverItem={(value) => {
+            if (!highlightClearedRef.current) return;
+            highlightClearedRef.current = false;
+            setHighlightedItemValue(value);
+          }}
           {...(addProjectCloneFlow?.step === "repository"
             ? {
                 emptyStateMessage:

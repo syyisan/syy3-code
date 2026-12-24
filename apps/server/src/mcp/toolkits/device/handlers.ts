@@ -4,6 +4,7 @@ import {
   type DeviceHostId,
   type DeviceHostSummary,
   type DeviceId,
+  DeviceNotFoundError,
   type DevicePlatform,
   type DeviceServiceState,
   type DeviceSummary,
@@ -181,7 +182,30 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
   if (input.deviceId !== undefined) {
     const { deviceId, hostId } = input;
     const devices = yield* DeviceService.DeviceService;
-    const located = yield* devices.locateDevice({ deviceId, hostId }).pipe(mapLocateErrors);
+    const named = (id: DeviceHostId) => ({
+      id,
+      label: state.hosts.find((host) => host.id === id)?.label,
+    });
+    const located = yield* devices.locateDevice({ deviceId, hostId }).pipe(
+      // Agents keep the wording they had before listing failures were told apart from missing ids.
+      Effect.catchTags({
+        DeviceListFailedError: () => {
+          const elsewhere = state.devices.flatMap((device) =>
+            device.id === deviceId ? [device.hostId] : [],
+          );
+          return hostId !== undefined && elsewhere.length > 0
+            ? Effect.fail(
+                new DeviceService.DeviceOnOtherHostError({
+                  deviceId,
+                  host: named(hostId),
+                  hosts: [...new Set(elsewhere)].map(named),
+                }),
+              )
+            : Effect.succeedNone;
+        },
+      }),
+      mapLocateErrors,
+    );
     if (Option.isSome(located)) return located.value;
     const target =
       hostId === undefined
@@ -274,15 +298,27 @@ const handlers = {
             "Agent device access requires enabled device support, agent access, and an available simulator platform on this host.",
         });
       }
-      const session = yield* devices.open(
-        {
-          threadId: scope.thread.threadId,
-          hostId: target.hostId,
-          deviceId: target.id,
-          platform: target.platform,
-        },
-        { workspaceRoot: yield* threadWorkspaceRoot(scope.thread.threadId) },
-      );
+      const session = yield* devices
+        .open(
+          {
+            threadId: scope.thread.threadId,
+            hostId: target.hostId,
+            deviceId: target.id,
+            platform: target.platform,
+          },
+          { workspaceRoot: yield* threadWorkspaceRoot(scope.thread.threadId) },
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "DeviceOperationError" &&
+            DeviceService.isDeviceListFailedError(error.cause)
+              ? new DeviceNotFoundError({
+                  hostId: target.hostId,
+                  deviceId: error.cause.deviceId,
+                })
+              : error,
+          ),
+        );
       const after = yield* devices.state;
       const device =
         after.devices.find(
