@@ -19,6 +19,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as NodeStream from "@effect/platform-node/NodeStream";
+import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -206,6 +207,7 @@ const decodeCodexHistoryBase = Schema.decodeUnknownOption(
 const CODEX_ROLLOUT_ID_PATTERN =
   /-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?\.jsonl(?:\.zst)?$/i;
 const codexThreadId = (filePath: string) => CODEX_ROLLOUT_ID_PATTERN.exec(filePath)?.[1];
+const PI_SESSION_ID_PATTERN = /_([^_/\\]+)\.jsonl$/;
 // Newest first. On an mtime tie the later path wins: Codex rollout paths sort by their
 // start time, and a rewound rollout's `_<rollout ID>` sorts after its original's `.jsonl`.
 const compareTranscriptsNewestFirst = (
@@ -270,6 +272,13 @@ export type AgentSessionSkipReason =
   | "outside-project"
   | "nothing-to-import";
 
+/** A transcript before it is read. `sessionId` is what its file name says, if it names one. */
+export interface AgentSessionTranscriptFile {
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly sessionId: string | undefined;
+  readonly filePath: string;
+}
+
 export class AgentSessionScanner extends Context.Service<
   AgentSessionScanner,
   {
@@ -277,6 +286,8 @@ export class AgentSessionScanner extends Context.Service<
     readonly recentThreads: (
       workspaceRoot: string,
       completedSources?: ReadonlyArray<AgentSessionImportSource>,
+      /** Reads only these transcripts, however many newer ones the project has. */
+      isWanted?: (file: AgentSessionTranscriptFile) => boolean,
     ) => Stream.Stream<AgentSessionRecentThread, AgentSessionScanError>;
   }
 >()("t3/project/AgentSessionScanner") {}
@@ -581,9 +592,12 @@ function piRequestText(text: string): string {
   return skill ? skill[2]?.trim() || `/skill:${skill[1]}` : request;
 }
 
-// Claude Desktop project context can precede the actual request.
-const CLAUDE_PROJECT_TITLE_PREAMBLE =
-  /^<project id="chan_[^"\s]+" type="project">(?:[\s\S]*?<\/project>\s*|$)/;
+// Claude records injected reminders, IDE context (the open file or selection)
+// and Claude Desktop project context as user text ahead of the real request.
+// Skip these leading blocks when deriving a title; imported messages keep them,
+// since a user can quote a reminder too.
+const CLAUDE_TITLE_PREAMBLE =
+  /^(?:\s*(?:<(system-reminder|ide_opened_file|ide_selection)>[\s\S]*?<\/\1>|<project id="chan_[^"\s]+" type="project">(?:[\s\S]*?<\/project>|$)))+/;
 
 // Codex records each `!` shell run as a whole user message in this envelope, and
 // recognizes it by the opening tag alone: the output may contain the closing one.
@@ -595,7 +609,7 @@ function deriveTitle(source: AgentSessionSource, text: string): string | undefin
     source === "codex"
       ? text.replace(CODEX_TITLE_PREAMBLE, "")
       : source === "claudeAgent"
-        ? text.replace(CLAUDE_PROJECT_TITLE_PREAMBLE, "")
+        ? text.replace(CLAUDE_TITLE_PREAMBLE, "")
         : source === "pi"
           ? piRequestText(text)
           : text
@@ -1159,8 +1173,18 @@ export const make = Effect.gen(function* () {
     return { projects, roots };
   });
 
-  const listDirectory = (directory: string) =>
-    fileSystem.readDirectory(directory).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+  const listDirectory = (directory: string, contents: "folders" | "files" | "pi" = "files") =>
+    fileSystem.readDirectoryEntries(directory).pipe(
+      Effect.map((entries) => {
+        if (contents === "folders") return directoryCandidateNames(entries);
+        return entries
+          .filter(({ name, type }) =>
+            contents === "pi" ? type !== "File" || name.endsWith(".jsonl") : type !== "Directory",
+          )
+          .map(({ name }) => name);
+      }),
+      Effect.orElseSucceed((): ReadonlyArray<string> => []),
+    );
 
   const statOption = (target: string) =>
     fileSystem.stat(target).pipe(Effect.asSome, Effect.orElseSucceed(Option.none));
@@ -1751,20 +1775,20 @@ export const make = Effect.gen(function* () {
       const projectsDir = path.join(homePath, "projects");
       let operationsRemaining = operationBudget;
       let truncated = false;
-      const readDirectory = (directory: string) => {
+      const readDirectory = (directory: string, contents: "files" | "folders" = "files") => {
         if (operationsRemaining <= 0) {
           truncated = true;
           return Effect.succeed<ReadonlyArray<string>>([]);
         }
         operationsRemaining -= 1;
-        return listDirectory(directory);
+        return listDirectory(directory, contents);
       };
       // Folder names carry no date, so read the newest folders first: a budget that runs out
       // then drops the oldest sessions. Dating has its own allowance, apart from the reads.
       let datesRemaining = operationBudget;
       const dated: Array<{ readonly name: string; readonly mtimeMs: number }> = [];
       const undated: Array<string> = [];
-      for (const name of yield* readDirectory(projectsDir)) {
+      for (const name of yield* readDirectory(projectsDir, "folders")) {
         if (datesRemaining <= 0) {
           undated.push(name);
           continue;
@@ -1880,27 +1904,27 @@ export const make = Effect.gen(function* () {
       const transcripts: Array<TranscriptCandidate> = [];
       let operationsRemaining = operationBudget;
       let truncated = false;
-      const readDirectory = (directory: string) => {
+      const readDirectory = (directory: string, contents: "files" | "folders" = "files") => {
         if (operationsRemaining <= 0) {
           truncated = true;
           return Effect.succeed<ReadonlyArray<string>>([]);
         }
         operationsRemaining -= 1;
-        return listDirectory(directory);
+        return listDirectory(directory, contents);
       };
-      for (const year of (yield* readDirectory(sessionsDir)).toSorted().toReversed()) {
+      for (const year of (yield* readDirectory(sessionsDir, "folders")).toSorted().toReversed()) {
         if (operationsRemaining <= 0) {
           truncated = true;
           break;
         }
-        for (const month of (yield* readDirectory(path.join(sessionsDir, year)))
+        for (const month of (yield* readDirectory(path.join(sessionsDir, year), "folders"))
           .toSorted()
           .toReversed()) {
           if (operationsRemaining <= 0) {
             truncated = true;
             break;
           }
-          for (const day of (yield* readDirectory(path.join(sessionsDir, year, month)))
+          for (const day of (yield* readDirectory(path.join(sessionsDir, year, month), "folders"))
             .toSorted()
             .toReversed()) {
             if (operationsRemaining <= 0) {
@@ -1966,7 +1990,7 @@ export const make = Effect.gen(function* () {
         return Effect.succeed<ReadonlyArray<string>>([]);
       }
       operationsRemaining -= 1;
-      return listDirectory(directory);
+      return listDirectory(directory, directory === sessionsDir ? "pi" : "files");
     };
     const transcripts: Array<TranscriptCandidate> = [];
     for (const entry of yield* readDirectory(sessionsDir)) {
@@ -2366,9 +2390,17 @@ export const make = Effect.gen(function* () {
     };
   });
 
+  const transcriptFileSessionId = (source: AgentSessionSource, filePath: string) =>
+    source === "codex"
+      ? codexThreadId(filePath)
+      : source === "pi"
+        ? PI_SESSION_ID_PATTERN.exec(filePath)?.[1]
+        : path.basename(filePath, ".jsonl");
+
   const prepareRecentThreads = Effect.fn("AgentSessionScanner.prepareRecentThreads")(function* (
     workspaceRoot: string,
     completedSources: ReadonlyArray<AgentSessionImportSource>,
+    isWanted: ((file: AgentSessionTranscriptFile) => boolean) | undefined,
   ) {
     const { roots: explicitRoots } = yield* listProjects();
     const root = path.resolve(expandHomePath(workspaceRoot, homeDir));
@@ -2460,6 +2492,16 @@ export const make = Effect.gen(function* () {
         ) {
           continue;
         }
+        if (
+          isWanted !== undefined &&
+          !isWanted({
+            providerInstanceId: candidate.providerInstanceId,
+            sessionId: transcriptFileSessionId(candidate.source, transcript.filePath),
+            filePath: transcript.filePath,
+          })
+        ) {
+          continue;
+        }
         eligibleTranscripts.push({
           candidate,
           transcript: { ...transcript, mtimeMs: transcript.mtimeMs },
@@ -2482,7 +2524,7 @@ export const make = Effect.gen(function* () {
     const codexThreadNamesByHome = new Map<string, ReadonlyMap<string, string>>();
     let bytesRemaining = MAX_IMPORT_BYTES;
     const decompressionBudget = { bytesRemaining: MAX_IMPORT_BYTES };
-    let transcriptsRemaining = MAX_IMPORT_TRANSCRIPTS;
+    let transcriptsRemaining = isWanted === undefined ? MAX_IMPORT_TRANSCRIPTS : Infinity;
     const codexRolloutPaths = new Map<ProviderInstanceId, ReadonlyMap<string, string>>();
     const codexArchivedRolloutPaths = new Map<string, ReadonlyMap<string, string>>();
     const indexCodexRollouts = (filePaths: ReadonlyArray<string>) =>
@@ -2721,7 +2763,8 @@ export const make = Effect.gen(function* () {
   const recentThreads: AgentSessionScanner["Service"]["recentThreads"] = (
     workspaceRoot,
     completedSources = [],
-  ) => Stream.unwrap(prepareRecentThreads(workspaceRoot, completedSources));
+    isWanted,
+  ) => Stream.unwrap(prepareRecentThreads(workspaceRoot, completedSources, isWanted));
 
   return AgentSessionScanner.of({ scan, recentThreads });
 });

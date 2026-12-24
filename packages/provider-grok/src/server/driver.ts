@@ -39,6 +39,7 @@ import {
   type ProviderMaintenanceCapabilitiesResolver,
   resolveHomebrewProviderMaintenance,
   resolveMiseProviderMaintenance,
+  readInstallFingerprint,
   resolveProviderMaintenanceCapabilitiesEffect,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import {
@@ -181,6 +182,7 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv, Path.Path> 
       resolveProviderMaintenanceCapabilitiesEffect(UPDATE, {
         binaryPath: effectiveConfig.binaryPath,
         env: processEnv,
+        npmCacheDir: path.join(host.paths.providerStatusCacheDir, "npm"),
       }).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -251,12 +253,23 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv, Path.Path> 
       // Each check starts the Grok CLI four times. A ready instance is rechecked on refresh or a
       // settings change; only an unhealthy one keeps polling until it recovers.
       refreshOnInterval: (snapshot) => snapshot.status !== "ready",
+      installFingerprint: readInstallFingerprint(effectiveConfig.binaryPath, processEnv).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      ),
+      // Grok reads usage over HTTP with the login it finds, so a poll is the same read.
+      pollUsage: () => checkUsageLimits,
       initialSnapshot: (settings) =>
         buildInitialGrokProviderSnapshot(settings.provider).pipe(Effect.map(stampIdentity)),
       checkProvider,
       checkUsageLimits,
-      enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) =>
-        resolveMaintenance().pipe(
+      enrichSnapshot: ({
+        settings,
+        snapshot: currentSnapshot,
+        publishSnapshot,
+        reuseMaintenance,
+      }) =>
+        resolveMaintenance({ reuse: reuseMaintenance }).pipe(
           Effect.flatMap((maintenanceCapabilities) =>
             enrichGrokSnapshot({
               snapshot: currentSnapshot,

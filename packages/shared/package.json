@@ -291,9 +291,17 @@
       "types": "./src/searchRanking.ts",
       "import": "./src/searchRanking.ts"
     },
+    "./pairingOutput": {
+      "types": "./src/pairingOutput.ts",
+      "import": "./src/pairingOutput.ts"
+    },
     "./qrCode": {
       "types": "./src/qrCode.ts",
       "import": "./src/qrCode.ts"
+    },
+    "./cliAuthFormat": {
+      "types": "./src/cliAuthFormat.ts",
+      "import": "./src/cliAuthFormat.ts"
     },
     "./cliArgs": {
       "types": "./src/cliArgs.ts",

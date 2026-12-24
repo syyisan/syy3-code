@@ -8,8 +8,6 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import {
-  ADD_PROJECT_SCOPE_ITEM_VALUE,
-  filterSidebarProjectScopeItems,
   filterSidebarV2VisibleThreads,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
@@ -45,6 +43,7 @@ import {
   sidebarFolderExpansionKeys,
   threadGroupDestinations,
   withoutRemovedCheckout,
+  resolveAdjacentThreadId,
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
@@ -2015,25 +2014,6 @@ describe("resolveScopedNewThreadProjectRef", () => {
   });
 });
 
-describe("filterSidebarProjectScopeItems", () => {
-  it("hides Add project and All projects while searching", () => {
-    const items = [
-      { value: ADD_PROJECT_SCOPE_ITEM_VALUE, label: "Add project" },
-      { value: "all", label: "All projects" },
-      { value: "p1", label: "project" },
-    ];
-    const filter = (query: string) =>
-      filterSidebarProjectScopeItems({
-        items,
-        query,
-        matches: (item, q) => item.label.includes(q),
-      }).map((item) => item.value);
-
-    expect(filter("")).toEqual([ADD_PROJECT_SCOPE_ITEM_VALUE, "all", "p1"]);
-    expect(filter("project")).toEqual(["p1"]);
-  });
-});
-
 describe("filterSidebarV2VisibleThreads", () => {
   it("lists a moved thread once, where it continues", () => {
     const here = EnvironmentId.make("environment-here");
@@ -2167,5 +2147,26 @@ describe("applySidebarThreadDrop", () => {
         (thread) => thread.id,
       ),
     ).toEqual(["b1", "a2"]);
+  });
+});
+
+describe("resolveAdjacentThreadId", () => {
+  const threadIds = ["a", "b", "c"];
+  it.each([
+    ["a", "next", "b"],
+    ["c", "next", "a"],
+    ["a", "previous", "c"],
+    [null, "next", "a"],
+    [null, "previous", "c"],
+    ["not listed", "next", "a"],
+    ["not listed", "previous", "c"],
+  ] as const)("from %s, %s goes to %s", (currentThreadId, direction, expected) => {
+    expect(resolveAdjacentThreadId({ threadIds, currentThreadId, direction })).toBe(expected);
+  });
+
+  it("has nowhere to go from the only thread, or without any", () => {
+    const input = { currentThreadId: "a", direction: "next" } as const;
+    expect(resolveAdjacentThreadId({ ...input, threadIds: ["a"] })).toBeNull();
+    expect(resolveAdjacentThreadId({ ...input, threadIds: [] })).toBeNull();
   });
 });

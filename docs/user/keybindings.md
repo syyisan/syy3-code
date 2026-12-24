@@ -184,12 +184,27 @@ a shortcut.
 `thread.stop` interrupts the running turn in the focused thread. It has no default
 shortcut; assign one in **Settings → Keybindings**.
 
+- `broadcastMode.toggle` turns [broadcast mode](./broadcast-mode.md) on or off. It has no default shortcut, and works while the terminal is focused.
 - `thread.popout` (desktop only) opens the thread in its own window or returns it to the main window. Enable **Settings → Labs → Thread pop-out windows** and assign a shortcut to use it.
 
 `thread.previousTurn` and `thread.nextTurn` jump between prompts in the open
 thread. Run them from the command palette or assign shortcuts in **Settings →
 Keybindings**. If a jump reaches unloaded history, the command loads a page.
 Use it again after the page loads to continue.
+
+In the desktop app, `Ctrl+Tab` and `Ctrl+Shift+Tab` go to the next and previous thread in
+the sidebar, wrapping around at the ends. In a browser these keys belong to the
+browser's own tabs; assign other shortcuts to **Thread: Next** and **Thread: Previous** there.
+
+`thread.recent.next` and `thread.recent.previous` switch between threads in the order you
+last opened them. They have no default shortcut. With a `Ctrl` shortcut such as `ctrl+tab`, a quick
+press switches at once. Keep `Ctrl` held to see the list, press the key again to move through it, and
+release `Ctrl` to open the selected thread. **Escape** cancels. Shortcuts without `Ctrl` switch at once.
+From the command palette, **Recent Threads: Next**
+goes straight to the thread you had open before this one.
+
+`thread.toggleRead` marks the open thread read or unread, like **Mark read** and
+**Mark unread** in the thread menu. It has no default shortcut.
 
 `thread.regenerateTitle` generates a new title for the focused thread, like
 **Regenerate title** in the thread menu. It has no default shortcut.
@@ -232,9 +247,9 @@ prefix reaches it. On macOS, `Cmd+B` still toggles the sidebar there.
 ## Desktop quit shortcut
 
 Use `Cmd+Q` on macOS or `Ctrl+Q` on Windows and Linux. In the default **Hold** mode,
-hold for 1.2 seconds or press twice within 500 milliseconds. Holding requires
-keyboard repeat; if repeat is disabled, use two presses or the application menu.
+hold for 1.2 seconds. On Windows and Linux, holding requires keyboard repeat; if repeat is
+disabled, choose another mode or use the application menu.
 
 Change **Settings → General → Confirmations → Quit shortcut** to **Direct** for a
-single press or **Double press** for two presses only. Choosing **Quit** from the
+single press or **Double press** for two presses within 500 milliseconds. Choosing **Quit** from the
 application menu always quits immediately.

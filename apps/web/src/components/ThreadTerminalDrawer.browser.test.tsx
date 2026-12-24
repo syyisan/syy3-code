@@ -29,7 +29,6 @@ const fixture = vi.hoisted(() => ({
   supportsConditionalWrites: true,
   pendingSurfaces: [] as Array<() => void>,
   emitFocusInput: false,
-  surfaceMount: null as HTMLElement | null,
   typeIntoSurface: null as ((data: string) => void) | null,
   pressKey: null as ((event: KeyboardEvent) => boolean) | null,
   writes: [] as Array<{ threadId: string; data: string; expectedPid?: number }>,
@@ -52,6 +51,7 @@ const fixture = vi.hoisted(() => ({
     _pid = 123,
   ) => {},
   surfaceOptions: [] as GhosttyTerminalSurfaceOptions[],
+  surfaceMounts: [] as HTMLElement[],
   reportedSize: null as { cols: number; rows: number } | null,
   resizeCommand: {},
   runWrite: (): Promise<{ _tag: "Success" } | AsyncResult.Failure<void, unknown>> =>
@@ -89,7 +89,7 @@ vi.mock("~/terminal/ghostty/surface", () => ({
     create: (mount: HTMLElement, options: GhosttyTerminalSurfaceOptions) =>
       new Promise((resolve) => {
         fixture.surfaceOptions.push(options);
-        fixture.surfaceMount = mount;
+        fixture.surfaceMounts.push(mount);
         fixture.pendingSurfaces.push(() => {
           fixture.typeIntoSurface = options.onData;
           fixture.pressKey = options.beforeKey ?? null;
@@ -299,7 +299,7 @@ function Drawer(props: {
   );
 }
 
-function setup(originalStatus: "starting" | "exited" = "exited") {
+function setup(originalStatus: "starting" | "running" | "exited" = "exited") {
   fixture.resetSessions();
   const original: ScopedThreadRef = {
     environmentId: EnvironmentId.make(`environment-a-${expect.getState().currentTestName}`),
@@ -320,6 +320,7 @@ function setup(originalStatus: "starting" | "exited" = "exited") {
   fixture.writes = [];
   fixture.messages = [];
   fixture.surfaceOptions = [];
+  fixture.surfaceMounts = [];
   fixture.reportedSize = null;
   fixture.runResize = () => Promise.resolve(AsyncResult.success(undefined));
   fixture.runWrite = () => Promise.resolve({ _tag: "Success" });
@@ -380,7 +381,7 @@ it("accepts focus reports when a terminal finishes loading while focused", async
   const { other: threadRef } = setup();
   fixture.emitFocusInput = true;
   await using _screen = await render(<Drawer threadRef={threadRef} onCloseTerminal={() => {}} />);
-  const mount = fixture.surfaceMount!;
+  const mount = fixture.surfaceMounts.at(-1)!;
   mount.focus();
   expect(mount.ownerDocument.activeElement).toBe(mount);
   await act(async () => {
@@ -389,6 +390,26 @@ it("accepts focus reports when a terminal finishes loading while focused", async
   await vi.waitFor(() =>
     expect(fixture.writes).toContainEqual(expect.objectContaining({ data: "\u001b[I" })),
   );
+});
+
+it("activates a split pane whose running app stops pointer events for mouse reporting", async () => {
+  const { original } = setup();
+  const onActiveTerminalChange = vi.fn();
+  await using _screen = await render(
+    <Drawer
+      threadRef={original}
+      onCloseTerminal={() => {}}
+      terminalIds={["term-1", "term-2"]}
+      activeTerminalId="term-2"
+      onActiveTerminalChange={onActiveTerminalChange}
+    />,
+  );
+  expect(fixture.surfaceMounts).toHaveLength(2);
+  for (const mount of fixture.surfaceMounts) {
+    mount.addEventListener("pointerdown", (event) => event.stopPropagation());
+    mount.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+  }
+  expect(onActiveTerminalChange.mock.calls).toEqual([["term-1"]]);
 });
 
 it("closes an exited terminal on its own thread after navigating to one reusing its ID", async () => {
@@ -403,6 +424,25 @@ it("closes an exited terminal on its own thread after navigating to one reusing 
     fixture.pendingSurfaces.shift()?.();
   });
   await screen.rerender(<Drawer threadRef={other} onCloseTerminal={onCloseTerminal} />);
+  await act(async () => {
+    vi.runOnlyPendingTimers();
+  });
+  expect(onCloseTerminal.mock.calls).toEqual([["term-1", original]]);
+});
+
+it("closes a terminal that another client closed while its surface was loading", async () => {
+  const { original } = setup("running");
+  const onCloseTerminal = vi.fn();
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <Drawer threadRef={original} onCloseTerminal={onCloseTerminal} />
+    </AppAtomRegistryProvider>,
+  );
+  using _timers = fakeTimers();
+  await act(() => fixture.sessionEvent(original, "closed"));
+  await act(async () => {
+    fixture.pendingSurfaces.shift()?.();
+  });
   await act(async () => {
     vi.runOnlyPendingTimers();
   });
@@ -443,6 +483,78 @@ it("hands thread navigation shortcuts from a focused terminal back to the app", 
     true,
     true,
   ]);
+});
+
+it("refocuses and selects the find query when the find shortcut is pressed inside the find bar", async () => {
+  const { other: threadRef } = setup();
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  await using _screen = await render(<Drawer threadRef={threadRef} onCloseTerminal={() => {}} />);
+  await act(async () => {
+    fixture.pendingSurfaces.shift()?.();
+  });
+  const findShortcut = () =>
+    new KeyboardEvent("keydown", {
+      key: "F",
+      code: "KeyF",
+      ctrlKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+  await act(async () => {
+    fixture.surfaceOptions.at(-1)!.beforeKey(findShortcut());
+  });
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="Find in terminal"]')!;
+  await userEvent.type(input, "needle");
+  const next = document.querySelector<HTMLButtonElement>('button[aria-label="Next match"]')!;
+  next.focus();
+
+  const event = findShortcut();
+  await act(async () => {
+    next.dispatchEvent(event);
+  });
+
+  expect(event.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(input);
+  expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(["needle", 0, 6]);
+});
+
+it("hands terminal shortcuts to the app only when their drawer condition holds", async () => {
+  const { other: threadRef } = setup();
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  await using _screen = await render(
+    <Drawer
+      threadRef={threadRef}
+      onCloseTerminal={() => {}}
+      keybindings={compileResolvedKeybindingsConfig([
+        ...DEFAULT_KEYBINDINGS,
+        { key: "ctrl+r", command: "terminal.new", when: "terminalOpen" },
+        { key: "ctrl+g", command: "terminal.split", when: "terminalOpen" },
+        { key: "ctrl+y", command: "terminal.new", when: "!terminalOpen" },
+        { key: "ctrl+u", command: "terminal.toggle", when: "!previewOpen" },
+        { key: "ctrl+b", command: "terminal.new", when: "!terminalOpen && !rightPanelOpen" },
+      ])}
+    />,
+  );
+  await act(async () => {
+    fixture.pendingSurfaces.shift()?.();
+  });
+  const terminalHandles = (key: string) =>
+    fixture.surfaceOptions
+      .at(-1)!
+      .beforeKey(
+        new KeyboardEvent("keydown", { key, code: `Key${key.toUpperCase()}`, ctrlKey: true }),
+      );
+
+  // The drawer is closed, as when this terminal lives in the right panel.
+  expect(["r", "g", "y"].map(terminalHandles)).toEqual([true, true, false]);
+  useTerminalUiStateStore.getState().setTerminalOpen(threadRef, true);
+  expect(["r", "g", "y"].map(terminalHandles)).toEqual([false, false, true]);
+  // The app rejects these with the preview open in the right panel, so the shell keeps them.
+  useTerminalUiStateStore.getState().setTerminalOpen(threadRef, false);
+  expect(["u", "b"].map(terminalHandles)).toEqual([false, false]);
+  useRightPanelStore.getState().openBrowser(threadRef, null);
+  expect(["u", "b"].map(terminalHandles)).toEqual([true, true]);
 });
 
 it("only activates terminal paths confirmed to exist on their environment", async () => {

@@ -251,7 +251,22 @@ export function IssuesPage() {
         search.hideProjects,
         listInput,
       );
-  const list = useIssueList(targets);
+  const read = useIssueList(targets);
+  // A saved list settles while its machine connects. It counts as loading then, as without one, but
+  // not once connecting has failed before the first answer: a machine that is down holds up no other.
+  const list = {
+    ...read,
+    isPending:
+      read.isPending ||
+      read.answers.some(([environmentId, answer]) =>
+        environments.some(
+          (each) =>
+            each.environmentId === environmentId &&
+            (each.connection.phase === "connecting" || each.connection.phase === "reconnecting") &&
+            (each.connection.error === null || !("saved" in answer)),
+        ),
+      ),
+  };
   // Refreshing a list still loading would cancel it and start over, losing the scopes already read.
   useLiveRefresh(
     () => {

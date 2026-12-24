@@ -55,6 +55,7 @@ import { useNowMinute } from "~/hooks/useNowMinute";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
+import { textDirection } from "~/textDirection";
 import {
   type EnvironmentPresentation,
   useEnvironments,
@@ -62,7 +63,13 @@ import {
   useRetainedRelayEnvironments,
 } from "~/state/environments";
 import { environmentIdsKey } from "~/state/environmentAtomList";
-import { peerLinkEnvironment, peerLinkListsAtom, usePeerLinkHosts } from "~/state/peerLinks";
+import { useBroadcastModeEnabled, usePrivateNames } from "~/hooks/useBroadcastMode";
+import {
+  peerLinkEnvironment,
+  peerLinkListsAtom,
+  peerLinkPrivateNames,
+  usePeerLinkHosts,
+} from "~/state/peerLinks";
 import { formatEnvironmentQueryError } from "~/state/query";
 import { relayEnvironmentDiscovery } from "~/state/relay";
 import { preparedConnectionsAtom, useEnvironmentsWithScope } from "~/state/session";
@@ -275,6 +282,9 @@ function useFleetGraph() {
   const nowMinute = useNowMinute();
   const hostsKey = environmentIdsKey(hosts.map((host) => host.environmentId));
   const lists = useAtomValue(peerLinkListsAtom(hostsKey));
+  usePrivateNames(
+    lists.flatMap((list) => peerLinkPrivateNames(list._tag === "Success" ? list.value.links : [])),
+  );
   const registry = useContext(RegistryContext);
   // Links made from another client or the CLI bump nothing these lists read, so coming back to
   // the window asks again, as the list view does, and so does a change in which machines can be
@@ -1287,7 +1297,7 @@ function CodeOnlyNotice({
         <MenuPopup align="end">
           {machines.map((machine) => (
             <MenuItem key={machine.id} onClick={() => onLinkOne(dropped.sourceId, machine.id)}>
-              {machine.label}
+              <span dir={textDirection(machine.label)}>{machine.label}</span>
             </MenuItem>
           ))}
         </MenuPopup>
@@ -1376,6 +1386,7 @@ const FleetScene = memo(function FleetScene({
   readonly matches: ReadonlySet<string> | null;
   readonly onReveal: (rect: FleetRect) => void;
 }) {
+  const broadcasting = useBroadcastModeEnabled();
   const gt = useGT();
   const m = useMessages();
   const [hover, setHover] = useState<FleetFocus | null>(null);
@@ -1735,7 +1746,8 @@ const FleetScene = memo(function FleetScene({
               onClick={() => onSelect(selected ? null : { kind: "edge", id: edge.id })}
               {...hoverProps({ kind: "edge", id: edge.id })}
             >
-              <title>{linkName(edge, backOf(edge), labelOf, gt, m)}</title>
+              {/* The browser draws this tooltip, so broadcast mode cannot cover its names. */}
+              {broadcasting ? null : <title>{linkName(edge, backOf(edge), labelOf, gt, m)}</title>}
             </path>
           );
         })}
@@ -1834,6 +1846,15 @@ const FleetScene = memo(function FleetScene({
           stack.firstLabel === stack.lastLabel
             ? stack.firstLabel
             : `${stack.firstLabel} … ${stack.lastLabel}`;
+        const rangeLabel =
+          stack.firstLabel === stack.lastLabel ? (
+            <span dir={textDirection(stack.firstLabel)}>{stack.firstLabel}</span>
+          ) : (
+            <>
+              <span dir={textDirection(stack.firstLabel)}>{stack.firstLabel}</span> …{" "}
+              <span dir={textDirection(stack.lastLabel)}>{stack.lastLabel}</span>
+            </>
+          );
         const group = stack.group === null ? null : foldGroupLabel(stack.group, gt);
         const [only] = stack.sources;
         const summary =
@@ -1909,7 +1930,7 @@ const FleetScene = memo(function FleetScene({
               <span className="flex min-h-0 min-w-0 flex-1 flex-col justify-center px-2.5 pr-8">
                 <span className="flex items-center gap-1.5">
                   <span className="truncate text-xs leading-4 font-semibold text-foreground">
-                    {group ?? range}
+                    {group ?? rangeLabel}
                   </span>
                   {group === null ? null : (
                     <span className="shrink-0 rounded-full bg-muted px-1.5 text-2xs leading-4 text-muted-foreground tabular-nums forced-colors:border">
@@ -1919,7 +1940,7 @@ const FleetScene = memo(function FleetScene({
                 </span>
                 {group !== null ? (
                   <span className="block truncate text-2xs leading-4 text-muted-foreground">
-                    {range}
+                    {rangeLabel}
                   </span>
                 ) : (
                   <span className="flex items-center gap-1.5 text-2xs leading-4 text-muted-foreground">
@@ -2022,7 +2043,9 @@ const FleetScene = memo(function FleetScene({
               )}
             >
               <ClientIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-              <span className="truncate text-xs font-semibold">{node.label}</span>
+              <span className="truncate text-xs font-semibold" dir={textDirection(node.label)}>
+                {node.label}
+              </span>
             </button>
           );
         }
@@ -2068,6 +2091,7 @@ const FleetScene = memo(function FleetScene({
                     "block truncate",
                     compact ? "text-2xs leading-none" : "text-xs leading-4 font-medium",
                   )}
+                  dir={textDirection(node.label)}
                 >
                   {node.label}
                 </span>
@@ -2123,7 +2147,9 @@ const FleetScene = memo(function FleetScene({
                     : "bg-muted-foreground/40",
                 )}
               />
-              <span className="truncate text-2xs leading-none">{node.label}</span>
+              <span className="truncate text-2xs leading-none" dir={textDirection(node.label)}>
+                {node.label}
+              </span>
             </button>
           );
         }
@@ -2147,7 +2173,10 @@ const FleetScene = memo(function FleetScene({
             >
               <CloudIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-xs leading-4 font-semibold text-foreground">
+                <span
+                  className="block truncate text-xs leading-4 font-semibold text-foreground"
+                  dir={textDirection(node.label)}
+                >
                   {node.label}
                 </span>
                 <span className="block truncate text-2xs leading-4 text-muted-foreground">
@@ -2216,7 +2245,10 @@ const FleetScene = memo(function FleetScene({
                 />
               </span>
               <span className={cn("min-w-0 flex-1 pr-1.5", dimmed && "opacity-70")}>
-                <span className="line-clamp-2 text-xs leading-4 font-semibold [overflow-wrap:anywhere]">
+                <span
+                  className="line-clamp-2 text-xs leading-4 font-semibold [overflow-wrap:anywhere]"
+                  dir={textDirection(node.label)}
+                >
                   {node.label}
                 </span>
                 <span

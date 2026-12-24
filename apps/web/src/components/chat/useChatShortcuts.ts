@@ -12,7 +12,11 @@ import {
   preventRepeatedTerminalCloseShortcut,
   preventTerminalCloseShortcut,
 } from "../../lib/terminalCloseShortcut";
-import { getTerminalFocusOwner, type TerminalFocusOwner } from "../../lib/terminalFocus";
+import {
+  getTerminalFocusOwner,
+  isTerminalAwaitingMount,
+  type TerminalFocusOwner,
+} from "../../lib/terminalFocus";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import { isRightPanelShortcutBlockedByContextMenu } from "../../shortcuts/rightPanelShortcuts";
 import type { BranchToolbarHandle } from "../BranchToolbar";
@@ -37,10 +41,11 @@ const SIDE_CHAT_PANE_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "rightPanel.close",
   "rightPanel.toggleMaximized",
 ]);
-/** A side chat's own commands, run from anywhere in its pane: its find, copy, and queue. */
+/** A side chat's own commands, run from anywhere in its pane. */
 const SIDE_CHAT_OWN_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "chat.find",
   "thread.copyReference",
+  "thread.toggleRead",
   "thread.steerQueuedMessage",
   "thread.editQueuedMessage",
   "thread.previousTurn",
@@ -167,7 +172,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       return cachedShortcutContext;
     };
 
-    if (!inSideChatPane && shouldTypeToFocusComposer(event)) {
+    if (!inSideChatPane && !isTerminalAwaitingMount(doc) && shouldTypeToFocusComposer(event)) {
       const shortcutContext = getShortcutContext();
       if (
         !shortcutContext.terminalFocus &&

@@ -285,10 +285,14 @@ const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (options?:
   const connect = Effect.fn("TestConnectionDriver.connect")(function* (
     entry: ConnectionCatalogEntry,
     reportProgress: (progress: ConnectionDriver.ConnectionDriverProgress) => Effect.Effect<void>,
+    silentRouteOffset?: number,
   ) {
     yield* reportProgress({ stage: "preparing" });
-    return yield* ConnectionDriver.connectOverRoutes(entry, checkRoute, (route) =>
-      connectRoute(route.target, reportProgress),
+    return yield* ConnectionDriver.connectOverRoutes(
+      entry,
+      checkRoute,
+      (route) => connectRoute(route.target, reportProgress),
+      silentRouteOffset,
     );
   });
 
@@ -2743,6 +2747,111 @@ describe("EnvironmentSupervisor routes", () => {
       expect(yield* Ref.get(lanPreflights)).toBe(10);
     }),
   );
+
+  describe("two saved direct routes", () => {
+    const direct = (connectionId: string, httpBaseUrl: string) => ({
+      target: new BearerConnectionTarget({
+        environmentId: TARGET.environmentId,
+        label: TARGET.label,
+        connectionId,
+      }),
+      profile: Option.some(
+        new BearerConnectionProfile({
+          connectionId,
+          environmentId: TARGET.environmentId,
+          label: TARGET.label,
+          httpBaseUrl,
+          wsBaseUrl: httpBaseUrl.replace("http", "ws"),
+        }),
+      ),
+    });
+    const work = direct("work", "http://10.0.0.60:3773");
+    const home = direct("home", "http://192.168.1.60:3773");
+    const secure = direct("secure", "https://100.101.102.60");
+    const tailnet = direct("tailnet", "http://100.101.102.60:3773");
+    const answersAfter = (milliseconds: number) =>
+      Effect.sleep(milliseconds).pipe(Effect.as("answered" as const));
+    const runSeconds = Effect.fnUntraced(function* (seconds: number) {
+      for (let second = 0; second < seconds; second += 1) yield* TestClock.adjust("1 second");
+    });
+
+    it.effect.each([
+      { name: "tailnet HTTPS, tailnet", routes: [secure, tailnet], firstMs: 400, secondMs: 200 },
+      { name: "late LAN, LAN", routes: [work, home], firstMs: 620, secondMs: 610 },
+    ] as const)("does not reconnect when the second answers sooner: $name", (input) =>
+      Effect.gen(function* () {
+        const [first, second] = input.routes;
+        const harness = yield* makeHarness({
+          checkRoute: (route) =>
+            answersAfter(route.target === first.target ? input.firstMs : input.secondMs),
+          prepare: (_attempt, target) => Effect.succeed(preparedFor(target)),
+        });
+        const supervisor = yield* EnvironmentSupervisor.make(
+          { ...first, enabled: true, alternateRoutes: [second] },
+          { initiallyDesired: true },
+        ).pipe(Effect.provide(harness.dependencies));
+        yield* runSeconds(130);
+        expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
+          phase: "connected",
+          generation: 1,
+        });
+        expect(Option.getOrThrow(yield* SubscriptionRef.get(supervisor.prepared)).target).toBe(
+          first.target,
+        );
+      }),
+    );
+
+    it.effect("starts the second try at the next silent route", () =>
+      Effect.gen(function* () {
+        const dialed: Array<ConnectionTarget> = [];
+        const harness = yield* makeHarness({
+          checkRoute: () => Effect.succeed("silent"),
+          prepare: (_attempt, target) => {
+            dialed.push(target);
+            return target === work.target
+              ? Effect.fail(transient())
+              : Effect.succeed(preparedFor(target));
+          },
+        });
+        const supervisor = yield* EnvironmentSupervisor.make(
+          { ...work, enabled: true, alternateRoutes: [home] },
+          { initiallyDesired: true },
+        ).pipe(Effect.provide(harness.dependencies));
+        yield* runSeconds(30);
+        expect(dialed).toEqual([work.target, home.target]);
+        expect((yield* SubscriptionRef.get(supervisor.state)).phase).toBe("connected");
+      }),
+    );
+
+    it.effect("a switch reaches its target even when the current route answers sooner", () =>
+      Effect.gen(function* () {
+        const workBack = yield* Ref.make(false);
+        const harness = yield* makeHarness({
+          checkRoute: (route) =>
+            route.target === home.target
+              ? answersAfter(20)
+              : Ref.get(workBack).pipe(
+                  Effect.flatMap((back) => (back ? answersAfter(300) : Effect.succeed("silent"))),
+                ),
+          prepare: (_attempt, target) => Effect.succeed(preparedFor(target)),
+        });
+        const supervisor = yield* EnvironmentSupervisor.make(
+          { ...work, enabled: true, alternateRoutes: [home] },
+          { initiallyDesired: true },
+        ).pipe(Effect.provide(harness.dependencies));
+        const target = SubscriptionRef.get(supervisor.prepared).pipe(
+          Effect.map((prepared) => Option.getOrThrow(prepared).target),
+        );
+        yield* runSeconds(5);
+        expect(yield* target).toBe(home.target);
+
+        yield* Ref.set(workBack, true);
+        yield* runSeconds(400);
+        expect(yield* target).toBe(work.target);
+        expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({ generation: 2 });
+      }),
+    );
+  });
 
   it.effect("ignores a dead LAN check that was running when the network changed", () =>
     Effect.gen(function* () {

@@ -29,18 +29,20 @@ import {
   ProviderInteractionMode,
   RuntimeMode,
 } from "@t3tools/contracts";
-import {
-  effectiveSnoozed,
-  isIndefiniteSnooze,
-  snoozeWakeLabel,
-  threadWokeAt,
-} from "@t3tools/client-runtime/state/thread-settled";
+import { effectiveSnoozed, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import {
   BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
   type BackgroundWorkStopRequest,
   isBackgroundWorkStopPending,
 } from "@t3tools/client-runtime/state/thread-execution";
-import { useAcknowledgeThreadWoke, useThreadActions } from "../../hooks/useThreadActions";
+import {
+  isThreadUnread,
+  useMarkThreadRead,
+  useMarkThreadVisited,
+  useThreadActions,
+} from "../../hooks/useThreadActions";
+import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
+import { canMarkLatestRunUnread } from "../threadActionMenu.logic";
 import { settleAndAdvance } from "../../settleAndAdvance";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
@@ -54,7 +56,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { useUiStateStore } from "../../uiStateStore";
 import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
-import { AlarmClockIcon, CheckCircle2Icon } from "lucide-react";
+import { AlarmClockIcon } from "lucide-react";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { titleRegenerationToast } from "../threadTitleRegenerationToast";
 import { newMessageId } from "~/lib/utils";
@@ -70,8 +72,11 @@ import { vcsEnvironment } from "../../state/vcs";
 import { useChildThreadInputs, readThreadShell, waitForThreadShell } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { environmentShell } from "../../state/shell";
-import { ThreadStatusLine } from "./ThreadStatusLine";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import {
+  SettledThreadStatusLine,
+  SnoozedThreadStatusLine,
+  ThreadStatusLine,
+} from "./ThreadStatusLine";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -139,7 +144,6 @@ interface ThreadLifecycleInput {
     readonly currentBranch: string;
   } | null;
   readonly gitStatusQuery: { readonly refresh: () => void };
-  readonly nowMinute: string;
   readonly composerRef: ComposerHandleRef;
   readonly composerDraftTarget: ComposerThreadTarget;
   readonly sendInFlightRef: { current: boolean };
@@ -190,7 +194,6 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     activePendingUserInput,
     localCheckoutBranchMismatch,
     gitStatusQuery,
-    nowMinute,
     composerRef,
     composerDraftTarget,
     sendInFlightRef,
@@ -208,7 +211,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const navigate = useNavigate();
   const view = useOwnerWindow();
   const router = useRouter();
-  const { settleThread, pinThread, confirmAndUnpinThread } = useThreadActions();
+  const { settleThread, pinThread, confirmAndUnpinThread, markThreadUnread } = useThreadActions();
   const returnToMainWindow = useReturnToMainWindow();
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const canTriageThread = !useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
@@ -241,10 +244,11 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     activeThreadShell !== null && serverConfigLoaded
       ? threadWokeAt(activeThreadShell, { now: snoozeClock })
       : null;
-  const acknowledgeThreadWoke = useAcknowledgeThreadWoke();
+  const markThreadVisited = useMarkThreadVisited();
+  const markThreadRead = useMarkThreadRead();
   const acknowledgeActiveThreadWoke = () => {
     if (activeThreadRef === null || activeThreadWokeAt === null) return;
-    acknowledgeThreadWoke(activeThreadRef, activeThreadWokeAt);
+    markThreadVisited(activeThreadRef, activeThreadWokeAt);
   };
   const acknowledgeActiveThreadWokeStable = useStableCallback(acknowledgeActiveThreadWoke);
   const activeThreadLocalVisitedAt = useUiStateStore((store) =>
@@ -674,42 +678,21 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         messages,
       )
     : null;
-  // The relative times read the clock; nowMinute re-renders them on the minute.
   const snoozedUntil = activeThreadShell?.snoozedUntil ?? null;
   const settledAt = activeThreadShell?.settledAt ?? null;
-  // Same rounding as the sidebar's snoozed shelf, so both read the same hour.
-  const snoozeNow = `${nowMinute}:00.000Z`;
-  const snoozeWake =
-    snoozedUntil &&
-    !isIndefiniteSnooze(snoozedUntil) &&
-    Date.parse(snoozedUntil) > Date.parse(snoozeNow)
-      ? snoozeWakeLabel(snoozedUntil, { now: snoozeNow }, messages)
-      : null;
   const threadStatusLine = activeThreadSnoozed ? (
     limitRecoveryHoldsSnooze ? null : (
-      <ThreadStatusLine
-        icon={<AlarmClockIcon />}
-        label={
-          snoozeWake
-            ? gt("Snoozed, {remaining} left", { remaining: snoozeWake })
-            : gt("Snoozed", { $context: "thread status" })
-        }
-        clockMinute={nowMinute}
-        actionLabel={isUnsnoozing ? gt("Waking...") : gt("Wake now")}
+      <SnoozedThreadStatusLine
+        snoozedUntil={snoozedUntil}
+        isUnsnoozing={isUnsnoozing}
         actionDisabled={!canTriageThread || isUnsnoozing}
         onAction={() => void handleUnsnoozeActiveThreadStable()}
       />
     )
   ) : activeThreadSettled ? (
-    <ThreadStatusLine
-      icon={<CheckCircle2Icon />}
-      label={
-        settledAt
-          ? gt("Settled {time}", { time: formatRelativeTimeLabel(settledAt, undefined, messages) })
-          : gt("Settled", { $context: "thread status" })
-      }
-      clockMinute={nowMinute}
-      actionLabel={isUnsettling ? gt("Un-settling...") : gt("Un-settle")}
+    <SettledThreadStatusLine
+      settledAt={settledAt}
+      isUnsettling={isUnsettling}
       actionDisabled={!canTriageThread || isUnsettling}
       onAction={() => void handleUnsettleActiveThreadStable()}
     />
@@ -734,6 +717,27 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       );
     };
   const shortcuts = {
+    "thread.toggleRead": ({ event }) => {
+      if (
+        activeThreadRef === null ||
+        eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null
+      ) {
+        return false;
+      }
+      const thread = readThreadShell(activeThreadRef);
+      if (
+        !thread ||
+        (thread.lastVisitedAt !== undefined &&
+          !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) ||
+        !canMarkLatestRunUnread(thread.latestRun, thread.source) ||
+        !threadRuntimeCanArchive(thread.runtime)
+      ) {
+        return false;
+      }
+      if (event.repeat) return;
+      if (isThreadUnread(thread)) markThreadRead(activeThreadRef);
+      else markThreadUnread(activeThreadRef);
+    },
     "thread.settle": ({ event }) => {
       if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
         return false;

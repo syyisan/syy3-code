@@ -8,12 +8,26 @@ import { msg } from "gt-react";
 
 import { reserveBrowserTab } from "./browser/reserveBrowserTab";
 import { isWebUrl } from "./browser/webUrl";
+import { broadcastSafeText, isBroadcastMasking } from "./broadcastMask";
 import { requestConfirmDialog } from "./confirmDialog";
 import { dismissContextMenu, showContextMenuFallback } from "./contextMenuFallback";
 import { readBrowserClientSettings, writeBrowserClientSettings } from "./clientPersistenceStorage";
 import { m } from "./i18n/messages";
 
 let cachedApi: LocalApi | undefined;
+
+/** The system draws native menus, where the page cannot cover a private name. */
+function broadcastSafeMenu<T extends string>(
+  items: readonly ContextMenuItem<T>[],
+): readonly ContextMenuItem<T>[] {
+  if (!isBroadcastMasking()) return items;
+  return items.map((item) => ({
+    ...item,
+    label: broadcastSafeText(item.label),
+    ...(item.detail === undefined ? {} : { detail: broadcastSafeText(item.detail) }),
+    ...(item.children === undefined ? {} : { children: broadcastSafeMenu(item.children) }),
+  }));
+}
 
 export function createLocalApi(): LocalApi {
   return {
@@ -59,7 +73,11 @@ export function createLocalApi(): LocalApi {
         options?: { minWidth: number },
       ): Promise<T | null> => {
         if (window.desktopBridge) {
-          return window.desktopBridge.showContextMenu(items, position, source) as Promise<T | null>;
+          return window.desktopBridge.showContextMenu(
+            broadcastSafeMenu(items),
+            position,
+            source,
+          ) as Promise<T | null>;
         }
         return showContextMenuFallback(items, position, source, options?.minWidth);
       },

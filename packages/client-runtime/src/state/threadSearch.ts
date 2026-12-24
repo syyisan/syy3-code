@@ -256,7 +256,7 @@ export function threadSearchSubject(
 ): ThreadSearchSubject {
   // A keystroke ranks the same shells again, so a subject is built once per shell.
   const cached = subjectCache.get(thread);
-  const localOpenedAt = localThreadOpens.get(thread.environmentId)?.get(thread.id) ?? 0;
+  const localOpenedAt = localOpenedAtOf(thread);
   if (
     cached !== undefined &&
     cached.projectTitle === projectTitle &&
@@ -280,12 +280,14 @@ const subjectCache = new WeakMap<
   }
 >();
 
-function buildThreadSearchSubject(
+const localOpenedAtOf = (thread: ThreadSearchShell) =>
+  localThreadOpens.get(thread.environmentId)?.get(thread.id) ?? 0;
+
+/** A thread search subject's recency alone, for callers that rank without searching. */
+export function threadSearchRecency(
   thread: ThreadSearchShell,
-  projectTitle: string | null | undefined,
-  environmentLabel: string | null | undefined,
-  localOpenedAt: number,
-): ThreadSearchSubject {
+  localOpenedAt = localOpenedAtOf(thread),
+) {
   const activityAt = getThreadSortTimestamp(thread, "updated_at");
   // This client's own latest open counts too: the server merged it, or has
   // no record yet (an older server ignores opens).
@@ -293,6 +295,16 @@ function buildThreadSearchSubject(
     localOpenedAt > (thread.opens?.openedAt ?? 0)
       ? { score: 1, picks: [], ...thread.opens, openedAt: localOpenedAt }
       : (thread.opens ?? null);
+  return { activityAt: Number.isFinite(activityAt) ? activityAt : null, opens };
+}
+
+function buildThreadSearchSubject(
+  thread: ThreadSearchShell,
+  projectTitle: string | null | undefined,
+  environmentLabel: string | null | undefined,
+  localOpenedAt: number,
+): ThreadSearchSubject {
+  const { activityAt, opens } = threadSearchRecency(thread, localOpenedAt);
   const untouchedAutomated =
     thread.latestUserMessageAt !== null &&
     thread.latestUserAuthoredMessageAt === null &&
@@ -304,7 +316,7 @@ function buildThreadSearchSubject(
     projectTitle: projectTitle ?? null,
     environmentLabel: environmentLabel ?? null,
     pullRequests: threadSearchPullRequests(thread),
-    activityAt: Number.isFinite(activityAt) ? activityAt : null,
+    activityAt,
     opens,
     ...(thread.issues?.length ? { issues: thread.issues } : {}),
     ...(untouchedAutomated ? { untouchedAutomated: true } : {}),

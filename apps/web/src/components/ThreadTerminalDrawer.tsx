@@ -23,6 +23,7 @@ import {
   SquareSplitVertical,
   TerminalSquare,
   Trash2,
+  X,
 } from "lucide-react";
 import {
   AuthPreviewOperateScope,
@@ -60,13 +61,17 @@ import { type TerminalContextSelection } from "~/lib/terminalContext";
 import {
   GhosttyTerminalSurface,
   type GhosttyTerminalSurfaceOptions,
+  type TerminalFindMatch,
 } from "~/terminal/ghostty/surface";
+import { formatThreadFindCount } from "./chat/threadFind";
+import { FindBar } from "./FindBar";
 import { type GhosttyColor, type GhosttyTheme } from "~/terminal/ghostty/core";
 import { useOpenInPreferredEditor } from "../editorPreferences";
 import { isTerminalUrl, resolveTerminalLinkTarget } from "../terminal-links";
 import {
   isDiffToggleShortcut,
   isTerminalClearShortcut,
+  isTerminalFindShortcut,
   isTerminalNewShortcut,
   isTerminalCycleShortcut,
   isTerminalSplitShortcut,
@@ -410,14 +415,20 @@ export function terminalThemeFromApp(mountElement?: HTMLElement | null): Ghostty
   };
 }
 
-function terminalSelectionLineRange(position: { start: { y: number }; end: { y: number } }): {
+/** Rows of a selection that hold text, from `rowsText` (one line per row): blank rows dragged over add only newlines. */
+export function terminalSelectionLineRange(
+  startRow: number,
+  rowsText: string,
+): {
   lineStart: number;
   lineEnd: number;
 } {
-  const lineStart = position.start.y + 1;
+  const lines = rowsText.replace(/\r\n/g, "\n").split("\n");
+  const first = lines.findIndex((line) => line.length > 0);
+  const last = lines.findLastIndex((line) => line.length > 0);
   return {
-    lineStart,
-    lineEnd: Math.max(lineStart, position.end.y + 1),
+    lineStart: startRow + 1 + Math.max(0, first),
+    lineEnd: startRow + 1 + Math.max(0, last),
   };
 }
 
@@ -475,7 +486,7 @@ function writableSessionGeneration(
 
 export function shouldHandleTerminalExit(
   current: TerminalSessionState["status"],
-  synchronized: TerminalSessionState["status"],
+  synchronized: TerminalSessionState["status"] | null,
   alreadyHandled: boolean,
   version: number,
 ): boolean {
@@ -551,9 +562,21 @@ function TerminalSessionViewport({
   const canOpenHostEditor = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canReadFilesystem = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
   const [hoveredLink, setHoveredLink] = useState<readonly string[] | null>(null);
+  const gt = useGT();
+  const [find, setFind] = useState<{
+    readonly open: boolean;
+    readonly focusId: number;
+    readonly query: string;
+    readonly matches: readonly TerminalFindMatch[];
+    readonly active: number;
+  }>({ open: false, focusId: 0, query: "", matches: [], active: -1 });
+  const showFind = () =>
+    setFind((current) => ({ ...current, open: true, focusId: current.focusId + 1 }));
+  const openFind = useEffectEvent(showFind);
   const metadataThreadRef = useContext(FileMetadataThreadContext);
-  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
-  const hostname = serverConfig?.hostname;
+  const configAtom = serverEnvironment.configValueAtom(environmentId);
+  const hostname = useAtomValue(configAtom, (config) => config?.hostname);
+  const availableEditors = useAtomValue(configAtom, (config) => config?.availableEditors);
   const readHostname = useEffectEvent(() => hostname);
   const linkMetadataQueries = (hoveredLink ?? []).map((text) =>
     canOpenHostEditor && canReadFilesystem
@@ -607,7 +630,7 @@ function TerminalSessionViewport({
   });
   const openInPreferredEditor = useOpenInPreferredEditor(
     environmentId,
-    serverConfig?.availableEditors ?? [],
+    availableEditors ?? [],
     worktreePath ?? cwd,
   );
   const openTerminalPath = useEffectEvent((target: string) => openInPreferredEditor(target));
@@ -684,7 +707,8 @@ function TerminalSessionViewport({
     }
   });
   const outputCursorRef = useRef<TerminalOutputCursor>(INITIAL_TERMINAL_OUTPUT_CURSOR);
-  const synchronizedStatusRef = useRef<TerminalSessionState["status"]>("closed");
+  // Null until a surface sees its first session, so one already closed while loading still closes.
+  const synchronizedStatusRef = useRef<TerminalSessionState["status"] | null>(null);
   const synchronizeTerminalStatus = useEffectEvent(
     (terminal: GhosttyTerminalSurface, status: TerminalSessionState["status"], version: number) => {
       const synchronized = synchronizedStatusRef.current;
@@ -810,7 +834,7 @@ function TerminalSessionViewport({
       }
       outputCursorRef.current = initialOutput.cursor;
       if (latestSession.error !== null) writeSystemMessage(terminal, latestSession.error);
-      synchronizedStatusRef.current = "closed";
+      synchronizedStatusRef.current = null;
       synchronizeTerminalStatus(terminal, latestSession.status, latestSession.version);
       // Read and subscribe in one synchronous step so no output lands between them.
       let previousSession = latestSession;
@@ -855,7 +879,10 @@ function TerminalSessionViewport({
         if (!selectionPosition || normalizedText.length === 0) {
           return null;
         }
-        const { lineStart, lineEnd } = terminalSelectionLineRange(selectionPosition);
+        const { lineStart, lineEnd } = terminalSelectionLineRange(
+          selectionPosition.start.y,
+          activeTerminal.getSelectionRows(),
+        );
         return {
           clipboardText: selectionText,
           selection: {
@@ -1110,8 +1137,14 @@ function TerminalSessionViewport({
 
       function handleBeforeKey(event: KeyboardEvent): boolean {
         const currentKeybindings = readKeybindings();
-        const options = { context: { terminalFocus: true, terminalOpen: true } };
+        const options = { context: { ...readThreadShortcutContext(), terminalFocus: true } };
         if (preventTerminalCloseShortcut(event, currentKeybindings)) {
+          return false;
+        }
+        if (isTerminalFindShortcut(event)) {
+          event.preventDefault();
+          event.stopPropagation();
+          openFind();
           return false;
         }
         if (
@@ -1122,9 +1155,7 @@ function TerminalSessionViewport({
           isTerminalCycleShortcut(event, currentKeybindings, options) ||
           isDiffToggleShortcut(event, currentKeybindings, options) ||
           // Match Sidebar's context, or a key it will reject skips the shell.
-          isThreadNavigationShortcut(event, currentKeybindings, {
-            context: { ...readThreadShortcutContext(), terminalFocus: true },
-          })
+          isThreadNavigationShortcut(event, currentKeybindings, options)
         ) {
           return false;
         }
@@ -1296,6 +1327,12 @@ function TerminalSessionViewport({
         canOperate: readEnvironmentScope(environmentId, AuthTerminalOperateScope),
         visible: visibleRef.current,
       });
+    const unregister = registerTerminalFocusTarget({
+      threadRef,
+      terminalId,
+      element: mount,
+      focus,
+    });
     // Once per viewport: a re-attached ref (a fresh callback identity) must not
     // pull focus back on every render of a chatty terminal. As a request, it
     // waits for the grant or for the viewport to show when it cannot focus yet.
@@ -1303,23 +1340,87 @@ function TerminalSessionViewport({
       autoFocusedRef.current = true;
       focusTerminal(threadRef, terminalId);
     }
-    const unregister = registerTerminalFocusTarget({
-      threadRef,
-      terminalId,
-      element: mount,
-      focus,
-    });
     return () => {
       unregister();
       containerRef.current = null;
     };
   };
+  const changeFindQuery = (query: string) => {
+    const terminal = terminalRef.current;
+    const matches = terminal?.findMatches(query) ?? [];
+    // The newest match first, nearest the prompt.
+    const active = matches.length - 1;
+    if (active >= 0) terminal?.revealMatch(matches[active]!, query);
+    else if (find.active >= 0) terminal?.clearSelection();
+    setFind((current) => ({ ...current, query, matches, active }));
+  };
+  const stepFind = (forward: boolean) => {
+    const terminal = terminalRef.current;
+    if (!terminal || find.query.length === 0) return;
+    // Output since the last step can add or move matches, so search again from the current one.
+    const current = find.matches[find.active];
+    const matches = terminal.findMatches(find.query);
+    const at =
+      matches === find.matches
+        ? find.active
+        : current
+          ? matches.findIndex(
+              (match) =>
+                match.row > current.row ||
+                (match.row === current.row && match.index >= current.index),
+            )
+          : -1;
+    const after = at === -1 ? matches.length : at;
+    const exact =
+      at !== -1 && matches[at]!.row === current?.row && matches[at]!.index === current.index;
+    const next = forward ? (exact ? after + 1 : after) : after - 1;
+    const active = matches.length === 0 ? -1 : (next + matches.length) % matches.length;
+    if (active >= 0) terminal.revealMatch(matches[active]!, find.query);
+    setFind((state) => ({ ...state, matches, active }));
+  };
+  const closeFind = () => {
+    const terminal = terminalRef.current;
+    terminal?.clearFindCache();
+    // A selected match would turn the next Ctrl+C into a copy.
+    if (find.active >= 0) terminal?.clearSelection();
+    setFind((current) => ({ ...current, open: false, query: "", matches: [], active: -1 }));
+    terminal?.focus();
+  };
+  const findTotal = find.matches.length;
+
   return (
     <div
-      ref={attachContainer}
-      tabIndex={-1}
-      className="relative h-full w-full overflow-hidden bg-(--terminal-background)"
-    />
+      className="relative h-full w-full"
+      onKeyDown={(event) => {
+        const native = event.nativeEvent;
+        if (event.defaultPrevented || native.isComposing || native.keyCode === 229) return;
+        if (!isTerminalFindShortcut(native)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        showFind();
+      }}
+    >
+      <div
+        ref={attachContainer}
+        tabIndex={-1}
+        className="relative h-full w-full overflow-hidden bg-(--terminal-background)"
+      />
+      {find.open ? (
+        <FindBar
+          label={gt("Find in terminal")}
+          query={find.query}
+          countLabel={find.query ? formatThreadFindCount(find.active, findTotal) : ""}
+          noResults={find.query.length > 0 && findTotal === 0}
+          navigationDisabled={findTotal === 0}
+          focusRequestId={find.focusId}
+          onQueryChange={changeFindQuery}
+          onStep={stepFind}
+          onClose={closeFind}
+          // Over the drawer's split, new and close buttons, which share this corner.
+          className="top-2 right-2"
+        />
+      ) : null}
+    </div>
   );
 }
 
@@ -1341,6 +1442,8 @@ interface ThreadTerminalDrawerProps {
   onSplitTerminal: () => void;
   onSplitTerminalVertical: () => void;
   onNewTerminal: () => void;
+  onHideTerminal?: () => void;
+  toggleShortcutLabel?: string | undefined;
   splitShortcutLabel?: string | undefined;
   splitVerticalShortcutLabel?: string | undefined;
   newShortcutLabel?: string | undefined;
@@ -1352,6 +1455,16 @@ interface ThreadTerminalDrawerProps {
   keybindings: ResolvedKeybindingsConfig;
   terminalLabelsById?: ReadonlyMap<string, string>;
   terminalLaunchLocationsById?: ReadonlyMap<string, TerminalLaunchLocation>;
+}
+
+function FloatingTerminalToolbar({ children }: { children: ReactNode }) {
+  return (
+    <div className="pointer-events-none absolute right-2 top-2 z-20">
+      <div className="pointer-events-auto inline-flex items-center overflow-hidden rounded-md border border-border/80 bg-background shadow-xs">
+        {children}
+      </div>
+    </div>
+  );
 }
 
 interface TerminalActionButtonProps {
@@ -1451,7 +1564,7 @@ function TerminalSplitPanes({
                 ? "border-t first:border-t-0"
                 : "border-l first:border-l-0"
             } ${terminalId === activeTerminalId ? "border-border" : "border-border/70"}`}
-            onPointerDown={() => {
+            onPointerDownCapture={() => {
               if (terminalId !== activeTerminalId) {
                 onActiveTerminalChange(terminalId);
               }
@@ -1577,6 +1690,7 @@ function TerminalSidebarGroup({
               <button
                 type="button"
                 className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 self-stretch pr-2 text-left"
+                aria-pressed={isActive}
                 onClick={() => onActiveTerminalChange(terminalId)}
               >
                 <span className="truncate">{terminalLabel}</span>
@@ -1606,6 +1720,8 @@ export default function ThreadTerminalDrawer({
   onSplitTerminal,
   onSplitTerminalVertical,
   onNewTerminal,
+  onHideTerminal,
+  toggleShortcutLabel,
   splitShortcutLabel,
   splitVerticalShortcutLabel,
   newShortcutLabel,
@@ -1793,6 +1909,23 @@ export default function ThreadTerminalDrawer({
   const closeTerminalActionLabel = closeShortcutLabel
     ? gt("Close Terminal ({shortcut})", { shortcut: closeShortcutLabel })
     : gt("Close Terminal");
+  const hideTerminalButton = onHideTerminal && (
+    <TerminalActionButton
+      className={
+        hasTerminalSidebar
+          ? "inline-flex h-full items-center border-l border-border/70 px-1 text-foreground/90 transition-colors hover:bg-accent/70"
+          : "p-1 text-foreground/90 transition-colors hover:bg-accent"
+      }
+      onClick={onHideTerminal}
+      label={
+        toggleShortcutLabel
+          ? gt("Hide Terminal ({shortcut})", { shortcut: toggleShortcutLabel })
+          : gt("Hide Terminal")
+      }
+    >
+      <X className="size-3.25" />
+    </TerminalActionButton>
+  );
   const onSplitTerminalAction = () => {
     if (!canOperateTerminal || hasReachedSplitLimit) return;
     onSplitTerminal();
@@ -1919,6 +2052,11 @@ export default function ThreadTerminalDrawer({
     />
   );
 
+  const drawerClassName = cn(
+    "relative flex min-w-0 flex-col overflow-hidden bg-background",
+    isPanel ? "h-full flex-1" : "z-45 shrink-0 border-t border-foreground/17",
+  );
+
   if (normalizedTerminalIds.length === 0) {
     return (
       <aside
@@ -1926,13 +2064,13 @@ export default function ThreadTerminalDrawer({
         {...(!isPanel && visible ? terminalArea : {})}
         data-thread-terminal-drawer
         data-terminal-owner={isPanel ? "right-panel" : "drawer"}
-        className={cn(
-          "relative flex min-w-0 flex-col overflow-hidden bg-background",
-          isPanel ? "h-full flex-1" : "z-45 shrink-0 border-t border-border/80",
-        )}
+        className={drawerClassName}
         style={isPanel ? undefined : { height: `var(${DRAG_HEIGHT_PROPERTY}, ${drawerHeight}px)` }}
       >
         {resizeHandle}
+        {hideTerminalButton && (
+          <FloatingTerminalToolbar>{hideTerminalButton}</FloatingTerminalToolbar>
+        )}
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-4 py-6 text-center text-sm text-muted-foreground">
           <p>
             <T>No terminal sessions for this thread yet.</T>
@@ -1956,62 +2094,59 @@ export default function ThreadTerminalDrawer({
       {...(!isPanel && visible ? terminalArea : {})}
       data-thread-terminal-drawer
       data-terminal-owner={isPanel ? "right-panel" : "drawer"}
-      className={cn(
-        "relative flex min-w-0 flex-col overflow-hidden bg-background",
-        isPanel ? "h-full flex-1" : "z-45 shrink-0 border-t border-border/80",
-      )}
+      className={drawerClassName}
       style={isPanel ? undefined : { height: `var(${DRAG_HEIGHT_PROPERTY}, ${drawerHeight}px)` }}
     >
       {resizeHandle}
 
       {!hasTerminalSidebar && (
-        <div className="pointer-events-none absolute right-2 top-2 z-20">
-          <div className="pointer-events-auto inline-flex items-center overflow-hidden rounded-md border border-border/80 bg-background shadow-xs">
-            <TerminalActionButton
-              disabled={!canOperateTerminal}
-              className={`p-1 text-foreground/90 transition-colors ${
-                hasReachedSplitLimit
-                  ? "cursor-not-allowed opacity-64 hover:bg-transparent"
-                  : "hover:bg-accent"
-              }`}
-              onClick={onSplitTerminalAction}
-              label={splitTerminalActionLabel}
-            >
-              <SquareSplitHorizontal className="size-3.25" />
-            </TerminalActionButton>
-            <div className="h-4 w-px bg-border/80" />
-            <TerminalActionButton
-              disabled={!canOperateTerminal}
-              className={`p-1 text-foreground/90 transition-colors ${
-                hasReachedSplitLimit
-                  ? "cursor-not-allowed opacity-64 hover:bg-transparent"
-                  : "hover:bg-accent"
-              }`}
-              onClick={onSplitTerminalVerticalAction}
-              label={splitTerminalVerticalActionLabel}
-            >
-              <SquareSplitVertical className="size-3.25" />
-            </TerminalActionButton>
-            <div className="h-4 w-px bg-border/80" />
-            <TerminalActionButton
-              disabled={!canOperateTerminal}
-              className="p-1 text-foreground/90 transition-colors hover:bg-accent"
-              onClick={onNewTerminalAction}
-              label={newTerminalActionLabel}
-            >
-              <Plus className="size-3.25" />
-            </TerminalActionButton>
-            <div className="h-4 w-px bg-border/80" />
-            <TerminalActionButton
-              disabled={!canOperateTerminal}
-              className="p-1 text-foreground/90 transition-colors hover:bg-accent"
-              onClick={() => confirmCloseTerminal(resolvedActiveTerminalId)}
-              label={closeTerminalActionLabel}
-            >
-              <Trash2 className="size-3.25" />
-            </TerminalActionButton>
-          </div>
-        </div>
+        <FloatingTerminalToolbar>
+          <TerminalActionButton
+            disabled={!canOperateTerminal}
+            className={`p-1 text-foreground/90 transition-colors ${
+              hasReachedSplitLimit
+                ? "cursor-not-allowed opacity-64 hover:bg-transparent"
+                : "hover:bg-accent"
+            }`}
+            onClick={onSplitTerminalAction}
+            label={splitTerminalActionLabel}
+          >
+            <SquareSplitHorizontal className="size-3.25" />
+          </TerminalActionButton>
+          <div className="h-4 w-px bg-border/80" />
+          <TerminalActionButton
+            disabled={!canOperateTerminal}
+            className={`p-1 text-foreground/90 transition-colors ${
+              hasReachedSplitLimit
+                ? "cursor-not-allowed opacity-64 hover:bg-transparent"
+                : "hover:bg-accent"
+            }`}
+            onClick={onSplitTerminalVerticalAction}
+            label={splitTerminalVerticalActionLabel}
+          >
+            <SquareSplitVertical className="size-3.25" />
+          </TerminalActionButton>
+          <div className="h-4 w-px bg-border/80" />
+          <TerminalActionButton
+            disabled={!canOperateTerminal}
+            className="p-1 text-foreground/90 transition-colors hover:bg-accent"
+            onClick={onNewTerminalAction}
+            label={newTerminalActionLabel}
+          >
+            <Plus className="size-3.25" />
+          </TerminalActionButton>
+          <div className="h-4 w-px bg-border/80" />
+          <TerminalActionButton
+            disabled={!canOperateTerminal}
+            className="p-1 text-foreground/90 transition-colors hover:bg-accent"
+            onClick={() => confirmCloseTerminal(resolvedActiveTerminalId)}
+            label={closeTerminalActionLabel}
+          >
+            <Trash2 className="size-3.25" />
+          </TerminalActionButton>
+          {hideTerminalButton && <div className="h-4 w-px bg-border/80" />}
+          {hideTerminalButton}
+        </FloatingTerminalToolbar>
       )}
 
       <div className="min-h-0 w-full flex-1">
@@ -2084,6 +2219,7 @@ export default function ThreadTerminalDrawer({
                   >
                     <Trash2 className="size-3.25" />
                   </TerminalActionButton>
+                  {hideTerminalButton}
                 </div>
               </div>
 

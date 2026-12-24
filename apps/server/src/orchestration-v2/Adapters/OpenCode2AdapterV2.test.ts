@@ -7072,7 +7072,11 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       const runtime = yield* openCode2ReplayRuntimeWithInstructions([
         out("event.subscribe"),
         out("model.list", "<any>"),
-        reply("model.list", { location: { directory: WORK }, data: [] }),
+        // The listed models leave out the one this turn uses.
+        reply("model.list", {
+          location: { directory: WORK },
+          data: [{ ...modelCatalog.data[0]!, id: "other-model", modelID: "other-model" }],
+        }),
         out("session.get", { sessionID: SESSION }),
         replyData("session.get", sessionInfo()),
         ...noOpenRequests,
@@ -7162,6 +7166,189 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           cacheCreationTokens: 2500,
           outputTokens: 40,
         },
+      );
+    }),
+  );
+
+  const partialCatalog = {
+    location: { directory: WORK },
+    data: [{ ...modelCatalog.data[0]!, id: "other-model", modelID: "other-model" }],
+  };
+  const coldStartStepEnded = event("session.step.ended", {
+    sessionID: SESSION,
+    assistantMessageID: "msg_0eb735d5b001oAFVeY5jz3WD4Z",
+    finish: "stop",
+    cost: 0,
+    tokens: { input: 1200, output: 40, reasoning: 0, cache: { read: 300, write: 0 } },
+  });
+  const runColdStartTurn = (entries: ReadonlyArray<ProviderReplayEntry>) =>
+    Effect.gen(function* () {
+      const runtime = yield* openCode2ReplayRuntime(entries);
+      const thread = yield* runtime.resumeThread({
+        providerThread: providerThread(yield* DateTime.now),
+        threadId,
+        modelSelection: bigPickle,
+        runtimePolicy: policy(),
+      });
+      const turn = yield* runtime.events.pipe(
+        Stream.filter(
+          (e) => e.type === "provider_turn.updated" && e.providerTurn.completedAt !== null,
+        ),
+        Stream.runHead,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(turnInput(thread));
+      const settled = Option.getOrUndefined(yield* Fiber.join(turn));
+      assert.equal(
+        settled?.type === "provider_turn.updated"
+          ? settled.providerTurn.tokenUsage?.maxTokens
+          : null,
+        160_000,
+      );
+      assert.equal(runtime.getModelContextWindow?.(bigPickle, WORK), 160_000);
+    });
+
+  it.effect(
+    "refreshes context windows on model.updated after an unsettled cold-start catalog",
+    () => {
+      const modelUpdated = (directory: string): ProviderReplayEntry => ({
+        type: "emit_inbound",
+        frame: {
+          type: "sdk.event",
+          event: {
+            id: `evt_modelupdated_${directory.replaceAll(/[^a-z0-9]/gi, "")}`,
+            created: 1,
+            type: "model.updated",
+            location: { directory },
+            data: {},
+          },
+        },
+      });
+      return runColdStartTurn([
+        out("event.subscribe"),
+        out("model.list", "<any>"),
+        reply("model.list", partialCatalog),
+        out("session.get", { sessionID: SESSION }),
+        replyData("session.get", sessionInfo()),
+        ...noOpenRequests,
+        ...noneActive,
+        ...withInstructions([
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          modelUpdated(WORK),
+          out("model.list", { "location[directory]": WORK }),
+          reply("model.list", modelCatalog),
+          // Unrelated directory updates must not trigger an additional model.list call.
+          modelUpdated("/work/unrelated"),
+          coldStartStepEnded,
+          event("session.execution.succeeded", { sessionID: SESSION }),
+        ]),
+      ]);
+    },
+  );
+
+  it.effect("refreshes an unknown context window before settling a turn after a cold start", () =>
+    runColdStartTurn([
+      out("event.subscribe"),
+      out("model.list", "<any>"),
+      reply("model.list", { location: { directory: WORK }, data: [] }),
+      // Empty initial snapshots do not poison readModelsOnce on resumeThread.
+      out("model.list", { "location[directory]": WORK }),
+      reply("model.list", partialCatalog),
+      out("session.get", { sessionID: SESSION }),
+      replyData("session.get", sessionInfo()),
+      ...noOpenRequests,
+      ...noneActive,
+      ...withInstructions([
+        out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+        promptAccepted,
+        coldStartStepEnded,
+        out("model.list", { "location[directory]": WORK }),
+        reply("model.list", modelCatalog),
+        event("session.execution.succeeded", { sessionID: SESSION }),
+      ]),
+    ]),
+  );
+
+  it.effect("ends a turn after two seconds when the model list never answers", () =>
+    Effect.gen(function* () {
+      const runtime = yield* openCode2ReplayRuntime([
+        out("event.subscribe"),
+        out("model.list", "<any>"),
+        reply("model.list", partialCatalog),
+        out("session.get", { sessionID: SESSION }),
+        replyData("session.get", sessionInfo()),
+        ...noOpenRequests,
+        ...noneActive,
+        ...withInstructions([
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          coldStartStepEnded,
+          event("session.execution.succeeded", { sessionID: SESSION }),
+          out("model.list", { "location[directory]": WORK }),
+          reply("model.list", "<hang>"),
+        ]),
+      ]);
+      const thread = yield* runtime.resumeThread({
+        providerThread: providerThread(yield* DateTime.now),
+        threadId,
+        modelSelection: bigPickle,
+        runtimePolicy: policy(),
+      });
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread));
+      yield* TestClock.adjust("2 seconds");
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+    }),
+  );
+
+  it.effect("waits only once for a model OpenCode does not list", () =>
+    Effect.gen(function* () {
+      const prompt = [
+        out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+        promptAccepted,
+        coldStartStepEnded,
+      ];
+      const succeeded = event("session.execution.succeeded", { sessionID: SESSION });
+      const runtime = yield* openCode2ReplayRuntime([
+        out("event.subscribe"),
+        out("model.list", "<any>"),
+        reply("model.list", partialCatalog),
+        out("session.get", { sessionID: SESSION }),
+        replyData("session.get", sessionInfo()),
+        ...noOpenRequests,
+        ...noneActive,
+        ...withInstructions([
+          ...prompt,
+          succeeded,
+          out("model.list", { "location[directory]": WORK }),
+          reply("model.list", "<hang>"),
+          ...prompt,
+          succeeded,
+        ]),
+      ]);
+      const thread = yield* runtime.resumeThread({
+        providerThread: providerThread(yield* DateTime.now),
+        threadId,
+        modelSelection: bigPickle,
+        runtimePolicy: policy(),
+      });
+      const firstEnded = yield* Deferred.make<void>();
+      const ended = yield* runtime.events.pipe(
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.tap(() => Deferred.succeed(firstEnded, undefined)),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(turnInput(thread));
+      yield* TestClock.adjust("2 seconds");
+      yield* Deferred.await(firstEnded);
+      yield* runtime.startTurn(secondTurn(thread));
+      // The clock no longer moves, so another wait for the list would hang here.
+      assert.deepEqual(
+        [...(yield* Fiber.join(ended))].map((terminal) => terminal.status),
+        ["completed", "completed"],
       );
     }),
   );

@@ -879,8 +879,92 @@ describe("EnvironmentThreads", () => {
         (value) => value.status === "deleted",
       );
       expect(Option.isNone(state.data)).toBe(true);
-      expect(yield* Ref.get(resumed.loaderCalls)).toBe(0);
+      // One HTTP check, then it parks: the old snapshot stays out and no socket opens.
+      yield* TestClock.adjust("1 minute");
+      expect(yield* Ref.get(resumed.loaderCalls)).toBe(1);
+      expect(yield* SubscriptionRef.get(resumed.subscriptionCount)).toBe(0);
     }),
+  );
+
+  it.effect("opens a deleted thread again once the server has it back", () =>
+    Effect.gen(function* () {
+      const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {
+        snapshot: undefined,
+        owner: undefined,
+      };
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const first = yield* makeHarness({ cached: BASE_PROJECTION, resumeCache });
+          const update = deleted();
+          if (update.kind !== "event") return yield* Effect.die("Expected an event");
+          yield* Queue.offer(first.inputs, { ...update, sequence: 8 });
+          yield* awaitThreadState(first.observed, (value) => value.status === "deleted");
+        }),
+      );
+      const resumed = yield* makeHarness({
+        resumeCache,
+        httpSnapshot: {
+          _tag: "present",
+          snapshot: { snapshotSequence: 12, projection: BASE_PROJECTION },
+        },
+      });
+      yield* Queue.offer(resumed.inputs, synchronized());
+      const state = yield* awaitThreadState(resumed.observed, (value) => value.status === "live");
+      expect(Option.getOrThrow(state.data)).toEqual(BASE_PROJECTION);
+      expect(yield* Ref.get(resumed.loaderCalls)).toBe(1);
+    }),
+  );
+
+  it.effect(
+    "loads a re-imported thread after reconnecting when the first request was unavailable",
+    () => {
+      const dispatcher = new Scheduler.MixedScheduler("sync").makeDispatcher();
+      return Effect.gen(function* () {
+        const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {
+          snapshot: undefined,
+          owner: undefined,
+        };
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const first = yield* makeHarness({ cached: BASE_PROJECTION, resumeCache });
+            const update = deleted(8);
+            yield* Queue.offer(first.inputs, update);
+            yield* awaitThreadState(first.observed, (value) => value.status === "deleted");
+          }),
+        );
+
+        const restored = {
+          ...BASE_PROJECTION,
+          thread: { ...BASE_PROJECTION.thread, title: "Re-imported thread" },
+        };
+        const reopened = yield* makeHarness({
+          resumeCache,
+          httpSnapshots: [
+            { _tag: "unavailable" },
+            { _tag: "missing" },
+            { _tag: "present", snapshot: { snapshotSequence: 12, projection: restored } },
+          ],
+        });
+        dispatcher.flush();
+        expect(yield* Ref.get(reopened.loaderCalls)).toBe(1);
+
+        yield* reopened.replaceSession;
+        dispatcher.flush();
+        yield* reopened.replaceSession;
+        dispatcher.flush();
+
+        const state = yield* SubscriptionRef.get(reopened.threadState);
+        expect(state.status).toBe("live");
+        expect(Option.getOrNull(state.data)?.thread.title).toBe("Re-imported thread");
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(Scheduler.Scheduler, {
+          executionMode: "sync",
+          shouldYield: () => false,
+          makeDispatcher: () => dispatcher,
+        }),
+      );
+    },
   );
 
   it.effect("asks the server again after an HTTP miss, since the thread may not exist yet", () =>
@@ -1182,6 +1266,83 @@ describe("EnvironmentThreads", () => {
           message: "History did not advance.",
         });
         expect((yield* SubscriptionRef.get(harness.threadState)).history.loading).toBe(false);
+      }),
+    );
+    it.effect("a prefetch reads one page, and Home during it still reaches the start", () =>
+      Effect.gen(function* () {
+        const requests: string[] = [];
+        const asked = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const harness = yield* makeHarness({
+          cached: cachedItem(command("tail", "completed", 0, 4)),
+          cachedHistory: { historyCursor: "3", hasMoreHistory: true },
+          historyHttpClient: HttpClient.make((request, url) =>
+            Effect.gen(function* () {
+              const cursor = url.searchParams.get("cursor")!;
+              requests.push(cursor);
+              if (requests.length === 1) {
+                yield* Deferred.succeed(asked, undefined);
+                yield* Deferred.await(release);
+              }
+              const step = Number(cursor);
+              return historyPage(
+                request,
+                [localRow(command(`work-${step}`, "completed", 0, step), 0)],
+                step === 1 ? null : String(step - 1),
+                step !== 1,
+              );
+            }),
+          ),
+        });
+        const prefetch = yield* harness
+          .loadEarlier(undefined, { singlePage: true })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(asked);
+        expect(yield* harness.loadEarlier(undefined, { singlePage: true })).toEqual({
+          _tag: "busy",
+        });
+        const home = yield* harness
+          .loadEarlier(undefined, { throughStart: true })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        const click = yield* harness
+          .loadEarlier()
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        // The controller forks each load, so let both reach their wait before the page lands.
+        yield* Effect.forEach(Array.from({ length: 10 }), () => Effect.yieldNow, { discard: true });
+        expect(requests).toEqual(["3"]);
+        yield* Deferred.succeed(release, undefined);
+        expect(yield* Fiber.join(prefetch)).toEqual({ _tag: "loaded" });
+        expect(yield* Fiber.join(home)).toEqual({ _tag: "loaded" });
+        expect(yield* Fiber.join(click)).toEqual({ _tag: "busy" });
+        expect(requests).toEqual(["3", "2", "1"]);
+        const state = yield* SubscriptionRef.get(harness.threadState);
+        expect(state.history).toMatchObject({ hasMoreHistory: false, loading: false });
+      }),
+    );
+    it.effect("reconnecting clears a history load that failed while disconnected", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          cached: cachedItem(command("tail", "completed", 0, 1)),
+          cachedHistory: { historyCursor: "older", hasMoreHistory: true },
+          historyHttpClient: HttpClient.make((request) =>
+            Effect.succeed(
+              HttpClientResponse.fromWeb(request, new Response(null, { status: 503 })),
+            ),
+          ),
+        });
+        const setPhase = (phase: SupervisorConnectionState["phase"]) =>
+          SubscriptionRef.set(harness.supervisorState, { ...AVAILABLE_CONNECTION_STATE, phase });
+        yield* setPhase("connected");
+        yield* setPhase("offline");
+        expect((yield* harness.loadEarlier())._tag).toBe("error");
+        expect((yield* SubscriptionRef.get(harness.threadState)).history.error).not.toBeNull();
+        yield* setPhase("connected");
+        yield* awaitThreadState(harness.observed, (value) => value.history.error !== null);
+        const state = yield* awaitThreadState(
+          harness.observed,
+          (value) => value.history.error === null,
+        );
+        expect(state.history).toMatchObject({ historyCursor: "older", hasMoreHistory: true });
       }),
     );
     it.effect("a failed earlier page shows no request URL or cursor", () =>

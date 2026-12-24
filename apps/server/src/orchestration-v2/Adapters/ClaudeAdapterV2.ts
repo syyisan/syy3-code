@@ -172,6 +172,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
+import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
@@ -4193,6 +4194,13 @@ const decodeClaudeCompactSettings = Schema.decodeUnknownOption(
   ),
 );
 const decodeClaudeCompactWindow = Schema.decodeUnknownOption(Schema.Int);
+// Claude Code reads token-count env values like "400k" or "1M": trimmed, optional k/m multiplier.
+const parseClaudeEnvTokenCount = (value: string) => {
+  const trimmed = value.trim();
+  const suffix = trimmed.slice(-1).toLowerCase();
+  const multiplier = suffix === "k" ? 1_000 : suffix === "m" ? 1_000_000 : 1;
+  return Number(multiplier === 1 ? trimmed : trimmed.slice(0, -1)) * multiplier;
+};
 const decodeClaudeEnvSettings = Schema.decodeUnknownOption(
   fromLenientJson(
     Schema.StructWithRest(
@@ -6783,7 +6791,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     };
     // Claude gives CLAUDE_CODE_AUTO_COMPACT_WINDOW precedence over the autoCompactWindow keys.
     const envValue = readEnv("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
-    const envWindow = envValue === undefined ? undefined : validWindow(Number(envValue));
+    const envWindow =
+      envValue === undefined ? undefined : validWindow(parseClaudeEnvTokenCount(envValue));
     if (envWindow !== undefined) return envWindow;
     const model = compileClaudeModelSelection(modelSelection).apiModelId.replace(/\[1m\]$/i, "");
     const windowFrom = (settings: unknown) => {
@@ -7632,9 +7641,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             },
           });
         });
-        // Only a process's first API request is startup; a reused process is already connected.
-        const requestedQueries = new WeakSet<ClaudeAgentSdkQuerySession>();
-        let connectingTurn: ActiveClaudeTurnContext | undefined;
 
         const persistAttachmentBudget = Effect.fnUntraced(function* (nativeThreadId: string) {
           const resolvedNativeThreadId = resolveAdoptedNativeThreadId(nativeThreadId);
@@ -8674,7 +8680,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                         : { patterns: [...webSearchPatterns] }),
                       ...(webSearchResults.length > 0
                         ? { results: [...webSearchResults] }
-                        : input.classification.normalizedName === "webfetch" &&
+                        : (input.classification.normalizedName === "webfetch" ||
+                              input.status === "failed") &&
                             outputText.trim().length > 0
                           ? {
                               results: [
@@ -9340,9 +9347,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           );
           // Claude names the project folder after the resolved, possibly hashed, cwd; find the session instead.
           let found: string | undefined;
-          for (const project of yield* fileSystem
-            .readDirectory(projectsDir)
-            .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))) {
+          for (const project of yield* fileSystem.readDirectoryEntries(projectsDir).pipe(
+            Effect.map(directoryCandidateNames),
+            Effect.orElseSucceed((): ReadonlyArray<string> => []),
+          )) {
             const candidate = path.join(projectsDir, project, context.nativeThreadId, "subagents");
             if (
               yield* fileSystem
@@ -11129,10 +11137,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? { ...requested, status: "failed" as const, failure: retryBudgetFailure }
               : requested;
           input.context.steersClosed = true;
-          if (connectingTurn === input.context) {
-            connectingTurn = undefined;
-            yield* reportStartupPhase(undefined);
-          }
           if (input.status === "completed") {
             yield* reasoningDeltas.flushTurn(input.context.nativeTurnId);
             yield* assistantDeltas.flushTurn(input.context.nativeTurnId);
@@ -12675,15 +12679,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 message.status === "requesting") ||
               (lifecycle?.state === "started" && lifecycle.uuid === context.promptUuid)
             ) {
-              if (
-                message.type === "system" &&
-                message.subtype === "status" &&
-                !requestedQueries.has(input.query)
-              ) {
-                requestedQueries.add(input.query);
-                connectingTurn = context;
-                yield* reportStartupPhase("connecting");
-              }
               const since = yield* DateTime.now;
               context.unansweredRequestSince = since;
               const previousWatch = context.unansweredRequestWatch;
@@ -12711,10 +12706,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ) {
               context.unansweredRequestSince = undefined;
               yield* clearUnansweredRequestWatch(context);
-              if (connectingTurn === context) {
-                connectingTurn = undefined;
-                yield* reportStartupPhase(undefined);
-              }
             }
           }
           const focusedPlugin = claudeFocusRequestedPanePlugin(message);
@@ -15107,7 +15098,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const locateClaudeTranscript = Effect.fnUntraced(function* (nativeThreadId: string) {
           const projectsDir = yield* claudeProjectsDir;
           let newest: { readonly path: string; readonly mtime: number } | undefined;
-          for (const project of yield* fileSystem.readDirectory(projectsDir)) {
+          for (const project of directoryCandidateNames(
+            yield* fileSystem.readDirectoryEntries(projectsDir),
+          )) {
             const candidate = path.join(projectsDir, project, `${nativeThreadId}.jsonl`);
             const info = yield* fileSystem.stat(candidate).pipe(Effect.option);
             if (Option.isNone(info) || info.value.type !== "File") continue;
@@ -16820,7 +16813,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           // Any message in any transcript copy means Claude may still resume it.
           let found = false;
           let unreadable = false;
-          const projects = yield* fileSystem.readDirectory(projectsDir).pipe(
+          const projects = yield* fileSystem.readDirectoryEntries(projectsDir).pipe(
+            Effect.map(directoryCandidateNames),
             Effect.catchIf(
               (error) => error.reason._tag === "NotFound",
               () => Effect.succeed([]),
@@ -16828,7 +16822,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           );
           for (const project of projects) {
             const transcriptPath = path.join(projectsDir, project, `${nativeThreadId}.jsonl`);
-            // Stray files beside the project dirs fail with ENOTDIR.
             if (
               !(yield* fileSystem.exists(transcriptPath).pipe(Effect.orElseSucceed(() => false)))
             ) {

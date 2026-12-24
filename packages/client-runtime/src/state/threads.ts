@@ -553,6 +553,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       history: patch(current.history),
     }));
 
+  // A 404 can arrive before the thread exists, so a miss asks HTTP again while mounted.
+  let httpMisses = 0;
   const setDeleted = Effect.fn("EnvironmentThreadState.setDeleted")(function* () {
     yield* Ref.set(awaitingCompletion, false);
     yield* SubscriptionRef.set(state, {
@@ -702,6 +704,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     );
 
     if (result._tag === "delete") {
+      httpMisses = 0;
       yield* setDeleted();
       return;
     }
@@ -818,6 +821,19 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     workAnchorId?: string,
     range?: ThreadHistoryController.ThreadHistoryRangeRequest,
   ): Effect.fn.Return<ThreadHistoryController.ThreadHistoryLoadEarlierResult> {
+    if (workAnchorId === undefined && range?.singlePage !== true) {
+      // A prefetch can hold the timeline when the user asks for more. Home still goes all the way;
+      // the cursors of other requests may be gone by now, so their callers read the state again.
+      let waited = false;
+      while ((yield* SubscriptionRef.get(state)).history.loading) {
+        waited = true;
+        yield* SubscriptionRef.changes(state).pipe(
+          Stream.filter((latest) => !latest.history.loading),
+          Stream.runHead,
+        );
+      }
+      if (waited && range?.throughStart !== true) return { _tag: "busy" };
+    }
     const workCursor = (latest: EnvironmentThreadState) =>
       Option.getOrNull(latest.data)?.visibleTurnItems.find(
         (row) => row.sourceItemId === workAnchorId,
@@ -928,7 +944,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               row.item.type !== "run_interrupt_request" && row.item.ordinal <= gap.afterOrdinal,
           );
         const nextBudget =
-          workAnchorId !== undefined || jumping || throughStart || closesGap
+          workAnchorId !== undefined ||
+          jumping ||
+          throughStart ||
+          closesGap ||
+          range?.singlePage === true
             ? null
             : nextEarlierHistoryContinuationBudget(page, continuationBudget);
         const keepPaging =
@@ -1111,15 +1131,26 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     yield* Effect.addFinalizer(() => historyController.value.unregister(registration));
   }
 
+  let connectionPhase: ReturnType<typeof connectionProjectionPhase> | null = null;
   yield* SubscriptionRef.changes(supervisor.state).pipe(
     Stream.runForEach((connectionState) => {
-      switch (connectionProjectionPhase(connectionState)) {
+      const previousPhase = connectionPhase;
+      connectionPhase = connectionProjectionPhase(connectionState);
+      switch (connectionPhase) {
         case "synchronizing":
           return setConnecting;
         case "disconnected":
           return setDisconnected;
         case "ready":
-          return setReady;
+          // A load that failed while disconnected would otherwise keep prefetching stopped.
+          return previousPhase === "ready"
+            ? setReady
+            : Effect.andThen(
+                setReady,
+                patchHistoryMeta((history) =>
+                  history.error === null ? history : { ...history, error: null },
+                ),
+              );
       }
     }),
     Effect.forkScoped,
@@ -1161,8 +1192,6 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   });
 
   yield* markSynchronizing;
-  // A 404 can arrive before the thread exists, so a miss asks HTTP again while mounted.
-  let httpMisses = 0;
   let defectRetries = 0;
   const backOffAfterDefect = Effect.suspend(() => {
     const retryDelay = subscriptionRetryDelay(THREAD_SUBSCRIPTION_RETRY_DELAY, defectRetries);
@@ -1179,10 +1208,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       Effect.fn("EnvironmentThreadState.makeSubscribeInput")(function* (session) {
         yield* startAttempt;
         let current = yield* SubscriptionRef.get(state);
-        // A delete event already cleared this thread. Park without opening the socket.
-        if (current.status === "deleted" && httpMisses === 0) {
-          return yield* Effect.never;
-        }
+        // A deleted import can be restored under its id. Check once per attempt for an
+        // event-confirmed deletion, distinct from a cold open that got a 404.
+        const recheckDeletion = current.status === "deleted" && httpMisses === 0;
 
         const config = yield* Effect.option(session.initialConfig);
         yield* Ref.set(awaitingCompletion, true);
@@ -1192,6 +1220,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         // A server that pages snapshots sends the same bounded window over the
         // socket, so a cold open can skip the HTTP round trip.
         const socketOnly =
+          !recheckDeletion &&
           Option.isNone(current.data) &&
           canLoadHistory &&
           Option.exists(config, (value) => value.threadSnapshotPagination === true) &&
@@ -1239,6 +1268,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               break;
             }
             case "missing": {
+              if (recheckDeletion) return yield* Effect.never;
               if (current.status !== "deleted") yield* setDeleted();
               // A 404 also means "not created yet". Only a delete event may outlive this mount.
               if (resumeCache?.owner === owner) resumeCache.snapshot = undefined;
@@ -1249,6 +1279,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               return yield* Effect.never;
             }
             case "unavailable": {
+              if (recheckDeletion) return yield* Effect.never;
               break;
             }
           }
@@ -1423,6 +1454,7 @@ export * from "./checkpointDiff.ts";
 export * as BoundedThreadSnapshotLoader from "./boundedThreadSnapshotHttp.ts";
 export * as ThreadHistoryController from "./threadHistoryController.ts";
 export type { ThreadHistoryLoadEarlierResult } from "./threadHistoryController.ts";
+export * from "./threadHistoryAutoLoad.ts";
 export * from "./threadHistoryMerge.ts";
 export * from "./threadSnapshotHttp.ts";
 export * from "./composerPathSearch.ts";

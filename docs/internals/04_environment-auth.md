@@ -36,6 +36,12 @@ model.
 - **Project scripts need `orchestration:operate`.** The host runs a saved project script itself,
   on worktree creation and on settle, so saving one needs `orchestration:operate` on top of
   `settings:write`, whether it arrives in a settings patch or a project update.
+- **A project's own MCP servers need `providers:manage`.** Changing a server a project defines,
+  including removing it or resetting the project's settings with `null`, chooses a command to run.
+  Clients send a project's settings back whole, so the server compares them with the settings the
+  save replaces, under the write lock. `requiredScopesForServerSettingsPatch` sees only the patch
+  and cannot tell: a new entry point that calls `updateSettings` for a client must pass the same
+  `guard` as [`ws.ts`](../../apps/server/src/ws.ts).
 - **Backward-compatible scope evolution.** Token exchange intersects requested scopes with the
   pairing grant, dropping retired/unknown names and failing before consuming a link if none remain.
   Stored grants are never expanded when scopes split. Auth responses preserve legacy `scopes`

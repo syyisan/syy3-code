@@ -141,10 +141,15 @@ const runScan = (input: ScannerTestInput) =>
     return yield* scanner.scan;
   }).pipe(Effect.provide(layerScannerTest(input)));
 
-const runRecentThreadOutcomes = (input: ScannerTestInput & { readonly workspaceRoot: string }) =>
+const runRecentThreadOutcomes = (
+  input: ScannerTestInput & {
+    readonly workspaceRoot: string;
+    readonly isWanted?: (file: AgentSessionScanner.AgentSessionTranscriptFile) => boolean;
+  },
+) =>
   Effect.gen(function* () {
     const scanner = yield* AgentSessionScanner.AgentSessionScanner;
-    return yield* scanner.recentThreads(input.workspaceRoot).pipe(
+    return yield* scanner.recentThreads(input.workspaceRoot, [], input.isWanted).pipe(
       Stream.runCollect,
       Effect.map((outcomes) => Array.from(outcomes)),
     );
@@ -2615,6 +2620,60 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
       }),
     );
 
+    it.effect("reads only the wanted transcripts, past the 100-thread limit", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+        yield* TestClock.setTime(nowMs);
+        const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+        const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+        const workspaceRoot = yield* makeTempDir("t3code-workspace-");
+        const ids = Array.from(
+          { length: 102 },
+          (_, i) => `019a0000-0000-7000-8000-${String(i).padStart(12, "0")}`,
+        );
+        for (const [index, id] of ids.entries()) {
+          yield* writeTranscript({
+            filePath: path.join(
+              codexHomePath,
+              "sessions/2026/08/24",
+              `rollout-2026-08-24T10-00-00-${id}.jsonl`,
+            ),
+            contents: [
+              encodeTranscriptRecord({ type: "session_meta", payload: { id, cwd: workspaceRoot } }),
+              encodeTranscriptRecord({
+                type: "event_msg",
+                payload: { type: "user_message", message: `Prompt ${index}` },
+              }),
+            ].join("\n"),
+            mtimeMs: nowMs - index * 1000,
+          });
+        }
+        const claudeId = "00000000-0000-4000-8000-000000000001";
+        yield* writeTranscript({
+          filePath: path.join(claudeHomePath, "projects", "project", `${claudeId}.jsonl`),
+          contents: claudeTranscript(workspaceRoot, claudeId),
+          mtimeMs: nowMs - 200_000,
+        });
+
+        const read = (wanted: ReadonlyArray<string | undefined>) =>
+          runRecentThreadOutcomes({
+            claudeHomePath,
+            codexHomePath,
+            workspaceRoot,
+            isWanted: ({ sessionId }) => wanted.includes(sessionId),
+          }).pipe(
+            Effect.map((outcomes) =>
+              outcomes.map((outcome) =>
+                outcome._tag === "Importable" ? outcome.thread.providerSessionId : outcome,
+              ),
+            ),
+          );
+        expect(yield* read([ids[101], claudeId])).toEqual([ids[101], claudeId]);
+        expect(yield* read(ids)).toEqual(ids);
+      }),
+    );
+
     it.effect("counts a rewound Codex thread once in discovery and the 100-thread import", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
@@ -4136,13 +4195,14 @@ describe("parseAgentSessionTranscript", () => {
     });
   });
 
-  it("derives a Claude project import title from the prompt rather than its metadata", () => {
+  it("derives a Claude import title from the prompt rather than the context injected ahead of it", () => {
     const tag = '<project id="chan_fixture" type="project">';
     const context = `${tag}\nSynthetic project context\n</project>`;
-    const prompt = `${context}\nReview the fixture.`;
+    const reminder = "<system-reminder>\nSynthetic worktree notice\n</system-reminder>";
+    const prompt = `${reminder}\n${context}\nReview the fixture.`;
     const thread = AgentSessionScanner.parseAgentSessionTranscript({
       contents: [
-        ...[tag, context, prompt].map((content) =>
+        ...[tag, context, reminder, prompt].map((content) =>
           encodeTranscriptRecord({
             type: "user",
             sessionId: "claude-session",
@@ -4161,10 +4221,40 @@ describe("parseAgentSessionTranscript", () => {
       messages: [
         { role: "user", text: tag },
         { role: "user", text: context },
+        { role: "user", text: reminder },
         { role: "user", text: prompt },
         { role: "assistant", text: "Fixture answer" },
       ],
     });
+  });
+
+  it("titles a Claude import after the prompt, not the IDE context sent with it", () => {
+    const opened =
+      "<ide_opened_file>The user opened the file /fixture/src/app.ts in the IDE. This may or may not be related to the current task.</ide_opened_file>";
+    const selection =
+      "<ide_selection>The user selected the lines 1 to 2 from /fixture/src/app.ts:\nconst a = 1;\n\nThis may or may not be related to the current task.</ide_selection>";
+    const thread = AgentSessionScanner.parseAgentSessionTranscript({
+      contents: [
+        encodeTranscriptRecord({
+          type: "user",
+          sessionId: "claude-session",
+          message: {
+            role: "user",
+            content: [
+              { type: "text", text: opened },
+              { type: "text", text: selection },
+              { type: "text", text: "Rename the fixture constant." },
+            ],
+          },
+        }),
+        encodeTranscriptRecord({ type: "assistant", message: { content: "Fixture answer" } }),
+      ].join("\n"),
+      source: "claudeAgent",
+      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+      fallbackSessionId: "fallback",
+      lastActiveAtMs: Date.parse("2026-08-24T12:00:00.000Z"),
+    });
+    expect(thread?.title).toBe("Rename the fixture constant.");
   });
 
   it("keeps Claude text and titles while dropping malformed and tool records", () => {

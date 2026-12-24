@@ -1,14 +1,38 @@
-import { ProviderInstanceId } from "@t3tools/contracts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  makeManualOnlyProviderMaintenanceCapabilities,
+  makeProviderMaintenanceCapabilities,
+} from "@t3tools/provider-core/server/maintenanceResolver";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
+import { fileInstallingMarker } from "./providerMaintenanceCommandCoordinator.ts";
 
 const INSTANCE_ID = ProviderInstanceId.make("codex");
+const MISSING_CLI_ID = ProviderInstanceId.make("codexMissing");
+const OTHER_BUN_ID = ProviderInstanceId.make("codexOtherBun");
+const UNRELATED_ID = ProviderInstanceId.make("claudeAgent");
+const NO_UPDATER_ID = ProviderInstanceId.make("codexNoUpdater");
+const PI = ProviderDriverKind.make("pi");
+const PI_PACKAGE = "@earendil-works/pi-coding-agent";
+
+const bunInstall = (commandPath: string) => ({
+  ...makeProviderMaintenanceCapabilities({
+    provider: PI,
+    packageName: PI_PACKAGE,
+    updateExecutable: "bun",
+    updateArgs: ["i", "-g", `${PI_PACKAGE}@latest`],
+    updateLockKey: "bun-global",
+  }),
+  commandPath,
+});
 
 it.effect("queues work that starts while an update waits for in-flight work", () =>
   Effect.gen(function* () {
@@ -60,7 +84,7 @@ it.effect("releases the gate on drain timeout and never times out a started inst
     const options = { drainTimeout: "5 seconds", onTimeout: Effect.succeed("timed-out") } as const;
 
     const timedOut = yield* gate
-      .update([INSTANCE_ID], Effect.succeed("ran"), options)
+      .update([INSTANCE_ID], Effect.succeed("ran"), null, options)
       .pipe(Effect.forkScoped({ startImmediately: true }));
     const queued = yield* gate
       .execute(INSTANCE_ID, Effect.succeed("later"))
@@ -72,7 +96,7 @@ it.effect("releases the gate on drain timeout and never times out a started inst
     yield* Deferred.succeed(releaseInFlight, undefined);
     yield* Fiber.join(inFlight);
     const install = yield* gate
-      .update([INSTANCE_ID], Effect.sleep("1 minute").pipe(Effect.as("installed")), options)
+      .update([INSTANCE_ID], Effect.sleep("1 minute").pipe(Effect.as("installed")), null, options)
       .pipe(Effect.forkScoped({ startImmediately: true }));
     yield* TestClock.adjust("1 minute");
     assert.strictEqual(yield* Fiber.join(install), "installed");
@@ -94,6 +118,7 @@ it.effect("an update outwaits a slow scan, which never overlaps the install", ()
       .update(
         [INSTANCE_ID],
         Effect.sleep("1 minute").pipe(Effect.andThen(Effect.sync(() => log.push("installed")))),
+        null,
         {
           drainTimeout: "5 seconds",
           onTimeout: Effect.sync(() => log.push("timed out")),
@@ -120,4 +145,85 @@ it.effect("an update outwaits a slow scan, which never overlaps the install", ()
     assert.strictEqual(log.at(-1), "timed out");
     assert.strictEqual(yield* Fiber.join(work), "ran");
   }).pipe(Effect.provide(ProviderInstallationGate.layer)),
+);
+
+it.effect.each(["execute", "scan"] as const)(
+  "%s waits while another server on the machine replaces the installation it launches",
+  (kind) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      // The lock files another server process would see.
+      const marker = fileInstallingMarker(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-installing-" }),
+      );
+      const otherServer = ProviderInstallationGate.make(marker);
+      const thisServer = ProviderInstallationGate.make(marker);
+      const installation = ProviderInstallationGate.installingIdentity(
+        bunInstall("/opt/a/.bun/bin/pi"),
+      );
+      const launched = new Map([
+        [
+          INSTANCE_ID,
+          ProviderInstallationGate.launchedInstallation(bunInstall("/opt/a/.bun/bin/pi")),
+        ],
+        // Its CLI moved aside mid-install, so a version probe fails and names no package.
+        [
+          MISSING_CLI_ID,
+          ProviderInstallationGate.launchedInstallation(
+            makeManualOnlyProviderMaintenanceCapabilities({ provider: PI, packageName: null }),
+          ),
+        ],
+        [
+          OTHER_BUN_ID,
+          ProviderInstallationGate.launchedInstallation(bunInstall("/opt/b/.bun/bin/pi")),
+        ],
+        // This server's PATH lacks bun, so it cannot update the same command itself.
+        [
+          NO_UPDATER_ID,
+          ProviderInstallationGate.launchedInstallation({
+            ...makeManualOnlyProviderMaintenanceCapabilities({
+              provider: PI,
+              packageName: PI_PACKAGE,
+            }),
+            installPath: "/opt/a/.bun/bin/pi",
+            commandPath: "/opt/a/.bun/bin/pi",
+          }),
+        ],
+      ]);
+      yield* thisServer.setInstallationResolver((instanceId) =>
+        Effect.succeed(launched.get(instanceId) ?? null),
+      );
+      const installing = yield* Deferred.make<void>();
+      const finishInstall = yield* Deferred.make<void>();
+      const log: Array<string> = [];
+
+      const update = yield* otherServer
+        .update(
+          [INSTANCE_ID],
+          Deferred.succeed(installing, undefined).pipe(
+            Effect.andThen(Deferred.await(finishInstall)),
+            Effect.andThen(Effect.sync(() => log.push("install finished"))),
+          ),
+          installation,
+        )
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* Deferred.await(installing);
+      const launch = (instanceId: ProviderInstanceId) =>
+        thisServer[kind](
+          instanceId,
+          Effect.sync(() => log.push(instanceId)),
+        ).pipe(Effect.forkScoped({ startImmediately: true }));
+      const waiting = yield* Effect.forEach([INSTANCE_ID, MISSING_CLI_ID, NO_UPDATER_ID], launch);
+      const unaffected = yield* Effect.forEach([OTHER_BUN_ID, UNRELATED_ID], launch);
+      yield* Fiber.joinAll(unaffected);
+      yield* TestClock.adjust("1 second");
+      assert.sameMembers(log, [OTHER_BUN_ID, UNRELATED_ID]);
+
+      yield* Deferred.succeed(finishInstall, undefined);
+      yield* Fiber.join(update);
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.joinAll(waiting);
+      assert.strictEqual(log[2], "install finished");
+      assert.sameMembers(log.slice(3), [INSTANCE_ID, MISSING_CLI_ID, NO_UPDATER_ID]);
+    }).pipe(Effect.provide(NodeServices.layer)),
 );

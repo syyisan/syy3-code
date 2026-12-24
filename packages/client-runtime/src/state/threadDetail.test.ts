@@ -17,6 +17,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
@@ -25,6 +26,7 @@ import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection
 import type { ThreadStructureVisibleTurnItem } from "./models.ts";
 import {
   createEnvironmentThreadDetailAtoms,
+  resolveLatestForkTarget,
   deriveWorkspaceMutationId,
   sameThreadStructure,
 } from "./threadDetail.ts";
@@ -200,6 +202,37 @@ describe("latestForkTargetAtom", () => {
     } finally {
       registry.dispose();
     }
+  });
+
+  it("reads the target again when another load held the timeline", async () => {
+    const projection = withItem({ ...assistant, runId: null, status: "completed" });
+    const stateFor = (historyCursor: string) =>
+      AsyncResult.success({
+        ...EMPTY_ENVIRONMENT_THREAD_STATE,
+        data: Option.some({ ...projection, visibleTurnItems: [], turnItems: [] }),
+        history: { ...EMPTY_ENVIRONMENT_THREAD_STATE.history, historyCursor, hasMoreHistory: true },
+      });
+    const state = Atom.make(stateFor("first"));
+    const target = createEnvironmentThreadDetailAtoms(() => state).latestForkTargetAtom({
+      environmentId: EnvironmentId.make("env"),
+      threadId: v2ThreadId,
+    });
+    const registry = AtomRegistry.make();
+    const asked: Array<string | undefined> = [];
+    const loadEarlier = {
+      label: "load-earlier",
+      run: () => {
+        asked.push(registry.get(target)?.cursor);
+        if (asked.length === 1) {
+          registry.set(state, stateFor("second"));
+          return Effect.succeed({ _tag: "busy" as const });
+        }
+        return Effect.succeed({ _tag: "noop" as const });
+      },
+    };
+    await resolveLatestForkTarget(registry, target, loadEarlier as never);
+    expect(asked).toEqual(["first", "second"]);
+    registry.dispose();
   });
 });
 

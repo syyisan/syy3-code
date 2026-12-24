@@ -346,7 +346,7 @@ describe("IdleCompactionService", () => {
         });
         const dependencies = Layer.mergeAll(
           Layer.mock(Orchestrator.OrchestratorV2)({
-            streamReactorEvents: () =>
+            streamReactorEvents: EventSink.reactorEventsOf(() =>
               Stream.make({
                 id: EventId.make("idle-completed"),
                 type: "run.updated",
@@ -355,6 +355,7 @@ describe("IdleCompactionService", () => {
                 occurredAt: at(),
                 payload: data.runs[0]!,
               }),
+            ),
             dispatch: () =>
               Effect.sync(() => {
                 dispatches++;
@@ -457,10 +458,11 @@ describe("IdleCompactionService", () => {
       const dependencies = Layer.mergeAll(
         Layer.mock(Orchestrator.OrchestratorV2)({
           // A delegated completion on the earlier run lands after the later run completed.
-          streamReactorEvents: () =>
+          streamReactorEvents: EventSink.reactorEventsOf(() =>
             Stream.make(completed(laterRun), completed(earlierRun)).pipe(
               Stream.ensuring(Deferred.succeed(streamDone, undefined)),
             ),
+          ),
           dispatch: (command) =>
             Effect.sync(() => {
               dispatched.push(command.commandId);

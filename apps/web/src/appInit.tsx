@@ -46,9 +46,13 @@ import { startDefaultThemeAdoption } from "./hooks/useDefaultTheme";
 import { startEnvironmentThemeRepaint } from "./hooks/useEnvironmentTheme";
 import { startThemeBackground } from "./themeBackground";
 import { readLocalStorageValue, subscribeLocalStorageKey } from "./hooks/useLocalStorage";
+import { registerBroadcastModeCommand } from "./shortcuts/broadcastModeCommand";
+import { startBroadcastNames } from "./state/broadcastNames";
 import { startHostEnvironmentLookup } from "./state/primaryEnvironment";
 import {
   getClientSettings,
+  isClientSettingsHydrated,
+  subscribeClientSettingsHydration,
   startModelPreferencesMigration,
   subscribeClientSettings,
 } from "./hooks/useSettings";
@@ -175,6 +179,10 @@ function startDocumentTitle(router: AppRouter): void {
   let openThreadRef = readOpenThreadRef(router);
   let onGuestPage = readOnGuestPage();
   const write = () => {
+    if (!isClientSettingsHydrated() || getClientSettings().broadcastMode) {
+      if (document.title !== APP_DISPLAY_NAME) document.title = APP_DISPLAY_NAME;
+      return;
+    }
     // GuestPage titles the tab after the shared thread.
     if (onGuestPage) return;
     const thread =
@@ -240,6 +248,7 @@ function startDocumentTitle(router: AppRouter): void {
   appAtomRegistry.subscribe(primaryServerConfigAtom, write, { immediate: true });
   appAtomRegistry.subscribe(environmentProjects.projectsAtom, write);
   subscribeClientSettings(write);
+  subscribeClientSettingsHydration(write);
   subscribeI18n(write);
   router.subscribe("onResolved", updateOpenThread);
   useComposerDraftStore.subscribe(updateOpenThread);
@@ -305,6 +314,7 @@ export function startAppServices(): AppRouter {
   installDesktopPasteAsText(window.desktopBridge, window);
   guardDomAgainstPageTranslation();
 
+  startBroadcastNames();
   startClientAppearance();
   startI18n();
   startDocumentTitle(router);
@@ -321,6 +331,7 @@ export function startAppServices(): AppRouter {
   installChatRouteCommands(router);
   installCommandPaletteCommands(router);
   registerOpenFavoriteEditorCommand();
+  registerBroadcastModeCommand();
   startThreadOverlayRetention(router);
   // Drafts promote as their server threads arrive, wherever the user is.
   subscribeDraftThreadPromotion({

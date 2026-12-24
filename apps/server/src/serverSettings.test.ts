@@ -150,13 +150,13 @@ it.effect("copies settings this version does not support before a save drops the
       assert.lengthOf(yield* readCopies(), 1);
       yield* fs.writeFileString(
         config.settingsPath,
-        encodeUnknownJson({ environmentName: "Desk" }),
+        encodeUnknownJson({ laterVersionSetting: "Desk" }),
       );
       yield* settings.updateSettings({ disabledSkills: [] });
       // Both were written in the same instant of the test clock, and neither replaced the other.
       assert.sameDeepMembers(
         (yield* readCopies()).map(({ settings }) => [...settings]),
-        [Object.keys(unsupported), ["environmentName"]],
+        [Object.keys(unsupported), ["laterVersionSetting"]],
       );
     }).pipe(
       Effect.provide(
@@ -279,7 +279,7 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       const settings = yield* ServerSettingsModule.ServerSettingsService;
       const config = yield* ServerConfig.ServerConfig;
       const fs = yield* FileSystem.FileSystem;
-      const raw = encodeUnknownJson({ environmentName: "Desk" });
+      const raw = encodeUnknownJson({ laterVersionSetting: "Desk" });
       const elsewhere = yield* fs.makeTempDirectoryScoped();
       const target = `${elsewhere}/settings.json`;
       yield* fs.writeFileString(target, raw);
@@ -312,7 +312,7 @@ it.effect("copies nothing out of a file it rejects and leaves as it is", () =>
     const settings = yield* ServerSettingsModule.ServerSettingsService;
     const config = yield* ServerConfig.ServerConfig;
     const fs = yield* FileSystem.FileSystem;
-    const raw = encodeUnknownJson({ environmentName: "Desk", providers: "not a record" });
+    const raw = encodeUnknownJson({ laterVersionSetting: "Desk", providers: "not a record" });
     yield* fs.writeFileString(config.settingsPath, raw);
     yield* settings.getSettings;
     yield* Effect.flip(settings.updateSettings({ disabledSkills: ["review"] }));
@@ -332,7 +332,10 @@ it.effect("keeps both changes when the CLI writes while this server saves", () =
     const settings = yield* ServerSettingsModule.ServerSettingsService;
     const config = yield* ServerConfig.ServerConfig;
     const fs = yield* FileSystem.FileSystem;
-    yield* fs.writeFileString(config.settingsPath, encodeUnknownJson({ environmentName: "Desk" }));
+    yield* fs.writeFileString(
+      config.settingsPath,
+      encodeUnknownJson({ laterVersionSetting: "Desk" }),
+    );
     yield* settings.getSettings;
 
     // The server saves after the CLI has read the file and before the CLI replaces it.
@@ -356,10 +359,10 @@ it.effect("keeps both changes when the CLI writes while this server saves", () =
     const stored = yield* decodeUnknownJson(yield* fs.readFileString(config.settingsPath));
     assert.deepInclude(stored, { disabledSkills: ["review"], defaultTheme: "nord" });
     // The server's save dropped what it cannot read, after copying it. The CLI leaves it dropped.
-    assert.notProperty(stored, "environmentName");
+    assert.notProperty(stored, "laterVersionSetting");
     assert.deepEqual(
       (yield* listUnsupportedSettings(config.settingsPath)).map((copy) => copy.settings),
-      [["environmentName"]],
+      [["laterVersionSetting"]],
     );
     const reloaded = yield* settings.updateSettings({});
     assert.deepEqual(reloaded.disabledSkills, ["review"]);
@@ -400,7 +403,7 @@ it.effect("loads, saves nothing, and says why when unsupported settings cannot b
     const fs = yield* FileSystem.FileSystem;
     // `providers` is moved into the current settings, and saved, on load.
     const raw = encodeUnknownJson({
-      environmentName: "Desk",
+      laterVersionSetting: "Desk",
       disabledSkills: ["review"],
       providers: { codex: { binaryPath: "/opt/codex" } },
     });
@@ -433,13 +436,13 @@ it.live("saves when an earlier copy of unsupported settings cannot be read", () 
     yield* fs.writeFileString(
       config.settingsPath,
       encodeUnknownJson({
-        environmentName: "Desk",
+        laterVersionSetting: "Desk",
         providers: { codex: { binaryPath: "/opt/codex" } },
       }),
     );
     yield* settings.getSettings;
     yield* settings.updateSettings({ disabledSkills: ["review"] });
-    assert.notInclude(yield* fs.readFileString(config.settingsPath), "environmentName");
+    assert.notInclude(yield* fs.readFileString(config.settingsPath), "laterVersionSetting");
     assert.lengthOf(yield* listUnsupportedSettings(config.settingsPath), 1);
   }).pipe(
     Effect.provide(

@@ -18,6 +18,7 @@ import {
   useEnvironments,
   usePrimaryEnvironmentId,
 } from "../../state/environments";
+import { useInCatalogOrder } from "../../state/environmentOrder";
 import { useWorkflowEnvironmentIds } from "./useWorkflowEnvironmentIds";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -64,6 +65,7 @@ export function WorkflowsPage() {
   const connected = environments.filter((environment) =>
     workflowIds.includes(environment.environmentId),
   );
+  const [firstConnected] = useInCatalogOrder(connected);
   const allServers = search.definitions === "all" && search.file === undefined;
   const asked = allServers || search.env === undefined ? null : EnvironmentId.make(search.env);
   const turnedOff =
@@ -78,7 +80,7 @@ export function WorkflowsPage() {
         null)
       : (connected.find((environment) => environment.environmentId === primaryEnvironmentId)
           ?.environmentId ??
-        connected[0]?.environmentId ??
+        firstConnected?.environmentId ??
         null);
   const select = (next: WorkflowsSearch) =>
     void navigate({ to: "/workflows", search: next, replace: true });

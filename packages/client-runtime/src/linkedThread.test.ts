@@ -320,6 +320,35 @@ it.effect(
     }).pipe(Effect.scoped),
 );
 
+it.effect("a linked prefetch reads one page of a turn that a click would read on through", () =>
+  Effect.gen(function* () {
+    const asked: string[] = [];
+    const views = yield* Queue.unbounded<LinkedThreadView>();
+    yield* followLinkedThread({
+      items: Stream.make(snapshot(1, "cursor-9")).pipe(Stream.concat(Stream.never)),
+      historyPage: (cursor) =>
+        Effect.sync((): OrchestrationV2ThreadHistoryPage => {
+          asked.push(cursor);
+          return {
+            snapshotSequence: 1,
+            items: [v2MessageRow("Step-9", 9)],
+            nextCursor: "cursor-8",
+            hasMoreHistory: true,
+            hasEarlierUserMessage: true,
+          };
+        }),
+    }).pipe(
+      Stream.runForEach((view) => Queue.offer(views, view)),
+      Effect.forkScoped,
+    );
+    (yield* Queue.take(views)).loadEarlier({ singlePage: true });
+    let shown = yield* Queue.take(views);
+    while (shown.thread.historyCursor !== "cursor-8") shown = yield* Queue.take(views);
+    expect(shown.history).toEqual({ loading: false, failed: false });
+    expect(asked).toEqual(["cursor-9"]);
+  }).pipe(Effect.scoped),
+);
+
 it.effect("caps linked loadEarlier auto-continuation per click and resumes on the next click", () =>
   Effect.gen(function* () {
     const totalPages = MAX_AUTO_CONTINUE_HISTORY_PAGES + 2;

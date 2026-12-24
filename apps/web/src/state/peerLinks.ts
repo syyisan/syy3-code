@@ -9,11 +9,18 @@ import {
   createPeerLinkEnvironmentAtoms,
   linkThroughRoutes,
 } from "@t3tools/client-runtime/state/peerLinks";
-import { AuthAccessReadScope, AuthAccessWriteScope, type EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthAccessReadScope,
+  AuthAccessWriteScope,
+  type EnvironmentId,
+  type PeerLink,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
 import { useContext, useEffect, useEffectEvent } from "react";
 
+import { urlHostNames } from "../broadcastMask";
+import { usePrivateNames } from "../hooks/useBroadcastMode";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { environmentAtomList, environmentIdsKey } from "./environmentAtomList";
@@ -30,6 +37,10 @@ export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(connectionAtom
 export const peerLinkListsAtom = environmentAtomList("peer-links:lists", (environmentId) =>
   peerLinkEnvironment.list({ environmentId, input: {} }),
 );
+
+/** What broadcast mode hides of the machines an environment links to. */
+export const peerLinkPrivateNames = (links: ReadonlyArray<Pick<PeerLink, "label" | "urls">>) =>
+  links.flatMap((link) => [link.label, ...link.urls.flatMap(urlHostNames)]);
 
 /** Whether `environmentId` offers links, so its threads may name another machine. */
 export const offersLinkedEnvironmentsAtom = Atom.family((environmentId: EnvironmentId) =>
@@ -65,6 +76,7 @@ export function useLinkedEnvironments(
     if (queried === null || wanted === undefined) return;
     peerLinkEnvironment.refreshNamesLacking(registry, queried, [wanted]);
   }, [registry, queried, wanted]);
+  usePrivateNames((links.data?.links ?? []).map((link) => link.label));
   return linkedEnvironmentNames({
     links: offered ? (links.data?.links ?? []) : [],
     environments: identities,

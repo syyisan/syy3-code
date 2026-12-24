@@ -112,6 +112,8 @@ export class CheckpointStore extends Context.Service<
     readonly deleteCheckpointRefs: (
       input: DeleteCheckpointRefsInput,
     ) => Effect.Effect<void, CheckpointStoreError>;
+
+    readonly clearCheckpointRefs: VcsCheckpointOps["clearCheckpointRefs"];
   }
 >()("t3/checkpointing/CheckpointStore") {}
 
@@ -212,6 +214,13 @@ export const make = Effect.gen(function* () {
     return yield* checkpoints.deleteCheckpointRefs(input);
   });
 
+  const clearCheckpointRefs: CheckpointStore["Service"]["clearCheckpointRefs"] = Effect.fn(
+    "CheckpointStore.clearCheckpointRefs",
+  )(function* (input) {
+    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    return yield* checkpoints.clearCheckpointRefs(input);
+  });
+
   return CheckpointStore.of({
     isGitRepository,
     captureCheckpoint,
@@ -225,6 +234,7 @@ export const make = Effect.gen(function* () {
     diffCheckpoints,
     listAuthoredPaths,
     deleteCheckpointRefs,
+    clearCheckpointRefs,
   });
 });
 

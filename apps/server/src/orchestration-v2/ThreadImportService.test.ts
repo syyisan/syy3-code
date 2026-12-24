@@ -19,6 +19,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -190,6 +191,39 @@ it.effect("an import writes the conversation as imported history, once", () =>
   }),
 );
 
+it.effect("a failed import says where the checkout it could not remove is", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    yield* Effect.gen(function* () {
+      const imports = yield* ThreadImportService.ThreadImportService;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        CREATE TRIGGER refuse_events BEFORE INSERT ON orchestration_events
+        BEGIN SELECT RAISE(ABORT, 'disk full'); END
+      `;
+      const failWith = (kept: string | null) =>
+        imports
+          .importThread({
+            ...request,
+            workspace: Effect.succeed({
+              worktreePath: "/tree",
+              branch: null,
+              undo: Effect.succeed(kept),
+            }),
+          })
+          .pipe(
+            Effect.flip,
+            Effect.map((error) => error.message),
+          );
+      assert.equal(yield* failWith(null), "The thread could not be imported.");
+      assert.equal(
+        yield* failWith("/tree"),
+        "The thread could not be imported. The folder made for it could not be removed and is still at /tree.",
+      );
+    }).pipe(Effect.provide(layerFor(dispatched)));
+  }),
+);
+
 it.effect("a continuation failure still confirms the imported thread", () =>
   Effect.gen(function* () {
     const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
@@ -210,7 +244,7 @@ it.effect("a handoff refused for a missing provider stays refused; a new one lan
     const installed = yield* Ref.make<ReadonlyArray<ProviderInstanceId>>([]);
     const prepared = yield* Ref.make(0);
     const workspace = Ref.update(prepared, (count) => count + 1).pipe(
-      Effect.as({ worktreePath: "/worktree", branch: null, undo: Effect.void }),
+      Effect.as({ worktreePath: "/worktree", branch: null, undo: Effect.succeed(null) }),
     );
     yield* Effect.gen(function* () {
       const imports = yield* ThreadImportService.ThreadImportService;
@@ -248,7 +282,11 @@ it.effect("a handoff refused for a missing provider stays refused; a new one lan
 it.effect("an unusable upload refuses only its own request, a failed checkout the handoff", () =>
   Effect.gen(function* () {
     const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
-    const workspace = Effect.succeed({ worktreePath: "/tree", branch: null, undo: Effect.void });
+    const workspace = Effect.succeed({
+      worktreePath: "/tree",
+      branch: null,
+      undo: Effect.succeed(null),
+    });
     yield* Effect.gen(function* () {
       const imports = yield* ThreadImportService.ThreadImportService;
       const lost = yield* imports
@@ -287,7 +325,7 @@ it.effect("a retry that cannot look up the thread makes no second checkout for i
     const readable = yield* Ref.make(true);
     const prepared = yield* Ref.make(0);
     const workspace = Ref.update(prepared, (count) => count + 1).pipe(
-      Effect.as({ worktreePath: "/worktree", branch: null, undo: Effect.void }),
+      Effect.as({ worktreePath: "/worktree", branch: null, undo: Effect.succeed(null) }),
     );
     const beforeLookup = Ref.get(readable).pipe(
       Effect.flatMap((ok) =>
@@ -354,7 +392,11 @@ it.effect.each([
 ] as const)("a refusal whose id %s holds is not kept, so it refuses nothing for good", ([, held]) =>
   Effect.gen(function* () {
     const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
-    const workspace = Effect.succeed({ worktreePath: "/tree", branch: null, undo: Effect.void });
+    const workspace = Effect.succeed({
+      worktreePath: "/tree",
+      branch: null,
+      undo: Effect.succeed(null),
+    });
     yield* Effect.gen(function* () {
       const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
       const { threadId, commandId } = yield* refusalOfSource;
@@ -393,7 +435,11 @@ it.effect("a refusal still holds for a late import after a restart", () =>
       Layer.fresh,
     );
     const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
-    const workspace = Effect.succeed({ worktreePath: "/tree", branch: null, undo: Effect.void });
+    const workspace = Effect.succeed({
+      worktreePath: "/tree",
+      branch: null,
+      undo: Effect.succeed(null),
+    });
     const importWith = (
       input: Parameters<ThreadImportService.ThreadImportService["Service"]["importThread"]>[0],
     ) =>

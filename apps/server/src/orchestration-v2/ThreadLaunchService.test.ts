@@ -50,6 +50,8 @@ import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -57,13 +59,17 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import type * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as ScheduledTasks from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as TextGenerators from "../textGeneration/TextGenerators.ts";
 import { ClaudeProviderCapabilitiesV2 } from "./Adapters/ClaudeAdapterV2.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -4490,14 +4496,86 @@ it.effect("tells the thread when its worktree branch could not be renamed", () =
   }),
 );
 
-it.effect("starts the agent on the temporary branch when branch naming hangs", () =>
+const namingProviderId = ProviderInstanceId.make("codex");
+
+/** The real text generation service and update gate over a provider whose CLI never answers. */
+const hangingTextGeneration = (started: Deferred.Deferred<void>) => {
+  const provider = {
+    instanceId: namingProviderId,
+    snapshot: {
+      getSnapshot: Effect.succeed({
+        instanceId: namingProviderId,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-11-07T00:00:00.000Z",
+        models: [],
+        slashCommands: [],
+        skills: [],
+      }),
+    },
+    textGeneration: TextGenerationOperations.fromRunner("Hanging", () =>
+      Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+    ),
+  } as unknown as ProviderInstance;
+  return Layer.effect(TextGeneration.TextGeneration, TextGeneration.make).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          listInstances: Effect.succeed([provider]),
+          getInstance: () => Effect.succeed(provider),
+        }),
+        Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+          resolveLink: () => Effect.die("unused"),
+        }),
+        Layer.mock(TextGenerators.TextGenerators)({ runner: () => Effect.undefined }),
+        ServerSettings.layerTest({ textGenerationFallback: "any" }),
+      ),
+    ),
+  );
+};
+
+it.effect.each([
+  { label: "the provider never answers", updating: false },
+  { label: "the provider's CLI is being updated", updating: true },
+])("starts the agent on the temporary branch when $label", ({ updating }) =>
   Effect.gen(function* () {
-    const branchNameStarted = yield* Deferred.make<void>();
-    const harness = makeHarness({
-      // A rate-limited provider retries until the CLI's own timeout, minutes later.
-      generateBranchName: () =>
-        Deferred.succeed(branchNameStarted, undefined).pipe(Effect.andThen(Effect.never)),
+    const waiting = yield* Deferred.make<void>();
+    const gate = ProviderInstallationGate.make({
+      isInstalling: () => Effect.succeed(false),
+      hold: () => Effect.void,
     });
+    if (updating) {
+      const installing = yield* Deferred.make<void>();
+      yield* gate
+        .update(
+          [namingProviderId],
+          Deferred.succeed(installing, undefined).pipe(Effect.andThen(Effect.never)),
+        )
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(installing);
+    }
+    const layerTextGeneration = hangingTextGeneration(waiting).pipe(
+      Layer.provide(
+        Layer.succeed(
+          ProviderInstallationGate.ProviderInstallationGate,
+          ProviderInstallationGate.ProviderInstallationGate.of({
+            ...gate,
+            execute: (instanceId, effect) =>
+              (updating ? Deferred.succeed(waiting, undefined) : Effect.void).pipe(
+                Effect.andThen(gate.execute(instanceId, effect)),
+              ),
+          }),
+        ),
+      ),
+    );
+    const textGeneration = yield* TextGeneration.TextGeneration.pipe(
+      Effect.provide(layerTextGeneration),
+    );
+    const harness = makeHarness({ generateBranchName: textGeneration.generateBranchName });
     yield* Effect.gen(function* () {
       const launches = yield* ThreadLaunch.ThreadLaunchService;
       const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
@@ -4510,7 +4588,7 @@ it.effect("starts the agent on the temporary branch when branch naming hangs", (
           workspace: { type: "worktree", baseRef: "main" },
         }),
       );
-      yield* Deferred.await(branchNameStarted);
+      yield* Deferred.await(waiting);
       yield* TestClock.adjust("20 seconds");
       yield* tracker.stream({ threadId: launched.threadId }).pipe(
         Stream.filter((snapshot) => snapshot?.phase === "done"),
@@ -4524,7 +4602,7 @@ it.effect("starts the agent on the temporary branch when branch naming hangs", (
         `stays ${projection.thread.branch}. Text generation failed in generateBranchName: Timed out after 20 seconds.`,
       );
     }).pipe(Effect.provide(harness.layer));
-  }),
+  }).pipe(Effect.scoped),
 );
 
 it.effect("reports submodule downloads as their own setup step", () =>

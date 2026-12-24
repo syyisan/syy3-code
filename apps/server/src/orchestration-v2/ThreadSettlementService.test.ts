@@ -43,6 +43,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock } from "effect/testing";
 
+import * as EventSink from "./EventSink.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -877,10 +878,11 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
       },
     }),
     Layer.mock(Orchestrator.OrchestratorV2)({
-      streamReactorEvents: () =>
+      streamReactorEvents: EventSink.reactorEventsOf(() =>
         Stream.fromPubSub(domainEvents).pipe(
           Stream.tap((event) => Queue.offer(observedEvents, event.id)),
         ),
+      ),
       dispatch,
     }),
     Layer.mock(TerminalManager.TerminalManager)({

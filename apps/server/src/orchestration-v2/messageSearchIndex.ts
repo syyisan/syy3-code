@@ -159,7 +159,6 @@ const decodeSearchText = (base: string) => {
   let scanDestination: ReturnType<typeof markdownLinkDestinationScanner> | undefined;
   let nextLf = -2;
   let nextCr = -2;
-  let changed = false;
   let driveEnd = 0;
   let sliceStart = 0;
 
@@ -185,7 +184,6 @@ const decodeSearchText = (base: string) => {
       if (literal.replacement !== undefined) {
         flushRaw(i);
         tokens.push(literal.replacement);
-        changed = true;
         sliceStart = literal.end;
       }
       i = literal.end;
@@ -202,7 +200,6 @@ const decodeSearchText = (base: string) => {
       if (escape) {
         flushRaw(i);
         tokens.push(escape[1] ?? (escape[2] === "1" ? "[" : "]"));
-        changed = true;
         i = ESCAPE.lastIndex;
         sliceStart = i;
         continue;
@@ -293,7 +290,7 @@ const decodeSearchText = (base: string) => {
 
   flushRaw(base.length);
   const plain = tokens.join("");
-  return { plain, stored: changed ? plain : null };
+  return { plain, stored: plain === base ? null : plain };
 };
 
 /**
@@ -357,8 +354,8 @@ const indexedText = Effect.fn("MessageSearchIndex.indexedText")(function* (
     : (row: string) => indexedMessageText(sql, `${row}.payload_json`);
 });
 
-const CJK_WORD = new RegExp(`^[${CJK_LETTERS}]{2,}$`);
-const CJK_RUNS = new RegExp(`[${CJK_LETTERS}]{2,}`, "g");
+const CJK_WORD = new RegExp(`^[${CJK_LETTERS}]{2,}$`, "u");
+const CJK_RUNS = new RegExp(`[${CJK_LETTERS}]{2,}`, "gu");
 // Decomposed Hangul starts at U+1100; nothing below it is or composes to a CJK letter.
 const MAY_HOLD_CJK = /[\u1100-\uffff]/;
 
@@ -376,12 +373,20 @@ const cjkSearchPairs = (text: string): string | null => {
   const pairs: string[] = [];
   // The regex skips non-CJK text natively; only letters inside a run are read one by one.
   for (const [run] of text.normalize("NFC").matchAll(CJK_RUNS)) {
-    for (let i = 1; i < run.length; i += 1) {
-      const key = (run.charCodeAt(i - 1) << 16) | run.charCodeAt(i);
+    let previous = run.codePointAt(0)!;
+    let start = 0;
+    let at = previous > 0xffff ? 2 : 1;
+    while (at < run.length) {
+      const letter = run.codePointAt(at)!;
+      const end = at + (letter > 0xffff ? 2 : 1);
+      const key = previous * 0x200000 + letter;
       if (!seen.has(key)) {
         seen.add(key);
-        pairs.push(run.slice(i - 1, i + 1));
+        pairs.push(run.slice(start, end));
       }
+      previous = letter;
+      start = at;
+      at = end;
     }
   }
   return pairs.length === 0 ? null : pairs.join(" ");
@@ -706,8 +711,9 @@ export const refreshMessageSearchPage = Effect.fn("MessageSearchIndex.refreshPag
         break;
       }
     }
-    // Only these marks, which JSON keeps as they are, make a text read differently. The rest is
-    // skipped without parsing its JSON, unless it stores a search text to clear.
+    // Only these marks, which JSON keeps as they are, make a text read differently, and only Han
+    // letters outside the Basic Multilingual Plane, whose UTF-8 starts with F0, add pairs. The rest
+    // is skipped without parsing its JSON, unless it stores a search text to clear.
     const rows = yield* sql<{
       readonly rowid: number;
       readonly payload_json: string;
@@ -725,6 +731,10 @@ export const refreshMessageSearchPage = Effect.fn("MessageSearchIndex.refreshPag
           OR instr(payload_json, '](') > 0
           OR instr(payload_json, ${"\\\\"}) > 0
           OR instr(payload_json, '&#9') > 0
+          OR (
+            instr(CAST(payload_json AS BLOB), x'f0') > 0
+            AND payload_json GLOB ${"*[\u{20000}-\u{3fffd}]*"}
+          )
         )
         AND json_valid(payload_json)
         AND json_type(payload_json, '$.text') = 'text'

@@ -138,10 +138,11 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
     remove: () => Effect.die("Unexpected environment removal"),
     removeRoute: () => Effect.die("Unexpected route removal"),
     reorderRoutes: () => Effect.die("Unexpected route reorder"),
-    setLabel: () => Effect.die("Unexpected label update"),
+    followServerLabel: () => Effect.succeedNone,
     removeRelayEnvironments: () => Effect.die("Unexpected environment removal"),
     retryNow: () => Effect.void,
     setEnabled: () => Effect.die("Unexpected environment toggle"),
+    setPinned: () => Effect.die("Unexpected environment pin"),
     setCompatibility: () => Effect.die("Unexpected compatibility update"),
     state: () => SubscriptionRef.get(supervisor.state),
     stateChanges: () => SubscriptionRef.changes(supervisor.state),
@@ -235,6 +236,7 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
     subscriptions,
     olderLoads,
     entries: environmentRegistry.entries,
+    replaceSession: SubscriptionRef.set(supervisor.session, Option.some({ ...session })),
     loadEarlier: () => historyController.loadEarlier(TARGET.environmentId, THREAD_ID),
     counts: () => ({ httpLoads, diskLoads, opened, active }),
   };
@@ -311,6 +313,40 @@ describe("createEnvironmentThreadStateAtoms", () => {
       yield* SubscriptionRef.set(h.entries, new Map());
 
       yield* observeState(h.registry, h.stateAtom, (state) => Option.isNone(state.data));
+      unmount();
+    }),
+  );
+
+  it.effect("reloads a re-imported thread deleted while its view stays open", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({
+        socketSnapshot: false,
+        snapshot: { ...SNAPSHOT, snapshotSequence: 9 },
+      });
+      const unmount = h.registry.mount(h.stateAtom);
+      const first = yield* Queue.take(h.subscriptions);
+      yield* Queue.offer(first.events, { kind: "snapshot", ...SNAPSHOT });
+      yield* Queue.offer(first.events, { kind: "synchronized" });
+      yield* observeState(h.registry, h.stateAtom, (state) => state.status === "live");
+      yield* Queue.offer(first.events, {
+        kind: "event",
+        sequence: 8,
+        event: {
+          id: EventId.make("delete-open-thread"),
+          type: "thread.deleted",
+          threadId: THREAD_ID,
+          occurredAt: THREAD.thread.updatedAt,
+          payload: { ...THREAD.thread, deletedAt: THREAD.thread.updatedAt },
+        },
+      });
+      yield* observeState(h.registry, h.stateAtom, (state) => state.status === "deleted");
+
+      yield* h.replaceSession;
+      const next = yield* Queue.take(h.subscriptions);
+      expect(h.counts().httpLoads).toBe(1);
+      yield* Queue.offer(next.events, { kind: "synchronized" });
+      yield* observeState(h.registry, h.stateAtom, (state) => state.status === "live");
+      expect(currentThread(h.registry, h.stateAtom)).toEqual(THREAD);
       unmount();
     }),
   );

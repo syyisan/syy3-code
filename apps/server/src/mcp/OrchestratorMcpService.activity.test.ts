@@ -1364,7 +1364,7 @@ it("requestSecret saves a pasted value to a file without opening a card", async 
               saved.push({
                 requestNamespace: input.requestNamespace,
                 requestKey: input.requestKey,
-                value: input.value,
+                value: "value" in input ? input.value : "",
               });
               return file;
             }),

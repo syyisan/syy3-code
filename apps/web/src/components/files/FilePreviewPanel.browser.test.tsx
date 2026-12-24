@@ -1970,6 +1970,39 @@ it("selects only the rendered Markdown file on Cmd/Ctrl+A with a non-Latin layou
 });
 
 describe("rendered Markdown footnotes across chunks", () => {
+  it("shows a note as text at the end when the file cites too much to share footnotes", async () => {
+    using _settings = setup();
+    using _style = withAppCss();
+    const cited = Array.from({ length: 1_000 }, () => "word[^a] ".repeat(20).trimEnd());
+    const uncited = Array.from({ length: 400 }, () => "Plain words. ".repeat(20).trimEnd());
+    const task = "    - [ ] Note task";
+    const markdown = [...cited, ...uncited, "[^a]: The note body.", task].join("\n\n");
+    const split = splitMarkdown(markdown);
+    expect(split.footnotes).toBeUndefined();
+    const onTaskListChange = vi.fn();
+    await using screen = await render(
+      sized(
+        <ChunkedMarkdown
+          chunks={split.chunks.slice(-1)}
+          definitions={split.definitions}
+          plainFootnotes={split.plainFootnotes}
+          cwd="/workspace"
+          relativePath="cited.md"
+          threadRef={threadRef}
+          workspaceMutationId={null}
+          onTaskListChange={onTaskListChange}
+        />,
+      ),
+    );
+    const checkbox = screen.getByRole("checkbox");
+    await expect.element(screen.getByText("[^a]: The note body.")).toBeInTheDocument();
+    await checkbox.click();
+    expect(onTaskListChange).toHaveBeenCalledExactlyOnceWith({
+      markerOffset: markdown.indexOf("[ ] Note task"),
+      checked: true,
+    });
+  });
+
   it("renders cross-chunk footnotes with document-wide numbering and one footnotes section", async () => {
     using _settings = setup();
     using _style = withAppCss();

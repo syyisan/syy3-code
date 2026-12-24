@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - FileSystem has no lookup of the temporary folder.
+import * as NodeOS from "node:os";
+
 import type { AssetResource } from "@t3tools/contracts";
 import {
   AssetAttachmentNotFoundError,
@@ -62,8 +65,10 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import {
   absolutePathLeadsToForeignShare,
   leadsToForeignShare,
+  workspacePathLeadsToForeignShare,
 } from "../workspace/foreignShareLinks.ts";
 import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
+import { realPathWithinRoots } from "../workspace/pathWithinRoots.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import { extractIcnsPng } from "./icns.ts";
@@ -454,6 +459,39 @@ const readImageDimensionsFromHeader = (filePath: string) =>
     Effect.orElseSucceed((): ImageDimensions | null => null),
   );
 
+/**
+ * Whether a link sends an absolute path onto a share it may not reach. Only a thread's own folder,
+ * which the server recorded, may be a link onto one: a draft's `cwd` comes from the client.
+ */
+const mediaPathLeadsToForeignShare = Effect.fnUntraced(function* (input: {
+  readonly requestedPath: string;
+  readonly workspaceRoot: string | undefined;
+  readonly resource: AssetResource;
+}) {
+  if (!(yield* absolutePathLeadsToForeignShare(input.requestedPath, input.workspaceRoot))) {
+    return false;
+  }
+  if (
+    input.resource._tag !== "media-file" ||
+    input.workspaceRoot === undefined ||
+    isNetworkPath(input.workspaceRoot)
+  ) {
+    return true;
+  }
+  const path = yield* Path.Path;
+  const workspaceRoot = path.resolve(input.workspaceRoot);
+  const target = path.resolve(input.requestedPath);
+  if (!isWithinRoot(path, target, workspaceRoot)) return true;
+  const canonicalRoot = yield* canonicalPath(workspaceRoot).pipe(Effect.option);
+  return Option.isNone(canonicalRoot)
+    ? true
+    : yield* workspacePathLeadsToForeignShare({
+        target,
+        workspaceRoot,
+        canonicalRoot: canonicalRoot.value,
+      });
+});
+
 const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMediaFileAsset")(
   function* (input: {
     readonly requestedPath: string;
@@ -472,8 +510,7 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
       (isNetworkPath(input.requestedPath) &&
         (input.workspaceRoot === undefined ||
           !isWithinRoot(path, requestedPath, path.resolve(input.workspaceRoot)))) ||
-      (input.expectedCanonicalPath === undefined &&
-        (yield* absolutePathLeadsToForeignShare(input.requestedPath, input.workspaceRoot)))
+      (input.expectedCanonicalPath === undefined && (yield* mediaPathLeadsToForeignShare(input)))
     ) {
       return yield* new AssetWorkspaceAssetNotFoundError({
         resource: input.resource,
@@ -543,6 +580,48 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
       imageDimensions: opened.dimensions,
     };
   },
+);
+
+/**
+ * The pixel size of an image a finished message or tool call names, or null. Nobody asked to see
+ * the image yet, so beyond what `issueAssetUrl` refuses a client, it touches nothing outside the
+ * thread's folder and the temporary folders.
+ */
+export const readLocalImageDimensions = Effect.fn("AssetAccess.readLocalImageDimensions")(
+  function* (input: {
+    readonly threadId: ThreadId;
+    readonly path: string;
+    readonly workspaceRoot: string;
+  }) {
+    const path = yield* Path.Path;
+    const requestedPath = expandHomePath(
+      yield* toHostDrivePath(input.path),
+      yield* HostProcess.HomeDirectory,
+    );
+    if (
+      !path.isAbsolute(requestedPath) ||
+      !HEADER_IMAGE_EXTENSIONS.has(path.extname(requestedPath).toLowerCase())
+    ) {
+      return null;
+    }
+    const roots = [input.workspaceRoot, NodeOS.tmpdir()];
+    if ((yield* HostProcess.Platform) !== "win32") roots.push("/tmp");
+    const inside = yield* Effect.promise(() =>
+      realPathWithinRoots({ path, target: requestedPath, roots }),
+    );
+    if (inside === null) return null;
+    const finalized = yield* finalizeAbsoluteMediaFileAsset({
+      requestedPath: inside,
+      // Refuses a file swapped for a link since the check, before opening it.
+      expectedCanonicalPath: inside,
+      // As for a client's request, the project root only vouches for a network path.
+      workspaceRoot: isNetworkPath(input.path) ? input.workspaceRoot : undefined,
+      resource: { _tag: "media-file", threadId: input.threadId, path: input.path },
+      expiresAt: 0,
+    });
+    return finalized.imageDimensions;
+  },
+  Effect.orElseSucceed(() => null),
 );
 
 const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileAsset")(

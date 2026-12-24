@@ -11,11 +11,13 @@ import {
 
 import {
   terminalPromptNavigationData,
+  terminalSelectionLineRange,
   writeTerminalOutputUpdate,
 } from "../../components/ThreadTerminalDrawer";
 import { GHOSTTY_CELL_WIDE, GhosttyTerminalCore, ghosttyCellText } from "./core";
-import { loadGhosttyRuntime } from "./runtime";
+import { GhosttyRuntime } from "./runtime";
 import { terminalNavigationShortcutData } from "../../keybindings";
+import { trackKeyboardLayout } from "../../keyboardLayout";
 
 vi.mock("./vendor/ghostty-vt.wasm?url", async () => ({
   default: (await import("./vendor/ghostty-vt.wasm?inline")).default,
@@ -173,7 +175,8 @@ describe("GhosttyTerminalCore snapshots", () => {
     { code: "", key: "Backspace", expected: "\x7f" },
     { code: "Unidentified", key: "Backspace", expected: "\x7f" },
     { code: "Backspace", key: "Backspace", expected: "\x7f" },
-    { code: "Delete", key: "Backspace", expected: "\x1b[3~" },
+    { code: "CapsLock", key: "Escape", expected: "\x1b" },
+    { code: "Escape", key: "CapsLock", expected: "" },
     { code: "", key: "a", expected: "a" },
     { code: "Backquote", key: "`", ctrlKey: true, expected: "\x00" },
     { mode: "\x1b[>1u", code: "Backquote", key: "`", ctrlKey: true, expected: "\x1b[96;5u" },
@@ -273,9 +276,144 @@ describe("GhosttyTerminalCore snapshots", () => {
     expect(core.encodeKey({ ...option, code: "KeyA", key: "Å", shiftKey: true })).toBe("Å");
   });
 
-  it("preserves styles, wide cells, and selection after shared memory grows", async () => {
+  it("numbers only the rows of a selection that hold text, counting soft-wrapped rows", async () => {
     const core = await createCore();
-    const runtime = await loadGhosttyRuntime();
+    core.write("top\r\n\r\nalpha\r\nabcdefghijklmnopq\r\n\r\nend");
+    // Screen rows 1 to 5: a blank row, alpha, a line wrapped over rows 3 and 4, a blank row.
+    core.setSelection({ x: 0, y: 1, tag: 2 }, { x: 5, y: 5, tag: 2 });
+    expect(terminalSelectionLineRange(1, core.selectionText({ unwrap: false }))).toEqual({
+      lineStart: 3,
+      lineEnd: 5,
+    });
+  });
+
+  it("formats wrapped Unicode selections without a sizing pass", async () => {
+    const core = await createCore();
+    core.write("abcdefghijkl日本\r\nlast");
+    core.selectAll();
+    const runtime = core["runtime"];
+    using call = vi.spyOn(runtime, "call");
+    expect(core.selectionText()).toBe("abcdefghijkl日本\nlast");
+    expect(core.selectionText({ unwrap: false })).toBe("abcdefghijkl\n日本\nlast");
+    expect(
+      call.mock.calls.filter(([name]) => name.startsWith("ghostty_formatter_format")),
+    ).toHaveLength(2);
+    core.clearSelection();
+    expect(core.selectionText()).toBe("");
+  });
+
+  it("formats scrollback across buffer growth and release", async () => {
+    const core = await createCore();
+    const log = "日本 👋\r\n".repeat(1_200) + "end";
+    core.write(log);
+    const runtime = core["runtime"];
+    core.selectAll();
+    expect(core.selectionText()).toBe(log.replaceAll("\r\n", "\n"));
+    runtime.memory.grow(1);
+    expect(core.selectionText()).toBe(log.replaceAll("\r\n", "\n"));
+    core.clearSelection();
+    core.setSelection({ x: 0, y: 2 }, { x: 2, y: 2 });
+    expect(core.selectionText()).toBe("end");
+  });
+
+  it("reports the current selection range across repeated queries", async () => {
+    const core = await createCore();
+    core.write("abc\r\ndef");
+    core.setSelection({ x: 0, y: 0 }, { x: 2, y: 0 });
+    expect(core.selectionRange()).toMatchObject({ start: { x: 0, y: 0 }, end: { x: 2, y: 0 } });
+    core.setSelection({ x: 1, y: 1 }, { x: 2, y: 1 });
+    expect(core.selectionRange()).toMatchObject({ start: { x: 1, y: 1 }, end: { x: 2, y: 1 } });
+    core.clearSelection();
+    expect(core.selectionRange()).toBeNull();
+  });
+
+  it("maps points between viewport and screen across repeated conversions", async () => {
+    const core = await createCore();
+    core.write("a\r\nb\r\nc\r\nd\r\ne");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(core.viewportPointToScreen(1, 0)).toEqual({ x: 1, y: 2 });
+      expect(core.screenPointToViewport(3, 4)).toEqual({ x: 3, y: 2 });
+    }
+  });
+
+  it("encodes Kitty keys with the keyboard layout active at keypress time", async () => {
+    let layout = new Map([["KeyQ", "q"]]);
+    const keyboard = Object.assign(new EventTarget(), {
+      getLayoutMap: () => Promise.resolve(layout),
+    });
+    using _tracking = { [Symbol.dispose]: trackKeyboardLayout(keyboard, new EventTarget()) };
+    await keyboard.getLayoutMap();
+    const core = await createCore();
+    core.write("\x1b[>1u");
+    const event = {
+      code: "KeyQ",
+      key: "й",
+      repeat: false,
+      shiftKey: false,
+      ctrlKey: true,
+      altKey: false,
+      metaKey: false,
+      isComposing: false,
+      getModifierState: () => false,
+    } as unknown as KeyboardEvent;
+
+    expect(core.encodeKey(event)).toBe("\x1b[113;5u");
+    layout = new Map([["KeyQ", "й"]]);
+    keyboard.dispatchEvent(new Event("layoutchange"));
+    await keyboard.getLayoutMap();
+    expect(core.encodeKey(event)).toBe("\x1b[1081;5u");
+  });
+
+  it("keeps the last keyboard layout when a focus refresh fails", async () => {
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    let layout: Promise<Map<string, string>> = Promise.resolve(new Map([["KeyZ", "z"]]));
+    const keyboard = { getLayoutMap: () => layout };
+    const focusTarget = new EventTarget();
+    using _tracking = { [Symbol.dispose]: trackKeyboardLayout(keyboard, focusTarget) };
+    await layout;
+    const core = await createCore();
+    core.write("\x1b[>8u");
+    layout = Promise.reject(new Error("Permission denied"));
+    focusTarget.dispatchEvent(new Event("focus"));
+    await layout.catch(() => undefined);
+    const optionZ = {
+      code: "KeyZ",
+      key: "Ω",
+      repeat: false,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: true,
+      metaKey: false,
+      isComposing: false,
+      getModifierState: () => false,
+    } as unknown as KeyboardEvent;
+
+    expect(core.encodeKey(optionZ)).toBe("\x1b[122;3u");
+  });
+
+  it("encodes key releases only while Kitty report-event-types is on", async () => {
+    const core = await createCore();
+    const keyA = {
+      code: "KeyA",
+      key: "a",
+      repeat: false,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      isComposing: false,
+      getModifierState: () => false,
+    } as unknown as KeyboardEvent;
+
+    core.write("\x1b[>1u");
+    expect(core.encodeKey(keyA, "release")).toBe("");
+    core.write("\x1b[=3;1u");
+    expect(core.encodeKey(keyA, "release")).toBe("\x1b[97;1:3u");
+  });
+
+  it("preserves styles, wide cells, and selection after WebAssembly memory grows", async () => {
+    const core = await createCore();
+    const runtime = core["runtime"];
     const grapheme = `e${"\u0301".repeat(64)}`;
     core.write(`\x1b[1;3;4;8;9;53;38;2;123;45;67;48;2;9;8;7m${grapheme}\x1b[0m界🙂`);
     const cells = core.snapshot().rowData[0]!.cells;
@@ -314,6 +452,126 @@ describe("GhosttyTerminalCore snapshots", () => {
       underline: false,
       selected: false,
     });
+  });
+
+  it("reads unstyled cells in bulk and decodes only styled, wide, erased and selected cells", async () => {
+    const { fn } = GhosttyRuntime.prototype;
+    let decodedCells = 0;
+    using _fn = vi.spyOn(GhosttyRuntime.prototype, "fn").mockImplementation(function (
+      this: GhosttyRuntime,
+      name,
+    ) {
+      const call = fn.call(this, name);
+      if (name !== "ghostty_render_state_row_cells_get_multi") return call;
+      return (...args) => {
+        decodedCells += 1;
+        return call(...args);
+      };
+    });
+    const core = await createCore();
+    core.write("a b\r\n\x1b[31mR\x1b[0m界x\r\n\x1b[44m\x1b[K");
+
+    const [plain, mixed, erased] = core.snapshot().rowData;
+    // R, 界 and its spacer tail, plus one decode for the 12 erased blue cells.
+    expect(decodedCells).toBe(4);
+    expect(plain!.text).toBe("a b");
+    expect(plain!.cells.slice(0, 4).map(({ text }) => text)).toEqual(["a", " ", "b", ""]);
+    expect(plain!.cells[3]).toEqual({
+      text: "",
+      wide: 0,
+      foreground: { r: 255, g: 255, b: 255 },
+      background: { r: 0, g: 0, b: 0 },
+      bold: false,
+      italic: false,
+      invisible: false,
+      strikethrough: false,
+      overline: false,
+      underline: false,
+      selected: false,
+    });
+    expect(mixed!.cells.slice(0, 4).map(({ text, wide }) => ({ text, wide }))).toEqual([
+      { text: "R", wide: 0 },
+      { text: "界", wide: 0 },
+      { text: "", wide: GHOSTTY_CELL_WIDE.spacerTail },
+      { text: "x", wide: 0 },
+    ]);
+    expect(mixed!.cells[0]!.foreground).not.toEqual(mixed!.cells[3]!.foreground);
+    expect(new Set(erased!.cells.map(({ background }) => JSON.stringify(background))).size).toBe(1);
+    expect(erased!.cells[0]!.background).not.toEqual({ r: 0, g: 0, b: 0 });
+
+    decodedCells = 0;
+    core.setSelection({ x: 0, y: 0 }, { x: 1, y: 0 });
+    const selected = core.snapshot().rowData[0]!;
+    // The selection redraws every row; only the selected one goes through the iterator.
+    expect(decodedCells).toBe(12 + 4);
+    expect(selected.cells.slice(0, 3).map((cell) => cell.selected)).toEqual([true, true, false]);
+  });
+
+  it("decodes each styled ASCII run once and matches the per-cell iterator", async () => {
+    const { fn } = GhosttyRuntime.prototype;
+    let decodedCells = 0;
+    using _fn = vi.spyOn(GhosttyRuntime.prototype, "fn").mockImplementation(function (
+      this: GhosttyRuntime,
+      name,
+    ) {
+      const call = fn.call(this, name);
+      if (name !== "ghostty_render_state_row_cells_get_multi") return call;
+      return (...args) => {
+        decodedCells += 1;
+        return call(...args);
+      };
+    });
+    const core = await createCore();
+    core.write(
+      "\x1b[1;38;5;196mabcd\x1b[4;58;2;1;2;3;38;2;9;8;7mefgh\x1b[0;44m\x1b[K\x1b[0m\r\n" +
+        "\x1b[2;3;7;48;5;4mxy界z\x1b[0m e\u0301\x1b[2;3;7;48;5;4mw\r\n" +
+        "\x1b[9;53;8mst\x1b[0mu\x1b[9;53;8mvw\x1b[44m\x1b[K\x1b[0m",
+    );
+
+    const fast = core.snapshot().rowData.map((row) => ({ ...row, cells: [...row.cells] }));
+    // abcd/efgh/erased: 3. xy, 界 + tail, z, é, w: 6. st, vw, erased: 3. Plain cells stay in bulk.
+    expect(decodedCells, "decodes once per style run").toBe(12);
+    expect(fast.map((row) => row.text)).toEqual(["abcdefgh", "xy界 z e\u0301w", "stuvw"]);
+
+    core.selectAll();
+    const iterated = core.snapshot().rowData;
+    expect(fast).toEqual(
+      iterated.map((row) => ({
+        ...row,
+        cells: row.cells.map((cell) => ({ ...cell, selected: false })),
+      })),
+    );
+  });
+
+  it("rebuilds the grid to the new shape when the terminal grows and shrinks", async () => {
+    const core = await createCore();
+    core.write("ab\r\ncd");
+    const shape = () => {
+      const { rowData } = core.snapshot();
+      return { rows: rowData.length, cols: [...new Set(rowData.map((row) => row.cells.length))] };
+    };
+    expect(shape()).toEqual({ rows: 3, cols: [12] });
+    core.resize(20, 6, 8, 16);
+    expect(shape()).toEqual({ rows: 6, cols: [20] });
+    core.resize(5, 2, 8, 16);
+    expect(shape()).toEqual({ rows: 2, cols: [5] });
+    expect(core.snapshot().rowData.map((row) => row.text)).toEqual(["ab", "cd"]);
+  });
+
+  it("reads SGR 58 underline colors from RGB and palette indexes", async () => {
+    const core = await createCore();
+    core.write("\x1b[4;58;2;1;2;3mA\x1b[58;5;196mB\x1b[59mC\x1b[24;58;2;9;9;9mD\x1b[0m");
+    expect(
+      core
+        .snapshot()
+        .rowData[0]!.cells.slice(0, 4)
+        .map(({ text, underline, underlineColor }) => ({ text, underline, underlineColor })),
+    ).toEqual([
+      { text: "A", underline: true, underlineColor: { r: 1, g: 2, b: 3 } },
+      { text: "B", underline: true, underlineColor: { r: 255, g: 0, b: 0 } },
+      { text: "C", underline: true, underlineColor: undefined },
+      { text: "D", underline: false, underlineColor: undefined },
+    ]);
   });
 
   it("resolves foreground and background independently without retaining prior cell colors", async () => {
@@ -428,6 +686,24 @@ describe("GhosttyTerminalCore snapshots", () => {
     reference.write(inputs.join(""));
     expect(received).toBe(inputs.join(""));
     expect(reset).not.toHaveBeenCalled();
+    expect(core.snapshot()).toEqual(reference.snapshot());
+  });
+
+  it("batches drawing inside a synchronized frame without extending its deadline across a reopen", async () => {
+    const core = await createCore();
+    const reference = await createCore();
+    const open = "\x1b[?2026h";
+    const draw = "\x1b[1;1H\x1b[2K\x1b[32mhello\x1b[0m";
+    const ended = vi.fn();
+    core.write(open);
+    const mode = vi.spyOn(core, "isSynchronizedOutput");
+    core.write(draw.repeat(10) + "\x1b[?202", ended);
+    expect(mode.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(ended).not.toHaveBeenCalled();
+    core.write("6l" + draw + open, ended);
+    expect(ended).toHaveBeenCalledTimes(1);
+    expect(core.isSynchronizedOutput()).toBe(true);
+    reference.write(open + draw.repeat(10) + "\x1b[?2026l" + draw + open);
     expect(core.snapshot()).toEqual(reference.snapshot());
   });
 
@@ -654,6 +930,35 @@ describe("GhosttyTerminalCore scrollback", () => {
       const scrollbar = core.scrollbarState();
       // max_scrollback is a byte budget in the pinned ABI, not a row count.
       expect(scrollbar!.total - scrollbar!.len).toBeGreaterThan(1_000);
+    } finally {
+      core.dispose();
+    }
+  });
+
+  it("scrolls by each delta and back to the bottom with one reused request", async () => {
+    const core = await GhosttyTerminalCore.create(
+      80,
+      10,
+      8,
+      16,
+      {
+        foreground: { r: 255, g: 255, b: 255 },
+        background: { r: 0, g: 0, b: 0 },
+        cursor: { r: 255, g: 255, b: 255 },
+      },
+      () => {},
+    );
+    try {
+      core.write(Array.from({ length: 100 }, (_, index) => `${index}\r\n`).join(""));
+      const bottom = core.scrollbarState()!.offset;
+      core.scroll(-5);
+      expect(core.scrollbarState()!.offset).toBe(bottom - 5);
+      core.scroll(-3);
+      expect(core.scrollbarState()!.offset).toBe(bottom - 8);
+      core.scrollToBottom();
+      expect(core.scrollbarState()!.offset).toBe(bottom);
+      core.scroll(-2);
+      expect(core.scrollbarState()!.offset).toBe(bottom - 2);
     } finally {
       core.dispose();
     }

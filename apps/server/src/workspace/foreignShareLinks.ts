@@ -54,7 +54,11 @@ export async function findForeignShareLink(input: {
     const linkTarget = written.replace(LOCAL_DEVICE_PREFIX_PATTERN, "");
     const destination = path.resolve(current, linkTarget);
     const trustedRoot = trustedRoots.find((root) => isWithinRoot(path, root, destination));
-    const leavesDisk = isNetworkPath(linkTarget) || NT_PATH_PATTERN.test(linkTarget);
+    // A relative link from a folder on a share stays on that share, so the destination counts too.
+    const leavesDisk =
+      isNetworkPath(linkTarget) ||
+      isNetworkPath(destination.replace(LOCAL_DEVICE_PREFIX_PATTERN, "")) ||
+      NT_PATH_PATTERN.test(linkTarget);
     if (leavesDisk && (trustedRoot === undefined || !isNetworkPath(trustedRoot))) return written;
     links += 1;
     if (links > MAX_LINKS) return written;
@@ -109,5 +113,24 @@ export const absolutePathLeadsToForeignShare = Effect.fnUntraced(function* (
     from: path.parse(absoluteTarget).root,
     target: absoluteTarget,
     trustedRoots: trustedShare === undefined ? [] : [trustedShare],
+  });
+});
+
+/**
+ * `absolutePathLeadsToForeignShare` for a path under a local `workspaceRoot` that may itself be, or
+ * sit below, a link onto a share. Trusts the links down to the root and none below it. The walk
+ * starts at `canonicalRoot`, since Windows resolves a relative link from where it really is.
+ */
+export const workspacePathLeadsToForeignShare = Effect.fnUntraced(function* (input: {
+  readonly target: string;
+  readonly workspaceRoot: string;
+  readonly canonicalRoot: string;
+}) {
+  const path = yield* Path.Path;
+  const relative = path.relative(input.workspaceRoot, input.target);
+  return yield* leadsToForeignShare({
+    from: input.canonicalRoot,
+    target: path.join(input.canonicalRoot, relative),
+    trustedRoots: [input.canonicalRoot],
   });
 });

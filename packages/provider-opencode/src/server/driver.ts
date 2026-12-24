@@ -80,6 +80,7 @@ import {
   makeManualOnlyProviderMaintenanceCapabilities,
   makePackageManagedProviderMaintenanceResolver,
   normalizeCommandPath,
+  readInstallFingerprint,
   resolveProviderMaintenanceCapabilitiesEffect,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import {
@@ -340,6 +341,7 @@ export const OpenCodeDriver: ProviderDriver<
             : resolveProviderMaintenanceCapabilitiesEffect(openCodeUpdateFor(generation.value), {
                 binaryPath: effectiveConfig.binaryPath,
                 env: processEnv,
+                npmCacheDir: pathService.join(host.paths.providerStatusCacheDir, "npm"),
               }),
         ),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -359,7 +361,7 @@ export const OpenCodeDriver: ProviderDriver<
           : runtimeProbe.get,
       ),
     );
-    const resolveMaintenance = (options?: { readonly fresh?: boolean }) =>
+    const resolveMaintenance = (options?: { readonly fresh?: boolean; readonly reuse?: boolean }) =>
       !effectiveConfig.enabled
         ? Effect.succeed(noUpdate)
         : options?.fresh === true
@@ -367,7 +369,7 @@ export const OpenCodeDriver: ProviderDriver<
               Effect.ignore,
               Effect.andThen(cachedMaintenance({ fresh: true })),
             )
-          : cachedMaintenance();
+          : cachedMaintenance(options);
     const openCodeV1Adapter = yield* OpenCodeAdapterV2.OpenCodeAdapterV2Driver.create({
       instanceId,
       displayName,
@@ -688,6 +690,15 @@ export const OpenCodeDriver: ProviderDriver<
           )
         : Effect.void;
 
+    // Avoid starting an idle OpenCode 2 server or the CLI solely to refresh usage. The probe
+    // keeps only 2.x results, so without one this is 1.x, whose usage needs neither.
+    const readUsageWithoutStartingServer = Effect.gen(function* () {
+      const runtime = Option.getOrUndefined(yield* runtimeProbe.lastSuccess);
+      if (runtime?.generation !== "v2" || runtime.version === unsupportedUsageVersion)
+        return yield* legacyUsageLimits;
+      return (yield* openCode2Server.isRunning) ? yield* checkUsageLimits : undefined;
+    });
+
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<OpenCodeSettings>>({
       resolveMaintenance,
@@ -707,17 +718,18 @@ export const OpenCodeDriver: ProviderDriver<
       checkProvider,
       checkUsageLimits,
       recoverUsageOnInterval: true,
-      // Avoid starting an idle OpenCode 2 server solely to refresh usage.
-      refreshUsageOnInterval: Effect.gen(function* () {
-        const runtime = yield* runtimeProbe.lastSuccess;
-        const needsServer =
-          Option.isSome(runtime) &&
-          runtime.value.generation === "v2" &&
-          runtime.value.version !== unsupportedUsageVersion;
-        if (needsServer && !(yield* openCode2Server.isRunning)) return undefined;
-        return yield* checkUsageLimits;
-      }),
-      enrichSnapshot: ({ settings, snapshot, publishSnapshot }) => {
+      refreshUsageOnInterval: readUsageWithoutStartingServer,
+      pollUsage: () => readUsageWithoutStartingServer,
+      // A configured server reports its own version, whatever CLI is on disk.
+      ...(serverUrl.length === 0
+        ? {
+            installFingerprint: readInstallFingerprint(effectiveConfig.binaryPath, processEnv).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, pathService),
+            ),
+          }
+        : {}),
+      enrichSnapshot: ({ settings, snapshot, publishSnapshot, reuseMaintenance }) => {
         let enriched = snapshot;
         let catalog: ReadonlyArray<OpenCode2Model> | undefined;
         // Each publication replaces the whole snapshot, so both sources publish their combination.
@@ -733,7 +745,7 @@ export const OpenCodeDriver: ProviderDriver<
         );
         return Effect.all(
           [
-            resolveMaintenance().pipe(
+            resolveMaintenance({ reuse: reuseMaintenance }).pipe(
               Effect.flatMap((maintenanceCapabilities) =>
                 enrichProviderSnapshotWithVersionAdvisory(snapshot, maintenanceCapabilities, {
                   enableProviderUpdateChecks: settings.enableProviderUpdateChecks,

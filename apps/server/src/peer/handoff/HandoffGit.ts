@@ -21,7 +21,11 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { branchNameFromHeadRef } from "../../vcs/gitRefs.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
-import { removeLinkedWorktree, worktreeIdentity } from "../../vcs/worktreeRemoval.ts";
+import {
+  keptWorktreeNote,
+  removeLinkedWorktree,
+  worktreeIdentity,
+} from "../../vcs/worktreeRemoval.ts";
 
 /** A bundle larger than one upload can carry is refused; push the branch first. */
 export const MAX_HANDOFF_BUNDLE_BYTES = 50 * 1024 * 1024;
@@ -225,8 +229,11 @@ export class HandoffGit extends Context.Service<
         | ReadonlyArray<{ readonly branch: string; readonly commit: string }>
         | undefined;
     }) => Effect.Effect<
-      /** `undo` takes the checkout and the branch change back out, for a caller that fails later. */
-      { readonly branch: string | null; readonly undo: Effect.Effect<void> },
+      /**
+       * `undo` takes the checkout and the branch change back out, for a caller that fails later.
+       * It returns the checkout's path when that had to stay.
+       */
+      { readonly branch: string | null; readonly undo: Effect.Effect<string | null> },
       HandoffGitError
     >;
   }
@@ -2283,12 +2290,15 @@ const make = Effect.gen(function* () {
     const temporaryRefs = [fetched, fetchedStaged, ...(extras.length ? [fetchedBranches] : [])];
     const undo: Array<Effect.Effect<void>> = [];
     let rolledBack = false;
+    let keptWorktree: string | null = null;
     let commonDir: string | null = null;
     // Read when it runs: the steps are pushed as the apply goes.
     const rollback = Effect.suspend(() => {
-      if (rolledBack) return Effect.void;
+      if (rolledBack) return Effect.succeed(keptWorktree);
       rolledBack = true;
-      return Effect.forEach(undo.toReversed(), (step) => step, { discard: true });
+      return Effect.forEach(undo.toReversed(), (step) => step, { discard: true }).pipe(
+        Effect.map(() => keptWorktree),
+      );
     });
     return yield* Effect.gen(function* () {
       const repoRoot = yield* outPath(input.repoRoot, ["rev-parse", "--show-toplevel"]);
@@ -2655,7 +2665,13 @@ const make = Effect.gen(function* () {
                         Effect.logWarning("handoff-git.worktree-kept", {
                           worktreePath: input.worktreePath,
                           cause,
-                        }),
+                        }).pipe(
+                          Effect.andThen(fileSystem.exists(input.worktreePath)),
+                          Effect.orElseSucceed(() => true),
+                          Effect.map((exists) => {
+                            if (exists) keptWorktree = input.worktreePath;
+                          }),
+                        ),
                       ),
                     ),
                   );
@@ -2759,6 +2775,15 @@ const make = Effect.gen(function* () {
           : commonDir === null
             ? rollback
             : repoLocks.withLock(commonDir, rollback),
+      ),
+      Effect.mapError((error) =>
+        keptWorktree === null
+          ? error
+          : new HandoffGitStepError({
+              step: "worktree",
+              detail: `${error.message} ${keptWorktreeNote(keptWorktree)}`,
+              cause: error,
+            }),
       ),
     );
   });

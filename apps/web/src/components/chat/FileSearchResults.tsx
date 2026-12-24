@@ -91,7 +91,7 @@ function MatchedLine(props: { readonly text: string; readonly matcher: RegExp | 
 function FilePath(props: { readonly path: string }) {
   const slash = props.path.lastIndexOf("/");
   return (
-    <span className="min-w-0 truncate">
+    <span data-broadcast-line className="min-w-0 truncate">
       {slash >= 0 ? (
         <span className="text-muted-foreground/70">{props.path.slice(0, slash + 1)}</span>
       ) : null}
@@ -155,7 +155,10 @@ export function FileSearchResults(props: {
                     <span className="text-right text-muted-foreground/45 tabular-nums select-none">
                       {result.line}
                     </span>
-                    <span className="line-clamp-3 break-words whitespace-pre-wrap text-muted-foreground">
+                    <span
+                      data-broadcast-line
+                      className="line-clamp-3 break-words whitespace-pre-wrap text-muted-foreground"
+                    >
                       <MatchedLine text={result.preview ?? ""} matcher={matcher} />
                     </span>
                   </div>

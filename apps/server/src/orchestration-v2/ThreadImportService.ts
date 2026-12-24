@@ -24,6 +24,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { keptWorktreeNote } from "../vcs/worktreeRemoval.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
@@ -36,10 +37,13 @@ const IMPORT_EVENT_PREFIX = "thread-import:v1";
 /** The imported thread's events could not be written. */
 export class ThreadImportWriteError extends Schema.TaggedError<ThreadImportWriteError>()(
   "ThreadImportWriteError",
-  { threadId: ThreadId, cause: Schema.Defect() },
+  { threadId: ThreadId, keptWorktree: Schema.optional(Schema.String), cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return "The thread could not be imported.";
+    const failed = "The thread could not be imported.";
+    return this.keptWorktree === undefined
+      ? failed
+      : `${failed} ${keptWorktreeNote(this.keptWorktree)}`;
   }
 }
 
@@ -97,7 +101,8 @@ export type ThreadImportError =
 export interface ImportedWorkspace {
   readonly worktreePath: string;
   readonly branch: string | null;
-  readonly undo: Effect.Effect<void>;
+  /** Returns the checkout's path when it had to stay. */
+  readonly undo: Effect.Effect<string | null>;
   /** Spends what it was made from (a pending upload), only after the thread is durably written. */
   readonly commit?: Effect.Effect<void>;
 }
@@ -206,6 +211,7 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })));
         let landed = existing;
         let workspace: ImportedWorkspace | undefined;
+        let keptWorktree: string | null = null;
         if (existing === null) {
           const refused = yield* receipts
             .getByCommandId(refusalId(threadId))
@@ -245,6 +251,7 @@ const make = Effect.gen(function* () {
             projectId: input.projectId,
             title: input.title,
             ...(input.group ? { group: input.group } : {}),
+            ...(input.toolOverrides ? { toolOverrides: input.toolOverrides } : {}),
             providerInstanceId: input.modelSelection.instanceId,
             modelSelection: input.modelSelection,
             runtimeMode: input.runtimeMode,
@@ -303,7 +310,13 @@ const make = Effect.gen(function* () {
                 ),
               ),
               // The checkout was made for a thread that now does not exist.
-              Effect.tapError(() => workspace?.undo ?? Effect.void),
+              Effect.tapError(() =>
+                workspace === undefined
+                  ? Effect.void
+                  : Effect.map(workspace.undo, (kept) => {
+                      keptWorktree = kept;
+                    }),
+              ),
               // An interrupt can land after the write committed; the thread then owns the checkout.
               Effect.onInterrupt(() =>
                 threads.getThreadShell(threadId).pipe(
@@ -316,7 +329,14 @@ const make = Effect.gen(function* () {
                   Effect.ignore,
                 ),
               ),
-              Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })),
+              Effect.mapError(
+                (cause) =>
+                  new ThreadImportWriteError({
+                    threadId,
+                    ...(keptWorktree === null ? {} : { keptWorktree }),
+                    cause,
+                  }),
+              ),
             );
         }
         // A retry, or the loser of a race, continues the thread only as the import that made it.

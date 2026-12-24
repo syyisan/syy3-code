@@ -32,6 +32,13 @@ export function threadToolOverridesEqual(
   );
 }
 
+/** The overrides that leave a tool out, without the ones that turn one on. */
+export function onlySwitchedOff(overrides: ThreadToolOverrides): ThreadToolOverrides {
+  const off = (switches: Readonly<Record<string, boolean>> | undefined) =>
+    Object.fromEntries(Object.entries(switches ?? {}).filter(([, on]) => !on));
+  return { mcpServers: off(overrides.mcpServers), skills: off(overrides.skills) };
+}
+
 /**
  * Settings' tools with a thread's overrides applied: the thread wins. A server
  * the settings don't define is skipped; skill names match ignoring case.

@@ -85,6 +85,7 @@ import {
   markPromotedDraftThreadByRef,
   restoreFailedDraftThread,
   checkoutPullRequestUrlToLink,
+  composerDraftHasNonPromptContent,
   composerDraftHasUserContent,
   composerTargetKey,
   type ComposerFileAttachment,
@@ -224,8 +225,9 @@ function leadingModelMention(prompt: string) {
 }
 
 function draftHasNonPromptContent(target: ComposerThreadTarget) {
-  const draft = useComposerDraftStore.getState().getComposerDraft(target);
-  return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
+  return composerDraftHasNonPromptContent(
+    useComposerDraftStore.getState().getComposerDraft(target),
+  );
 }
 
 type PendingThreadRequests = ReturnType<typeof usePendingThreadRequests>;

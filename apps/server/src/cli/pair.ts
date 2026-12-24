@@ -6,9 +6,9 @@ import {
   PortSchema,
 } from "@t3tools/contracts";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
+import { formatPairOutput } from "@t3tools/shared/pairingOutput";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { formatHostForUrl, isWildcardHost } from "@t3tools/shared/hostClassification";
-import { buildPairingAppLink } from "@t3tools/shared/remote";
 import {
   buildTailscaleHttpsBaseUrl,
   DEFAULT_TAILSCALE_SERVE_PORT,
@@ -18,7 +18,6 @@ import {
 } from "@t3tools/tailscale";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
-import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -42,7 +41,6 @@ import {
 import {
   buildPairingUrl,
   isLoopbackHost,
-  renderTerminalQrCode,
   resolveHeadlessConnectionString,
 } from "../startupAccess.ts";
 import { authScopesFlag } from "./authScopes.ts";
@@ -209,27 +207,6 @@ export const resolveTailscaleLocalTarget = (
   }
   return { localPort: state.port };
 };
-
-const formatPairOutput = (input: {
-  readonly serverLabel: string;
-  readonly origin: string;
-  readonly pairingUrl: string;
-  readonly token: string;
-  readonly expiresAt: DateTime.Utc;
-  readonly notes: ReadonlyArray<string>;
-}): string =>
-  [
-    `Pairing with ${input.serverLabel} (${input.origin}).`,
-    "",
-    renderTerminalQrCode(input.pairingUrl),
-    "",
-    `Pairing URL: ${input.pairingUrl}`,
-    `App link: ${buildPairingAppLink(input.pairingUrl)}`,
-    `Token: ${input.token}`,
-    `Expires: ${DateTime.formatIso(input.expiresAt)}`,
-    ...input.notes.flatMap((note) => ["", `Note: ${note}`]),
-    "",
-  ].join("\n");
 
 type EnvironmentProbeResult =
   | { readonly _tag: "descriptor"; readonly descriptor: ExecutionEnvironmentDescriptor }

@@ -158,6 +158,10 @@ const removeFolder = Effect.fn("WorktreeRemoval.removeFolder")(function* (worktr
       };
 }, Effect.scoped);
 
+/** Follows the reason a move failed, when its checkout could not be taken back. */
+export const keptWorktreeNote = (worktreePath: string) =>
+  `The folder made for it could not be removed and is still at ${worktreePath}.`;
+
 /**
  * What tells one worktree from another later made or linked at its path, or null when that cannot
  * be read. Creation times are in it because a file system can reuse a deleted folder's inode.
@@ -167,11 +171,17 @@ export const worktreeIdentity = Effect.fn("WorktreeRemoval.worktreeIdentity")(
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const realPath = yield* fileSystem.realPath(worktreePath);
-    const adminDir = path.resolve(
-      realPath,
-      (yield* fileSystem.readFileString(path.join(realPath, ".git")))
-        .replace(/^gitdir: /, "")
-        .trim(),
+    // git-annex can swap the `.git` file for its symlink after the identity was read.
+    const annexed = yield* annexedAdminDir(realPath);
+    const adminDir = yield* fileSystem.realPath(
+      Option.isSome(annexed)
+        ? annexed.value
+        : path.resolve(
+            realPath,
+            (yield* fileSystem.readFileString(path.join(realPath, ".git")))
+              .replace(/^gitdir: /, "")
+              .trim(),
+          ),
     );
     const folders = yield* Effect.forEach([realPath, adminDir], (folder) =>
       fileSystem

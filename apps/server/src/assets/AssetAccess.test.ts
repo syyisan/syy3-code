@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - tests inject swaps at the native open boundary.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeFSP from "node:fs/promises";
@@ -8,6 +9,7 @@ import {
   AssetCreateUrlInput,
   AssetCreateUrlResult,
   AssetPreviewTypeValidationError,
+  type AssetResource,
   SOURCE_CONTROL_MEDIA_ASSET,
   ThreadId,
   TurnItemId,
@@ -53,6 +55,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     open: vi.fn(actual.open),
     realpath: vi.fn(actual.realpath),
     lstat: vi.fn(actual.lstat),
+    readlink: vi.fn(actual.readlink),
     stat: vi.fn(actual.stat),
   };
 });
@@ -825,6 +828,69 @@ describe("AssetAccess", () => {
       const allowedPath = path.resolve(`${share}/a.png`);
       expect(inspected).toEqual((yield* HostProcess.Platform) === "win32" ? [allowedPath] : []);
       expect(resolved).toEqual([allowedPath]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("follows a link onto a share only when it is the thread's own folder", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const share = "\\\\nas.test\\share\\project";
+      const links: Record<string, string> = {
+        "C:\\work\\project": share,
+        "C:\\work\\other": "\\\\nas.test\\share\\other",
+        [`${share}\\outside`]: "\\\\nas.test\\share\\other",
+      };
+      const resolved: Array<string> = [];
+      const shareFileSystem = FileSystem.FileSystem.of({
+        ...fs,
+        realPath: (target) => {
+          resolved.push(target);
+          return Effect.succeed(target.replace("C:\\work\\project", share));
+        },
+        stat: (target) =>
+          Effect.fail(
+            PlatformError.systemError({
+              _tag: "NotFound",
+              module: "FileSystem",
+              method: "stat",
+              pathOrDescriptor: target,
+            }),
+          ),
+      });
+      const native = yield* Effect.promise(() =>
+        vi.importActual<typeof NodeFSP>("node:fs/promises"),
+      );
+      const lstat = vi.mocked(NodeFSP.lstat).mockImplementation((async (target: string) => ({
+        isSymbolicLink: () => Object.hasOwn(links, target),
+      })) as unknown as typeof NodeFSP.lstat);
+      yield* Effect.addFinalizer(() => Effect.sync(() => lstat.mockImplementation(native.lstat)));
+      const readlink = vi
+        .mocked(NodeFSP.readlink)
+        .mockImplementation((async (target: string) => links[target]) as typeof NodeFSP.readlink);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => readlink.mockImplementation(native.readlink)),
+      );
+
+      const root = "C:\\work\\project";
+      const threadId = ThreadId.make("thread-1");
+      const touched = Effect.fnUntraced(function* (resource: AssetResource) {
+        resolved.length = 0;
+        const error = yield* issueAssetUrl({ resource, workspaceRoot: root }).pipe(
+          Effect.provideService(FileSystem.FileSystem, shareFileSystem),
+          Effect.provide(NodePath.layerWin32),
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.flip,
+        );
+        expect(error._tag).toBe("AssetWorkspaceAssetNotFoundError");
+        return resolved.filter((target) => target !== root);
+      });
+      const inside = `${root}\\a.png`;
+      expect(yield* touched({ _tag: "media-file", threadId, path: inside })).toEqual([inside]);
+      for (const outside of [`${root}\\outside\\a.png`, "C:\\work\\other\\a.png"]) {
+        expect(yield* touched({ _tag: "media-file", threadId, path: outside })).toEqual([]);
+      }
+      // A client names this folder, so it is not trusted.
+      expect(yield* touched({ _tag: "draft-workspace-file", cwd: root, path: inside })).toEqual([]);
     }).pipe(Effect.provide(layerTest)),
   );
 

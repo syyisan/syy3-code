@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { flushSync } from "react-dom";
 
+import { useBroadcastModeEnabled } from "../../hooks/useBroadcastMode";
 import { cn } from "../../lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
@@ -33,7 +34,8 @@ export function RedactedSensitiveText(props: {
   readonly className?: string;
 }) {
   const [visibility, setVisibility] = useState<"hidden" | "hiding" | "revealed">("hidden");
-  const revealed = visibility === "revealed";
+  const broadcasting = useBroadcastModeEnabled();
+  const revealed = visibility === "revealed" && !broadcasting;
   const value = props.value?.trim();
   const redacted = value ? redactedPlaceholder(value) : "";
 
@@ -51,6 +53,7 @@ export function RedactedSensitiveText(props: {
               props.className,
             )}
             onClick={(event) => {
+              if (broadcasting) return setVisibility("hidden");
               if (!revealed) return setVisibility("revealed");
               const button = event.currentTarget;
               flushSync(() => setVisibility("hiding"));
@@ -68,7 +71,7 @@ export function RedactedSensitiveText(props: {
             }}
             aria-label={props.ariaLabel}
           >
-            {visibility === "hidden" ? redacted : value}
+            {visibility === "hidden" || broadcasting ? redacted : value}
           </button>
         }
       />

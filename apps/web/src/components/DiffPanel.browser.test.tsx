@@ -489,6 +489,10 @@ it("lists the new branch's commits after a checkout", async () => {
   let commits = commitList("Commit on dev");
   state.commits = Atom.readable(() => AsyncResult.success(commits));
   await using _screen = await renderPanel(context);
+  await openCommitsMenu();
+  await expect.element(page.getByText("Commit on dev")).toBeVisible();
+  await userEvent.keyboard("{Escape}{Escape}");
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
   const status = state.status as Atom.Writable<AsyncResult.AsyncResult<VcsStatusResult, Error>>;
   commits = commitList("Commit on topic");
   await act(() =>
@@ -503,6 +507,49 @@ it("lists the new branch's commits after a checkout", async () => {
   await openCommitsMenu();
   await expect.element(page.getByText("Commit on topic")).toBeVisible();
   await expect.element(page.getByText("Commit on dev")).not.toBeInTheDocument();
+});
+
+it("shows loading, not the old branch's commits, until the list after a checkout arrives", async () => {
+  using context = setup("origin/orphan");
+  let current: AsyncResult.AsyncResult<ReviewBranchCommitsResult, Error> = AsyncResult.success(
+    commitList("Commit on dev"),
+  );
+  // As an environment query does: cached past its last reader, and a refetch keeps the old value.
+  const source = Atom.make(() => current).pipe(Atom.keepAlive);
+  state.commits = Atom.readable(
+    (get) => get(source),
+    (refresh) => {
+      current = AsyncResult.waiting(current);
+      refresh(source);
+    },
+  ).pipe(Atom.keepAlive);
+  const settle = (next: typeof current) =>
+    act(() => {
+      current = next;
+      context.registry.refresh(source);
+    });
+  await using _screen = await renderPanel(context);
+  await openCommitsMenu();
+  await expect.element(page.getByText("Commit on dev")).toBeVisible();
+  // Opening the submenu rereads the list; let that read settle before the checkout.
+  await settle(AsyncResult.success(commitList("Commit on dev")));
+  await userEvent.keyboard("{Escape}{Escape}");
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  const status = state.status as Atom.Writable<AsyncResult.AsyncResult<VcsStatusResult, Error>>;
+  await act(() =>
+    context.registry.set(
+      status,
+      AsyncResult.success({
+        ...AsyncResult.getOrThrow(context.registry.get(status)),
+        refName: "topic",
+      }),
+    ),
+  );
+  await openCommitsMenu();
+  await expect.element(page.getByText("Loading commits...")).toBeVisible();
+  await expect.element(page.getByText("Commit on dev")).not.toBeInTheDocument();
+  await settle(AsyncResult.success(commitList("Commit on topic")));
+  await expect.element(page.getByText("Commit on topic")).toBeVisible();
 });
 
 it.each([
@@ -524,7 +571,7 @@ it.each([
   await expect.element(page.getByText(hidden, { exact: true })).not.toBeInTheDocument();
 });
 
-it("rereads the commit list with Refresh diff", async () => {
+it("reads the commit list when the scope menu opens, and again after Refresh diff", async () => {
   using context = setup(null);
   let reads = 0;
   state.commits = Atom.readable(() => {
@@ -532,10 +579,20 @@ it("rereads the commit list with Refresh diff", async () => {
     return AsyncResult.success(commitList("Commit on dev"));
   });
   await using _screen = await renderPanel(context);
-  await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
-  const readsBefore = reads;
+  const scope = page.getByRole("button", { name: /^Diff scope:/ });
+  const commitsRow = page.getByRole("menuitem", { name: "Commits" });
+  await expect.element(scope).toBeVisible();
+  expect(reads).toBe(0);
+  await userEvent.click(scope);
+  await expect.element(commitsRow).toBeVisible();
+  const firstReads = reads;
+  expect(firstReads).toBeGreaterThan(0);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(commitsRow).not.toBeInTheDocument();
   await userEvent.click(page.getByRole("button", { name: "Refresh diff" }));
-  await vi.waitFor(() => expect(reads).toBeGreaterThan(readsBefore));
+  await userEvent.click(scope);
+  await expect.element(commitsRow).toBeVisible();
+  expect(reads).toBeGreaterThan(firstReads);
 });
 
 it.each([false, true])(

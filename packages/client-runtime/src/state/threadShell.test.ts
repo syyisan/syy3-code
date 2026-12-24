@@ -1238,6 +1238,39 @@ describe("v2 thread shell lists", () => {
     }
   });
 
+  it("follows recorded opens in a picker list, and still holds through ticks", () => {
+    const harness = makeHarness();
+    const setThread = (thread: OrchestrationV2ThreadShell, sequence: number) =>
+      harness.registry.set(harness.snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        snapshotSequence: sequence,
+        threads: [thread],
+      });
+    const runId = RunId.make("ranked-run");
+    const running: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      latestRunId: runId,
+      activeRunId: runId,
+      status: "running",
+      itemCount: 1,
+      visibleItemCount: 1,
+    };
+    setThread(running, 1);
+    const ranked = quietThreadShellList(harness.threads.visibleThreadShellsAtom);
+    const dispose = harness.registry.mount(ranked);
+    try {
+      const opened = { ...running, opens: { openedAt: 1_000, score: 1, picks: [] } };
+      setThread(opened, 2);
+      expect(harness.registry.get(ranked)[0]?.opens?.openedAt).toBe(1_000);
+      const held = harness.registry.get(ranked);
+      setThread({ ...opened, updatedAt: DateTime.add(v2Now, { seconds: 1 }), itemCount: 2 }, 3);
+      expect(harness.registry.get(ranked)).toBe(held);
+    } finally {
+      dispose();
+      harness.registry.dispose();
+    }
+  });
+
   it("keeps a thread's workspace through runs and visits and follows a move", () => {
     const harness = makeHarness();
     const runId = RunId.make("workspace-run");

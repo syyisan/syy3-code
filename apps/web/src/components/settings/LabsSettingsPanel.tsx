@@ -1,3 +1,4 @@
+import { useBroadcastModeShown } from "~/hooks/useBroadcastMode";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useCloudAuth as useAuth } from "../../cloud/managedAuth";
 import { Link } from "@tanstack/react-router";
@@ -39,6 +40,7 @@ export function LabsSettingsPanel() {
         <BoringSidebarRow />
         <ThreadGroupsRow />
         <ThreadGroupTintRow />
+        <BroadcastModeRow />
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
         {/* Guests arrive through Remote Connect, so builds without it hide the row. */}
         {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : null}
@@ -148,6 +150,29 @@ function BoringSidebarMultilineRow() {
             updateSettings({ boringSidebarMultilineRows: Boolean(checked) })
           }
           aria-label={gt("Two-line folder rows")}
+        />
+      }
+    />
+  );
+}
+
+function BroadcastModeRow() {
+  const searchableSetting = useSearchableSetting();
+  const broadcastMode = useBroadcastModeShown();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      {...searchableSetting("broadcast-mode")}
+      devicePreference
+      description={gt(
+        "Hide emails, account, machine and home folder names, IP addresses, pairing details, costs and API keys on screen. Some details may still be visible. Sent and copied text stays unchanged.",
+      )}
+      control={
+        <Switch
+          checked={broadcastMode}
+          onCheckedChange={(broadcastMode) => updateSettings({ broadcastMode })}
+          aria-label={searchableSetting("broadcast-mode").title}
         />
       }
     />

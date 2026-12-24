@@ -328,7 +328,7 @@ function OpenContentSearchDialog(props: {
                       >
                         {match.lineNumber}
                       </span>
-                      <span className="min-w-0 flex-1 truncate whitespace-pre">
+                      <span data-broadcast-line className="min-w-0 flex-1 truncate whitespace-pre">
                         <HighlightedSearchLine
                           match={match}
                           path={group.path}

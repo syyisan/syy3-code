@@ -1,3 +1,5 @@
+import { APP_DISPLAY_NAME } from "~/branding";
+import { useBroadcastModeEnabled } from "~/hooks/useBroadcastMode";
 import {
   GUEST_MESSAGE_MAX_LENGTH,
   GUEST_HISTORY_ROUTE,
@@ -199,19 +201,19 @@ export function GuestPage() {
   const gt = useGT();
   const [{ credential, shareId }] = useState(takeGuestEntry);
   // A browser that already joined this share goes straight back in, even from the spent link.
-  // Sessions are per share, so one for another link never stands in for this one.
-  const [access, setAccess] = useState<GuestAccess>(shareId === null ? "none" : "checking");
+  // Without an invite credential in the hash, skip `/session` and let `/stream` validate directly.
+  const [access, setAccess] = useState<GuestAccess>(
+    shareId === null ? "none" : credential === null ? "session" : "checking",
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches whether this browser already has a guest session and ignores the answer after cleanup
   useEffect(() => {
-    if (shareId === null) return;
+    if (shareId === null || credential === null) return;
     let live = true;
     void fetch(`${GUEST_ROUTE_PREFIX}/session?${GUEST_SHARE_PARAM}=${encodeURIComponent(shareId)}`)
       .then(
-        (response): GuestAccess =>
-          response.ok ? "session" : credential !== null ? "name" : "none",
-        // Offline: an invite still needs the name form; without one, the stream reports what
-        // it finds once the network is back.
-        (): GuestAccess => (credential !== null ? "name" : "session"),
+        (response): GuestAccess => (response.ok ? "session" : "name"),
+        // Offline: an invite still needs the name form.
+        (): GuestAccess => "name",
       )
       .then((next) => {
         if (live) setAccess(next);
@@ -278,7 +280,7 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
   const currentLoad = historyLoad?.cursor === historyCursor ? historyLoad : null;
   const loadingHistory = currentLoad !== null && currentLoad.error === null;
   const historyError = currentLoad?.error ?? null;
-  const loadEarlier = async () => {
+  const loadEarlier = async (singlePage: boolean) => {
     if (historyCursor === null || loadingHistory) return;
     const startGen = snapshotGenRef.current;
     let cursor = historyCursor;
@@ -300,7 +302,9 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
         return;
       }
       dispatch({ type: "history-page", cursor, page: result });
-      const nextBudget = nextEarlierHistoryContinuationBudget(result, continuationBudget);
+      const nextBudget = singlePage
+        ? null
+        : nextEarlierHistoryContinuationBudget(result, continuationBudget);
       if (nextBudget === null || result.nextCursor === null) {
         setHistoryLoad((current) => (current === request ? null : current));
         return;
@@ -309,6 +313,10 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
       cursor = result.nextCursor;
     }
   };
+  const onLoadEarlier = useStableCallback(
+    (_throughEntryId?: string, options?: { readonly singlePage?: boolean }) =>
+      void loadEarlier(options?.singlePage === true),
+  );
   const historyControls: MessagesTimelineHistoryControls | undefined =
     historyCursor === null
       ? undefined
@@ -316,13 +324,14 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
           hasMoreHistory: true,
           loading: loadingHistory,
           error: historyError,
-          onLoadEarlier: () => void loadEarlier(),
+          onLoadEarlier,
         };
 
+  const broadcasting = useBroadcastModeEnabled();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sets document.title to the shared thread's title
   useEffect(() => {
-    if (stream.view) document.title = stream.view.title;
-  }, [stream.view]);
+    if (stream.view) document.title = broadcasting ? APP_DISPLAY_NAME : stream.view.title;
+  }, [broadcasting, stream.view]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the guest EventSource stream and closes it on cleanup
   useEffect(() => {

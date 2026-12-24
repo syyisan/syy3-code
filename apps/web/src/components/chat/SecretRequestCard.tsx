@@ -37,7 +37,7 @@ import {
   MinusIcon,
   ShieldCheckIcon,
 } from "lucide-react";
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 
 import { serverEnvironment } from "../../state/server";
@@ -78,6 +78,27 @@ export function SecretRequestCard(props: {
     );
   }
   return <PendingSecretRequestForm environmentId={props.environmentId} item={item} />;
+}
+
+interface PasteTarget {
+  readonly ordinal: number;
+  readonly fill: (value: string) => boolean;
+}
+const pendingRequests = new Map<string, Set<PasteTarget>>();
+const pendingRequestKey = (environmentId: EnvironmentId, threadId: string) =>
+  `${environmentId}\u0000${threadId}`;
+
+/** Puts a pasted key in the newest open request's empty hidden field; false when there is none. */
+export function fillPendingSecretRequest(
+  environmentId: EnvironmentId,
+  threadId: string,
+  value: string,
+) {
+  const requests = pendingRequests.get(pendingRequestKey(environmentId, threadId));
+  // Cards mount in any order as the timeline scrolls; the ordinal is their order in the thread.
+  return [...(requests ?? [])]
+    .toSorted((left, right) => right.ordinal - left.ordinal)
+    .some((request) => request.fill(value));
 }
 
 const NO_SOURCES: ReadonlyArray<SecretRequestSource> = [];
@@ -136,6 +157,33 @@ function PendingSecretRequestForm(props: {
     source === null
       ? secretRequestAnswerInput(item, { type: "save", values }) !== null
       : reference.trim().length > 0;
+
+  const formRef = useRef<HTMLFormElement>(null);
+  const fill = useEffectEvent((value: string) => {
+    if (inFlight.current || source !== null) return false;
+    const index = inputs.findIndex(
+      (input) => input.secret && !secretRequestValue(values, input.key).trim(),
+    );
+    const input = inputs[index];
+    if (!input) return false;
+    flushSync(() => {
+      setError(null);
+      setValues((current) => ({ ...current, [input.key]: value }));
+    });
+    formRef.current?.ownerDocument.getElementById(inputId(index))?.focus();
+    return true;
+  });
+  const requestKey = pendingRequestKey(props.environmentId, item.threadId);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- register the mounted request as a paste target for this thread
+  useEffect(() => {
+    const requests = pendingRequests.get(requestKey) ?? new Set<PasteTarget>();
+    const target = { ordinal: item.ordinal, fill: (value: string) => fill(value) };
+    pendingRequests.set(requestKey, requests.add(target));
+    return () => {
+      requests.delete(target);
+      if (!requests.size) pendingRequests.delete(requestKey);
+    };
+  }, [requestKey, item.ordinal]);
 
   const send = async (reply: SecretRequestReply) => {
     const input = secretRequestAnswerInput(item, reply);
@@ -199,6 +247,7 @@ function PendingSecretRequestForm(props: {
 
   return (
     <form
+      ref={formRef}
       data-v2-item-type={item.type}
       className="flex min-w-0 flex-col gap-3 rounded-xl border border-border/60 bg-card p-4"
       onSubmit={onSubmit}
@@ -347,6 +396,7 @@ function SecretRequestField(props: {
       <InputGroupInput
         ref={inputRef}
         id={props.id}
+        data-broadcast-field={input.secret || undefined}
         // A CSS-masked text field still exposes its value to screen readers.
         type={masked ? "password" : "text"}
         autoComplete="off"

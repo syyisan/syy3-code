@@ -277,6 +277,33 @@ describe("applyShellStreamEvent", () => {
     expect(active.archivedThreads).toEqual([]);
   });
 
+  it("keeps the arrays an event does not touch, so the cache write can skip the archive", () => {
+    const other = { ...v2ThreadShell, id: ThreadId.make("thread-other") };
+    const snapshot = {
+      ...v2ShellSnapshot,
+      threads: [v2ThreadShell, other],
+      archivedThreads: [{ ...v2ThreadShell, id: ThreadId.make("thread-archived") }],
+    };
+    const updated = applyShellStreamEvent(snapshot, {
+      kind: "thread.updated",
+      sequence: snapshot.snapshotSequence + 1,
+      location: "active",
+      thread: { ...v2ThreadShell, title: "Renamed" },
+    });
+    expect(updated.threads.map((thread) => thread.title)).toEqual(["Renamed", other.title]);
+    expect(updated.threads[1]).toBe(other);
+    expect(updated.archivedThreads).toBe(snapshot.archivedThreads);
+
+    const removed = applyShellStreamEvent(updated, {
+      kind: "thread.removed",
+      sequence: updated.snapshotSequence + 1,
+      location: "active",
+      threadId: v2ThreadShell.id,
+    });
+    expect(removed.threads).toEqual([other]);
+    expect(removed.archivedThreads).toBe(snapshot.archivedThreads);
+  });
+
   it("leaves unknown future events unchanged", () => {
     const next = applyShellStreamEvent(v2ShellSnapshot, {
       kind: "future.event",

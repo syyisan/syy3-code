@@ -1,4 +1,6 @@
 import type {
+  AuthEnvironmentScope,
+  AuthSessionId,
   AuthClientMetadata,
   AuthClientSession,
   AuthConnectDevice,
@@ -7,7 +9,27 @@ import type {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-import type { IssuedBearerSession, IssuedPairingLink } from "./auth/EnvironmentAuth.ts";
+/**
+ * What `syy3code auth` prints. Shared so broadcast mode's tests hide the real output: a new line
+ * that carries a secret must stay hidden in the app's terminal.
+ */
+interface IssuedPairingLink {
+  readonly id: string;
+  readonly credential: string;
+  readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
+  readonly label?: string;
+  readonly expiresAt: DateTime.Utc;
+}
+
+interface IssuedBearerSession {
+  readonly sessionId: AuthSessionId;
+  readonly token: string;
+  readonly method: "bearer-access-token";
+  readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
+  readonly subject: string;
+  readonly client: AuthClientMetadata;
+  readonly expiresAt: DateTime.Utc;
+}
 
 const newline = "\n";
 

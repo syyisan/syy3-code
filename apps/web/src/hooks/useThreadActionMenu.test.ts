@@ -20,6 +20,7 @@ function deferred<T>() {
 const state = vi.hoisted(() => ({
   granted: new Set<string>(),
   effects: [] as string[],
+  unread: false,
   latestRun: null as { readonly status: string; readonly completedAt: string | null } | null,
   completed: deferred<void>(),
   show: vi.fn<
@@ -143,6 +144,8 @@ vi.mock("./useSettings", () => ({
 }));
 vi.mock("./useThreadActions", () => ({
   canTurnThreadIntoProject: () => false,
+  isThreadUnread: () => state.unread,
+  useMarkThreadRead: () => () => recordEffect("mark-read"),
   useThreadActions: () =>
     Object.fromEntries(
       [
@@ -185,6 +188,7 @@ const createMenu = (options: { readonly onFind?: (threadRef: typeof target) => v
 beforeEach(() => {
   state.granted = new Set(["primary"]);
   state.effects = [];
+  state.unread = false;
   state.latestRun = null;
   state.completed = deferred<void>();
   state.show.mockReset().mockResolvedValue(null);
@@ -236,6 +240,18 @@ describe("thread menu mark unread", () => {
     createMenu().openMenu(position);
     const items = state.show.mock.calls[0]![0];
     expect(items.some((item) => item.id === "mark-unread")).toBe(offered);
+  });
+
+  it("marks an unread thread read", async () => {
+    state.unread = true;
+    state.latestRun = { status: "completed", completedAt: "2026-01-01T00:00:00.000Z" };
+    state.show.mockResolvedValue("mark-read");
+    createMenu().openMenu(position);
+    const ids = state.show.mock.calls[0]![0].map((item) => item.id);
+    expect(ids).toContain("mark-read");
+    expect(ids).not.toContain("mark-unread");
+    await state.completed.promise;
+    expect(state.effects).toEqual(["mark-read"]);
   });
 });
 

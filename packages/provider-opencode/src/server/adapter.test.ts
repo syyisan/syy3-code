@@ -4790,175 +4790,197 @@ describe("OpenCodeAdapterV2", () => {
       ),
   );
 
-  it.effect("interrupts an initial prompt while its SDK request is pending", () =>
-    Effect.gen(function* () {
-      const nativeEvents = asyncEventStream();
-      const promptStarted = promiseGate<void>();
-      const abortCalled = promiseGate<void>();
-      const sends: Array<string> = [];
-      let abortCalls = 0;
-      const client = {
-        event: {
-          subscribe: async (_input: unknown, options: { signal?: AbortSignal }) => {
-            options.signal?.addEventListener("abort", () => nativeEvents.close(), { once: true });
-            return { stream: nativeEvents.stream };
+  it.effect.each([
+    // OpenCode never answers the lookup.
+    { saved: "something unknown", savedParts: "hang", expected: ["offered", "unknown"] },
+    { saved: "nothing", savedParts: null, expected: ["offered", "unknown"] },
+    { saved: "the message without its parts", savedParts: [], expected: ["offered", "unknown"] },
+    { saved: "the whole prompt", savedParts: [{ type: "text" }], expected: ["offered"] },
+  ])(
+    "interrupts an initial prompt whose SDK request is pending after OpenCode saved $saved",
+    ({ savedParts, expected }) =>
+      Effect.gen(function* () {
+        const nativeEvents = asyncEventStream();
+        const promptStarted = promiseGate<void>();
+        const abortCalled = promiseGate<void>();
+        const lookupStarted = promiseGate<void>();
+        const sends: Array<string> = [];
+        let abortCalls = 0;
+        const client = {
+          event: {
+            subscribe: async (_input: unknown, options: { signal?: AbortSignal }) => {
+              options.signal?.addEventListener("abort", () => nativeEvents.close(), { once: true });
+              return { stream: nativeEvents.stream };
+            },
           },
-        },
-        session: {
-          create: async () => ({
-            data: { id: "native-opencode-initial-stop", time: { created: 1, updated: 1 } },
-          }),
-          get: async () => ({
-            data: { id: "native-opencode-initial-stop", time: { created: 1, updated: 1 } },
-          }),
-          promptAsync: async (_input: unknown, options?: { readonly signal?: AbortSignal }) => {
-            promptStarted.resolve();
-            await new Promise<void>((_resolve, reject) => {
-              const signal = options?.signal;
-              if (signal?.aborted) {
-                reject(signal.reason);
-                return;
+          session: {
+            create: async () => ({
+              data: { id: "native-opencode-initial-stop", time: { created: 1, updated: 1 } },
+            }),
+            get: async () => ({
+              data: { id: "native-opencode-initial-stop", time: { created: 1, updated: 1 } },
+            }),
+            promptAsync: async (_input: unknown, options?: { readonly signal?: AbortSignal }) => {
+              promptStarted.resolve();
+              await new Promise<void>((_resolve, reject) => {
+                const signal = options?.signal;
+                if (signal?.aborted) {
+                  reject(signal.reason);
+                  return;
+                }
+                signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+              });
+              return { data: true };
+            },
+            status: async () => ({
+              data: { "native-opencode-initial-stop": { type: "idle" as const } },
+            }),
+            messages: async () => ({ data: [] }),
+            message: async () => {
+              if (savedParts === "hang") {
+                lookupStarted.resolve();
+                return new Promise<never>(() => {});
               }
-              signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-            });
-            return { data: true };
+              if (savedParts === null) throw new Error("not found");
+              return { data: { info: {}, parts: savedParts } };
+            },
+            children: async () => ({ data: [] }),
+            abort: async () => {
+              abortCalls += 1;
+              abortCalled.resolve();
+              return { data: true };
+            },
           },
-          status: async () => ({
-            data: { "native-opencode-initial-stop": { type: "idle" as const } },
-          }),
-          messages: async () => ({ data: [] }),
-          children: async () => ({ data: [] }),
-          abort: async () => {
-            abortCalls += 1;
-            abortCalled.resolve();
-            return { data: true };
-          },
-        },
-        mcp: { add: async () => ({ data: true }) },
-      };
-      const adapter = yield* makeOpenCodeAdapterV2({
-        instanceId: ProviderInstanceId.make("opencode-initial-stop-test"),
-        settings: OPEN_CODE_TEST_SETTINGS,
-        environment: {},
-      }).pipe(
-        Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
-          connectToOpenCodeServer: () =>
-            Effect.succeed({ url: "http://test.invalid", external: true }),
-          createOpenCodeSdkClient: () => client,
-        } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"]),
-        Effect.provideService(ProviderHost.ProviderHost, {
-          paths: { cwd: "/workspace" },
-          resolveAttachmentPath: () => null,
-          compatibility: () => Effect.undefined,
-        } as unknown as ProviderHost.ProviderHost["Service"]),
-      );
-      const threadId = ThreadId.make("thread-opencode-initial-stop");
-      const providerSessionId = ProviderSessionId.make("session-opencode-initial-stop");
-      const modelSelection = {
-        instanceId: ProviderInstanceId.make("opencode-initial-stop-test"),
-        model: "anthropic/claude-sonnet",
-        options: [],
-      };
-      const policy = runtimePolicy("full-access", { cwd: "/workspace" });
-      const runtime = yield* adapter.openSession({
-        threadId,
-        providerSessionId,
-        modelSelection,
-        runtimePolicy: policy,
-      });
-      const tracked = trackProviderTurns(runtime);
-      const providerThread = yield* runtime.ensureThread({
-        threadId,
-        modelSelection,
-        runtimePolicy: policy,
-      });
-      const terminalEvents = yield* tracked.events.pipe(
-        Stream.takeUntil((event) => event.type === "turn.terminal"),
-        Stream.runCollect,
-        Effect.forkScoped,
-      );
-      const now = yield* DateTime.now;
-      const start = yield* runtime
-        .startTurn({
-          appThread: {
-            id: threadId,
-            projectId: ProjectId.make("project-opencode-initial-stop"),
-            title: "initial stop",
-            providerInstanceId: modelSelection.instanceId,
-            modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-            activeProviderThreadId: providerThread.id,
-            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-            forkedFrom: null,
-            createdBy: "user",
-            creationSource: "web",
-            createdAt: now,
-            updatedAt: now,
-            archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
-            lastVisitedAt: null,
-            deletedAt: null,
-          },
+          mcp: { add: async () => ({ data: true }) },
+        };
+        const adapter = yield* makeOpenCodeAdapterV2({
+          instanceId: ProviderInstanceId.make("opencode-initial-stop-test"),
+          settings: OPEN_CODE_TEST_SETTINGS,
+          environment: {},
+        }).pipe(
+          Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
+            connectToOpenCodeServer: () =>
+              Effect.succeed({ url: "http://test.invalid", external: true }),
+            createOpenCodeSdkClient: () => client,
+          } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"]),
+          Effect.provideService(ProviderHost.ProviderHost, {
+            paths: { cwd: "/workspace" },
+            resolveAttachmentPath: () => null,
+            compatibility: () => Effect.undefined,
+          } as unknown as ProviderHost.ProviderHost["Service"]),
+        );
+        const threadId = ThreadId.make("thread-opencode-initial-stop");
+        const providerSessionId = ProviderSessionId.make("session-opencode-initial-stop");
+        const modelSelection = {
+          instanceId: ProviderInstanceId.make("opencode-initial-stop-test"),
+          model: "anthropic/claude-sonnet",
+          options: [],
+        };
+        const policy = runtimePolicy("full-access", { cwd: "/workspace" });
+        const runtime = yield* adapter.openSession({
           threadId,
-          runId: RunId.make("run-opencode-initial-stop"),
-          runOrdinal: 1,
-          providerTurnOrdinal: 1,
-          attemptId: RunAttemptId.make("attempt-opencode-initial-stop"),
-          rootNodeId: NodeId.make("node-opencode-initial-stop"),
-          providerThread,
-          message: {
-            createdBy: "user",
-            creationSource: "web",
-            messageId: MessageId.make("message-opencode-initial-stop"),
-            text: "hello",
-            attachments: [],
-          },
+          providerSessionId,
           modelSelection,
           runtimePolicy: policy,
-          onPromptOffer: Effect.sync(() => void sends.push("offered")),
-          onPromptOutcomeUnknown: Effect.sync(() => void sends.push("unknown")),
-        })
-        .pipe(Effect.forkScoped);
+        });
+        const tracked = trackProviderTurns(runtime);
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy: policy,
+        });
+        const terminalEvents = yield* tracked.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+        const now = yield* DateTime.now;
+        const start = yield* runtime
+          .startTurn({
+            appThread: {
+              id: threadId,
+              projectId: ProjectId.make("project-opencode-initial-stop"),
+              title: "initial stop",
+              providerInstanceId: modelSelection.instanceId,
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: providerThread.id,
+              lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+              forkedFrom: null,
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+            threadId,
+            runId: RunId.make("run-opencode-initial-stop"),
+            runOrdinal: 1,
+            providerTurnOrdinal: 1,
+            attemptId: RunAttemptId.make("attempt-opencode-initial-stop"),
+            rootNodeId: NodeId.make("node-opencode-initial-stop"),
+            providerThread,
+            message: {
+              createdBy: "user",
+              creationSource: "web",
+              messageId: MessageId.make("message-opencode-initial-stop"),
+              text: "hello",
+              attachments: [],
+            },
+            modelSelection,
+            runtimePolicy: policy,
+            onPromptOffer: Effect.sync(() => void sends.push("offered")),
+            onPromptOutcomeUnknown: Effect.sync(() => void sends.push("unknown")),
+          })
+          .pipe(Effect.forkScoped);
 
-      yield* Effect.promise(() => promptStarted.promise);
-      const activeTurn = yield* tracked.awaitLatestTurn();
-      const interrupt = yield* runtime
-        .interruptTurn({ providerThread, providerTurnId: activeTurn.id })
-        .pipe(Effect.forkScoped);
+        yield* Effect.promise(() => promptStarted.promise);
+        const activeTurn = yield* tracked.awaitLatestTurn();
+        const interrupt = yield* runtime
+          .interruptTurn({ providerThread, providerTurnId: activeTurn.id })
+          .pipe(Effect.forkScoped);
 
-      yield* Effect.promise(() => abortCalled.promise);
-      yield* Fiber.join(start);
-      yield* Fiber.join(interrupt);
-      yield* Effect.promise(() =>
-        nativeEvents.push({
-          type: "session.status",
-          properties: {
-            sessionID: "native-opencode-initial-stop",
-            status: { type: "idle" },
-          },
-        }),
-      );
+        if (savedParts === "hang") {
+          yield* Effect.promise(() => lookupStarted.promise);
+          yield* TestClock.adjust("1 second");
+        }
+        yield* Effect.promise(() => abortCalled.promise);
+        yield* Fiber.join(start);
+        yield* Fiber.join(interrupt);
+        yield* Effect.promise(() =>
+          nativeEvents.push({
+            type: "session.status",
+            properties: {
+              sessionID: "native-opencode-initial-stop",
+              status: { type: "idle" },
+            },
+          }),
+        );
 
-      const events = Array.from(yield* Fiber.join(terminalEvents));
-      const terminals = events.filter((event) => event.type === "turn.terminal");
-      assert.equal(abortCalls, 1);
-      assert.lengthOf(terminals, 1);
-      assert.equal(terminals[0]?.status, "interrupted");
-      assert.deepEqual(sends, ["offered", "unknown"]);
-      assert.isUndefined(terminals[0]?.promptDropped);
-      assert.isNull(terminals[0]?.failure ?? null);
-      assert.isFalse(
-        events.some(
-          (event) =>
-            (event.type === "turn.terminal" && event.status === "failed") ||
-            (event.type === "provider_session.updated" && event.providerSession.status === "error"),
-        ),
-      );
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+        const events = Array.from(yield* Fiber.join(terminalEvents));
+        const terminals = events.filter((event) => event.type === "turn.terminal");
+        assert.equal(abortCalls, 1);
+        assert.lengthOf(terminals, 1);
+        assert.equal(terminals[0]?.status, "interrupted");
+        assert.deepEqual(sends, expected);
+        assert.isUndefined(terminals[0]?.promptDropped);
+        assert.isNull(terminals[0]?.failure ?? null);
+        assert.isFalse(
+          events.some(
+            (event) =>
+              (event.type === "turn.terminal" && event.status === "failed") ||
+              (event.type === "provider_session.updated" &&
+                event.providerSession.status === "error"),
+          ),
+        );
+      }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
   );
 
   it.effect("reports an unanswered session abort as an interrupt timeout", () =>

@@ -14,6 +14,7 @@ import {
   type ThreadHandoffOption,
   type ThreadHandoffProjectChoice,
   type ThreadId,
+  type ThreadToolOverrides,
   TurnItemId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -793,25 +794,35 @@ const make = Effect.gen(function* () {
               ...sent?.subagentBranches?.find(({ branch }) => branch === extra.branch),
             }));
       const importArgs = argsFor(extras);
-      const importWith = (args: typeof importArgs & { readonly group?: ThreadGroup }) =>
+      const importWith = (
+        args: typeof importArgs & {
+          readonly group?: ThreadGroup;
+          readonly toolOverrides?: ThreadToolOverrides;
+        },
+      ) =>
         forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, args);
-      const group = thread.group ?? undefined;
+      const newerArgs = {
+        ...(thread.group ? { group: thread.group } : {}),
+        ...(thread.toolOverrides === undefined ? {} : { toolOverrides: thread.toolOverrides }),
+      };
       // An older peer refuses arguments it does not know. Resend without the ones it named.
-      const importThere = importWith(
-        group === undefined ? importArgs : { ...importArgs, group },
-      ).pipe(
+      const importThere = importWith({ ...importArgs, ...newerArgs }).pipe(
         Effect.catchIf(
           (error) =>
-            (group !== undefined && refusesArgument(error, "group")) ||
+            Object.keys(newerArgs).some((name) => refusesArgument(error, name)) ||
             (importArgs.subagentBranches !== undefined &&
               refusesArgument(error, "subagentBranches")),
           (error) => {
-            const args = refusesArgument(error, "subagentBranches")
-              ? argsFor(extras.map(staysBehind))
-              : importArgs;
-            return importWith(
-              group !== undefined && !refusesArgument(error, "group") ? { ...args, group } : args,
-            );
+            const { group, toolOverrides } = newerArgs;
+            return importWith({
+              ...(refusesArgument(error, "subagentBranches")
+                ? argsFor(extras.map(staysBehind))
+                : importArgs),
+              ...(group && !refusesArgument(error, "group") ? { group } : {}),
+              ...(toolOverrides && !refusesArgument(error, "toolOverrides")
+                ? { toolOverrides }
+                : {}),
+            });
           },
         ),
       );
