@@ -4062,7 +4062,19 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           browserToolsAvailable: true,
           tools: {
             ...McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS,
-            servers: [{ name: "devtools", transport: devtools }],
+            servers: [
+              { name: "devtools", transport: devtools },
+              // Codex already has both names, with a command and with a URL.
+              {
+                name: "gateway",
+                transport: { type: "http", url: "https://example.com/mcp", headers: [] },
+              },
+              { name: "hosted", transport: devtools },
+              {
+                name: "shared",
+                transport: { type: "http", url: "https://example.com/mcp", headers: [] },
+              },
+            ],
           },
         });
         let config: Record<string, unknown> = {};
@@ -4099,6 +4111,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                           args: ["./gateway.mjs", "--package", "@playwright/mcp@latest"],
                         },
                         wrapped: { command: "npx", args: ["-p", "@playwright/mcp", "gateway"] },
+                        hosted: { url: "https://example.com/hosted" },
+                        shared: { url: "https://example.com/shared" },
                       },
                     },
                     origins: {},
@@ -4125,6 +4139,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           config[`mcp_servers.${name}.env.T3CODE_THREAD_ID`],
           "thread-browser-mcp-first",
         );
+      // Codex merges entries of one name and refuses a command with a URL, so its own one stays.
+      assert.notProperty(config, "mcp_servers.gateway");
+      assert.notProperty(config, "mcp_servers.hosted");
+      assert.deepEqual(config["mcp_servers.shared"], {
+        url: "https://example.com/mcp",
+        http_headers: {},
+      });
       // Codex finds a server's saved tools by its env, so a browser server's is the same in every
       // thread. The start limit is what differs, or Codex could share the browser.
       assert.notProperty(config, "mcp_servers.playwright.env.T3CODE_THREAD_ID");

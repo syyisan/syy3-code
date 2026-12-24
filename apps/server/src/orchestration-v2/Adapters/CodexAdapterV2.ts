@@ -1963,6 +1963,8 @@ interface CodexStdioMcpServer {
 }
 interface CodexStdioMcpServers {
   readonly byName: ReadonlyMap<string, CodexStdioMcpServer>;
+  /** Every configured server, also the ones Codex reaches by URL. */
+  readonly allNames: ReadonlySet<string>;
   /**
    * The config was read and leaves `model_auto_compact_token_limit` unset. Codex stops the turn
    * to compact at that limit, so a background start above it would never run.
@@ -1978,7 +1980,7 @@ function codexStdioMcpServers(config: {
   const defaultCompactLimit = config.model_auto_compact_token_limit == null;
   const mcpServers = config.mcp_servers;
   if (mcpServers === null || typeof mcpServers !== "object")
-    return { byName: new Map(), defaultCompactLimit };
+    return { byName: new Map(), allNames: new Set(), defaultCompactLimit };
   const byName = new Map(
     Object.entries(mcpServers)
       .filter(
@@ -1999,7 +2001,7 @@ function codexStdioMcpServers(config: {
         },
       ]),
   );
-  return { byName, defaultCompactLimit };
+  return { byName, allNames: new Set(Object.keys(mcpServers)), defaultCompactLimit };
 }
 
 function codexThreadRuntimeParams(input: {
@@ -2026,7 +2028,7 @@ function codexThreadRuntimeParams(input: {
           http_headers: { Authorization: mcpSession.authorizationHeader },
         };
   const tools = mcpSession?.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
-  const userMcpServers = codexUserMcpServers(tools.servers, threadId);
+  const userMcpServers = codexUserMcpServers(tools.servers, threadId, input.stdioMcpServers);
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
@@ -2100,9 +2102,16 @@ function codexThreadRuntimeParams(input: {
 function codexUserMcpServers(
   servers: ReadonlyArray<ResolvedMcpServer>,
   threadId: ThreadId | null,
+  codexServers: CodexStdioMcpServers | undefined,
 ): Record<string, Schema.Json> {
+  // Codex refuses a command and a URL merged under one name, so its own entry wins there.
+  const mergeable = servers.filter(
+    ({ name, transport }) =>
+      !codexServers?.allNames.has(name) ||
+      codexServers.byName.has(name) === (transport.type === "stdio"),
+  );
   return Object.fromEntries(
-    servers.map((server) => [
+    mergeable.map((server) => [
       `mcp_servers.${server.name}`,
       server.transport.type === "stdio"
         ? {
@@ -2963,6 +2972,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               Effect.logDebug("Codex config read failed.").pipe(
                 Effect.as<CodexStdioMcpServers>({
                   byName: new Map(),
+                  allNames: new Set(),
                   defaultCompactLimit: false,
                 }),
               ),
