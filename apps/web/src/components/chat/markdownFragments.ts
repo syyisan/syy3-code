@@ -19,6 +19,11 @@ function normalizeSanitizedFragmentId(id: string): string {
   return normalizedId;
 }
 
+export function normalizeMarkdownFragmentId(hrefOrId: string): string {
+  const raw = hrefOrId.startsWith("#") ? decodeMarkdownFragmentId(hrefOrId) : hrefOrId;
+  return normalizeSanitizedFragmentId(raw);
+}
+
 function findMarkdownFragmentTarget(anchor: HTMLAnchorElement, href: string): HTMLElement | null {
   const decodedId = decodeMarkdownFragmentId(href);
   // Add the sanitizer prefix without stripping prefixes that belong to the authored slug.
@@ -26,9 +31,11 @@ function findMarkdownFragmentTarget(anchor: HTMLAnchorElement, href: string): HT
   const normalizedId = normalizeSanitizedFragmentId(decodedId);
   const matchesFragment = (element: HTMLElement) =>
     element.id === decodedId || normalizeSanitizedFragmentId(element.id) === normalizedId;
-  const markdownRoot = anchor.closest<HTMLElement>(".chat-markdown");
-  if (markdownRoot) {
-    const localTargets = Array.from(markdownRoot.querySelectorAll<HTMLElement>("[id]"));
+  // A pull request body can render as several `.chat-markdown` pieces, whose ids repeat across comments.
+  for (const selector of [".chat-markdown", "[data-markdown-document]"]) {
+    const root = anchor.closest<HTMLElement>(selector);
+    if (!root) continue;
+    const localTargets = Array.from(root.querySelectorAll<HTMLElement>("[id]"));
     const localTarget =
       localTargets.find((element) => element.id === sanitizedId) ??
       localTargets.find(matchesFragment);

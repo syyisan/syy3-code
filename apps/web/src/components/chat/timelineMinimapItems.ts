@@ -166,6 +166,12 @@ function markdownNodeText(node: Nodes): string {
     return node.properties.checked ? "[x]" : "[ ]";
   }
   if (node.type !== "element" && node.type !== "root") return "";
+  // Footnote markers and the footnote list are not part of the message's prose.
+  if (
+    node.type === "element" &&
+    (node.properties.dataFootnotes !== undefined || node.properties.dataFootnoteRef !== undefined)
+  )
+    return "";
   if (node.type === "element" && node.tagName === "blockquote") {
     // A GitHub alert's marker shows as the callout's label, as wordsHast reads it, not as text.
     const paragraph = node.children.find((child) => child.type === "element");
