@@ -1824,7 +1824,6 @@
     },
     "\""
   ],
-  "656e5640ed1b3e70": "Adicionar a outra máquina",
   "b77a2b4d9abda043": "Workspace",
   "3b4ca180fef92e21": "Insight",
   "cc8cdd1ece34cd75": "Nota",
@@ -13980,5 +13979,17 @@
   "35dcb68ee66168d6": "A gravação foi descartada porque o campo de texto foi fechado ou ficou indisponível.",
   "a0b14e52396a93d0": "Conecte-se a este ambiente para renomeá-lo.",
   "a5b35390114b8a4f": "Atualize o {appName} neste ambiente para renomeá-lo.",
-  "5f08f0994dfe385a": "Nome da máquina"
+  "5f08f0994dfe385a": "Nome da máquina",
+  "e06e53578f789c18": "Não foi possível listar os destinos fixados: {cause}",
+  "29d653ff0f84dd23": "Não foi possível alterar a fixação da conexão: {cause}",
+  "12a80745450a40bf": "Não foi possível fixar o ambiente",
+  "6ffe2e750562b7e4": "Não foi possível desafixar o ambiente",
+  "8ed1ef2cf1fb23ad": "Falha ao fixar o ambiente.",
+  "0a3ad323d04ec7ae": "Falha ao desafixar o ambiente.",
+  "79dc4a378c1e5006": "Desafixar",
+  "06d270f7c918121e": "Fixar",
+  "3f48a92617b7e6ce": "Fixados",
+  "f505b62311ba6476": "Outros ambientes",
+  "e2785467ac011d2a": "Desafixar {label}",
+  "d31be69e1822fc92": "Fixar {label}"
 }

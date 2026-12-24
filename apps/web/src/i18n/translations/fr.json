@@ -1824,7 +1824,6 @@
     },
     " »"
   ],
-  "656e5640ed1b3e70": "Ajouter à une autre machine",
   "b77a2b4d9abda043": "Espace de travail",
   "3b4ca180fef92e21": "Analyse",
   "cc8cdd1ece34cd75": "Remarque",
@@ -13980,5 +13979,17 @@
   "35dcb68ee66168d6": "L’enregistrement a été abandonné car son champ de texte a été fermé ou n’est plus disponible.",
   "a0b14e52396a93d0": "Connectez-vous à cet environnement pour le renommer.",
   "a5b35390114b8a4f": "Mettez à jour {appName} dans cet environnement pour le renommer.",
-  "5f08f0994dfe385a": "Nom de la machine"
+  "5f08f0994dfe385a": "Nom de la machine",
+  "e06e53578f789c18": "Impossible de lister les cibles épinglées : {cause}",
+  "29d653ff0f84dd23": "Impossible d’épingler ou de désépingler la connexion : {cause}",
+  "12a80745450a40bf": "Impossible d’épingler l’environnement",
+  "6ffe2e750562b7e4": "Impossible de désépingler l’environnement",
+  "8ed1ef2cf1fb23ad": "Échec de l’épinglage de l’environnement.",
+  "0a3ad323d04ec7ae": "Échec du désépinglage de l’environnement.",
+  "79dc4a378c1e5006": "Désépingler",
+  "06d270f7c918121e": "Épingler",
+  "3f48a92617b7e6ce": "Épinglés",
+  "f505b62311ba6476": "Autres environnements",
+  "e2785467ac011d2a": "Désépingler {label}",
+  "d31be69e1822fc92": "Épingler {label}"
 }

@@ -1823,7 +1823,6 @@
     },
     "“ erstellen"
   ],
-  "656e5640ed1b3e70": "Zu einem anderen Rechner hinzufügen",
   "b77a2b4d9abda043": "Arbeitsbereich",
   "3b4ca180fef92e21": "Erkenntnis",
   "cc8cdd1ece34cd75": "Hinweis",
@@ -13979,5 +13978,17 @@
   "35dcb68ee66168d6": "Die Aufnahme wurde verworfen, weil ihr Textfeld geschlossen wurde oder nicht mehr verfügbar ist.",
   "a0b14e52396a93d0": "Verbinde dich mit dieser Umgebung, um sie umzubenennen.",
   "a5b35390114b8a4f": "Aktualisiere {appName} in dieser Umgebung, um sie umzubenennen.",
-  "5f08f0994dfe385a": "Rechnername"
+  "5f08f0994dfe385a": "Rechnername",
+  "e06e53578f789c18": "Angeheftete Ziele konnten nicht aufgelistet werden: {cause}",
+  "29d653ff0f84dd23": "Anheften der Verbindung konnte nicht gespeichert werden: {cause}",
+  "12a80745450a40bf": "Umgebung konnte nicht angeheftet werden",
+  "6ffe2e750562b7e4": "Umgebung konnte nicht losgelöst werden",
+  "8ed1ef2cf1fb23ad": "Die Umgebung konnte nicht angeheftet werden.",
+  "0a3ad323d04ec7ae": "Die Umgebung konnte nicht losgelöst werden.",
+  "79dc4a378c1e5006": "Loslösen",
+  "06d270f7c918121e": "Anheften",
+  "3f48a92617b7e6ce": "Angeheftet",
+  "f505b62311ba6476": "Andere Umgebungen",
+  "e2785467ac011d2a": "{label} loslösen",
+  "d31be69e1822fc92": "{label} anheften"
 }

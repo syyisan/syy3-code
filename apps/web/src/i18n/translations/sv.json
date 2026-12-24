@@ -1824,7 +1824,6 @@
     },
     "”"
   ],
-  "656e5640ed1b3e70": "Lägg till på en annan dator",
   "b77a2b4d9abda043": "Arbetsyta",
   "3b4ca180fef92e21": "Insikt",
   "cc8cdd1ece34cd75": "Obs",
@@ -13988,5 +13987,17 @@
   "35dcb68ee66168d6": "Inspelningen kasserades eftersom textfältet stängdes eller blev otillgängligt.",
   "a0b14e52396a93d0": "Anslut till den här miljön för att byta namn på den.",
   "a5b35390114b8a4f": "Uppdatera {appName} i den här miljön för att byta namn på den.",
-  "5f08f0994dfe385a": "Datornamn"
+  "5f08f0994dfe385a": "Datornamn",
+  "e06e53578f789c18": "Kunde inte lista fästa mål: {cause}",
+  "29d653ff0f84dd23": "Kunde inte fästa eller lossa anslutningen: {cause}",
+  "12a80745450a40bf": "Kunde inte fästa miljön",
+  "6ffe2e750562b7e4": "Kunde inte lossa miljön",
+  "8ed1ef2cf1fb23ad": "Det gick inte att fästa miljön.",
+  "0a3ad323d04ec7ae": "Det gick inte att lossa miljön.",
+  "79dc4a378c1e5006": "Lossa",
+  "06d270f7c918121e": "Fäst",
+  "3f48a92617b7e6ce": "Fästa",
+  "f505b62311ba6476": "Andra miljöer",
+  "e2785467ac011d2a": "Lossa {label}",
+  "d31be69e1822fc92": "Fäst {label}"
 }
