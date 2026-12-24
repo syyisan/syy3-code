@@ -1965,6 +1965,8 @@
   "e4b61c891fed297e": "Ir para arquivo",
   "2e353baebd669317": "Clone repository",
   "594bcbef04093f72": "Abrir pasta do WSL",
+  "b7d863c206e8d923": "Desativar a barra lateral sem graça",
+  "792c796ade151268": "Ativar a barra lateral sem graça",
   "04fd71efaa2c3b92": "Abrir pull requests",
   "57e875b79b98ab82": "Abrir issues",
   "3cb89b2c6f54c6db": "Use {appName} in another app (MCP)",
@@ -3164,6 +3166,7 @@
   "3de7871831b4938e": "Desafixar a thread \"esta thread\"?",
   "08f5b642746eebbe": "Desafixar a thread \"{title}\"?",
   "bc574b901d06687c": "A thread sairá da seção de fixadas.",
+  "9a78ddf9b76db9b0": "Falha ao desfazer o adiamento",
   "b4f6775203e9d0bc": "Thread excluída, mas a navegação falhou",
   "2e48bc42b04612ab": "Falha ao desfazer o arquivamento",
   "241a9d368c292ddb": "Esta é a única thread vinculada a este worktree:",
@@ -6812,8 +6815,20 @@
   "a5575aaa5aa20757": "URL do pull request ou #42",
   "2f8c6c481472d521": "Vinculando...",
   "2ca5970220a74140": "Vincular",
+  "a50ef1a38b4f92e8": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " quer mesclar em ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
   "2fa87a620c5db1e0": "Vincular pull request",
-  "49c4ec00e1d9271b": "Anexe um pull request a esta thread pela URL ou pelo número, no repositório desta thread.",
   "56ac2bb7a15e029f": "Não foi possível salvar o acesso dos mantenedores",
   "fd5a4c44472e53c7": "Falha ao copiar o link {term, select, mr {do MR} cr {da solicitação de alteração} other {do PR}}",
   "3de814733baff799": "Falha ao copiar o número {term, select, mr {do MR} cr {da solicitação de alteração} other {do PR}}",
@@ -7579,6 +7594,15 @@
   "b935e8d2dad4d8ba": "Issues vinculadas",
   "95a1e3c7a0fe0870": "{count, plural, one {{count} vinculado} other {{count} vinculados}}",
   "80ab154e532ca2a5": "{count, plural, one {{count} aberto} other {{count} abertos}}",
+  "d48283f6adc6df23": [
+    "vinculado",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "106c1bf3308a8c33": "Acompanhando: o agente é ativado quando as verificações terminam, alguém comenta ou o branch entra em conflito",
   "15a560968264b0ed": "Abrir",
   "a4e0e1e0bad3dcd8": "Nenhum pull request vinculado",
@@ -10989,7 +11013,7 @@
   "f9251f92691626cd": "Redefinir o editor de mensagens com rich text para o padrão",
   "b59ca5c465dbe742": "Escolha quando Enter envia um prompt ou insere uma nova linha",
   "147e9953f6fc550d": "Redefinir o atalho de envio para o padrão",
-  "976fb6283481d9af": "Redimensiona imagens anexadas para no máximo 2000px no lado maior. Desative para manter as dimensões originais até 10 MB; alguns provedores rejeitam imagens grandes em threads longas. Salvo neste dispositivo.",
+  "761285f352c1b306": "Redimensiona imagens anexadas para no máximo 2000px no lado maior. Desative para manter as dimensões originais até 10 MB. O Claude informa 8000px por lado como máximo e rejeita imagens acima de 3000px quando uma solicitação contém mais de 20 imagens, incluindo as anteriores da thread. Salvo neste dispositivo.",
   "ab85cf6eb1b8a6e7": "Redefinir o redimensionamento de imagens anexadas para o padrão",
   "4a1201bd18283940": "Inclui também as skills no menu de comandos /. As skills sempre aparecem quando você digita $.",
   "950712602a01125d": "Redefinir as skills no menu de barra para o padrão",
@@ -11771,7 +11795,7 @@
   "199401965e68b97b": "Remover assistente de captura",
   "988358208ad49792": "{count, plural, one {minuto} other {minutos}}",
   "07b142ed9cc5e3f6": "{count, plural, one {hora} other {horas}}",
-  "26184a346ce1c1dc": "{count, plural, one {dia} other {dias}}",
+  "edddc9cdb5bb8021": "{count, plural, one {dia} other {dias}}",
   "f84c89790e008f96": "Em",
   "5717fb8ba7e64068": "Hoje",
   "bf61ac437d87efe9": "Opções de todos os menus de adiar, da mais próxima para a mais distante. Dias da semana significam o próximo depois de hoje.",
@@ -13010,6 +13034,7 @@
   "fb8673013abe3773": "Este app foi atualizado",
   "e2fa3d950855c417": "Atualizar {servers, plural, one {{servers} servidor} other {{servers} servidores}}",
   "cfff36105c1543b3": "{servers, plural, one {{servers} servidor atualizado} other {{servers} servidores atualizados}}",
+  "1abcde1d5e08c5d2": "Atualizar {providers, plural, one {{providers} provedor} other {{providers} provedores}} em {machines, plural, one {{machines} máquina} other {{machines} máquinas}}",
   "798e0b640c8a677c": "Atualizar {providers, plural, one {{providers} provedor} other {{providers} provedores}}",
   "66985b1a22e981f8": "{providers, plural, one {{providers} provedor atualizado} other {{providers} provedores atualizados}}",
   "d13e6ed5f93fc0a0": "Atualizar {items}",

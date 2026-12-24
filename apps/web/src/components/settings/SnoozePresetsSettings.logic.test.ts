@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { reconcileSnoozeDraft, sortSnoozeRows } from "./SnoozePresetsSettings.logic";
+import {
+  carrySnoozeRowKeys,
+  reconcileSnoozeDraft,
+  sortSnoozeRows,
+} from "./SnoozePresetsSettings.logic";
 
 describe("reconcileSnoozeDraft", () => {
   it("keeps the draft while our own writes echo back in order", () => {
@@ -34,5 +38,19 @@ describe("sortSnoozeRows", () => {
       now,
     );
     expect(sorted.keys).toEqual(["1h", "evening", "20h", "passed"]);
+  });
+});
+
+describe("carrySnoozeRowKeys", () => {
+  it("keeps the rows of options that did not change elsewhere", () => {
+    const hour = { kind: "after", minutes: 60 } as const;
+    const tomorrow = { kind: "at", day: "tomorrow", time: "09:00" } as const;
+    const later = { kind: "at", day: "tomorrow", time: "10:00" } as const;
+    const keys = carrySnoozeRowKeys(
+      { presets: [hour, tomorrow, hour], keys: ["a", "b", "c"] },
+      [later, { ...hour }, { ...hour }],
+      (count) => Array.from({ length: count }, (_, index) => `new-${index}`),
+    );
+    expect(keys).toEqual(["new-0", "a", "c"]);
   });
 });

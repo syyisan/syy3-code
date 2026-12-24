@@ -13,7 +13,7 @@ import { useState, type ReactElement } from "react";
 import type { DarkStyle } from "@t3tools/contracts/settings";
 import { useEnvironmentThemeDefinitions } from "../../hooks/useEnvironmentTheme";
 import { useClientSettings } from "../../hooks/useSettings";
-import { readThemeHalvesRaw } from "../../hooks/useTheme";
+import { moveThemeSelection, readThemeHalvesRaw } from "../../hooks/useTheme";
 import { cn } from "../../lib/utils";
 import {
   getThemeDefinition,
@@ -938,7 +938,10 @@ export function ThemeLibrary({
       </div>
       {renderPairGrid()}
       <ThemeImportDialog
-        onImportedMany={(importedThemes, { updated }) => {
+        onImportedMany={(importedThemes, { updated, movedIds }) => {
+          if (updated && movedIds && !moveThemeSelection(movedIds, appearanceMode)) {
+            notifyThemeSaveFailure();
+          }
           if (updated) refreshTheme();
           const title = updated
             ? gt("{count, plural, =1 {{label} updated} other {{count} themes updated}}", {
