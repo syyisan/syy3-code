@@ -1,3 +1,5 @@
+// Registers `inlineMath` in mdast for packages that never import remark-math themselves.
+/// <reference types="remark-math" />
 import type { ElementContent } from "hast";
 import type { PhrasingContent } from "mdast";
 import { decodeString } from "micromark-util-decode-string";
