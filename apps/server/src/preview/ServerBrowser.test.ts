@@ -4654,6 +4654,20 @@ it.live("a page's title change without navigation reaches its session", () =>
       expect(successes.filter(({ title }) => title === "Updated")).toEqual([
         { title: "Updated", url: "https://fixture.test/next", back: true, forward: false },
       ]);
+      // A first <title> deep in the tree takes over from the one in <head>.
+      yield* Effect.promise(() =>
+        page.evaluate(
+          "document.documentElement.prepend(document.createElement('div')); new Promise((resolve) => setTimeout(resolve))",
+        ),
+      );
+      yield* Effect.promise(() =>
+        page.evaluate(
+          "document.documentElement.firstChild.appendChild(document.createElement('title')).textContent = 'Nested'",
+        ),
+      );
+      expect((yield* navigatedTo("Nested")).title).toBe("Nested");
+      yield* Effect.promise(() => watched.promise);
+      watched = Promise.withResolvers<void>();
       yield* Effect.promise(() =>
         context.route("**/drawing.svg", (route) =>
           route.fulfill({
