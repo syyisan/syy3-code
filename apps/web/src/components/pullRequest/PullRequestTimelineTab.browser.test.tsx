@@ -4,6 +4,7 @@ import {
   SourceControlProviderKind,
   type PullRequestDetailView,
 } from "@t3tools/contracts";
+import { useEffect, useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -364,6 +365,51 @@ it("opens a linked conversation the user closed before the remount, as after a t
     await expect
       .element(screen.getByRole("button", { name: toggle }).first())
       .toHaveAttribute("aria-expanded", "true");
+  }
+});
+
+it("closes while it is still scrolling to a linked comment", async () => {
+  const comments = Array.from({ length: 40 }, (_, index) => ({
+    id: `${index}`,
+    kind: "review" as const,
+    author: { login: `teammate-${index}`, name: null, avatarUrl: null },
+    body: `Review ${index}`,
+    createdAt: new Date(Date.UTC(2026, 9, 1, 0, index)).toISOString(),
+    url: `${detail.url}#pullrequestreview-${index}`,
+    path: null,
+    reviewState: "approved" as const,
+  }));
+  function ClosesOnceRevealing() {
+    const [open, setOpen] = useState(true);
+    // Runs after the timeline's own effect has started the scroll.
+    useEffect(() => setOpen(false), []);
+    return (
+      <div style={{ height: 600 }}>
+        {open ? (
+          <PullRequestTimelineTab
+            revealUrl={`${detail.url}#pullrequestreview-39`}
+            scrollerRef={() => {}}
+            detail={{ ...detail, commits: [], comments, commentCount: 40 }}
+            environmentId={EnvironmentId.make("closing-environment")}
+            reference={detail}
+            order="oldest"
+            onOpenCommit={() => {}}
+            onRefresh={() => {}}
+          />
+        ) : (
+          "Closed"
+        )}
+      </div>
+    );
+  }
+  const rejected = vi.fn((event: PromiseRejectionEvent) => event.preventDefault());
+  window.addEventListener("unhandledrejection", rejected);
+  try {
+    await using screen = await render(<ClosesOnceRevealing />);
+    await expect.element(screen.getByText("Closed", { exact: true })).toBeVisible();
+    expect(rejected).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("unhandledrejection", rejected);
   }
 });
 

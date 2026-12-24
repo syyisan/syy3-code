@@ -935,6 +935,8 @@ export function PullRequestTimelineTab({
     if (url === undefined || revealAnchor === null || targetIndex < 0 || !list) return;
     stopHolding.current?.();
     void list.scrollToIndex({ index: targetIndex, viewPosition: 0, animated: false }).then(() => {
+      // Closing the timeline ends the scroll too, with no list left to read.
+      if (listRef.current === null) return;
       const scroller = list.getScrollableNode();
       const node = scroller?.querySelector<HTMLElement>("[data-pr-link-target=true]");
       if (scroller && node) stopHolding.current = holdLinkedNodeInView(node, scroller, () => 16);
