@@ -273,42 +273,32 @@ describe("ACP Registry probe", () => {
     ]);
   });
 
-  it.each(["config option", "session model state"] as const)(
-    "retains the current model beyond the catalog cap from %s",
-    (source) => {
-      const models = Array.from({ length: 257 }, (_, index) => ({
-        modelId: `model-${index}`,
-        name: `Model ${index}`,
-      }));
-      const result = acpRegistryProbeResult(instanceId, {
+  it("keeps every model a large catalog advertises", () => {
+    const options = Array.from({ length: 435 }, (_, index) => ({
+      value: `kilo/model-${index}`,
+      name: `Model ${index}`,
+    }));
+    const result = acpRegistryProbeResult(instanceId, {
+      sessionId: "probe-session",
+      initializeResult: { protocolVersion: 1 },
+      sessionSetupResult: {
         sessionId: "probe-session",
-        initializeResult: { protocolVersion: 1 },
-        sessionSetupResult: {
-          sessionId: "probe-session",
-          ...(source === "config option"
-            ? {
-                configOptions: [
-                  {
-                    id: "model",
-                    name: "Model",
-                    category: "model",
-                    type: "select",
-                    currentValue: "model-256",
-                    options: models.map(({ modelId, name }) => ({ value: modelId, name })),
-                  },
-                ],
-              }
-            : { models: { currentModelId: "model-256", availableModels: models } }),
-        },
-        modelConfigId: source === "config option" ? "model" : undefined,
-      } satisfies AcpSessionRuntime.AcpSessionRuntimeStartResult);
+        configOptions: [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select",
+            currentValue: "kilo/model-0",
+            options,
+          },
+        ],
+      },
+      modelConfigId: "model",
+    } satisfies AcpSessionRuntime.AcpSessionRuntimeStartResult);
 
-      expect(result.models).toHaveLength(256);
-      expect(result.models[0]?.id).toBe("model-0");
-      expect(result.models.at(-1)?.id).toBe("model-256");
-      expect(result.currentModelId).toBe("model-256");
-    },
-  );
+    expect(result.models.map((model) => model.id)).toEqual(options.map((option) => option.value));
+  });
 
   it("keeps every distinct advertised command and de-duplicates the rest", () => {
     const commands = normalizeAcpRegistryCommands([

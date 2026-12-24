@@ -361,7 +361,10 @@ describe("AcpRegistrySupport", () => {
         cacheDir,
         toolsDir: `${cacheDir}/tools`,
         registryUrl,
-      }).pipe(Effect.provideService(HostProcess.Environment, hostEnvironment));
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, hostEnvironment),
+        Effect.provideService(HostProcess.HomeDirectory, cacheDir),
+      );
       const localSettings = decodeAcpRegistrySettings({
         source: "local",
         commandPath: "dsh",
@@ -386,6 +389,10 @@ describe("AcpRegistrySupport", () => {
           shell: false,
         },
       });
+      const homeSettings = decodeAcpRegistrySettings({ source: "local", commandPath: "~/dsh" });
+      // Windows takes the extension's case from PATHEXT.
+      const homeCommand = (yield* resolver.resolve(homeSettings, "/workspace")).spawn.command;
+      expect(homeCommand.replace(/\.EXE$/, ".exe")).toBe(commandPath);
       expect(requests).toEqual([]);
       expect(yield* fileSystem.exists(`${cacheDir}/tools`)).toBe(false);
     }).pipe(
@@ -1686,7 +1693,6 @@ describe("AcpRegistrySupport", () => {
       name: "Codex Darwin",
     } satisfies AcpRegistrySupport.AcpRegistryAgent;
 
-    const lookups: string[] = [];
     return Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const cacheDir = yield* fileSystem.makeTempDirectoryScoped({
@@ -1697,14 +1703,11 @@ describe("AcpRegistrySupport", () => {
         toolsDir: `${cacheDir}/tools`,
         registryUrl,
       }).pipe(
-        Effect.provideService(SpawnExecutableResolution, async (command) => {
-          lookups.push(command);
-          return "/bin/npm";
-        }),
+        // npm is not on PATH; its agents must still be listed.
+        Effect.provideService(SpawnExecutableResolution, async () => undefined),
       );
       const result = yield* resolver.search({ query: "codex" });
 
-      expect(lookups).toEqual(["npm"]);
       expect(result.agents.map((agent) => agent.id)).toEqual(["codex-acp", "other-agent"]);
       expect(result.agents[0]).toMatchObject({
         authors: ["OpenAI", "Zed Industries"],
@@ -1859,7 +1862,7 @@ describe("AcpRegistrySupport", () => {
     );
   });
 
-  it.effect("filters runner recipes that the environment cannot prepare", () => {
+  it.effect("lists runner recipes the environment cannot prepare yet", () => {
     const runnerAgent = makeAgent({ npx: { package: "@example/acp@1.2.3" } });
     const binaryAgent = {
       ...makeAgent({
@@ -1882,7 +1885,7 @@ describe("AcpRegistrySupport", () => {
       });
       const result = yield* resolver.search({ query: "" });
 
-      expect(result.agents.map((agent) => agent.id)).toEqual(["binary-agent"]);
+      expect(result.agents.map((agent) => agent.id)).toEqual(["binary-agent", "example-agent"]);
     }).pipe(
       Effect.scoped,
       Effect.provide(

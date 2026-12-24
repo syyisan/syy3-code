@@ -48,6 +48,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 
@@ -724,11 +725,13 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
   const architecture = yield* HostProcess.Architecture;
   const hostEnvironment = yield* HostProcess.Environment;
   const executableResolver = yield* SpawnExecutableResolution;
+  const homeDirectory = yield* HostProcess.HomeDirectory;
   const resolveExecutable = Effect.fn("AcpRegistryCatalog.resolveExecutable")(function* (
     command: string,
     environment: NodeJS.ProcessEnv,
   ) {
-    return yield* Effect.promise(async () => executableResolver(command, platform, environment));
+    const expanded = expandHomePath(command, homeDirectory);
+    return yield* Effect.promise(async () => executableResolver(expanded, platform, environment));
   });
   const linuxLibc = platform === "linux" ? yield* HostProcess.LinuxLibc : undefined;
   const platformTarget = resolveAcpRegistryPlatformTarget(platform, architecture, linuxLibc);
@@ -2071,7 +2074,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
     function* (input) {
       const { index: registry } = yield* recentRegistry();
       const ranked = [];
-      const managerAvailability = new Map<string, boolean>();
+      // Agents whose npm or uv is missing stay listed; `prepare` reports the missing runner.
       for (const agent of registry.agents) {
         const distribution = resolveAcpRegistryDistribution({
           agent,
@@ -2080,15 +2083,6 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
         });
         const rank = searchRank(agent, input.query);
         if (distribution === undefined || rank === undefined) continue;
-        const packageManager = packageManagerFor(distribution.kind);
-        if (packageManager !== undefined) {
-          let available = managerAvailability.get(packageManager);
-          if (available === undefined) {
-            available = (yield* resolveExecutable(packageManager, hostEnvironment)) !== undefined;
-            managerAvailability.set(packageManager, available);
-          }
-          if (!available) continue;
-        }
         ranked.push({ agent, distribution, rank });
       }
       ranked.sort(

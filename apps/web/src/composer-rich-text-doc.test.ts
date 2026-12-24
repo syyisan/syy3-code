@@ -275,6 +275,17 @@ describe("literal editor answers", () => {
 });
 
 describe("composer rich text document model", () => {
+  it("rebuilds every skill chip when one sits inside italic or strikethrough", () => {
+    for (const value of [
+      "Plain $review ok, italic *$review is new*, strike $review end",
+      "Plain $review ok, italic $review is new, strike ~~$review~~ end",
+    ]) {
+      const map = roundTrip(value);
+      expect(map.value).toBe(value);
+      expect(map.runs.filter((run) => run.nodeName === "composer-skill")).toHaveLength(3);
+    }
+  });
+
   it.each(["€", "£", "¥", "₹", "₩", "₿", "𑿝"])(
     "canonicalizes %s skill aliases while preserving amounts",
     (prefix) => {
@@ -503,6 +514,7 @@ describe("composer rich text document model", () => {
     "para\n- item\n\npara",
     "\t- tab indented\n\t- again",
     "  - leading indent only",
+    "para\n\n\n2. after an extra blank",
     "- item\n\n- after a blank",
     "- item one\n```ts\ncode\n```\n- item two",
     "-no space stays literal",
@@ -520,6 +532,11 @@ describe("composer rich text document model", () => {
     }
     expect(markdownToFlat(map, "- it".length)).toBe(2);
     expect(flatToMarkdown(map, 0)).toBe("- ".length);
+  });
+
+  it("keeps a ten-digit number at line start as a paragraph, not an ordered list", () => {
+    const json = buildDocJson("1234567890. call me", () => null);
+    expect(json.content?.[0]?.type).toBe("paragraph");
   });
 
   it.each([
@@ -670,11 +687,11 @@ describe("composer rich text document model", () => {
   it.each([
     ["text\n---\nmore", "text\n---\nm".length, "text\n\n---\nm".length],
     ["before\n> quoted\nafter", "before\n> quoted\na".length, "before\n> quoted\n\na".length],
-    ["__x__\n---\nmore", "__x__\n---\nm".length, "**x**\n\n---\nm".length],
+    ["__x__\n---\nmore", "__x__\n---\nm".length, "__x__\n\n---\nm".length],
     [
-      "*a*_b_\n> q\nx\n> q\nabcde",
-      "*a*_b_\n> q\nx\n> q\na".length,
-      "*a*_b_\n> q\nx\n> q\na".length,
+      "~~a~~~~b~~\n> q\nx\n> q\nabcde",
+      "~~a~~~~b~~\n> q\nx\n> q\na".length,
+      "~~a~~~~b~~\n> q\n\nx\n> q\n\na".length,
     ],
     ["a\n---\n", "a".length, "a".length],
   ])("restores a caret in the glued draft %j on the same character", (value, caret, settled) => {
@@ -936,6 +953,13 @@ describe("serializeSelection", () => {
   it("keeps the nesting of an item and its children", () => {
     expect(copy("- p\n  - a\n  - b", "p", "a")).toBe("- p\n  - a");
   });
+
+  it.each([
+    ["- one\n  - two\n    - three\n  - four\n- five", "three", "    - three\n  - four\n- five"],
+    ["- [x] one\n  - [ ] two\n- [ ] five", "two", "  - [ ] two\n- [ ] five"],
+  ])("omits the marker of a parent item whose text is not selected: %j", (value, first, copied) => {
+    expect(copy(value, first, "five")).toBe(copied);
+  });
 });
 
 describe("pasting into a list item or quote", () => {
@@ -1040,7 +1064,7 @@ describe("pasting into a path query", () => {
   );
 
   it("still styles the text after the path", () => {
-    const doc = paste("Open @", "src/__test__.tsx and **this**\n- [ ] then __that__");
+    const doc = paste("Open @", "src/__test__.tsx and **this**\n- [ ] then **that**");
     expect(boldText(doc)).toEqual(["this", "that"]);
     expect(doc.lastChild!.type.name).toBe("taskList");
     expect(serializeEditorDoc(doc).value).toBe(
@@ -1049,7 +1073,7 @@ describe("pasting into a path query", () => {
   });
 
   it("parses markdown after Escape dismisses the path query", () => {
-    const doc = paste("Open @", "__hello__ world", false);
+    const doc = paste("Open @", "**hello** world", false);
     expect(boldText(doc)).toEqual(["hello"]);
     expect(serializeEditorDoc(doc).value).toBe("Open @**hello** world");
   });
@@ -1061,9 +1085,9 @@ describe("pasting into a path query", () => {
   });
 
   it("parses markdown when the paste does not continue a path query", () => {
-    expect(boldText(paste("Open ", "__test__ now"))).toEqual(["test"]);
-    expect(boldText(paste("Open @a ", "__b__"))).toEqual(["b"]);
-    expect(boldText(paste("Open @", " __b__"))).toEqual(["b"]);
+    expect(boldText(paste("Open ", "**test** now"))).toEqual(["test"]);
+    expect(boldText(paste("Open @a ", "**b**"))).toEqual(["b"]);
+    expect(boldText(paste("Open @", " **b**"))).toEqual(["b"]);
   });
 
   it("keeps a path literal after a partly styled query", () => {
@@ -1084,7 +1108,12 @@ describe("pasting into a path query", () => {
       paragraph.copy(paragraph.content.cut(0, paragraph.content.size - 1)),
     ]);
     expect(chipLast.firstChild!.lastChild!.type.name).toBe("composer-mention");
-    expect(boldText(paste(chipLast, "__b__"))).toEqual(["b"]);
+    expect(boldText(paste(chipLast, "**b**"))).toEqual(["b"]);
+  });
+
+  it("sends pasted double underscores as pasted", () => {
+    const pasted = "#if defined(__i386__) || defined(__x86_64__)";
+    expect(serializeEditorDoc(paste("", pasted, false)).value).toBe(pasted);
   });
 });
 
@@ -1466,6 +1495,35 @@ describe("inline code entry", () => {
     expect(serializeEditorDoc(editor.state.doc).value).toBe(`${open}foo${open}`);
     expect(marked(editor, mark)).toEqual(["foo"]);
   });
+
+  it.each(["use __dirname and __filename", "open __init__.py now"])(
+    "keeps typed double underscores literal in %j",
+    (input) => {
+      const editor = editorFor();
+      type(editor, input);
+      expect(serializeEditorDoc(editor.state.doc).value).toBe(input);
+      expect(marked(editor, "bold")).toEqual([]);
+    },
+  );
+
+  it.each(["re: *.ts and *.tsx x", "2 * 3 * 4", "**kwargs and **opts", "x ~~ y ~~ z", "*a *b"])(
+    "keeps typed delimiters beside spaces literal in %j",
+    (input) => {
+      const editor = editorFor();
+      type(editor, input);
+      expect(serializeEditorDoc(editor.state.doc).value).toBe(input);
+    },
+  );
+
+  it.each([
+    ["a *b* c", "italic", "b"],
+    ["**two words**", "bold", "two words"],
+    ["~~gone~~", "strike", "gone"],
+  ])("still formats typed %j", (input, mark, text) => {
+    const editor = editorFor();
+    type(editor, input);
+    expect(marked(editor, mark)).toEqual([text]);
+  });
 });
 
 describe("surroundSelectionWithMark", () => {
@@ -1491,7 +1549,7 @@ describe("surroundSelectionWithMark", () => {
     const formatted = state.apply(tr!);
     const typed = ProseMirrorNode.fromJSON(
       schema,
-      buildDocJson(`say ${marker}${selected}${marker} now`, (name) => ({
+      buildDocJson(expected, (name) => ({
         label: name,
         description: null,
       })),

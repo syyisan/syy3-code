@@ -24,6 +24,7 @@ const Usage = Schema.Struct({
   output: Schema.optional(Schema.Unknown),
   cacheRead: Schema.optional(Schema.Unknown),
   cacheWrite: Schema.optional(Schema.Unknown),
+  cacheWrite1h: Schema.optional(Schema.Unknown),
   reasoning: Schema.optional(Schema.Unknown),
   cost: Schema.optional(Schema.Struct({ total: Schema.Unknown })),
 });
@@ -86,6 +87,10 @@ function makeParseRecord(usageProvider: UsageProviderKind) {
       outputTokens,
       reasoningTokens: Math.min(outputTokens, tokenCount(usage.reasoning)),
     };
+    const cacheCreation1hTokens = Math.min(
+      totals.cacheCreationTokens,
+      tokenCount(usage.cacheWrite1h),
+    );
     const cost = usage.cost?.total;
     // Omitted Pi rates default to zero; use shared estimates without positive transcript cost.
     const reportedCostUsd =
@@ -99,6 +104,7 @@ function makeParseRecord(usageProvider: UsageProviderKind) {
         ...(rateModel === undefined ? {} : { rateModel }),
         sessionId: state.sessionId,
         totals,
+        ...(cacheCreation1hTokens > 0 ? { cacheCreation1hTokens } : {}),
         reportedCostUsd,
         speed: "standard",
         // Forks preserve IDs/timestamps; short random IDs need timestamp/model to avoid cross-session collisions.

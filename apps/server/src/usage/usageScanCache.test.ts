@@ -218,6 +218,7 @@ describe("scan cache round trip", () => {
       const legacy = {
         ...encoded,
         version,
+        piCacheWrite1h: undefined,
         files: {
           ...encoded.files,
           "/gone.jsonl": {
@@ -254,14 +255,13 @@ describe("scan cache round trip", () => {
         size: -1,
         position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
       });
-      expect(restored.get("/gone-pi.jsonl")).toEqual(
-        version >= 6
-          ? original.get("/gone-pi.jsonl")
-          : {
-              ...original.get("/gone-pi.jsonl"),
-              size: -1,
-              position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
-            },
+      expect(restored.get("/gone-pi.jsonl")).toEqual({
+        ...original.get("/gone-pi.jsonl"),
+        size: -1,
+        position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
+      });
+      expect(decodeScanCache(encoded, TEST_FORMAT_MAP).get("/gone-pi.jsonl")).toEqual(
+        original.get("/gone-pi.jsonl"),
       );
     },
   );
@@ -349,28 +349,33 @@ describe("scan cache round trip", () => {
     });
   });
 
-  it.each(["s:p:grok-4.5", "s:p:1786000000000:grok-4.5"])(
-    "re-parses v16 Grok transcripts with key %s",
-    (dedupeKey) => {
-      const original = cacheWith([
-        ["/grok/updates.jsonl", 100, [record({ provider: "grok", model: "grok-4.5", dedupeKey })]],
-      ]);
-      original.set("/grok/updates.jsonl", {
-        ...original.get("/grok/updates.jsonl")!,
-        provider: "grok",
-      });
-      const encoded = parse(makeScanCacheWriter()(original, {}));
-      const restored = decodeScanCache({ ...encoded, version: 16 }, TEST_FORMAT_MAP);
-      expect(restored.get("/grok/updates.jsonl")).toEqual({
-        ...original.get("/grok/updates.jsonl"),
-        size: -1,
-        position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
-        records: [
-          record({ provider: "grok", model: "grok-4.5", dedupeKey: "s:p:1786000000000:grok-4.5" }),
-        ],
-      });
-    },
-  );
+  it.each([
+    [16, "s:p:grok-4.5"],
+    [16, "s:p:1786000000000:grok-4.5"],
+    [17, "s:p:1786000000000:grok-4.5"],
+  ])("re-parses v%i Grok transcripts with key %s", (version, dedupeKey) => {
+    const original = cacheWith([
+      ["/grok/updates.jsonl", 100, [record({ provider: "grok", model: "grok-4.5", dedupeKey })]],
+    ]);
+    original.set("/grok/updates.jsonl", {
+      ...original.get("/grok/updates.jsonl")!,
+      provider: "grok",
+    });
+    const encoded = parse(makeScanCacheWriter()(original, {}));
+    const restored = decodeScanCache(
+      { ...encoded, version, grokTurnFallback: undefined },
+      TEST_FORMAT_MAP,
+    );
+    expect(restored.get("/grok/updates.jsonl")).toEqual({
+      ...original.get("/grok/updates.jsonl"),
+      size: -1,
+      position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
+      records: [
+        record({ provider: "grok", model: "grok-4.5", dedupeKey: "s:p:1786000000000:grok-4.5" }),
+      ],
+    });
+    if (version === 17) expect(decodeScanCache(encoded, TEST_FORMAT_MAP)).toEqual(original);
+  });
 
   it("rewrites only changed entries and still restores the whole cache", () => {
     const write = makeScanCacheWriter();

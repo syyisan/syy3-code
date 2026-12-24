@@ -803,6 +803,7 @@ describe("AcpRegistryAdapterV2", () => {
         ...(input.storedOptions === undefined ? {} : { options: input.storedOptions }),
       };
       const configurations: Array<AcpRegistryLiveConfiguration | undefined> = [];
+      const modelChanges: Array<unknown> = [];
       yield* Effect.gen(function* () {
         const runtime = yield* adapter.openSession({
           threadId,
@@ -842,6 +843,12 @@ describe("AcpRegistryAdapterV2", () => {
             Stream.takeUntil((event) => event.type === "turn.terminal"),
             Stream.runForEach((event) =>
               Effect.sync(() => {
+                if (
+                  event.type === "thread_model_selection.updated" &&
+                  event.modelChange !== undefined
+                ) {
+                  modelChanges.push(event.modelChange);
+                }
                 if (event.type === "turn.terminal") {
                   assert.equal(event.status, "completed", event.failure?.message);
                 }
@@ -870,7 +877,7 @@ describe("AcpRegistryAdapterV2", () => {
       );
       yield* Effect.all(agentExits, { discard: true });
       yield* makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript);
-      return { configurations };
+      return { configurations, modelChanges };
     });
 
     it.effect("switches an agent that only advertises modes with session/set_mode", () =>
@@ -1178,7 +1185,7 @@ describe("AcpRegistryAdapterV2", () => {
     // regression: #19519 models come from session model state, not a hardcoded list
     it.effect("keeps unadvertised default and auto selections agent-controlled", () =>
       Effect.gen(function* () {
-        const { configurations } = yield* openWithStoredPicks({
+        const { configurations, modelChanges } = yield* openWithStoredPicks({
           setup: {
             models: {
               currentModelId: "hermes",
@@ -1222,6 +1229,7 @@ describe("AcpRegistryAdapterV2", () => {
           configurations.map((configuration) => configuration?.currentModelId),
           ["hermes", "hermes", "hermes", "other", "other", "other", "other", "other"],
         );
+        assert.deepEqual(modelChanges, []);
       }).pipe(Effect.provide(layerTest)),
     );
     it.effect(
@@ -3339,11 +3347,11 @@ describe("AcpRegistryAdapterV2", () => {
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 
-  it.effect("counts per-turn usage for a local glm command", () =>
+  it.effect("counts per-turn usage for any local ACP command", () =>
     Effect.gen(function* () {
       const session = yield* openClaudeReplaySession(
         [
-          // GLM reports per-turn usage on the v1 prompt response.
+          // The agent reports per-turn usage on the v1 prompt response.
           ...claudeFrames.open.map((entry) =>
             entry.frame.method === "initialize" && entry.type === "emit_inbound"
               ? {
@@ -3375,7 +3383,7 @@ describe("AcpRegistryAdapterV2", () => {
         ],
         undefined,
         false,
-        { source: "local", commandPath: "/opt/glm/bin/glm" },
+        { source: "local", commandPath: "/opt/agent/bin/custom-acp-agent" },
       );
       yield* session.runtime.startTurn(session.turnInput(1)).pipe(Effect.forkScoped);
       const events = yield* session.until((event) => event.type === "turn.terminal");
@@ -3396,6 +3404,60 @@ describe("AcpRegistryAdapterV2", () => {
       const terminal = events.at(-1)!;
       if (terminal.type !== "turn.terminal") throw new Error("Missing terminal");
       assert.equal(terminal.status, "completed");
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect("records the usage an ACP v2 idle state carries once, on its own turn", () =>
+    Effect.gen(function* () {
+      const idle = (usage?: Record<string, number>) =>
+        claudeFrames.update(CLAUDE_ROOT_SESSION, {
+          sessionUpdate: "state_update",
+          state: "idle",
+          stopReason: "end_turn",
+          ...(usage === undefined ? {} : { usage }),
+        });
+      const session = yield* openClaudeReplaySession([
+        ...claudeFrames.open,
+        ...claudeFrames.prompt(1),
+        idle({
+          totalTokens: 960,
+          inputTokens: 900,
+          outputTokens: 60,
+          cachedReadTokens: 700,
+          cachedWriteTokens: 40,
+          thoughtTokens: 15,
+        }),
+        ...claudeFrames.prompt(2),
+        idle(),
+        claudeFrames.closeRequest,
+        claudeFrames.closed,
+      ]);
+      const turnUsage = Effect.fnUntraced(function* (ordinal: number) {
+        yield* session.runtime.startTurn(session.turnInput(ordinal));
+        const events = yield* session.until((event) => event.type === "turn.terminal");
+        const completed = events.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        return completed?.type === "provider_turn.updated"
+          ? completed.providerTurn.turnTokenUsage
+          : null;
+      });
+      assert.deepEqual(yield* turnUsage(1), {
+        usageScope: "main_agent",
+        usageStatus: "complete",
+        hasSubagents: false,
+        inputTokens: 900,
+        outputTokens: 60,
+        cachedInputTokens: 700,
+        cacheCreationTokens: 40,
+        reasoningTokens: 15,
+      });
+      assert.deepEqual(yield* turnUsage(2), {
+        usageScope: "main_agent",
+        usageStatus: "unavailable",
+        hasSubagents: false,
+      });
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 

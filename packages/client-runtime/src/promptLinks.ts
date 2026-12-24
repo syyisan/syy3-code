@@ -19,7 +19,10 @@ import type {
   PromptLinkResult,
   PromptLinkSourceControl,
 } from "@t3tools/shared/promptLinks";
-import { parseNewThreadLink as parseNewThreadLinkWith } from "@t3tools/shared/promptLinksCopy";
+import {
+  type PromptLinkFormatOptions,
+  parseNewThreadLink as parseNewThreadLinkWith,
+} from "@t3tools/shared/promptLinksCopy";
 import { mFallback } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
 import { sourceControlClients } from "./sourceControlClients.ts";
@@ -120,8 +123,9 @@ export const promptLinkSourceControl: PromptLinkSourceControl = {
 export function parseNewThreadLink(
   search: string,
   resolve: MFunctionType = mFallback,
+  options?: PromptLinkFormatOptions,
 ): PromptLinkResult<NewThreadLink> {
-  return parseNewThreadLinkWith(search, promptLinkSourceControl, resolve);
+  return parseNewThreadLinkWith(search, promptLinkSourceControl, resolve, options);
 }
 
 // GitCafe syncs a repository two-way with GitHub under the same path, so a checkout cloned from

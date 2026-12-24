@@ -220,7 +220,8 @@ describe("AcpRegistryRuntimeCoordinator", () => {
       expect(
         (yield* coordinator.getUrlAuthAction(instanceId)).pipe(Option.getOrThrow),
       ).toMatchObject({ elicitationId: "login-2" });
-      expect(received.slice(0, 2)).toEqual(["login-1", "login-2"]);
+      // The watcher first reports that nothing is pending yet.
+      expect(received.slice(0, 3)).toEqual([null, "login-1", "login-2"]);
       expect(
         yield* coordinator.acceptUrlAuthentication({ instanceId, elicitationId: "login-2" }),
       ).toBe(true);

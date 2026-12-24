@@ -4035,7 +4035,6 @@
   "dcc71c1354be55b3": "Det gick inte att öppna filen i webbläsaren",
   "43fd98c90903aa3d": "Det gick inte att kopiera den relativa sökvägen",
   "a1ca50dcda1f7421": "Det gick inte att kopiera den fullständiga sökvägen",
-  "690690bf818d6f66": "Urklipps-API:t är inte tillgängligt.",
   "4967584e8d0fb1c2": "Förhandsvisa media",
   "5807c08e225c6b3d": "Ladda ned",
   "a3c98d4c4b24cecb": "Filalternativ för {label}",
@@ -4592,6 +4591,7 @@
   "393308c663f983cb": "Datorns belastning",
   "9429f8ff8866edac": "Processor",
   "42a02a4b27828027": "Inte tillgänglig",
+  "7a4d9975f30cad56": "{amount} (delvis)",
   "09d64bd5fdc06a60": "{count, plural, one {{count} processor} other {{count} processorer}}",
   "79a21371b8db96da": "Arbetet väntar på en ledig processor eller på disken, så agenterna går långsamt.",
   "c51c980459a069c6": "Minne",
@@ -13195,9 +13195,8 @@
   "31fd849033990734": "Inga leverantörer",
   "0d4d01729dabc81e": "{count, plural, one {{count} leverantör} other {{count} leverantörer}}",
   "19ace67a44293eba": "Användning",
-  "26f2732fd6317056": [
-    "API-uppskattningen utesluter",
-    " ",
+  "dc3338a346b7a2c4": [
+    "API-uppskattningen utesluter ",
     {
       "i": 1,
       "k": "_gt_value_1",
@@ -13267,11 +13266,13 @@
       "v": "v"
     }
   ],
-  "218d7bca77da345b": "{target} mappar den här modellen. Ta bort den från ”Tillämpa på” eller rensa dess mappning först.",
   "60ccdf9bdb7c3149": "Mappa till en annan modell.",
   "3155a2bd93dd97d9": "{field} krävs på {target}.",
+  "b593badc69eec512": "Modellmappningar får inte bilda en cykel.",
   "757c752842c88658": "Använd icke-negativa tal för priser.",
+  "fa7e310b41b066d1": "{field} krävs.",
   "a308e844f2e82778": "Modellmappningar får inte bilda en cykel på {target}.",
+  "916626c26e96e80c": "{count, plural, =1 {{target} mappar den här modellen. Ta bort den från ”Tillämpa på” eller rensa dess mappning först.} other {{target} mappar den här modellen. Ta bort dem från ”Tillämpa på” eller rensa deras mappningar först.}}",
   "b6be43c36bab124c": "Uppdatera servern för att mappa modeller",
   "1eee306da7eb0382": "Kunde inte spara. Försök igen.",
   "435dd01dc4455e95": "Bearbetade token per timme per leverantör",
@@ -13866,5 +13867,8 @@
   "015a485547489ae6": "Inga meddelanden än",
   "e521f1f15ac6c263": "Avbruten",
   "3327191bffdb36d5": "Stoppades innan agenten bekräftade att den läst detta. Meddelandet kanske inte levererades.",
+  "391827e2ecaa3170": "Det gick inte att infoga färdighetens instruktioner. Välj en fullständig, läsbar lokal färdighetsfil.",
+  "4c9831cf4c1c7b39": "Infogar fortfarande färdighetens instruktioner i det här meddelandet.",
+  "8f9a7ffd7b224c5c": "Skicka igen när de visas i utkastet.",
   "7a3e1434021a96ad": "Ägare"
 }
