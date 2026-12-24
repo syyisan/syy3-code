@@ -161,12 +161,14 @@ export class ProjectService extends Context.Service<
     readonly update: (input: ProjectUpdateInput) => Effect.Effect<Project, ProjectServiceError>;
     /**
      * Settles a freshly cloned project on its folder: `subdirectory` when the checkout has it,
-     * the checkout itself otherwise.
+     * the checkout itself otherwise. A project can be cloned again, so `startedAt` tells its
+     * clones apart.
      */
     readonly finishClone: (input: {
       readonly projectId: ProjectId;
       readonly workspaceRoot: string;
       readonly subdirectory: string | null;
+      readonly startedAt: string;
     }) => Effect.Effect<Project, ProjectServiceError>;
     readonly delete: (input: ProjectDeleteInput) => Effect.Effect<Project, ProjectServiceError>;
     readonly getById: (
@@ -770,7 +772,7 @@ export const make = Effect.gen(function* () {
     const workspaceRoot = inside ? nested : input.workspaceRoot;
     yield* projectEnrichment.refreshRepositoryIdentity(workspaceRoot);
     const project = yield* update({
-      commandId: CommandId.make(`project-clone-done:${input.projectId}`),
+      commandId: CommandId.make(`project-clone-done:${input.projectId}:${input.startedAt}`),
       projectId: input.projectId,
       workspaceRoot,
     });

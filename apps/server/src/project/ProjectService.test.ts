@@ -544,6 +544,7 @@ it.layer(layerTest)("ProjectService", (it) => {
             projectId,
             workspaceRoot: checkout,
             subdirectory,
+            startedAt: "2026-06-20T10:00:00.000Z",
           });
           yield* service.delete({
             commandId: CommandId.make(`command:clone:delete:${key}`),
@@ -555,6 +556,36 @@ it.layer(layerTest)("ProjectService", (it) => {
       assert.equal(yield* finish("nested", "apps/web"), path.join(checkout, "apps/web"));
       assert.equal(yield* finish("missing", "apps/gone"), checkout);
       assert.equal(yield* finish("escape", "../"), checkout);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("cloning again into a project's emptied folder opens the newly chosen subfolder", () =>
+    Effect.gen(function* () {
+      const service = yield* ProjectService.ProjectService;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const checkout = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "project-reclone-" }),
+      );
+      yield* fileSystem.makeDirectory(`${checkout}/apps/web`, { recursive: true });
+      const projectId = ProjectId.make("project:reclone");
+      yield* service.create({
+        commandId: CommandId.make("command:reclone:create"),
+        projectId,
+        title: "Clone",
+        workspaceRoot: checkout,
+      });
+      const clone = { projectId, workspaceRoot: checkout };
+      const first = { ...clone, subdirectory: null, startedAt: "2026-06-20T10:00:00.000Z" };
+      const second = { ...clone, subdirectory: "apps/web", startedAt: "2026-06-20T11:00:00.000Z" };
+      const nested = path.join(checkout, "apps/web");
+
+      assert.equal((yield* service.finishClone(first)).workspaceRoot, checkout);
+      const settled = yield* service.finishClone(second);
+      assert.equal(settled.workspaceRoot, nested);
+      // A clone reported twice settles once.
+      yield* TestClock.adjust("1 minute");
+      assert.deepEqual((yield* service.finishClone(second)).updatedAt, settled.updatedAt);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

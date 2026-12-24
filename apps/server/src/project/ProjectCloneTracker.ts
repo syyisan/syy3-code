@@ -66,6 +66,7 @@ export interface ProjectCloneHooks {
     readonly projectId: ProjectId;
     readonly workspaceRoot: string;
     readonly subdirectory: string | null;
+    readonly startedAt: string;
   }) => Effect.Effect<void>;
 }
 
@@ -260,6 +261,7 @@ export const make = Effect.gen(function* () {
               projectId,
               workspaceRoot: tracked.input.destinationPath,
               subdirectory: tracked.input.subdirectory,
+              startedAt: tracked.snapshot.startedAt,
             })
             .pipe(Effect.ignoreCause({ log: true })),
         ),
