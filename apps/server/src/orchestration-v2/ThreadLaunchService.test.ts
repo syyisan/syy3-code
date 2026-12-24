@@ -601,10 +601,9 @@ it.effect("leaves delegated tasks and workflow agent steps out of the top-level 
     );
     assert.deepEqual((yield* threads.getThreadShell(listed[0]!.id))?.launchedFrom, launchedFrom);
     const all = yield* threads.listProjectThreads({ projectId, includeSubagents: true });
-    assert.includeMembers(
-      all.map((thread) => thread.id),
-      [delegated.threadId, workflowStep.threadId],
-    );
+    const allIds = all.map((thread) => thread.id);
+    assert.include(allIds, delegated.threadId);
+    assert.notInclude(allIds, workflowStep.threadId);
   }).pipe(Effect.provide(harness.layer));
 });
 
