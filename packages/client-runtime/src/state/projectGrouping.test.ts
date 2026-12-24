@@ -6,6 +6,8 @@ import {
   type ServerProvider,
   SourceControlProviderKind,
 } from "@t3tools/contracts";
+import { mFallback } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { EnvironmentProject } from "./models.ts";
@@ -601,7 +603,7 @@ describe("buildProjectGroups", () => {
   });
 
   it("translates default scratch names in separate groups and keeps custom titles", () => {
-    const bracketed: M = (encodedMsg, options) => {
+    const bracketed: MFunctionType = (encodedMsg, options) => {
       const english = mFallback(encodedMsg, options);
       return `[${english}]` as typeof english;
     };
