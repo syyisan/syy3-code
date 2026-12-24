@@ -35,6 +35,11 @@ export interface ProcessRunInput {
   readonly pollSemaphore?: Semaphore.Semaphore | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly stdin?: string | undefined;
+  /**
+   * Gives the child no stdin and drops its output, so the run ends when the child exits even if
+   * something it left running still holds those handles.
+   */
+  readonly ignoreStdio?: boolean | undefined;
   /** Receives every stdout chunk, including bytes beyond the buffered output limit. */
   readonly onStdoutChunk?: ((chunk: Uint8Array) => void) | undefined;
   /** Runs after successful spawn, before cancellation can interrupt acquisition. */
@@ -333,6 +338,7 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
           extendEnv,
         }
       : {}),
+    ...(input.ignoreStdio === true ? { stdin: "ignore", stdout: "ignore", stderr: "ignore" } : {}),
     forceKillAfter: FORCE_KILL_AFTER,
   } satisfies ChildProcess.CommandOptions;
   const spawn = spawner

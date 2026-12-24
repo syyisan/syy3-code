@@ -108,6 +108,12 @@ without the agent's context growing. To move a one-thread task, pick another
 thread in its project under **Destination**. Moving such a task to another
 project starts a new thread there on its next run.
 
+When runs continue one conversation, choose how they reach a busy agent under **Delivery** in the
+web or desktop app. **Queue**, the default, waits for the current turn to finish. **Steer or start**
+reaches an agent that stays in one long turn: the prompt joins that turn if the agent can take it
+without interrupting its work. It still waits during approvals, questions, compaction, or a queue
+pause. Both start a turn when the thread is idle. The task shows **Queued** while its prompt waits.
+
 Deleting a thread also deletes tasks that post into that thread. Tasks that start
 a new thread on each run survive deletion of their previous threads.
 An archived thread refuses messages, so a task that posts into one stays on and fails
@@ -118,6 +124,18 @@ A run that succeeds without a reply, such as a check that found nothing, moves i
 Settled without a completion alert. The thread stays if, for example, it is pinned, snoozed, has
 auto-settle turned off, or waits on you or on other work. If that changes later, the
 earlier check does not settle it. A reply, a failure, or a question works as usual.
+
+To start the agent only when there is something to do, enter a shell command under **Gate script**
+when you edit the task in the web or desktop app. The command runs on the task's environment with
+the same access as the syy3code server, in the thread's worktree or else the project folder, before
+each scheduled run. The agent starts only if it exits 0 within 60 seconds. Any other exit code skips
+that run, or marks a one-time task failed. A command that can't start or takes too long also marks
+the run failed. **Run now** and webhook requests don't check it.
+
+A gate script works only in [Full access](permission-modes.md), because an agent in a narrower mode
+could change a file the script runs. The mode is the thread's when the task continues one, or else
+the task's. In any other mode the run fails and the agent doesn't start. Adding or changing a script
+needs a device paired with permission to run terminal commands.
 
 You can edit, pause, resume, run immediately, or delete a task from the list.
 Webhook tasks only run when their URL is called, so they can't be run

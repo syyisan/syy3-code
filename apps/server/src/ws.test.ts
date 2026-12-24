@@ -40,6 +40,7 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   RunId,
+  ScheduledTaskError,
   SourceControlRepositoryError,
   WS_METHODS,
   WsRpcGroup,
@@ -3034,6 +3035,100 @@ it.effect(
         ),
       ),
     ),
+);
+
+it.effect("a gate script is set or changed only from a session that may use the terminal", () =>
+  Effect.gen(function* () {
+    const browser = yield* ServerBrowser.ServerBrowser;
+    const stored = "test -f ready";
+    const requested = Effect.fnUntraced(function* (
+      scopes: ReadonlyArray<AuthEnvironmentScope>,
+      gateScript: string | null,
+    ) {
+      const exits = yield* Queue.unbounded<unknown>();
+      const services = Layer.mergeAll(
+        layerUnusedConfigRpcServices,
+        Layer.mock(TaskFolders.TaskFolders)({}),
+        Layer.mock(ScheduledTasks.ScheduledTaskService)({
+          upsert: (input, guard) =>
+            guard === undefined || guard({ gateScript: stored } as never)
+              ? Effect.succeed({ task: { gateScript: input.gateScript } } as never)
+              : Effect.fail(new ScheduledTaskError({ message: "refused" })),
+        }),
+        Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
+        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+        Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+        Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+        Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+        Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      );
+      const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
+        ...WS_RPC_SERVER_OPTIONS,
+        onFromServer: (response) =>
+          response._tag === "Exit"
+            ? Queue.offer(
+                exits,
+                response.exit._tag === "Success" ? "saved" : Cause.squash(response.exit.cause),
+              )
+            : Effect.void,
+      }).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("gate-test"),
+              subject: "gate-test",
+              method: "browser-session-cookie",
+              scopes: [...scopes],
+            },
+            browser,
+            () => Effect.void,
+            { secretReferences: true },
+          ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+        ),
+      );
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId("save"),
+        tag: WS_METHODS.scheduledTasksUpsert,
+        payload: {
+          id: "task:gated",
+          title: "Nightly",
+          prompt: "Review",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: "project:gated",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          gateScript,
+        },
+        headers: Headers.empty,
+      });
+      return yield* Queue.take(exits);
+    }, Effect.scoped);
+
+    const operate = [AuthOrchestrationOperateScope];
+    assert.include(yield* requested(operate, "rm -rf build"), {
+      _tag: "EnvironmentAuthorizationError",
+      requiredScope: AuthTerminalOperateScope,
+    });
+    assert.equal(yield* requested(operate, stored), "saved");
+    assert.equal(yield* requested(operate, null), "saved");
+    assert.equal(yield* requested([...operate, AuthTerminalOperateScope], "rm -rf build"), "saved");
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.fresh(layerConfigSources),
+        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+        Layer.mock(ServerBrowser.ServerBrowser)({}),
+      ),
+    ),
+  ),
 );
 
 it.effect("a local image opens without its thread; a network one needs the thread's project", () =>

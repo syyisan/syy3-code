@@ -2,6 +2,7 @@ import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import {
+  AuthTerminalOperateScope,
   DEFAULT_UNIFIED_SETTINGS,
   EnvironmentId,
   ProjectId,
@@ -32,6 +33,7 @@ const task: ScheduledTask = {
   schedule: { type: "interval", everyMs: 60_000 },
   projectId,
   threadId: ThreadId.make("older-thread"),
+  sendMode: "queue",
   workspaceStrategy: { type: "root" },
   modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
   runtimeMode: "full-access",
@@ -61,6 +63,8 @@ const threadFamilyRead = {
 
 const state = vi.hoisted(() => ({
   connected: true,
+  capabilities: {} as Record<string, boolean>,
+  terminal: true,
   pendingPhase: null as "connecting" | "connected" | null,
   tasksLoaded: true,
   remove: vi.fn(),
@@ -85,6 +89,8 @@ function taskList(id: string) {
 
 function setup() {
   state.connected = true;
+  state.capabilities = { oneTimeSchedules: true };
+  state.terminal = true;
   state.pendingPhase = null;
   state.tasksLoaded = true;
   state.remove.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
@@ -107,6 +113,7 @@ function secondaryEnvironment() {
 vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
   readEnvironmentScope: () => true,
+  useEnvironmentScope: (_id, scope) => scope === AuthTerminalOperateScope && state.terminal,
 }));
 
 function environment() {
@@ -116,7 +123,7 @@ function environment() {
     entry: { target: { _tag: "PrimaryConnectionTarget" } },
     connection: { phase: state.pendingPhase ?? (state.connected ? "connected" : "disconnected") },
     serverConfig: state.connected
-      ? { environment: { platform: "linux", capabilities: { oneTimeSchedules: true } } }
+      ? { environment: { platform: "linux", capabilities: state.capabilities } }
       : null,
   };
 }
@@ -388,8 +395,14 @@ describe("ScheduledTasksSettings", () => {
     await expect.element(page.getByLabelText("Runs on")).toHaveTextContent("Secondary");
   });
 
-  it("shows an accepted run as running until its turn ends", async () => {
+  it("shows an accepted run as queued, then running, until its turn ends", async () => {
     setup();
+    const accepted = { ...task, lastRunStatus: "succeeded", lastRunInProgress: true } as const;
+    state.tasks = [{ ...accepted, lastRunQueued: true }];
+    await using queued = await render(<ScheduledTasksSettings />);
+    await expect.element(queued.getByText("Queued", { exact: true })).toBeVisible();
+    await queued.unmount();
+
     state.tasks = [{ ...task, lastRunStatus: "succeeded", lastRunInProgress: true }];
     await using screen = await render(<ScheduledTasksSettings />);
     await expect.element(screen.getByText("Running", { exact: true })).toBeVisible();
@@ -497,6 +510,83 @@ describe("ScheduledTasksSettings", () => {
     state.connected = true;
     await screen.rerender(<ScheduledTasksSettings taskId={task.id} />);
     await expect.element(name).toHaveValue("Review stale issues");
+  });
+
+  it("saves an edited gate script, and only offers one on servers that run it", async () => {
+    setupEffortTask();
+    state.capabilities = { oneTimeSchedules: true, scheduledTaskGateScripts: true };
+    state.tasks = [{ ...state.tasks[0]!, gateScript: "test -f ready" }];
+    {
+      await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+      const gate = page.getByRole("textbox", { name: /^Gate script/ });
+      await expect.element(gate).toHaveValue("test -f ready");
+      await userEvent.fill(gate, " ");
+      await userEvent.click(page.getByRole("button", { name: "Save task" }));
+      await vi.waitFor(() =>
+        expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+          environmentId,
+          input: expect.objectContaining({ gateScript: null }),
+        }),
+      );
+    }
+    state.capabilities = { oneTimeSchedules: true };
+    await using _older = await render(<ScheduledTasksSettings taskId={task.id} />);
+    await expect.element(page.getByRole("textbox", { name: "Name" })).toBeVisible();
+    expect(page.getByRole("textbox", { name: /^Gate script/ }).query()).toBeNull();
+  });
+
+  it("shows the gate script read-only without terminal access, and still saves the task", async () => {
+    setupEffortTask();
+    state.capabilities = { oneTimeSchedules: true, scheduledTaskGateScripts: true };
+    state.terminal = false;
+    state.tasks = [{ ...state.tasks[0]!, gateScript: "test -f ready" }];
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    const gate = page.getByRole("textbox", { name: /^Gate script/ });
+    await expect.element(gate).toHaveValue("test -f ready");
+    await expect.element(gate).toHaveAttribute("readonly");
+    await expect.element(gate).toHaveAccessibleDescription(/only in Full access/);
+    await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Renamed");
+    await userEvent.click(page.getByRole("button", { name: "Save task" }));
+    await vi.waitFor(() => expect(state.upsert).toHaveBeenCalled());
+    const { input } = state.upsert.mock.lastCall![1];
+    expect(input).toMatchObject({ title: "Renamed" });
+    expect(input).not.toHaveProperty("gateScript");
+  });
+
+  it("saves a changed delivery, and only offers one where runs continue a conversation", async () => {
+    setupEffortTask();
+    state.capabilities = {
+      oneTimeSchedules: true,
+      scheduledTaskThreadModes: true,
+      scheduledTaskSendMode: true,
+    };
+    state.tasks = [{ ...state.tasks[0]!, threadId: task.threadId, threadMode: "continue" }];
+    const save = page.getByRole("button", { name: "Save task" });
+    const delivery = page.getByRole("combobox", { name: "Delivery" });
+    {
+      await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+      await expect.element(delivery).toHaveTextContent("Queue");
+      await userEvent.click(save);
+      await vi.waitFor(() => expect(state.upsert).toHaveBeenCalledTimes(1));
+      // An untouched mode is left out, so a stale form keeps one changed elsewhere.
+      expect(state.upsert.mock.lastCall?.[1].input).not.toHaveProperty("sendMode");
+    }
+    {
+      await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+      await userEvent.click(delivery);
+      await userEvent.click(page.getByRole("option", { name: "Steer or start" }));
+      await userEvent.click(save);
+      await vi.waitFor(() =>
+        expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+          environmentId,
+          input: expect.objectContaining({ sendMode: "auto" }),
+        }),
+      );
+    }
+    state.tasks = [{ ...state.tasks[0]!, threadMode: "fresh_session" }];
+    await using _fresh = await render(<ScheduledTasksSettings taskId={task.id} />);
+    await expect.element(page.getByRole("textbox", { name: "Name" })).toBeVisible();
+    expect(delivery.query()).toBeNull();
   });
 
   it("offers no model choice for a task bound to a thread, whose runs use the thread's model", async () => {

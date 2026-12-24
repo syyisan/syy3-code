@@ -189,6 +189,7 @@ import Migration186 from "./Migrations/186_DropUnusedNodeAndTurnItemIndexes.ts";
 import Migration187 from "./Migrations/187_EffectClaimIndex.ts";
 import Migration188 from "./Migrations/188_TurnItemUserMessageRunIndex.ts";
 import Migration189 from "./Migrations/189_RunUpdatedEventIndex.ts";
+import Migration190 from "./Migrations/190_ScheduledTaskSendMode.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -356,11 +357,12 @@ const migrationEntries = [
   [179, "RefreshRareHanSearch", Migration179],
   [180, "ProviderAutoUpdateReleases", Migration180],
   [181, "CleanMessageSearchIndex", Migration181],
-  // Never fill 182-185: a database past 189 would skip them and refuse to start. Next is 190.
+  // Never fill 182-185: a database past 189 would skip them and refuse to start.
   [186, "DropUnusedNodeAndTurnItemIndexes", Migration186],
   [187, "EffectClaimIndex", Migration187],
   [188, "TurnItemUserMessageRunIndex", Migration188],
   [189, "RunUpdatedEventIndex", Migration189],
+  [190, "ScheduledTaskSendMode", Migration190],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

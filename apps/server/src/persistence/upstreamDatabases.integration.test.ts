@@ -416,11 +416,14 @@ describe("databases upstream releases created", () => {
             { task_id: "task:plain", enabled: 1, run_count: 3 },
           ],
         );
-        // Both are due. This build cannot check a gate script, so that task's schedule waits.
+        // Upstream's gate script comes along, and the run checks it.
         const due = yield* listDueTasks(DateTime.makeUnsafe("2026-06-01T00:00:00.000Z"));
         assert.deepEqual(
-          due.map((task) => task.id),
-          ["task:plain"],
+          due.map((task) => [task.id, task.gateScript]),
+          [
+            ...(gated.has(version) ? [["task:gated", "test -f /tmp/harbor-open"]] : []),
+            ["task:plain", undefined],
+          ],
         );
 
         // SQLite uses a partial index only when its condition is the query's to the last character.

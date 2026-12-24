@@ -2662,7 +2662,25 @@ export const layerWsRpc = (
         [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
-        [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
+        [WS_METHODS.scheduledTasksUpsert]:
+          /* Request instrumentation already owns the span; keep this helper in that context. */
+          Effect.fnUntraced(function* (input) {
+            // The host runs a gate script itself, so setting one takes what opening a shell takes.
+            // Compared with the task this save replaces: clients send an unchanged script back.
+            let refused = false;
+            return yield* scheduledTasks
+              .upsert(
+                input,
+                currentSession.scopes.includes(AuthTerminalOperateScope)
+                  ? undefined
+                  : (current) => !(refused = ScheduledTasks.setsGateScript(current, input)),
+              )
+              .pipe(
+                Effect.mapError((error) =>
+                  refused ? rpcAuthorizationError(AuthTerminalOperateScope) : error,
+                ),
+              );
+          }),
         [WS_METHODS.scheduledTasksSetEnabled]: (input) =>
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
             Effect.andThen(scheduledTasks.setEnabled(input)),

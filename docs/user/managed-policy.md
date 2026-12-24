@@ -197,6 +197,10 @@ that users start, agents start, and scheduled tasks start. A thread already abov
 run another turn until someone lowers its mode; its queued messages send once that happens. New
 threads start at the limit when the user's default is above it.
 
+With a limit below `full-access`, a scheduled task with a
+[gate script](./project-settings.md) does not run: neither the script nor the agent starts, and the
+run is recorded as failed.
+
 With `maxRuntimeMode` set, you own each provider's launch settings: binary path, launch arguments,
 config home, and the environment variables set on each provider. They come from
 [`providers.instances`](#providers) or syy3code's defaults, and users cannot change them, because a

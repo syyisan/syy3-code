@@ -163,6 +163,7 @@ export const migrationManifest = [
   [187, "EffectClaimIndex"],
   [188, "TurnItemUserMessageRunIndex"],
   [189, "RunUpdatedEventIndex"],
+  [190, "ScheduledTaskSendMode"],
 ] as const;
 
 export type MigrationRow = { readonly id: number; readonly name: string };
@@ -191,8 +192,6 @@ const upstreamOnlyMigrations = new Map<number, string>([
   [141, "PendingHandoffIndex"],
   [142, "ThreadWorktreeLookupIndex"],
   [143, "IssueThreadIndex"],
-  // scheduled_tasks.send_mode and last_run_queued, both with defaults: tasks send as they do here.
-  [144, "ScheduledTaskSendMode"],
   [145, "SubagentResultTransferIndex"],
   [146, "EffectOutboxPruneIndex"],
   // A home_widgets table nothing here reads, and a flag on the turn items that filled it.
