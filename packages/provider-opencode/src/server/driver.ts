@@ -689,15 +689,13 @@ export const OpenCodeDriver: ProviderDriver<
           )
         : Effect.void;
 
-    // Avoid starting an idle OpenCode 2 server solely to refresh usage.
+    // Avoid starting an idle OpenCode 2 server or the CLI solely to refresh usage. The probe
+    // keeps only 2.x results, so without one this is 1.x, whose usage needs neither.
     const readUsageWithoutStartingServer = Effect.gen(function* () {
-      const runtime = yield* runtimeProbe.lastSuccess;
-      const needsServer =
-        Option.isSome(runtime) &&
-        runtime.value.generation === "v2" &&
-        runtime.value.version !== unsupportedUsageVersion;
-      if (needsServer && !(yield* openCode2Server.isRunning)) return undefined;
-      return yield* checkUsageLimits;
+      const runtime = Option.getOrUndefined(yield* runtimeProbe.lastSuccess);
+      if (runtime?.generation !== "v2" || runtime.version === unsupportedUsageVersion)
+        return yield* legacyUsageLimits;
+      return (yield* openCode2Server.isRunning) ? yield* checkUsageLimits : undefined;
     });
 
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
