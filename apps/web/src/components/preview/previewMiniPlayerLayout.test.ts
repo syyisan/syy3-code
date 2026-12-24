@@ -70,6 +70,27 @@ describe("resolvePreviewMiniPlayerFrame", () => {
     ).toMatchObject(expected);
   });
 
+  it("adds the control bar below the picture, so the page fills its width", () => {
+    const withBar = { ...source, barHeight: 34 };
+    const frame = { width: 320, position: null, container };
+    expect(resolvePreviewMiniPlayerFrame({ ...frame, source })).toMatchObject({
+      width: 320,
+      height: 200,
+    });
+    expect(resolvePreviewMiniPlayerFrame({ ...frame, source: withBar })).toMatchObject({
+      width: 320,
+      height: 234,
+    });
+    // Short of height, the picture narrows and still fills the width left above the bar.
+    const short = resolvePreviewMiniPlayerFrame({
+      ...frame,
+      width: 900,
+      source: withBar,
+      container: { width: 1_000, height: 434 + gap * 2 },
+    });
+    expect(short).toMatchObject({ width: 640, height: 434 });
+  });
+
   it("shrinks to the space above the composer without losing the stored width", () => {
     const frame = resolvePreviewMiniPlayerFrame({
       width: 800,

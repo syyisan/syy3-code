@@ -48,7 +48,10 @@ function setup() {
   }));
 }
 
-async function renderSurface(controller: PreviewStreamControl["controller"]) {
+async function renderSurface(
+  controller: PreviewStreamControl["controller"],
+  onControlBarHeight?: (height: number) => void,
+) {
   const container = document.createElement("div");
   container.style.cssText = "width: 400px; height: 300px; display: flex;";
   await using stack = new AsyncDisposableStack();
@@ -61,6 +64,7 @@ async function renderSurface(controller: PreviewStreamControl["controller"]) {
         visible
         followSize={false}
         className="flex-1"
+        {...(onControlBarHeight ? { onControlBarHeight } : {})}
       />,
       { container },
     ),
@@ -101,6 +105,20 @@ it("moves browser keyboard focus to the HTTP sign-in prompt", async () => {
   await expect.element(screen.getByRole("textbox", { name: "Username" })).toHaveFocus();
   await userEvent.keyboard("tester");
   expect(mocks.sent).toEqual([]);
+});
+
+it("reports the height of the bar beside the page once the stream reports control", async () => {
+  setup();
+  const heights: number[] = [];
+  const { screen, container, canvas } = await renderSurface("you", (height) =>
+    heights.push(height),
+  );
+  await using _screen = screen;
+  await vi.waitFor(() => expect(heights.length).toBeGreaterThan(0));
+  const surface = container.firstElementChild!;
+  const bar = [...surface.children].find((child) => !child.contains(canvas))!;
+  expect(heights.at(-1)).toBeGreaterThan(0);
+  expect(heights.at(-1)).toBe(bar.getBoundingClientRect().height);
 });
 
 it("keeps offering the page's file picker until an upload succeeds", async () => {
