@@ -89,3 +89,17 @@ it("counts every match of a file, not only the rendered ones", async () => {
     search.matches = matches;
   }
 });
+
+it("opens the project's file in a folder named ~, not the one in the home folder", async () => {
+  const matches = search.matches;
+  search.matches = [{ path: "~/a.ts", lineNumber: 1, lineContent: "計画", matchRanges: [] }];
+  using openFile = vi.spyOn(useRightPanelStore.getState(), "openFile").mockImplementation(() => {});
+  try {
+    await using _screen = await render(<ProjectContentSearchDialog onOpenChange={vi.fn()} />);
+    await page.getByRole("combobox").fill("計画");
+    await userEvent.keyboard("{Enter}");
+    expect(openFile).toHaveBeenCalledExactlyOnceWith(threadRef, "./~/a.ts", 1);
+  } finally {
+    search.matches = matches;
+  }
+});

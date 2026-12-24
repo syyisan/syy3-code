@@ -91,6 +91,7 @@ import * as ProviderRegistry from "./ProviderRegistry.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
+import { AutomaticCheck, SkipUsageRead } from "@t3tools/provider-core/server/managedProvider";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ProviderHostPathWatcher from "./ProviderHostPathWatcher.ts";
 import * as DesktopHostChannel from "../resourceMonitor/DesktopHostChannel.ts";
@@ -740,6 +741,24 @@ it.layer(
         assert.strictEqual(status.auth.status, "unauthenticated");
         assert.include(status.message ?? "", "CODEX_HOME");
         assert.include(status.message ?? "", homePath);
+      }),
+    );
+
+    it.effect("checks the login without native limits while a timer may not read usage", () =>
+      Effect.gen(function* () {
+        const skipped: Array<boolean | undefined> = [];
+        const status = yield* checkCodexProviderStatus(defaultCodexSettings, (input) =>
+          Effect.sync(() => {
+            skipped.push(input.skipNativeUsage);
+            return makeCodexProbeSnapshot({
+              account: { account: null, requiresOpenaiAuth: false },
+            });
+          }),
+        ).pipe(Effect.provideService(SkipUsageRead, true));
+
+        assert.deepStrictEqual(skipped, [true]);
+        assert.strictEqual(status.status, "ready");
+        assert.strictEqual(status.usageLimits, undefined);
       }),
     );
 
@@ -3822,8 +3841,9 @@ it.layer(
           skills: [],
         } as const satisfies ServerProvider;
         const refreshCalls = yield* Ref.make(0);
-        const probeStarted = yield* Deferred.make<void>();
-        const releaseProbe = yield* Deferred.make<void>();
+        const automaticChecks: Array<boolean> = [];
+        let probeStarted = yield* Deferred.make<void>();
+        let releaseProbe = yield* Deferred.make<void>();
         const instances = [
           {
             instanceId,
@@ -3842,6 +3862,7 @@ it.layer(
               getSnapshot: Effect.succeed(provider),
               refresh: Effect.gen(function* () {
                 yield* Ref.update(refreshCalls, (count) => count + 1);
+                automaticChecks.push(yield* AutomaticCheck);
                 yield* Deferred.succeed(probeStarted, undefined);
                 yield* Deferred.await(releaseProbe);
                 return provider;
@@ -3893,6 +3914,21 @@ it.layer(
 
           yield* registry.refresh();
           assert.strictEqual(yield* Ref.get(refreshCalls), 2);
+          assert.deepStrictEqual(automaticChecks, [false, false]);
+
+          // An automatic pass may leave usage out, so users who refresh during it share a new one.
+          const automatic = Effect.provideService(registry.refresh(), AutomaticCheck, true);
+          probeStarted = yield* Deferred.make<void>();
+          releaseProbe = yield* Deferred.make<void>();
+          const timer = yield* automatic.pipe(Effect.forkChild);
+          yield* Deferred.await(probeStarted);
+          const joined = yield* Effect.forEach(
+            [automatic, registry.refresh(), registry.refresh()],
+            (request) => request.pipe(Effect.forkChild({ startImmediately: true })),
+          );
+          yield* Deferred.succeed(releaseProbe, undefined);
+          yield* Fiber.joinAll([timer, ...joined]);
+          assert.deepStrictEqual(automaticChecks, [false, false, true, false]);
         }).pipe(Effect.provide(runtimeServices));
       }),
     );
@@ -4028,6 +4064,167 @@ it.layer(
           expect(afterUpdate.providers).toEqual([expect.objectContaining(afterUpdate.provider)]);
         }
       }),
+    );
+
+    it.effect(
+      "keeps a post-update refresh snapshot when an older streamed snapshot is queued behind a slow cache write",
+      () =>
+        Effect.gen(function* () {
+          const driver = ProviderDriverKind.make("antigravity");
+          const instanceId = ProviderInstanceId.make("antigravity");
+          const make = (version: string, second: number): ServerProvider => ({
+            instanceId,
+            driver,
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated" },
+            checkedAt: `2026-06-10T00:00:0${second}.000Z`,
+            version,
+            models: [],
+            slashCommands: [],
+            skills: [],
+          });
+          const snapshotRef = yield* Ref.make<ServerProvider>(make("1.6.2", 0));
+          const changes = yield* PubSub.unbounded<ServerProvider>();
+          const publish = (provider: ServerProvider) =>
+            Ref.set(snapshotRef, provider).pipe(Effect.andThen(PubSub.publish(changes, provider)));
+          const instance = {
+            instanceId,
+            driverKind: driver,
+            continuationIdentity: { driverKind: driver, continuationKey: "antigravity" },
+            displayName: undefined,
+            enabled: true,
+            snapshot: {
+              resolveMaintenance: () =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: driver,
+                    packageName: null,
+                  }),
+                ),
+              getSnapshot: Ref.get(snapshotRef),
+              refresh: Effect.suspend(() => {
+                const fresh = make("1.6.3", 3);
+                return publish(fresh).pipe(Effect.as(fresh));
+              }),
+              streamChanges: Stream.fromPubSub(changes),
+              applyUsageLimits: () => Effect.void,
+            },
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
+          } satisfies ProviderInstance;
+
+          const gated = yield* Ref.make(false);
+          const writes = yield* Queue.unbounded<Deferred.Deferred<void>>();
+          const layerSlowDisk = Layer.effect(
+            FileSystem.FileSystem,
+            Effect.map(FileSystem.FileSystem, (fs) => ({
+              ...fs,
+              makeTempDirectory: (
+                ...args: Parameters<FileSystem.FileSystem["makeTempDirectory"]>
+              ) =>
+                Effect.gen(function* () {
+                  if (yield* Ref.get(gated)) {
+                    const release = yield* Deferred.make<void>();
+                    yield* Queue.offer(writes, release);
+                    yield* Deferred.await(release);
+                  }
+                  return yield* fs.makeTempDirectory(...args);
+                }),
+            })),
+          ).pipe(Layer.provide(NodeServices.layer));
+
+          const lookupsUntilHold = yield* Ref.make(Infinity);
+          const staleDrained = yield* Deferred.make<void>();
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            assert.strictEqual((yield* registry.getProviders)[0]?.version, "1.6.2");
+            yield* Ref.set(gated, true);
+            yield* publish(make("1.6.2", 1));
+            const streamWrite = yield* Queue.take(writes);
+            yield* publish({
+              ...make("1.6.2", 2),
+              versionAdvisory: {
+                status: "current",
+                currentVersion: "1.6.2",
+                latestVersion: "1.6.2",
+                updateCommand: null,
+                canUpdate: true,
+                checkedAt: "2026-06-10T00:00:02.000Z",
+                message: null,
+              },
+            });
+
+            const update = yield* registry
+              .refreshAfterUpdate(driver, instanceId)
+              .pipe(Effect.forkChild);
+            const probeWrite = yield* Queue.take(writes);
+            assert.strictEqual((yield* registry.getProviders)[0]?.version, "1.6.3");
+            const failedUpdate = {
+              status: "failed",
+              startedAt: "2026-06-10T00:00:03.000Z",
+              finishedAt: "2026-06-10T00:00:04.000Z",
+              message: "update failed",
+              output: null,
+            } satisfies ServerProviderUpdateState;
+            yield* registry.setProviderMaintenanceActionState({
+              instanceIds: [instanceId],
+              action: "update",
+              state: failedUpdate,
+            });
+
+            // The older cache write finishes last, then the queued stale snapshot is handled.
+            yield* Ref.set(gated, false);
+            yield* Deferred.succeed(probeWrite, undefined);
+            assert.strictEqual((yield* Fiber.join(update))[0]?.version, "1.6.3");
+            // Only the stream looks the instance up from here: the stale entry, then the probe's.
+            yield* Ref.set(lookupsUntilHold, 2);
+            yield* Deferred.succeed(streamWrite, undefined);
+            yield* Deferred.await(staleDrained);
+            const finalProvider = (yield* registry.getProviders)[0];
+            assert.strictEqual(finalProvider?.version, "1.6.3");
+            // The dropped snapshot says "current", which would otherwise clear the failure.
+            assert.deepStrictEqual(finalProvider?.updateState, failedUpdate);
+            const { providerStatusCacheDir } = yield* ServerConfig.ServerConfig;
+            const cached = yield* readProviderStatusCache(
+              yield* resolveProviderStatusCachePath({
+                cacheDir: providerStatusCacheDir,
+                instanceId,
+              }),
+            );
+            assert.strictEqual(cached?.version, "1.6.3");
+          }).pipe(
+            Effect.provide(
+              ProviderRegistry.layer.pipe(
+                Layer.provide(layerUnusedMutator),
+                Layer.provideMerge(
+                  Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+                    getInstance: (id) =>
+                      Effect.gen(function* () {
+                        if (id !== instanceId) return undefined;
+                        // Hold the streamed probe, or it would repair an overwritten version.
+                        if ((yield* Ref.updateAndGet(lookupsUntilHold, (n) => n - 1)) === 0) {
+                          yield* Deferred.succeed(staleDrained, undefined);
+                          return yield* Effect.never;
+                        }
+                        return instance;
+                      }),
+                    listInstances: Effect.succeed([instance]),
+                    listUnavailable: Effect.succeed([]),
+                    streamChanges: Stream.empty,
+                    subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+                  }),
+                ),
+                Layer.provideMerge(
+                  ServerConfig.layerTest(process.cwd(), { prefix: "t3-stale-snapshot-" }),
+                ),
+                Layer.provideMerge(layerSlowDisk),
+                Layer.provideMerge(NodeServices.layer),
+              ),
+            ),
+          );
+        }),
     );
 
     it.effect("keeps an enriched snapshot that streams in before a manual refresh returns", () =>
@@ -5296,6 +5493,23 @@ it.layer(
         assert.strictEqual(status.version, "2.1.0");
         assert.strictEqual(status.status, "ready");
       }),
+    );
+
+    it.effect("reads no limits or reset credits while a timer may not read usage", () =>
+      Effect.gen(function* () {
+        const status = yield* checkClaudeProviderStatus(
+          defaultClaudeSettings,
+          claudeCapabilities({ subscriptionType: "max" }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          () => Effect.die("must not ask for reset credits"),
+        ).pipe(Effect.provideService(SkipUsageRead, true));
+        assert.strictEqual(status.status, "ready");
+        assert.strictEqual(status.auth.status, "authenticated");
+        assert.strictEqual(status.usageLimits, undefined);
+      }).pipe(Effect.provide(layerMockSpawner(() => ({ stdout: "2.1.0\n", stderr: "", code: 0 })))),
     );
 
     it.effect("adds models Claude Code reports that the catalog does not know", () =>

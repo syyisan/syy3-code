@@ -35,6 +35,7 @@ import { acpProviderOptionDescriptors } from "@t3tools/provider-acp/server/sessi
 import {
   DeferringFailedCheck,
   makeManagedServerProvider,
+  SkipUsageRead,
 } from "@t3tools/provider-core/server/managedProvider";
 import {
   makeManualOnlyProviderMaintenanceCapabilities,
@@ -542,7 +543,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       const stored = deferFailure && state.draft.status === "ready" ? state : checked;
       return [checked, stored === state ? Option.none() : Option.some(stored)];
     });
-    if (initialized !== undefined) yield* startUsageRead(true);
+    if (initialized !== undefined && !(yield* SkipUsageRead)) yield* startUsageRead(true);
     return yield* options.stampIdentity(next.draft);
   });
 
@@ -778,6 +779,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       getSnapshot,
       refreshUsage: ({ fresh = false }: { readonly fresh?: boolean } = {}) =>
         (managed.refreshUsage?.() ?? Effect.void).pipe(Effect.provideService(FreshUsage, fresh)),
+      refreshStaleUsage: (trigger: "activity" | "read") =>
+        (managed.refreshStaleUsage?.(trigger) ?? Effect.void).pipe(
+          // The agent's own interval already decided that this read is due.
+          Effect.provideService(FreshUsage, trigger === "read"),
+        ),
     },
     onSessionStarted,
     onConfigOptionsUpdated,

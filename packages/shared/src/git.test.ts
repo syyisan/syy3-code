@@ -431,6 +431,7 @@ describe("refSearchMatches", () => {
     expect(refSearchMatches("fix/cafe\u0301", "CAF\u00c9")).toBe(true);
     expect(refSearchMatches("fix/caf\u00e9", "cafe\u0301")).toBe(true);
     expect(refSearchMatches("fix/caf\u00e9\u0327", "caf\u00e9")).toBe(true);
+    expect(refSearchMatches("feat/caf\u00e9-bar", "cafe-bar")).toBe(true);
   });
 });
 
@@ -623,6 +624,7 @@ describe("formatGeneratedBranchName", () => {
     [" Team / Jules.lock/", "Team/Jules-lock/add-search"],
     ["-team//feature@{new}", "team/feature-new/add-search"],
     [" /?. / ", "add-search"],
+    ["Équipe/ışık", "Equipe/isik/add-search"],
   ])("normalizes invalid static prefix %s", (prefix, expected) => {
     expect(
       formatGeneratedBranchName("Add Search", { mode: "static", prefix, instructions: "" }),

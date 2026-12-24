@@ -2635,8 +2635,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           child: Effect.Success<ReturnType<typeof delegateChild>>,
         ) {
           yield* complete(child.run);
-          let wake = yield* requests.take;
-          while (wake.threadId !== threadId) wake = yield* requests.take;
+          let wake = (yield* requests.take).request;
+          while (wake.threadId !== threadId) wake = (yield* requests.take).request;
           const delivery = wake.delegatedCompletion!;
           assert.equal((yield* orchestrator.getThreadShell(threadId))?.status, "completed");
           const held = yield* roster;
@@ -2737,7 +2737,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           ],
         });
         yield* acknowledge("ended");
-        const wake = yield* requests.take;
+        const wake = (yield* requests.take).request;
         assert.equal(wake.threadId, threadId);
         assert.equal(wake.delegatedCompletion?.parentRunId, runId);
         const after = yield* orchestrator.getThreadProjection(threadId);
@@ -2827,7 +2827,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         );
         assert.isNotEmpty(messageReads);
         assert.isTrue(messageReads.every((query) => query.includes("message_id IN")));
-        const wake = yield* requests.take;
+        const wake = (yield* requests.take).request;
         assert.equal(wake.delegatedCompletion?.parentRunId, runId);
       }),
     );
@@ -2946,7 +2946,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         assert.deepEqual(completed.completedAt, now);
         assert.equal(completed.checkpointId, checkpointId);
         assert.deepEqual(completed.delegatedCompletion?.delivery?.taskIds, [child.taskId]);
-        const wake = yield* requests.take;
+        const wake = (yield* requests.take).request;
         assert.equal(wake.delegatedCompletion?.parentRunId, runId);
         const delivery = completed.delegatedCompletion!.delivery!;
         yield* orchestrator.dispatch({
@@ -3243,8 +3243,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             ?.delivery?.taskIds,
           [siblingId],
         );
-        let wake = yield* requests.take;
-        while (wake.threadId !== threadId) wake = yield* requests.take;
+        let wake = (yield* requests.take).request;
+        while (wake.threadId !== threadId) wake = (yield* requests.take).request;
         assert.equal(wake.delegatedCompletion?.generation, delivery.generation + 1);
       }),
     );
@@ -3282,8 +3282,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             now,
           });
           yield* orchestrator.recoverDelegatedTasks;
-          let firstWake = yield* requests.take;
-          while (firstWake.threadId !== parentThreadId) firstWake = yield* requests.take;
+          let firstWake = (yield* requests.take).request;
+          while (firstWake.threadId !== parentThreadId) firstWake = (yield* requests.take).request;
           yield* orchestrator.dispatch({
             type: "delegated_task.completion-delivery.acknowledge",
             commandId: CommandId.make(`command:background-wake-ack-${delivery}`),
@@ -3455,12 +3455,12 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           assert.equal(followup.status, "completed");
           assert.equal(followup.result, "The background command finished cleanly.");
           assert.equal(followup.completionDelivery?.state, "claimed");
-          let wake = yield* requests.take;
+          let wake = (yield* requests.take).request;
           while (
             wake.threadId !== parentThreadId ||
             wake.delegatedCompletion?.messageId === firstWake.delegatedCompletion?.messageId
           ) {
-            wake = yield* requests.take;
+            wake = (yield* requests.take).request;
           }
           assert.equal(wake.delegatedCompletion?.parentRunId, parentRunId);
         }),
@@ -3498,8 +3498,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           now,
         });
         yield* orchestrator.recoverDelegatedTasks;
-        let firstWake = yield* requests.take;
-        while (firstWake.threadId !== parentThreadId) firstWake = yield* requests.take;
+        let firstWake = (yield* requests.take).request;
+        while (firstWake.threadId !== parentThreadId) firstWake = (yield* requests.take).request;
         yield* orchestrator.dispatch({
           type: "delegated_task.completion-delivery.acknowledge",
           commandId: CommandId.make(`command:${name}-ack`),
@@ -4987,12 +4987,12 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         assert.equal(finished.status, "completed");
         assert.equal(finished.result, "FINAL-D");
         assert.equal(finished.completionDelivery?.state, "claimed");
-        let wake = yield* requests.take;
+        let wake = (yield* requests.take).request;
         while (
           wake.threadId !== followup.parentThreadId ||
           wake.delegatedCompletion?.messageId === followup.firstWake.delegatedCompletion?.messageId
         ) {
-          wake = yield* requests.take;
+          wake = (yield* requests.take).request;
         }
         assert.equal(wake.delegatedCompletion?.parentRunId, followup.parentRunId);
       }),
@@ -5128,8 +5128,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
             now,
           });
           yield* orchestrator.recoverDelegatedTasks;
-          let firstWake = yield* requests.take;
-          while (firstWake.threadId !== parentThreadId) firstWake = yield* requests.take;
+          let firstWake = (yield* requests.take).request;
+          while (firstWake.threadId !== parentThreadId) firstWake = (yield* requests.take).request;
           assert.equal(firstWake.delegatedCompletion?.parentRunId, parentRunId);
           yield* orchestrator.dispatch({
             type: "delegated_task.completion-delivery.acknowledge",
@@ -5376,12 +5376,12 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           );
           assert.equal(followup.cancelledRunId, outcome === "cancelled" ? run.id : undefined);
           if (outcome !== "stopped" && outcome !== "cancelled") {
-            let wake = yield* requests.take;
+            let wake = (yield* requests.take).request;
             while (
               wake.threadId !== parentThreadId ||
               wake.delegatedCompletion?.messageId === firstWake.delegatedCompletion?.messageId
             ) {
-              wake = yield* requests.take;
+              wake = (yield* requests.take).request;
             }
             assert.equal(wake.delegatedCompletion?.parentRunId, parentRunId);
             assert.notEqual(
@@ -5572,6 +5572,229 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         assert.equal(followup?.childThreadId, child.childThreadId);
         assert.isNull(followup?.result);
       }),
+    );
+
+    it.effect.each(["answered", "dismissed", "stopped", "cancelled"] as const)(
+      "keeps a delegated task open for the question a restart recovered until it is %s",
+      (ending) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const now = yield* DateTime.now;
+          const name = `recovered-question-${ending}`;
+          const parentThreadId = ThreadId.make(`thread:${name}-parent`);
+          const projectId = ProjectId.make(`project:${name}`);
+          const parentRunId = RunId.make(`run:${name}-parent`);
+          const rootNodeId = NodeId.make(`node:${name}-parent`);
+          yield* seedParentWithTerminalTask({
+            threadId: parentThreadId,
+            projectId,
+            runId: parentRunId,
+            rootNodeId,
+            taskId: NodeId.make(`node:${name}-seed`),
+            deliveryState: "acknowledged",
+            now,
+          });
+          const child = yield* seedRestartCancelledChild({
+            parentThreadId,
+            projectId,
+            parentRunId,
+            rootNodeId,
+            name,
+            completionWake: "always",
+            continuationPending: false,
+            now,
+          });
+          const childRun = (yield* orchestrator.getThreadProjection(child.childThreadId)).runs[0]!;
+          const requestId = RuntimeRequestId.make(`request:${name}`);
+          const nodeId = NodeId.make(`node:${name}-request`);
+          yield* eventSink.write({
+            commandId: reconcileCommandId(`${name}-question`),
+            events: [
+              {
+                id: EventId.make(`event:${name}-run`),
+                type: "run.updated",
+                threadId: child.childThreadId,
+                runId: child.childRunId,
+                occurredAt: now,
+                payload: {
+                  ...childRun,
+                  rootNodeId: NodeId.make(`node:${name}-root`),
+                  providerThreadId: ProviderThreadId.make(`provider-thread:${name}`),
+                },
+              },
+              {
+                id: EventId.make(`event:${name}-node`),
+                type: "node.updated",
+                threadId: child.childThreadId,
+                runId: child.childRunId,
+                nodeId,
+                occurredAt: now,
+                payload: {
+                  id: nodeId,
+                  threadId: child.childThreadId,
+                  runId: child.childRunId,
+                  parentNodeId: null,
+                  rootNodeId: nodeId,
+                  kind: "user_input_request",
+                  status: "waiting",
+                  countsForRun: false,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  runtimeRequestId: requestId,
+                  checkpointScopeId: null,
+                  startedAt: now,
+                  completedAt: null,
+                },
+              },
+              {
+                id: EventId.make(`event:${name}-request`),
+                type: "runtime-request.updated",
+                threadId: child.childThreadId,
+                nodeId,
+                occurredAt: now,
+                payload: {
+                  id: requestId,
+                  nodeId,
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: { type: "message" },
+                  createdAt: now,
+                  resolvedAt: null,
+                },
+              },
+              {
+                id: EventId.make(`event:${name}-item`),
+                type: "turn-item.updated",
+                threadId: child.childThreadId,
+                nodeId,
+                occurredAt: now,
+                payload: {
+                  id: TurnItemId.make(`turn-item:${name}`),
+                  type: "user_input_request",
+                  threadId: child.childThreadId,
+                  runId: child.childRunId,
+                  nodeId,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 0,
+                  status: "waiting",
+                  title: null,
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                  requestId,
+                  questions: [
+                    { id: "color", header: "Color", question: "Which color?", options: [] },
+                  ],
+                },
+              },
+            ],
+          });
+          const readTask = Effect.map(orchestrator.getThreadProjection(parentThreadId), (parent) =>
+            parent.subagents.find((task) => task.id === child.taskId),
+          );
+
+          yield* orchestrator.recoverDelegatedTasks;
+          const open = yield* readTask;
+          assert.equal(open?.status, "running");
+          assert.isNull(open?.result);
+          assert.isTrue(yield* orchestrator.delegatedTaskResultPending(child.childThreadId));
+
+          const afterSequence = yield* eventSink.latestSequence();
+          if (ending === "stopped") {
+            yield* orchestrator.dispatch({
+              type: "thread.stop",
+              commandId: CommandId.make(`command:${name}`),
+              threadId: child.childThreadId,
+            });
+          } else if (ending === "cancelled") {
+            yield* orchestrator.cancelDelegatedTask({
+              parentThreadId,
+              taskId: child.taskId,
+              command: {
+                type: "thread.stop",
+                commandId: CommandId.make(`command:${name}`),
+                threadId: child.childThreadId,
+                stopDelegatedTasks: false,
+              },
+              stopDescendants: () => Effect.void,
+            });
+          } else {
+            yield* orchestrator.dispatch({
+              type: "runtime-request.respond",
+              commandId: CommandId.make(`command:${name}`),
+              threadId: child.childThreadId,
+              requestId,
+              ...(ending === "answered" ? { answers: { color: "Blue" } } : { decision: "cancel" }),
+            });
+          }
+          if (ending === "answered") {
+            const answered = yield* orchestrator.getThreadProjection(child.childThreadId);
+            const answerRun = answered.runs.find(
+              (run) => run.userMessageId === MessageId.make(`async-answer:${requestId}`),
+            );
+            assert.isDefined(answerRun);
+            // The answer continues the open task instead of starting a follow-up of it.
+            assert.isUndefined(answerRun.delegatedTaskId);
+            assert.isNull((yield* readTask)?.result);
+            yield* eventSink.write({
+              commandId: CommandId.make(`command:${name}-completed`),
+              events: [
+                {
+                  id: EventId.make(`event:${name}-result`),
+                  type: "message.updated",
+                  threadId: child.childThreadId,
+                  runId: answerRun.id,
+                  occurredAt: now,
+                  payload: {
+                    id: MessageId.make(`message:${name}-result`),
+                    threadId: child.childThreadId,
+                    runId: answerRun.id,
+                    nodeId: null,
+                    role: "assistant",
+                    text: "Painted it blue.",
+                    attachments: [],
+                    streaming: false,
+                    createdBy: "agent",
+                    creationSource: "server",
+                    createdAt: now,
+                    updatedAt: now,
+                  },
+                },
+                {
+                  id: EventId.make(`event:${name}-completed`),
+                  type: "run.updated",
+                  threadId: child.childThreadId,
+                  runId: answerRun.id,
+                  occurredAt: now,
+                  payload: { ...answerRun, status: "completed", startedAt: now, completedAt: now },
+                },
+              ],
+            });
+          }
+          yield* eventSink.stream({ afterSequence, eventType: "subagent.updated" }).pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "subagent.updated" &&
+                event.payload.id === child.taskId &&
+                event.payload.result !== null,
+            ),
+            Stream.runHead,
+          );
+          const settled = yield* readTask;
+          if (ending === "answered") {
+            assert.equal(settled?.status, "completed");
+            assert.equal(settled?.result, "Painted it blue.");
+          } else {
+            assert.equal(settled?.status, "cancelled");
+          }
+        }),
     );
 
     it.effect("serializes a recovered child answer with its parent and tracks the follow-up", () =>

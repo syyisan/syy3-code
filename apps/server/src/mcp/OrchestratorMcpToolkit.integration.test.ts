@@ -53,11 +53,16 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 
-const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
+const layerOrchestratorToolkit = Layer.merge(
+  McpHttpServer.layerOrchestratorToolkit,
+  McpHttpServer.layerThreadToolkit,
+).pipe(
+  Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
   Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
 );
@@ -827,6 +832,13 @@ describe("orchestrator MCP toolkit", () => {
             .filter(({ fields }) => fields.includes("runs") || fields.includes("contextTransfers"))
             .map(({ threadId }) => threadId),
         ).toEqual([delegated.childThreadId]);
+
+        // Archiving detaches the provider session, so it must not land under the caller's own turn.
+        const beforeSelfArchive = yield* orchestrator.getThreadProjection(parentThreadId);
+        expect(beforeSelfArchive.runs.map((run) => run.status)).toContain("running");
+        yield* invoke("t3_thread_organize", { action: "archive" });
+        const afterSelfArchive = yield* orchestrator.getThreadProjection(parentThreadId);
+        expect(afterSelfArchive.thread.archivedAt).toBeNull();
       }).pipe(Effect.provide(layerTest));
     }),
   );

@@ -9,10 +9,12 @@ import { dismissContextMenu, showContextMenuFallback } from "~/contextMenuFallba
 import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { isPreviewFocused } from "~/lib/previewFocus";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
+import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { render } from "../../../test/render";
 import { RightPanelSheet } from "../RightPanelSheet";
 import { Dialog, DialogPopup } from "../ui/dialog";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import type { BranchToolbarHandle } from "../BranchToolbar";
 import type { ChatComposerHandle } from "./ChatComposer";
 import { composerFloatingLayerProps } from "./composerEventScope";
@@ -557,6 +559,8 @@ function ChatWithSideChatPane(props: { ran: string[] }) {
       ctrlAlt("k", "rightPanel.close"),
       ctrlAlt("e", "rightPanel.toggleMaximized"),
       ctrl("j", "terminal.toggle"),
+      ctrl("i", "diff.toggle"),
+      ctrl("y", "threadPanel.toggle"),
       ctrl("x", "thread.stop", true),
     ],
     scriptKeybindings: [],
@@ -577,6 +581,8 @@ function ChatWithSideChatPane(props: { ran: string[] }) {
       "rightPanel.close": () => void props.ran.push("close"),
       "rightPanel.toggleMaximized": () => void props.ran.push("maximize"),
       "terminal.toggle": () => void props.ran.push("terminal"),
+      "diff.toggle": () => void props.ran.push("diff"),
+      "threadPanel.toggle": () => void props.ran.push("details"),
       "thread.stop": () => void props.ran.push("stop"),
     },
     fallback: () => undefined,
@@ -652,6 +658,41 @@ it("leaves the right panel and terminal alone while a dialog is open", async () 
   await userEvent.keyboard("{Control>}{Alt>}BKE{/Alt}{/Control}");
   await userEvent.keyboard("{Control>}j{/Control}");
   await vi.waitFor(() => expect(ran).toEqual(["stop", "toggle", "close", "maximize", "terminal"]));
+});
+
+it("lets the thread details popover close itself, but keeps diff and details shut under a dialog", async () => {
+  const ran: string[] = [];
+  const view = (layer: "dialog" | "details") => (
+    <>
+      <ChatWithSideChatPane ran={ran} />
+      {layer === "dialog" ? (
+        <Dialog open>
+          <DialogPopup aria-label="Commit changes">
+            <input aria-label="Commit message" />
+          </DialogPopup>
+        </Dialog>
+      ) : (
+        <Popover open>
+          <PopoverTrigger>Details</PopoverTrigger>
+          <PopoverPopup {...workspaceAreaProps("details", 3, "Thread details")}>
+            <input aria-label="Details field" />
+          </PopoverPopup>
+        </Popover>
+      )}
+    </>
+  );
+  await using screen = await render(view("dialog"), options);
+  await expect.element(page.getByLabelText("Commit message")).toHaveFocus();
+  await userEvent.keyboard("{Control>}iy{/Control}");
+  expect(ran).toEqual([]);
+
+  await screen.rerender(view("details"));
+  await expect
+    .element(page.getByRole("dialog", { name: "Commit changes" }))
+    .not.toBeInTheDocument();
+  await userEvent.click(page.getByLabelText("Details field"));
+  await userEvent.keyboard("{Control>}iy{/Control}");
+  expect(ran).toEqual(["details"]);
 });
 
 it("lets Escape close the narrow right panel instead of stopping the thread", async () => {

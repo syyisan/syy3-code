@@ -6,7 +6,7 @@ import {
   type PullRequestListResult,
 } from "@t3tools/contracts";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
-import { createRef, type RefObject, useState } from "react";
+import { createRef, type ReactNode, type RefObject, useState } from "react";
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { mergePullRequestLists, type MergedPullRequestList } from "./pullRequestList.logic";
@@ -91,7 +91,11 @@ import { PullRequestsPage } from "./PullRequestsPage";
 
 import "~/index.css";
 
-function createColumn(maximizedAway: boolean, scrollRef: RefObject<HTMLDivElement | null>) {
+function createColumn(
+  maximizedAway: boolean,
+  scrollRef: RefObject<HTMLDivElement | null>,
+  sortMenu: ReactNode = null,
+) {
   return (
     <PullRequestsColumn
       refreshing={false}
@@ -105,7 +109,7 @@ function createColumn(maximizedAway: boolean, scrollRef: RefObject<HTMLDivElemen
       onState={() => {}}
       onHost={() => {}}
       searchInput={<input aria-label="Search pull requests" />}
-      sortMenu={null}
+      sortMenu={sortMenu}
       filtersMenu={null}
       savedViewsMenu={null}
       rightPanelControl={null}
@@ -229,6 +233,16 @@ function CondensedSearchColumn({
     </div>
   );
 }
+
+it("wraps the filters below the search before the search gets too narrow to use", async () => {
+  await using screen = await render(
+    <div style={{ display: "flex", width: 640, height: 400 }}>
+      {createColumn(false, createRef(), <div style={{ width: 460 }}>Filters</div>)}
+    </div>,
+  );
+  const search = screen.getByRole("textbox", { name: "Search pull requests" }).element();
+  expect(search.parentElement!.getBoundingClientRect().width).toBeGreaterThanOrEqual(192);
+});
 
 describe("PullRequestsColumn condensed search", () => {
   it("Escape clears the topbar search before the page's Escape leaves", async () => {

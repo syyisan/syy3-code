@@ -102,7 +102,9 @@ export function IssueFiltersMenu(props: {
               <span className="min-w-0 max-w-32 truncate text-xs text-muted-foreground">
                 {props.hiddenProjects.size === 0
                   ? gt("All projects")
-                  : gt("{hidden} hidden", { hidden: props.hiddenProjects.size })}
+                  : gt("{hidden, plural, one {{hidden} hidden} other {{hidden} hidden}}", {
+                      hidden: props.hiddenProjects.size,
+                    })}
               </span>
             </MenuSubTrigger>
             <MenuSubPopup>

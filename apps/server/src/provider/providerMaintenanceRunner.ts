@@ -12,6 +12,7 @@ import { AgentScope, type AgentScopeShape } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Cause from "effect/Cause";
+import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -762,7 +763,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                 (candidate) => candidate.instanceId === instanceId,
               );
               const precheck = yield* verifyFromRefresh(
-                providerRegistry.refreshInstance(instanceId),
+                providerRegistry
+                  .refreshInstance(instanceId)
+                  .pipe(Effect.provideService(AutomaticCheck, true)),
                 provider,
                 fresh,
                 instanceId,

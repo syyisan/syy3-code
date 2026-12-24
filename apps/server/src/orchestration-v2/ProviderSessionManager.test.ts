@@ -52,6 +52,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -640,6 +641,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly archive?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
     readonly spawnBeforeOpen?: boolean;
     readonly programReplaced?: Effect.Effect<boolean>;
+    readonly releaseOnNetworkChange?: Effect.Effect<boolean>;
     readonly scopeCloseReached?: Deferred.Deferred<void>;
     readonly scopeCloseGate?: Deferred.Deferred<void>;
     readonly eventStreamsEnded?: Queue.Queue<ProviderSessionId>;
@@ -758,6 +760,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
           ...(options.programReplaced === undefined
             ? {}
             : { programReplaced: options.programReplaced }),
+          ...(options.releaseOnNetworkChange === undefined
+            ? {}
+            : { releaseOnNetworkChange: options.releaseOnNetworkChange }),
           ...(options.hasPendingBackgroundWork === undefined
             ? {}
             : { hasPendingBackgroundWork: options.hasPendingBackgroundWork }),
@@ -867,6 +872,7 @@ function layerTest(input: {
   readonly archive?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
   readonly spawnBeforeOpen?: boolean;
   readonly programReplaced?: Effect.Effect<boolean>;
+  readonly releaseOnNetworkChange?: Effect.Effect<boolean>;
   readonly scopeCloseReached?: Deferred.Deferred<void>;
   readonly scopeCloseGate?: Deferred.Deferred<void>;
   readonly eventStreamsEnded?: Queue.Queue<ProviderSessionId>;
@@ -936,6 +942,9 @@ function layerTest(input: {
       ...(input.archive === undefined ? {} : { archive: input.archive }),
       ...(input.spawnBeforeOpen === undefined ? {} : { spawnBeforeOpen: input.spawnBeforeOpen }),
       ...(input.programReplaced === undefined ? {} : { programReplaced: input.programReplaced }),
+      ...(input.releaseOnNetworkChange === undefined
+        ? {}
+        : { releaseOnNetworkChange: input.releaseOnNetworkChange }),
       ...(input.scopeCloseReached === undefined
         ? {}
         : { scopeCloseReached: input.scopeCloseReached }),
@@ -1639,6 +1648,126 @@ it.effect(
         ),
       );
     }),
+);
+
+const NO_MAC = "00:00:00:00:00:00";
+it.effect.each<{
+  readonly outcome: string;
+  readonly address: string | undefined;
+  /** Hardware address by IP address of the interfaces that are up after the change. */
+  readonly up?: Readonly<Record<string, string>>;
+  readonly reopens?: boolean;
+  readonly shared?: boolean;
+  readonly listening?: boolean;
+  readonly unmarked?: boolean;
+  readonly wakingUp?: boolean;
+  readonly working?: boolean;
+  readonly hidden?: boolean;
+}>([
+  { outcome: "reopens an idle session", address: "192.168.7.5", reopens: true },
+  {
+    outcome: "reopens an idle session behind a new VPN",
+    address: "10.9.0.2",
+    up: { "10.0.1.2": "aa:00:00:00:00:01", "10.9.0.2": NO_MAC },
+    reopens: true,
+  },
+  {
+    outcome: "keeps a session whose network is still up",
+    address: "10.0.1.3",
+    up: { "10.0.1.2": "aa:00:00:00:00:01", "10.0.1.3": "aa:00:00:00:00:02" },
+  },
+  { outcome: "keeps a session with a dev server", address: "192.168.7.5", listening: true },
+  { outcome: "keeps a session not marked for this", address: "192.168.7.5", unmarked: true },
+  { outcome: "keeps a session while offline", address: undefined },
+  { outcome: "keeps a session in a sandbox", address: "192.168.7.5", hidden: true },
+  { outcome: "keeps a session that just woke up", address: "192.168.7.5", wakingUp: true },
+  {
+    outcome: "keeps a shared thread that still works",
+    address: "192.168.7.5",
+    shared: true,
+    working: true,
+  },
+  { outcome: "unloads its own thread from a shared one", address: "192.168.7.5", shared: true },
+])("after a network change the next turn $outcome", (row) =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const address = yield* Ref.make<string | undefined>("10.0.1.2");
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const providerSessionId = idAllocator.derive.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+      });
+      const start = Effect.fnUntraced(function* (nativeThreadId: string) {
+        const threadId = ThreadId.make(`thread-provider-session-manager-${nativeThreadId}`);
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const open = Effect.scoped(
+          manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy }),
+        );
+        const runtime = yield* open;
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+          nativeThreadId,
+        });
+        yield* runtime.resumeThread({ providerThread });
+        return { open, runtime, providerThread };
+      });
+      const idle = yield* start("idle");
+      const nextTurns = Effect.gen(function* () {
+        if (!row.reopens) assert.strictEqual(yield* idle.open, idle.runtime);
+        yield* Ref.set(address, row.address);
+        assert.equal((yield* idle.open) !== idle.runtime, row.reopens === true);
+      });
+      if (row.shared) {
+        const busy = yield* start("busy");
+        yield* manager.holdForTurnStart(
+          { providerSessionId, providerThreadId: busy.providerThread.id, runOrdinal: 1 },
+          nextTurns,
+        );
+      } else {
+        yield* nextTurns;
+      }
+      const { unloadedNativeThreadIds } = yield* Ref.get(state);
+      assert.deepEqual(unloadedNativeThreadIds, row.shared && !row.working ? ["idle"] : []);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          ...(!row.shared && { capabilities: ExclusiveCapabilities }),
+          ...(!row.unmarked && { releaseOnNetworkChange: Effect.succeed(!row.wakingUp) }),
+          ...(row.working && { hasPendingBackgroundWorkForThread: Effect.succeed(true) }),
+          portDiscoveryLayer: Layer.mock(PortScanner.PortDiscovery)({
+            trackAgent: () => () => undefined,
+            hasAgentServerForThreads: () => Effect.succeed(row.listening === true),
+          }),
+        }),
+      ),
+      Effect.provideService(HostProcess.InternetAddress, Ref.get(address)),
+      Effect.provideService(HostProcess.NetworkInterfaces, () => {
+        if (row.hidden) throw new Error("Unknown system error 97");
+        return {
+          up: Object.entries(row.up ?? { [row.address ?? ""]: "aa:00:00:00:00:03" }).map(
+            ([ip, mac]) => ({
+              address: ip,
+              mac,
+              netmask: "255.255.255.0",
+              family: "IPv4" as const,
+              internal: false,
+              cidr: null,
+            }),
+          ),
+        };
+      }),
+    );
+  }),
 );
 
 it.effect("ProviderSessionManagerV2 opens provider sessions inside the installation gate", () =>
@@ -2817,6 +2946,92 @@ it.effect(
     }),
 );
 
+it.effect("a burst of extension statuses is saved once a second and keeps one stored event", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const eventStore = yield* EventStore.EventStoreV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("thread-extension-status-burst");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [
+          yield* makeThreadCreatedEvent({ idAllocator, threadId, now: yield* DateTime.now }),
+        ],
+      });
+      const runtime = yield* manager.open({
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const queue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+      const report = Effect.fn("report")(function* (
+        text: string,
+        change: Partial<OrchestrationV2ProviderSession> = {},
+      ) {
+        // A subscription ends with its first reader.
+        const client = yield* runtime.subscribeEvents!;
+        yield* Queue.offer(queue, {
+          type: "provider_session.updated",
+          driver: CODEX_DRIVER,
+          providerSession: {
+            ...runtime.providerSession,
+            ...change,
+            extensionStatuses: [{ key: "watch", text }],
+            updatedAt: yield* DateTime.now,
+          },
+        });
+        yield* client.events.pipe(Stream.runHead);
+      });
+      const shown = projectionStore
+        .getThreadProjection(threadId)
+        .pipe(
+          Effect.map(
+            ({ providerSessions }) => providerSessions.at(-1)?.extensionStatuses?.[0]?.text,
+          ),
+        );
+      const stored = eventStore.read({ threadId }).pipe(
+        Stream.runCollect,
+        Effect.map((events) =>
+          Array.from(events).flatMap(({ event }) =>
+            event.type === "provider-session.updated"
+              ? [`${event.payload.status}:${event.payload.extensionStatuses?.[0]?.text}`]
+              : [],
+          ),
+        ),
+      );
+
+      yield* report("1");
+      yield* report("2");
+      yield* report("3");
+      assert.equal(yield* shown, "1");
+      yield* TestClock.adjust("1 second");
+      // An unchanged status writes nothing, but waits for the delayed save.
+      yield* report("3");
+      assert.equal(yield* shown, "3");
+      assert.deepEqual(yield* stored, ["ready:3"]);
+
+      // A status change is saved at once with the latest extension status. It replaces the transient
+      // event before it, but later extension statuses do not replace it.
+      yield* report("4");
+      yield* report("4", { status: "running" });
+      assert.equal(yield* shown, "4");
+      yield* TestClock.adjust("1 second");
+      yield* report("5", { status: "running" });
+      yield* TestClock.adjust("1 second");
+      yield* report("6", { status: "running" });
+      assert.deepEqual(yield* stored, ["running:4", "running:6"]);
+    }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+  }),
+);
+
 it.effect.each([
   { startMs: 500, expiresDuringAttach: false },
   { startMs: 900, expiresDuringAttach: true },
@@ -3407,7 +3622,10 @@ it.effect.each(["session metadata", "session status changes", "provider work"] a
           assert.deepEqual(
             (yield* projectionStore.getThreadProjection(threadId)).providerSessions.at(-1)
               ?.extensionStatuses,
-            statuses,
+            // Extension statuses alone are saved at most once a second.
+            activity === "session metadata"
+              ? [{ key: "watch", text: "Watching 1 file" }]
+              : statuses,
           );
         }
         const afterSequence = yield* eventSink.latestSequence({ threadId });
@@ -7301,14 +7519,23 @@ it.effect(
     }),
 );
 
-it.effect.each([
-  { keptOpen: true, archive: "succeeds" },
-  { keptOpen: false, archive: "succeeds" },
-  { keptOpen: false, archive: "fails" },
-  { keptOpen: false, archive: "hangs" },
-] as const)(
-  "ProviderSessionManagerV2 archives an idle delegated child once its parent has the result (session kept open: $keptOpen, archive $archive)",
-  ({ keptOpen, archive }) =>
+const delegatedChildArchiveCases: ReadonlyArray<{
+  readonly keptOpen: boolean;
+  readonly archive: "succeeds" | "fails" | "hangs";
+  readonly status: "completed" | "failed" | "cancelled";
+  readonly settled: "delivered" | "disposed";
+}> = [
+  { keptOpen: true, archive: "succeeds", status: "completed", settled: "delivered" },
+  { keptOpen: false, archive: "succeeds", status: "completed", settled: "delivered" },
+  { keptOpen: false, archive: "succeeds", status: "failed", settled: "delivered" },
+  { keptOpen: false, archive: "succeeds", status: "cancelled", settled: "disposed" },
+  { keptOpen: false, archive: "fails", status: "completed", settled: "delivered" },
+  { keptOpen: false, archive: "hangs", status: "completed", settled: "delivered" },
+];
+
+it.effect.each(delegatedChildArchiveCases)(
+  "ProviderSessionManagerV2 archives an idle delegated child once its parent has the result (session kept open: $keptOpen, archive $archive, task $status)",
+  ({ keptOpen, archive, status, settled }) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const unloads = yield* Queue.unbounded<string>();
@@ -7344,7 +7571,7 @@ it.effect.each([
             now,
             delegatedBy: parentThreadId,
           });
-          const taskEvent = (state: "pending" | "delivered") =>
+          const taskEvent = (state: "pending" | "delivered" | "disposed") =>
             Effect.gen(function* () {
               return {
                 id: yield* idAllocator.allocate.event({ threadId: parentThreadId }),
@@ -7369,7 +7596,7 @@ it.effect.each([
                   title: null,
                   model: null,
                   completionDelivery: { state, observedByRunId: null },
-                  status: "completed",
+                  status,
                   result: "Done.",
                   startedAt: now,
                   completedAt: now,
@@ -7377,14 +7604,14 @@ it.effect.each([
                 },
               } satisfies OrchestrationV2DomainEvent;
             });
-          if (delivery === "pending") deliverPending = yield* taskEvent("delivered");
+          if (delivery === "pending") deliverPending = yield* taskEvent(settled);
           yield* eventSink.write({
             events: [
               {
                 ...created,
                 payload: { ...created.payload, forkedFrom: { type: "node", nodeId: taskId } },
               },
-              yield* taskEvent(delivery),
+              yield* taskEvent(delivery === "pending" ? "pending" : settled),
             ],
           });
           const runtime = yield* manager.open({

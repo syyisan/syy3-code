@@ -19,4 +19,9 @@ describe("videoMimeType", () => {
     expect(videoMimeType({ name: "clamp.ts", mimeType: "video/mp2t" })).toBeNull();
     expect(videoMimeType({ name: "clamp.ts", mimeType: "video/vnd.dlna.mpeg-tts" })).toBeNull();
   });
+
+  it("keeps ASX playlists out of video when Windows labels them video/x-ms-asf", () => {
+    expect(videoMimeType({ name: "radio.asx", mimeType: "video/x-ms-asf" })).toBeNull();
+    expect(videoMimeType({ name: "movie.asf", mimeType: "video/x-ms-asf" })).toBe("video/x-ms-asf");
+  });
 });

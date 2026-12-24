@@ -1368,7 +1368,8 @@ it.effect.each(["thread.stop", "run.interrupt"] as const)(
 );
 
 it.effect.each([
-  { ending: "cancelled", question: "resolved" },
+  // Cancelled with no Stop on record is a run a restart cut, which still waits for the answer.
+  { ending: "cancelled", question: "pending" },
   { ending: "interrupted", question: "resolved" },
   { ending: "completed", question: "pending" },
   { ending: "failed", question: "pending" },
@@ -1434,6 +1435,16 @@ it.effect.each([
       yield* orchestrator.recoverDelegatedTask(childThreadId, { sourceRunId: childRun.id });
       assert.equal((yield* request)?.status, question);
       assert.equal((yield* request)?.decision, question === "resolved" ? "cancel" : undefined);
+      if (ending === "cancelled") {
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stop-cut-question-child"),
+          threadId: childThreadId,
+        });
+        yield* orchestrator.recoverDelegatedTask(childThreadId, { sourceRunId: childRun.id });
+        assert.equal((yield* request)?.status, "resolved");
+        assert.equal((yield* request)?.decision, "cancel");
+      }
     }).pipe(Effect.provide(layerTest)),
 );
 

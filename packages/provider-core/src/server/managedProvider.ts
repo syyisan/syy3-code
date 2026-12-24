@@ -1,4 +1,5 @@
 import {
+  DEFAULT_AGENT_USAGE_REFRESH_MINUTES,
   DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL,
   type ServerProvider,
   ServerSettingsError,
@@ -51,7 +52,7 @@ const FAILED_CHECK_RECHECK_DELAY = "30 seconds";
 const USAGE_STALE_AFTER_MS = Duration.toMillis("10 minutes");
 const USAGE_POLL_MAX_BACKOFF_MS = Duration.toMillis("2 hours");
 const USAGE_POLL_MAX_RETRY_AFTER_MS = Duration.toMillis("1 day");
-const NO_USAGE_POLL_DELAY = { failures: 0, nextAtMs: 0 };
+const NO_USAGE_POLL_DELAY = { failures: 0, nextAtMs: 0, retryAfterAtMs: 0 };
 const ADVISORY_REFRESH_MS = Duration.toMillis("6 hours");
 const ADVISORY_RETRY_MS = Duration.toMillis("1 hour");
 
@@ -81,6 +82,22 @@ function keepKnownVersionAdvisory(previous: ServerProvider, next: ServerProvider
  * A provider that also records check results in its own state must leave that failure out of it.
  */
 export const DeferringFailedCheck = Context.Reference<boolean>("t3/provider/DeferringFailedCheck", {
+  defaultValue: () => false,
+});
+
+/**
+ * True around a check nobody asked for: a timer, a file change, or the server's own work. Such a
+ * check reads no usage limits while periodic usage reads are off.
+ */
+export const AutomaticCheck = Context.Reference<boolean>("t3/provider/AutomaticCheck", {
+  defaultValue: () => false,
+});
+
+/**
+ * True inside a `checkProvider` that may not ask the provider for limits. It must leave
+ * `usageLimits` undefined unless it knows them without asking.
+ */
+export const SkipUsageRead = Context.Reference<boolean>("t3/provider/SkipUsageRead", {
   defaultValue: () => false,
 });
 
@@ -118,9 +135,9 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   readonly refreshUsageOnInterval?: Effect.Effect<UsageLimitsProbeResult>;
   /**
    * Reads usage without starting the provider's CLI or changing its login. Undefined means the
-   * account cannot be read this way. Runs only for limits older than 10 minutes and backs off
-   * after failures: on the interval when no full check is due, while turns run, and when an
-   * agent asks.
+   * account cannot be read this way. Runs only while periodic usage reads are on, for limits
+   * older than 10 minutes, and backs off after failures: on the interval when no full check is
+   * due, and while turns run.
    */
   readonly pollUsage?: (
     snapshot: ServerProvider,
@@ -169,10 +186,24 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const refreshIntervalChanges = yield* Queue.sliding<void>(1);
   const firstCheck = yield* Deferred.make<void>();
   const usagePollRef = yield* Ref.make(NO_USAGE_POLL_DELAY);
+  const usageAttemptedAtMsRef = yield* Ref.make(0);
+  const readerRefreshRef = yield* Ref.make<Deferred.Deferred<void> | null>(null);
   const enrichedAtMsRef = yield* Ref.make(0);
   const checkedInstallRef = yield* Ref.make<string | undefined>(undefined);
   const enrichmentFiberRef = yield* Ref.make<Fiber.Fiber<void, unknown> | null>(null);
   const scope = yield* Effect.scope;
+
+  const recordUsageAttempt = Effect.fnUntraced(function* (atMs: number) {
+    const now = yield* Clock.currentTimeMillis;
+    // An attempt later than now was recorded before the clock went back.
+    yield* Ref.update(usageAttemptedAtMsRef, (previous) =>
+      previous > now ? atMs : Math.max(previous, atMs),
+    );
+  });
+  const readsUsagePeriodically = host.settings.get.pipe(
+    Effect.map((settings) => settings.refreshUsagePeriodically),
+    Effect.orElseSucceed(() => false),
+  );
 
   const publishEnrichedSnapshot = Effect.fn("publishEnrichedSnapshot")(function* (
     generation: number,
@@ -268,12 +299,15 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       return state.snapshot;
     }
 
+    const skipUsage =
+      (yield* SkipUsageRead) || ((yield* AutomaticCheck) && !(yield* readsUsagePeriodically));
     // A probe without usage must not erase a report published while its I/O was in flight.
     const usageBeforeProbe = (yield* Ref.get(snapshotStateRef)).snapshot.usageLimits;
     // Read before the check, so an update landing during it is still seen as a change.
     const checkedInstall = yield* input.installFingerprint ?? Effect.undefined;
     const probedSnapshot = yield* input.checkProvider.pipe(
       Effect.provideService(DeferringFailedCheck, options?.deferFailure === true),
+      Effect.provideService(SkipUsageRead, skipUsage),
     );
     // One failed periodic check over a ready provider is often transient; recheck before showing it.
     if (
@@ -305,6 +339,14 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
         differs(probedSnapshot.auth.email?.toLowerCase(), previous.email?.toLowerCase()) ||
         (probedSnapshot.auth.workspaceId !== undefined &&
           probedSnapshot.auth.workspaceId !== previous.workspaceId);
+      const keepsUsage =
+        skipUsage &&
+        probedSnapshot.usageLimits === undefined &&
+        !switchedAccount &&
+        probedSnapshot.enabled &&
+        probedSnapshot.installed &&
+        probedSnapshot.auth.status !== "unauthenticated" &&
+        !differs(probedSnapshot.auth.type, previous.type);
       const published = state.snapshot.usageLimits;
       const probed = probedSnapshot.usageLimits;
       const sameNotificationProfile =
@@ -313,7 +355,8 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
         probedSnapshot.auth.status === "authenticated";
       const usageLimits = switchedAccount
         ? probed
-        : (probed === undefined && published !== usageBeforeProbe) ||
+        : keepsUsage ||
+            (probed === undefined && published !== usageBeforeProbe) ||
             (sameNotificationProfile && published && !published.unavailable)
           ? published
           : resolveUsageLimitsAfterProbe({ published, probed });
@@ -330,9 +373,19 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
               ...probedSnapshot,
               auth: { ...probedSnapshot.auth, label: usageAuthLabel ?? undefined },
             };
+      // Naming the account can fail where the usage it belongs to is kept.
+      const email = keepsUsage && !probedSnapshot.auth.email ? previous.email : undefined;
+      const restoredWorkspaceId = probedSnapshot.auth.workspaceId ? undefined : workspaceId;
       const snapshot = withUsageLimits(
-        workspaceId && !probedSnapshot.auth.workspaceId
-          ? { ...labeledProbe, auth: { ...labeledProbe.auth, workspaceId } }
+        email || restoredWorkspaceId
+          ? {
+              ...labeledProbe,
+              auth: {
+                ...labeledProbe.auth,
+                ...(email ? { email } : {}),
+                ...(restoredWorkspaceId ? { workspaceId: restoredWorkspaceId } : {}),
+              },
+            }
           : labeledProbe,
         usageLimits,
       );
@@ -344,7 +397,13 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     yield* Ref.set(settingsRef, nextSettings);
     yield* Ref.set(checkedInstallRef, checkedInstall);
     // A new object each time: a read in progress compares identity to notice the switch.
-    if (switchedAccount) yield* Ref.set(usagePollRef, { ...NO_USAGE_POLL_DELAY });
+    if (switchedAccount) {
+      yield* Ref.set(usagePollRef, { ...NO_USAGE_POLL_DELAY });
+      yield* Ref.set(usageAttemptedAtMsRef, 0);
+    }
+    if (probedSnapshot.usageLimits) {
+      yield* recordUsageAttempt(Date.parse(probedSnapshot.usageLimits.checkedAt));
+    }
     if (input.retryCheckSoon !== undefined) {
       const retry = input.retryCheckSoon(nextSnapshot);
       // Wake the interval loop so its next sleep matches this check, wherever the check ran.
@@ -501,40 +560,88 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   ) {
     const { snapshot: before } = yield* Ref.get(snapshotStateRef);
     if (!canRefreshUsage(before)) return;
-    yield* applyUsageLimitsResult(before, yield* checkUsageLimits);
+    const startedAtMs = yield* Clock.currentTimeMillis;
+    const result = yield* checkUsageLimits;
+    // Undefined is a read that asked nobody, such as an idle server left stopped.
+    if (result !== undefined) yield* recordUsageAttempt(startedAtMs);
+    yield* applyUsageLimitsResult(before, result);
   });
+
+  const usageRefreshLock = input.checkUsageLimits ? usageRefreshSemaphore : refreshSemaphore;
+  /** What a user's refresh runs; needs `usageRefreshLock`. */
+  const runUsageRefresh = input.checkUsageLimits
+    ? applyUsageLimitsProbe(input.checkUsageLimits)
+    : Clock.currentTimeMillis.pipe(
+        Effect.flatMap(recordUsageAttempt),
+        Effect.andThen(input.invalidateUsageCache ?? Effect.void),
+        Effect.andThen(input.getSettings),
+        Effect.flatMap((settings) => applySnapshotBase(settings, { forceRefresh: true })),
+        Effect.asVoid,
+      );
 
   const refreshUsage = Effect.fn("ManagedServerProvider.refreshUsage")(function* () {
     const { snapshot } = yield* Ref.get(snapshotStateRef);
     if (!canRefreshUsage(snapshot)) return;
+    // An agent's read never answers from a cache, so it serves this caller too.
+    const readerRefresh = yield* Ref.get(readerRefreshRef);
+    if (readerRefresh !== null) return yield* Deferred.await(readerRefresh);
     // An in-flight refresh may have read cached usage, so one refresh waits behind it.
     const claim = Symbol();
     const release = Ref.update(usageRefreshQueued, (queued) => (queued === claim ? null : queued));
-    const checkUsageLimits = input.checkUsageLimits;
     yield* Effect.uninterruptibleMask((restore) =>
       Ref.modify(usageRefreshQueued, (queued) => [queued !== null, queued ?? claim]).pipe(
         Effect.flatMap((held) =>
           held
             ? Effect.void
             : restore(
-                checkUsageLimits
-                  ? usageRefreshSemaphore.withPermits(1)(
-                      release.pipe(Effect.andThen(applyUsageLimitsProbe(checkUsageLimits))),
-                    )
-                  : refreshSemaphore.withPermits(1)(
-                      release.pipe(
-                        Effect.andThen(input.invalidateUsageCache ?? Effect.void),
-                        Effect.andThen(input.getSettings),
-                        Effect.flatMap((settings) =>
-                          applySnapshotBase(settings, { forceRefresh: true }),
-                        ),
-                      ),
-                    ),
+                usageRefreshLock.withPermits(1)(release.pipe(Effect.andThen(runUsageRefresh))),
               ).pipe(Effect.onInterrupt(() => release)),
         ),
       ),
     );
   });
+
+  const isReaderRefreshDue = Effect.gen(function* () {
+    const minutes = yield* host.settings.get.pipe(
+      Effect.map((settings) => settings.agentUsageRefreshMinutes),
+      Effect.orElseSucceed(() => DEFAULT_AGENT_USAGE_REFRESH_MINUTES),
+    );
+    // Only attempts count: a turn's notification dates all limits anew but may carry one window.
+    const lastAtMs = yield* Ref.get(usageAttemptedAtMsRef);
+    const now = yield* Clock.currentTimeMillis;
+    // The clock went back, so no recorded time says how old the limits are.
+    if (now < lastAtMs) {
+      yield* Ref.set(usagePollRef, { ...NO_USAGE_POLL_DELAY });
+      return true;
+    }
+    return (
+      now - lastAtMs >= Duration.toMillis(Duration.minutes(minutes)) &&
+      now >= (yield* Ref.get(usagePollRef)).retryAfterAtMs
+    );
+  });
+
+  /** An agent asked for the limits. Old ones are read the way a user's refresh reads them. */
+  const refreshUsageForReader = Effect.fn("ManagedServerProvider.refreshUsageForReader")(
+    function* () {
+      if (!canRefreshUsage((yield* Ref.get(snapshotStateRef)).snapshot)) return;
+      // Waiting for a read already running lets this caller answer with its result.
+      yield* usageRefreshLock.withPermits(1)(
+        Effect.gen(function* () {
+          if (!(yield* isReaderRefreshDue)) return;
+          yield* recordUsageAttempt(yield* Clock.currentTimeMillis);
+          const done = yield* Deferred.make<void>();
+          yield* Ref.set(readerRefreshRef, done).pipe(
+            Effect.andThen(runUsageRefresh),
+            Effect.ensuring(
+              Ref.set(readerRefreshRef, null).pipe(
+                Effect.andThen(Deferred.succeed(done, undefined)),
+              ),
+            ),
+          );
+        }),
+      );
+    },
+  );
 
   const intervalUsageRead = (snapshot: ServerProvider) => {
     if (
@@ -575,21 +682,34 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const pollStaleUsage = Effect.fn("ManagedServerProvider.pollStaleUsage")(function* () {
     const { pollUsage } = input;
     if (!pollUsage || !(yield* isUsagePollDue((yield* Ref.get(snapshotStateRef)).snapshot))) return;
+    // Joins an agent's read even if it fails, instead of asking again right after it.
+    const readerRefresh = yield* Ref.get(readerRefreshRef);
+    if (readerRefresh !== null) return yield* Deferred.await(readerRefresh);
+    const attemptedAtMs = yield* Ref.get(usageAttemptedAtMsRef);
     yield* usageRefreshSemaphore.withPermits(1)(
       Effect.gen(function* () {
+        // A read that failed while this one waited is not repeated either.
+        if ((yield* Ref.get(usageAttemptedAtMsRef)) !== attemptedAtMs) return;
         // A read that finished while this one waited leaves nothing to do.
         const { snapshot } = yield* Ref.get(snapshotStateRef);
         if (!(yield* isUsagePollDue(snapshot))) return;
         const delay = yield* Ref.get(usagePollRef);
+        const startedAtMs = yield* Clock.currentTimeMillis;
         const polled = yield* pollUsage(snapshot).pipe(Effect.result);
         // An account switch during the read reset the delay; this answer is the old account's.
         if ((yield* Ref.get(usagePollRef)) !== delay) return;
+        if (polled._tag === "Failure" || polled.success !== undefined) {
+          yield* recordUsageAttempt(startedAtMs);
+        }
         const now = yield* Clock.currentTimeMillis;
         if (
           polled._tag === "Success" &&
           unpackUsageLimitsProbe(polled.success).usageLimits?.unavailable?.reason !== "probeFailed"
         ) {
-          yield* Ref.set(usagePollRef, { failures: 0, nextAtMs: now + USAGE_STALE_AFTER_MS });
+          yield* Ref.set(usagePollRef, {
+            ...NO_USAGE_POLL_DELAY,
+            nextAtMs: now + USAGE_STALE_AFTER_MS,
+          });
           yield* applyUsageLimitsResult(snapshot, polled.success);
           return;
         }
@@ -599,6 +719,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             : 0;
         yield* Ref.update(usagePollRef, ({ failures }) => ({
           failures: failures + 1,
+          retryAfterAtMs: now + retryAfterMs,
           nextAtMs:
             now +
             Math.max(
@@ -637,41 +758,51 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     return current !== undefined && current !== (yield* Ref.get(checkedInstallRef));
   });
 
-  const needsProviderRefresh = (snapshot: ServerProvider) =>
+  const needsProviderRefresh = (snapshot: ServerProvider, periodicUsage: boolean) =>
     input.refreshOnInterval !== false &&
-    (typeof input.refreshOnInterval !== "function" || input.refreshOnInterval(snapshot));
+    (typeof input.refreshOnInterval !== "function" ||
+      // A check that leaves usage out cannot repair it, so failed usage alone must not ask for one.
+      input.refreshOnInterval(periodicUsage ? snapshot : withUsageLimits(snapshot, undefined)));
 
   const refreshOnInterval = Effect.fn("ManagedServerProvider.refreshOnInterval")(function* (
     deferFailure: boolean,
   ) {
     const { snapshot } = yield* Ref.get(snapshotStateRef);
     if (!snapshot.enabled) return;
+    const periodicUsage = yield* readsUsagePeriodically;
+    const checkFully = input.getSettings.pipe(
+      Effect.flatMap((settings) =>
+        applySnapshotBase(settings, { forceRefresh: true, deferFailure }),
+      ),
+      Effect.provideService(AutomaticCheck, true),
+    );
     if (yield* hasInstallChanged) {
       yield* input.resolveMaintenance({ fresh: true });
-      yield* applySnapshotBase(yield* input.getSettings, { forceRefresh: true, deferFailure });
+      yield* checkFully;
       return;
     }
-    const usageRead = intervalUsageRead(snapshot);
+    const needsRefresh = needsProviderRefresh(snapshot, periodicUsage);
+    const usageRead = periodicUsage ? intervalUsageRead(snapshot) : undefined;
     if (usageRead) {
       yield* usageRefreshSemaphore.withPermits(1)(applyUsageLimitsProbe(usageRead));
-    } else if (needsProviderRefresh(snapshot)) {
-      yield* applySnapshotBase(yield* input.getSettings, { forceRefresh: true, deferFailure });
+    } else if (needsRefresh) {
+      yield* checkFully;
       return;
     }
-    if (needsProviderRefresh(snapshot)) return;
+    if (needsRefresh) return;
     yield* refreshAdvisoryWhenDue();
-    if (!usageRead) yield* pollStaleUsage();
+    if (periodicUsage && !usageRead) yield* pollStaleUsage();
   });
 
   const shouldRefreshOnInterval = Effect.gen(function* () {
     const state = yield* Ref.get(snapshotStateRef);
+    const periodicUsage = yield* readsUsagePeriodically;
     // A disabled instance has nothing to probe; a periodic check would only
     // republish a snapshot that differs in checkedAt.
     if (
       !state.snapshot.enabled ||
-      (!intervalUsageRead(state.snapshot) &&
-        !needsProviderRefresh(state.snapshot) &&
-        !input.pollUsage &&
+      (!(periodicUsage && (intervalUsageRead(state.snapshot) || input.pollUsage)) &&
+        !needsProviderRefresh(state.snapshot, periodicUsage) &&
         !input.installFingerprint &&
         !input.enrichSnapshot)
     ) {
@@ -714,7 +845,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   // retries, like the periodic and initial checks below.
   yield* Stream.runForEach(input.streamSettings, (nextSettings) =>
     Effect.asVoid(applySnapshot(nextSettings)).pipe(Effect.ignoreCause({ log: true })),
-  ).pipe(Effect.forkScoped);
+  ).pipe(Effect.provideService(AutomaticCheck, false), Effect.forkScoped);
 
   yield* Effect.forever(
     Effect.all([getRefreshInterval, Ref.get(recheckPendingRef)]).pipe(
@@ -767,6 +898,8 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       ),
     ),
     Effect.ignoreCause({ log: true }),
+    // An automatic check can build this instance, whose first check still reads its usage.
+    Effect.provideService(AutomaticCheck, false),
     Effect.ensuring(Deferred.succeed(firstCheck, undefined)),
     Effect.forkScoped,
   );
@@ -788,10 +921,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     refreshUsage: () => refreshUsage(),
     refreshStaleUsage: (trigger) =>
       trigger === "read"
-        ? pollStaleUsage()
-        : getRefreshInterval.pipe(
-            Effect.flatMap((interval) =>
-              Duration.isPositive(Duration.fromInputUnsafe(interval))
+        ? refreshUsageForReader()
+        : Effect.all([getRefreshInterval, readsUsagePeriodically]).pipe(
+            Effect.flatMap(([interval, periodicUsage]) =>
+              periodicUsage && Duration.isPositive(Duration.fromInputUnsafe(interval))
                 ? pollStaleUsage()
                 : Effect.void,
             ),

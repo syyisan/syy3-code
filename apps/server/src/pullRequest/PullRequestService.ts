@@ -543,7 +543,7 @@ function withRateLimitBackoff(
               Effect.provideService(SourceControlRateLimit.Interactive, allowPaused),
               Effect.tap(() => limits.recordSuccess({ ...key, lease })),
               Effect.tapError((error) =>
-                error.reason === "rate-limited"
+                error.reason === "rate-limited" && error.rateLimitResource !== "endpoint"
                   ? limits.recordRateLimit({
                       ...key,
                       lease,
@@ -1592,9 +1592,11 @@ export const make = Effect.gen(function* () {
                     projectId: project.project.id,
                     projectTitle: project.project.title,
                     message:
-                      error.accessHint === undefined
-                        ? `${project.repository} could not be read.`
-                        : `${project.repository} could not be read. ${error.accessHint}`,
+                      error.reason === "rate-limited"
+                        ? `${project.repository} could not be read due to a rate limit. Try again later.`
+                        : error.accessHint === undefined
+                          ? `${project.repository} could not be read.`
+                          : `${project.repository} could not be read. ${error.accessHint}`,
                   },
                 ],
                 truncated: false,

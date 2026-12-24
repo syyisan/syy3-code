@@ -226,13 +226,38 @@ it.effect("answers with limits re-read because the cached ones were stale", () =
   }),
 );
 
-it.effect("answers from the cache when the re-read is slow", () =>
+it.effect("answers from the cache when the re-read is slow, and lets it finish", () =>
   Effect.gen(function* () {
-    const reading = yield* read(
-      [provider("claudeAgent", { usageLimits: { checkedAt, windows } })],
-      { refreshStaleUsage: Effect.never },
-    ).pipe(Effect.forkChild({ startImmediately: true }));
-    yield* TestClock.adjust("5 seconds");
-    expect((yield* Fiber.join(reading)).providers[0]?.fetchedAt).toBe(checkedAt);
+    const fresh = "2026-11-20T13:00:00.000Z";
+    const cached = yield* Ref.make([
+      provider("claudeAgent", { usageLimits: { checkedAt, windows } }),
+    ]);
+    yield* Effect.gen(function* () {
+      const usage = yield* ProviderUsageService.ProviderUsageService;
+      const reading = yield* usage.read().pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("19 seconds");
+      expect(reading.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust("1 second");
+      expect((yield* Fiber.join(reading)).providers[0]?.fetchedAt).toBe(checkedAt);
+      yield* TestClock.adjust("5 seconds");
+      expect((yield* Ref.get(cached))[0]?.usageLimits?.checkedAt).toBe(fresh);
+    }).pipe(
+      Effect.provide(
+        ProviderUsageService.layer.pipe(
+          Layer.provide(
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Ref.get(cached),
+              refreshStaleUsage: Effect.sleep("25 seconds").pipe(
+                Effect.andThen(
+                  Ref.set(cached, [
+                    provider("claudeAgent", { usageLimits: { checkedAt: fresh, windows } }),
+                  ]),
+                ),
+              ),
+            }),
+          ),
+        ),
+      ),
+    );
   }),
 );

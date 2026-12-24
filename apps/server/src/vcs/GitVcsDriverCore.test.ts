@@ -10949,7 +10949,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
-    it.effect("explains how to proceed when local changes block a branch switch", () =>
+    it.effect("explains how to proceed when a branch switch is blocked", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
         const { initialBranch } = yield* initRepoWithCommit(cwd);
@@ -10959,14 +10959,34 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* git(cwd, ["commit", "-m", "main example"]);
         yield* git(cwd, ["checkout", "-q", "-b", "feature"]);
         yield* writeTextFile(cwd, "example.txt", "feature\n");
-        yield* git(cwd, ["commit", "-am", "feature example"]);
+        yield* writeTextFile(cwd, "added.txt", "feature\n");
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "feature example"]);
         yield* git(cwd, ["checkout", "-q", initialBranch]);
         yield* writeTextFile(cwd, "example.txt", "uncommitted work\n");
 
-        const error = yield* driver.switchRef({ cwd, refName: "feature" }).pipe(Effect.flip);
+        const readFailure = driver.switchRef({ cwd, refName: "feature" }).pipe(
+          Effect.flip,
+          Effect.map((error) => error.detail),
+        );
+        assert.match(yield* readFailure, /local changes.+commit, stash, or discard/i);
 
-        assert.match(error.detail, /local changes/i);
-        assert.match(error.detail, /commit|stash|discard/i);
+        yield* git(cwd, ["commit", "-am", "conflicting example"]);
+        yield* git(cwd, ["merge", "feature"]).pipe(Effect.flip);
+        assert.match(yield* readFailure, /unresolved conflicts.+finish .+ or abort/i);
+
+        yield* git(cwd, ["merge", "--abort"]);
+        yield* writeTextFile(cwd, "added.txt", "untracked work\n");
+        assert.match(yield* readFailure, /untracked files/i);
+
+        yield* writeTextFile(cwd, ".git/index.lock", "");
+        assert.match(yield* readFailure, /another git operation or a stale lock/i);
+
+        yield* (yield* FileSystem.FileSystem).remove(
+          (yield* Path.Path).join(cwd, ".git/index.lock"),
+        );
+        yield* git(cwd, ["worktree", "add", yield* makeTmpDir("linked-"), "feature"]);
+        assert.match(yield* readFailure, /another worktree/i);
         assert.equal(yield* git(cwd, ["branch", "--show-current"]), initialBranch);
       }),
     );
@@ -12934,7 +12954,12 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           path: pathService.join(worktreesRoot, "never-registered"),
         });
 
-        yield* driver.pruneWorktrees({ cwd, path: livePath, branch: "feature/stale" });
+        yield* driver.pruneWorktrees({ cwd, path: stalePath, branch: "feature/stale" });
+        const held = yield* driver
+          .pruneWorktrees({ cwd, path: stalePath, branch: "feature/away" })
+          .pipe(Effect.flip);
+        assert.equal(held._tag, "BranchHeldByWorktreeError");
+        assert.include(held.message, gitPath(awayPath));
 
         // Windows cannot delete a folder an agent has open, so an emptied one is used as it is.
         for (const entry of NodeFS.readdirSync(emptiedPath)) {
@@ -12952,6 +12977,43 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* fileSystem.rename(`${awayPath}-unmounted`, awayPath);
         assert.equal(yield* git(awayPath, ["status", "--porcelain"]), "");
       }),
+    );
+
+    it.effect.each(symlinksSupported ? (["pruneWorktrees", "removeWorktree"] as const) : [])(
+      "%s forgets a worktree reached through a link after its folder and parent are gone",
+      (operation) =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          const pathService = yield* Path.Path;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const root = yield* makeTmpDir("git-worktrees-");
+          const real = pathService.join(root, "real");
+          const link = pathService.join(root, "link");
+          const drive = pathService.join(root, "drive");
+          const driveLink = pathService.join(root, "drive-link");
+          yield* fileSystem.makeDirectory(real);
+          yield* fileSystem.makeDirectory(drive);
+          yield* fileSystem.symlink(real, link);
+          yield* fileSystem.symlink(drive, driveLink);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const gonePath = pathService.join(link, "project", "gone");
+          const awayPath = pathService.join(driveLink, "project", "gone");
+          for (const [path, name] of [
+            [gonePath, "feature/gone"],
+            [awayPath, "feature/away"],
+          ] as const) {
+            yield* driver.createWorktree({ cwd, path, refName: initialBranch, newRefName: name });
+          }
+          yield* fileSystem.remove(pathService.join(real, "project"), { recursive: true });
+          yield* fileSystem.rename(drive, `${drive}-unmounted`);
+
+          yield* driver[operation]({ cwd, path: gonePath });
+
+          const registered = yield* git(cwd, ["worktree", "list", "--porcelain"]);
+          assert.notInclude(registered, "feature/gone");
+          assert.include(registered, "feature/away");
+        }),
     );
 
     it.effect("removes a worktree when git worktree remove emits over 1 MB of output", () =>
@@ -15155,6 +15217,56 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
 
         assert.equal(attempts, 2);
         assert.equal(yield* git(cwd, ["show", ":a.txt"]), "staged only");
+      }),
+    );
+
+    it.effect("a selected-file commit removes its index lock once another program lets go", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        yield* writeTextFile(cwd, "a.txt", "a\n");
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const lockPath = path.join(cwd, ".git", "index.lock");
+        // Only a commit that records more than the selected files takes the lock itself.
+        yield* writeTextFile(
+          cwd,
+          ".git/hooks/pre-commit",
+          "#!/bin/sh\necho made > made.txt\ngit add made.txt\n",
+        );
+        yield* fileSystem.chmod(path.join(cwd, ".git/hooks/pre-commit"), 0o755);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        const nodeFs: typeof NodeFS = NodeModule.createRequire(import.meta.url)("node:fs");
+        let attempts = 0;
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => {
+            const { rm } = nodeFs.promises;
+            const spy = vi
+              .spyOn(nodeFs.promises, "rm")
+              .mockImplementation(async (file, options) => {
+                if (file === lockPath && ++attempts === 1) {
+                  throw Object.assign(new Error("sharing violation"), { code: "EPERM" });
+                }
+                return rm(file, options);
+              });
+            NodeModule.syncBuiltinESMExports();
+            return spy;
+          }),
+          () =>
+            TestClock.withLive(
+              driver.commit(cwd, "Add a", "", { stage: { filePaths: ["a.txt"] } }),
+            ),
+          (spy) =>
+            Effect.sync(() => {
+              spy.mockRestore();
+              NodeModule.syncBuiltinESMExports();
+            }),
+        );
+
+        assert.equal(attempts, 2);
+        assert.isFalse(yield* fileSystem.exists(lockPath));
+        assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
       }),
     );
 

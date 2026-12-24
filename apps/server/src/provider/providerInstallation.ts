@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import type { VendorCliInstallDriver } from "@t3tools/shared/vendorCliInstall";
+import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -274,7 +275,9 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
       ).pipe(Effect.option);
       if (Option.isNone(config) || config.value.binaryPath) continue;
       yield* instance.refreshModels().pipe(Effect.ignore({ log: true }));
-      yield* providers.refreshInstance(instance.instanceId);
+      yield* providers
+        .refreshInstance(instance.instanceId)
+        .pipe(Effect.provideService(AutomaticCheck, true));
     }
   });
 
@@ -283,7 +286,10 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
       const all = yield* instances.listInstances;
       yield* Effect.forEach(
         all.filter((instance) => instance.driverKind === driver),
-        (instance) => providers.refreshInstance(instance.instanceId),
+        (instance) =>
+          providers
+            .refreshInstance(instance.instanceId)
+            .pipe(Effect.provideService(AutomaticCheck, true)),
         { discard: true },
       );
     },

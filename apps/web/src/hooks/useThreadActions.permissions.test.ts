@@ -2,6 +2,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
   EnvironmentId,
+  GitCommandError,
   ProjectId,
   ThreadId,
   type ScopedThreadRef,
@@ -64,6 +65,8 @@ const state = vi.hoisted(() => ({
   localEffects: [] as string[],
   confirm: vi.fn<(message: string) => Promise<boolean>>(),
   toasts: [] as string[],
+  toastDescriptions: [] as unknown[],
+  removeWorktreeError: null as Error | null,
   afterRequest: undefined as ((action: string) => void) | undefined,
   onArchivedSnapshotRead: undefined as (() => void) | undefined,
   archivedSnapshotFails: false,
@@ -116,6 +119,9 @@ vi.mock("../state/use-atom-command", () => ({
         action === "removeWorktree" ? AuthSourceControlWriteScope : AuthOrchestrationOperateScope;
       if (!state.scopes.get(request.environmentId)?.has(scope)) {
         return AsyncResult.failure(Cause.fail(new Error("Server denied the request")));
+      }
+      if (action === "removeWorktree" && state.removeWorktreeError) {
+        return AsyncResult.failure(Cause.fail(state.removeWorktreeError));
       }
       state.afterRequest?.(action);
       return AsyncResult.success(undefined);
@@ -259,7 +265,8 @@ vi.mock("../threadRoutes", () => ({
 vi.mock("../components/ui/toast", () => ({
   stackedThreadToast: (toast: unknown) => toast,
   toastManager: {
-    add: (toast: { title?: string }) => {
+    add: (toast: { title?: string; description?: unknown }) => {
+      state.toastDescriptions.push(toast.description);
       if (toast.title) state.toasts.push(toast.title);
     },
   },
@@ -372,6 +379,8 @@ function archivedShell(
 beforeEach(() => {
   state.serverConfig.shellThreadFamilies = false;
   state.familyLookupFails = false;
+  state.toastDescriptions = [];
+  state.removeWorktreeError = null;
   state.familyThreads = [];
   state.worktreeThreadIds = [];
   state.scopes = new Map([
@@ -596,6 +605,19 @@ describe("thread action permissions", () => {
       ...(expected === "removed" ? ["removeWorktree", "refreshStatus"] : []),
     ]);
   }
+
+  it("names Git's reason, not the operation and folder, when the worktree stays", async () => {
+    seedWorktreeThread();
+    state.confirm.mockResolvedValue(true);
+    state.removeWorktreeError = new GitCommandError({
+      operation: "GitVcsDriver.removeWorktree",
+      command: "git worktree remove",
+      cwd: "/repo",
+      detail: "The worktree is locked.",
+    });
+    await useThreadActions().deleteThread(target);
+    expect(state.toastDescriptions).toEqual(["Could not remove thread. The worktree is locked."]);
+  });
 
   it("offers to delete the worktree that only its side chats and subagents share", async () => {
     const sideChatId = ThreadId.make("side-chat");

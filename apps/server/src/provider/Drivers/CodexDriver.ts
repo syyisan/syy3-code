@@ -10,6 +10,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import type * as PlatformError from "effect/PlatformError";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
@@ -46,7 +47,10 @@ import {
   watchDirectoryEntry,
   watchDirectoryReplacements,
 } from "../../watchDirectoryReplacements.ts";
-import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import {
+  AutomaticCheck,
+  makeManagedServerProvider,
+} from "@t3tools/provider-core/server/managedProvider";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import { applyCodexModelCatalog } from "../codexModelCatalog.ts";
 import type { ProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -76,7 +80,7 @@ import {
   resolveCodexHomeLayout,
 } from "./CodexHomeLayout.ts";
 import { makeManagedCodexProvider } from "./CodexManagedProvider.ts";
-import { makeCodexUsagePoll } from "../accountUsagePoll.ts";
+import { makeCodexUsagePoll, readCodexLoginIdentity } from "../accountUsagePoll.ts";
 import { makeCodexCliAuth } from "../CodexCliAuth.ts";
 import { codexUsageReader } from "./codexUsage.ts";
 import * as CodexInstallation from "../CodexInstallation.ts";
@@ -544,17 +548,27 @@ export const CodexDriver: ProviderDriver<
       }),
     );
     if (effectiveConfig.enabled) {
-      yield* homeChanges.pipe(
-        Stream.debounce(Duration.millis(250)),
-        Stream.runForEach(() =>
-          codexHelper.invalidateAll.pipe(
-            Effect.andThen(snapshot.refresh),
-            Effect.ignoreCause({ log: true }),
-          ),
-        ),
-        Effect.ignoreCause({ log: true }),
-        Effect.forkScoped,
+      const readLogin = readCodexLoginIdentity(accountKey).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, pathService),
       );
+      yield* Effect.gen(function* () {
+        const login = yield* Ref.make(yield* readLogin);
+        yield* homeChanges.pipe(
+          Stream.debounce(Duration.millis(250)),
+          Stream.runForEach(() =>
+            Effect.gen(function* () {
+              const current = yield* readLogin;
+              const signedIn =
+                (yield* Ref.getAndSet(login, current)) !== current ||
+                (yield* snapshot.getSnapshot).auth.status === "unauthenticated";
+              yield* codexHelper.invalidateAll;
+              // Codex also rewrites the file each time it renews a token, which is not a sign-in.
+              yield* snapshot.refresh.pipe(Effect.provideService(AutomaticCheck, !signedIn));
+            }).pipe(Effect.ignoreCause({ log: true })),
+          ),
+        );
+      }).pipe(Effect.ignoreCause({ log: true }), Effect.forkScoped);
     }
     return {
       instanceId,

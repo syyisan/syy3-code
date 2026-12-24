@@ -296,6 +296,42 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect.each([{ taskFolder: false }, { taskFolder: true }])(
+  "refuses to recreate a worktree moved to a drive that is away (task folder: $taskFolder)",
+  ({ taskFolder }) =>
+    Effect.gen(function* () {
+      const { fs, path, baseDir, workspaceRoot, worktreePath, git, restore, thread } =
+        yield* fixture;
+      const drive = path.join(baseDir, "drive");
+      const moved = path.join(drive, "moved");
+      yield* fs.makeDirectory(drive);
+      yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+      yield* git(workspaceRoot, ["worktree", "move", worktreePath, moved]);
+      yield* fs.writeFileString(path.join(moved, "staged.txt"), "staged");
+      yield* git(moved, ["add", "staged.txt"]);
+      yield* fs.rename(drive, `${drive}-away`);
+      if (taskFolder) {
+        const store = yield* TaskFolderStore.TaskFolderStore;
+        yield* store.put({
+          root: worktreePath,
+          projectId: thread.projectId,
+          projectRoot: workspaceRoot,
+          anchor: workspaceRoot,
+          projectPath: worktreePath,
+          projectIsWorktree: true,
+          repositories: [],
+        });
+      }
+
+      const refused = yield* restore.restore(thread).pipe(Effect.flip);
+
+      assert.include(refused.message, "reconnect the drive");
+      assert.isFalse(yield* fs.exists(path.join(worktreePath, ".git")));
+      yield* fs.rename(`${drive}-away`, drive);
+      assert.equal(yield* git(moved, ["status", "--porcelain"]), "A  staged.txt");
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("leaves a managed non-Git directory with user files intact", () =>
   Effect.gen(function* () {
     const { fs, path, worktreePath, restore, thread } = yield* fixture;

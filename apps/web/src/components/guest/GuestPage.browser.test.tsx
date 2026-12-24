@@ -248,7 +248,7 @@ describe("GuestPage", () => {
     container.style.cssText = "height: 900px; width: 900px; display: flex; flex-direction: column;";
     await using screen = await render(<GuestPage />, { container });
 
-    await expect.element(screen.getByText("All checks pass.")).toBeVisible();
+    await expect.element(screen.getByRole("main").getByText("All checks pass.")).toBeVisible();
     // Screen readers name who wrote each message: the owner, the agent, then the app itself.
     await expect.element(screen.getByText("Continue where you left off.")).toBeInTheDocument();
     expect(

@@ -11,6 +11,7 @@ import { EnvironmentId, ProviderInstanceId, ProviderSessionId, ThreadId } from "
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Cause from "effect/Cause";
+import { SkipUsageRead } from "@t3tools/provider-core/server/managedProvider";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
@@ -1118,13 +1119,19 @@ it.layer(layerTest)("CodexDriver", (it) => {
     { skip: windowsHost },
   );
 
-  it.effect("probes again when auth.json in the Codex home changes", () =>
+  it.effect("probes again when auth.json changes, reading usage only for another login", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-auth-watch-" });
       const watchedPath = yield* Deferred.make<string>();
       const homeEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
-      const probes = yield* Queue.unbounded<void>();
+      const probes = yield* Queue.unbounded<boolean>();
+      const saveLogin = (accountId: string, accessToken: string) =>
+        fs.writeFileString(
+          NodePath.join(codexHome, "auth.json"),
+          `{"tokens":{"account_id":"${accountId}","access_token":"${accessToken}"}}`,
+        );
+      yield* saveLogin("account-a", "first");
       yield* CodexDriver.create({
         instanceId: ProviderInstanceId.make("codex-auth-watch"),
         displayName: "Codex auth watch",
@@ -1144,7 +1151,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
           ChildProcessSpawner.ChildProcessSpawner,
           ChildProcessSpawner.make((command) =>
             (ChildProcess.isStandardCommand(command) && command.args.includes("app-server")
-              ? Queue.offer(probes, undefined)
+              ? Effect.flatMap(SkipUsageRead, (skip) => Queue.offer(probes, skip))
               : Effect.void
             ).pipe(
               Effect.andThen(
@@ -1159,12 +1166,17 @@ it.layer(layerTest)("CodexDriver", (it) => {
         ),
       );
       expect(yield* Deferred.await(watchedPath)).toBe(codexHome);
-      yield* Queue.take(probes);
+      expect(yield* Queue.take(probes)).toBe(false);
 
-      yield* fromTimer(Queue.offer(homeEvents, { _tag: "Update", path: "auth.json" }));
-      yield* TestClock.adjust("251 millis");
-
-      yield* Queue.take(probes);
+      const changeLogin = Effect.fnUntraced(function* (accountId: string, accessToken: string) {
+        yield* saveLogin(accountId, accessToken);
+        yield* fromTimer(Queue.offer(homeEvents, { _tag: "Update", path: "auth.json" }));
+        yield* TestClock.adjust("251 millis");
+        return yield* Queue.take(probes);
+      });
+      expect(yield* changeLogin("account-a", "renewed")).toBe(true);
+      expect(yield* changeLogin("account-b", "second")).toBe(false);
+      expect(yield* changeLogin("account-b", "second-renewed")).toBe(true);
     }),
   );
 

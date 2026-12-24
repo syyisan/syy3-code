@@ -354,6 +354,25 @@ describe("ScheduledTasksSettings", () => {
     );
   });
 
+  it.each([
+    { runs: "in new threads", threadId: null, hidden: "gpt-5.4", name: "GPT-5.4" },
+    { runs: "in one thread", threadId: task.threadId, hidden: "gpt-5.5", name: "Bound model" },
+  ])("names the hidden model of a task that runs $runs", async ({ threadId, hidden, name }) => {
+    const selection = setupEffortTask();
+    state.tasks = [{ ...task, threadId, modelSelection: selection }];
+    state.settings = {
+      ...state.settings,
+      providerModelPreferences: {
+        [selection.instanceId]: { hiddenModels: [hidden], modelOrder: [] },
+      },
+    };
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    await expect.element(page.getByRole("button", { name: "Save task" })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name, exact: true }), { timeout: 3_000 })
+      .toBeVisible();
+  });
+
   it("shows loading instead of disconnected while a machine's config is pending", async () => {
     setup();
     state.connected = false;
@@ -632,5 +651,19 @@ describe("ScheduledTasksSettings", () => {
 
     await expect.element(dialog).toHaveAttribute("data-open");
     await expect.element(name).toHaveValue("My draft");
+  });
+
+  it("returns to the linked task's row when its editor closes", async () => {
+    setup();
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog.getByRole("textbox", { name: "Name" })).toHaveValue(task.title);
+
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: `Actions for ${task.title}` }))
+      .toHaveFocus();
   });
 });

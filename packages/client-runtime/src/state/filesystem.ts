@@ -161,17 +161,25 @@ export function getFilesystemBrowseTabCompletion(
 ): { readonly name: string; readonly isComplete: boolean } | null {
   const lowerQuery = filterQuery.toLowerCase();
   const lowerNormalizedQuery = filterQuery.normalize("NFC").toLowerCase();
+  const foldedQuery = foldSearchText(filterQuery);
+  const startsAsTyped = (entry: FilesystemBrowseEntry) =>
+    entry.name.normalize("NFC").toLowerCase().startsWith(lowerNormalizedQuery);
+  // Names spelled as typed win. Compared in NFC, so a decomposed "é" does not count as a typed "e".
+  const foldAccents = !visibleEntries.some(startsAsTyped);
   const prefixEntries = visibleEntries.filter(
     (entry) =>
+      startsAsTyped(entry) ||
       entry.name.toLowerCase().startsWith(lowerQuery) ||
-      entry.name.normalize("NFC").toLowerCase().startsWith(lowerNormalizedQuery),
+      (foldAccents && foldSearchText(entry.name).startsWith(foldedQuery)),
   );
   const [first, ...rest] = prefixEntries;
   if (first === undefined) return null;
   if (rest.length === 0) return { name: first.name, isComplete: true };
-  let prefix = Array.from(first.name);
+  // Decomposed and composed accents share a prefix only in one form.
+  const spell = (name: string) => (foldAccents ? name.normalize("NFC") : name);
+  let prefix = Array.from(spell(first.name));
   for (const entry of rest) {
-    const characters = Array.from(entry.name);
+    const characters = Array.from(spell(entry.name));
     let length = 0;
     while (
       length < prefix.length &&
@@ -183,7 +191,7 @@ export function getFilesystemBrowseTabCompletion(
   const name = prefix.join("");
   const lowerName = name.toLowerCase();
   return lowerName.length > lowerQuery.length &&
-    prefixEntries.every((entry) => entry.name.toLowerCase().startsWith(lowerName))
+    prefixEntries.every((entry) => spell(entry.name).toLowerCase().startsWith(lowerName))
     ? { name, isComplete: false }
     : null;
 }

@@ -54,6 +54,7 @@ import {
   workLease,
 } from "./providerMaintenanceCommandCoordinator.ts";
 import * as ProviderMaintenanceRunner from "./providerMaintenanceRunner.ts";
+import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import {
   createProviderVersionAdvisory,
@@ -417,6 +418,7 @@ describe("providerMaintenanceRunner", () => {
 
   it.effect("auto-updates a day-old release when idle and retries a failure once", () => {
     const installed: string[] = [];
+    const automaticChecks = new Set<boolean>();
     return Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const settings = yield* ServerSettings.ServerSettingsService;
@@ -427,7 +429,7 @@ describe("providerMaintenanceRunner", () => {
         maintenanceCapabilities: lifecycleFor(NATIVE_CLI_DRIVER),
       });
       const candidate = { ...baseNativeCliProvider, versionAdvisory };
-      const { registry, providersRef } = yield* makeRegistry([
+      const { registry: quietRegistry, providersRef } = yield* makeRegistry([
         candidate,
         { ...candidate, instanceId: ProviderInstanceId.make("native_work") },
         { ...baseProvider, versionAdvisory: { ...versionAdvisory, canUpdate: false } },
@@ -445,6 +447,15 @@ describe("providerMaintenanceRunner", () => {
           },
         },
       ]);
+      const recordCheck = Effect.map(AutomaticCheck, (automatic) => {
+        automaticChecks.add(automatic);
+      });
+      const registry = {
+        ...quietRegistry,
+        refresh: () => Effect.andThen(recordCheck, quietRegistry.refresh()),
+        refreshInstance: (instanceId: ProviderInstanceId) =>
+          Effect.andThen(recordCheck, quietRegistry.refreshInstance(instanceId)),
+      };
       const runner = yield* makeTestRunner(registry);
       const otherServerBusy = yield* Ref.make(false);
       // Counts eligibility reads, so work can start at an exact point inside a sweep.
@@ -480,6 +491,8 @@ describe("providerMaintenanceRunner", () => {
       yield* sweep;
       yield* sweep;
       assert.deepStrictEqual(installed, ["native-agent"]);
+      // Neither the sweep nor the check before an install may ask for usage limits.
+      assert.deepStrictEqual([...automaticChecks], [true]);
       assert.strictEqual((yield* registry.getProviders)[1]?.updateState?.status, "failed");
 
       yield* TestClock.adjust("1 day");

@@ -3,6 +3,7 @@ import { MessageId, type TurnItemId } from "@t3tools/contracts";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import {
   agentDelegateWorktrees,
+  agentGitDirectories,
   agentHasRemoteDelegates,
   agentWorkingDirectories,
 } from "@t3tools/client-runtime/workspace-basename-lookup";
@@ -66,22 +67,27 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
               agentDirectories={() => {
                 const { threadRef } = ctx;
                 const reply = row.projectedItem;
-                if (!threadRef || !reply) return [];
+                if (!threadRef || !reply) return { worked: [] };
                 const items = readThreadTurnItems(threadRef);
-                const visited = agentWorkingDirectories(items, reply, ctx.markdownCwd ?? "");
-                return [
-                  () => visited,
-                  async () =>
-                    agentDelegateWorktrees(
-                      items,
-                      reply,
-                      ctx.markdownCwd ? [ctx.markdownCwd, ...visited] : visited,
-                      await readEnvironmentThreadsWithFamily(
-                        threadRef.environmentId,
-                        reply.sourceThreadId,
+                const workspaceRoot = ctx.markdownCwd ?? "";
+                const visited = agentWorkingDirectories(items, reply, workspaceRoot);
+                const searched = ctx.markdownCwd ? [ctx.markdownCwd, ...visited] : visited;
+                return {
+                  git: () => agentGitDirectories(items, reply, workspaceRoot, searched),
+                  worked: [
+                    () => visited,
+                    async () =>
+                      agentDelegateWorktrees(
+                        items,
+                        reply,
+                        searched,
+                        await readEnvironmentThreadsWithFamily(
+                          threadRef.environmentId,
+                          reply.sourceThreadId,
+                        ),
                       ),
-                    ),
-                ];
+                  ],
+                };
               }}
               agentHasRemoteDelegates={() =>
                 ctx.threadRef && row.projectedItem

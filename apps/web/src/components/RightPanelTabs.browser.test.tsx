@@ -35,6 +35,7 @@ function trackpad() {
   let scrolling = false;
   return {
     bridge: {
+      getWindowZoomFactor: () => 1,
       onTrackpadScrollBegin: subscribe(begin),
       onTrackpadScrollEnd: subscribe(end),
       onMenuAction: () => () => {},

@@ -41,7 +41,12 @@ import {
   workflow,
   type WorkflowDefinition,
 } from "./workflow.ts";
-import { type AgentResult, WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
+import {
+  agentMessageId,
+  type AgentResult,
+  WorkflowAgentError,
+  WorkflowAgents,
+} from "./WorkflowAgents.ts";
 import WorkflowsMigration from "../persistence/Migrations/133_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/136_WorkflowSkippedRuns.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -828,6 +833,7 @@ const fakeForge = () => {
               entries: entries.toSorted(
                 (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
               ),
+              localSearchHosts: new Set(["github.com"]),
               cursors: Object.keys(cursors).length > 0 ? cursors : undefined,
               incomplete,
             };
@@ -874,7 +880,16 @@ const harness = Effect.fnUntraced(function* (
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-workflows-" });
-  const database = NodeSqliteClient.layer({ filename: path.join(directory, "state.sqlite") });
+  // The server's journal and sync settings; SQLite's defaults sync the disk on every write.
+  const database = Layer.effectDiscard(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA journal_mode = WAL;`;
+      yield* sql`PRAGMA synchronous = NORMAL;`;
+    }),
+  ).pipe(
+    Layer.provideMerge(NodeSqliteClient.layer({ filename: path.join(directory, "state.sqlite") })),
+  );
   yield* Effect.provide(
     Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
       Effect.andThen(WorkflowRunTagsMigration),
@@ -2677,6 +2692,32 @@ it.effect("two agents run side by side, and one past its time limit is stopped",
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("an agent step names the message it sent, for its first turn and each correction", () =>
+  Effect.gen(function* () {
+    const { boot, agents, database } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const sql = yield* Effect.provide(SqlClient.SqlClient, database);
+        const { runId } = yield* workflows.start(
+          "fix",
+          { project: "p1" },
+          { idempotencyKey: "message" },
+        );
+        for (const turn of ["write/0", "write/0/correct/0", "write/0/correct/1"]) {
+          const { key } = yield* agents.started(runId, turn);
+          assert.deepStrictEqual(
+            yield* sql`SELECT message_id FROM workflow_steps WHERE run_id = ${runId} AND name = 'write'`,
+            [{ message_id: agentMessageId(key) }],
+            turn,
+          );
+          yield* agents.end(runId, turn, {});
+        }
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a continued thread keeps how it started", () =>
   Effect.gen(function* () {
     const { boot, agents } = yield* harness();
@@ -3099,7 +3140,7 @@ it.effect("a pull request opened behind hundreds of recently updated ones still 
         version: 1,
         payload: PullRequest,
         returns: Schema.Number,
-        triggers: [pullRequests.opened({ project: PROJECT })],
+        triggers: [pullRequests.opened({ project: PROJECT, query: "billing" })],
       },
       (pullRequest) => Effect.succeed(pullRequest.number),
     );
@@ -3110,8 +3151,15 @@ it.effect("a pull request opened behind hundreds of recently updated ones still 
         yield* TestClock.adjust("2 minutes");
         // A newer one is read first; it must not move the mark past the one behind the old ones.
         forge.openPullRequests.push(
-          pullRequestAt(1000, "1970-01-01T00:01:00.000Z", "1970-01-01T00:01:00.000Z"),
-          pullRequestAt(2000, "1970-01-01T00:01:45.000Z", "1970-01-01T00:01:45.000Z"),
+          pullRequestAt(4000, "1970-01-01T00:01:50.000Z", "1970-01-01T00:01:50.000Z"),
+          {
+            ...pullRequestAt(1000, "1970-01-01T00:01:00.000Z", "1970-01-01T00:01:00.000Z"),
+            title: "Billing retries",
+          },
+          {
+            ...pullRequestAt(2000, "1970-01-01T00:01:45.000Z", "1970-01-01T00:01:45.000Z"),
+            title: "Billing retries",
+          },
           decodePullRequest({
             ...pullRequestAt(3000, "1969-12-01T00:00:00.000Z", "1969-12-01T00:00:00.000Z"),
             provider: "gitlab",
@@ -3413,6 +3461,54 @@ it.effect("a wait on a pull request ends when its checks have, and says how", ()
         );
       }),
     );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a daily schedule saved in another time zone moves to its time here", () =>
+  Effect.gen(function* () {
+    const { boot, database } = yield* harness();
+    const db = <A, E>(query: (sql: SqlClient.SqlClient) => Effect.Effect<A, E>) =>
+      Effect.flatMap(SqlClient.SqlClient, query).pipe(Effect.provide(database));
+    const standup = [
+      workflow(
+        "standup",
+        { version: 1, payload: Tick, triggers: [daily("09:00")] },
+        () => Effect.void,
+      ),
+    ] as never;
+    const swept = Effect.flatMap(Workflows.Workflows, (workflows) => workflows.sweep).pipe(
+      Effect.andThen(
+        db((sql) => sql<{ idempotency_key: string }>`SELECT idempotency_key FROM workflow_runs`),
+      ),
+      Effect.map((runs) => runs.map((run) => run.idempotency_key)),
+    );
+    const saved = db(
+      (sql) => sql<{ trigger_id: string; next_at: string }>`SELECT * FROM workflow_triggers`,
+    );
+    assert.deepStrictEqual(yield* boot(swept, standup), []);
+    const [upcoming] = yield* saved;
+    // Saved an hour's zone to the east, a time moves to 09:00 here instead of starting early.
+    const early = DateTime.formatIso(
+      DateTime.subtract(DateTime.makeUnsafe(upcoming!.next_at), { hours: 1 }),
+    );
+    yield* db((sql) => sql`UPDATE workflow_triggers SET next_at = ${early}`);
+    yield* TestClock.setTime(Date.parse(early) + 60_000);
+    assert.deepStrictEqual(yield* boot(swept, standup), []);
+    assert.deepStrictEqual(yield* saved, [upcoming!]);
+    yield* TestClock.setTime(Date.parse(upcoming!.next_at) + 60_000);
+    const key = `trigger:${upcoming!.trigger_id}:`;
+    assert.deepStrictEqual(yield* boot(swept, standup), [`${key}${upcoming!.next_at}`]);
+    // If its run had started before a crash, 09:00 here is that same run, not a second one.
+    const [tomorrow] = yield* saved;
+    const started = DateTime.formatIso(
+      DateTime.subtract(DateTime.makeUnsafe(tomorrow!.next_at), { hours: 1 }),
+    );
+    yield* db((sql) => sql`UPDATE workflow_runs SET idempotency_key = ${key + started}`);
+    yield* db((sql) => sql`UPDATE workflow_triggers SET next_at = ${started}`);
+    yield* TestClock.setTime(Date.parse(started) + 60_000);
+    assert.lengthOf(yield* boot(swept, standup), 1);
+    yield* TestClock.setTime(Date.parse(tomorrow!.next_at) + 60_000);
+    assert.lengthOf(yield* boot(swept, standup), 1);
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
@@ -3952,6 +4048,26 @@ it.effect("a workflow can take an agent's failure as an answer and go on", () =>
             ["first", "failed"],
             ["second", "completed"],
           ],
+        );
+
+        // A usage limit ends a second try the same way: the step fails with it at once.
+        const limited = yield* workflows.start(
+          "fallback",
+          { project: "p1" },
+          { idempotencyKey: "limit" },
+        );
+        yield* agents.started(limited.runId, "first/0");
+        yield* agents.end(limited.runId, "first/0", {
+          ending: "failed",
+          detail: "failed: You've hit your usage limit.",
+          usageLimited: true,
+        });
+        yield* agents.started(limited.runId, "second/0");
+        yield* agents.end(limited.runId, "second/0", { output: { head: "xyz" } });
+        const waited = yield* workflows.waitFor(limited.runId, status("completed", "paused"));
+        assert.equal(
+          waited.result,
+          "xyz after: the agent's turn was cut short: failed: You've hit your usage limit.",
         );
 
         // An agent that cannot be started at all is an answer too.

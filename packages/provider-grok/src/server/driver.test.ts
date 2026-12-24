@@ -10,8 +10,10 @@ import * as Path from "effect/Path";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
@@ -53,7 +55,8 @@ function stdoutSpawner(onSpawn: (command: string, args: ReadonlyArray<string>) =
     };
     return Effect.succeed(
       ChildProcessSpawner.makeHandle({
-        pid: ChildProcessSpawner.ProcessId(1),
+        // Above Linux's highest PID, so cleanup finds no process.
+        pid: ChildProcessSpawner.ProcessId(2 ** 30),
         exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
         isRunning: Effect.succeed(false),
         kill: () => Effect.void,
@@ -73,6 +76,71 @@ function stdoutSpawner(onSpawn: (command: string, args: ReadonlyArray<string>) =
 const windowsHost = HostProcess.Platform.defaultValue() === "win32";
 
 it.layer(layerTest)("GrokDriver", (it) => {
+  it.effect.skipIf(windowsHost)("an automatic check still notices another account, offline", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const login = (fields: Record<string, string>) =>
+        fs.writeFileString(
+          `${home}/auth.json`,
+          JSON.stringify({ "https://accounts.x.ai/sign-in": { key: "fake", ...fields } }),
+        );
+      let requests = 0;
+      yield* login({ email: "first@example.test" });
+      yield* fs.writeFileString(`${home}/grok`, "#!/bin/sh\n");
+      yield* fs.chmod(`${home}/grok`, 0o755);
+      const grok = yield* GrokDriver.create({
+        instanceId: ProviderInstanceId.make("grok"),
+        displayName: "Grok",
+        enabled: true,
+        environment: [
+          { name: "GROK_HOME", value: home, sensitive: false },
+          { name: "XAI_API_KEY", value: "", sensitive: false },
+          { name: "GROK_AUTH", value: "", sensitive: false },
+        ],
+        config: { ...GrokDriver.defaultConfig(), enabled: true, binaryPath: `${home}/grok` },
+      }).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          stdoutSpawner((_command, args) =>
+            args.includes("models")
+              ? "You are logged in with grok.com.\n\nAvailable models:\n  * grok-4.6 (default)\n"
+              : "grok 1.2.3\n",
+          ),
+        ),
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => {
+            if (request.url.includes("/billing")) requests += 1;
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json({ config: { creditUsagePercent: 37 } }),
+              ),
+            );
+          }),
+        ),
+      );
+      const first = yield* grok.snapshot.refresh;
+      expect(first.auth).toMatchObject({ status: "authenticated", email: "first@example.test" });
+      expect(first.usageLimits?.windows[0]?.usedPercent).toBe(37);
+      const requestsBefore = requests;
+
+      const check = grok.snapshot.refresh.pipe(Effect.provideService(AutomaticCheck, true));
+      expect((yield* check).usageLimits).toEqual(first.usageLimits);
+      yield* login({ email: "second@example.test" });
+      const switched = yield* check;
+      expect(switched.auth.email).toBe("second@example.test");
+      expect(switched.usageLimits).toBeUndefined();
+      yield* grok.snapshot.refresh;
+      yield* login({ auth_mode: "api_key" });
+      const keyed = yield* check;
+      expect(keyed.auth.email).toBeUndefined();
+      expect(keyed.usageLimits?.unavailable?.reason).toBe("unsupported");
+      expect(requests).toBe(requestsBefore + 1);
+    }),
+  );
+
   // Each case puts a stub `brew` at `<prefix>/bin/brew` beside the Grok binary.
   const homebrewCases = [
     {

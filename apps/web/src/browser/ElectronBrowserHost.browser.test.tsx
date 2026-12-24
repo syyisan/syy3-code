@@ -7,7 +7,9 @@ import {
   type DesktopPreviewBridge,
   type PreviewSessionSnapshot,
 } from "@t3tools/contracts";
+import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../test/render";
 
@@ -58,7 +60,9 @@ import {
 } from "~/hooks/useSettings";
 import { reconcilePreviewServerSessions, resetPreviewStateForTests } from "~/previewStateStore";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
+import { BrowserSurfaceSlot } from "./BrowserSurfaceSlot";
 import { ElectronBrowserHost } from "./ElectronBrowserHost";
+import { previewRuntimeTabId } from "./previewRuntimeTabId";
 
 const threadRef = scopeThreadRef(
   EnvironmentId.make("host-webview-order"),
@@ -94,11 +98,12 @@ function setup(): Disposable {
   };
 }
 
-async function renderHost() {
+async function renderHost(app?: ReactNode) {
   await using stack = new AsyncDisposableStack();
   const screen = stack.use(
     await render(
       <AppAtomRegistryProvider>
+        {app}
         <ElectronBrowserHost />
       </AppAtomRegistryProvider>,
     ),
@@ -160,5 +165,37 @@ describe("ElectronBrowserHost", () => {
     const after = webviews();
     expect(after).toHaveLength(2);
     expect(after.every((node, index) => node.isSameNode(before[index]!))).toBe(true);
+  });
+
+  it("puts the page between the controls around its slot in the tab order", async () => {
+    using _state = setup();
+    reconcilePreviewServerSessions(threadRef, {
+      sessions: [snapshot("tab_1", "2026-01-01T00:00:01.000Z")],
+      serverEpoch: "server-a",
+      revision: 1,
+    });
+    await using screen = await renderHost(
+      <>
+        <button type="button">Reload</button>
+        <div style={{ display: "grid", height: 160 }}>
+          <BrowserSurfaceSlot tabId={previewRuntimeTabId(threadRef, "server-a", "tab_1")} visible />
+        </div>
+        <button type="button">After the page</button>
+        <button type="button">Last control</button>
+      </>,
+    );
+    // A browser has no guest, so the element itself stands in for the page's only tab stop.
+    const webview = screen.container.querySelector<HTMLElement>("webview")!;
+    webview.tabIndex = 0;
+
+    await userEvent.click(page.getByRole("button", { name: "Reload" }));
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).toBe(webview);
+    await userEvent.keyboard("{Tab}");
+    await expect.element(page.getByRole("button", { name: "After the page" })).toHaveFocus();
+    await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(document.activeElement).toBe(webview);
+    await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+    await expect.element(page.getByRole("button", { name: "Reload" })).toHaveFocus();
   });
 });

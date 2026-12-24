@@ -21,7 +21,10 @@ import { makeCursorAdapterV2, type CursorAdapterV2DriverEnv } from "./adapter.ts
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { buildInitialCursorProviderSnapshot, checkCursorProviderStatus } from "./status.ts";
 import * as CursorSdkCatalog from "./CursorSdkCatalog.ts";
-import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import {
+  makeManagedServerProvider,
+  SkipUsageRead,
+} from "@t3tools/provider-core/server/managedProvider";
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
@@ -262,11 +265,14 @@ export const CursorDriver: ProviderDriver<
                 snapshot.installed &&
                 snapshot.auth.status === "authenticated"
               ),
-            (snapshot) =>
-              readCursorUsageLimits(effectiveConfig, {
+            Effect.fnUntraced(function* (snapshot) {
+              if (yield* SkipUsageRead) return snapshot;
+              const usageLimits = yield* readCursorUsageLimits(effectiveConfig, {
                 ...processEnv,
                 CURSOR_API_KEY: apiKey,
-              }).pipe(Effect.map((usageLimits) => ({ ...snapshot, usageLimits }))),
+              });
+              return { ...snapshot, usageLimits };
+            }),
           ),
         ),
       ),

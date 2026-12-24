@@ -332,6 +332,55 @@ it.effect("replaces a still-running PR lookup when a newer turn finishes", () =>
   }).pipe(Effect.provide(layer));
 });
 
+it.effect("takes over the repositories a replaced refresh had not finished", () => {
+  const threadId = ThreadId.make("thread-repository-batches");
+  const firstStuck = Deferred.makeUnsafe<void>();
+  const refreshed: string[] = [];
+  const allRefreshed = Deferred.makeUnsafe<void>();
+  let stuck = true;
+  const layer = RunFinalization.layerObserver.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerNoProject,
+        Layer.mock(WorkspaceEntries.WorkspaceEntries)({}),
+        Layer.mock(PullRequestService.PullRequestService)({
+          refreshAfterTurn: () => Effect.void,
+        }),
+        Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
+          refreshLocalStatus: (cwd) =>
+            Effect.gen(function* () {
+              if (cwd === "/slow" && stuck) {
+                stuck = false;
+                yield* Deferred.succeed(firstStuck, undefined);
+                return yield* Effect.never;
+              }
+              refreshed.push(cwd);
+              if (refreshed.includes("/slow") && refreshed.includes("/new"))
+                yield* Deferred.succeed(allRefreshed, undefined);
+              return {
+                isRepo: true,
+                hasPrimaryRemote: true,
+                isDefaultRef: false,
+                refName: "feature",
+                hasWorkingTreeChanges: false,
+                workingTree: { files: [], insertions: 0, deletions: 0 },
+              };
+            }),
+        }),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+      ),
+    ),
+  );
+  return Effect.gen(function* () {
+    const observer = yield* RunFinalization.RunFinalizationObserver;
+    yield* observer.refreshRepositories({ threadId, cwds: ["/done", "/slow"] });
+    yield* Deferred.await(firstStuck);
+    yield* observer.refreshRepositories({ threadId, cwds: ["/new"] });
+    yield* Deferred.await(allRefreshed);
+    assert.deepStrictEqual(refreshed.toSorted(), ["/done", "/new", "/slow"]);
+  }).pipe(Effect.provide(layer));
+});
+
 const identityProjectId = ProjectId.make("project-identity-refresh");
 const identityThreadId = ThreadId.make("thread-identity-refresh");
 const identityRunId = RunId.make("completed-run");

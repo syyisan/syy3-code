@@ -137,30 +137,37 @@ describe("projectThreadAwarenessV2", () => {
     ).toBeNull();
   });
 
-  it("keeps a subagent waiting on a user-only card after its run ends", () => {
-    const finishedChild = (userOnly: boolean) => ({
-      creationSource: "mcp" as const,
-      ...v2Thread({
-        status: "completed",
-        activityRunStatus: null,
-        lineage: {
-          rootThreadId: "parent" as ThreadId,
-          parentThreadId: "parent" as ThreadId,
-          relationshipToParent: "subagent",
-        },
-        pendingRuntimeRequest: {
-          id: RuntimeRequestId.make("request-link-card"),
-          kind: "user_input",
-          createdAt: updatedAt,
-          userOnly,
-        },
-      }),
-    });
-    expect(subagentUserWait(finishedChild(true))).toEqual({
+  it("keeps what outlives a subagent's run waiting on the user after that run ends", () => {
+    const finishedChild = (userOnly: boolean, backgroundWork?: "subagent" | "command") =>
+      subagentUserWait({
+        creationSource: "mcp",
+        ...v2Thread({
+          status: "completed",
+          activityRunStatus: null,
+          lineage: {
+            rootThreadId: "parent" as ThreadId,
+            parentThreadId: "parent" as ThreadId,
+            relationshipToParent: "subagent",
+          },
+          pendingBackgroundTasks:
+            backgroundWork === undefined ? [] : [{ taskId: "background", kind: backgroundWork }],
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("request-link-card"),
+            kind: backgroundWork === undefined ? "user_input" : "command",
+            createdAt: updatedAt,
+            userOnly,
+          },
+        }),
+      });
+    expect(finishedChild(true)).toEqual({ id: "request-link-card", waitsForInput: true });
+    // An ordinary question from a finished subagent still does not reach the user.
+    expect(finishedChild(false)).toBeNull();
+    // Its background agent can still wait for an approval.
+    expect(finishedChild(false, "subagent")).toEqual({
       id: "request-link-card",
-      waitsForInput: true,
+      waitsForInput: false,
     });
-    expect(subagentUserWait(finishedChild(false))).toBeNull();
+    expect(finishedChild(false, "command")).toBeNull();
   });
 
   it("leaves a linked environment's task outcome to its parent", () => {

@@ -1388,6 +1388,7 @@ const make = Effect.gen(function* () {
         // Before layout, a missing checkout is one Git never made. A prune then could delete a
         // concurrent `git worktree add`'s folder before Git locks it.
         if (laidOut) {
+          // Not its branch: a checkout moved to a drive that is away would lose what it staged.
           yield* git
             .pruneWorktrees({ cwd: checkout.repositoryPath, path: checkout.worktreePath })
             .pipe(Effect.ignoreCause({ log: true }));

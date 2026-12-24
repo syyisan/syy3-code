@@ -1,3 +1,4 @@
+import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -35,7 +36,8 @@ export const sweep = Effect.fn("ProviderAutoUpdate.sweep")(function* (
   const runner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
   const now = yield* Clock.currentTimeMillis;
   const skippedInstallations = new Set<string>();
-  for (const { instanceId } of yield* registry.refresh()) {
+  const checked = yield* registry.refresh().pipe(Effect.provideService(AutomaticCheck, true));
+  for (const { instanceId } of checked) {
     // Re-read: an update's result lands on every instance sharing its installation.
     const next = (yield* registry.getProviders).find((p) => p.instanceId === instanceId);
     const latest = next?.versionAdvisory?.latestVersion;

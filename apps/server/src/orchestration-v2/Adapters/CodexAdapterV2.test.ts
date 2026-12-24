@@ -4062,7 +4062,19 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           browserToolsAvailable: true,
           tools: {
             ...McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS,
-            servers: [{ name: "devtools", transport: devtools }],
+            servers: [
+              { name: "devtools", transport: devtools },
+              // Codex already has both names, with a command and with a URL.
+              {
+                name: "gateway",
+                transport: { type: "http", url: "https://example.com/mcp", headers: [] },
+              },
+              { name: "hosted", transport: devtools },
+              {
+                name: "shared",
+                transport: { type: "http", url: "https://example.com/mcp", headers: [] },
+              },
+            ],
           },
         });
         let config: Record<string, unknown> = {};
@@ -4099,6 +4111,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                           args: ["./gateway.mjs", "--package", "@playwright/mcp@latest"],
                         },
                         wrapped: { command: "npx", args: ["-p", "@playwright/mcp", "gateway"] },
+                        hosted: { url: "https://example.com/hosted" },
+                        shared: { url: "https://example.com/shared" },
                       },
                     },
                     origins: {},
@@ -4125,6 +4139,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           config[`mcp_servers.${name}.env.T3CODE_THREAD_ID`],
           "thread-browser-mcp-first",
         );
+      // Codex merges entries of one name and refuses a command with a URL, so its own one stays.
+      assert.notProperty(config, "mcp_servers.gateway");
+      assert.notProperty(config, "mcp_servers.hosted");
+      assert.deepEqual(config["mcp_servers.shared"], {
+        url: "https://example.com/mcp",
+        http_headers: {},
+      });
       // Codex finds a server's saved tools by its env, so a browser server's is the same in every
       // thread. The start limit is what differs, or Codex could share the browser.
       assert.notProperty(config, "mcp_servers.playwright.env.T3CODE_THREAD_ID");
@@ -5024,6 +5045,127 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           event.type === "prompt_suggestion.updated" ? [event.text] : [],
         ),
         ["add tests for subtract"],
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("still suggests a next prompt when a delegated task finishes mid-turn", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "suggest-notice-thread";
+      const nativeTurnId = "suggest-notice-turn";
+      const notice = "Delegated task finished.";
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "prompt-suggestion-delegated-notice",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Work." }),
+            {
+              type: "expect_outbound",
+              label: "turn/steer",
+              frame: {
+                id: 4,
+                method: "turn/steer",
+                params: {
+                  threadId: nativeThreadId,
+                  expectedTurnId: nativeTurnId,
+                  input: [{ type: "text", text: notice }],
+                },
+              },
+            },
+            { type: "emit_inbound", frame: { id: 4, result: { turnId: nativeTurnId } } },
+            {
+              type: "emit_inbound",
+              label: "turn/completed",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              label: "thread/sample",
+              frame: {
+                id: 5,
+                method: "thread/sample",
+                params: {
+                  threadId: nativeThreadId,
+                  expectedTurnId: nativeTurnId,
+                  prompt: CodexAdapterV2.CODEX_PROMPT_SUGGESTION_PROMPT,
+                  effort: "low",
+                },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "thread/sample",
+              frame: {
+                id: 5,
+                result: { sourceTurnId: nativeTurnId, text: "add tests for subtract" },
+              },
+            },
+          ],
+        }),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        Effect.succeed(true),
+      );
+      const turnInput = makeCodexTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("suggest-notice-attempt"),
+        text: "Work.",
+      });
+      yield* harness.runtime.startTurn(turnInput);
+      yield* harness.until(() =>
+        harness.events.some(
+          (event) =>
+            event.type === "provider_turn.updated" &&
+            event.providerTurn.nativeTurnRef?.nativeId === nativeTurnId,
+        ),
+      );
+      const providerTurnId = harness.events.flatMap((event) =>
+        event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+      )[0];
+      assert.isDefined(providerTurnId);
+      if (providerTurnId === undefined) return;
+      yield* harness.runtime.steerTurn({
+        ...turnInput,
+        providerTurnId,
+        message: {
+          ...turnInput.message,
+          messageId: MessageId.make("suggest-notice-completion"),
+          text: notice,
+          createdBy: "agent",
+          creationSource: "server",
+          delegatedCompletion: {
+            parentRunId: turnInput.runId,
+            generation: 1,
+            taskIds: [NodeId.make("suggest-notice-task")],
+          },
+        },
+      });
+      yield* harness.until(() =>
+        harness.events.some(
+          (event) =>
+            event.type === "prompt_suggestion.updated" && event.text === "add tests for subtract",
+        ),
       );
     }).pipe(
       Effect.scoped,
@@ -12360,6 +12502,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               event.providerTurn.status === "completed",
           ),
         );
+        const parentStillWorks = harness.runtime.hasPendingBackgroundWorkForThread!(
+          harness.providerThread,
+        );
+        assert.isTrue(yield* parentStillWorks);
         const rootTurn = codexReplaySourceTurn({
           id: "provider-turn-rollback-running-subagent",
           ordinal: 1,
@@ -12389,6 +12535,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             event.providerTurn.nativeTurnRef?.nativeId === INTERRUPT_CHILD_NATIVE_TURN,
         );
         assert.equal(childTurnUpdates.at(-1)?.providerTurn.status, "interrupted");
+        assert.isFalse(yield* parentStillWorks);
       }).pipe(
         Effect.scoped,
         Effect.provide(

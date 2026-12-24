@@ -5077,6 +5077,29 @@ it.effect(
         }
       }
 
+      const onlySkippedId = ProjectId.make("project-only-skipped");
+      const resetId = ProjectId.make("project-reset");
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          ...afterSave,
+          projectSettingsOverrides: {
+            ...afterSave.projectSettingsOverrides,
+            [onlySkippedId]: { providerInstances: { [longId]: rawLongProjectOverride } },
+            [resetId]: { providerInstances: { [longId]: rawLongProjectOverride } },
+          },
+        }),
+      );
+      yield* service.updateSettings({ projectSettingsOverrides: { [resetId]: null } });
+      const afterReset = JSON.parse(
+        yield* fs.readFileString(config.settingsPath),
+      ) as RawSettingsJson;
+      assert.isUndefined(afterReset.projectSettingsOverrides?.[resetId]);
+      assert.deepEqual(
+        afterReset.projectSettingsOverrides?.[onlySkippedId]?.providerInstances?.[longId],
+        rawLongProjectOverride,
+      );
+
       delete afterSave.providerInstances?.[longId];
       delete afterSave.providerModelPreferences?.[badPrefId];
       delete afterSave.textGenerators?.[badGenId];

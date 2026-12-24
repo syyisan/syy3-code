@@ -97,6 +97,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
 import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import { GitManagerServiceError } from "@t3tools/contracts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isAliasOfUpstreamHead, isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
@@ -144,6 +145,22 @@ interface SourceControlTextGenerationSettings {
   readonly projectId: ProjectId | null;
   readonly style: SourceControlWritingStyleSettings;
 }
+
+const isBranchHeldByWorktreeError = Schema.is(GitVcsDriver.BranchHeldByWorktreeError);
+
+const CLEAN_WORKTREE_ENTRIES = new Set([
+  "HEAD",
+  "ORIG_HEAD",
+  "FETCH_HEAD",
+  "COMMIT_EDITMSG",
+  "commondir",
+  "config.worktree",
+  "gitdir",
+  "index",
+  "info",
+  "logs",
+  "refs",
+]);
 
 /** A push would run hooks nobody approved as they are now. Nothing was pushed. */
 export class GitPushHooksUnapprovedError extends Schema.TaggedError<GitPushHooksUnapprovedError>()(
@@ -1125,6 +1142,49 @@ export const make = Effect.gen(function* () {
     })),
     Effect.orElseSucceed(() => ({ worktreesDirectory: "" })),
   );
+  const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+  // Staged files, an unfinished rebase or merge, a lock and submodule repositories live in the
+  // worktree's Git folder and go with it, so anything but these entries counts as work.
+  const holdsOnlyCleanCheckout = Effect.fn("GitManager.holdsOnlyCleanCheckout")(function* (
+    cwd: string,
+    branch: string,
+  ) {
+    const { stdout } = yield* gitCore.execute({
+      operation: "GitManager.holdsOnlyCleanCheckout.commonDir",
+      cwd,
+      args: ["rev-parse", "--git-common-dir"],
+      timeoutMs: 5_000,
+    });
+    // Relative output starts at the physical folder, not at a link to it.
+    const commonDir = path.resolve(yield* fileSystem.realPath(cwd), stdout.replace(/\n$/, ""));
+    const registrations = path.join(commonDir, "worktrees");
+    for (const entry of yield* fileSystem.readDirectory(registrations)) {
+      const adminDir = path.join(registrations, entry);
+      const head = yield* fileSystem
+        .readFileString(path.join(adminDir, "HEAD"))
+        .pipe(Effect.orElseSucceed(() => ""));
+      if (head.trim() !== `ref: refs/heads/${branch}`) continue;
+      const entries = yield* fileSystem.readDirectory(adminDir);
+      if (!entries.includes("index") || !entries.every((name) => CLEAN_WORKTREE_ENTRIES.has(name)))
+        return false;
+      // Newer Git versions always make this folder; a ref in it belongs to this worktree alone.
+      if (
+        entries.includes("refs") &&
+        (yield* fileSystem.readDirectory(path.join(adminDir, "refs"))).length > 0
+      ) {
+        return false;
+      }
+      const staged = yield* gitCore.execute({
+        operation: "GitManager.holdsOnlyCleanCheckout.staged",
+        cwd,
+        args: [`--git-dir=${adminDir}`, "diff-index", "--cached", "--quiet", "HEAD", "--"],
+        allowNonZeroExit: true,
+        timeoutMs: 15_000,
+      });
+      return staged.exitCode === 0;
+    }
+    return false;
+  });
   // Turning fast checkout off deletes its cache right away, not at the next worktree.
   yield* serverSettingsService.streamChanges.pipe(
     Stream.map((settings) => settings.fastWorktreeCheckout),
@@ -4700,6 +4760,8 @@ export const make = Effect.gen(function* () {
 
       // Git keeps a branch reserved for a worktree whose folder was deleted by hand. Only that entry
       // goes: `git worktree prune` also drops worktrees that were moved or are on an unmounted drive.
+      // A folder on a drive that is away looks deleted too, so the entry goes only where this server
+      // makes worktrees and while it holds nothing but a clean checkout.
       const releaseDeletedWorktree = Effect.fn("releaseDeletedWorktree")(function* () {
         const { stdout } = yield* gitCore.execute({
           operation: "GitManager.preparePullRequestThread.reservedWorktree",
@@ -4711,12 +4773,24 @@ export const make = Effect.gen(function* () {
           ],
           timeoutMs: 5_000,
         });
-        const reservedPath = stdout.replace(/\n$/, "");
+        const reported = stdout.replace(/\n$/, "");
+        // Git writes `/` on Windows too, where a managed path has `\\`.
+        const reservedPath = reported === "" ? "" : path.resolve(reported);
         if (
           reservedPath === "" ||
           (yield* fileSystem.exists(reservedPath).pipe(Effect.orElseSucceed(() => true)))
         ) {
           return false;
+        }
+        const releasable =
+          (yield* fileSystem.exists(path.dirname(reservedPath))) &&
+          (yield* isManagedWorktreePath(reservedPath)) &&
+          (yield* holdsOnlyCleanCheckout(input.cwd, localPullRequestBranch));
+        if (!releasable) {
+          return yield* new GitVcsDriver.BranchHeldByWorktreeError({
+            branch: localPullRequestBranch,
+            worktreePath: reservedPath,
+          });
         }
         yield* gitCore.execute({
           operation: "GitManager.preparePullRequestThread.releaseWorktree",
@@ -4751,7 +4825,18 @@ export const make = Effect.gen(function* () {
             // so the entry decides, not the reason. A locked entry stays and the refusal is reported.
             GitCommandError: (error) =>
               releaseDeletedWorktree().pipe(
-                Effect.orElseSucceed(() => false),
+                Effect.catch((cause) =>
+                  isBranchHeldByWorktreeError(cause)
+                    ? Effect.fail(
+                        new GitManagerError({
+                          operation: "preparePullRequestThread",
+                          cwd: input.cwd,
+                          detail: cause.message,
+                          cause,
+                        }),
+                      )
+                    : Effect.succeed(false),
+                ),
                 Effect.flatMap((released) => (released ? create : Effect.fail(error))),
               ),
           }),

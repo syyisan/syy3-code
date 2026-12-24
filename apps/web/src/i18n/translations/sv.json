@@ -4453,7 +4453,6 @@
   "767ee404e18c27cf": "Med en SSH-server (inte Tailscale SSH) lägger du till den publika nyckeln från datorn som kör din editor i {file} på värden.",
   "41370dc3adaf8287": "Ingen SSH-server lyssnar på port 22 på en adress som andra datorer kan nå.",
   "0b68788e32ce25e9": "Tailscale körs inte, så värden har inget tailnet-namn att erbjuda.",
-  "095cc989ec10d2aa": "Tailscale körs utan MagicDNS, så värden har inget tailnet-namn att erbjuda. Slå på MagicDNS i Tailscales administrationskonsol.",
   "e110d5eec08b747e": "Tailscale SSH är avstängt.",
   "7521ddc18dc16159": "Tailscale SSH kan inte köras på en Windows-värd, så OpenSSH Server behövs.",
   "42c569e5ab5e2080": "SSH-rutt hittad: {host}. Nu kan du öppna det här projektet i din editor.",
@@ -6178,7 +6177,6 @@
   "4333d220c55ba5e4": "Frågan mot arbetsytan misslyckades.",
   "422c1671dfcfe474": "''{path}'' finns inte.",
   "20194b81e50497ad": "Det gick inte att läsa in mappen.",
-  "4d36ce6cf7741341": "Förbereder filnedladdning…",
   "0d50b5bfe7151ece": "Det gick inte att ladda ned filen",
   "0061fff77e36bd4f": "Kunde inte nå servern.",
   "04dfdd46e3dd4a2e": "Något gick fel. Försök igen.",
@@ -6275,7 +6273,6 @@
   "9d82ebf35bfb4043": "Inget har hänt här än.",
   "b5ddadeb0810688c": "Status",
   "93c1fc19d9bf1db0": "Inblandning",
-  "d5a8b335d88b65bc": "{hidden} dolda",
   "2160067266a61dd8": "Alla",
   "cd4ec4acf33c65b9": "{count, plural, one {{count} etikett} other {{count} etiketter}}",
   "bfd20acb8b7dee6b": "Vem som helst",
@@ -6685,7 +6682,7 @@
   "d6383e4d9c5818ca": "Mer",
   "9a4b206f464e2a69": "Sök på sidan",
   "ca25cfeda6c731f5": "Hård omladdning",
-  "7632e576bfdde552": "Öppna DevTools",
+  "60596eecf48fd5ad": "Växla DevTools",
   "a1f05362e8741905": "Utseende",
   "b9bc0e4256a4f6a5": "Zoom",
   "f63dd7b268afcf8d": [
@@ -8532,7 +8529,6 @@
   "23f769dd2971059d": "Försök igen nu",
   "0d67a123a8dd869d": "Kopiera diagnostik",
   "6d8afa770f773281": "Lägg till direkt rutt",
-  "90aadd4da681521f": "Aktivera Nätverksåtkomst för att identifiera Tailscale.",
   "2ed13ae3a2e16654": "Starta Tailscale för att konfigurera HTTPS-åtkomst via MagicDNS.",
   "bfd23dab48cdc7a8": "Laddar ned uppdateringen {version}",
   "aa3172300d041a08": "Uppdateringen {version} har laddats ned",
@@ -11468,8 +11464,23 @@
   "737f811fb42ce78d": "Poster i {label}",
   "30dbd0a74751e1f8": "ordlistan",
   "13602504d338b625": [
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
-    { "t": "span", "i": 2, "c": [" via ", { "i": 3, "k": "_gt_value_3", "v": "v" }] }
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    {
+      "t": "span",
+      "i": 2,
+      "c": [
+        " via ",
+        {
+          "i": 3,
+          "k": "_gt_value_3",
+          "v": "v"
+        }
+      ]
+    }
   ],
   "b40530f69ea80ffa": "förlåt",
   "c9e6b93595bb24f0": "tal röst rensning förlåt stryk det rätta misstag",
@@ -14122,6 +14133,32 @@
   "fbc459a7d34b4986": "I kö",
   "7f62a49b219003ce": "Leverans",
   "86483cadbf3ff97f": "Det fungerar bara med full åtkomst. I alla andra lägen misslyckas körningen.",
+  "ff53ef54b5e598e6": "{appName} på {host} returnerade ett fel",
+  "1909260bbe860a37": "Försök igen. Om det fortsätter att misslyckas, starta om {appName} på {host}.",
+  "e6515b7fdce858fd": "Om det inte hjälper, kopiera diagnostiken och sök efter spårnings-ID:t i {appName}s logg på {host}.",
+  "af86f4d50d502f0b": "{error} {count, plural, one {{count} projekt till kunde inte genomsökas.} other {{count} projekt till kunde inte genomsökas.}}",
+  "762c4cddf4a29acb": [
+    "Det gick inte att slutföra sökningen efter ”",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "”"
+  ],
+  "9eed6b8050b41f7a": "Inget av det som laddats hittills matchar. Ladda fler pull requests för att söka bland äldre, eller prova färre ord.",
+  "6df97d753d16fa67": "{hidden, plural, one {{hidden} dolt} other {{hidden} dolda}}",
+  "295bd730779b047f": "Laddar ner filen…",
   "c16fdf82127754c1": "Agentåtkomst i 24 h",
-  "7fa3bb0cb95be789": "Dolt för agenten"
+  "7fa3bb0cb95be789": "Dolt för agenten",
+  "5bb17c812e043f8d": "När en agent kontrollerar användningsgränserna läses de in på nytt om den senaste läsningen gjordes för minst så här många minuter sedan.",
+  "98bfdf695e537f58": "Återställ agenternas uppdateringsintervall för användning till standard",
+  "772d683740ec73c6": "Agenternas uppdateringsintervall för användning i minuter",
+  "53717b5bff7d8838": "Läser in användningsgränserna på nytt i bakgrunden medan du använder appen eller en agent arbetar. När det är av läses de när du uppdaterar eller öppnar Användning, när en agent kontrollerar dem och efter att en gräns har stoppat en tur.",
+  "1c1239259ff9d75f": "Återställ regelbunden uppdatering av användning till standard",
+  "8eecc506fc74d085": "Uppdatera användningen regelbundet",
+  "1e29e5c97d73c8eb": "Agenternas uppdateringsintervall för användning",
+  "bc3f191764da4bf1": "användningsgränser kvot agent läs om väntetid minuter",
+  "169640874766a9b7": "användningsgränser kvot automatisk bakgrund avfrågning timer",
+  "095cc989ec10d2aa": "Tailscale körs utan MagicDNS, så värden har inget tailnet-namn att erbjuda. Slå på MagicDNS i Tailscales administrationskonsol."
 }

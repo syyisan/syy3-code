@@ -13,8 +13,10 @@ import {
   createListedThreadGroupsCache,
   listedThreadGroups,
   nestLaunchedThreads,
+  searchableThreadGroups,
   threadGroupName,
   threadGroupPullRequestCount,
+  threadGroupSearch,
 } from "./threadGroups.ts";
 
 describe("nestLaunchedThreads", () => {
@@ -154,4 +156,14 @@ describe("threadGroupName", () => {
     expect(threadGroupName("\t \n")).toBeNull();
     expect(threadGroupName("x".repeat(100))).toBe("x".repeat(80));
   });
+});
+
+it.each([
+  ["Réunion", "reunion", true],
+  ["Reunion", "Réu", true],
+  ["が", "か", true],
+  ["Réunion", "union x", false],
+])("finds the group %s when %s is typed: %s", (name, query, found) => {
+  const groups = searchableThreadGroups([{ id: "g", name: name.normalize("NFD") }]);
+  expect(groups.some(threadGroupSearch(query))).toBe(found);
 });

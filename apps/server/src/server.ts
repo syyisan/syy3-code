@@ -24,6 +24,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentHttpApi, type RepositoryIdentity } from "@t3tools/contracts";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Deferred from "effect/Deferred";
@@ -209,7 +210,7 @@ import {
   relayHookBaseUrl,
   ScheduledTaskWebhookOrigin,
 } from "./scheduledTasks/ScheduledTaskService.ts";
-import { ScheduledTaskUsageLimitWindows } from "./scheduledTasks/usageLimitRetry.ts";
+import * as ScheduledTaskUsageLimitWindows from "./scheduledTasks/usageLimitWindows.ts";
 import {
   CLOUD_ENDPOINT_RUNTIME_CONFIG,
   decodeRuntimeConfig,
@@ -711,21 +712,6 @@ const layerScheduledTaskWebhookOrigin = Layer.effect(
   }),
 );
 
-const layerScheduledTaskUsageLimitWindows = Layer.effect(
-  ScheduledTaskUsageLimitWindows,
-  Effect.gen(function* () {
-    const registry = yield* ProviderRegistry.ProviderRegistry;
-    return (instanceId) =>
-      registry.getProviders.pipe(
-        Effect.map(
-          (providers) =>
-            providers.find((provider) => provider.instanceId === instanceId)?.usageLimits
-              ?.windows ?? [],
-        ),
-      );
-  }),
-);
-
 const layerTaskFolders = TaskFolders.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -751,7 +737,7 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(UsageLimitSources.layerResetFallback),
   Layer.provide(layerTaskFolders),
   Layer.provide(layerScheduledTaskWebhookOrigin),
-  Layer.provide(layerScheduledTaskUsageLimitWindows),
+  Layer.provide(ScheduledTaskUsageLimitWindows.layer),
   Layer.provide(layerCheckpointStore),
   Layer.provide(layerGitWorkflow),
   Layer.provide(
@@ -816,7 +802,10 @@ const layerProviderInstallationRefresh = Layer.effectDiscard(
           Effect.flatMap((entries) =>
             Effect.forEach(
               entries.filter((instance) => instance.driverKind === state.driver),
-              (instance) => providers.refreshInstance(instance.instanceId),
+              (instance) =>
+                providers
+                  .refreshInstance(instance.instanceId)
+                  .pipe(Effect.provideService(AutomaticCheck, true)),
               { discard: true },
             ),
           ),

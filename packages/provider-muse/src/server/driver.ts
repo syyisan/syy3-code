@@ -232,7 +232,12 @@ export const MuseDriver: ProviderDriver<
       displayName,
       accentColor,
       enabled,
-      snapshot: { ...snapshot, resolveMaintenance, refreshUsage: () => Effect.void },
+      snapshot: {
+        ...snapshot,
+        resolveMaintenance,
+        refreshUsage: () => Effect.void,
+        refreshStaleUsage: () => Effect.void,
+      },
       orchestrationAdapter,
       textGeneration,
     } satisfies ProviderInstance;
