@@ -13968,5 +13968,16 @@
   ],
   "906ff163a619191c": "Usar un código de emparejamiento en su lugar",
   "1f215f3a4f65e4ac": "Entrada de voz detenida",
-  "35dcb68ee66168d6": "La grabación se descartó porque su campo de texto se cerró o dejó de estar disponible."
+  "35dcb68ee66168d6": "La grabación se descartó porque su campo de texto se cerró o dejó de estar disponible.",
+  "903901dda10fc6a1": "Este hilo ya no está eliminado.",
+  "be209467688d5b3d": "No se encontró la conversación original.",
+  "026bba03f25664c4": "La eliminación no ha terminado o una bifurcación todavía muestra este hilo.",
+  "f330774faeacc532": "Otro hilo ya continúa esta conversación.",
+  "e150050a05754fa7": "Hilos eliminados en {project}",
+  "b41134716c9fe257": "Se restauró {title}",
+  "ed70f42b8a19fd3d": "No se pudo restaurar {title}",
+  "e9b42e5e0d144ed1": "Buscando las conversaciones originales…",
+  "ae8f8d07cff85cd4": "Restaurar {title}",
+  "0c9ee4c6d003bc5f": "No se encontró ninguna conversación original de los últimos 30 días.",
+  "4fc630d6b2bf647f": "Restaurar"
 }

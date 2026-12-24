@@ -13972,5 +13972,16 @@
   ],
   "906ff163a619191c": "Utiliser plutôt un code d’appairage",
   "1f215f3a4f65e4ac": "Saisie vocale arrêtée",
-  "35dcb68ee66168d6": "L’enregistrement a été abandonné car son champ de texte a été fermé ou n’est plus disponible."
+  "35dcb68ee66168d6": "L’enregistrement a été abandonné car son champ de texte a été fermé ou n’est plus disponible.",
+  "903901dda10fc6a1": "Ce fil n’est plus supprimé.",
+  "be209467688d5b3d": "La conversation d’origine est introuvable.",
+  "026bba03f25664c4": "La suppression n’est pas terminée, ou un fork affiche encore ce fil.",
+  "f330774faeacc532": "Un autre fil poursuit déjà cette conversation.",
+  "e150050a05754fa7": "Fils supprimés dans {project}",
+  "b41134716c9fe257": "{title} restauré",
+  "ed70f42b8a19fd3d": "Impossible de restaurer {title}",
+  "e9b42e5e0d144ed1": "Recherche des conversations d’origine…",
+  "ae8f8d07cff85cd4": "Restaurer {title}",
+  "0c9ee4c6d003bc5f": "Aucune conversation d’origine des 30 derniers jours n’a été trouvée.",
+  "4fc630d6b2bf647f": "Restaurer"
 }

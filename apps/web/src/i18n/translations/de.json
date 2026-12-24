@@ -13971,5 +13971,16 @@
   ],
   "906ff163a619191c": "Stattdessen einen Kopplungscode verwenden",
   "1f215f3a4f65e4ac": "Spracheingabe beendet",
-  "35dcb68ee66168d6": "Die Aufnahme wurde verworfen, weil ihr Textfeld geschlossen wurde oder nicht mehr verfügbar ist."
+  "35dcb68ee66168d6": "Die Aufnahme wurde verworfen, weil ihr Textfeld geschlossen wurde oder nicht mehr verfügbar ist.",
+  "903901dda10fc6a1": "Dieser Thread ist nicht mehr gelöscht.",
+  "be209467688d5b3d": "Die ursprüngliche Unterhaltung wurde nicht gefunden.",
+  "026bba03f25664c4": "Das Löschen ist noch nicht abgeschlossen, oder ein Fork zeigt diesen Thread noch an.",
+  "f330774faeacc532": "Ein anderer Thread setzt diese Unterhaltung bereits fort.",
+  "e150050a05754fa7": "Gelöschte Threads in {project}",
+  "b41134716c9fe257": "{title} wiederhergestellt",
+  "ed70f42b8a19fd3d": "{title} konnte nicht wiederhergestellt werden",
+  "e9b42e5e0d144ed1": "Ursprüngliche Unterhaltungen werden gesucht…",
+  "ae8f8d07cff85cd4": "{title} wiederherstellen",
+  "0c9ee4c6d003bc5f": "Es wurde keine ursprüngliche Unterhaltung aus den letzten 30 Tagen gefunden.",
+  "4fc630d6b2bf647f": "Wiederherstellen"
 }

@@ -13984,5 +13984,16 @@
   ],
   "906ff163a619191c": "Use a pairing code instead",
   "1f215f3a4f65e4ac": "Voice input stopped",
-  "35dcb68ee66168d6": "The recording was discarded because its text field was closed or became unavailable."
+  "35dcb68ee66168d6": "The recording was discarded because its text field was closed or became unavailable.",
+  "903901dda10fc6a1": "This thread is no longer deleted.",
+  "be209467688d5b3d": "The original conversation was not found.",
+  "026bba03f25664c4": "The deletion has not finished, or a fork still shows this thread.",
+  "f330774faeacc532": "Another thread already continues this conversation.",
+  "e150050a05754fa7": "Deleted threads in {project}",
+  "b41134716c9fe257": "Restored {title}",
+  "ed70f42b8a19fd3d": "Could not restore {title}",
+  "e9b42e5e0d144ed1": "Looking for the original conversations…",
+  "ae8f8d07cff85cd4": "Restore {title}",
+  "0c9ee4c6d003bc5f": "No original conversation from the last 30 days was found.",
+  "4fc630d6b2bf647f": "Restore"
 }

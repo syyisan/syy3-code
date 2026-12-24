@@ -113,6 +113,15 @@ continue a large batch, open the Welcome page again and pick the project in
 **Review all**. Completed conversations are not imported again. You can continue
 without the remaining history.
 
+A thread you imported and then deleted stays deleted when you import the project
+again. To bring one back, select **Review all**, open **Deleted threads in** the
+project below the list, and select **Restore**. The thread returns with the
+history of the original conversation. What you wrote in it with syy3code comes
+back only as far as that conversation holds it. A conversation with no activity
+in the last 30 days, or whose file is gone, is not listed. If the deletion is
+still running, or a fork still shows the thread, syy3code says so and leaves it
+deleted.
+
 You can start without importing. While an import runs, syy3code stays on the
 Welcome page. If you quit, open the Welcome page again from **Settings → About**; the
 projects you started stay checked.

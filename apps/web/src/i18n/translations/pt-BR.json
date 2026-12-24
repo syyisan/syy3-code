@@ -13972,5 +13972,16 @@
   ],
   "906ff163a619191c": "Usar um código de pareamento em vez disso",
   "1f215f3a4f65e4ac": "Entrada por voz interrompida",
-  "35dcb68ee66168d6": "A gravação foi descartada porque o campo de texto foi fechado ou ficou indisponível."
+  "35dcb68ee66168d6": "A gravação foi descartada porque o campo de texto foi fechado ou ficou indisponível.",
+  "903901dda10fc6a1": "Esta thread não está mais excluída.",
+  "be209467688d5b3d": "A conversa original não foi encontrada.",
+  "026bba03f25664c4": "A exclusão não terminou ou um fork ainda mostra esta thread.",
+  "f330774faeacc532": "Outra thread já dá continuidade a esta conversa.",
+  "e150050a05754fa7": "Threads excluídas em {project}",
+  "b41134716c9fe257": "{title} restaurada",
+  "ed70f42b8a19fd3d": "Não foi possível restaurar {title}",
+  "e9b42e5e0d144ed1": "Procurando as conversas originais…",
+  "ae8f8d07cff85cd4": "Restaurar {title}",
+  "0c9ee4c6d003bc5f": "Nenhuma conversa original dos últimos 30 dias foi encontrada.",
+  "4fc630d6b2bf647f": "Restaurar"
 }

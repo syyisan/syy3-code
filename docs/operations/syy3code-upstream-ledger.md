@@ -177,6 +177,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#569 停止と合図が重なったときの再実行と、無限の ttl・timeout・sleep](upstream-ledger/syy3-569.md)
 - [#726 一覧から漏れていた GitLab・Forgejo・Git リモートの修正](upstream-ledger/syy3-726.md)
 - [#727 取りこぼしていたプロバイダーの修正 8 件](upstream-ledger/syy3-727.md)
+- [#13 削除した取り込みスレッドの復元と、再接続後の読み直し](upstream-ledger/syy3-13.md)
 - [#113 プロバイダーの修正 129 件](upstream-ledger/113.md)
 
 ## 台帳の書き方

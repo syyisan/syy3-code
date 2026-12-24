@@ -17,6 +17,7 @@ import {
   type AgentSessionImportInput,
   type AgentSessionDeletedThread,
   type AgentSessionImportResult,
+  type AgentSessionImportSource,
   type AgentSessionListDeletedResult,
   type AgentSessionRestoreInput,
   type AgentSessionRestoreResult,
@@ -56,7 +57,7 @@ const IMPORT_EVENT_PREFIX = "agent-session-import:v2";
 const CLAUDE_SESSION_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-const sourceThreadId = (source: AgentSessionScanner.AgentSessionImportSource) =>
+const sourceThreadId = (source: AgentSessionImportSource) =>
   ThreadId.make(`import:${source.providerInstanceId}:${source.providerSessionId}`);
 
 type ImportableSession = Extract<

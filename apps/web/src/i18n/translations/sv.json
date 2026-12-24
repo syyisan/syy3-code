@@ -13980,5 +13980,16 @@
   ],
   "906ff163a619191c": "Använd en parkopplingskod i stället",
   "1f215f3a4f65e4ac": "Röstinmatningen stoppades",
-  "35dcb68ee66168d6": "Inspelningen kasserades eftersom textfältet stängdes eller blev otillgängligt."
+  "35dcb68ee66168d6": "Inspelningen kasserades eftersom textfältet stängdes eller blev otillgängligt.",
+  "903901dda10fc6a1": "Den här tråden är inte längre borttagen.",
+  "be209467688d5b3d": "Den ursprungliga konversationen hittades inte.",
+  "026bba03f25664c4": "Borttagningen är inte klar, eller så visar en fork fortfarande tråden.",
+  "f330774faeacc532": "En annan tråd fortsätter redan den här konversationen.",
+  "e150050a05754fa7": "Borttagna trådar i {project}",
+  "b41134716c9fe257": "{title} har återställts",
+  "ed70f42b8a19fd3d": "Det gick inte att återställa {title}",
+  "e9b42e5e0d144ed1": "Letar efter de ursprungliga konversationerna…",
+  "ae8f8d07cff85cd4": "Återställ {title}",
+  "0c9ee4c6d003bc5f": "Ingen ursprunglig konversation från de senaste 30 dagarna hittades.",
+  "4fc630d6b2bf647f": "Återställ"
 }

@@ -1,5 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
 import {
+  AgentSessionRestoreError,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthRelayReadScope,
@@ -9,12 +10,15 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ThreadId,
+  type AgentSessionListDeletedResult,
   type AgentSessionProjectCandidate,
   type AuthEnvironmentScope,
   type AuthSessionState,
   type EnvironmentCloudLinkStateResult,
   type ServerProvider,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -35,6 +39,8 @@ const state = vi.hoisted(() => ({
   candidates: null as unknown,
   createProject: vi.fn(),
   importThreads: vi.fn(),
+  restoreThread: vi.fn(),
+  deletedThreads: null as unknown,
   refreshProviders: vi.fn(),
   completeOnboarding: vi.fn(),
   onDone: vi.fn(),
@@ -130,6 +136,8 @@ vi.mock(import("../../state/projects"), async (original) => ({
 vi.mock(import("../../state/agentSessions"), async (original) => ({
   ...(await original()),
   agentSessionImport: "importThreads" as never,
+  agentSessionRestore: "restoreThread" as never,
+  deletedAgentSessions: (() => state.deletedThreads) as never,
 }));
 vi.mock(import("../../onboarding/useProjectScans"), async (original) => {
   const { useAtomValue } = await import("@effect/atom-react");
@@ -186,6 +194,7 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
     command:
       | "createProject"
       | "importThreads"
+      | "restoreThread"
       | "refreshProviders"
       | "openTerminal"
       | "writeTerminal"
@@ -353,6 +362,7 @@ function setup() {
   state.importThreads
     .mockReset()
     .mockResolvedValue(AsyncResult.success({ importedCount: 1, skippedCount: 0 }));
+  state.restoreThread.mockReset();
   state.refreshProviders.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.completeOnboarding.mockReset().mockResolvedValue(undefined);
   state.onDone.mockReset();
@@ -635,6 +645,68 @@ it("leaves projects already in syy3code out of the default import, unless the bo
   await act(async () => importProjects?.click());
   await vi.waitFor(() => expect(pageText()).toContain("Import 2 projects and their threads"));
   expect(button("Import threads and start").disabled).toBe(false);
+});
+
+it("restores one deleted thread, and says why another cannot come back", async () => {
+  using _now = setup();
+  const projectId = ProjectId.make("existing");
+  const threads = ["Fix login", "Add tests"].map((title) => ({
+    threadId: ThreadId.make(`import:codex:${title}`),
+    provider: "codex" as const,
+    title,
+    updatedAt: new Date(NOW).toISOString(),
+  }));
+  let deleted: AgentSessionListDeletedResult = { threads };
+  // Refreshing reads the server again.
+  state.deletedThreads = Atom.make(() => AsyncResult.success(deleted));
+  appAtomRegistry.set(projectsAtom(), [
+    { id: projectId, environmentId: primaryId, workspaceRoot: "/projects/first" },
+  ]);
+  appAtomRegistry.set(candidatesAtom(), [
+    candidate("/projects/first", { alreadyImported: true, projectId, deletedThreadCount: 2 }),
+    candidate("/projects/second", { deletedThreadCount: 0 }),
+  ]);
+  await using _screen = await mountWelcome();
+  await click("Review all 2");
+  expect(pageText()).not.toContain("Deleted threads in second");
+  await click("Deleted threads in first");
+  await vi.waitFor(() => expect(pageText()).toContain("Fix login"));
+  const restore = (title: string) =>
+    act(async () =>
+      document.querySelector<HTMLElement>(`button[aria-label="Restore ${title}"]`)!.click(),
+    );
+
+  state.restoreThread.mockImplementationOnce(async () => {
+    deleted = { threads: threads.slice(1) };
+    return AsyncResult.success({ threadId: threads[0]!.threadId });
+  });
+  await restore("Fix login");
+  expect(state.restoreThread).toHaveBeenLastCalledWith({
+    environmentId: primaryId,
+    input: { projectId, threadId: threads[0]!.threadId },
+  });
+  await vi.waitFor(() =>
+    expect(document.querySelector('button[aria-label="Restore Fix login"]')).toBeNull(),
+  );
+  expect(state.refreshScan).toHaveBeenCalledOnce();
+
+  using addToast = vi.spyOn(toastManager, "add");
+  state.restoreThread.mockResolvedValueOnce(
+    AsyncResult.failure(
+      Cause.fail(
+        new AgentSessionRestoreError({ threadId: threads[1]!.threadId, reason: "still-deleting" }),
+      ),
+    ),
+  );
+  await restore("Add tests");
+  expect(addToast).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      type: "error",
+      description: "The deletion has not finished, or a fork still shows this thread.",
+    }),
+  );
+  expect(pageText()).toContain("Add tests");
+  expect(state.importThreads).not.toHaveBeenCalled();
 });
 
 it("keeps the started projects checked when the page opens again after a quit", async () => {
