@@ -156,7 +156,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
         return HttpServerResponse.empty();
       }
       if (attached._tag === "unavailable") {
-        yield* writer.write(JSON.stringify({ type: "unavailable", message: attached.message }));
+        yield* writer.write(encodeUnavailable({ type: "unavailable", message: attached.message }));
         yield* writer.write(
           new Socket.CloseEvent(
             PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE,
@@ -311,6 +311,11 @@ const isBrowserUnavailable = Schema.is(
     PreviewBrowser.PreviewBrowserInstallingError,
     PreviewBrowser.PreviewBrowserUnsupportedError,
   ]),
+);
+const encodeUnavailable = Schema.encodeSync(
+  Schema.fromJsonString(
+    Schema.Struct({ type: Schema.Literal("unavailable"), message: Schema.String }),
+  ),
 );
 const encodeHostSetup = Schema.encodeSync(Schema.fromJsonString(PreviewStreamHostSetup));
 
