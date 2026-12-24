@@ -3429,6 +3429,49 @@ it.effect("a file picker closes when its page is replaced while control changes 
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("a file picker closes when control changes hands during its upload", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* ready;
+      const page = contexts[0]!.page;
+      const first = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* first.input({ type: "takeControl" });
+      const uploadStarted = Promise.withResolvers<void>();
+      const uploaded = Promise.withResolvers<void>();
+      page.emit("filechooser", {
+        isMultiple: () => false,
+        element: () => fileChooserElement(""),
+        setFiles: () => {
+          uploadStarted.resolve();
+          return uploaded.promise;
+        },
+      });
+      let offered = yield* Queue.take(first.output);
+      while (offered._tag !== "fileChooser") offered = yield* Queue.take(first.output);
+      const answer = yield* browser
+        .answerFileChooser({
+          threadId: scope.thread.threadId,
+          tabId,
+          chooserId: offered.id,
+          files: [{ name: "a.csv", mimeType: "text/csv", buffer: Buffer.from("a") }],
+        })
+        .pipe(Effect.forkScoped);
+      yield* Effect.promise(() => uploadStarted.promise);
+
+      const second = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* first.input({ type: "releaseControl" });
+      yield* second.input({ type: "takeControl" });
+      let reoffered = yield* Queue.take(second.output);
+      while (reoffered._tag !== "fileChooser") reoffered = yield* Queue.take(second.output);
+      uploaded.resolve();
+      expect(yield* Fiber.join(answer)).toBe(true);
+      let closed = yield* Queue.take(second.output);
+      while (closed._tag !== "fileChooserClosed" || closed.id !== reoffered.id)
+        closed = yield* Queue.take(second.output);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("a file picker is not offered after its document changes while reading accept", () =>
   Effect.scoped(
     Effect.gen(function* () {

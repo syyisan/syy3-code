@@ -1711,13 +1711,19 @@ layer("GitHubPullRequestApi.layer", (it) => {
       const gh = { token: "personal", source: "gh" } as const;
       const retried = yield* listUnreadableRepository(app, gh);
       expect(retried.error.accessHint).toContain("gh login");
-      expect(retried.sentWith).toEqual(["Bearer app", "Bearer app", "Bearer personal"]);
+      // The search, the check that search covers the repository, then its own listing.
+      expect(retried.sentWith).toEqual([
+        "Bearer app",
+        "Bearer app",
+        "Bearer app",
+        "Bearer personal",
+      ]);
 
       // With no gh login when the app is refused, the app made the last request; a login that
       // turns up afterwards is not named.
       const appOnly = yield* listUnreadableRepository(app, undefined, gh);
       assert.isUndefined(appOnly.error.accessHint);
-      expect(appOnly.sentWith).toEqual(["Bearer app", "Bearer app"]);
+      expect(appOnly.sentWith).toEqual(["Bearer app", "Bearer app", "Bearer app"]);
     }),
   );
 
