@@ -233,6 +233,69 @@ describe("Workbook relationship targets", () => {
   });
 });
 
+describe("Workbook parts the engine picks", () => {
+  const far = "worksheets/far.xml";
+  const relation = (type: string, target: string, id: string, extra = "") =>
+    `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" ${extra} Target="${target}"/>`;
+  const prepare = async (edit: (zip: JSZip) => void, extraRels = "") => {
+    const target = "worksheets/sheet1.xml";
+    const zip = await JSZip.loadAsync(
+      await workbookFile(target, `xl/${target}`, extraRels, "Internal"),
+    );
+    edit(zip);
+    const result = await prepareOffice(await zip.generateAsync({ type: "arraybuffer" }), "xlsx");
+    return JSZip.loadAsync(result.bytes);
+  };
+
+  it("drops prefixed relationship attributes, which could name an unchecked sheet", async () => {
+    const rels = "xl/_rels/workbook.xml.rels";
+    const zip = await prepare((source) => {
+      source.file(
+        rels,
+        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships" xmlns:q="urn:other">${relation("worksheet", "worksheets/sheet1.xml", "sheet", `q:Target="${far}" xmlns:Target="${far}" q:Id="other" q:Type="other"`)}</Relationships>`,
+      );
+      source.file(`xl/${far}`, "<worksheet/>");
+    });
+    const xml = await zip.file(rels)?.async("string");
+    expect(xml).toContain('Target="worksheets/sheet1.xml"');
+    expect(xml).not.toMatch(/far|other"[ /]/);
+  });
+
+  it("opens a sheet that declares the relationship prefix itself, as openpyxl writes it", async () => {
+    const zip = await prepare((source) =>
+      source.file(
+        "xl/workbook.xml",
+        `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet ${R} name="Sample" sheetId="1" state="visible" r:id="sheet"/></sheets></workbook>`,
+      ),
+    );
+    expect(await zip.file("xl/workbook.xml")?.async("string")).toContain('r:id="sheet"');
+  });
+
+  it.each([
+    [
+      "two shared string parts",
+      relation("sharedStrings", "a.xml", "a") + relation("sharedStrings", "b.xml", "b"),
+    ],
+    ["one id twice", relation("worksheet", far, "sheet")],
+  ])("refuses a workbook with %s", async (_, extraRels) => {
+    await expect(prepare(() => {}, extraRels)).rejects.toMatchObject({
+      code: "workbook-structure",
+    });
+  });
+
+  it.each(["<si><t>a<t>b</t>c</t></si>", "<si><t>a</t><si><t>b</t></si></si>"])(
+    "refuses shared strings that nest: %s",
+    async (strings) => {
+      await expect(
+        prepare(
+          (source) => source.file("xl/sharedStrings.xml", `<sst>${strings}</sst>`),
+          relation("sharedStrings", "sharedStrings.xml", "a"),
+        ),
+      ).rejects.toMatchObject({ code: "workbook-structure" });
+    },
+  );
+});
+
 describe("Worksheet bounding", () => {
   it.each([
     ["Transitional", "", ' xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'],
@@ -258,7 +321,7 @@ describe("Worksheet bounding", () => {
     const zip = await JSZip.loadAsync(result.bytes);
     expect(result.truncated).toBe(false);
     expect(await zip.file("xl/sharedStrings.xml")?.async("string")).toBe(
-      strings(markup + controls),
+      strings(markup + controls.replace(foreign, "")),
     );
     expect(await zip.file(path)?.async("string")).toBe(
       sheet(markup + controls.replace(foreign, "")),
@@ -288,7 +351,7 @@ describe("Worksheet bounding", () => {
     );
   });
 
-  it("opens a worksheet with form control and OLE anchors, without their rows and columns", async () => {
+  it("opens a worksheet with form control and OLE anchors, without the anchors", async () => {
     const transitional = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     const strict = "http://purl.oclc.org/ooxml/spreadsheetml/main";
     const anchor = `<anchor moveWithCells="1"><from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></from><to><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></to></anchor>`;
@@ -304,7 +367,7 @@ describe("Worksheet bounding", () => {
     const zip = await JSZip.loadAsync(result.bytes);
     expect(result.truncated).toBe(false);
     expect(await zip.file(sheetPath)?.async("string")).toBe(
-      worksheet.replaceAll(/<xdr:(col|row)>\d<\/xdr:\1>/g, ""),
+      worksheet.replaceAll(/<mc:AlternateContent>.*<\/mc:AlternateContent>/g, ""),
     );
 
     for (const namespace of [transitional, strict, ""]) {
@@ -387,6 +450,63 @@ describe("Worksheet bounding", () => {
     });
 
     it.each([
+      [
+        "row",
+        `<sheetData><row x:r="1000000" xmlns:r="1000000" r="1"><c r="A1"><v>42</v></c></row></sheetData>`,
+      ],
+      [
+        "cell",
+        `<sheetData><row r="1"><c x:r="C1000000" xmlns:r="C1000000" r="A1"><v>42</v></c></row></sheetData>`,
+      ],
+      [
+        "cell without its own",
+        `<sheetData><row r="1"><c x:r="C1000000"><v>42</v></c></row></sheetData>`,
+      ],
+      [
+        "merge",
+        `<sheetData>${real}</sheetData><mergeCells><mergeCell x:ref="A1:B1000000" xmlns:ref="A1:B1000000" ref="A1:B2"/></mergeCells>`,
+      ],
+      [
+        "column",
+        `<cols><col x:max="1000000" xmlns:max="1000000" min="1" max="2" width="9"/></cols><sheetData>${real}</sheetData>`,
+      ],
+    ])("drops the far place a %s takes from a prefixed attribute", async (_, content) => {
+      const xml = await open(content);
+      expect(xml).toContain("<v>42</v>");
+      expect(xml).not.toContain("1000000");
+    });
+
+    it("counts a shared string only where the engine reads one", async () => {
+      const cells = Array.from(
+        { length: 400 },
+        (_, index) => `<row r="${index + 1}"><c r="A${index + 1}" x:t="s"><v>0</v></c></row>`,
+      ).join("");
+      const xml = await open(`<sheetData>${cells}</sheetData>`);
+      expect(xml).not.toContain('t="s"');
+    });
+
+    it("keeps what Excel writes with prefixes of its own", async () => {
+      const row =
+        '<row r="1" spans="1:1"><c r="A1" t="inlineStr"><is><t xml:space="preserve"> a &lt; "b" </t></is></c></row>';
+      const link = `<hyperlinks><hyperlink ref="A1" ${R} r:id="rId1" tooltip="a &amp; &quot;b&quot;"/></hyperlinks>`;
+      const xml = await open(
+        `<sheetData>${row.replace(">", ' xmlns:x14ac="urn:ac" x14ac:dyDescent="0.25">')}</sheetData>${link}`,
+      );
+      expect(xml).toContain(`<sheetData>${row}</sheetData>${link}`);
+    });
+
+    it("counts the longest of the texts a cell holds", async () => {
+      const xml = await open(
+        `<sheetData><row r="1"><c r="A1" t="str"><v>${"a".repeat(32_000)}</v><is><t>a</t></is></c></row></sheetData>`,
+      );
+      expect(xml.length).toBeLessThan(6_000);
+    });
+
+    it.each([
+      [
+        "with a text inside a text",
+        `<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>a<t>b</t>c</t></is></c></row></sheetData>`,
+      ],
       ["outside the data", `<sheetData>${real}</sheetData><other>${real}</other>`],
       ["without a row outside the data", `<sheetData>${real}</sheetData><a><b><c r="A1"/></b></a>`],
       ["in a second data element", `<sheetData>${real}</sheetData><sheetData>${real}</sheetData>`],
