@@ -13867,5 +13867,8 @@
       "k": "_gt_value_2",
       "v": "v"
     }
-  ]
+  ],
+  "ada62b41d24cfd85": "{count, plural, one {{count}+ Dateien} other {{count}+ Dateien}}",
+  "fe099d9be146c2af": "{count, plural, one {{count} Thread loslösen?} other {{count} Threads loslösen?}}",
+  "53ea14bd731b00dd": "Dadurch werden diese Threads aus deinem Bereich „Angeheftet“ entfernt."
 }

@@ -13887,5 +13887,8 @@
       "k": "_gt_value_2",
       "v": "v"
     }
-  ]
+  ],
+  "ada62b41d24cfd85": "{count, plural, other {{count}+ 个文件}}",
+  "fe099d9be146c2af": "{count, plural, other {取消置顶 {count} 个会话？}}",
+  "53ea14bd731b00dd": "这会将这些会话移出置顶区域。"
 }

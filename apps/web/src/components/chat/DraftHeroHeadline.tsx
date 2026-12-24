@@ -50,6 +50,7 @@ import { DraftProjectName } from "./DraftProjectName";
 import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
 import { countPreparingComposerImages } from "./preparingComposerImages";
 import { TriageDraftHero } from "./TriageDraftHero";
+import { carryFanoutSelections } from "./useDraftEnvironmentRouting";
 
 const ADD_PROJECT_VALUE = "add-project";
 
@@ -181,7 +182,7 @@ export function DraftHeroHeadline({
       : null;
   };
   // Retargeting an empty draft would overwrite the project's draft and strand browser tabs.
-  const selectProject = (project: (typeof projects)[number], logicalProjectKey: string) => {
+  const selectProject = async (project: (typeof projects)[number], logicalProjectKey: string) => {
     if (!draftId) {
       return;
     }
@@ -192,9 +193,11 @@ export function DraftHeroHeadline({
       countPreparingComposerImages(draftId) === 0
     ) {
       const group = useComposerDraftStore.getState().getDraftSession(draftId)?.group;
-      void (group ? openProjectDraft(projectRef, { group }) : openProjectDraft(projectRef));
+      await (group ? openProjectDraft(projectRef, { group }) : openProjectDraft(projectRef));
       return;
     }
+    const session = useComposerDraftStore.getState().getDraftSession(draftId);
+    if (session) carryFanoutSelections(session, project.environmentId);
     setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, draftId);
     seedDraftModelSelection(draftId, projectRef);
   };
@@ -210,7 +213,10 @@ export function DraftHeroHeadline({
       return false;
     }
     pendingScratchRef.current = null;
-    selectProject(project, deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings));
+    await selectProject(
+      project,
+      deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings),
+    );
     return true;
   };
 
@@ -241,7 +247,7 @@ export function DraftHeroHeadline({
         if (!entry || item.value === activeProjectKey) {
           return;
         }
-        selectProject(readNewThreadProject(entry.targetProject), entry.group.projectKey);
+        void selectProject(readNewThreadProject(entry.targetProject), entry.group.projectKey);
       }}
     >
       <Tooltip>

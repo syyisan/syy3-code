@@ -13880,5 +13880,8 @@
       "k": "_gt_value_2",
       "v": "v"
     }
-  ]
+  ],
+  "ada62b41d24cfd85": "{count, plural, one {{count}+ files} other {{count}+ files}}",
+  "fe099d9be146c2af": "{count, plural, one {Unpin {count} thread?} other {Unpin {count} threads?}}",
+  "53ea14bd731b00dd": "This will move these threads out of your pinned section."
 }

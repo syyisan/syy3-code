@@ -71,7 +71,7 @@ interface DraftEnvironmentRoutingInput {
 }
 
 // Multiple-model selections are kept per route, so a draft moving machine takes them along.
-function carryFanoutSelections(
+export function carryFanoutSelections(
   draft: Pick<DraftSessionState, "environmentId" | "threadId">,
   environmentId: EnvironmentId,
 ) {

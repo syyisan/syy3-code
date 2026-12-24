@@ -1,11 +1,13 @@
 import { useGT } from "gt-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { MaximizeIcon, MinusIcon, PlusIcon, ScanIcon } from "lucide-react";
 import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
 import { observeResize } from "~/lib/observeResize";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { cancelDetachedImage } from "../media/cancelDetachedImage";
 import { FileSurfaceAction, FileSurfaceFailure } from "./fileSurfaceChrome";
+
+const MIN_ZOOM = 0.05;
 
 export default function PreviewImageContent(props: {
   readonly src: string;
@@ -45,7 +47,46 @@ export default function PreviewImageContent(props: {
         )
       : 1;
   const scale = zoom ?? fit;
-  const changeZoom = (factor: number) => setZoom(Math.max(0.05, Math.min(8, scale * factor)));
+  // Several pinch events can land before a render, so each one scales the pending zoom.
+  const changeZoom = (factor: number) =>
+    setZoom((current) => {
+      const from = current ?? fit;
+      // Fit can be below the manual minimum. Zooming out must not enlarge the image or leave fit.
+      if (factor === 1 || (factor < 1 && from <= MIN_ZOOM)) return current;
+      return Math.max(MIN_ZOOM, Math.min(8, from * factor));
+    });
+  // A trackpad pinch arrives as a ctrl wheel (Chromium, Electron) or as gesture events with a
+  // cumulative scale (Safari). Without these the browser zooms the whole app instead of the image.
+  const gestureScale = useRef(1);
+  const wheelZoom = useEffectEvent((event: WheelEvent) => {
+    if (!event.ctrlKey || !natural.width) return;
+    event.preventDefault();
+    changeZoom(Math.exp(-Math.max(-25, Math.min(25, event.deltaY)) / 100));
+  });
+  const gestureZoom = useEffectEvent((event: Event) => {
+    if (!natural.width) return;
+    event.preventDefault();
+    const next = (event as Event & { scale?: number }).scale;
+    if (typeof next !== "number" || !Number.isFinite(next) || next <= 0) return;
+    if (event.type === "gesturechange") changeZoom(next / gestureScale.current);
+    gestureScale.current = next;
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- React wheel listeners are passive and React has no gesture events, so only native listeners can stop a pinch from zooming the page.
+  useEffect(() => {
+    if (failed) return;
+    const node = ref.current;
+    if (!node) return;
+    const onWheel = (event: WheelEvent) => wheelZoom(event);
+    const onGesture = (event: Event) => gestureZoom(event);
+    node.addEventListener("wheel", onWheel, { passive: false });
+    node.addEventListener("gesturestart", onGesture, { passive: false });
+    node.addEventListener("gesturechange", onGesture, { passive: false });
+    return () => {
+      node.removeEventListener("wheel", onWheel);
+      node.removeEventListener("gesturestart", onGesture);
+      node.removeEventListener("gesturechange", onGesture);
+    };
+  }, [failed]);
   if (failed) return <FileSurfaceFailure message={gt("Unable to load image.")} />;
   return (
     <>
@@ -55,10 +96,10 @@ export default function PreviewImageContent(props: {
             ? `${natural.width.toLocaleString()} × ${natural.height.toLocaleString()}`
             : gt("Loading image…")}
         </span>
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <FileSurfaceAction
             label={gt("Zoom out")}
-            disabled={!natural.width || scale <= 0.05}
+            disabled={!natural.width || scale <= MIN_ZOOM}
             onPress={() => changeZoom(1 / 1.25)}
           >
             <MinusIcon className="size-3.5" />

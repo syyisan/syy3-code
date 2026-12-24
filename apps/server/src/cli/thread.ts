@@ -5,6 +5,7 @@ import {
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitResult,
   ProjectId,
+  ProjectTrackedFolders,
   RunId,
   NonNegativeInt,
   RuntimeRequestId,
@@ -182,7 +183,12 @@ const decodeToolResult = Schema.decodeUnknownEffect(ToolResult);
 
 const ProjectListResult = Schema.Struct({
   projects: Schema.Array(
-    Schema.Struct({ id: ProjectId, title: Schema.String, workspaceRoot: Schema.String }),
+    Schema.Struct({
+      id: ProjectId,
+      title: Schema.String,
+      workspaceRoot: Schema.String,
+      trackedFolders: Schema.optional(ProjectTrackedFolders),
+    }),
   ),
   nextCursor: Schema.NullOr(Schema.Int),
 });
@@ -362,7 +368,8 @@ const PROJECT_ID_PATTERN =
 /**
  * A project id, or a path inside a project's folder (deepest project wins).
  * A path inside a git worktree resolves as the same path in the repository's
- * other checkouts.
+ * other checkouts. An explicitly tracked folder resolves to its project when
+ * neither a registered root nor a linked checkout already matches.
  */
 export const resolveProject = Effect.fn("cli.thread.resolveProject")(function* (
   tools: ThreadTools,
@@ -382,16 +389,23 @@ export const resolveProject = Effect.fn("cli.thread.resolveProject")(function* (
     yield* HostProcess.WorkingDirectory,
     yield* expandHomePath(identifier),
   );
+  const resolveExisting = (value: string) =>
+    fileSystem.realPath(value).pipe(
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+      Effect.orElseSucceed(() => value),
+    );
+  const resolvedTarget = yield* resolveExisting(requestedPath);
   // An unknown id would otherwise resolve as a not-yet-created path under the cwd's project.
-  if (
-    PROJECT_ID_PATTERN.test(identifier) &&
-    !(yield* fileSystem.exists(requestedPath).pipe(Effect.orElseSucceed(() => true)))
-  ) {
+  if (resolvedTarget === undefined && PROJECT_ID_PATTERN.test(identifier)) {
     return yield* new ThreadProjectNotFoundError({ identifier });
   }
-  const target = yield* realPath(requestedPath);
+  const target = resolvedTarget ?? requestedPath;
   const roots = yield* Effect.forEach(projects, (project) =>
-    Effect.map(realPath(project.workspaceRoot), (root) => ({ project, root })),
+    Effect.map(resolveExisting(project.workspaceRoot), (resolved) => ({
+      project,
+      root: resolved ?? project.workspaceRoot,
+      absent: resolved === undefined,
+    })),
   );
   const contains = (root: string, candidate: string) => {
     const relative = path.relative(root, candidate);
@@ -400,37 +414,112 @@ export const resolveProject = Effect.fn("cli.thread.resolveProject")(function* (
       (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
     );
   };
-  const deepestContaining = (candidate: string) =>
-    roots
+  const containingRoots = (candidate: string, originalPath?: string) => {
+    // Projects can register the same directory through separate symlinks.
+    const matchingPathLength = (root: string) =>
+      originalPath !== undefined && contains(root, originalPath) ? root.length : 0;
+    return roots
       .filter(({ root }) => contains(root, candidate))
-      .toSorted((left, right) => right.root.length - left.root.length)[0]?.project;
+      .toSorted(
+        (left, right) =>
+          right.root.length - left.root.length ||
+          matchingPathLength(right.project.workspaceRoot) -
+            matchingPathLength(left.project.workspaceRoot),
+      );
+  };
 
-  const containing = deepestContaining(target);
-  if (containing !== undefined) return containing;
-  const targetInfo = yield* fileSystem.stat(target).pipe(Effect.option);
-  const gitDirectory =
-    Option.isSome(targetInfo) && targetInfo.value.type === "File" ? path.dirname(target) : target;
+  const containingMatch = containingRoots(target, requestedPath)[0];
+  if (resolvedTarget !== undefined && containingMatch !== undefined) return containingMatch.project;
+  const projectNotFound = () => new ThreadProjectNotFoundError({ identifier });
+  const statIfExists = (value: string) =>
+    fileSystem.stat(value).pipe(
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+      Effect.mapError(projectNotFound),
+    );
+  // Git needs an existing cwd, so a path that doesn't exist yet resolves
+  // through its nearest existing ancestor.
+  let existing = target;
+  let info = yield* statIfExists(existing);
+  while (info === undefined) {
+    const parent = path.dirname(existing);
+    if (parent === existing) return yield* projectNotFound();
+    existing = parent;
+    info = yield* statIfExists(existing);
+  }
+  let gitDirectory = info.type === "File" ? path.dirname(target) : target;
+  let checkoutTarget = target;
+  if (resolvedTarget === undefined || existing !== target) {
+    if (existing !== target && info.type !== "Directory") return yield* projectNotFound();
+    gitDirectory = yield* realPath(existing);
+    checkoutTarget = path.join(gitDirectory, path.relative(existing, target));
+    if (info.type === "File") gitDirectory = path.dirname(gitDirectory);
+    const canonical = containingRoots(checkoutTarget, requestedPath)[0];
+    if (canonical !== undefined) {
+      // A registration whose own root is absent only matches by spelling; keep it unless the
+      // canonical match is closer.
+      const depth = (root: string, candidate: string) => {
+        const relative = path.relative(root, candidate);
+        return relative === "" ? 0 : relative.split(path.sep).length;
+      };
+      return containingMatch?.absent &&
+        depth(containingMatch.root, target) <= depth(canonical.root, checkoutTarget)
+        ? containingMatch.project
+        : canonical.project;
+    }
+  }
+  if (containingMatch?.absent) return containingMatch.project;
+
+  const resolveTrackedFolder = Effect.fnUntraced(function* () {
+    const depths = yield* Effect.forEach(projects, (project) =>
+      Effect.gen(function* () {
+        const trackedRoots = yield* Effect.forEach(
+          (project.trackedFolders ?? []).filter((folder) => folder.discovered !== true),
+          (folder) => realPath(folder.path),
+        );
+        const depth = trackedRoots.reduce(
+          (longest, root) =>
+            contains(root, checkoutTarget) ? Math.max(longest, root.length) : longest,
+          0,
+        );
+        return { project, depth };
+      }),
+    );
+    const deepest = Math.max(0, ...depths.map(({ depth }) => depth));
+    if (deepest === 0) return yield* projectNotFound();
+    const [match, ...others] = depths
+      .filter(({ depth }) => depth === deepest)
+      .map(({ project }) => project);
+    if (match === undefined) return yield* projectNotFound();
+    if (others.length > 0) {
+      const names = [match, ...others].map((project) => `${project.title} (${project.id})`);
+      return yield* new ThreadUsageError({
+        detail: `'${identifier}' is in a folder tracked by several projects: ${names.join(", ")}. Pass a project id instead.`,
+      });
+    }
+    return match;
+  });
+
   const listed = yield* listGitCheckouts(gitDirectory).pipe(
     Effect.flatMap((paths) => Effect.forEach(paths, realPath)),
     Effect.provide(ProcessRunner.layer),
   );
   const ownCheckout = listed
-    .filter((checkout) => contains(checkout, target))
+    .filter((checkout) => contains(checkout, checkoutTarget))
     .toSorted((left, right) => right.length - left.length)[0];
-  if (ownCheckout === undefined) {
-    return yield* new ThreadProjectNotFoundError({ identifier });
-  }
-  const relative = path.relative(ownCheckout, target);
+  if (ownCheckout === undefined) return yield* resolveTrackedFolder();
+  const relative = path.relative(ownCheckout, checkoutTarget);
   const matches = new Map<ProjectId, (typeof projects)[number]>();
   for (const checkout of listed) {
     if (checkout === ownCheckout) continue;
-    const project = deepestContaining(path.join(checkout, relative));
-    if (project !== undefined) matches.set(project.id, project);
+    const checkoutMatches = containingRoots(path.join(checkout, relative));
+    const deepestLength = checkoutMatches[0]?.root.length;
+    for (const { project, root } of checkoutMatches) {
+      if (root.length !== deepestLength) break;
+      matches.set(project.id, project);
+    }
   }
   const [match, ...others] = matches.values();
-  if (match === undefined) {
-    return yield* new ThreadProjectNotFoundError({ identifier });
-  }
+  if (match === undefined) return yield* resolveTrackedFolder();
   if (others.length > 0) {
     const names = [match, ...others].map((project) => `${project.title} (${project.id})`);
     return yield* new ThreadUsageError({

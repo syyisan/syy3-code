@@ -13868,5 +13868,8 @@
       "k": "_gt_value_2",
       "v": "v"
     }
-  ]
+  ],
+  "ada62b41d24cfd85": "{count, plural, one {{count}+ arquivos} other {{count}+ arquivos}}",
+  "fe099d9be146c2af": "{count, plural, one {Desafixar {count} thread?} other {Desafixar {count} threads?}}",
+  "53ea14bd731b00dd": "Essas threads sairão da seção de fixadas."
 }

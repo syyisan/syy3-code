@@ -6,6 +6,7 @@ import {
   type SessionGrantInput,
 } from "@t3tools/contracts";
 import { request } from "../rpc/client.ts";
+import { foldSearchText } from "@t3tools/shared/path";
 import { scoreQueryMatch } from "@t3tools/shared/searchRanking";
 import { Atom } from "effect/reactivity";
 
@@ -100,7 +101,7 @@ export function filterFilesystemBrowseEntries(
   // macOS Finder stores names decomposed (NFD), while typed text is composed (NFC).
   const normalizedQuery = query.normalize("NFC");
   const lowerQuery = query.toLowerCase();
-  const lowerNormalizedQuery = normalizedQuery.toLowerCase();
+  const foldedQuery = foldSearchText(query);
   const showHidden = query.startsWith(".");
   const candidates = entries.filter((entry) => showHidden || !entry.name.startsWith("."));
   const visibleEntries =
@@ -110,7 +111,7 @@ export function filterFilesystemBrowseEntries(
           .map((entry) => {
             const options = {
               // Position penalties stay under 1000 for 255-character names, so tiers never overlap.
-              query: lowerNormalizedQuery,
+              query: foldedQuery,
               exactBase: 0,
               prefixBase: 1000,
               boundaryBase: 2000,
@@ -123,16 +124,16 @@ export function filterFilesystemBrowseEntries(
               value: entry.name.toLowerCase(),
               query: lowerQuery,
             });
-            const normalizedScore = scoreQueryMatch({
+            const foldedScore = scoreQueryMatch({
               ...options,
-              value: entry.name.normalize("NFC").toLowerCase(),
+              value: foldSearchText(entry.name),
             });
             const score =
               rawScore === null
-                ? normalizedScore
-                : normalizedScore === null
+                ? foldedScore
+                : foldedScore === null
                   ? rawScore
-                  : Math.min(rawScore, normalizedScore);
+                  : Math.min(rawScore, foldedScore);
             return { entry, score };
           })
           .filter((match): match is { entry: FilesystemBrowseEntry; score: number } => {

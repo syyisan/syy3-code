@@ -13815,5 +13815,8 @@
       "v": "v"
     },
     " 생성됨"
-  ]
+  ],
+  "ada62b41d24cfd85": "{count, plural, other {파일 {count}+개}}",
+  "fe099d9be146c2af": "{count, plural, other {스레드 {count}개의 고정을 해제할까요?}}",
+  "53ea14bd731b00dd": "이 스레드들이 고정 섹션에서 빠집니다."
 }
