@@ -4394,7 +4394,7 @@
   "a60a31ebd016880d": "Ou, se o host executa o tailscaled de código aberto, ative o Tailscale SSH. O app Tailscale da App Store ou o download independente não conseguem servir SSH.",
   "bbf900acda29ff35": "Ou, se o host estiver na sua tailnet, ative o Tailscale SSH:",
   "767ee404e18c27cf": "Com um servidor SSH (não o Tailscale SSH), adicione a chave pública do computador que executa o seu editor ao arquivo {file} no host.",
-  "a53e02fa03ecae81": "Nenhum servidor SSH está escutando na porta 22.",
+  "41370dc3adaf8287": "Nenhum servidor SSH está escutando na porta 22 em um endereço acessível a outros computadores.",
   "0b68788e32ce25e9": "O Tailscale não está em execução, então o host não tem um nome de tailnet para oferecer.",
   "e110d5eec08b747e": "O Tailscale SSH está desativado.",
   "7521ddc18dc16159": "O Tailscale SSH não pode ser executado em um host Windows, então é necessário o OpenSSH Server.",

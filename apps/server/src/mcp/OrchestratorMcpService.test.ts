@@ -2714,6 +2714,77 @@ describe("OrchestratorMcpService provider resolution", () => {
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
     }),
   );
+
+  it.effect("answers with the last known state while a signed-out provider's probe is slow", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-09-13T01:00:00.000Z"));
+      const piInstanceId = ProviderInstanceId.make("pi");
+      const signedOut: ServerProvider = {
+        ...providerSnapshot({
+          instanceId: piInstanceId,
+          driver: ProviderDriverKind.make("pi"),
+          model: "pi-model",
+        }),
+        status: "warning",
+        auth: { status: "unauthenticated" },
+      };
+      let providers: ReadonlyArray<ServerProvider> = [signedOut];
+      let started = 0;
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: () => Effect.succeed(parentProjection([])),
+        }),
+        ServerSettings.layerTest({
+          providerInstances: {
+            [piInstanceId]: { driver: ProviderDriverKind.make("pi"), enabled: true },
+          },
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.sync(() => providers),
+          refreshInstance: () =>
+            Effect.gen(function* () {
+              started += 1;
+              yield* Effect.sleep("45 seconds");
+              const checkedAt = DateTime.formatIso(yield* DateTime.now);
+              providers = [{ ...signedOut, checkedAt }];
+              return providers;
+            }),
+        }),
+        adapterRegistryLayer([piInstanceId]),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        // The second call joins the probe the first one left running.
+        for (let call = 0; call < 2; call += 1) {
+          const answer = yield* service.capabilities(scope).pipe(Effect.forkChild);
+          yield* TestClock.adjust("5 seconds");
+          const exit = answer.pollUnsafe();
+          assert.equal(exit !== undefined && Exit.isSuccess(exit), true);
+          const capabilities = yield* Fiber.join(answer);
+          assert.equal(capabilities.providers[0]?.canRunChildTask, false);
+        }
+        assert.equal(started, 1);
+
+        // The probe outlives both calls; its fresh result is not probed again at once.
+        yield* TestClock.adjust("35 seconds");
+        yield* service.capabilities(scope);
+        assert.equal(started, 1);
+
+        yield* TestClock.adjust("15 seconds");
+        const later = yield* service.capabilities(scope).pipe(Effect.forkChild);
+        yield* TestClock.adjust("5 seconds");
+        yield* Fiber.join(later);
+        assert.equal(started, 2);
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
+  );
+
   it.effect("delegates to a model only the parent project's folder config advertises", () =>
     Effect.gen(function* () {
       const opencodeInstanceId = ProviderInstanceId.make("opencode");

@@ -4398,7 +4398,7 @@
   "a60a31ebd016880d": "或者，如果主机运行的是开源版 tailscaled，可以开启 Tailscale SSH。App Store 版或独立下载版的 Tailscale 应用无法提供 SSH 服务。",
   "bbf900acda29ff35": "或者，如果主机在你的 tailnet 中，可以改为开启 Tailscale SSH：",
   "767ee404e18c27cf": "如果使用 SSH 服务器（而非 Tailscale SSH），请把运行编辑器的那台电脑的公钥添加到主机上的 {file}。",
-  "a53e02fa03ecae81": "没有 SSH 服务器在监听 22 端口。",
+  "41370dc3adaf8287": "没有 SSH 服务器在其他计算机可以访问的地址上监听 22 端口。",
   "0b68788e32ce25e9": "Tailscale 未运行，因此主机没有可提供的 tailnet 名称。",
   "e110d5eec08b747e": "Tailscale SSH 已关闭。",
   "7521ddc18dc16159": "Tailscale SSH 无法在 Windows 主机上运行，因此需要 OpenSSH Server。",

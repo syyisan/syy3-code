@@ -3519,6 +3519,100 @@ describe("EnvironmentSupervisor background fibers", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  const makeHttpFailureHarness = Effect.fnUntraced(function* (options?: {
+    readonly awaitingReply?: Effect.Effect<boolean>;
+  }) {
+    const dead = yield* Ref.make<ReadonlySet<string>>(new Set());
+    const answers = (target: ConnectionTarget) =>
+      Ref.get(dead).pipe(Effect.map((tags) => (tags.has(target._tag) ? "silent" : "answered")));
+    const harness = yield* makeHarness({
+      checkRoute: (route) => answers(route.target),
+      checkHost: (prepared) => answers(prepared.target),
+      prepare: (_attempt, target) => Effect.succeed(preparedFor(target)),
+      ...(options?.awaitingReply === undefined
+        ? {}
+        : { awaitingReply: () => options.awaitingReply! }),
+    });
+    const supervisor = yield* EnvironmentSupervisor.make(LAN_THEN_RELAY_ENTRY, {
+      initiallyDesired: true,
+    }).pipe(Effect.provide(harness.dependencies));
+    yield* awaitState(
+      supervisor.state,
+      (state) => state.phase === "connected" && state.generation === 1,
+    );
+    const failHttp = Effect.fnUntraced(function* (tag: ConnectionTarget["_tag"]) {
+      yield* Ref.set(dead, new Set([tag]));
+      yield* supervisor.checkHttpOrigin ?? Effect.void;
+    });
+    const activeTag = SubscriptionRef.get(supervisor.prepared).pipe(
+      Effect.map((prepared) => Option.getOrThrow(prepared).target._tag),
+    );
+    return { supervisor, dead, failHttp, activeTag };
+  });
+
+  it.effect("does not bounce back to a preferred route whose HTTP keeps dropping", () =>
+    Effect.gen(function* () {
+      const { supervisor, dead, failHttp, activeTag } = yield* makeHttpFailureHarness();
+      for (let drop = 0; drop < 20; drop += 1) {
+        yield* failHttp("BearerConnectionTarget");
+        yield* TestClock.adjust("10 seconds");
+        yield* Ref.set(dead, new Set());
+        yield* TestClock.adjust("110 seconds");
+      }
+      // At most one return per cooldown over 40 minutes, instead of one per drop.
+      const { generation } = yield* SubscriptionRef.get(supervisor.state);
+      expect(generation).toBeLessThanOrEqual(1 + 2 * (40 / 5));
+
+      // Once it stays up, the preferred route is used again.
+      yield* TestClock.adjust("10 minutes");
+      expect(yield* activeTag).toBe("BearerConnectionTarget");
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("returns to a route it just left when the replacement's HTTP fails too", () =>
+    Effect.gen(function* () {
+      const { supervisor, failHttp, activeTag } = yield* makeHttpFailureHarness();
+      yield* failHttp("BearerConnectionTarget");
+      yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 2,
+      );
+      expect(yield* activeTag).toBe("RelayConnectionTarget");
+
+      yield* failHttp("RelayConnectionTarget");
+      yield* awaitState(
+        supervisor.state,
+        (state) => state.phase === "connected" && state.generation === 3,
+      );
+      expect(yield* activeTag).toBe("BearerConnectionTarget");
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect.each([
+    { reply: "arrives", replies: true, movesAfter: "100 millis" as const },
+    { reply: "never arrives", replies: false, movesAfter: "2 seconds" as const },
+  ])(
+    "holds a route switch for a request in flight when its reply $reply",
+    ({ replies, movesAfter }) =>
+      Effect.gen(function* () {
+        const awaiting = yield* Ref.make(true);
+        const { supervisor, failHttp, activeTag } = yield* makeHttpFailureHarness({
+          awaitingReply: Ref.get(awaiting),
+        });
+        yield* failHttp("BearerConnectionTarget");
+        yield* TestClock.adjust("1 second");
+        expect(yield* activeTag).toBe("BearerConnectionTarget");
+
+        yield* Ref.set(awaiting, !replies);
+        yield* TestClock.adjust(movesAfter);
+        yield* awaitState(
+          supervisor.state,
+          (state) => state.phase === "connected" && state.generation === 2,
+        );
+        expect(yield* activeTag).toBe("RelayConnectionTarget");
+      }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("still moves to a better route after one route check crashed", () =>
     Effect.gen(function* () {
       const lanReachable = yield* Ref.make(false);

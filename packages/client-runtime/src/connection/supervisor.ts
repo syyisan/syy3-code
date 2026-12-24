@@ -88,6 +88,9 @@ const SILENT_ROUTE_BACKOFF_MAX_MS = 1_800_000;
 // tried again for this long, so a flaky LAN cannot bounce the connection.
 const BETTER_ROUTE_COOLDOWN_MS = 300_000;
 const HTTP_ORIGIN_CHECK_COOLDOWN_MS = 5_000;
+// Replacing the session fails its open requests even if the host already ran them, so a route
+// switch waits this long for replies. The old route may be dead, so the wait is bounded.
+const ROUTE_SWITCH_REPLY_WAIT = "3 seconds";
 // Server config discovery runs sequential 5s timeouts (editors -> file manager), so wait past both.
 const HTTP_ORIGIN_CONFIG_REFRESH_TIMEOUT = "15 seconds";
 
@@ -361,6 +364,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const currentRoutes = Ref.get(currentEntry).pipe(Effect.map(connectionRoutes));
   const preferredRouteId = yield* Ref.make(Option.none<string>());
   const routeCooldowns = yield* Ref.make<ReadonlyMap<string, bigint>>(new Map());
+  // Routes left because their HTTP origin stopped answering. Only the better-route check waits
+  // these out; when the route in use fails too, the connection may go straight back.
+  const httpFailedRoutes = yield* Ref.make<ReadonlyMap<string, bigint>>(new Map());
   // Outlives sessions so a reconnect shows a refusal seen earlier; a route leaves once it connects.
   const refusedRoutes = yield* Ref.make(NO_REFUSED_ROUTES);
   // The generation keeps a check that started before a reset from recording
@@ -532,18 +538,35 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     );
   });
 
+  const signalRouteSwitch = Effect.fnUntraced(function* (lease: ConnectedLease, routeId: string) {
+    yield* Effect.sleep(FRAME_CHECK_EVERY).pipe(
+      Effect.andThen(Effect.all([lease.session.awaitingReply, isLiveLease(lease)])),
+      Effect.repeat({ while: ([awaiting, live]) => awaiting && live }),
+      Effect.when(lease.session.awaitingReply),
+      Effect.timeoutOption(ROUTE_SWITCH_REPLY_WAIT),
+    );
+    if (!(yield* isLiveLease(lease))) return false;
+    yield* signal({ _tag: "BetterRouteAvailable", routeId });
+    return true;
+  });
+
   const checkBetterRoutes = Effect.fnUntraced(function* (lease: ConnectedLease) {
     const latest = yield* Ref.get(currentEntry);
     const current = yield* routeIndex(lease);
     if (current <= 0) return;
     const now = yield* Clock.monotonicTimeNanos;
     const cooldowns = yield* Ref.get(routeCooldowns);
+    const httpFailed = yield* Ref.get(httpFailedRoutes);
     const silent = yield* Ref.get(silentRoutes);
     const better = connectionRoutes(latest)
       .slice(0, current)
       .filter((route) => {
         const id = connectionRouteId(route.target);
-        return (cooldowns.get(id) ?? 0n) <= now && (silent.routes.get(id)?.until ?? 0n) <= now;
+        return (
+          (cooldowns.get(id) ?? 0n) <= now &&
+          (httpFailed.get(id) ?? 0n) <= now &&
+          (silent.routes.get(id)?.until ?? 0n) <= now
+        );
       });
     const results = yield* Effect.forEach(
       better,
@@ -564,10 +587,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     yield* recordRefusedRoutes(lease, better, results);
     const index = results.indexOf("ready");
     if (index === -1) return;
-    yield* signal({
-      _tag: "BetterRouteAvailable",
-      routeId: connectionRouteId(better[index]!.target),
-    });
+    yield* signalRouteSwitch(lease, connectionRouteId(better[index]!.target));
   });
 
   const checkHttpOriginForLease = Effect.fnUntraced(function* (lease: ConnectedLease) {
@@ -637,10 +657,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     if (!(yield* isLiveLease(lease))) return;
     const readyRouteId = yield* pickReadyRouteId();
     if (readyRouteId === undefined) return;
-    yield* signal({
-      _tag: "BetterRouteAvailable",
-      routeId: readyRouteId,
-    });
+    if (!(yield* signalRouteSwitch(lease, readyRouteId))) return;
+    const until = (yield* Clock.monotonicTimeNanos) + BigInt(BETTER_ROUTE_COOLDOWN_MS) * 1_000_000n;
+    yield* Ref.update(httpFailedRoutes, (current) => new Map(current).set(activeId, until));
   });
 
   const betterRouteChecks = yield* Queue.dropping<ConnectedLease>(1);

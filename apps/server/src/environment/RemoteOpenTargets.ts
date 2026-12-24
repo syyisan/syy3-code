@@ -90,7 +90,11 @@ export const make = Effect.gen(function* () {
     );
     const magicDnsName =
       tailscaleStatus?.running === false ? null : (tailscaleStatus?.magicDnsName ?? null);
-    const hostAddresses = [...(yield* yield* HostProcess.Addresses)];
+    // Interfaces only: the hostname can resolve to a stale record that is another machine's address.
+    const interfaces = Object.values((yield* HostProcess.NetworkInterfaces)()).flatMap(
+      (entries) => entries ?? [],
+    );
+    const hostAddresses = interfaces.map((entry) => entry.address);
     // Status lists only IPv4; take the tailnet IPv6 address from the interfaces.
     const tailnetAddresses = new Set([
       ...(tailscaleStatus?.tailnetIpv4Addresses ?? []),
@@ -118,8 +122,11 @@ export const make = Effect.gen(function* () {
       }
     }
 
-    // Dialing a VPN tunnel address can loop inside the VPN client (Zscaler on macOS).
-    const tunnelAddresses = yield* yield* HostProcess.TunnelAddresses;
+    // Interfaces without a link-layer address are VPN and other tunnels, which no LAN peer
+    // reaches. Dialing one can loop inside the VPN client (Zscaler on macOS).
+    const tunnelAddresses = new Set(
+      interfaces.filter((entry) => entry.mac === "00:00:00:00:00:00").map((entry) => entry.address),
+    );
     const lanAddresses = hostAddresses.filter(
       (address) =>
         !isLocalLoopbackHost(address) &&

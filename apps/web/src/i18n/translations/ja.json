@@ -4377,7 +4377,7 @@
   "a60a31ebd016880d": "または、ホストがオープンソース版の tailscaled を動かしている場合は、Tailscale SSH を有効にします。App Store 版や単体ダウンロード版の Tailscale アプリは SSH サーバーになれません。",
   "bbf900acda29ff35": "または、ホストが tailnet に参加している場合は、代わりに Tailscale SSH を有効にします:",
   "767ee404e18c27cf": "SSH サーバーを使う場合（Tailscale SSH ではない場合）は、エディターを動かす側のコンピューターの公開鍵を、ホストの {file} に追加します。",
-  "a53e02fa03ecae81": "ポート 22 で待ち受けている SSH サーバーがありません。",
+  "41370dc3adaf8287": "ほかのコンピューターからつなげるアドレスのポート 22 で待ち受けている SSH サーバーがありません。",
   "0b68788e32ce25e9": "Tailscale が動いていないため、ホストには案内できる tailnet の名前がありません。",
   "e110d5eec08b747e": "Tailscale SSH がオフになっています。",
   "7521ddc18dc16159": "Tailscale SSH は Windows のホストでは動かないため、OpenSSH Server が必要です。",

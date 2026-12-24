@@ -4381,7 +4381,7 @@
   "a60a31ebd016880d": "또는 호스트가 오픈 소스 tailscaled를 실행 중이라면 Tailscale SSH를 켭니다. App Store 버전이나 독립 실행형 다운로드 버전의 Tailscale 앱은 SSH를 제공할 수 없습니다.",
   "bbf900acda29ff35": "또는 호스트가 내 tailnet에 있다면 대신 Tailscale SSH를 켭니다:",
   "767ee404e18c27cf": "Tailscale SSH가 아닌 SSH 서버를 쓰는 경우, 편집기를 실행하는 컴퓨터의 공개 키를 호스트의 {file} 파일에 추가합니다.",
-  "a53e02fa03ecae81": "포트 22에서 수신 대기 중인 SSH 서버가 없습니다.",
+  "41370dc3adaf8287": "다른 컴퓨터에서 연결할 수 있는 주소의 포트 22에서 수신 대기 중인 SSH 서버가 없습니다.",
   "0b68788e32ce25e9": "Tailscale이 실행 중이 아니어서 호스트가 알려 줄 tailnet 이름이 없습니다.",
   "e110d5eec08b747e": "Tailscale SSH가 꺼져 있습니다.",
   "7521ddc18dc16159": "Tailscale SSH는 Windows 호스트에서 실행할 수 없으므로 OpenSSH Server가 필요합니다.",

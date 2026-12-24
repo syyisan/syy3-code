@@ -121,7 +121,13 @@ describe("CommandPalette open intents", () => {
     await expect
       .element(page.getByRole("heading", { name: "Set up SSH for this machine" }))
       .toBeVisible();
-    await expect.element(page.getByText("No SSH server is listening on port 22.")).toBeVisible();
+    await expect
+      .element(
+        page.getByText(
+          "No SSH server is listening on port 22 at an address other computers can reach.",
+        ),
+      )
+      .toBeVisible();
   });
 
   it("drags a searched thread into the current composer without navigating", async () => {

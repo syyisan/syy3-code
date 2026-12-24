@@ -26,6 +26,26 @@ const LAN_ADDRESS = "192.168.10.20";
 const LINK_LOCAL_ADDRESS = "fe80::1";
 // Zscaler Client Connector's tunnel address on macOS.
 const VPN_TUNNEL_ADDRESS = "fc00::6440:1";
+const STALE_DNS_ADDRESS = "192.168.10.99";
+
+const networkInterface = (address: string, mac: string) => ({
+  address,
+  mac,
+  internal: false,
+  netmask: "",
+  cidr: null,
+  ...(address.includes(":")
+    ? { family: "IPv6" as const, scopeid: 0 }
+    : { family: "IPv4" as const }),
+});
+
+const hostInterfaces =
+  (lan: ReadonlyArray<string>, tunnels: ReadonlyArray<string> = []) =>
+  () => ({
+    lo: ["127.0.0.1", "::1"].map((address) => networkInterface(address, "00:00:00:00:00:00")),
+    eth0: lan.map((address) => networkInterface(address, "02:00:00:00:00:01")),
+    tun0: tunnels.map((address) => networkInterface(address, "00:00:00:00:00:00")),
+  });
 
 const TAILSCALE_STATUS_JSON = JSON.stringify({
   Self: { DNSName: "bb-1.tail1234.ts.net.", TailscaleIPs: ["100.64.1.2"] },
@@ -130,22 +150,14 @@ const resolveDiscovery = (input: {
     Effect.provideService(HostProcess.Hostname, input.hostname),
     Effect.provideService(HostProcess.Platform, input.platform ?? "linux"),
     Effect.provideService(
-      HostProcess.Addresses,
-      Effect.succeed(
-        new Set([
-          "127.0.0.1",
-          "::1",
-          LAN_ADDRESS,
-          LINK_LOCAL_ADDRESS,
-          ...(input.tunnelAddresses ?? []),
-          ...(input.extraAddresses ?? []),
-        ]),
+      HostProcess.NetworkInterfaces,
+      hostInterfaces(
+        [LAN_ADDRESS, LINK_LOCAL_ADDRESS, ...(input.extraAddresses ?? [])],
+        input.tunnelAddresses,
       ),
     ),
-    Effect.provideService(
-      HostProcess.TunnelAddresses,
-      Effect.succeed(new Set(input.tunnelAddresses ?? [])),
-    ),
+    // What the hostname resolves to may belong to another machine, so it is never dialed.
+    Effect.provideService(HostProcess.Addresses, Effect.succeed(new Set([STALE_DNS_ADDRESS]))),
     Effect.provide(
       RemoteOpenTargets.layer.pipe(
         Layer.provide(Layer.mergeAll(layerNet(input.sshd), ProcessRunner.layer)),
@@ -197,11 +209,7 @@ const provideMutableSshd =
       Effect.provideService(HostProcess.Hostname, "bb-1"),
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provideService(HostProcess.Username, "t3-user"),
-      Effect.provideService(
-        HostProcess.Addresses,
-        Effect.succeed(new Set(["127.0.0.1", LAN_ADDRESS])),
-      ),
-      Effect.provideService(HostProcess.TunnelAddresses, Effect.succeed(new Set())),
+      Effect.provideService(HostProcess.NetworkInterfaces, hostInterfaces([LAN_ADDRESS])),
       Effect.provide(
         RemoteOpenTargets.layer.pipe(
           Layer.provide(
@@ -323,6 +331,27 @@ describe("RemoteOpenTargets", () => {
         username: "t3-user",
       });
       expect(targets).toEqual([{ kind: "mdns", host: "bb-1.local", username: "t3-user" }]);
+    }),
+  );
+
+  it.effect("does not dial an address only the hostname resolves to", () =>
+    Effect.gen(function* () {
+      const dialed: Array<string> = [];
+      const targets = yield* resolveTargets({
+        sshd: {
+          ipv4: false,
+          ipv6: false,
+          dial: (host) =>
+            Effect.sync(() => {
+              dialed.push(host);
+              return host === STALE_DNS_ADDRESS;
+            }),
+        },
+        tailscale: TAILSCALE_DOWN,
+        hostname: "bb-1",
+      });
+      expect(targets).toEqual([]);
+      expect(dialed).toEqual([LAN_ADDRESS]);
     }),
   );
 

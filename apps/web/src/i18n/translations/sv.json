@@ -4394,7 +4394,7 @@
   "a60a31ebd016880d": "Eller slå på Tailscale SSH om värden kör tailscaled med öppen källkod. Tailscale-appen från App Store eller den fristående nedladdningen kan inte tillhandahålla SSH.",
   "bbf900acda29ff35": "Eller slå på Tailscale SSH i stället om värden finns i ditt tailnet:",
   "767ee404e18c27cf": "Med en SSH-server (inte Tailscale SSH) lägger du till den publika nyckeln från datorn som kör din editor i {file} på värden.",
-  "a53e02fa03ecae81": "Ingen SSH-server lyssnar på port 22.",
+  "41370dc3adaf8287": "Ingen SSH-server lyssnar på port 22 på en adress som andra datorer kan nå.",
   "0b68788e32ce25e9": "Tailscale körs inte, så värden har inget tailnet-namn att erbjuda.",
   "e110d5eec08b747e": "Tailscale SSH är avstängt.",
   "7521ddc18dc16159": "Tailscale SSH kan inte köras på en Windows-värd, så OpenSSH Server behövs.",
