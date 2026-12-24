@@ -289,9 +289,46 @@ describe("searchSettings", () => {
     }
   });
 
+  it("opens Labs search results under All environments", () => {
+    const labsItems = filterAvailableSettingsSearchItems({
+      hasCloudPublicConfig: true,
+      hasEnvironment: true,
+      hasProviderSettingsEnvironment: true,
+      canManageLocalBackend: true,
+      isWslSettingsRowVisible: true,
+      hasThreadAutoSettlement: true,
+      hasFastWorktreeCheckoutEnvironment: true,
+    }).filter((item) => item.to === "/settings/labs");
+
+    const blockedInAllScope = labsItems
+      .filter(
+        (item) =>
+          !isSettingsSearchScopeAvailable(getSettingsSearchTargetScope(item.id)!.scope, "all"),
+      )
+      .map((item) => item.id);
+
+    expect(blockedInAllScope).toEqual(["worktree-fast-checkout"]);
+  });
+
   it("keeps catalog result ids unique", () => {
     const ids = SETTINGS_SEARCH_ITEMS.map((item) => item.id);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("finds settings by the section heading they sit under", () => {
+    const ids = (query: string) => searchSettings(query).map((item) => item.id);
+    expect(ids("creation")).toEqual(
+      expect.arrayContaining([
+        "storage-worktrees-location",
+        "worktree-submodules",
+        "start-from-origin",
+      ]),
+    );
+    expect(ids("confirmations")).toEqual(
+      expect.arrayContaining(["unpin-confirmation", "terminal-close-confirmation"]),
+    );
+    expect(ids("colors & themes")).toContain("theme");
+    expect(ids("version control")).toContain("source-control");
   });
 });
 

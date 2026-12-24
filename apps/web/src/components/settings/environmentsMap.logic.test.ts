@@ -23,6 +23,7 @@ import {
   fleetMoreNodeId,
   fleetNeighborhood,
   fleetNodesInBox,
+  fleetNameMatches,
   fleetSearch,
   fleetShapeKey,
   fleetStacks,
@@ -753,6 +754,18 @@ describe("selecting and finding machines", () => {
     expect(fleetSearch(graph, " FS-1 ").slice(0, 3)).toEqual(["fs-1", "fs-10", "fs-11"].map(node));
     expect(fleetSearch(graph, "")).toEqual([]);
     expect(fleetSearch(graph, "this browser")).toEqual([]);
+  });
+
+  it("matches names when the query leaves out accents", () => {
+    expect(fleetNameMatches("Büro-Mac", "buro")).toBe(true);
+    expect(fleetNameMatches("Büro-Mac", "kitchen")).toBe(false);
+  });
+
+  it("finds accented names whether the query or the name uses decomposed accents", () => {
+    const graph = build([environment("Pr\u00e9prod"), environment("Pre\u0301view")]);
+    expect(fleetSearch(graph, "Pre\u0301prod")).toEqual([node("Pr\u00e9prod")]);
+    expect(fleetSearch(graph, "pr\u00e9view")).toEqual([node("Pre\u0301view")]);
+    expect(fleetNameMatches("Pr\u00e9prod", " pre\u0301 ")).toBe(true);
   });
 });
 
