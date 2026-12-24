@@ -6240,6 +6240,8 @@
   "844f6c8d82ecce5d": "Recently updated",
   "f77af0fd4c6acea1": "Newest",
   "fc18975e50af8dca": "The next page failed.",
+  "0623476df5302d11": "Loading issues",
+  "6c9ddaddd15094b9": "Could not load issues",
   "283ada62d3847554": "{count, plural, one {{count} project} other {{count} projects}}",
   "7cae1b414ae74c6b": "This tracker cannot be read right now.",
   "beea95f3311c84c0": "Issues breadcrumb",

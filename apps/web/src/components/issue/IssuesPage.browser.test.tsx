@@ -29,6 +29,7 @@ const state = vi.hoisted(() => ({
     >(),
   registry: null as unknown as AtomRegistry.AtomRegistry,
   search: null as Record<string, string> | null,
+  listError: null as string | null,
 }));
 const environmentId = EnvironmentId.make("env-1");
 const answers = Atom.make<ReadonlyArray<readonly [EnvironmentId, IssueListResult]>>([]);
@@ -68,7 +69,7 @@ vi.mock(import("~/state/issues"), async (original) => ({
     answers: useAtomValue(answers),
     readAnswers: () => state.registry.get(answers),
     isPending: false,
-    error: null,
+    error: state.listError,
     refresh: () => {},
     reload: () => {},
     retry: () => {},
@@ -96,6 +97,7 @@ function setup() {
   state.navigate.mockReset();
   state.loadPage.mockReset();
   state.search = null;
+  state.listError = null;
   const registry = AtomRegistry.make();
   state.registry = registry;
   useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} });
@@ -252,6 +254,22 @@ it("ignores a continuation that settles before React renders the published refre
 });
 
 describe("IssuesPage selection", () => {
+  it("names issues, not pull requests, when the issue list cannot load", async () => {
+    using setupState = setup();
+    state.search = { who: "all", status: "open" };
+    state.listError = "The server could not be reached.";
+    await using screen = await render(
+      <RegistryContext value={setupState.registry}>
+        <IssuesPage />
+      </RegistryContext>,
+    );
+    await expect.element(screen.getByText("Could not load issues")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("pull requests");
+    expect(
+      screen.container.querySelector('[data-slot="empty-media"] svg.lucide-circle-dot'),
+    ).not.toBeNull();
+  });
+
   it("marks the linked row current when the link omits the public host", async () => {
     using setupState = setup();
     const page = issuePage("7", "Public issue", "next");

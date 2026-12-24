@@ -6238,6 +6238,8 @@
   "844f6c8d82ecce5d": "Actualizadas recientemente",
   "f77af0fd4c6acea1": "Más recientes",
   "fc18975e50af8dca": "No se pudo cargar la página siguiente.",
+  "0623476df5302d11": "Cargando issues",
+  "6c9ddaddd15094b9": "No se pudieron cargar las issues",
   "283ada62d3847554": "{count, plural, one {{count} proyecto} other {{count} proyectos}}",
   "7cae1b414ae74c6b": "Ahora mismo no se puede leer este gestor de issues.",
   "beea95f3311c84c0": "Ruta de navegación de issues",
