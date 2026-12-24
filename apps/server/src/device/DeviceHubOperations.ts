@@ -330,15 +330,13 @@ export const makeDeviceHubOperations = (options: {
     stage: string,
     cause: unknown,
   ) =>
-    new DeviceBootError({
-      hostId,
-      deviceId: device.id,
-      reason: "launch_failed",
-      diagnostics: boundDiagnostics(
-        `The emulator process for "${device.name}" (${serial}) exited ${stage}.`,
+    Effect.logWarning("The emulator process exited while booting", { hostId, serial, stage }).pipe(
+      Effect.andThen(
+        Effect.fail(
+          new DeviceBootError({ hostId, deviceId: device.id, reason: "launch_failed", cause }),
+        ),
       ),
-      cause,
-    });
+    );
 
   // Require two omissions separated by a poll interval so a brief adb transport blip is not misread
   // as a process exit (an external adb server restart can still briefly return empty lists).
@@ -508,19 +506,6 @@ export const makeDeviceHubOperations = (options: {
           isIos ? IOS_HUB_BOOT_REQUEST_TIMEOUT : HUB_BOOT_REQUEST_TIMEOUT,
         ),
       ),
-      Effect.catchIf(
-        (error) => isIos && error.operation === "boot" && Cause.isTimeoutError(error.cause),
-        (error) =>
-          Effect.fail(
-            new DeviceBootError({
-              hostId,
-              deviceId: device.id,
-              reason: "timeout",
-              diagnostics: `The device hub did not respond within ${Duration.toSeconds(IOS_HUB_BOOT_REQUEST_TIMEOUT)} seconds while booting the iOS simulator. CoreSimulatorService may need restarting.`,
-              cause: error.cause,
-            }),
-          ),
-      ),
     );
     if (!result.ok) {
       // Keep the hub's launch command and nested failure available to agents for recovery.
@@ -564,7 +549,7 @@ export const makeDeviceHubOperations = (options: {
           diagnostics,
         )
           ? "disk_space"
-          : /timed? out|timeout|did not respond within/i.test(diagnostics)
+          : /timed? out|timeout/i.test(diagnostics)
             ? "timeout"
             : "launch_failed",
         ...(diagnostics ? { diagnostics: boundDiagnostics(diagnostics) } : {}),

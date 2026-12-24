@@ -4,6 +4,7 @@ import {
   type DeviceHostId,
   type DeviceHostSummary,
   type DeviceId,
+  DeviceNotFoundError,
   type DevicePlatform,
   type DeviceServiceState,
   type DeviceSummary,
@@ -136,9 +137,7 @@ const hostName = (host: { readonly id: DeviceHostId; readonly label?: string | u
 const mapLocateErrors = <A, R>(
   effect: Effect.Effect<
     A,
-    | DeviceService.DeviceHostAmbiguousError
-    | DeviceService.DeviceOnOtherHostError
-    | DeviceService.DeviceListFailedError,
+    DeviceService.DeviceHostAmbiguousError | DeviceService.DeviceOnOtherHostError,
     R
   >,
 ) =>
@@ -148,12 +147,6 @@ const mapLocateErrors = <A, R>(
         Effect.fail(
           new DeviceToolUnavailableError({
             reason: `Device ${error.deviceId} is on more than one host: ${error.hosts.map(hostName).join(", ")}. Pass hostId.`,
-          }),
-        ),
-      DeviceListFailedError: (error) =>
-        Effect.fail(
-          new DeviceToolUnavailableError({
-            reason: `${error.message} Call device_list to retry.`,
           }),
         ),
       DeviceOnOtherHostError: (error) =>
@@ -189,7 +182,30 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
   if (input.deviceId !== undefined) {
     const { deviceId, hostId } = input;
     const devices = yield* DeviceService.DeviceService;
-    const located = yield* devices.locateDevice({ deviceId, hostId }).pipe(mapLocateErrors);
+    const named = (id: DeviceHostId) => ({
+      id,
+      label: state.hosts.find((host) => host.id === id)?.label,
+    });
+    const located = yield* devices.locateDevice({ deviceId, hostId }).pipe(
+      // Agents keep the wording they had before listing failures were told apart from missing ids.
+      Effect.catchTags({
+        DeviceListFailedError: () => {
+          const elsewhere = state.devices.flatMap((device) =>
+            device.id === deviceId ? [device.hostId] : [],
+          );
+          return hostId !== undefined && elsewhere.length > 0
+            ? Effect.fail(
+                new DeviceService.DeviceOnOtherHostError({
+                  deviceId,
+                  host: named(hostId),
+                  hosts: [...new Set(elsewhere)].map(named),
+                }),
+              )
+            : Effect.succeedNone;
+        },
+      }),
+      mapLocateErrors,
+    );
     if (Option.isSome(located)) return located.value;
     const target =
       hostId === undefined
@@ -294,9 +310,11 @@ const handlers = {
         )
         .pipe(
           Effect.mapError((error) =>
-            error._tag === "DeviceOperationError" && error.operation === "list"
-              ? new DeviceToolUnavailableError({
-                  reason: `${DeviceService.isDeviceListFailedError(error.cause) ? error.cause.message : error.message} Call device_list to retry.`,
+            error._tag === "DeviceOperationError" &&
+            DeviceService.isDeviceListFailedError(error.cause)
+              ? new DeviceNotFoundError({
+                  hostId: target.hostId,
+                  deviceId: error.cause.deviceId,
                 })
               : error,
           ),

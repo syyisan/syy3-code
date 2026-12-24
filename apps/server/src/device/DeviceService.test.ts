@@ -3367,6 +3367,30 @@ describe("Android boot and stream readiness", () => {
         deviceId: avd.id,
         reason: "launch_failed",
       });
+      // Agents read this message, so it stays the one they already get.
+      expect(error.message).toBe(
+        `Device ${avd.id} failed to boot: The simulator or emulator could not start. The device host sent no details. Try again or open another device; if it keeps failing, check the device on that host.`,
+      );
+    }),
+  );
+
+  it.effect("ends a hung iOS boot inside the MCP deadline with the existing error", () =>
+    Effect.gen(function* () {
+      const bootStarted = yield* Deferred.make<void>();
+      const operations = makeOps(
+        HttpClient.make(() =>
+          Deferred.succeed(bootStarted, undefined).pipe(Effect.andThen(Effect.never)),
+        ),
+        () => Effect.die("an iOS boot runs no host command"),
+      );
+      const booting = yield* Effect.forkChild(operations.boot({ ...avd, platform: "ios" }));
+      yield* Deferred.await(bootStarted);
+      yield* TestClock.adjust(Duration.seconds(130));
+      const error = yield* Effect.flip(Fiber.join(booting));
+      expect(error.message).toBe(
+        new DeviceOperationError({ operation: "boot", reason: "request_failed", cause: undefined })
+          .message,
+      );
     }),
   );
 

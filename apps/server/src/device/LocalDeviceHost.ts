@@ -442,7 +442,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     return `${Option.getOrUndefined(info.value.mtime)?.getTime()}:${info.value.size}`;
   });
 
-  const prepareDirectory = (directory: string) =>
+  const prepareDirectory = (directory: string, step: string) =>
     ensureDeviceDirectory(config.stateDir, directory).pipe(
       Effect.provideService(FileSystem.FileSystem, fs),
       Effect.provideService(Path.Path, path),
@@ -450,7 +450,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
         (cause) =>
           new DeviceHost.DeviceHostError({
             hostId,
-            step: "preparing the device state directory",
+            step,
             cause,
           }),
       ),
@@ -463,10 +463,10 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   ): Effect.fn.Return<HubProcess, DeviceHost.DeviceHostError> {
     yield* reapStaleHub;
     const stamp = yield* emulatorStamp;
-    yield* prepareDirectory(agentDeviceStateDir(path, config.stateDir));
+    yield* prepareDirectory(agentDeviceStateDir(path, config.stateDir), "starting the device hub");
     // The hub records its token in this folder, kept with the rest of the server's state.
     const hubStateDir = path.join(config.stateDir, "device", "hub");
-    yield* prepareDirectory(hubStateDir);
+    yield* prepareDirectory(hubStateDir, "starting the device hub");
     const port = yield* net.reserveLoopbackPort("127.0.0.1").pipe(
       Effect.mapError(
         (cause) =>
@@ -637,7 +637,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     | DeviceHost.AgentDeviceStartError
   > {
     const stateDir = agentDeviceStateDir(path, config.stateDir);
-    yield* prepareDirectory(stateDir);
+    yield* prepareDirectory(stateDir, "starting agent tools");
     const existing = yield* readDaemonFile().pipe(Effect.option);
     const daemonEnvironment: NodeJS.ProcessEnv = {
       ...(yield* currentHostEnvironment),

@@ -611,35 +611,46 @@ describe("device targeting across hosts", () => {
     ),
   );
 
-  it.effect("advises calling device_list when locateDevice or open reports a listing failure", () =>
+  it.effect("keeps the not-found wording when the id is missing because a listing failed", () =>
     Effect.gen(function* () {
       const listFailure = new DeviceService.DeviceListFailedError({
         deviceId: DeviceId.make("Medium_Phone"),
-        hosts: [{ id: "local", label: "This machine", detail: "hub unreachable" }],
+        hosts: [{ ...macMini, detail: "hub unreachable" }],
       });
-      const expected =
-        "Device Medium_Phone is not in the last device list, and listing devices failed on This machine (hub unreachable). Call device_list to retry.";
+      const failedState = {
+        ...multiHostState,
+        hostStatuses: {
+          local: { status: "ready" as const },
+          "mac-mini": { status: "failed" as const, detail: "hub unreachable" },
+        },
+      };
       yield* run(
         [],
         ({ opened, call }) =>
           Effect.gen(function* () {
-            const result = yield* call("device_open", { deviceId: "Medium_Phone" });
-            expect(result.isError).toBe(true);
-            expect(text(result)).toBe(expected);
+            const missing = yield* call("device_open", { deviceId: "Medium_Phone" });
+            expect(missing.isError).toBe(true);
+            expect(text(missing)).toBe(
+              "No device Medium_Phone on any host. 'Mac Mini' (hostId mac-mini) failed to start: hub unreachable Call device_list for current ids.",
+            );
+            const elsewhere = yield* call("device_open", {
+              deviceId: "UDID-1",
+              hostId: "mac-mini",
+            });
+            expect(text(elsewhere)).toBe(
+              "Device UDID-1 is not on 'Mac Mini' (hostId mac-mini). It is on 'This machine' (hostId local); pass that hostId.",
+            );
             expect(opened).toEqual([]);
           }),
-        { locateDevice: () => Effect.fail(listFailure) },
+        { list: Effect.succeed(failedState), locateDevice: () => Effect.fail(listFailure) },
       );
       yield* run(
         [],
         ({ call }) =>
           Effect.gen(function* () {
-            const result = yield* call("device_open", {
-              deviceId: "Pixel_10",
-              hostId: "local",
-            });
+            const result = yield* call("device_open", { deviceId: "Pixel_10", hostId: "local" });
             expect(result.isError).toBe(true);
-            expect(text(result)).toBe(expected);
+            expect(text(result)).toBe("Device Medium_Phone was not found on host local.");
           }),
         {
           open: () =>
@@ -654,6 +665,7 @@ describe("device targeting across hosts", () => {
       );
     }),
   );
+
   it.effect("screenshots an open device by id on whichever host it is on", () =>
     run([session("mac-mini", "MAC-UDID", "ios")], ({ call }) =>
       Effect.gen(function* () {
