@@ -32,6 +32,7 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import { layerNoTaskFolders } from "./ProviderTurnStartService.testkit.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
+import { layerHomeIdentity } from "./testkit/CheckpointRefsTestkit.ts";
 
 const projectId = ProjectId.make("project:upgrade");
 const icon = { kind: "emoji", emoji: "🦊" } as const;
@@ -125,9 +126,10 @@ const layerRuntime = (dbPath: string) => {
       resolveLink: () => Effect.die("unused"),
     }),
   );
-  const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
-    prefix: "t3-project-upgrade-",
-  });
+  const layerServerConfig = Layer.merge(
+    ServerConfig.layerTest(process.cwd(), { prefix: "t3-project-upgrade-" }),
+    layerHomeIdentity(),
+  );
   const layerCheckpointStore = CheckpointStore.layer.pipe(
     Layer.provide(
       VcsDriverRegistry.layer.pipe(

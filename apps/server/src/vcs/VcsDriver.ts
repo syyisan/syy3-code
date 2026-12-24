@@ -149,7 +149,7 @@ export interface VcsCheckpointOps {
     input: VcsDeleteCheckpointRefsInput,
   ) => Effect.Effect<void, VcsError>;
   /**
-   * Deletes every ref below these prefixes, in populated submodules too. Unlike
+   * Deletes every ref named by or below these prefixes, in populated submodules too. Unlike
    * `deleteCheckpointRefs` it fails unless all of them are gone.
    */
   readonly clearCheckpointRefs: (

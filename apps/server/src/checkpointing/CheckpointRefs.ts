@@ -1,0 +1,113 @@
+/**
+ * An imported thread, and so its scopes, has the same id in every data home, and homes can share a
+ * repository: a ref name carries the home's environment id. Older names do not, so such a ref is
+ * this home's only when a checkpoint row here names it.
+ */
+import { CheckpointRef, CheckpointScopeId } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
+import * as Effect from "effect/Effect";
+import * as Base64Url from "effect/encoding/Base64Url";
+import * as Hex from "effect/encoding/Hex";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
+
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { CHECKPOINT_REFS_PREFIX } from "../vcs/VcsDriver.ts";
+
+const SCOPE_BATCH_SIZE = 200;
+
+export class CheckpointRefs extends Context.Service<
+  CheckpointRefs,
+  {
+    /** Every ref this home names for a scope is below this. */
+    readonly scopePrefix: (scopeId: CheckpointScopeId) => Effect.Effect<string>;
+    /** The scope's prefix in versions that did not name the home. Other homes may use it too. */
+    readonly legacyScopePrefix: (scopeId: CheckpointScopeId) => Effect.Effect<string>;
+    readonly forOrdinal: (input: {
+      readonly scopeId: CheckpointScopeId;
+      readonly ordinalWithinScope: number;
+    }) => Effect.Effect<CheckpointRef>;
+    /** The ref of a ready checkpoint recorded here, whatever version named it. */
+    readonly recorded: (input: {
+      readonly scopeId: CheckpointScopeId;
+      readonly ordinalWithinScope: number;
+    }) => Effect.Effect<CheckpointRef | undefined, SqlError.SqlError>;
+    /** The old-name refs that this database's checkpoints record, by scope. */
+    readonly recordedLegacy: (
+      scopeIds: ReadonlyArray<CheckpointScopeId>,
+    ) => Effect.Effect<
+      ReadonlyMap<CheckpointScopeId, ReadonlyArray<CheckpointRef>>,
+      SqlError.SqlError
+    >;
+    /** False for a name another home made, which a copied database also records. */
+    readonly mayDelete: (scopeId: CheckpointScopeId, ref: CheckpointRef) => Effect.Effect<boolean>;
+  }
+>()("t3/checkpointing/CheckpointRefs") {}
+
+export const layer = Layer.effect(
+  CheckpointRefs,
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const digest = yield* Digest.Digest;
+    const identity = yield* ServerEnvironment.ServerEnvironmentIdentity;
+    const environmentId = yield* identity.getEnvironmentId;
+
+    const prefixFor = (name: string) =>
+      digest.digest(Digest.sha256, new TextEncoder().encode(name)).pipe(
+        Effect.orDie,
+        Effect.map(
+          (hash) => `${CHECKPOINT_REFS_PREFIX}/${Base64Url.encode(Hex.encode(hash).slice(0, 32))}`,
+        ),
+      );
+    const scopePrefix = (scopeId: CheckpointScopeId) => prefixFor(`${environmentId}\n${scopeId}`);
+    const legacyScopePrefix = (scopeId: CheckpointScopeId) => prefixFor(scopeId);
+
+    return CheckpointRefs.of({
+      scopePrefix,
+      legacyScopePrefix,
+      forOrdinal: Effect.fnUntraced(function* ({ scopeId, ordinalWithinScope }) {
+        return CheckpointRef.make(`${yield* scopePrefix(scopeId)}/ordinal/${ordinalWithinScope}`);
+      }),
+      recorded: Effect.fn("CheckpointRefs.recorded")(function* ({ scopeId, ordinalWithinScope }) {
+        const rows = yield* sql<{ readonly ref: CheckpointRef | null }>`
+          SELECT json_extract(payload_json, '$.ref') AS ref
+          FROM orchestration_v2_projection_checkpoints
+          WHERE scope_id = ${scopeId} AND ordinal_within_scope = ${ordinalWithinScope}
+            AND status = 'ready'
+        `;
+        return rows[0]?.ref ?? undefined;
+      }),
+      recordedLegacy: Effect.fn("CheckpointRefs.recordedLegacy")(function* (scopeIds) {
+        const found = new Map<CheckpointScopeId, ReadonlyArray<CheckpointRef>>();
+        for (let start = 0; start < scopeIds.length; start += SCOPE_BATCH_SIZE) {
+          // A capture that failed recorded a name without ever writing the ref.
+          const rows = yield* sql<{
+            readonly scopeId: CheckpointScopeId;
+            readonly ref: CheckpointRef | null;
+          }>`
+            SELECT scope_id AS "scopeId", json_extract(payload_json, '$.ref') AS ref
+            FROM orchestration_v2_projection_checkpoints
+            WHERE ${sql.in("scope_id", scopeIds.slice(start, start + SCOPE_BATCH_SIZE))}
+              AND status IN ('ready', 'stale')
+          `.pipe(NodeSqliteClient.readOnly);
+          for (const [scopeId, recorded] of Map.groupBy(rows, (row) => row.scopeId)) {
+            const prefix = `${yield* legacyScopePrefix(scopeId)}/ordinal/`;
+            const refs = recorded.flatMap(({ ref }) => (ref?.startsWith(prefix) ? [ref] : []));
+            if (refs.length > 0) found.set(scopeId, refs);
+          }
+        }
+        return found;
+      }),
+      mayDelete: Effect.fnUntraced(function* (scopeId, ref) {
+        return (
+          !ref.startsWith(`${CHECKPOINT_REFS_PREFIX}/`) ||
+          ref.startsWith(`${yield* scopePrefix(scopeId)}/`) ||
+          ref.startsWith(`${yield* legacyScopePrefix(scopeId)}/`)
+        );
+      }),
+    });
+  }),
+);

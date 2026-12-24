@@ -34,6 +34,7 @@ import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { VcsProcessTimeoutError } from "@t3tools/contracts";
 import * as CheckpointService from "./CheckpointService.ts";
+import * as CheckpointRefsTestkit from "./testkit/CheckpointRefsTestkit.ts";
 import * as CheckpointCaptureService from "./CheckpointCaptureService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -327,6 +328,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
                     Layer.provide(
                       Layer.mergeAll(
                         IdAllocator.layer,
+                        CheckpointRefsTestkit.layerCheckpointRefs(),
                         NodeCrypto.layer,
                         layerNoTrackedFolders,
                         Layer.mock(CheckpointStore.CheckpointStore)({
@@ -943,6 +945,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
                 Layer.provide(
                   Layer.mergeAll(
                     IdAllocator.layer,
+                    CheckpointRefsTestkit.layerCheckpointRefs(),
                     NodeCrypto.layer,
                     layerNoTrackedFolders,
                     Layer.mock(CheckpointStore.CheckpointStore)({
@@ -1415,6 +1418,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
               Layer.provide(
                 Layer.mergeAll(
                   IdAllocator.layer,
+                  CheckpointRefsTestkit.layerCheckpointRefs(),
                   NodeCrypto.layer,
                   layerNoTrackedFolders,
                   Layer.mock(CheckpointStore.CheckpointStore)({
@@ -1519,6 +1523,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
         Layer.provide(
           Layer.mergeAll(
             IdAllocator.layer,
+            CheckpointRefsTestkit.layerCheckpointRefs(),
             layerNode,
             layerCheckpointStore,
             Layer.mock(WorkspaceFolders.WorkspaceFolders)({

@@ -21,7 +21,7 @@ import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 import * as Sqlite from "./persistence/Sqlite.ts";
-import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
+import { layerCheckpointRefs } from "./orchestration-v2/testkit/CheckpointRefsTestkit.ts";
 import {
   DEFAULT_SERVER_SETTINGS,
   type WorktreeKeepWhen,
@@ -30,6 +30,7 @@ import {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
+import * as CheckpointRefs from "./checkpointing/CheckpointRefs.ts";
 import * as ServerConfig from "./config.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
@@ -440,7 +441,9 @@ const cleanupFixture = (
     let events: Stream.Stream<OrchestrationV2DomainEvent> = Stream.empty;
     const threadCommands = yield* ThreadCommandExecutor.make;
     const activated = yield* Deferred.make<void>();
-    const context = yield* Layer.build(StorageCleanup.layer).pipe(
+    const context = yield* Layer.build(
+      StorageCleanup.layer.pipe(Layer.provide(layerCheckpointRefs())),
+    ).pipe(
       Effect.provideService(GitVcsDriver.GitVcsDriver, {
         ...git,
         execute: (input) =>
@@ -845,7 +848,7 @@ const runCleanupTest = <A, E>(
   >,
 ) => effect.pipe(Effect.provide(cleanupTestLayer));
 
-const legacyCheckpointRef = (threadId: string, turn: number) =>
+const v1CheckpointRef = (threadId: string, turn: number) =>
   `refs/t3/checkpoints/${Base64Url.encode(threadId)}/turn/${turn}`;
 
 const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(function* (
@@ -856,6 +859,10 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
   const git = yield* GitVcsDriver.GitVcsDriver;
   const fixture = yield* cleanupFixture(storageCleanup, sqlOverride ?? sql);
   const { repo, worktree, command } = fixture;
+  const checkpointRefs = yield* CheckpointRefs.CheckpointRefs.pipe(
+    Effect.provide(layerCheckpointRefs()),
+    Effect.provideService(SqlClient.SqlClient, sql),
+  );
   const timestamp = DateTime.formatIso(at(0));
   yield* sql`INSERT INTO projection_projects ${sql.insert({
     project_id: "project-1",
@@ -868,7 +875,7 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
   })}`;
   const addThread = Effect.fn("test.addCheckpointThread")(function* (
     id: string,
-    options: { deleted?: boolean; archived?: boolean; source?: string; legacyOnly?: boolean } = {},
+    options: { deleted?: boolean; archived?: boolean; source?: string; scopeless?: boolean } = {},
   ) {
     const scopeId = CheckpointScopeId.make(`scope:${id}`);
     yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
@@ -887,7 +894,7 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
         forkedFrom: options.source ? { type: "run", threadId: options.source } : null,
       }),
     })}`;
-    if (!options.legacyOnly)
+    if (!options.scopeless)
       yield* sql`INSERT INTO orchestration_v2_projection_checkpoint_scopes ${sql.insert({
         scope_id: scopeId,
         thread_id: id,
@@ -898,15 +905,28 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
         created_at: timestamp,
         payload_json: JSON.stringify({ cwd: worktree }),
       })}`;
-    const refs: string[] = options.legacyOnly
-      ? [legacyCheckpointRef(id, 0)]
-      : [
-          yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 0 }),
-          yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 1 }),
-          `${yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 2 })}-start`,
-          legacyCheckpointRef(id, 0),
-        ];
+    if (options.scopeless) return [];
+    // As a thread that ran before and after ref names carried the home.
+    const oldPrefix = yield* checkpointRefs.legacyScopePrefix(scopeId);
+    const refs = [
+      yield* checkpointRefs.forOrdinal({ scopeId, ordinalWithinScope: 2 }),
+      `${oldPrefix}/ordinal/0`,
+      `${oldPrefix}/ordinal/1`,
+    ];
     for (const ref of refs) yield* command(repo, ["update-ref", ref, "HEAD"]);
+    for (const ref of refs) {
+      const ordinal = Number(ref.slice(-1));
+      yield* sql`INSERT INTO orchestration_v2_projection_checkpoints ${sql.insert({
+        checkpoint_id: `checkpoint:${id}:${ordinal}`,
+        thread_id: id,
+        scope_id: scopeId,
+        node_id: `node:${id}`,
+        ordinal_within_scope: ordinal,
+        status: "ready",
+        captured_at: timestamp,
+        payload_json: JSON.stringify({ ref }),
+      })}`;
+    }
     return refs;
   });
   const listRefs = () =>
@@ -918,7 +938,7 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
         maxOutputBytes: 16 * 1024 * 1024,
       })
       .pipe(Effect.map(({ stdout }) => stdout.trim().split("\n").filter(Boolean).sort()));
-  return { ...fixture, sql, addThread, listRefs };
+  return { ...fixture, sql, checkpointRefs, addThread, listRefs };
 });
 
 describe("checkpoint ref cleanup", () => {
@@ -928,12 +948,12 @@ describe("checkpoint ref cleanup", () => {
         const { service, repo, worktree, command, addThread, listRefs } =
           yield* checkpointCleanupFixture();
         const deleted = yield* addThread("deleted", { deleted: true });
-        yield* addThread("imported-deleted", { deleted: true, legacyOnly: true });
         const active = yield* addThread("active");
         const retained = [
           ...active,
           ...(yield* addThread("archived", { archived: true })),
-          legacyCheckpointRef("unknown-owner", 0),
+          // V1 named these after the thread alone, and no row says which home they belong to.
+          v1CheckpointRef("deleted", 0),
         ];
         const fs = yield* FileSystem.FileSystem;
         const indexRoot = CheckpointCaptureIndex.storeRoot(yield* Path.Path, `${repo}/.git`);
@@ -950,6 +970,52 @@ describe("checkpoint ref cleanup", () => {
         // A deleted thread's capture index goes with its refs; a live thread keeps its own.
         expect(yield* fs.exists(captureIndexOf(deleted.at(-1)!))).toBe(false);
         expect(yield* fs.exists(captureIndexOf(active.at(-1)!))).toBe(true);
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
+  it.live("keeps the refs another home left for the same deleted thread", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, sql, repo, command, addThread, listRefs, checkpointRefs } =
+          yield* checkpointCleanupFixture();
+        yield* addThread("deleted", { deleted: true });
+        const scopeId = CheckpointScopeId.make("scope:deleted");
+        const other = yield* CheckpointRefs.CheckpointRefs.pipe(
+          Effect.provide(layerCheckpointRefs("other-home")),
+        );
+        const oldPrefix = yield* checkpointRefs.legacyScopePrefix(scopeId);
+        const retained = [
+          yield* other.forOrdinal({ scopeId, ordinalWithinScope: 1 }),
+          `${yield* other.scopePrefix(scopeId)}/pre-rewind`,
+          `${oldPrefix}/ordinal/3`,
+          `${oldPrefix}/ordinal/4-start`,
+          `${oldPrefix}/ordinal/5`,
+          `${oldPrefix}/pre-rewind`,
+        ];
+        for (const ref of retained) yield* command(repo, ["update-ref", ref, "HEAD"]);
+        // A failed capture records a name without writing it, so the ref is not this home's.
+        // A copied database also records names the home it came from made.
+        for (const [ordinal, status, ref] of [
+          [5, "error", retained[4]],
+          [6, "ready", retained[0]],
+        ] as const) {
+          yield* sql`INSERT INTO orchestration_v2_projection_checkpoints ${sql.insert({
+            checkpoint_id: `checkpoint:deleted:${ordinal}`,
+            thread_id: "deleted",
+            scope_id: scopeId,
+            node_id: "node:deleted",
+            ordinal_within_scope: ordinal,
+            status,
+            captured_at: DateTime.formatIso(at(0)),
+            payload_json: JSON.stringify({ ref }),
+          })}`;
+        }
+        yield* service.runNow;
+        expect(yield* listRefs()).toEqual(retained.toSorted());
+        expect(
+          yield* sql`SELECT scope_id FROM orchestration_v2_projection_checkpoint_scopes`,
+        ).toEqual([]);
       }).pipe(Effect.provide(Sqlite.layerMemory)),
     ),
   );
@@ -1061,8 +1127,8 @@ describe("checkpoint ref cleanup", () => {
         yield* command(repo, ["symbolic-ref", refs[0]!, "refs/heads/main"]);
         const retained = [
           "refs/t3/unrelated/0",
-          `${refs[1]}-other`,
-          refs[1]!.replace(/1$/, "2/nested"),
+          `${refs[0]}-other`,
+          refs[0]!.replace(/2$/, "3/nested"),
         ];
         for (const ref of retained) yield* command(repo, ["update-ref", ref, "HEAD"]);
         yield* service.runNow;
@@ -1076,23 +1142,10 @@ describe("checkpoint ref cleanup", () => {
     runCleanupTest(
       Effect.gen(function* () {
         const { service, sql, addThread } = yield* checkpointCleanupFixture();
-        const ids = ["deleted", "deleted-ancestor", "fork", "active"] as const;
         yield* addThread("deleted", { deleted: true });
         yield* addThread("deleted-ancestor", { deleted: true });
         yield* addThread("fork", { source: "deleted-ancestor" });
         yield* addThread("active");
-        for (const id of ids) {
-          yield* sql`INSERT INTO orchestration_v2_projection_checkpoints ${sql.insert({
-            checkpoint_id: `checkpoint:${id}`,
-            thread_id: id,
-            scope_id: `scope:${id}`,
-            node_id: `node:${id}`,
-            ordinal_within_scope: 0,
-            status: "ready",
-            captured_at: DateTime.formatIso(at(0)),
-            payload_json: "{}",
-          })}`;
-        }
         yield* service.runNow;
         const remaining = (table: "checkpoints" | "checkpoint_scopes") =>
           sql<{ readonly threadId: string }>`
@@ -1151,7 +1204,8 @@ describe("checkpoint ref cleanup", () => {
   it.live("keeps a deinitialized submodule's scope until its refs can be listed", () =>
     runCleanupTest(
       Effect.gen(function* () {
-        const { service, sql, fs, repo, command, addThread } = yield* checkpointCleanupFixture();
+        const { service, sql, fs, repo, command, addThread, checkpointRefs } =
+          yield* checkpointCleanupFixture();
         const source = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-submodule-" });
         yield* command(source, ["clone", "--no-hardlinks", repo, "."]);
         const fileProtocol = ["-c", "protocol.file.allow=always"];
@@ -1159,9 +1213,9 @@ describe("checkpoint ref cleanup", () => {
         yield* command(repo, ["commit", "-m", "add submodule"]);
         const nested = `${repo}/nested`;
         const scopeId = CheckpointScopeId.make("scope:nested");
-        const ref = yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 0 });
+        const ref = yield* checkpointRefs.forOrdinal({ scopeId, ordinalWithinScope: 0 });
         yield* command(nested, ["update-ref", ref, "HEAD"]);
-        yield* addThread("deleted", { deleted: true, legacyOnly: true });
+        yield* addThread("deleted", { deleted: true, scopeless: true });
         yield* sql`INSERT INTO orchestration_v2_projection_checkpoint_scopes ${sql.insert({
           scope_id: scopeId,
           thread_id: "deleted",
@@ -1317,12 +1371,9 @@ describe("checkpoint ref cleanup", () => {
       Effect.gen(function* () {
         const { service, repo, addThread, listRefs } = yield* checkpointCleanupFixture();
         const git = yield* GitVcsDriver.GitVcsDriver;
-        // A long thread id makes long legacy ref names, so fewer refs pass the 1 MB default.
-        // Git on NTFS creates and deletes one file per ref.
-        const id = `many-checkpoints-${"x".repeat(90)}`;
-        const [first] = yield* addThread(id, { deleted: true, legacyOnly: true });
+        const [first] = yield* addThread("many-checkpoints", { deleted: true });
         const prefix = first!.slice(0, -1);
-        const refs = Array.from({ length: 6_500 }, (_, ordinal) => `${prefix}${ordinal}`);
+        const refs = Array.from({ length: 11_000 }, (_, ordinal) => `${prefix}${ordinal}`);
         expect(refs.join("\n").length).toBeGreaterThan(1_000_000);
         yield* git.execute({
           operation: "cleanup-test.seed-checkpoints",
