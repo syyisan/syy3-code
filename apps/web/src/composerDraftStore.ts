@@ -5138,9 +5138,7 @@ export function clearComposerDraftsEnvironment(environmentId: EnvironmentId): vo
   // Undo history can outlive its store row (an emptied draft has none), so match keys directly.
   clearComposerDraftHistoryWhere(
     (draftKey) =>
-      removedThreadKeys.has(draftKey) ||
-      (queuedRunEditThreadRef(draftKey) ?? parseScopedThreadKey(draftKey))?.environmentId ===
-        environmentId,
+      removedThreadKeys.has(draftKey) || draftKeyBelongsToEnvironment(draftKey, environmentId),
   );
   composerDebouncedStorage.flush();
 }

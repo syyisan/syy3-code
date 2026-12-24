@@ -1332,9 +1332,11 @@ describe("composer context undo lifetime", () => {
     function Composer({
       targetKey,
       mountKey,
+      answer,
     }: {
       targetKey: string;
       mountKey?: string | undefined;
+      answer?: string | undefined;
     }) {
       const [drafts, setDrafts] = useState<
         Record<string, { value: string; files: ComposerFileAttachment[] }>
@@ -1357,7 +1359,8 @@ describe("composer context undo lifetime", () => {
         draftKey: targetKey,
         editorRef,
         richTextEnabled,
-        value: draft.value,
+        literalText: answer !== undefined,
+        value: answer ?? draft.value,
         cursor: 0,
         contextRecords: new Map(
           draft.files.map((entry) => [
@@ -1369,6 +1372,7 @@ describe("composer context undo lifetime", () => {
         disabled,
         placeholder: "",
         onChange: (value, _cursor, _expandedCursor, _adjacent, contextIds) => {
+          if (answer !== undefined) return;
           const changes = reconcileAttachmentContextReferences({
             referencedContextIds: new Set(contextIds),
             files: draft.files,
@@ -1403,6 +1407,8 @@ describe("composer context undo lifetime", () => {
       initialValue,
       show: (targetKey: string, mountKey?: string) =>
         screen.rerender(createElement(Composer, { targetKey, mountKey })),
+      showAnswer: (targetKey: string, answer: string) =>
+        screen.rerender(createElement(Composer, { targetKey, answer })),
       setExternalDraft: async (
         key: string,
         next: { value: string; files: ComposerFileAttachment[] },
@@ -1508,6 +1514,19 @@ describe("composer context undo lifetime", () => {
     await composer.redo();
     expect(serializeEditorDoc(composer.editor().state.doc).value).toBe("");
     expect(composer.draft()).toEqual({ value: "", files: [] });
+  });
+
+  it("keeps the draft's undo history while a question answer borrows the editor", async () => {
+    await using composer = await mountComposer("Draft B");
+    await composer.deleteDraft();
+    await composer.showAnswer("a", "suggested answer");
+    await composer.undo();
+    expect(serializeEditorDoc(composer.editor().state.doc).value).toBe("suggested answer");
+
+    await composer.show("b");
+    await composer.show("a");
+    await composer.undo();
+    expect(composer.draft()).toEqual({ value: composer.initialValue, files: [file] });
   });
 
   it("keeps redo after remounting with the caret inside styled text", async () => {
