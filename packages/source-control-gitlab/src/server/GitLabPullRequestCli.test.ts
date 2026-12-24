@@ -1742,6 +1742,63 @@ layer("GitLabPullRequestCli.layer", (it) => {
       }),
   );
 
+  const cancelPath = "projects/acme%2Fweb/merge_requests/7/cancel_auto_merge";
+  const olderCancelPath =
+    "projects/acme%2Fweb/merge_requests/7/cancel_merge_when_pipeline_succeeds";
+  const olderRefusal = JSON.stringify({
+    message: "Can't cancel the automatic merge",
+    status: "error",
+    http_status: 406,
+  });
+
+  it.effect.each([
+    ["GitLab 19.5 canceled it", undefined, mergeRequestJson({}), null, [cancelPath]],
+    [
+      "GitLab 19.5 refused",
+      "command-failed",
+      "",
+      "GitLab refused it: auto-merge is not on, or you may not turn it off",
+      [cancelPath],
+    ],
+    [
+      "older GitLab canceled it",
+      "not-found",
+      '{"status":"success"}',
+      null,
+      [cancelPath, olderCancelPath],
+    ],
+    [
+      "older GitLab answered 201 with an error",
+      "not-found",
+      olderRefusal,
+      "GitLab refused it: Can't cancel the automatic merge",
+      [cancelPath, olderCancelPath],
+    ],
+  ] as const)(
+    "reports whether auto-merge was turned off when %s",
+    ([, failure, answer, detail, paths]) =>
+      Effect.gen(function* () {
+        mockedExecute.mockImplementation(({ args }) =>
+          failure !== undefined && args[1] === cancelPath
+            ? refusal(failure)
+            : Effect.succeed(output(answer)),
+        );
+        const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+
+        const result = yield* Effect.result(
+          cli.runMergeRequestAction({
+            cwd: "/w",
+            repository: "acme/web",
+            number: 7,
+            action: "disable-auto-merge",
+          }),
+        );
+
+        expect(result._tag === "Failure" ? result.failure.detail : null).toBe(detail);
+        expect(mutations().map(([, path]) => path)).toEqual(paths);
+      }),
+  );
+
   it.effect("rereads a merge request until GitLab has worked out its conflicts", () =>
     Effect.gen(function* () {
       const answers = [

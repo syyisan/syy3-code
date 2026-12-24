@@ -1600,6 +1600,21 @@ export function decodeMergeMessagesJson(
   });
 }
 
+const decodeCancelAnswer = decodeJsonResult(
+  Schema.Struct({
+    status: Schema.Literal("error"),
+    message: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
+);
+
+/** Why GitLab left auto-merge on, or null when the answer reports no error. */
+export function decodeCancelRefusalJson(raw: string): string | null {
+  const decoded = decodeCancelAnswer(raw);
+  return Result.isSuccess(decoded)
+    ? (trimmed(decoded.success.message) ?? "auto-merge was not turned off")
+    : null;
+}
+
 /** What a listed merge request needs beyond REST: its approval, reviewer and pipeline state. */
 const LIST_STATE_GRAPHQL_FIELDS = `iid approved approvedBy(first: 1) { nodes { username } }
   reviewers(first: 20) { nodes { username mergeRequestInteraction { reviewState } } }

@@ -45,6 +45,7 @@ import {
   decodeAwardEmojiJson,
   decodeBranchJson,
   decodeCommitDiffRefsJson,
+  decodeCancelRefusalJson,
   decodeCommitsJson,
   decodeDiffRefsJson,
   decodeRevertTargetJson,
@@ -2922,12 +2923,37 @@ export const make = Effect.gen(function* () {
         // this module writes with.
         if (input.action === "delete-branch") return yield* deleteSourceBranch(input);
         if (input.action === "disable-auto-merge") {
-          const result = yield* api({
-            cwd: input.cwd,
-            host: input.host,
-            path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}/cancel_merge_when_pipeline_succeeds`,
-            method: "POST",
-          });
+          const cancel = (endpoint: string) =>
+            api({
+              cwd: input.cwd,
+              host: input.host,
+              path: `projects/${projectPath(input.repository)}/merge_requests/${input.number}/${endpoint}`,
+              method: "POST",
+            });
+          const refused = (reason: string) =>
+            new GitLabMutationRefusedError({
+              command: "glab",
+              cwd: input.cwd,
+              operation: "runMergeRequestAction",
+              reasons: [reason],
+            });
+          const exitedWith =
+            (kind: "not-found" | "command-failed") => (error: GitLabCli.GitLabCliError) =>
+              error._tag === "GitLabCliCommandError" &&
+              isVcsProcessExitError(error.cause) &&
+              error.cause.failureKind === kind;
+          const result = yield* cancel("cancel_auto_merge").pipe(
+            // GitLab before 19.5 has only this endpoint.
+            Effect.catchIf(exitedWith("not-found"), () =>
+              cancel("cancel_merge_when_pipeline_succeeds"),
+            ),
+            Effect.catchIf(exitedWith("command-failed"), () =>
+              Effect.fail(refused("auto-merge is not on, or you may not turn it off")),
+            ),
+          );
+          // The older endpoint answers 201 even when it canceled nothing.
+          const refusal = decodeCancelRefusalJson(result.stdout.trim());
+          if (refusal !== null) return yield* refused(refusal);
           // The other actions run `glab mr`, which prints prose rather than the merge request.
           const decoded = decodeMergeRequestDetailJson(result.stdout.trim());
           if (Result.isFailure(decoded)) return;
