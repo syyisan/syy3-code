@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - the walk reads links through node:fs.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import { agentPathLeadsToForeignShareSync } from "@t3tools/shared/foreignShareLinks";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodePath from "@effect/platform-node/NodePath";
 import { expect, it } from "@effect/vitest";
@@ -13,7 +14,6 @@ import { vi } from "vite-plus/test";
 
 import {
   agentPathLeadsToForeignShare,
-  agentPathLeadsToForeignShareSync,
   findForeignShareLink,
   makeProjectShareCheck,
   projectFileLeadsToForeignShare,

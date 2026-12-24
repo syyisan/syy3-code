@@ -5799,6 +5799,84 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "does not look at a searched path that links onto another share",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const selfInvocation = yield* resolveSelfInvocation();
+        const mockAgentPath = yield* bundledMockAgentPath;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-acp-share-" });
+        const cwd = path.join(root, "project");
+        const link = path.join(cwd, "package.json");
+        yield* fileSystem.makeDirectory(cwd);
+        yield* fileSystem.writeFileString(path.join(root, "shared.json"), "{}");
+        yield* fileSystem.symlink(`/${root}/shared.json`, link);
+        const instanceId = ProviderInstanceId.make("acp-test-search-share");
+        const looksAtLink = Effect.fnUntraced(function* (platform: NodeJS.Platform) {
+          let looked = false;
+          const adapter = yield* makeAcpAdapterV2({
+            instanceId,
+            flavor: {
+              driver: ACP_TEST_DRIVER,
+              capabilities: AcpProviderCapabilitiesV2,
+              makeRuntime: makeMockRuntime({
+                childProcessSpawner,
+                mockAgentPath,
+                environment: { T3_ACP_EMIT_V2_FIDELITY: "1" },
+              }),
+            },
+            selfInvocation,
+          }).pipe(
+            Effect.provideService(HostProcess.Platform, platform),
+            Effect.provideService(
+              FileSystem.FileSystem,
+              FileSystem.FileSystem.of({
+                ...fileSystem,
+                stat: (target) =>
+                  Effect.suspend(() => {
+                    looked ||= target === link;
+                    return fileSystem.stat(target);
+                  }),
+              }),
+            ),
+          );
+          const threadId = ThreadId.make(`thread-acp-search-share-${platform}`);
+          const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd,
+          });
+          const modelSelection = { instanceId, model: "default" } as const;
+          const runtime = yield* adapter.openSession({
+            threadId,
+            providerSessionId: ProviderSessionId.make(`provider-session-search-${platform}`),
+            modelSelection,
+            runtimePolicy,
+          });
+          const providerThread = yield* runtime.ensureThread({
+            threadId,
+            modelSelection,
+            runtimePolicy,
+          });
+          const now = yield* DateTime.now;
+          yield* runtime.startTurn(
+            makeTurnInput({ threadId, providerThread, instanceId, runtimePolicy, now, ordinal: 1 }),
+          );
+          yield* runtime.events.pipe(
+            Stream.takeUntil((event) => event.type === "turn.terminal"),
+            Stream.runDrain,
+          );
+          return looked;
+        }, Effect.scoped);
+
+        assert.isTrue(yield* looksAtLink("linux"));
+        assert.isFalse(yield* looksAtLink("win32"));
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("projects ACP v2 fidelity updates into first-class orchestration items", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
