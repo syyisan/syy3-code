@@ -1049,6 +1049,18 @@ export function useThreadActions() {
       ].join("\n"),
     );
 
+  const requestThreadsUnpinConfirmation = (count: number) =>
+    requestUnpinConfirmation(
+      [
+        m(
+          msg("{count, plural, one {Unpin {count} thread?} other {Unpin {count} threads?}}", {
+            count,
+          }),
+        ),
+        m(msg("This will move these threads out of your pinned section.")),
+      ].join("\n"),
+    );
+
   const confirmAndUnpinThread = async (
     target: ScopedThreadRef,
     confirmation?: ReturnType<typeof requestUnpinConfirmation>,
@@ -1246,6 +1258,7 @@ export function useThreadActions() {
     unpinThread,
     confirmAndUnpinThread,
     requestThreadGroupUnpinConfirmation,
+    requestThreadsUnpinConfirmation,
     reorderPinnedThread,
     reorderActiveThread,
     markThreadUnread,

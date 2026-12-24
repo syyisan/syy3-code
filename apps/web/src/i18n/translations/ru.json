@@ -13870,5 +13870,7 @@
       "v": "v"
     }
   ],
-  "ada62b41d24cfd85": "{count, plural, one {{count}+ файл} few {{count}+ файла} many {{count}+ файлов} other {{count}+ файла}}"
+  "ada62b41d24cfd85": "{count, plural, one {{count}+ файл} few {{count}+ файла} many {{count}+ файлов} other {{count}+ файла}}",
+  "fe099d9be146c2af": "{count, plural, one {Открепить {count} тред?} few {Открепить {count} треда?} many {Открепить {count} тредов?} other {Открепить {count} треда?}}",
+  "53ea14bd731b00dd": "Эти треды будут убраны из раздела закреплённых."
 }
