@@ -4881,6 +4881,66 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "a push stopped before the remote accepts it leaves both sides whole and can be retried",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        yield* runGit(repoDir, ["checkout", "-b", "feature/stopped"]);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "change.txt"), "change\n");
+        // The remote's hook parks the push on two pipes, so the test never waits on time.
+        const reached = NodePath.join(remoteDir, "reached");
+        const release = NodePath.join(remoteDir, "release");
+        NodeChildProcess.execFileSync("mkfifo", [reached, release]);
+        const hook = NodePath.join(remoteDir, "hooks", "pre-receive");
+        NodeFS.mkdirSync(NodePath.dirname(hook), { recursive: true });
+        NodeFS.writeFileSync(
+          hook,
+          `#!/bin/sh\necho reached > "${reached}"\nread _ < "${release}"\nexit 1\n`,
+          { mode: 0o755 },
+        );
+
+        const { manager } = yield* makeManager();
+        const action = yield* Effect.forkChild(
+          runStackedAction(manager, {
+            cwd: repoDir,
+            action: "commit_push",
+            commitMessage: "Stopped work",
+          }),
+        );
+        yield* Effect.promise(() => NodeFS.promises.readFile(reached));
+        yield* Fiber.interrupt(action);
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => NodeFS.openSync(release, "r+")),
+          (fd) => Effect.sync(() => NodeFS.writeSync(fd, "\n")),
+          (fd) => Effect.sync(() => NodeFS.closeSync(fd)),
+        );
+        NodeFS.rmSync(hook);
+
+        const read = (cwd: string, args: ReadonlyArray<string>) =>
+          runGit(cwd, args).pipe(Effect.map((output) => output.stdout.trim()));
+        expect(yield* read(remoteDir, ["--git-dir=.", "branch", "--list"])).toBe("");
+        expect(yield* read(repoDir, ["log", "-1", "--pretty=%s"])).toBe("Stopped work");
+        expect(yield* read(repoDir, ["status", "--porcelain"])).toBe("");
+        expect(yield* read(repoDir, ["branch", "--remotes", "--list"])).toBe("");
+        expect(
+          NodeFS.readdirSync(NodePath.join(repoDir, ".git"), {
+            recursive: true,
+            encoding: "utf8",
+          }).filter((name) => name.endsWith(".lock")),
+        ).toEqual([]);
+
+        const retried = yield* runStackedAction(manager, { cwd: repoDir, action: "push" });
+        expect(retried.push.status).toBe("pushed");
+        expect(yield* read(remoteDir, ["--git-dir=.", "rev-parse", "feature/stopped"])).toBe(
+          yield* read(repoDir, ["rev-parse", "HEAD"]),
+        );
+      }),
+  );
+
   it.effect("changes nothing when the confirmed branch is no longer checked out", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");

@@ -6,7 +6,10 @@ import {
   ThreadId,
   type VcsStatusResult,
 } from "@t3tools/contracts";
-import type { RunVcsStackedActionInput } from "@t3tools/client-runtime/state/vcs";
+import {
+  EMPTY_VCS_ACTION_STATE,
+  type RunVcsStackedActionInput,
+} from "@t3tools/client-runtime/state/vcs";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
@@ -14,6 +17,8 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
+import { appAtomRegistry, AppAtomRegistryProvider } from "~/rpc/atomRegistry";
+import { vcsActionManager } from "~/state/vcs";
 import { CommitDialogDraftsContext, createCommitDialogDrafts } from "./commitDialogDrafts";
 import { GitActionsControl, PublishRepositoryDialog } from "./GitActionsControl";
 
@@ -363,4 +368,38 @@ it("opens a changed file by its exact name in the editor", async () => {
   expect(editor.open.mock.calls).toEqual(
     files.map((path) => [`/repo/${path}`, { exactPath: true }]),
   );
+});
+
+it("offers Cancel only while the running action can be stopped", async () => {
+  commit.status = twoFileStatus;
+  const environmentId = EnvironmentId.make("cancel-test");
+  const state = vcsActionManager.stateAtom({ environmentId, cwd: "/repo" });
+  const cancel = vi.fn();
+  const running = {
+    ...EMPTY_VCS_ACTION_STATE,
+    isRunning: true,
+    operation: "run_change_request",
+    actionId: "push",
+    action: "push",
+    currentLabel: "Pushing...",
+    currentPhaseLabel: "Pushing...",
+  } as const;
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <GitActionsControl
+        threadRef={{ environmentId, threadId: ThreadId.make("test") }}
+        target={{ key: "repo", cwd: "/repo", name: "Repo" }}
+        showChanges={false}
+      />
+    </AppAtomRegistryProvider>,
+  );
+  await act(() => appAtomRegistry.set(state, { ...running, cancel }));
+  const button = page.getByRole("button", { name: "Cancel" });
+  await button.click();
+  expect(cancel).toHaveBeenCalledOnce();
+
+  await act(() => appAtomRegistry.set(state, running));
+  await expect.element(page.getByText("Pushing...")).toBeVisible();
+  await expect.element(button).not.toBeInTheDocument();
+  await act(() => appAtomRegistry.set(state, EMPTY_VCS_ACTION_STATE));
 });
