@@ -75,17 +75,22 @@ export const sweep = Effect.fn("ProviderAutoUpdate.sweep")(function* (
     if (now < release.installAt || release.attempts >= 2) continue;
     if (!(yield* isEligible)) return;
     const finishedAt = next.updateState?.finishedAt;
-    // Counted before it runs: a server that stops mid-install never gets to count it afterwards,
-    // and would try again at every start.
-    yield* sql`
-      UPDATE provider_auto_update_releases
-      SET attempts = ${release.attempts + 1}, install_at = ${now + DAY_MS}
-      WHERE installation = ${installation}`;
+    let counted = false;
+    const countAttempt = Effect.suspend(() => {
+      counted = true;
+      return sql`
+        UPDATE provider_auto_update_releases
+        SET attempts = attempts + 1, install_at = ${now + DAY_MS}
+        WHERE installation = ${installation}`;
+    });
     yield* runner
       .updateProvider({
         provider: next.driver,
         instanceId,
         dropIfBusy: true,
+        // Counted before the installer runs: a server that stops mid-install never gets to count it
+        // afterwards, and would try again at every start.
+        onInstall: countAttempt.pipe(Effect.orDie, Effect.asVoid),
         // Only the release that waited out its day. An installer that names no version before
         // installing is trusted with the one checked here.
         canStart: (version) =>
@@ -97,11 +102,9 @@ export const sweep = Effect.fn("ProviderAutoUpdate.sweep")(function* (
     // A dropped update puts back the state it replaced, so only a finished attempt counts.
     const after = (yield* registry.getProviders).find((p) => p.instanceId === instanceId);
     if (after?.updateState?.finishedAt === finishedAt) {
-      yield* sql`
-        UPDATE provider_auto_update_releases
-        SET attempts = ${release.attempts}, install_at = ${release.installAt}
-        WHERE installation = ${installation}`;
       skippedInstallations.add(installation);
+    } else if (!counted) {
+      yield* countAttempt;
     }
   }
 });

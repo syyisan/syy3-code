@@ -93,6 +93,8 @@ export interface ProviderMaintenanceRunnerShape {
            * work or sessions stay open, and does not restart a service other clients can use.
            */
           readonly dropIfBusy?: boolean | undefined;
+          /** Runs right before the installer starts, so not for an update that ends while waiting. */
+          readonly onInstall?: Effect.Effect<void> | undefined;
         },
   ) => Effect.Effect<ServerProviderUpdatedPayload, ServerProviderUpdateError>;
 }
@@ -587,6 +589,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
         : (target.instanceId ?? defaultInstanceIdForDriver(provider));
     const targetVersion = typeof target === "string" ? undefined : target.targetVersion;
     const canStart = typeof target === "string" ? undefined : target.canStart;
+    const onInstall = (typeof target === "string" ? undefined : target.onInstall) ?? Effect.void;
     const dropIfBusy = typeof target === "string" ? false : target.dropIfBusy === true;
     const capabilities = yield* providerRegistry.getProviderMaintenanceCapabilitiesForInstance(
       instanceId,
@@ -859,6 +862,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                         }
                         yield* providerRegistry.prepareUpdate(sharingInstances);
                         yield* setRunningMessage(`Running ${describeCommand(command)}`);
+                        yield* onInstall;
                         const commandResult = yield* runMaintenanceCommand(
                           command,
                           setRunningMessage,
@@ -886,6 +890,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                 )
               : // A managed install lands beside the runtime that open sessions hold, so nothing drains.
                 setRunningMessage("Installing the latest version").pipe(
+                  Effect.andThen(onInstall),
                   Effect.andThen(managedUpdate!.run(setRunningMessage)),
                   Effect.as(MANAGED_UPDATE_SUCCEEDED),
                 );

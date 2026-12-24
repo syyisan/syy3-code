@@ -755,6 +755,68 @@ describe("providerMaintenanceRunner", () => {
     );
   });
 
+  it.effect("does not count an auto-update that a shutdown ends while it still waits", () => {
+    const installs: string[] = [];
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { registry } = yield* makeRegistry({
+        ...baseNativeCliProvider,
+        versionAdvisory: createProviderVersionAdvisory({
+          driver: NATIVE_CLI_DRIVER,
+          currentVersion: baseNativeCliProvider.version,
+          latestVersion: "1.0.0",
+          maintenanceCapabilities: lifecycleFor(NATIVE_CLI_DRIVER),
+        }),
+      });
+      const draining = yield* Deferred.make<void>();
+      const server = yield* Scope.make();
+      const runner = yield* makeTestRunner({
+        ...registry,
+        setProviderMaintenanceActionState: (input) =>
+          registry
+            .setProviderMaintenanceActionState(input)
+            .pipe(
+              Effect.tap(() =>
+                input.state?.message === "Waiting for running provider work to finish."
+                  ? Deferred.succeed(draining, undefined)
+                  : Effect.void,
+              ),
+            ),
+      }).pipe(Scope.provide(server));
+      const sweep = ProviderAutoUpdate.sweep(Effect.succeed(false)).pipe(
+        Effect.provideService(ProviderRegistry.ProviderRegistry, registry),
+        Effect.provideService(ProviderMaintenanceRunner.ProviderMaintenanceRunner, runner),
+      );
+      yield* sweep;
+      yield* TestClock.adjust("1 day");
+      const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
+      yield* gate
+        .execute(baseNativeCliProvider.instanceId, Effect.never)
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* sweep.pipe(Effect.forkIn(server));
+      yield* Deferred.await(draining);
+      yield* Scope.close(server, Exit.void);
+      assert.deepStrictEqual(installs, []);
+      assert.deepStrictEqual(yield* sql`SELECT attempts FROM provider_auto_update_releases`, [
+        { attempts: 0 },
+      ]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          SqlitePersistence.layerMemory,
+          ServerSettings.ServerSettingsService.layerTest({ autoUpdateProviders: true }),
+          ProviderInstallationGate.layer,
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner((command) => {
+            installs.push(command);
+            return { stdout: "updated" };
+          }),
+        ),
+      ),
+    );
+  });
+
   it.effect("a work lease shows as machine work until it is released", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
