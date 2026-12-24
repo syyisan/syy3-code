@@ -714,6 +714,7 @@
   "a242fe71fb5f579e": "{count} KB",
   "dda5dec2ba19575c": "{count, plural, other {{count}바이트}}",
   "133aaa0f98c2ea49": "‘{name}’이(가) 첨부 파일 한도 {size}을(를) 초과합니다.",
+  "f6b4cb8748f02b59": "''{name}''이(가) 이 연결의 첨부 파일 제한인 {limit} MB를 초과합니다. LAN 또는 Tailscale로 연결하면 최대 {directLimit} GB까지 첨부할 수 있습니다.",
   "e5fd422e445391fc": "업로드에 실패했습니다. 탭하여 다시 시도하세요.",
   "7e19512f1ce2b686": "기기 도구 버전을 아직 확인하지 않았습니다.",
   "7bdc8e41c92e24b7": "기기 허브",

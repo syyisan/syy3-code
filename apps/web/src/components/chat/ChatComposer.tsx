@@ -470,6 +470,7 @@ export interface ChatComposerProps {
   supportsAttachmentUploads: boolean;
   supportsQuestionAttachments: boolean;
   maxFileAttachmentBytes: number | null;
+  indirectUploadRoute: boolean;
   routeKind: "server" | "draft";
   routeThreadRef: ScopedThreadRef;
   draftId: DraftId | null;
@@ -662,6 +663,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     supportsAttachmentUploads,
     supportsQuestionAttachments,
     maxFileAttachmentBytes,
+    indirectUploadRoute,
     routeKind,
     routeThreadRef,
     draftId,
@@ -992,6 +994,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       attachmentUploadsCapabilityKnown,
       supportsAttachmentUploads,
       maxFileAttachmentBytes,
+      indirectUploadRoute,
     },
     m,
   );
@@ -3439,6 +3442,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       attachmentTargetKey,
       attachmentDraftTarget,
       fileStagingLimit,
+      indirectUploadRoute,
       existingAttachmentNames: activeEditingQueuedAttachments?.map(
         ({ attachment }) => attachment.name,
       ),

@@ -714,6 +714,7 @@
   "a242fe71fb5f579e": "{count} KB",
   "dda5dec2ba19575c": "{count, plural, other {{count} 字节}}",
   "133aaa0f98c2ea49": "“{name}”超出了 {size} 的附件大小限制。",
+  "f6b4cb8748f02b59": "“{name}”超过了此连接的 {limit} MB 附件上限。通过局域网或 Tailscale 连接后，可附加最大 {directLimit} GB 的文件。",
   "e5fd422e445391fc": "上传失败。点按以重试。",
   "7e19512f1ce2b686": "尚未检查设备工具版本。",
   "7bdc8e41c92e24b7": "设备中心",

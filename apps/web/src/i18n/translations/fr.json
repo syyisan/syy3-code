@@ -714,6 +714,7 @@
   "a242fe71fb5f579e": "{count} Ko",
   "dda5dec2ba19575c": "{count, plural, one {{count} octet} other {{count} octets}}",
   "133aaa0f98c2ea49": "« {name} » dépasse la limite de {size} par pièce jointe.",
+  "f6b4cb8748f02b59": "« {name} » dépasse la limite de {limit} Mo pour les pièces jointes sur cette connexion. Connectez-vous via le réseau local ou Tailscale pour joindre des fichiers jusqu’à {directLimit} Go.",
   "e5fd422e445391fc": "Échec de l’envoi. Touchez pour réessayer.",
   "7e19512f1ce2b686": "Les versions des outils d’appareil n’ont pas été vérifiées.",
   "7bdc8e41c92e24b7": "Hub d’appareils",

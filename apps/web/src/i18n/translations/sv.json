@@ -714,6 +714,7 @@
   "a242fe71fb5f579e": "{count} kB",
   "dda5dec2ba19575c": "{count, plural, one {{count} byte} other {{count} byte}}",
   "133aaa0f98c2ea49": "”{name}” överskrider gränsen på {size} för bilagor.",
+  "f6b4cb8748f02b59": "”{name}” överskrider gränsen på {limit} MB för bilagor på den här anslutningen. Anslut via LAN eller Tailscale för att bifoga filer upp till {directLimit} GB.",
   "e5fd422e445391fc": "Uppladdningen misslyckades. Tryck för att försöka igen.",
   "7e19512f1ce2b686": "Versionerna av enhetsverktygen har inte kontrollerats.",
   "7bdc8e41c92e24b7": "Enhetshubb",

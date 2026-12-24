@@ -714,6 +714,7 @@
   "a242fe71fb5f579e": "{count} KB",
   "dda5dec2ba19575c": "{count, plural, one {{count} byte} other {{count} bytes}}",
   "133aaa0f98c2ea49": "''{name}'' excede o limite de anexo de {size}.",
+  "f6b4cb8748f02b59": "“{name}” excede o limite de {limit} MB para anexos nesta conexão. Conecte-se por LAN ou Tailscale para anexar arquivos de até {directLimit} GB.",
   "e5fd422e445391fc": "Falha no envio. Toque para tentar novamente.",
   "7e19512f1ce2b686": "As versões das ferramentas de dispositivo não foram verificadas.",
   "7bdc8e41c92e24b7": "Hub de dispositivos",

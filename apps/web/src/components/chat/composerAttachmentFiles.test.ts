@@ -2,7 +2,9 @@ import {
   EnvironmentId,
   getProviderAttachmentLimitError,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  type ServerConfig,
 } from "@t3tools/contracts";
+import { BearerConnectionTarget } from "@t3tools/client-runtime/connection";
 import { describe, expect, it } from "vite-plus/test";
 
 import { isFileAttachment, isImageAttachment } from "../../types";
@@ -11,6 +13,7 @@ import {
   attachmentsToReleaseOnUploadCapabilityLoss,
   classifyComposerAttachmentFile,
   composerFileAttachmentMimeType,
+  environmentFileUploadLimit,
   fileAttachmentCapabilityBlockReason,
   fileAttachmentStagingLimit,
   imagesToAttachBesidePastedText,
@@ -246,6 +249,7 @@ describe("composer attachment files", () => {
         attachmentUploadsCapabilityKnown: false,
         supportsAttachmentUploads: false,
         maxFileAttachmentBytes: null,
+        indirectUploadRoute: false,
       }),
     ).toBe("Waiting for the server before file attachments can send");
   });
@@ -311,6 +315,7 @@ describe("composer attachment files", () => {
         attachmentUploadsCapabilityKnown: true,
         supportsAttachmentUploads: true,
         maxFileAttachmentBytes: 50,
+        indirectUploadRoute: false,
       });
 
     expect(reason(stored)).toBeNull();
@@ -318,5 +323,49 @@ describe("composer attachment files", () => {
     expect(reason({ ...stored, uploadEnvironmentId: EnvironmentId.make("env-2") })).toContain(
       "big.zip",
     );
+  });
+
+  it("takes up to 2 GiB only where the server offers it and the route is direct", () => {
+    const environmentId = EnvironmentId.make("env-1");
+    const GIB = 1024 ** 3;
+    const limit = (maxUploadBytes: number, httpBaseUrl: string) => {
+      const target = new BearerConnectionTarget({
+        environmentId,
+        label: "Desk",
+        connectionId: "desk",
+      });
+      const config = {
+        environment: { capabilities: { fileAttachments: { maxUploadBytes } } },
+      } as unknown as ServerConfig;
+      return environmentFileUploadLimit(config, { target, httpBaseUrl });
+    };
+    const reason = (route: ReturnType<typeof limit>, sizeBytes: number) =>
+      fileAttachmentCapabilityBlockReason({
+        files: [{ name: "disk.img", sizeBytes }],
+        environmentId,
+        attachmentUploadsCapabilityKnown: true,
+        supportsAttachmentUploads: true,
+        ...route,
+      });
+
+    const local = limit(2 * GIB, "http://127.0.0.1:3773/");
+    expect(reason(local, 2 * GIB)).toBeNull();
+    expect(reason(local, 2 * GIB + 1)).toBe("'disk.img' exceeds the 2048 MB attachment limit.");
+
+    const tunnel = limit(2 * GIB, "https://desk.example.com/");
+    expect(reason(tunnel, PROVIDER_SEND_TURN_MAX_FILE_BYTES)).toBeNull();
+    expect(reason(tunnel, GIB)).toBe(
+      "'disk.img' exceeds the 50 MB attachment limit on this connection. Connect over LAN or Tailscale to attach files up to 2 GB.",
+    );
+    // No route would take this one.
+    expect(reason(tunnel, 3 * GIB)).toBe("'disk.img' exceeds the 50 MB attachment limit.");
+
+    // An older server offers the usual cap on any route.
+    const older = limit(PROVIDER_SEND_TURN_MAX_FILE_BYTES, "http://127.0.0.1:3773/");
+    expect(reason(older, GIB)).toBe("'disk.img' exceeds the 50 MB attachment limit.");
+    expect(environmentFileUploadLimit(null, null)).toEqual({
+      maxFileAttachmentBytes: null,
+      indirectUploadRoute: false,
+    });
   });
 });

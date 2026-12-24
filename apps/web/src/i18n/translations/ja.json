@@ -714,6 +714,7 @@
   "a242fe71fb5f579e": "{count} KB",
   "dda5dec2ba19575c": "{count, plural, other {{count} バイト}}",
   "133aaa0f98c2ea49": "「{name}」は添付ファイルの上限 {size} を超えています。",
+  "f6b4cb8748f02b59": "「{name}」は、この接続での添付の上限 {limit} MB を超えています。LAN か Tailscale で直接つなぐと、{directLimit} GB まで添付できます。",
   "e5fd422e445391fc": "アップロードに失敗しました。タップして再試行してください。",
   "7e19512f1ce2b686": "デバイスツールのバージョンはまだ確認されていません。",
   "7bdc8e41c92e24b7": "デバイスハブ",

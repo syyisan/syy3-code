@@ -714,6 +714,7 @@
   "a242fe71fb5f579e": "{count} KB",
   "dda5dec2ba19575c": "{count, plural, one {{count} byte} other {{count} bytes}}",
   "133aaa0f98c2ea49": "''{name}'' exceeds the {size} attachment limit.",
+  "f6b4cb8748f02b59": "''{name}'' exceeds the {limit} MB attachment limit on this connection. Connect over LAN or Tailscale to attach files up to {directLimit} GB.",
   "e5fd422e445391fc": "Upload failed. Tap to retry.",
   "7e19512f1ce2b686": "Device tool versions have not been checked.",
   "7bdc8e41c92e24b7": "Device hub",
