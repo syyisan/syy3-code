@@ -3407,6 +3407,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     Effect.orElseSucceed(() => null),
   );
 
+  // A stopped push may have landed without updating the local tracking ref, so the next status
+  // read must fetch again rather than reuse the fetch made just before the push.
+  const forgetStatusFetches = Effect.fn("GitVcsDriver.forgetStatusFetches")(function* (
+    cwd: string,
+  ) {
+    const gitCommonDir = yield* resolveGitCommonDir(cwd);
+    for (const key of yield* Cache.keys(statusRemoteRefreshCache)) {
+      if (key.gitCommonDir === gitCommonDir) yield* Cache.invalidate(statusRemoteRefreshCache, key);
+    }
+  });
+
   // Returns the upstream remote name it read, or undefined when it did not read one.
   const refreshStatusUpstreamIfStale = Effect.fn("refreshStatusUpstreamIfStale")(function* (
     cwd: string,
@@ -10881,7 +10892,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     pushHooks,
     resolvePushTarget,
     pushCurrentBranch: Effect.fnUntraced(function* (cwd, fallbackBranch, options) {
-      return yield* withListRefsInvalidation(cwd, pushCurrentBranch(cwd, fallbackBranch, options));
+      return yield* withListRefsInvalidation(
+        cwd,
+        pushCurrentBranch(cwd, fallbackBranch, options).pipe(
+          Effect.onInterrupt(() => forgetStatusFetches(cwd).pipe(Effect.ignore)),
+        ),
+      );
     }),
     pullCurrentBranch: Effect.fnUntraced(function* (cwd, options) {
       return yield* withListRefsInvalidation(
