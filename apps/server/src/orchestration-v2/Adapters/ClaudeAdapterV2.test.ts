@@ -32121,6 +32121,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     it.effect("tracks a /goal through unmet checks until Claude stops on its own", () =>
       Effect.gen(function* () {
         const harness = yield* makeWakeHarness;
+        const startedAt = DateTime.formatIso(yield* DateTime.now);
         const condition = "all tests pass";
         yield* harness.runtime.startTurn(
           makeClaudeTestTurnInput({
@@ -32145,10 +32146,11 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.equal(terminal.status, "completed");
         assert.deepEqual(stopHookEffects(harness.events), []);
         assert.deepEqual(goalStatuses(harness.events), [
-          { objective: condition, status: "active", checks: 0 },
+          { objective: condition, status: "active", startedAt, checks: 0 },
           {
             objective: condition,
             status: "active",
+            startedAt,
             checks: 1,
             lastCheck: "One test still fails.",
           },
@@ -32328,6 +32330,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           assert.deepEqual(goalStatuses(harness.events).at(-1), {
             objective: condition,
             status: "active",
+            startedAt: DateTime.formatIso(now),
             checks: 0,
           });
 

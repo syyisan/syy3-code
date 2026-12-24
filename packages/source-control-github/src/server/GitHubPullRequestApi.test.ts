@@ -1719,13 +1719,19 @@ layer("GitHubPullRequestApi.layer", (it) => {
       const gh = { token: "personal", source: "gh" } as const;
       const retried = yield* listUnreadableRepository(app, gh);
       expect(retried.error.accessHint).toContain("gh login");
-      expect(retried.sentWith).toEqual(["Bearer app", "Bearer app", "Bearer personal"]);
+      // The search, the check that search covers the repository, then its own listing.
+      expect(retried.sentWith).toEqual([
+        "Bearer app",
+        "Bearer app",
+        "Bearer app",
+        "Bearer personal",
+      ]);
 
       // With no gh login when the app is refused, the app made the last request; a login that
       // turns up afterwards is not named.
       const appOnly = yield* listUnreadableRepository(app, undefined, gh);
       assert.isUndefined(appOnly.error.accessHint);
-      expect(appOnly.sentWith).toEqual(["Bearer app", "Bearer app"]);
+      expect(appOnly.sentWith).toEqual(["Bearer app", "Bearer app", "Bearer app"]);
     }),
   );
 
@@ -2406,6 +2412,27 @@ layer("GitHubPullRequestApi.layer", (it) => {
 
       assert.strictEqual(batch.items.length, 0);
       assert.strictEqual(mockedExecute.mock.calls.length, 1);
+    }),
+  );
+
+  it.effect("does not walk the listing of a repository search covers", () =>
+    Effect.gen(function* () {
+      mockedExecute.mockReturnValueOnce(Effect.succeed(emptySearch()));
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+      const batch = yield* cli.listPullRequests({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        state: "open",
+        involvement: "authored",
+        viewer: "bilal",
+        limit: 10,
+        searchCovers: Effect.succeed(true),
+      });
+
+      expect(batch).toEqual({ items: [], truncated: false, continues: true });
+      expect(mockedExecute).toHaveBeenCalledTimes(1);
     }),
   );
 

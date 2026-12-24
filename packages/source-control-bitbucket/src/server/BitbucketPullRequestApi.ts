@@ -37,6 +37,7 @@ import {
   decodePullRequestPageJson,
   decodeRepositoryPermissionJson,
   decodeStatusesJson,
+  decodeViewerAccountJson,
   decodeViewerJson,
   decodeWorkspaceMembersJson,
   type BitbucketDiffStat,
@@ -146,8 +147,8 @@ export class BitbucketPullRequestApi extends Context.Service<
       readonly limit: number;
       readonly query?: string | undefined;
       readonly cursor?: ProviderListCursor | undefined;
-      /** Matched against the login a row shows, which is the nickname or else the display name. */
-      readonly author?: string | undefined;
+      /** Narrows to pull requests the signed-in account wrote or is a reviewer on. */
+      readonly viewerAs?: "author" | "reviewer" | undefined;
       readonly draft?: boolean | undefined;
     }) => Effect.Effect<BitbucketPullRequestBatch, BitbucketPullRequestApiError>;
 
@@ -315,9 +316,10 @@ function searchFilter(query: string): string {
   return `(title ~ "${literal}" OR description ~ "${literal}")`;
 }
 
-function authorFilter(login: string): string {
-  const literal = filterLiteral(login);
-  return `(author.nickname = "${literal}" OR author.display_name = "${literal}")`;
+// Bitbucket cannot filter on `display_name`, and `nickname` matches only the signed-in account.
+function viewerFilter(role: "author" | "reviewer", account: string): string {
+  const field = account.startsWith("{") ? "uuid" : "account_id";
+  return `${role === "author" ? "author" : "reviewers"}.${field} = "${filterLiteral(account)}"`;
 }
 
 /**
@@ -536,46 +538,56 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const readViewer = (decode: typeof decodeViewerJson) =>
+    Effect.suspend(() => bitbucket.request({ method: "GET", url: "/user" })).pipe(
+      Effect.flatMap((response): Effect.Effect<string, BitbucketPullRequestApiError> => {
+        const decoded = decode(response.body);
+        if (!Result.isSuccess(decoded)) {
+          return Effect.fail(
+            new BitbucketPullRequestReadError({ operation: "getViewer", cause: decoded.failure }),
+          );
+        }
+        return decoded.success === null
+          ? Effect.fail(new BitbucketViewerUnavailableError())
+          : Effect.succeed(decoded.success);
+      }),
+    );
+  const viewer = readViewer(decodeViewerJson);
+  const viewerAccount = readViewer(decodeViewerAccountJson);
+
   return BitbucketPullRequestApi.of({
     getViewer: Effect.fn("BitbucketPullRequestApi.getViewer")(function () {
-      return bitbucket.request({ method: "GET", url: "/user" }).pipe(
-        Effect.flatMap((response): Effect.Effect<string, BitbucketPullRequestApiError> => {
-          const decoded = decodeViewerJson(response.body);
-          if (!Result.isSuccess(decoded)) {
-            return Effect.fail(
-              new BitbucketPullRequestReadError({ operation: "getViewer", cause: decoded.failure }),
-            );
-          }
-          return decoded.success === null
-            ? Effect.fail(new BitbucketViewerUnavailableError())
-            : Effect.succeed(decoded.success);
-        }),
-      );
+      return viewer;
     }),
 
     listPullRequests: Effect.fn("BitbucketPullRequestApi.listPullRequests")(function (input) {
-      return withRepository(input.repository, (path) => {
-        const search = input.query?.trim() ?? "";
-        // Exclude already-sent IDs in the boundary millisecond before applying the page limit.
-        const predicates = [
-          ...(search.length === 0 ? [] : [searchFilter(search)]),
-          ...(input.author === undefined ? [] : [authorFilter(input.author)]),
-          ...(input.draft === undefined ? [] : [`draft = ${input.draft}`]),
-          ...(input.cursor === undefined ? [] : [updatedBeforeFilter(input.cursor.updatedBefore)]),
-          ...(input.cursor?.seenAt ?? []).map((number) => `id != ${number}`),
-        ];
-        return listPage({
-          // Listings omit reviewers needed by `viewerReviewRequested`.
-          url: `${path}/pullrequests?${stateParams(input.state)
-            .map((state) => `state=${state}`)
-            .join("&")}&pagelen=${MAX_PAGE_SIZE}&sort=-updated_on&fields=%2Bvalues.reviewers${
-            predicates.length === 0 ? "" : `&q=${encodeURIComponent(predicates.join(" AND "))}`
-          }`,
-          limit: input.limit,
-          page: 1,
-          collected: [],
-        });
-      });
+      return withRepository(input.repository, (path) =>
+        Effect.gen(function* () {
+          const viewerAs = input.viewerAs;
+          const search = input.query?.trim() ?? "";
+          // Exclude already-sent IDs in the boundary millisecond before applying the page limit.
+          const predicates = [
+            ...(viewerAs === undefined ? [] : [viewerFilter(viewerAs, yield* viewerAccount)]),
+            ...(search.length === 0 ? [] : [searchFilter(search)]),
+            ...(input.draft === undefined ? [] : [`draft = ${input.draft}`]),
+            ...(input.cursor === undefined
+              ? []
+              : [updatedBeforeFilter(input.cursor.updatedBefore)]),
+            ...(input.cursor?.seenAt ?? []).map((number) => `id != ${number}`),
+          ];
+          return yield* listPage({
+            // Listings omit reviewers needed by `viewerReviewRequested`.
+            url: `${path}/pullrequests?${stateParams(input.state)
+              .map((state) => `state=${state}`)
+              .join("&")}&pagelen=${MAX_PAGE_SIZE}&sort=-updated_on&fields=%2Bvalues.reviewers${
+              predicates.length === 0 ? "" : `&q=${encodeURIComponent(predicates.join(" AND "))}`
+            }`,
+            limit: input.limit,
+            page: 1,
+            collected: [],
+          });
+        }),
+      );
     }),
 
     getPullRequest: Effect.fn("BitbucketPullRequestApi.getPullRequest")(function (input) {

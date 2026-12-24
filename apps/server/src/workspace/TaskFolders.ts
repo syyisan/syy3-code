@@ -75,6 +75,8 @@ import { withWorkspaceLease } from "./workspaceLease.ts";
 // to leave Git's server-wide process slots to running threads.
 const REPOSITORY_CONCURRENCY = 4;
 const LAYOUT_COMMAND_TIMEOUT_MS = 600_000;
+/** `git worktree remove` skips pnpm junctions on Windows, leaving these behind without a checkout. */
+export const LEFTOVER_WORKTREE_ENTRIES: ReadonlySet<string> = new Set(["node_modules", ".next"]);
 
 /** What a new task folder will hold, decided before anything is created. */
 export interface TaskFolderPlan {
@@ -513,6 +515,13 @@ const make = Effect.gen(function* () {
       (yield* fileSystem.readDirectory(target).pipe(Effect.orElseSucceed(() => [""]))).length > 0
     );
   });
+  // An unreadable folder counts as holding files.
+  const holdsFiles = (folder: string) =>
+    fileSystem.readDirectory(folder).pipe(
+      Effect.map((names) => names.some((name) => !LEFTOVER_WORKTREE_ENTRIES.has(name))),
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+      Effect.orElseSucceed(() => true),
+    );
   const trackedFolders = (project: {
     readonly workspaceRoot: string;
     readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
@@ -2331,40 +2340,65 @@ const make = Effect.gen(function* () {
     recreate,
   }) {
     const restoreFailed = fail("create", "Could not restore the worktrees");
-    // A project that lays its own folder out rebuilds it; whatever is still missing after that
-    // comes back as a plain checkout below.
-    const config = yield* projectFile(taskFolder.projectRoot);
-    // A package manager may replace an excluded dependency's worktree with its own clone. The
-    // thread resumes without it instead of refusing the clone, unless the project tracks it by hand.
-    const ignored = (config?.ignoreRepositories ?? []).map((entry) =>
-      path.resolve(taskFolder.projectRoot, entry),
+    const unlinked = yield* Effect.filter(taskFolder.repositories, (repository) =>
+      linkedGitDir(repository).pipe(Effect.map((gitDir) => gitDir === null)),
     );
-    const cloned = yield* Effect.filter(taskFolder.repositories, (repository) =>
-      ignored.some((root) => isWithinRoot(path, repository.repositoryPath, root)) &&
-      isWithinRoot(path, repository.repositoryPath, taskFolder.projectRoot) &&
-      isWithinRoot(path, repository.worktreePath, taskFolder.projectPath)
-        ? fileSystem.lstat(path.join(repository.worktreePath, ".git")).pipe(
+    // A found repository can be deleted from the project, or a package manager can replace its
+    // worktree with a clone. The thread resumes without it, unless the project tracks it by hand.
+    const orphaned = new Set<TaskFolderRepository>();
+    const dead = yield* Effect.filter(
+      unlinked,
+      Effect.fnUntraced(function* (repository) {
+        if (
+          !isWithinRoot(path, repository.repositoryPath, taskFolder.projectRoot) ||
+          !isWithinRoot(path, repository.worktreePath, taskFolder.projectPath)
+        )
+          return false;
+        const sourceExists = yield* fileSystem
+          .exists(path.join(repository.repositoryPath, ".git"))
+          .pipe(Effect.orElseSucceed(() => true));
+        // With the whole project gone, as on an unplugged drive, nothing says this one was deleted.
+        if (
+          !sourceExists &&
+          !(yield* taskFolder.projectIsWorktree
+            ? isRepository(taskFolder.projectRoot)
+            : exists(taskFolder.projectRoot))
+        )
+          return false;
+        const cloned =
+          (yield* fileSystem.lstat(path.join(repository.worktreePath, ".git")).pipe(
             Effect.map((stat) => stat.type === "Directory"),
             Effect.orElseSucceed(() => false),
-          )
-        : Effect.succeed(false),
+          )) && (yield* isRepository(repository.worktreePath));
+        if (sourceExists || cloned) return cloned;
+        if (yield* holdsFiles(repository.worktreePath)) orphaned.add(repository);
+        return true;
+      }),
     );
     let repositories = taskFolder.repositories;
-    if (cloned.length > 0) {
+    if (dead.length > 0) {
       const project = yield* readProject("create", taskFolder.projectId);
       const explicit = new Set(
         project.trackedFolders
           .filter((folder) => !folder.discovered)
           .map((folder) => path.resolve(folder.path)),
       );
-      const stale = cloned.filter(
-        (repository) => !explicit.has(path.resolve(repository.repositoryPath)),
+      for (const repository of orphaned) {
+        if (explicit.has(path.resolve(repository.repositoryPath))) orphaned.delete(repository);
+      }
+      // What the thread left in an orphaned worktree exists nowhere else, and only the record
+      // keeps storage cleanup and file rewinds of the folder around it away from those files.
+      const stale = dead.filter(
+        (repository) =>
+          !orphaned.has(repository) && !explicit.has(path.resolve(repository.repositoryPath)),
       );
       if (stale.length > 0) {
         repositories = repositories.filter((repository) => !stale.includes(repository));
         yield* store.put({ ...taskFolder, repositories });
       }
     }
+    // A project that lays its own folder out rebuilds it; whatever is still missing after that
+    // comes back as a plain checkout below.
     const present = yield* Effect.forEach(
       [taskFolder.projectPath, ...repositories.map((entry) => entry.worktreePath)],
       exists,
@@ -2387,7 +2421,9 @@ const make = Effect.gen(function* () {
         taskFolder,
         branch,
         undefined,
-        repositories.map((repository) => repository.repositoryPath),
+        repositories
+          .filter((repository) => !orphaned.has(repository))
+          .map((repository) => repository.repositoryPath),
       ).pipe(Effect.ignoreCause({ log: true }));
     }
     const recreateMissing = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
@@ -2421,9 +2457,14 @@ const make = Effect.gen(function* () {
         ...repositories.map((repository) => repository.repositoryPath),
       ]).pipe(Effect.mapError(restoreFailed));
     }
-    for (const repository of repositories.toSorted(
-      (left, right) => depth(left.worktreePath) - depth(right.worktreePath),
-    )) {
+    // Only a layout command can have changed the worktrees found linked above.
+    const unchecked =
+      layout === null
+        ? repositories.filter((repository) => unlinked.includes(repository))
+        : repositories;
+    for (const repository of unchecked
+      .filter((entry) => !orphaned.has(entry))
+      .toSorted((left, right) => depth(left.worktreePath) - depth(right.worktreePath))) {
       yield* recreateMissing(repository);
     }
   });

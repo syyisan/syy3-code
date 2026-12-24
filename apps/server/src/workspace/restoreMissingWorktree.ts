@@ -55,9 +55,6 @@ class WorktreeRecreateNoBaseError extends Schema.TaggedError<WorktreeRecreateNoB
   }
 }
 
-// `git worktree remove` skips pnpm junctions on Windows, leaving these behind without a checkout.
-const LEFTOVER_WORKTREE_ENTRIES = new Set(["node_modules", ".next"]);
-
 // A stopped turn can interrupt recovery after `git worktree add` and before the submodules are in.
 // Kept in the worktree's Git admin folder: it outlasts a restart and leaves with the worktree.
 const PENDING_SUBMODULES_MARK = "t3-submodules-pending";
@@ -88,7 +85,7 @@ const isLeftoverWorktreeFolder = (
         : fileSystem.readDirectory(worktreePath).pipe(
             Effect.flatMap((entries) =>
               Effect.forEach(entries, (entry) =>
-                LEFTOVER_WORKTREE_ENTRIES.has(entry)
+                TaskFolders.LEFTOVER_WORKTREE_ENTRIES.has(entry)
                   ? fileSystem
                       .stat(path.join(worktreePath, entry))
                       .pipe(Effect.map((info) => info.type === "Directory"))
