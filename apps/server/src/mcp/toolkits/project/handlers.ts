@@ -88,6 +88,7 @@ function worktreeCheckHint(
     | ThreadLaunch.ThreadLaunchBranchExistsError
     | ThreadLaunch.ThreadLaunchBranchConflictError
     | ThreadLaunch.ThreadLaunchNotRepositoryError
+    | ThreadLaunch.ThreadLaunchNestedRepositoriesError
     | TaskFolderError,
   strategy: { readonly startFromOrigin?: boolean | undefined },
   delegated: boolean,
@@ -95,6 +96,10 @@ function worktreeCheckHint(
   // The agent that reads these called delegate_task, which has no base or strategy to change.
   if (delegated && error._tag === "ThreadLaunchNotRepositoryError")
     return "Omit isolation, or pass the target.projectId of a Git repository there.";
+  if (error._tag === "ThreadLaunchNestedRepositoriesError")
+    return "Omit isolation, or use t3_thread_launch with environmentId and a worktree workspaceStrategy to accept that.";
+  if (delegated && error._tag === "ThreadLaunchBaseRefError" && error.fetchTimedOut === true)
+    return "A remote there did not answer, so it may already have this commit, which is the calling thread's current one. Retry, or use t3_thread_launch with environmentId and a base that exists there.";
   if (delegated && error._tag === "ThreadLaunchBaseRefError")
     return "It is the calling thread's current commit, and fetching that project's remotes did not bring it. Push it to a branch there and retry, or use t3_thread_launch with environmentId and a base that exists there.";
   if (error._tag === "TaskFolderError")

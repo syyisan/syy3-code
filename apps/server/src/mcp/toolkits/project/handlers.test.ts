@@ -1804,7 +1804,7 @@ it.effect(
       const launchFrom = Effect.fn("test.launchFrom")(function* (options: {
         readonly linked: boolean;
         readonly delegated: boolean;
-        readonly refusal?: "commit" | "repository";
+        readonly refusal?: "commit" | "timeout" | "repository" | "nested";
       }) {
         const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
         const exact: Array<boolean | undefined> = [];
@@ -1816,11 +1816,18 @@ it.effect(
           checkWorktreeBase: ({ projectId, exactCommit }) =>
             Effect.gen(function* () {
               exact.push(exactCommit);
-              if (options.refusal === "commit")
+              if (options.refusal === "commit" || options.refusal === "timeout")
                 return yield* new ThreadLaunch.ThreadLaunchBaseRefError({
                   ...refused,
                   projectId,
                   baseRef: commit,
+                  fetchTimedOut: options.refusal === "timeout",
+                });
+              if (options.refusal === "nested")
+                return yield* new ThreadLaunch.ThreadLaunchNestedRepositoriesError({
+                  ...refused,
+                  projectId,
+                  repositoryCount: 2,
                 });
               if (options.refusal === "repository")
                 return yield* new ThreadLaunch.ThreadLaunchNotRepositoryError({
@@ -1872,6 +1879,15 @@ it.effect(
       expect(missing.result).toMatchObject({
         code: "invalid_request",
         message: expect.stringMatching(/No thread was created\. .*Push it/),
+      });
+      const timedOut = yield* launchFrom({ linked: true, delegated: true, refusal: "timeout" });
+      expect(timedOut.launched).toEqual([]);
+      expect(timedOut.result).toMatchObject({ message: expect.stringContaining("Retry") });
+      expect(timedOut.result).toMatchObject({ message: expect.not.stringContaining("Push") });
+      const nested = yield* launchFrom({ linked: true, delegated: true, refusal: "nested" });
+      expect(nested.launched).toEqual([]);
+      expect(nested.result).toMatchObject({
+        message: expect.stringMatching(/other Git repositories .*Omit isolation/),
       });
       const plain = yield* launchFrom({ linked: true, delegated: true, refusal: "repository" });
       expect(plain.launched).toEqual([]);

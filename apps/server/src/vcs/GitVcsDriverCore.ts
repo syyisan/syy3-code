@@ -10612,23 +10612,34 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const ensureCommit: GitVcsDriver.GitVcsDriver["Service"]["ensureCommit"] = Effect.fn(
     "GitVcsDriver.ensureCommit",
-  )(function* ({ cwd, commitSha }) {
+  )(function* ({ cwd, commitSha, timeout }) {
+    // A partial clone would otherwise fetch the id itself, which can be on no branch at all.
     const present = executeGit(
       "GitVcsDriver.ensureCommit",
       cwd,
       ["rev-parse", "--verify", "--quiet", "--end-of-options", `${commitSha}^{commit}`],
-      { allowNonZeroExit: true },
+      { allowNonZeroExit: true, env: { GIT_NO_LAZY_FETCH: "1" } },
     ).pipe(Effect.map((result) => result.exitCode === 0));
-    if (yield* present) return true;
+    if (yield* present) return "present";
     const remoteNames = (yield* listRemoteNames(cwd)).toSorted(
       (left, right) => Number(right === "origin") - Number(left === "origin"),
     );
+    const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(timeout);
     // Branches only: a host can serve any commit id, even one from a stranger's fork.
-    for (const remoteName of remoteNames) {
-      yield* fetchRemote({ cwd, remoteName }).pipe(Effect.ignore);
-      if (yield* present) return true;
-    }
-    return false;
+    const fetchUntilPresent = Effect.gen(function* () {
+      let timedOut = false;
+      for (const [index, remoteName] of remoteNames.entries()) {
+        const left = deadline - (yield* Clock.currentTimeMillis);
+        const fetched = yield* fetchRemote({ cwd, remoteName }).pipe(
+          Effect.ignore,
+          Effect.timeoutOption(Math.max(0, left) / (remoteNames.length - index)),
+        );
+        if (Option.isNone(fetched)) timedOut = true;
+        if (yield* present) return "present" as const;
+      }
+      return timedOut ? ("timed-out" as const) : ("missing" as const);
+    });
+    return yield* withListRefsInvalidation(cwd, fetchUntilPresent);
   });
 
   const fetchWorktreeBaseCommit: GitVcsDriver.GitVcsDriver["Service"]["fetchWorktreeBaseCommit"] =

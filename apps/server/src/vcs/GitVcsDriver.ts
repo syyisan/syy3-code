@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import type * as Duration from "effect/Duration";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
@@ -583,12 +584,14 @@ export class GitVcsDriver extends Context.Service<
     /**
      * Whether `commitSha` is in the repository, fetching the configured remotes' branches when
      * it is not. Never prompts, moves no local branch, and reads an unreachable remote as not
-     * having it.
+     * having it. `timeout` is shared by the remotes, so one that hangs leaves time for the rest;
+     * `timed-out` means one that ran out of it could still have the commit.
      */
     readonly ensureCommit: (input: {
       readonly cwd: string;
       readonly commitSha: string;
-    }) => Effect.Effect<boolean, GitCommandError>;
+      readonly timeout: Duration.Duration;
+    }) => Effect.Effect<"present" | "missing" | "timed-out", GitCommandError>;
     readonly resolveCommit: (
       input: GitResolveCommitInput,
     ) => Effect.Effect<GitResolveCommitResult, GitCommandError>;

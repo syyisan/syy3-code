@@ -677,3 +677,48 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
       }).pipe(Effect.scoped),
   );
 });
+
+it.effect("reads a commit a partial clone lacks as missing only when asked not to fetch it", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const workflow = yield* GitWorkflowService.GitWorkflowService;
+    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-partial-clone-" });
+    const [source, remote, cwd] = ["source", "remote", "clone"].map((name) =>
+      path.join(root, name),
+    ) as [string, string, string];
+    const git = (at: string, ...args: ReadonlyArray<string>) =>
+      driver
+        .execute({ operation: "test.git", cwd: at, args })
+        .pipe(Effect.map((result) => result.stdout.trim()));
+    const commit = ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m"];
+    yield* git(root, "init", "-b", "main", source);
+    yield* git(root, "init", "--bare", "-b", "main", remote);
+    yield* git(
+      root,
+      "config",
+      "--file",
+      path.join(remote, "config"),
+      "uploadpack.allowFilter",
+      "true",
+    );
+    yield* git(
+      root,
+      "config",
+      "--file",
+      path.join(remote, "config"),
+      "uploadpack.allowAnySHA1InWant",
+      "true",
+    );
+    yield* git(source, ...commit, "one");
+    yield* git(source, "push", remote, "main");
+    yield* git(root, "clone", "--filter=blob:none", (yield* path.toFileUrl(remote)).href, cwd);
+    yield* git(source, ...commit, "from a fork");
+    yield* git(source, "push", remote, "HEAD:refs/pull/1/head");
+    const refName = yield* git(source, "rev-parse", "HEAD");
+
+    assert.isFalse(yield* workflow.hasCommit({ cwd, refName, localOnly: true }));
+    assert.isTrue(yield* workflow.hasCommit({ cwd, refName }));
+  }).pipe(Effect.scoped, Effect.provide(layerGitWorkflow(Layer.empty))),
+);

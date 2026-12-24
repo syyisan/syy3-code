@@ -51,6 +51,8 @@ export class GitWorkflowService extends Context.Service<
     readonly hasCommit: (input: {
       readonly cwd: string;
       readonly refName: string;
+      /** Reads a commit a partial clone does not hold as missing, instead of fetching it. */
+      readonly localOnly?: boolean;
     }) => Effect.Effect<boolean, GitCommandError>;
     readonly hasRefNamed: (input: {
       readonly cwd: string;
@@ -362,6 +364,7 @@ export const make = Effect.gen(function* () {
             cwd: input.cwd,
             args: ["rev-parse", "--verify", `${input.refName}^{commit}`],
             allowNonZeroExit: true,
+            ...(input.localOnly === true ? { env: { GIT_NO_LAZY_FETCH: "1" } } : {}),
           }),
         ),
         Effect.map((result) => result.exitCode === 0),

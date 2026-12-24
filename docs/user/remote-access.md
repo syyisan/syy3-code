@@ -556,7 +556,10 @@ each. A worktree starts from the commit this thread's checkout is on, so that
 machine must have the commit or be able to fetch it: push it to a branch of one
 of that project's remotes first. If it cannot get the commit, or runs a version
 of syy3code from before this, no task starts and the agent is told why.
-Uncommitted changes stay here. The worktree is made and cleaned up by that
+Uncommitted changes stay here. A project there that holds other Git repositories
+inside it cannot give a task a worktree this way, because those would start from
+their own default branches; the agent is told to share the checkout or start a
+worktree thread instead. The worktree is made and cleaned up by that
 machine's own settings, as for a subagent there.
 
 ### Read a linked machine's threads

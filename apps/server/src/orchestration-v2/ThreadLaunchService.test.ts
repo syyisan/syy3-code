@@ -5244,13 +5244,17 @@ it.effect("starts a worktree from another machine's commit once it has been fetc
   Effect.gen(function* () {
     const asked: Array<string> = [];
     const harness = makeHarness({
-      hasCommit: ({ refName }) => Effect.succeed(refName === "HEAD" || asked.length > 0),
+      hasCommit: ({ refName, localOnly }) => {
+        // A partial clone would fetch any other commit asked for.
+        assert.isTrue(refName === "HEAD" || localOnly);
+        return Effect.succeed(refName === "HEAD" || asked.length > 0);
+      },
       git: {
         hasRefNamed: () => Effect.succeed(false),
         ensureCommit: ({ cwd, commitSha }) =>
           Effect.sync(() => {
             asked.push(`${cwd} ${commitSha}`);
-            return true;
+            return "present";
           }),
       },
     });
@@ -5271,38 +5275,82 @@ it.effect("starts a worktree from another machine's commit once it has been fetc
   }),
 );
 
+const taskFolderPlan = (input: {
+  readonly projectIsRepository: boolean;
+  readonly nested: number;
+  readonly selected: number;
+}) => {
+  const paths = Array.from({ length: input.nested }, (_, index) => `/repo/app${index}`);
+  return {
+    projectId,
+    projectRoot: project.workspaceRoot,
+    projectIsRepository: input.projectIsRepository,
+    anchor: project.workspaceRoot,
+    repositories: paths.slice(0, input.selected).map((path) => ({ path, name: path })),
+    trackedRepositories: paths,
+    laysOutFolder: false,
+  };
+};
+
 it.effect.each([
   { name: "no remote has it", baseRef: elsewhereCommit, tag: "ThreadLaunchBaseRefError" },
   {
-    name: "fetching it never ends",
+    name: "fetching it timed out",
     baseRef: elsewhereCommit,
-    ensure: Effect.never,
+    ensure: "timed-out",
     tag: "ThreadLaunchBaseRefError",
+    message: "timed out",
   },
   // Resolves here, to a commit the other machine never named.
   { name: "it is a name", baseRef: "HEAD", tag: "ThreadLaunchBaseRefError" },
   {
     name: "the project is Scratch",
     baseRef: elsewhereCommit,
-    ensure: Effect.succeed(true),
+    ensure: "present",
     scratch: true,
     tag: "ThreadLaunchNotRepositoryError",
   },
   {
     name: "the project is a plain folder of repositories",
     baseRef: elsewhereCommit,
-    ensure: Effect.succeed(true),
-    plainFolder: true,
+    ensure: "present",
+    plan: { projectIsRepository: false, nested: 1, selected: 1 },
     tag: "ThreadLaunchNotRepositoryError",
   },
-])("refuses a worktree from another machine's commit when $name", (testCase) =>
+  {
+    name: "the project holds another repository",
+    baseRef: elsewhereCommit,
+    ensure: "present",
+    plan: { projectIsRepository: true, nested: 1, selected: 1 },
+    tag: "ThreadLaunchNestedRepositoriesError",
+  },
+  {
+    name: "the project holds more repositories than a worktree takes",
+    baseRef: elsewhereCommit,
+    ensure: "present",
+    plan: { projectIsRepository: true, nested: 9, selected: 0 },
+    tag: "ThreadLaunchNestedRepositoriesError",
+  },
+] as ReadonlyArray<{
+  readonly name: string;
+  readonly baseRef: string;
+  readonly ensure?: "present" | "timed-out";
+  readonly scratch?: boolean;
+  readonly plan?: {
+    readonly projectIsRepository: boolean;
+    readonly nested: number;
+    readonly selected: number;
+  };
+  readonly tag: string;
+  readonly message?: string;
+}>)("refuses a worktree from another machine's commit when $name", (testCase) =>
   Effect.gen(function* () {
     const harness = makeHarness({
       hasCommit: ({ refName }) => Effect.succeed(refName === "HEAD"),
       git: {
         // The default branch must not stand in for the missing commit.
         hasRefNamed: () => Effect.succeed(true),
-        ensureCommit: () => testCase.ensure ?? Effect.succeed(false),
+        ensureCommit: () => Effect.succeed(testCase.ensure ?? "missing"),
       },
       managedFolders: Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
         namedProjectsRoot: "/projects",
@@ -5310,34 +5358,91 @@ it.effect.each([
       }),
       taskFolders: Layer.mock(TaskFolders.TaskFolders)({
         plan: () =>
-          Effect.succeed(
-            testCase.plainFolder === true
-              ? {
-                  projectId,
-                  projectRoot: project.workspaceRoot,
-                  projectIsRepository: false,
-                  anchor: project.workspaceRoot,
-                  repositories: [{ path: "/repo/app", name: "app" }],
-                  trackedRepositories: ["/repo/app"],
-                  laysOutFolder: false,
-                }
-              : null,
-          ),
+          Effect.succeed(testCase.plan !== undefined ? taskFolderPlan(testCase.plan) : null),
       }),
     });
     yield* Effect.gen(function* () {
       const launches = yield* ThreadLaunch.ThreadLaunchService;
-      const checking = yield* launches
+      const error = yield* launches
         .checkWorktreeBase({
           projectId,
           workspaceStrategy: { type: "worktree", baseRef: testCase.baseRef },
           exactCommit: true,
         })
-        .pipe(Effect.flip, Effect.forkScoped({ startImmediately: true }));
-      yield* TestClock.adjust("1 minute");
-      assert.equal((yield* Fiber.join(checking))._tag, testCase.tag);
+        .pipe(Effect.flip);
+      assert.equal(error._tag, testCase.tag);
+      assert.include(error.message, testCase.message ?? "");
     }).pipe(Effect.provide(harness.layer));
   }),
+);
+
+it.effect.each(["the commit is gone", "a repository appeared inside the project"])(
+  "fails a linked environment's delegated worktree, and its retry, when %s after the check",
+  (change) =>
+    withRealGitRepo(({ cwd, command, harness: makeRepoHarness }) =>
+      Effect.gen(function* () {
+        yield* command(cwd, ["commit", "--allow-empty", "-m", "initial"]);
+        const head = (yield* command(cwd, ["rev-parse", "HEAD"])).stdout.trim();
+        const gone = change === "the commit is gone";
+        const harness = makeRepoHarness({
+          taskFolders: Layer.mock(TaskFolders.TaskFolders)({
+            plan: () =>
+              Effect.succeed(
+                gone ? null : taskFolderPlan({ projectIsRepository: true, nested: 1, selected: 1 }),
+              ),
+            checkoutWork: () => Effect.succeed(null),
+          }),
+        });
+        yield* Effect.gen(function* () {
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const { threadId, projection } = yield* launches.launch({
+            ...launchInput({
+              command: "command:launch:delegated-exact",
+              thread: "thread:launch:delegated-exact",
+              message: "Build the feature",
+              workspace: {
+                type: "worktree",
+                baseRef: gone ? elsewhereCommit : head,
+                branch: "feature",
+                startFromOrigin: false,
+              },
+            }),
+            createdBy: "agent",
+            creationSource: "mcp",
+            linkOrigin: { sessionId: "mcp-session:linked", label: "Linked laptop" },
+            delegatedFrom: {
+              environmentId: EnvironmentId.make("environment:linked"),
+              threadId: ThreadId.make("thread:remote-parent"),
+              title: "Remote parent",
+            },
+          });
+          const failed = yield* preparationSettled(threadId);
+          assert.equal(failed.runs[0]?.status, "failed");
+          assert.include(
+            JSON.stringify(failed.turnItems),
+            gone ? "is no longer in project" : "holds other Git repositories",
+          );
+
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const afterSequence = yield* threads.getThreadEventSequence(threadId);
+          yield* launches.retryPreparation({
+            commandId: CommandId.make("command:launch:delegated-exact-retry"),
+            threadId,
+            runId: projection.runs[0]!.id,
+          });
+          const ended = yield* threads.streamStoredEventsFrom({ threadId, afterSequence }).pipe(
+            Stream.filterMap(({ event }) =>
+              event.type === "run.updated" && event.payload.status !== "preparing"
+                ? Result.succeed(event.payload.status)
+                : Result.failVoid,
+            ),
+            Stream.runHead,
+          );
+          assert.deepEqual(ended, Option.some("failed" as const));
+          assert.equal(harness.createWorktree.mock.calls.length, 0);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+    ),
 );
 
 it.effect("refuses a new worktree whose explicit branch already exists", () =>

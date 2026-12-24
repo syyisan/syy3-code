@@ -13406,13 +13406,92 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const before = yield* git(cwd, ["rev-parse", "HEAD"]);
         const driver = yield* GitVcsDriver.GitVcsDriver;
 
-        assert.isTrue(yield* driver.ensureCommit({ cwd, commitSha: before }));
-        assert.isTrue(yield* driver.ensureCommit({ cwd, commitSha: pushed }));
+        const ensure = (commitSha: string) =>
+          driver.ensureCommit({ cwd, commitSha, timeout: Duration.seconds(30) });
+        const work = driver
+          .listRefs({ cwd, refKind: "remote", query: "work" })
+          .pipe(Effect.map(({ refs }) => refs.map((ref) => ref.name)));
+
+        assert.equal(yield* ensure(before), "present");
+        assert.deepEqual(yield* work, []);
+        assert.equal(yield* ensure(pushed), "present");
+        assert.deepEqual(yield* work, ["fork/work"]);
         assert.equal(yield* git(cwd, ["rev-parse", "--verify", `${pushed}^{commit}`]), pushed);
-        assert.isFalse(yield* driver.ensureCommit({ cwd, commitSha: unpushed }));
+        assert.equal(yield* ensure(unpushed), "missing");
         assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), before);
         assert.equal(yield* git(cwd, ["for-each-ref", "refs/heads/work"]), "");
       }),
+    );
+
+    it.effect("ensureCommit does not let a partial clone fetch a commit no branch has", () =>
+      Effect.gen(function* () {
+        const source = yield* makeTmpDir();
+        const remote = yield* makeTmpDir("git-remote-");
+        const cwd = yield* makeTmpDir("git-partial-");
+        const { initialBranch } = yield* initRepoWithCommit(source);
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(source, [
+          "config",
+          "--file",
+          `${remote}/config`,
+          "uploadpack.allowFilter",
+          "true",
+        ]);
+        yield* git(source, [
+          "config",
+          "--file",
+          `${remote}/config`,
+          "uploadpack.allowAnySHA1InWant",
+          "true",
+        ]);
+        yield* git(source, ["push", remote, `HEAD:refs/heads/${initialBranch}`]);
+        const { href } = yield* (yield* Path.Path).toFileUrl(remote);
+        yield* git(cwd, ["clone", "--filter=blob:none", "-b", initialBranch, href, "."]);
+        yield* git(source, ["commit", "--allow-empty", "-m", "from a fork"]);
+        yield* git(source, ["push", remote, "HEAD:refs/pull/1/head"]);
+        const commitSha = yield* git(source, ["rev-parse", "HEAD"]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        assert.equal(
+          yield* driver.ensureCommit({ cwd, commitSha, timeout: Duration.seconds(30) }),
+          "missing",
+        );
+        yield* git(source, ["push", remote, "HEAD:refs/heads/work"]);
+        assert.equal(
+          yield* driver.ensureCommit({ cwd, commitSha, timeout: Duration.seconds(30) }),
+          "present",
+        );
+      }),
+    );
+
+    // `sleep` stands in for a remote that accepts the connection and never answers.
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+      "ensureCommit leaves time for the next remote when one hangs",
+      () =>
+        TestClock.withLive(
+          Effect.gen(function* () {
+            const cwd = yield* makeTmpDir();
+            const remote = yield* makeTmpDir("git-remote-");
+            yield* initRepoWithCommit(cwd);
+            yield* git(remote, ["init", "--bare"]);
+            const before = yield* git(cwd, ["rev-parse", "HEAD"]);
+            yield* git(cwd, ["commit", "--allow-empty", "-m", "pushed"]);
+            const pushed = yield* git(cwd, ["rev-parse", "HEAD"]);
+            yield* git(cwd, ["push", remote, "HEAD:refs/heads/work"]);
+            yield* git(cwd, ["reset", "--hard", before]);
+            yield* git(cwd, ["reflog", "expire", "--expire=now", "--all"]);
+            yield* git(cwd, ["gc", "--prune=now", "--quiet"]);
+            yield* git(cwd, ["remote", "add", "origin", remote]);
+            yield* git(cwd, ["config", "remote.origin.uploadpack", "sleep 30; false"]);
+            yield* git(cwd, ["remote", "add", "fork", remote]);
+            const driver = yield* GitVcsDriver.GitVcsDriver;
+            const ensure = (commitSha: string) =>
+              driver.ensureCommit({ cwd, commitSha, timeout: Duration.seconds(6) });
+
+            assert.equal(yield* ensure("0123456789abcdef0123456789abcdef01234567"), "timed-out");
+            assert.equal(yield* ensure(pushed), "present");
+          }),
+        ),
     );
 
     it.effect("ensureRemote reuses an existing remote across ssh/https transport variants", () =>
