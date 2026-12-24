@@ -14,7 +14,6 @@ import type {
   PullRequestMergeability,
   PullRequestMergeCapabilities,
   PullRequestMergeMethod,
-  PullRequestMergeQueueEntry,
   PullRequestReaction,
   PullRequestReactionContent,
   PullRequestReferenceCandidate,
@@ -212,14 +211,6 @@ const RawProjectMergeSettingsSchema = Schema.Struct({
   merge_method: Schema.optional(Schema.NullOr(Schema.String)),
   squash_option: Schema.optional(Schema.NullOr(Schema.String)),
   merge_trains_enabled: Schema.optional(Schema.NullOr(Schema.Boolean)),
-});
-
-const RawMergeTrainCarSchema = Schema.Struct({
-  merge_request: Schema.optional(Schema.NullOr(Schema.Struct({ iid: Schema.Int }))),
-  status: Schema.optional(Schema.NullOr(Schema.String)),
-  pipeline: Schema.optional(
-    Schema.NullOr(Schema.Struct({ status: Schema.optional(Schema.NullOr(Schema.String)) })),
-  ),
 });
 
 export interface GitLabMergeRequestListItem {
@@ -640,7 +631,6 @@ const decodeDiffRefs = decodeJsonResult(RawDiffRefsSchema);
 const decodeRevertTarget = decodeJsonResult(RawRevertTargetSchema);
 const decodeViewer = decodeJsonResult(RawViewerSchema);
 const decodeProjectMergeSettings = decodeJsonResult(RawProjectMergeSettingsSchema);
-const decodeMergeTrainCarEntry = Schema.decodeUnknownExit(RawMergeTrainCarSchema);
 
 type DecodeFailure = Cause.Cause<Schema.SchemaError>;
 
@@ -851,51 +841,6 @@ export function decodeProjectMergeCapabilitiesJson(
       squashOption === "always" || squashOption === "default_on" || squashOption === "default_off",
     ...(decoded.success.merge_trains_enabled === true ? { mergeTrainsEnabled: true } : {}),
   });
-}
-
-function toMergeTrainQueueState(
-  car: typeof RawMergeTrainCarSchema.Type,
-): PullRequestMergeQueueEntry["state"] | null {
-  const status = car.status?.trim().toLowerCase();
-  if (status === "merged" || status === "skip_merged") return null;
-  if (status === "merging") return "locked";
-  if (status === "idle" || status === "stale") return "queued";
-  if (status === "fresh") {
-    const pipeline = car.pipeline?.status?.trim().toLowerCase();
-    if (pipeline === "success") return "mergeable";
-    if (pipeline === "failed" || pipeline === "canceled" || pipeline === "canceling") {
-      return "unmergeable";
-    }
-  }
-  return "awaiting-checks";
-}
-
-export function decodeMergeTrainEntryJson(
-  raw: string,
-  number: number,
-  offset = 0,
-): Result.Result<
-  {
-    readonly entry: PullRequestMergeQueueEntry | undefined;
-    readonly matched: boolean;
-    readonly rawCount: number;
-  },
-  DecodeFailure
-> {
-  const decoded = decodeUnknownList(raw);
-  if (!Result.isSuccess(decoded)) return Result.fail(decoded.failure);
-  const rawCount = decoded.success.length;
-  for (const [index, entry] of decoded.success.entries()) {
-    const car = decodeMergeTrainCarEntry(entry);
-    if (Exit.isFailure(car) || car.value.merge_request?.iid !== number) continue;
-    const state = toMergeTrainQueueState(car.value);
-    return Result.succeed({
-      entry: state === null ? undefined : { state, position: offset + index + 1 },
-      matched: true,
-      rawCount,
-    });
-  }
-  return Result.succeed({ entry: undefined, matched: false, rawCount });
 }
 
 export interface GitLabDiffRefs {

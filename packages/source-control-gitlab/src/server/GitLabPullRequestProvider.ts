@@ -297,53 +297,6 @@ export const make = Effect.gen(function* () {
     readonly repository: string;
   }) => Cache.get(projectMergeCapabilities, projectMergeKey(input));
 
-  const mergeTrainsOn = (input: {
-    readonly cwd: string;
-    readonly host: string;
-    readonly repository: string;
-  }) =>
-    recoverRead(
-      projectMerge(input).pipe(Effect.map((caps) => caps.mergeTrainsEnabled === true)),
-      false,
-    );
-
-  const withMergeTrain = <
-    T extends {
-      readonly state: string;
-      readonly baseBranch: string;
-      readonly autoMergeEnabled?: boolean;
-    },
-  >(
-    input: {
-      readonly cwd: string;
-      readonly host: string;
-      readonly repository: string;
-      readonly number: number;
-    },
-    mergeRequest: T,
-    mergeTrainsEnabled?: boolean,
-  ) =>
-    mergeRequest.state !== "open" || mergeRequest.autoMergeEnabled !== true
-      ? Effect.succeed(mergeRequest)
-      : (mergeTrainsEnabled === undefined
-          ? mergeTrainsOn(input)
-          : Effect.succeed(mergeTrainsEnabled)
-        ).pipe(
-          Effect.flatMap((enabled) =>
-            enabled
-              ? recoverRead(
-                  cli.getMergeTrainEntry({ ...input, targetBranch: mergeRequest.baseBranch }),
-                  undefined,
-                )
-              : Effect.undefined,
-          ),
-          Effect.map((mergeQueue) =>
-            mergeQueue === undefined
-              ? mergeRequest
-              : { ...mergeRequest, autoMergeEnabled: true, mergeQueue },
-          ),
-        );
-
   // REST omits line counts; the CLI recovers optional stats failures per batch.
   const mergeRequestWithStats = (
     input: {
@@ -465,9 +418,7 @@ export const make = Effect.gen(function* () {
         ],
         { concurrency: 2 },
       ).pipe(
-        Effect.flatMap(([mergeRequest, states]) =>
-          withMergeTrain(input, withListState(mergeRequest, states)),
-        ),
+        Effect.map(([mergeRequest, states]) => withListState(mergeRequest, states)),
         Effect.mapError(fail("getChangeRequestSummary")),
       ),
 
@@ -475,28 +426,27 @@ export const make = Effect.gen(function* () {
       Effect.all([mergeRequestWithStats(input, mergeRequestDetail(input)), projectMerge(input)], {
         concurrency: 2,
       }).pipe(
-        Effect.flatMap(([mergeRequest, { mergeTrainsEnabled, ...mergeCapabilities }]) =>
-          Effect.map(
-            withMergeTrain(input, mergeRequest, mergeTrainsEnabled === true),
-            (enriched) => [enriched, mergeCapabilities] as const,
-          ),
-        ),
         Effect.mapError(fail("getChangeRequest")),
-        Effect.map(([mergeRequest, mergeCapabilities]): ProviderChangeRequestDetail => ({
-          ...mergeRequest,
-          mergeCapabilities,
-          viewerPermissions: gitLabViewerPermissions(mergeRequest),
-          // Missing divergence counts mean unknown, not up to date.
-          baseComparison:
-            mergeRequest.divergedCommits === undefined
-              ? "unknown"
-              : mergeRequest.divergedCommits > 0
-                ? "behind"
-                : "up-to-date",
-          ...(mergeRequest.divergedCommits === undefined
-            ? {}
-            : { behindBy: mergeRequest.divergedCommits }),
-        })),
+        Effect.map(
+          ([
+            mergeRequest,
+            { mergeTrainsEnabled: _, ...mergeCapabilities },
+          ]): ProviderChangeRequestDetail => ({
+            ...mergeRequest,
+            mergeCapabilities,
+            viewerPermissions: gitLabViewerPermissions(mergeRequest),
+            // Missing divergence counts mean unknown, not up to date.
+            baseComparison:
+              mergeRequest.divergedCommits === undefined
+                ? "unknown"
+                : mergeRequest.divergedCommits > 0
+                  ? "behind"
+                  : "up-to-date",
+            ...(mergeRequest.divergedCommits === undefined
+              ? {}
+              : { behindBy: mergeRequest.divergedCommits }),
+          }),
+        ),
       ),
 
     getChangeRequestWatchFingerprint: (input) =>
@@ -700,6 +650,16 @@ export const make = Effect.gen(function* () {
                 Effect.map((caps) => caps.mergeTrainsEnabled === true),
               )
             : false;
+        const readMergeRequest = cli
+          .getMergeRequestDetail({ ...input, maintainerEdits: false, downstreamChecks: false })
+          .pipe(
+            Effect.map(({ additions: _a, deletions: _d, changedFiles: _c, ...summary }) => summary),
+          );
+        if (mergeTrainsEnabled) {
+          // Already on the train, or set to join it once its pipeline passes.
+          const current = yield* readMergeRequest;
+          if (current.state === "open" && current.autoMergeEnabled === true) return current;
+        }
         const summary = yield* cli.runMergeRequestAction({
           cwd: input.cwd,
           host: input.host,
@@ -714,20 +674,8 @@ export const make = Effect.gen(function* () {
             : { expectedHeadSha: input.expectedHeadSha }),
         });
         if (summary !== undefined || !mergeTrainsEnabled) return summary;
-        const mr = yield* cli.getMergeRequestDetail({ ...input, maintainerEdits: false }).pipe(
-          Effect.flatMap((detail) =>
-            withMergeTrain(input, detail, true).pipe(Effect.orElseSucceed(() => detail)),
-          ),
-          Effect.orElseSucceed(() => undefined),
-        );
-        if (mr === undefined) return;
-        const {
-          additions: _additions,
-          deletions: _deletions,
-          changedFiles: _changedFiles,
-          ...rest
-        } = mr;
-        return rest;
+        // GitLab has the request by now, so a failed read must not look like a failed merge.
+        return yield* readMergeRequest.pipe(Effect.orElseSucceed(() => undefined));
       }).pipe(Effect.mapError(fail("runAction"))),
     ),
 

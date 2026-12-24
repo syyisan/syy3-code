@@ -25,7 +25,11 @@ import {
   type SourceControlCliDiscoverySpec,
   type SourceControlUnknownRemoteRefinementInput,
 } from "@t3tools/source-control-core/server/discovery";
-import { findAuthenticatedGitLabHost, parseGitLabAuthStatusHosts } from "./gitLabAuthStatus.ts";
+import {
+  findAuthenticatedGitLabHost,
+  HOST_LINE_PATTERN,
+  parseGitLabAuthStatusHosts,
+} from "./gitLabAuthStatus.ts";
 
 const decodeLinkSubject = Schema.decodeUnknownEffect(
   Schema.fromJsonString(

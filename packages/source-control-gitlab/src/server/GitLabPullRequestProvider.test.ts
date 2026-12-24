@@ -759,6 +759,73 @@ describe("merge request reads", () => {
     }),
   );
 
+  const trainProvider = (
+    merges: Array<boolean | undefined>,
+    settings: () => Effect.Effect<
+      { merge: boolean; squash: boolean; rebase: boolean; mergeTrainsEnabled?: boolean },
+      GitLabPullRequestCli.GitLabPullRequestCliError
+    >,
+  ) =>
+    make.pipe(
+      Effect.provide(
+        Layer.mock(GitLabPullRequestCli.GitLabPullRequestCli)({
+          getMergeRequestDetail: () =>
+            Effect.sync(() => ({ ...detail, autoMergeEnabled: merges.length > 0 })),
+          getProjectMergeCapabilities: settings,
+          runMergeRequestAction: (input) =>
+            Effect.sync(() => {
+              merges.push(input.mergeTrainsEnabled);
+            }),
+        }),
+      ),
+    );
+  const mergeSettings = { merge: true, squash: true, rebase: false };
+
+  it.effect("puts a merge request on the merge train once, however often it is merged", () =>
+    Effect.gen(function* () {
+      const merges: Array<boolean | undefined> = [];
+      const provider = yield* trainProvider(merges, () =>
+        Effect.succeed({ ...mergeSettings, mergeTrainsEnabled: true }),
+      );
+
+      const first = yield* provider.runAction({ ...reference, action: "merge" });
+      const second = yield* provider.runAction({ ...reference, action: "merge" });
+
+      expect(first).toMatchObject({ state: "open", autoMergeEnabled: true });
+      expect(second).toMatchObject({ state: "open", autoMergeEnabled: true });
+      expect(merges).toEqual([true]);
+    }),
+  );
+
+  it.effect("merges at once where the project has no merge trains", () =>
+    Effect.gen(function* () {
+      const merges: Array<boolean | undefined> = [];
+      const provider = yield* trainProvider(merges, () => Effect.succeed(mergeSettings));
+
+      expect(yield* provider.runAction({ ...reference, action: "merge" })).toBeUndefined();
+      expect(merges).toEqual([undefined]);
+    }),
+  );
+
+  it.effect("merges nothing when it cannot tell whether the project has merge trains", () =>
+    Effect.gen(function* () {
+      const merges: Array<boolean | undefined> = [];
+      const provider = yield* trainProvider(merges, () =>
+        Effect.fail(
+          new GitLabCli.GitLabCliCommandError({
+            operation: "execute",
+            command: "glab",
+            cwd: reference.cwd,
+            cause: null,
+          }),
+        ),
+      );
+
+      yield* Effect.flip(provider.runAction({ ...reference, action: "merge" }));
+      expect(merges).toEqual([]);
+    }),
+  );
+
   it.effect("answers checks from the merge request the detail just read", () =>
     Effect.gen(function* () {
       const { provider, checks, calls } = yield* countingProvider;

@@ -1,7 +1,9 @@
 import { afterEach, assert, describe, expect, it, vi } from "@effect/vitest";
 import { VcsProcessExitError, VcsProcessTimeoutError } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 import { ChildProcessSpawner } from "effect/process";
 
 import * as GitLabCli from "./GitLabCli.ts";
@@ -1526,6 +1528,97 @@ layer("GitLabPullRequestCli.layer", (it) => {
       });
 
       assert.deepStrictEqual(capabilities, { merge: false, squash: false, rebase: true });
+    }),
+  );
+
+  it.effect("reads whether the project has merge trains", () =>
+    Effect.gen(function* () {
+      mockedExecute.mockReturnValueOnce(
+        Effect.succeed(
+          output(JSON.stringify({ merge_method: "merge", merge_trains_enabled: true })),
+        ),
+      );
+      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+
+      expect(
+        yield* cli.getProjectMergeCapabilities({ cwd: "/w", repository: "acme/web" }),
+      ).toMatchObject({ mergeTrainsEnabled: true });
+    }),
+  );
+
+  it.effect.each([
+    [undefined, "--auto-merge=false"],
+    [true, "--auto-merge=true"],
+  ] as const)("merges with mergeTrainsEnabled %s as %s, pinned to the head", ([trains, flag]) =>
+    Effect.gen(function* () {
+      mockedExecute.mockReturnValue(
+        Effect.succeed(
+          output(
+            JSON.stringify({
+              diff_refs: { base_sha: "base", head_sha: "reviewed-head", start_sha: "start" },
+            }),
+          ),
+        ),
+      );
+      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+
+      yield* cli.runMergeRequestAction({
+        cwd: "/w",
+        repository: "acme/web",
+        number: 7,
+        action: "merge",
+        expectedHeadSha: "reviewed-head",
+        ...(trains === undefined ? {} : { mergeTrainsEnabled: trains }),
+      });
+
+      const merges = mockedExecute.mock.calls.filter(([{ args }]) => args[0] === "mr");
+      expect(merges).toHaveLength(1);
+      expect(merges[0]?.[0].args).toEqual(
+        expect.arrayContaining(["merge", flag, "--sha", "reviewed-head"]),
+      );
+    }),
+  );
+
+  it.effect("rereads a merge request until GitLab has worked out its conflicts", () =>
+    Effect.gen(function* () {
+      const answers = [
+        { merge_status: "checking" },
+        { merge_status: "cannot_be_merged", has_conflicts: true },
+      ];
+      let reads = 0;
+      mockedExecute.mockImplementation(({ args }) =>
+        Effect.sync(() =>
+          args[1] === "graphql"
+            ? labelPermission
+            : output(
+                JSON.stringify({
+                  iid: 7,
+                  title: "t",
+                  web_url: "https://gitlab.com/acme/web/-/merge_requests/7",
+                  source_branch: "feat",
+                  target_branch: "main",
+                  state: "opened",
+                  created_at: "2026-07-01T00:00:00Z",
+                  updated_at: "2026-07-01T00:00:00Z",
+                  user: { can_merge: true },
+                  ...answers[Math.min(reads++, answers.length - 1)],
+                }),
+              ),
+        ),
+      );
+      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+      const reference = { cwd: "/w", repository: "acme/web", number: 7 };
+
+      const settling = yield* Effect.forkChild(
+        cli.getMergeRequestDetail({ ...reference, settleMergeability: true }),
+      );
+      yield* TestClock.adjust("500 millis");
+      expect((yield* Fiber.join(settling)).mergeability).toBe("conflicting");
+      expect(reads).toBe(2);
+
+      reads = 0;
+      expect((yield* cli.getMergeRequestDetail(reference)).mergeability).toBe("unknown");
+      expect(reads).toBe(1);
     }),
   );
 
