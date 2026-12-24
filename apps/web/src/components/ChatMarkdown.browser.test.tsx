@@ -17,6 +17,13 @@ import {
 } from "../rightPanelStore";
 import type { MarkdownExtensions } from "../markdown/wordsHast";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
+import { searchableMessageSegments } from "@t3tools/shared/threadFindText";
+import { countThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
+import {
+  captureAssistantMessageOpening,
+  resolveAssistantCitationRange,
+} from "~/lib/assistantTextSelection";
+import { collectThreadFindRanges } from "./chat/threadFindHighlights";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
 import { getSyntaxHighlighterPromise } from "~/lib/syntaxHighlighting";
 import { markdownTree } from "../markdown/wordsHast";
@@ -122,6 +129,12 @@ vi.mock(import("../state/filesystem"), async (original) => {
         : actual.useFilesystemReadAccess(environmentId)) as never,
   };
 });
+const localEnvironmentId = vi.hoisted(() => "local-environment" as EnvironmentId);
+vi.mock(import("../state/primaryEnvironment"), async (original) => ({
+  ...(await original()),
+  readLocalEnvironmentId: () => localEnvironmentId,
+  isKnownEnvironment: (environmentId) => environmentId === "known-environment",
+}));
 const contextMenuChoice = vi.hoisted(() => ({ value: null as string | null }));
 vi.mock(import("../localApi"), async (original) => {
   const actual = await original();
@@ -344,6 +357,25 @@ it("treats a thread link on the app's own origin as a thread, not a web page", a
     (anchor) => anchor.textContent,
   );
   expect(webLinks).toEqual(["Elsewhere"]);
+});
+
+it("keeps another machine's localhost link a web page unless it names a known environment", async () => {
+  setup();
+  const text = `[Page](${window.location.origin}/users/42) [Thread](${window.location.origin}/env-1/thread-1) [Known](${window.location.origin}/known-environment/thread-1)`;
+  const webLinks = (root: Element) =>
+    [...root.querySelectorAll("a[target=_blank]")].map((anchor) => anchor.textContent);
+
+  await using remote = await render(
+    <ChatMarkdown cwd={undefined} environmentId={EnvironmentId.make("remote")} text={text} />,
+  );
+  await expect.element(remote.getByText("Page")).toBeVisible();
+  expect(webLinks(remote.container)).toEqual(["Page", "Thread"]);
+
+  await using local = await render(
+    <ChatMarkdown cwd={undefined} environmentId={localEnvironmentId} text={text} />,
+  );
+  await expect.element(local.getByText("Thread")).toBeVisible();
+  expect(webLinks(local.container)).toEqual([]);
 });
 
 it("loads the <picture> source for the current theme through the image route", async () => {
@@ -2383,5 +2415,102 @@ describe("ChatMarkdown copy of a details block", () => {
     expect(pasted.textContent?.replace(/\s+/g, " ").trim()).toBe(
       open ? "Before Build logs Hidden body After" : "Before Build logs After",
     );
+  });
+});
+
+describe("footnotes in a reply", () => {
+  const text =
+    "Release notes are out.[^1] See the plan.[^plan]\n\nMore notes.\n\n[^1]: Footnotes live here.\n[^plan]: Plan notes.\n";
+  const reply = (body: string, isStreaming: boolean) => (
+    <div data-timeline-row-id="row">
+      <div data-thread-find-text>
+        <ChatMarkdown
+          cwd="/tmp/project"
+          text={body}
+          streamingId="reply"
+          isStreaming={isStreaming}
+        />
+      </div>
+    </div>
+  );
+
+  it("numbers them once after streaming, as a reply opened whole", async () => {
+    await using streamed = await render(reply("", true));
+    for (let end = 7; end < text.length; end += 7) {
+      await streamed.rerender(reply(text.slice(0, end), true));
+    }
+    await streamed.rerender(reply(text, true));
+    await streamed.rerender(reply(text, false));
+    await using whole = await render(reply(text, false));
+
+    const shown = (container: HTMLElement) => ({
+      refs: [...container.querySelectorAll("a[data-footnote-ref]")].map((ref) => ref.textContent),
+      sections: [...container.querySelectorAll("section[data-footnotes] li")].map((note) =>
+        note.textContent?.trim(),
+      ),
+    });
+    expect(shown(streamed.container)).toEqual(shown(whole.container));
+    expect(shown(streamed.container).refs).toEqual(["1", "2"]);
+    expect(shown(streamed.container).sections).toHaveLength(2);
+  });
+
+  it("is found and quoted as shown, without the hidden heading", async () => {
+    await using screen = await render(reply(text, false));
+    const segments = searchableMessageSegments({ role: "assistant", text, streaming: false })!;
+    for (const query of ["notes", "Footnotes", "plan", "here"]) {
+      const indexed = segments.reduce(
+        (total, segment) => total + countThreadSearchOccurrences(segment, query),
+        0,
+      );
+      expect(indexed, query).toBeGreaterThan(0);
+      expect(collectThreadFindRanges(screen.container, query), query).toHaveLength(indexed);
+    }
+
+    const root = screen.container.querySelector<HTMLElement>("[data-thread-find-text]")!;
+    const quoted = resolveAssistantCitationRange(root, {
+      text: "Footnotes live here.",
+      start: 0,
+      end: 20,
+      prefix: "",
+      suffix: "",
+    });
+    expect(quoted?.toString()).toBe("Footnotes live here.");
+    expect(captureAssistantMessageOpening(root, "")?.text).not.toContain("Footnotes\n");
+  });
+});
+
+describe("file links with dollar signs while math is on", () => {
+  const text =
+    "It costs $5 and [$org-$repo.ts](/r/$org-$repo.ts), or [x$y.md](/r/x$y.md) at $6.\n\nSee [$a/$b.ts][r].\n\n[r]: /r/$a/$b.ts\n";
+
+  it("shows, finds and copies them as links", async () => {
+    settingsOverrides.mathRenderingEnabled = true;
+    await using screen = await render(
+      <div data-timeline-row-id="row">
+        <div data-thread-find-text>
+          <ChatMarkdown cwd="/tmp/project" text={text} />
+        </div>
+      </div>,
+    );
+    expect(screen.container.querySelector("[data-markdown-math]")).toBeNull();
+
+    const segments = searchableMessageSegments({ role: "assistant", text, streaming: false })!;
+    for (const query of ["costs $5", "$repo.ts", "x$y.md", "at $6", "$b.ts"]) {
+      const indexed = segments.reduce(
+        (total, segment) => total + countThreadSearchOccurrences(segment, query),
+        0,
+      );
+      expect(indexed, query).toBeGreaterThan(0);
+      expect(collectThreadFindRanges(screen.container, query), query).toHaveLength(indexed);
+    }
+
+    const range = document.createRange();
+    range.selectNodeContents(screen.container.querySelector("p")!);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const copied = chatMarkdownClipboardPayload(selection)!.text;
+    expect(copied).toContain("](/r/$org-$repo.ts)");
+    expect(copied).toContain("](/r/x$y.md)");
   });
 });

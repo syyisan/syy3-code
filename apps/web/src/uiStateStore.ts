@@ -1,5 +1,6 @@
 import { Debouncer } from "@tanstack/react-pacer";
 import { PullRequestMergeMethod } from "@t3tools/contracts";
+import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import { create } from "zustand";
 import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
@@ -393,27 +394,30 @@ interface UiStateStore extends UiState {
 const pendingVisits = new Map<string, "visit" | "unread">();
 let pendingPreferences: Partial<UiState> = {};
 
+function mergePendingChanges(latest: UiState, state: UiState): UiState {
+  const threadLastVisitedAtById = { ...latest.threadLastVisitedAtById };
+  for (const [threadId, action] of pendingVisits) {
+    const visitedAt = state.threadLastVisitedAtById[threadId]!;
+    if (action === "unread" || advancesVisit(threadLastVisitedAtById[threadId], visitedAt)) {
+      threadLastVisitedAtById[threadId] = visitedAt;
+    }
+  }
+  return {
+    ...latest,
+    ...pendingPreferences,
+    threadLastVisitedAtById,
+    projectExpandedById: {
+      ...latest.projectExpandedById,
+      ...pendingPreferences.projectExpandedById,
+    },
+  };
+}
+
 const debouncedPersistState = new Debouncer(
   (state: UiState) => {
     const latest = readPersistedState();
     if (!latest) return;
-    const threadLastVisitedAtById = { ...latest.threadLastVisitedAtById };
-    for (const [threadId, action] of pendingVisits) {
-      const visitedAt = state.threadLastVisitedAtById[threadId]!;
-      if (action === "unread" || advancesVisit(threadLastVisitedAtById[threadId], visitedAt)) {
-        threadLastVisitedAtById[threadId] = visitedAt;
-      }
-    }
-    const merged = {
-      ...latest,
-      ...pendingPreferences,
-      threadLastVisitedAtById,
-      projectExpandedById: {
-        ...latest.projectExpandedById,
-        ...pendingPreferences.projectExpandedById,
-      },
-    };
-    if (persistState(merged)) {
+    if (persistState(mergePendingChanges(latest, state))) {
       pendingPreferences = {};
       pendingVisits.clear();
     }
@@ -445,7 +449,33 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
   reorderProjects: (groups, from, to) => set((state) => reorderProjects(state, groups, from, to)),
 }));
 
+let adoptingStoredState = false;
+
+function adoptStoredState(): void {
+  const latest = readPersistedState();
+  if (!latest) return;
+  const current = useUiStateStore.getState();
+  const merged = mergePendingChanges(latest, current);
+  const keepIfEqual = <T>(previous: T, next: T) => (Equal.equals(previous, next) ? previous : next);
+  adoptingStoredState = true;
+  try {
+    useUiStateStore.setState({
+      projectExpandedById: keepIfEqual(current.projectExpandedById, merged.projectExpandedById),
+      projectOrder: keepIfEqual(current.projectOrder, merged.projectOrder),
+      threadLastVisitedAtById: keepIfEqual(
+        current.threadLastVisitedAtById,
+        merged.threadLastVisitedAtById,
+      ),
+      defaultAdvertisedEndpointKey: merged.defaultAdvertisedEndpointKey,
+      pullRequestMergeMethod: merged.pullRequestMergeMethod,
+    });
+  } finally {
+    adoptingStoredState = false;
+  }
+}
+
 useUiStateStore.subscribe((state, previous) => {
+  if (adoptingStoredState) return;
   if (state.projectExpandedById !== previous.projectExpandedById) {
     const changes: Record<string, boolean> = (pendingPreferences.projectExpandedById ??= {});
     for (const [id, expanded] of Object.entries(state.projectExpandedById)) {
@@ -471,5 +501,8 @@ useUiStateStore.subscribe((state, previous) => {
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("beforeunload", () => {
     debouncedPersistState.flush();
+  });
+  window.addEventListener("storage", (event) => {
+    if (event.key === PERSISTED_STATE_KEY && event.newValue !== null) adoptStoredState();
   });
 }

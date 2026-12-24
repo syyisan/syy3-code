@@ -63,7 +63,8 @@ export type VoiceInputTarget = {
   readonly open: (() => void) | null;
   readonly waitForDraft?: VoiceInputControllerDependencies["waitForDraft"];
   readonly readDraft: () => DraftInput | null;
-  readonly commitDraft: (text: string, selection: DraftInput["selection"]) => void;
+  /** Returns false when the draft could not take the text. */
+  readonly commitDraft: (text: string, selection: DraftInput["selection"]) => boolean | void;
   readonly readContext: () => VoiceRecordingContext;
 };
 
@@ -248,10 +249,11 @@ export class VoiceInputSession {
       },
       commitDraft: (text, selection) => {
         const ownerKey = this.target?.ownerKey ?? null;
-        this.target?.commitDraft(text, selection);
+        if (this.target?.commitDraft(text, selection) === false) return false;
         if (ownerKey !== null && this.pendingSubmission?.ownerKey === ownerKey) {
           this.pendingSubmission.text = text;
         }
+        return true;
       },
       onStateChange: (state) => {
         if (this.disposed) return;
@@ -359,8 +361,24 @@ export class VoiceInputSession {
   /** The editor for `ownerKey` now shows another draft; only a persistent target keeps going. */
   ownerChanged(ownerKey: string): void {
     if (this.target?.ownerKey !== ownerKey || this.target.persistent) return;
-    this.pendingSubmission = null;
-    this.controller.ownerChanged();
+    this.abandon();
+  }
+
+  /** Stops because the editor went away, not because the person cancelled, so it says so. */
+  abandon(): void {
+    const { phase } = this.controller.currentState;
+    this.cancel();
+    if (phase === "recording" || phase === "transcribing" || phase === "post-processing") {
+      toastManager.add({
+        type: "warning",
+        title: m(msg("Voice input stopped")),
+        description: m(
+          msg(
+            "The recording was discarded because its text field was closed or became unavailable.",
+          ),
+        ),
+      });
+    }
   }
 
   dispose(): void {

@@ -1,14 +1,17 @@
 import type { Element, Root } from "hast";
 import { toHtml } from "hast-util-to-html";
 import { describe, expect, it } from "vite-plus/test";
+import { isMarkdownFileLinkLabel } from "@t3tools/shared/markdownLinks";
 
 import {
   codexDirectiveSources,
   escapeAsterisksOutsideMath,
+  markdownMathRanges,
   markdownReferenceDefinitions,
   wordsHast,
   type WordsHastOptions,
 } from "./wordsHast";
+import { splitMarkdown } from "@t3tools/shared/markdownChunks";
 
 const ASSISTANT: WordsHastOptions = {
   math: false,
@@ -513,6 +516,12 @@ describe("wordsHast", () => {
     );
     expect(wordsHtml("x".repeat(30), options)).toBe("x".repeat(24));
     expect(wordsHtml("<!-- only -->", options)).toBe("Thinking");
+    expect(
+      wordsHtml("Checked the cache first[^1] and it was stale.\n\n[^1]: Redis TTL is 60s.", {
+        ...options,
+        extensions: { preview: { ...preview, maxLength: 120 } },
+      }),
+    ).toBe("Checked the cache first and it was stale.");
   });
 
   it("keeps escaped asterisks literal in a preview without touching formulas", () => {
@@ -756,5 +765,164 @@ describe("wordsHast", () => {
     );
     expect(html).not.toMatch(/onload|javascript|position|<a |<script/);
     expect(html).toContain('aria-label="y"');
+  });
+
+  // Upstream's composer writes mentions this way, so adopted threads hold them.
+  it.each([
+    ["[&#91;TODO&#93;.md](notes/%5BTODO%5D.md)", "[TODO].md"],
+    [String.raw`[\~\~draft\~\~.md](./notes/~~draft~~.md)`, "~~draft~~.md"],
+    [String.raw`[\&#91;lit\&#93;.md](./notes/%26%2391;lit%26%2393;.md)`, "&#91;lit&#93;.md"],
+  ])("renders the received file mention %s with literal basename %s", (markdown, basename) => {
+    const tree = wordsHast(markdown, {
+      ...ASSISTANT,
+      math: true,
+      extensions: { userMessage: true },
+    });
+    const paragraph = tree.children[0] as Element;
+    const anchor = paragraph.children[0] as Element;
+    expect(anchor.tagName).toBe("a");
+    expect(anchor.children).toEqual([{ type: "text", value: basename }]);
+    expect(isMarkdownFileLinkLabel(basename, String(anchor.properties.href))).toBe(true);
+  });
+
+  it("supports chunked footnote modes (omit, omit-seeded, only)", () => {
+    const chunk0 = toHtml(
+      wordsHast("[^a]: .\n[^b]: .\n\nFirst[^a].", {
+        ...ASSISTANT,
+        extensions: { footnotes: "omit" },
+      }),
+    );
+    expect(chunk0).toContain('href="#user-content-fn-1"');
+    expect(chunk0).toContain('id="user-content-user-content-fnref-1"');
+    expect(chunk0).not.toContain("data-footnotes");
+
+    const chunk1 = toHtml(
+      wordsHast("[^a]: .\n[^b]: .\n\n[^a]\n\nSecond[^b] and repeat[^a].", {
+        ...ASSISTANT,
+        extensions: { footnotes: "omit-seeded" },
+      }),
+    );
+    expect(chunk1).toContain('href="#user-content-fn-2"');
+    expect(chunk1).toContain('id="user-content-user-content-fnref-2"');
+    expect(chunk1).toContain('href="#user-content-fn-1"');
+    expect(chunk1).toContain('id="user-content-user-content-fnref-1-2"');
+    expect(chunk1).not.toContain("data-footnotes");
+    expect(chunk1.match(/<p /g)).toHaveLength(1);
+
+    const section = toHtml(
+      wordsHast(
+        "[^a] [^b] [^a]\n\n[^a]: First note with [^c].\n\n[^b]: Second note.\n\n[^c]: Nested note.",
+        {
+          ...ASSISTANT,
+          extensions: { footnotes: "only" },
+        },
+      ),
+    );
+    expect(section).toMatch(/^<section data-footnotes=""/);
+    expect(section).toContain("First note with");
+    expect(section).toContain("Second note.");
+    expect(section).toContain("Nested note.");
+    expect(section).toContain('href="#user-content-fnref-1-2"');
+    expect(section).toContain('id="user-content-user-content-fn-3"');
+
+    // An HTML block still open at the end takes the section in.
+    const open = "<details>\n\nInside[^a].\n\n[^a]: Note";
+    const nested = (footnotes: "omit" | "only") =>
+      toHtml(wordsHast(open, { ...ASSISTANT, extensions: { footnotes } }));
+    expect(nested("omit")).toContain("Inside");
+    expect(nested("omit")).not.toContain("data-footnotes");
+    expect(nested("only")).toMatch(/^<section data-footnotes=""/);
+
+    // Only drops a synthetic footnote-only seed paragraph, never an earlier non-seed paragraph.
+    const preserved = toHtml(
+      wordsHast("[^a]: .\n\n[ ]: pending\n\n[^a]\n\nBody[^a].", {
+        ...ASSISTANT,
+        extensions: { footnotes: "omit-seeded" },
+      }),
+    );
+    expect(preserved).toContain("[ ]: pending");
+    expect(preserved).toContain('id="user-content-user-content-fnref-1-2"');
+    expect(preserved).not.toContain('id="user-content-user-content-fnref-1"');
+  });
+
+  it.each([
+    "Edit [$verify-pr](/skills/verify-pr/SKILL.md:6) and [$fixup-external](/skills/fixup-external/SKILL.md:6).",
+    "Pay $5 for [page.ts](src/(app)/$id/page.ts).",
+    "Pay $5 for [\\_app.$id.tsx](/repo/_app.%24id.tsx).",
+    "Open [route.$org.{-$tab}.tsx](/repo/route.$org.{-$tab}.tsx).",
+    "Open [$org-$repo.ts](/repo/%24org-%24repo.ts:6).",
+    "| Skill | Route |\n| --- | --- |\n| [$deploy](/deploy/SKILL.md) | [page.ts](/r/$id/page.ts) |",
+  ])("keeps links identical with math on or off in %s", (source) => {
+    const plain = wordsHtml(source);
+    expect(plain).toContain("<a href=");
+    expect(wordsHtml(source, { math: true })).toBe(plain);
+    expect(markdownMathRanges(source)).toEqual([]);
+  });
+
+  it.each([
+    [
+      "Pay $5 for [routes/$id/[slug].tsx](/r/routes/$id/[slug].tsx).",
+      '<a href="/r/routes/$id/%5Bslug%5D.tsx">routes/$id/[slug].tsx</a>',
+    ],
+    [
+      "Pay $5 for [src/$org/[draft(v2].md](<src/$org/[draft(v2].md>).",
+      '<a href="src/$org/%5Bdraft(v2%5D.md">src/$org/[draft(v2].md</a>',
+    ],
+  ])("preserves the nested file link in %s", (source, link) => {
+    const html = wordsHtml(source, { math: true });
+    expect(html).toContain(link);
+    expect(html).toBe(wordsHtml(source));
+    expect(markdownMathRanges(source)).toEqual([]);
+  });
+
+  it("keeps a long inline file link after a price", () => {
+    const path = `src/$org/${"segment/".repeat(150)}page.ts`;
+    const source = `Pay $5 for [${path}](${path})`;
+    expect(wordsHtml(source, { math: true })).toContain(`Pay $5 for <a href="${path}">${path}</a>`);
+    expect(markdownMathRanges(source)).toEqual([]);
+  });
+
+  it("still renders math after a paragraph of unclosed TeX delimiters", () => {
+    const unclosed = Array.from({ length: 2000 }, (_, index) => `\\(${index}`).join(" ");
+    const source = `${unclosed}\n\nLater \\(x\\) and \\[y\\] math.`;
+    const html = wordsHtml(source, { math: true });
+    expect(html.slice(html.lastIndexOf("<p"))).toMatch(
+      /Later <span [^>]*data-markdown-math="inline"/,
+    );
+    expect(html.match(/<svg /g)).toHaveLength(2);
+  });
+
+  it("preserves linked and adjacent formulas after a price and a file link", () => {
+    const source =
+      "Pay $5 for [$org-$repo.ts](/r/$org-$repo.ts), then see [$[0,1)$](/r/$id.ts) and $[a,b](x)$.";
+    const html = wordsHtml(source, { math: true });
+    expect(html).toContain('<a href="/r/$org-$repo.ts">$org-$repo.ts</a>');
+    expect(html).toContain('<a href="/r/$id.ts">');
+    expect(html.match(/<svg /g)).toHaveLength(2);
+    expect(markdownMathRanges(source).map(({ start, end }) => source.slice(start, end))).toEqual([
+      "$[0,1)$",
+      "$[a,b](x)$",
+    ]);
+  });
+});
+
+// The chunked file preview collects footnote references itself; they must match what Words links.
+describe("chunked footnote references", () => {
+  it.each([
+    ["a newline-opened $$ whose closer carries text", "$$\nx [^hidden]\n$$ text [^note]"],
+    ["multiline $$ math whose closer carries text", "$$x [^hidden]\ny$$ text [^note]"],
+  ])("match the rendered document: %s", (_name, body) => {
+    const text = `${body}\n\n${"filler paragraph text.\n\n".repeat(200)}See[^note].\n\n[^hidden]: hidden\n[^note]: note\n`;
+    const html = wordsHtml(text, { math: true });
+    const labels = new Map(
+      Array.from(html.matchAll(/id="user-content-user-content-fn-(\d+)">\s*<p>(\w+)/g), (m) => [
+        m[1],
+        m[2],
+      ]),
+    );
+    const rendered = Array.from(html.matchAll(/href="#user-content-fn-(\d+)"/g), (m) =>
+      labels.get(m[1]),
+    );
+    expect(splitMarkdown(text).footnotes?.chunkRefs.flat()).toEqual(rendered);
   });
 });

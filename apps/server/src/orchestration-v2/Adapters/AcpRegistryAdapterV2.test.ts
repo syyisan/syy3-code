@@ -1441,8 +1441,8 @@ describe("AcpRegistryAdapterV2", () => {
         undefined,
         false,
       );
-      assert.isUndefined(
-        fallback.runtime.hasPendingBackgroundWork,
+      assert.isFalse(
+        yield* fallback.runtime.hasPendingBackgroundWork!,
         "an adapter without a continuation dispatcher must use ordinary prompt completion",
       );
       yield* fallback.runtime.startTurn(fallback.turnInput(1));
@@ -2741,9 +2741,10 @@ describe("AcpRegistryAdapterV2", () => {
           },
         ],
       );
-      const { threadId, modelSelection, runtimePolicy } = session.turnInput(1);
+      const { modelSelection, runtimePolicy } = session.turnInput(1);
       const replaceThread = {
-        threadId,
+        // The same thread would keep this process and only open a new session on it.
+        threadId: ThreadId.make("thread-hermes-replacement"),
         modelSelection,
         runtimePolicy,
         forceNewNativeThread: true,

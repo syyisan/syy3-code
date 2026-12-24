@@ -1,5 +1,8 @@
 {
+  "dde180accbcfcc4c": "Iniciar uma nova conversa interrompeu este trabalho em segundo plano: {work}",
+  "ec868c8538b5c31d": "O Claude foi iniciado sem estes servidores MCP porque um deles não terminou de se conectar: {servers}. Para usá-los de novo, corrija ou desative o servidor que não consegue se conectar. Depois, deixe esta thread parada por alguns minutos, sem trabalho em segundo plano, e envie uma mensagem.",
   "6f46be43ee7227b0": "Ao reverter os arquivos, o worktree desta thread foi recriado. Os arquivos que não puderam ser colocados de volta foram mantidos em {folder}. Copie para o worktree o que ainda precisar e depois exclua essa pasta.",
+  "34d1a65bf2a3f005": "O Codex foi atualizado. Se uma ferramenta falhou, aguarde suas outras threads do Codex terminarem e envie outra mensagem.",
   "29987bd71cde67a7": "Este worktree foi criado sem {repositories}. {reason}",
   "c73dbb940ee53e3e": "Em cache",
   "eaaa76956055b6b6": "Criar fork a partir da última resposta",
@@ -13969,5 +13972,7 @@
     },
     " não pode criar códigos de pareamento."
   ],
-  "906ff163a619191c": "Usar um código de pareamento em vez disso"
+  "906ff163a619191c": "Usar um código de pareamento em vez disso",
+  "1f215f3a4f65e4ac": "Entrada por voz interrompida",
+  "35dcb68ee66168d6": "A gravação foi descartada porque o campo de texto foi fechado ou ficou indisponível."
 }

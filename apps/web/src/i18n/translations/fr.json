@@ -1,5 +1,8 @@
 {
+  "dde180accbcfcc4c": "Le démarrage d’une nouvelle conversation a arrêté ces tâches en arrière-plan : {work}",
+  "ec868c8538b5c31d": "Claude a démarré sans ces serveurs MCP, car l’un d’eux n’a jamais fini de se connecter : {servers}. Pour les utiliser à nouveau, corrigez ou désactivez le serveur qui ne peut pas se connecter. Laissez ensuite ce fil inactif quelques minutes, sans tâche en arrière-plan, puis envoyez un message.",
   "6f46be43ee7227b0": "Le rétablissement des fichiers a recréé le worktree de ce fil. Les fichiers qui n’ont pas pu être remis en place ont été conservés dans {folder}. Copiez dans le worktree ce dont vous avez encore besoin, puis supprimez ce dossier.",
+  "34d1a65bf2a3f005": "Codex a été mis à jour. Si un outil a échoué, attendez la fin de vos autres fils Codex, puis envoyez un nouveau message.",
   "29987bd71cde67a7": "Ce worktree a été créé sans {repositories}. {reason}",
   "c73dbb940ee53e3e": "En cache",
   "eaaa76956055b6b6": "Créer un fork depuis la dernière réponse",
@@ -13969,5 +13972,7 @@
     },
     " ne peut pas créer de codes d’appairage."
   ],
-  "906ff163a619191c": "Utiliser plutôt un code d’appairage"
+  "906ff163a619191c": "Utiliser plutôt un code d’appairage",
+  "1f215f3a4f65e4ac": "Saisie vocale arrêtée",
+  "35dcb68ee66168d6": "L’enregistrement a été abandonné car son champ de texte a été fermé ou n’est plus disponible."
 }

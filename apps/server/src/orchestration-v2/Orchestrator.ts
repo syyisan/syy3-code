@@ -58,6 +58,9 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2ProviderSession,
+  type OrchestrationV2UserInputQuestion,
+  type ProviderUserInputFreeformAnswers,
+  userInputAnswerEntries,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2RemoteTaskChild,
@@ -1894,6 +1897,35 @@ function sessionsReleasedByFreshContext(
   );
 }
 
+/**
+ * How many options a multi-select question needs when the answer checks too few, else null.
+ * The app's own form follows the same rules in `resolvePendingUserInputAnswer`.
+ */
+function missingSelections(
+  question: OrchestrationV2UserInputQuestion,
+  answers: Readonly<Record<string, unknown>>,
+  freeformAnswers: ProviderUserInputFreeformAnswers | undefined,
+  hasAttachments: boolean,
+): number | null {
+  if (question.multiSelect !== true || question.options.length === 0) return null;
+  const optionValues = new Set<unknown>(question.options.map(({ label, value }) => value ?? label));
+  const entries = userInputAnswerEntries(answers, freeformAnswers, question.id);
+  // An option's value may be blank; only typed text has to say something.
+  const selected = new Set(
+    entries
+      .filter(({ value, typed }) => typed !== true && optionValues.has(value))
+      .map(({ value }) => value),
+  ).size;
+  const minimum = question.minSelections ?? 1;
+  if (selected > 0) return selected < minimum ? minimum : null;
+  if (question.required !== true) return null;
+  const customAnswer =
+    question.allowCustomAnswer !== false &&
+    (hasAttachments ||
+      entries.some(({ value }) => typeof value === "string" && value.trim() !== ""));
+  return customAnswer && question.minSelections === undefined ? null : minimum;
+}
+
 const FRESH_CONTEXT_DETACH_REASON = "Started a fresh session.";
 
 function uniqueSessions(
@@ -3440,8 +3472,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
         ...(freshContext ? sessionsReleasedByFreshContext(projection, activeProviderThread) : []),
       ]);
+      // A busy session left behind by a user's fresh run would wake on its background work and
+      // take turns outside the new conversation, so it ends; its release reports that work.
+      const endsBusySessions = freshContext && queuedMessage.scheduledTaskId === undefined;
       const busySessionIds = new Set<ProviderSessionId>();
-      for (const session of releasableSessions) {
+      for (const session of endsBusySessions ? [] : releasableSessions) {
         if (yield* sessionHasBackgroundWork(session, projection.providerThreads)) {
           busySessionIds.add(session.id);
         }
@@ -4048,6 +4083,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               type: "provider-session.detach" as const,
               providerSessionId: session.id,
               detail: detachReason,
+              ...(endsBusySessions ? { reportStoppedWork: true } : {}),
               ...(canResumeAcrossInstances && activeProviderThread.providerSessionId === session.id
                 ? { handoffProviderThread: activeProviderThread, handoffRunId: queuedRun.id }
                 : {}),
@@ -13734,6 +13770,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             commandType: command.type,
             cause: `No question has the id "${unknownKey}". Key each answer by a question id.`,
           });
+        }
+        if (command.decision !== "decline" && command.decision !== "cancel") {
+          for (const question of approvalTurnItem.questions) {
+            const minimum = missingSelections(
+              question,
+              answers,
+              command.freeformAnswers,
+              (command.attachmentsByQuestionId?.[question.id]?.length ?? 0) > 0,
+            );
+            if (minimum === null) continue;
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: `The question "${question.id}" needs at least ${minimum} of its options selected. It is still waiting for an answer.`,
+            });
+          }
         }
       }
       const resolvedNodeStatus =

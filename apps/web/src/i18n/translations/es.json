@@ -1,5 +1,8 @@
 {
+  "dde180accbcfcc4c": "Al iniciar una nueva conversación se detuvo este trabajo en segundo plano: {work}",
+  "ec868c8538b5c31d": "Claude se inició sin estos servidores MCP porque uno de ellos no terminó de conectarse: {servers}. Para volver a usarlos, corrige o desactiva el servidor que no puede conectarse. Después, deja este hilo inactivo unos minutos, sin trabajo en segundo plano, y envía un mensaje.",
   "6f46be43ee7227b0": "Al revertir los archivos se volvió a crear el worktree de este hilo. Los archivos que no se pudieron devolver se conservaron en {folder}. Copia al worktree lo que aún necesites y luego elimina esa carpeta.",
+  "34d1a65bf2a3f005": "Codex se ha actualizado. Si falló una herramienta, espera a que terminen tus otros hilos de Codex y envía otro mensaje.",
   "29987bd71cde67a7": "Este worktree se creó sin {repositories}. {reason}",
   "c73dbb940ee53e3e": "En caché",
   "eaaa76956055b6b6": "Bifurcar desde la última respuesta",
@@ -13965,5 +13968,7 @@
     },
     " no puede crear códigos de emparejamiento."
   ],
-  "906ff163a619191c": "Usar un código de emparejamiento en su lugar"
+  "906ff163a619191c": "Usar un código de emparejamiento en su lugar",
+  "1f215f3a4f65e4ac": "Entrada de voz detenida",
+  "35dcb68ee66168d6": "La grabación se descartó porque su campo de texto se cerró o dejó de estar disponible."
 }

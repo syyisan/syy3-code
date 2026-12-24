@@ -117,6 +117,8 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#349 の区切り 3: Markdown のリンクとコードをクリックして開けるようにする](upstream-ledger/syy3-349-3.md)
 - [#349 の区切り 4: チャットとファイルの Markdown を正しく表示する](upstream-ledger/syy3-349-4.md)
 - [#349 の区切り 5: 引用から元の行を開いてコメントできるようにする](upstream-ledger/syy3-349-5.md)
+- [#349 の区切り 6: 数式・引用・HTML の前後で脚注を保つ](upstream-ledger/syy3-349-6.md)
+- [#349 の区切り 7: `$` を含むファイルのリンクと `@pierre/words` の更新](upstream-ledger/syy3-349-7.md)
 - [#350 作業ログとコマンド出力の表示を直す（区切り A）](upstream-ledger/syy3-350.md)
 - [#350 作業ログとコマンド出力の表示を直す（区切り C）](upstream-ledger/syy3-350-3.md)
 - [#350 作業ログの状態と展開した行の表示を直す（区切り B）](upstream-ledger/syy3-350-2.md)
@@ -177,6 +179,8 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#569 停止と合図が重なったときの再実行と、無限の ttl・timeout・sleep](upstream-ledger/syy3-569.md)
 - [#726 一覧から漏れていた GitLab・Forgejo・Git リモートの修正](upstream-ledger/syy3-726.md)
 - [#727 取りこぼしていたプロバイダーの修正 8 件](upstream-ledger/syy3-727.md)
+- [#113 プロバイダーの修正 129 件](upstream-ledger/113.md)
+- [#744 検索の索引の作り直しが要る上流の修正](upstream-ledger/syy3-744.md)
 
 ## 台帳の書き方
 

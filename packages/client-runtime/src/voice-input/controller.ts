@@ -116,10 +116,11 @@ export type VoiceInputControllerDependencies = {
   /** An editor with uncommitted input can defer the final draft read until that input settles. */
   readonly waitForDraft?: (signal: AbortSignal) => Promise<void> | undefined;
   readonly readDraft: () => VoiceDraftSnapshot | null;
+  /** Returns false when the draft could not take the text. */
   readonly commitDraft: (
     text: string,
     selection: { readonly start: number; readonly end: number },
-  ) => void;
+  ) => boolean | void;
   readonly onStateChange: (state: VoiceInputState) => void;
   /** Resolves error copy in the UI language; English when omitted. */
   readonly resolve?: MFunctionType;
@@ -697,13 +698,7 @@ export class VoiceInputController {
         transcription.locale,
       );
       if (result.kind === "stale") {
-        this.setError(
-          this.text(
-            msg("The draft changed while voice input was running. The transcript was not added."),
-          ),
-          "retry",
-          "draft-changed",
-        );
+        this.setDraftChangedError();
         return;
       }
       if (result.kind === "empty") {
@@ -711,7 +706,10 @@ export class VoiceInputController {
         return;
       }
 
-      this.dependencies.commitDraft(result.text, result.selection);
+      if (this.dependencies.commitDraft(result.text, result.selection) === false) {
+        this.setDraftChangedError();
+        return;
+      }
       this.setState(IDLE_STATE);
     } catch {
       if (this.isCurrent(operationToken)) {
@@ -812,6 +810,16 @@ export class VoiceInputController {
       errorCode === undefined
         ? { phase: "error", error, errorAction }
         : { phase: "error", error, errorAction, errorCode },
+    );
+  }
+
+  private setDraftChangedError(): void {
+    this.setError(
+      this.text(
+        msg("The draft changed while voice input was running. The transcript was not added."),
+      ),
+      "retry",
+      "draft-changed",
     );
   }
 

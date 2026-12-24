@@ -52,6 +52,10 @@ describe("rewriteMarkdownFileUriHref", () => {
     ).toBe("D:/Programme/t3code/apps/web/src/components/chat/OpenInPicker.tsx#L69");
   });
 
+  it.each(["file:///", "file:///tmp/bad%00name.txt"])("does not turn %s into a path", (href) => {
+    expect(rewriteMarkdownFileUriHref(href)).toBeNull();
+  });
+
   it("keeps the scheme when only it marks the path as a file", () => {
     const href = "file:///nix/store/test/bin/tool";
     expect(rewriteMarkdownFileUriHref(href)).toBe(href);

@@ -127,6 +127,16 @@ describe("resolveTimelineMinimapPreview", () => {
     expect(preview?.assistantText).toBe("Test output (vp test) All 12 tests passed.");
   });
 
+  it("leaves footnote markers and the footnote list out of the preview", () => {
+    const preview = resolveTimelineMinimapPreview({
+      id: "turn-1",
+      rowIndex: 0,
+      userText: null,
+      assistantText: "Checked the cache first[^1] and it was stale.\n\n[^1]: Redis TTL is 60s.",
+    });
+    expect(preview?.assistantText).toBe("Checked the cache first and it was stale.");
+  });
+
   it("runs the text inside a definition list's terms and details together", () => {
     const preview = resolveTimelineMinimapPreview({
       id: "turn-1",

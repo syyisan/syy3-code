@@ -623,7 +623,7 @@ export const make = Effect.gen(function* () {
     yield* forkParked(
       Effect.gen(function* () {
         const listeningSince = yield* DateTime.now;
-        yield* Stream.runForEach(orchestrator.streamReactorEvents("lifecycle"), (event) =>
+        yield* Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
           processEvent(event, listeningSince),
         );
       }),

@@ -3287,22 +3287,35 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
-  it.effect("ends the turn when an answer to its request cannot be delivered", () =>
+  it.effect.each([
+    {
+      name: "approval",
+      request: shellAskEvent,
+      method: "permission.reply",
+      body: { sessionID: SESSION, requestID: shellAsk.data.id, decision: "once" },
+      response: { decision: "accept" },
+      outcome: "Success",
+    },
+    {
+      name: "form",
+      request: event("form.created", { form: colorForm }),
+      method: "session.form.reply",
+      body: { sessionID: SESSION, formID: colorForm.id, answer: { q0: "Red" } },
+      response: { answers: { q0: "Red" } },
+      outcome: "Failure",
+    },
+  ] as const)("ends the turn when the $name response cannot be delivered", (sample) =>
     Effect.gen(function* () {
-      const failedReply = reply("permission.reply", {
+      const failedReply = reply(sample.method, {
         status: 500,
         body: { _tag: "UnknownError", message: "reply failed" },
       });
-      const replyOut = out("permission.reply", {
-        sessionID: SESSION,
-        requestID: shellAsk.data.id,
-        decision: "once",
-      });
+      const replyOut = out(sample.method, sample.body);
       const { runtime, thread } = yield* resumed(
         [
           out("session.prompt", { sessionID: SESSION, text: "<any>" }),
           promptAccepted,
-          shellAskEvent,
+          sample.request,
           replyOut,
           failedReply,
           replyOut,
@@ -3316,13 +3329,16 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
       yield* runtime.startTurn(turnInput(thread, bigPickle, "approval-required"));
       const request = yield* Fiber.join(requested);
-      yield* runtime.respondToRuntimeRequest({ requestId: request!.id, decision: "accept" });
+      const response = yield* runtime
+        .respondToRuntimeRequest({ requestId: request!.id, ...sample.response })
+        .pipe(Effect.result);
       const ended = yield* Fiber.join(terminal);
       assert.equal(ended?.status, "failed");
       assert.equal(
         ended?.status === "failed" ? ended.failure.message : undefined,
         "OpenCode is waiting on a request syy3code couldn't answer.",
       );
+      assert.equal(response._tag, sample.outcome);
     }),
   );
 
@@ -3359,7 +3375,27 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
-  it.effect("declines a form T3 cannot show with the reason, instead of leaving it open", () =>
+  it.effect.each([
+    {
+      reason: "asked for a link to open",
+      field: {
+        key: "authorization",
+        type: "external",
+        url: "https://example.com/authorize",
+        title: "Authorize",
+      },
+    },
+    {
+      reason: "asked for more choices than it offers",
+      field: {
+        key: "pair",
+        type: "multiselect",
+        title: "Pair",
+        minItems: 2,
+        options: [{ value: "red", label: "Red" }],
+      },
+    },
+  ])("declines a form that $reason, instead of leaving it open", ({ reason, field }) =>
     Effect.gen(function* () {
       const { runtime, thread } = yield* resumed([
         out("session.prompt", { sessionID: SESSION, text: "<any>" }),
@@ -3370,14 +3406,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             sessionID: SESSION,
             title: "MCP authorization",
             metadata: { kind: "mcp" },
-            fields: [
-              {
-                key: "authorization",
-                type: "external",
-                url: "https://example.com/authorize",
-                title: "Authorize",
-              },
-            ],
+            fields: [field],
           },
         }),
         out("session.form.cancel", {
@@ -3390,10 +3419,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       yield* runtime.startTurn(turnInput(thread));
       const ended = yield* Fiber.join(terminal);
       assert.equal(ended?.status, "failed");
-      assert.include(
-        ended?.status === "failed" ? ended.failure.message : "",
-        "asked for a link to open",
-      );
+      assert.include(ended?.status === "failed" ? ended.failure.message : "", reason);
     }),
   );
 
@@ -3426,13 +3452,20 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
                 minItems: 1,
                 options: [{ value: "web", label: "Web" }],
               },
+              {
+                key: "pair",
+                type: "multiselect",
+                title: "Pair",
+                minItems: 2,
+                options: ["red", "blue", "green"].map((value) => ({ value, label: value })),
+              },
             ],
           },
         }),
         out("session.form.reply", {
           sessionID: SESSION,
           formID,
-          answer: { extras: [], targets: ["web"] },
+          answer: { extras: [], targets: ["web"], pair: ["red", "blue"] },
         }),
         reply("session.form.reply", null),
         event("session.execution.succeeded", { sessionID: SESSION }),
@@ -3450,17 +3483,18 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           : [],
       );
       assert.deepEqual(
-        questions.map((question) => [question.id, question.required]),
+        questions.map((question) => [question.id, question.required, question.minSelections]),
         [
-          ["extras", undefined],
-          ["targets", true],
+          ["extras", undefined, undefined],
+          ["targets", true, undefined],
+          ["pair", true, 2],
         ],
       );
       const request = events.find((event) => event.type === "runtime_request.updated");
       const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
       yield* runtime.respondToRuntimeRequest({
         requestId: request!.runtimeRequest.id,
-        answers: { extras: [], targets: ["web"] },
+        answers: { extras: [], targets: ["web"], pair: ["red", "blue"] },
       });
       assert.equal((yield* Fiber.join(terminal))?.status, "completed");
     }).pipe(Effect.scoped),
