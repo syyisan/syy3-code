@@ -109,7 +109,7 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
   };
 });
 
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { PopoverCreateHandle } from "../ui/popover";
@@ -359,6 +359,34 @@ it("keeps a commit message being written when the card switches between popover 
   await vi.waitFor(() =>
     expect(document.querySelector('[data-thread-details-panel="popover"]')).toBeNull(),
   );
+  await expect.element(message).toHaveValue("half-written message");
+});
+
+it("closes the commit dialog with the card, and keeps its message", async () => {
+  using fixture = setup({
+    workspaceRoot: "/work/repo",
+    folder: "/work/repo",
+    repo: { currentBranch: "feature" },
+    workingTree: { insertions: 1, deletions: 0 },
+  });
+  const showCard = (open: boolean) =>
+    act(() => useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", open));
+  await using _screen = await render(<Panel fixture={fixture} isGitRepo popover />);
+  await showCard(true);
+  const openCommit = async () => {
+    await page.getByRole("button", { name: "Git action options" }).click();
+    await page.getByRole("menuitem", { name: "Commit", exact: true }).click();
+  };
+  await openCommit();
+  const message = page.getByPlaceholder("Leave empty to auto-generate");
+  await message.fill("half-written message");
+
+  await showCard(false);
+  await expect.element(message).not.toBeInTheDocument();
+  await showCard(true);
+  await expect.element(page.getByRole("button", { name: "Git action options" })).toBeVisible();
+  await expect.element(message).not.toBeInTheDocument();
+  await openCommit();
   await expect.element(message).toHaveValue("half-written message");
 });
 
