@@ -17,6 +17,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#107 ブラウザーの操作と録画、注釈チップ、ファイルツリー（区切り 1）](upstream-ledger/syy3-107-1.md)
 - [#107 ファイルの行の引用（区切り 2）](upstream-ledger/syy3-107-2.md)
 - [#107 端末が開くページをスレッドのブラウザーに出す（区切り 3）](upstream-ledger/syy3-107-3.md)
+- [#108 MCP の URL の表示、秘密の入力カード](upstream-ledger/syy3-108.md)
 - [#109 端末パネルの検索・表示・操作の改善](upstream-ledger/109.md)
 - [#110 委譲・サブエージェント・バックグラウンド待機](upstream-ledger/110.md)
 - [#103 の区切り 1: 音声入力の録音と入力を失わないようにする](upstream-ledger/syy3-103-1.md)

@@ -14121,5 +14121,7 @@
   "f176841f32adda9c": "Styr om den aktuella omgången när den kan ta emot ny inmatning. Annars fungerar det som ”Köa”, som startar en ny omgång när tråden är inaktiv.",
   "fbc459a7d34b4986": "I kö",
   "7f62a49b219003ce": "Leverans",
-  "86483cadbf3ff97f": "Det fungerar bara med full åtkomst. I alla andra lägen misslyckas körningen."
+  "86483cadbf3ff97f": "Det fungerar bara med full åtkomst. I alla andra lägen misslyckas körningen.",
+  "c16fdf82127754c1": "Agentåtkomst i 24 h",
+  "7fa3bb0cb95be789": "Dolt för agenten"
 }
