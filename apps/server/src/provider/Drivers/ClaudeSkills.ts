@@ -1112,7 +1112,8 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
     syncedSkillsHidden,
     skillsDirPluginsBlocked,
   } = yield* readSkillSettings(configDirPath, cwd, env, config.launchArgs ?? "");
-  const managedDirectory = claudeManagedDirectory(path, yield* HostProcess.Platform, env);
+  const platform = yield* HostProcess.Platform;
+  const managedDirectory = claudeManagedDirectory(path, platform, env);
   // Claude applies its settings `env` over the inherited environment.
   const settingsEnv = yield* readClaudeSettingsEnv(config, cwd, env);
   const effectiveEnv: NodeJS.ProcessEnv = {
@@ -1186,7 +1187,7 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
   const skillsByName = new Map<string, ServerProviderSkill>();
   for (const root of roots) {
     const leadsToShare = (...below: ReadonlyArray<string>) =>
-      root.project === undefined
+      root.project === undefined || platform !== "win32"
         ? Effect.succeed(false)
         : settingsPathLeadsToForeignShare(root.project, ".claude", "skills", ...below);
     if (yield* leadsToShare()) continue;

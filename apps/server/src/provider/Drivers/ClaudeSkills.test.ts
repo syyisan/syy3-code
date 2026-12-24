@@ -1958,7 +1958,17 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
 
         yield* fs.rename(path.join(cwd, ".claude", "skills"), path.join(share, "skills"));
         yield* link("skills", path.join(cwd, ".claude", "skills"));
-        assert.deepEqual(yield* listed("win32"), user);
+        const read = new Set<string>();
+        const recording = FileSystem.FileSystem.of({
+          ...fs,
+          readDirectoryEntries: (target) =>
+            Effect.suspend(() => (read.add(target), fs.readDirectoryEntries(target))),
+        });
+        assert.deepEqual(
+          yield* listed("win32").pipe(Effect.provideService(FileSystem.FileSystem, recording)),
+          user,
+        );
+        assert.isFalse(read.has(path.join(cwd, ".claude", "skills")));
         assert.deepEqual(yield* listed("linux"), [...linked, ...own, ...user]);
       }),
   );
