@@ -151,6 +151,7 @@ import { pickTriageEnvironment } from "../lib/triageTarget";
 import { useNewProject } from "../hooks/useNewProject";
 import { useSetEnvironmentPinned } from "../hooks/useEnvironmentPin";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
+import { useInCatalogOrder } from "../state/environmentOrder";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { type AddProjectAtPathInput, useAddProjectAtPath } from "../hooks/useAddProjectAtPath";
 import {
@@ -576,8 +577,9 @@ function OpenCommandPaletteDialog(props: {
   const paletteRouteTarget = useThreadRouteTarget();
   const projects = useProjects();
   const issuesPanelEnvironmentId =
-    environments.find((environment) => environment.serverConfig?.environment.capabilities.issues)
-      ?.environmentId ?? null;
+    useInCatalogOrder(environments).find(
+      (environment) => environment.serverConfig?.environment.capabilities.issues,
+    )?.environmentId ?? null;
   const referencePanelRef =
     pathname === "/pull-requests"
       ? environments.some((environment) => environment.serverConfig !== null)
