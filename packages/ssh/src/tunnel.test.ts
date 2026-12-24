@@ -599,6 +599,38 @@ describe("ssh tunnel scripts", () => {
     }
   });
 
+  it.each([
+    ["http://127.0.0.1:3773", "127.0.0.1"],
+    ["http://localhost:3773", "127.0.0.1"],
+    ["http://[::1]:3773", "::1"],
+    ["https://[::1]:3773", null],
+    ["http://[::]:3773", null],
+    ["http://[::2]:3773", null],
+    ["http://[::1]@example.com:3773", null],
+    ["http://127.0.0.1.example.com:3773", null],
+    ["http://localhost.example.com:3773", null],
+    ["http://192.168.1.20:3773", null],
+  ])("forwards only to a loopback server recorded at %s", (origin, host) => {
+    const launch = SshTunnel.buildRemoteLaunchScript({ nodeScriptPath: "/fake/server.ts" });
+    const readRuntime = /node - "\$DEFAULT_RUNTIME_FILE" <<'NODE'\n([\s\S]*?)\nNODE\n/.exec(
+      launch,
+    )?.[1];
+    assert.isDefined(readRuntime);
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ssh-runtime-"));
+    try {
+      const file = NodePath.join(root, "server-runtime.json");
+      NodeFS.writeFileSync(file, JSON.stringify({ pid: process.pid, port: 3773, origin }));
+      const result = NodeChildProcess.spawnSync(process.execPath, ["-", file], {
+        encoding: "utf8",
+        input: readRuntime,
+      });
+      assert.equal(result.stdout, host === null ? "" : `${process.pid} 3773 ${host}`);
+      assert.equal(result.status, host === null ? 1 : 0);
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("retries when a readiness reply is cut off mid-body", async () => {
     const launch = SshTunnel.buildRemoteLaunchScript({ nodeScriptPath: "/fake/server.ts" });
     const waitReady = /node - "\$REMOTE_PORT"[^\n]*<<'NODE'\n([\s\S]*?)\nNODE\n/.exec(launch)?.[1];
