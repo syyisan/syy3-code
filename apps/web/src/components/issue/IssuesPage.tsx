@@ -63,10 +63,10 @@ import { PullRequestMarkdownPanelContext } from "~/components/pullRequest/PullRe
 import { PullRequestListGhost } from "~/components/pullRequest/PullRequestGhosts";
 import {
   PullRequestFilterOptionIcon,
-  pullRequestProjectKey,
   PullRequestSearchInput,
   type PullRequestFilterOption,
 } from "~/components/pullRequest/PullRequestListFilters";
+import { pullRequestProjectKey } from "~/components/pullRequest/pullRequestList.logic";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { resolveFilterOptions } from "../pullRequest/pullRequestListOptions";
 import { IssueFiltersMenu } from "./IssueListFilterPickers";

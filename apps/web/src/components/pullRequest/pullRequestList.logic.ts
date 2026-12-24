@@ -40,6 +40,25 @@ export interface EnvironmentPullRequestError extends PullRequestListProjectError
   readonly environmentId: EnvironmentId;
 }
 
+/** Project ids are unique only within an environment. */
+export const pullRequestProjectKey = (project: {
+  readonly id: ProjectId;
+  readonly environmentId: EnvironmentId;
+}) => JSON.stringify([project.environmentId, project.id]);
+
+/** Projects none of whose rows could be read, each with the reason. */
+export const unavailablePullRequestProjects = (
+  errors: ReadonlyArray<EnvironmentPullRequestError>,
+): ReadonlyMap<string, string> =>
+  new Map(
+    errors
+      .filter((error) => error.partial !== true)
+      .map((error) => [
+        pullRequestProjectKey({ id: error.projectId, environmentId: error.environmentId }),
+        error.message,
+      ]),
+  );
+
 export type PullRequestGroupKey = "reviewRequested" | "authored" | "others";
 
 export interface PullRequestGroup<Entry extends PullRequestListEntry = PullRequestListEntry> {

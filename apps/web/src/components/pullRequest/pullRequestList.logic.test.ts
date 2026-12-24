@@ -23,6 +23,8 @@ import {
   mergePullRequestLists,
   pullRequestEntryKey,
   pullRequestListAnsweredEmpty,
+  pullRequestProjectKey,
+  unavailablePullRequestProjects,
   groupPullRequestsByInvolvement,
   pullRequestStatsBatches,
   pullRequestStatsKeysToRequest,
@@ -745,6 +747,21 @@ describe("merging the environments' own listings", () => {
 
     expect(pullRequestListAnsweredEmpty({ data, isPending: false, error: null })).toBe(true);
     expect(pullRequestListAnsweredEmpty({ data, isPending: true, error: null })).toBe(false);
+  });
+
+  // regression: #854 a failed refill disabled a project whose rows were listed
+  it("keeps a project available when only a later slice failed", () => {
+    const failed = {
+      environmentId: ENV_1,
+      projectId: "project-1" as ProjectId,
+      projectTitle: "Web",
+      message: "acme/web could not be read.",
+    };
+    const partial = { ...failed, projectId: "project-2" as ProjectId, partial: true };
+
+    expect([...unavailablePullRequestProjects([failed, partial])]).toEqual([
+      [pullRequestProjectKey({ id: failed.projectId, environmentId: ENV_1 }), failed.message],
+    ]);
   });
 
   it("folds a host reached from two environments into one switcher row", () => {
