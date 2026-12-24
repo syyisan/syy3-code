@@ -188,6 +188,7 @@ const runScript = <A, E, R>(
                   (isArchived) =>
                     ({
                       projectId,
+                      runtimeMode: "full-access",
                       worktreePath: "/repo",
                       archivedAt: isArchived ? DateTime.makeUnsafe(START) : null,
                       deletedAt: null,

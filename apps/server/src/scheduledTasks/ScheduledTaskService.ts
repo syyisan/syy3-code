@@ -40,10 +40,12 @@ import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Mac from "effect/crypto/Mac";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Exit from "effect/Exit";
@@ -71,6 +73,8 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { usageLimitRetryClaimExists } from "../orchestration-v2/usageLimitRetryOwnership.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { shouldExcludeTerminalEnvKey } from "../terminal/Manager.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParkedFiber } from "../serverActivation.ts";
@@ -122,6 +126,19 @@ const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
 const isThreadLaunchError = Schema.is(ThreadLaunchService.ThreadLaunchError);
 const isOrchestratorThreadMovedError = Schema.is(OrchestratorThreadMovedError);
 const GATE_TIMEOUT = "60 seconds";
+// What a shell exits with when it cannot run the command (126) or find it (127, cmd.exe 9009).
+const POSIX_SHELL_START_FAILURES: ReadonlySet<number> = new Set([126, 127]);
+const WINDOWS_SHELL_START_FAILURES: ReadonlySet<number> = new Set([126, 127, 9009]);
+/** What a gate script sees: the server's environment without what a terminal also leaves out. */
+const gateScriptEnv = (inherited: NodeJS.ProcessEnv, platform: NodeJS.Platform) => ({
+  ...stripAppImageRuntimeEnv(inherited),
+  ...VcsProcess.unsetInheritedRepositoryEnv(inherited, platform),
+  ...Object.fromEntries(
+    Object.keys(inherited)
+      .filter(shouldExcludeTerminalEnvKey)
+      .map((name) => [name, undefined]),
+  ),
+});
 const PROMPT_TOO_LONG = "The filled-in prompt is too long.";
 const WEBHOOK_DELIVERY_RETENTION = 50;
 const WEBHOOK_DEDUPE_DELIVERY_RETENTION = 20;
@@ -361,8 +378,10 @@ export class ScheduledTaskService extends Context.Service<
       id: ScheduledTaskId,
     ) => Effect.Effect<ScheduledTask | null, ScheduledTaskError>;
     readonly subscribeList: () => Stream.Stream<ScheduledTaskListResult, ScheduledTaskError>;
+    /** `guard` sees the task this save replaces, inside the save; answering false refuses it. */
     readonly upsert: (
       input: ScheduledTaskUpsertInput,
+      guard?: (current: ScheduledTask | null) => boolean,
     ) => Effect.Effect<ScheduledTaskMutationResult, ScheduledTaskError>;
     readonly setEnabled: (
       input: ScheduledTaskSetEnabledInput,
@@ -403,6 +422,12 @@ export class ScheduledTaskService extends Context.Service<
     ) => Effect.Effect<WebhookTriggerResult, ScheduledTaskError>;
   }
 >()("t3/scheduledTasks/ScheduledTaskService") {}
+
+/** Whether a save sets a new gate script. Keeping the stored one or removing it is not setting one. */
+export const setsGateScript = (
+  current: ScheduledTask | null,
+  input: Pick<ScheduledTaskUpsertInput, "gateScript">,
+): boolean => input.gateScript != null && input.gateScript !== current?.gateScript;
 
 function taskError(message: string, input?: { taskId?: ScheduledTaskId; cause?: unknown }) {
   return new ScheduledTaskError({
@@ -673,6 +698,7 @@ export const layer = Layer.effect(
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const serverSettings = yield* ServerSettingsService;
     const usageLimitWindows = yield* ScheduledTaskUsageLimitWindows;
+    const fullAccessOff = managedRuntimeModeDenial(managedPolicy.summary, "full-access");
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
     // Scratch, and a plain folder holding no repository, cannot hold a worktree; a plain
     // folder that holds repositories gets a task folder, as a hand-started thread does.
@@ -1709,13 +1735,33 @@ export const layer = Layer.effect(
       }
     });
 
+    // The thread can move to another project while its run is watched, and every read names the
+    // project. Reads under the old one then find no thread, so the watch starts over in the new one.
+    const followRunOutcome = (
+      ...args: Parameters<typeof recordRunOutcome>
+    ): ReturnType<typeof recordRunOutcome> =>
+      recordRunOutcome(...args).pipe(
+        Effect.catchTags({
+          ThreadManagementThreadNotFoundError: (error) =>
+            threadManagement
+              .getThreadShell(error.threadId)
+              .pipe(
+                Effect.flatMap((shell) =>
+                  shell === null || shell.projectId === error.projectId
+                    ? Effect.fail(error)
+                    : followRunOutcome(...args),
+                ),
+              ),
+        }),
+      );
+
     const watchRunOutcome = (
       taskId: ScheduledTaskId,
       startedAtIso: string,
       threadId: ThreadId,
       messageId: MessageId,
     ) =>
-      recordRunOutcome(taskId, startedAtIso, threadId, messageId).pipe(
+      followRunOutcome(taskId, startedAtIso, threadId, messageId).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Could not record scheduled run outcome", { taskId, cause }),
         ),
@@ -1723,13 +1769,28 @@ export const layer = Layer.effect(
         Effect.asVoid,
       );
 
-    // Passed: exit 0. Skipped: any other exit. A longer string: the command could not finish.
-    const checkGate = Effect.fn("ScheduledTaskService.checkGate")(function* (
+    const runningGates = new Map<ScheduledTaskId, Deferred.Deferred<"stopped">>();
+    /** Ends the gate script a deleted or paused task is still waiting on. */
+    const stopGate = (id: ScheduledTaskId) =>
+      Effect.suspend(() => {
+        const gate = runningGates.get(id);
+        return gate === undefined ? Effect.void : Deferred.succeed(gate, "stopped");
+      });
+
+    type GateOutcome =
+      | "passed"
+      | "stopped"
+      | { readonly skipped: number }
+      | { readonly failed: string };
+
+    const runGate = Effect.fn("ScheduledTaskService.runGate")(function* (
       task: ScheduledTask,
       script: string,
-    ) {
-      if (Option.isNone(processRunner)) return "Gate scripts cannot run on this server.";
-      // A bound run works in its thread's folder, whatever strategy the task saved.
+    ): Effect.fn.Return<GateOutcome> {
+      if (Option.isNone(processRunner)) {
+        return { failed: "Gate scripts cannot run on this server." };
+      }
+      // A bound run works in its thread's folder and mode, whatever the task saved.
       const thread =
         task.threadId === null
           ? null
@@ -1737,7 +1798,17 @@ export const layer = Layer.effect(
               .getThreadShell(ThreadId.make(task.threadId))
               .pipe(Effect.orElseSucceed(() => null));
       if (task.threadId !== null && thread === null) {
-        return "Could not find the thread for the gate script.";
+        return { failed: "Could not find the thread for the gate script." };
+      }
+      // The script runs outside the agent's sandbox and can call files the agent may write, so
+      // below Full access it would let the agent run code there.
+      if (fullAccessOff !== undefined) {
+        return { failed: `Gate scripts run only in Full access. ${fullAccessOff}` };
+      }
+      if ((thread ?? task).runtimeMode !== "full-access") {
+        return {
+          failed: `Gate scripts run only in Full access. Switch the ${thread === null ? "task" : "thread"} to Full access, or remove the script.`,
+        };
       }
       const [project] = yield* sql<{ readonly workspace_root: string }>`
         SELECT workspace_root FROM projection_projects
@@ -1754,18 +1825,22 @@ export const layer = Layer.effect(
             ? task.workspaceStrategy.worktreePath
             : null;
       const cwd = worktreePath ?? root;
-      if (cwd === undefined) return "Could not find the project folder for the gate script.";
-      const shell = (yield* HostProcess.isWindows) ? "cmd.exe" : "/bin/sh";
+      if (cwd === undefined) {
+        return { failed: "Could not find the project folder for the gate script." };
+      }
+      const platform = yield* HostProcess.Platform;
+      const onWindows = platform === "win32";
+      const hostEnvironment = yield* HostProcess.Environment;
       const runIn = (folder: string) =>
         processRunner.value.run({
-          command: shell,
+          command: onWindows ? "cmd.exe" : "/bin/sh",
           args: [script],
           shell: true,
           cwd: folder,
+          env: gateScriptEnv(hostEnvironment, platform),
+          ignoreStdio: true,
           timeout: GATE_TIMEOUT,
           timeoutBehavior: "timedOutResult",
-          maxOutputBytes: 4096,
-          outputMode: "truncate",
         });
       const result = yield* runIn(cwd).pipe(
         // Storage cleanup removes a thread's worktree but keeps its path; only the run recreates it.
@@ -1777,10 +1852,31 @@ export const layer = Layer.effect(
         }),
         Effect.result,
       );
-      if (Result.isFailure(result)) return `Gate script could not run: ${result.failure.message}`;
-      if (result.success.timedOut) return `Gate script timed out after ${GATE_TIMEOUT}.`;
-      return result.success.code === 0 ? "passed" : "skipped";
+      if (Result.isFailure(result)) {
+        return { failed: `Gate script could not run: ${result.failure.message}` };
+      }
+      const { code, timedOut } = result.success;
+      if (timedOut || code === null) {
+        return { failed: `Gate script timed out after ${GATE_TIMEOUT}.` };
+      }
+      if (code === 0) return "passed";
+      return (onWindows ? WINDOWS_SHELL_START_FAILURES : POSIX_SHELL_START_FAILURES).has(code)
+        ? { failed: `Gate script could not start: the shell exited with code ${code}.` }
+        : { skipped: code };
     });
+
+    const checkGate = (task: ScheduledTask, script: string) =>
+      Effect.suspend(() => {
+        const stop = Deferred.makeUnsafe<"stopped">();
+        runningGates.set(task.id, stop);
+        return Effect.raceFirst(runGate(task, script), Deferred.await(stop)).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (runningGates.get(task.id) === stop) runningGates.delete(task.id);
+            }),
+          ),
+        );
+      });
 
     const runTask = Effect.fn("ScheduledTaskService.runTask")(function* (
       task: ScheduledTask,
@@ -1973,13 +2069,20 @@ export const layer = Layer.effect(
           active.gateScript !== undefined
         ) {
           const gate = yield* checkGate(active, active.gateScript);
+          // Deleting or pausing the task already settled what comes next.
+          if (gate === "stopped") return { task: active, threadId: null, dispatchFailed: false };
           if (gate !== "passed") {
             yield* rescheduleMissedRun(
               active,
               // A clock step back during the gate must not offer the skipped slot again.
               DateTime.max(startedAt, yield* localNow),
               "gate script did not pass",
-              gate === "skipped" ? undefined : gate,
+              "failed" in gate
+                ? gate.failed
+                : // A one-time task has no later run, so a silent skip would leave no trace.
+                  active.schedule.type === "once"
+                  ? `Gate script exited with code ${gate.skipped}, so this one-time task did not run.`
+                  : undefined,
             );
             return { task: active, threadId: null, dispatchFailed: false };
           }
@@ -2725,7 +2828,7 @@ export const layer = Layer.effect(
 
     const upsert: ScheduledTaskService["Service"]["upsert"] = Effect.fn(
       "ScheduledTaskService.upsert",
-    )(function* (input) {
+    )(function* (input, guard) {
       // A webhook task the policy blocks can still be edited while it is off.
       if (input.enabled && input.schedule.type === "webhook" && webhookPolicyBlock !== undefined) {
         return yield* taskError(
@@ -2765,7 +2868,7 @@ export const layer = Layer.effect(
       const origin = yield* readWebhookOrigin;
       const saved = yield* sql
         .withTransaction(
-          saveTaskInTx(id, { ...input, threadId, workspaceStrategy }, initial, origin),
+          saveTaskInTx(id, { ...input, threadId, workspaceStrategy }, initial, origin, guard),
         )
         .pipe(
           Effect.mapError((cause) =>
@@ -2774,6 +2877,7 @@ export const layer = Layer.effect(
               : taskError("Could not save schedule task.", { taskId: id, cause }),
           ),
         );
+      if (!saved.enabled) yield* stopGate(id);
       yield* notifyChanged;
       return { task: saved };
     });
@@ -2783,9 +2887,13 @@ export const layer = Layer.effect(
       input: ScheduledTaskUpsertInput,
       initial: ScheduledTask | null,
       origin: WebhookOrigin,
+      guard: ((current: ScheduledTask | null) => boolean) | undefined,
     ) {
       const now = yield* localNow;
       const existingTask = yield* findTask(id, origin);
+      if (guard !== undefined && !guard(existingTask)) {
+        return yield* taskError("You do not have permission to save this task.", { taskId: id });
+      }
       if (input.requireExisting === true && existingTask === null) {
         return yield* taskError("Schedule task not found.", { taskId: id });
       }
@@ -3025,6 +3133,7 @@ export const layer = Layer.effect(
               : taskError("Could not update schedule task.", { taskId: input.id, cause }),
           ),
         );
+      if (!result.task.enabled) yield* stopGate(input.id);
       if (result.changed) yield* notifyChanged;
       return { task: result.task };
     });
@@ -3099,6 +3208,7 @@ export const layer = Layer.effect(
 
     const deleteTask: ScheduledTaskService["Service"]["delete"] = (input) =>
       deleteRow(input.id).pipe(
+        Effect.andThen(stopGate(input.id)),
         Effect.andThen(forgetWebhookTask(input.id)),
         Effect.andThen(notifyChanged),
         Effect.as({ id: input.id }),
@@ -3126,9 +3236,11 @@ export const layer = Layer.effect(
             taskError("Could not delete thread's schedule tasks.", { cause }),
           ),
         );
-      yield* Effect.forEach(removed, ({ task_id }) => forgetWebhookTask(task_id), {
-        discard: true,
-      });
+      yield* Effect.forEach(
+        removed,
+        ({ task_id }) => stopGate(task_id).pipe(Effect.andThen(forgetWebhookTask(task_id))),
+        { discard: true },
+      );
       if (removed.length > 0) yield* notifyChanged;
     });
 

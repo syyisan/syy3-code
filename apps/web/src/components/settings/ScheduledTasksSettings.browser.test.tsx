@@ -2,6 +2,7 @@ import { RegistryContext } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import {
+  AuthTerminalOperateScope,
   DEFAULT_UNIFIED_SETTINGS,
   EnvironmentId,
   ProjectId,
@@ -63,6 +64,7 @@ const threadFamilyRead = {
 const state = vi.hoisted(() => ({
   connected: true,
   capabilities: {} as Record<string, boolean>,
+  terminal: true,
   pendingPhase: null as "connecting" | "connected" | null,
   tasksLoaded: true,
   remove: vi.fn(),
@@ -88,6 +90,7 @@ function taskList(id: string) {
 function setup() {
   state.connected = true;
   state.capabilities = { oneTimeSchedules: true };
+  state.terminal = true;
   state.pendingPhase = null;
   state.tasksLoaded = true;
   state.remove.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
@@ -110,6 +113,7 @@ function secondaryEnvironment() {
 vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
   readEnvironmentScope: () => true,
+  useEnvironmentScope: (_id, scope) => scope === AuthTerminalOperateScope && state.terminal,
 }));
 
 function environment() {
@@ -529,6 +533,24 @@ describe("ScheduledTasksSettings", () => {
     await using _older = await render(<ScheduledTasksSettings taskId={task.id} />);
     await expect.element(page.getByRole("textbox", { name: "Name" })).toBeVisible();
     expect(page.getByRole("textbox", { name: /^Gate script/ }).query()).toBeNull();
+  });
+
+  it("shows the gate script read-only without terminal access, and still saves the task", async () => {
+    setupEffortTask();
+    state.capabilities = { oneTimeSchedules: true, scheduledTaskGateScripts: true };
+    state.terminal = false;
+    state.tasks = [{ ...state.tasks[0]!, gateScript: "test -f ready" }];
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    const gate = page.getByRole("textbox", { name: /^Gate script/ });
+    await expect.element(gate).toHaveValue("test -f ready");
+    await expect.element(gate).toHaveAttribute("readonly");
+    await expect.element(gate).toHaveAccessibleDescription(/only in Full access/);
+    await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Renamed");
+    await userEvent.click(page.getByRole("button", { name: "Save task" }));
+    await vi.waitFor(() => expect(state.upsert).toHaveBeenCalled());
+    const { input } = state.upsert.mock.lastCall![1];
+    expect(input).toMatchObject({ title: "Renamed" });
+    expect(input).not.toHaveProperty("gateScript");
   });
 
   it("saves a changed delivery, and only offers one where runs continue a conversation", async () => {

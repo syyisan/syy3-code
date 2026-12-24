@@ -14068,5 +14068,6 @@
   "db372ca1745275fa": "Steer or start",
   "f176841f32adda9c": "Steers the current turn when it can take new input. Otherwise works like Queue, which starts a new turn when the thread is idle.",
   "fbc459a7d34b4986": "Queued",
-  "7f62a49b219003ce": "Delivery"
+  "7f62a49b219003ce": "Delivery",
+  "86483cadbf3ff97f": "It works only in Full access. In any other mode, the run fails."
 }

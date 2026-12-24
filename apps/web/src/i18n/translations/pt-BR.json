@@ -14056,5 +14056,6 @@
   "db372ca1745275fa": "Direcionar ou iniciar",
   "f176841f32adda9c": "Direciona o turno atual quando ele pode receber novas instruções. Caso contrário, funciona como “Enfileirar”, que inicia um novo turno quando a thread está ociosa.",
   "fbc459a7d34b4986": "Na fila",
-  "7f62a49b219003ce": "Entrega"
+  "7f62a49b219003ce": "Entrega",
+  "86483cadbf3ff97f": "Funciona apenas com acesso total. Em qualquer outro modo, a execução falha."
 }

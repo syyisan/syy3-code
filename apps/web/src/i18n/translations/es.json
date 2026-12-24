@@ -14052,5 +14052,6 @@
   "db372ca1745275fa": "Redirigir o iniciar",
   "f176841f32adda9c": "Redirige el turno actual cuando puede recibir nuevas instrucciones. Si no, funciona como «En cola», que inicia un turno nuevo cuando el hilo está inactivo.",
   "fbc459a7d34b4986": "En cola",
-  "7f62a49b219003ce": "Entrega"
+  "7f62a49b219003ce": "Entrega",
+  "86483cadbf3ff97f": "Solo funciona con acceso completo. En cualquier otro modo, la ejecución falla."
 }

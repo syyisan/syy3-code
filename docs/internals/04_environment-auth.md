@@ -35,10 +35,16 @@ model.
   the method's scope. Clients hide the secret provider picker from sessions without it.
 - **Project scripts need `orchestration:operate`.** The host runs a saved project script itself,
   on worktree creation and on settle, so saving one needs `orchestration:operate` on top of
-  `settings:write`, whether it arrives in a settings patch or a project update. A scheduled
-  task's gate script is the same kind of host command and rides on the task's
-  `orchestration:operate` save; agents cannot set one because MCP `schedule_task` omits it.
-  The task's runtime mode and a managed `maxRuntimeMode` limit the agent, not the script.
+  `settings:write`, whether it arrives in a settings patch or a project update. - **A scheduled task's gate script needs `terminal:operate` to set and Full access to run.** The
+  server runs it as its OS user, outside the agent's sandbox. Setting or changing one needs
+  `terminal:operate` on top of the task's `orchestration:operate`. Clients send a task back whole,
+  so the save compares the script with the stored task inside its transaction; keeping the same
+  script or removing it needs nothing more. A new entry point that saves tasks for a client must
+  pass the same `guard` as [`ws.ts`](../../apps/server/src/ws.ts). MCP `schedule_task` cannot set
+  one. The script can call files in the worktree that the agent may write, so each run reads the
+  mode the agent would run in, the thread's for a bound task. Below Full access, or under a
+  managed `maxRuntimeMode` below it, neither the script nor the agent runs and the run is recorded
+  as failed.
 - **A project's own MCP servers need `providers:manage`.** Changing a server a project defines,
   including removing it or resetting the project's settings with `null`, chooses a command to run.
   Clients send a project's settings back whole, so the server compares them with the settings the

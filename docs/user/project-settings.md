@@ -129,8 +129,13 @@ To start the agent only when there is something to do, enter a shell command und
 when you edit the task in the web or desktop app. The command runs on the task's environment with
 the same access as the syy3code server, in the thread's worktree or else the project folder, before
 each scheduled run. The agent starts only if it exits 0 within 60 seconds. Any other exit code skips
-that run, and a command that can't start or takes too long marks it failed. **Run now** and webhook
-requests don't check it.
+that run, or marks a one-time task failed. A command that can't start or takes too long also marks
+the run failed. **Run now** and webhook requests don't check it.
+
+A gate script works only in [Full access](permission-modes.md), because an agent in a narrower mode
+could change a file the script runs. The mode is the thread's when the task continues one, or else
+the task's. In any other mode the run fails and the agent doesn't start. Adding or changing a script
+needs a device paired with permission to run terminal commands.
 
 You can edit, pause, resume, run immediately, or delete a task from the list.
 Webhook tasks only run when their URL is called, so they can't be run
