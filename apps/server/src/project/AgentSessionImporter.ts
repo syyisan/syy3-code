@@ -48,6 +48,11 @@ const IMPORT_EVENT_PREFIX = "agent-session-import:v2";
 const CLAUDE_SESSION_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+type ImportOutcome = "imported" | "existing" | "thread-diverged" | "failed";
+type ImportSkipReason =
+  | AgentSessionScanner.AgentSessionSkipReason
+  | Exclude<ImportOutcome, "imported" | "existing">;
+
 class AgentSessionUnresumableSessionError extends Schema.TaggedError<AgentSessionUnresumableSessionError>()(
   "AgentSessionUnresumableSessionError",
   {
@@ -180,11 +185,16 @@ const make = Effect.gen(function* () {
     const importedThreadIds = new Set<ThreadId>();
     let importedCount = 0;
     let skippedCount = 0;
+    const skipped = new Map<ImportSkipReason, number>();
+    const skip = (reason: ImportSkipReason) => {
+      skippedCount += 1;
+      skipped.set(reason, (skipped.get(reason) ?? 0) + 1);
+    };
 
     yield* Stream.runForEach(outcomes, (outcome) =>
       Effect.gen(function* () {
         if (outcome._tag === "Skipped") {
-          skippedCount += 1;
+          skip(outcome.reason);
           return;
         }
         const source = outcome.source;
@@ -202,7 +212,7 @@ const make = Effect.gen(function* () {
           return;
         }
 
-        const imported = yield* Effect.gen(function* () {
+        const imported: ImportOutcome = yield* Effect.gen(function* () {
           const thread = outcome.thread;
           if (
             thread.source === "claudeAgent" &&
@@ -248,8 +258,10 @@ const make = Effect.gen(function* () {
             if (existing.value.thread.historyOrigin !== "v1_import") {
               return yield* new AgentSessionThreadModifiedError({ threadId });
             }
-            // A transcript can change after the import, so record it only when the
-            // thread already holds exactly its messages.
+            // A transcript can change after the import, so record it only when the thread
+            // already holds exactly its messages. Turns run here shift positions against a
+            // capped transcript window, so only messages the thread lacks in that order
+            // count as skipped.
             const stored = existing.value.messages;
             if (
               stored.length !== thread.messages.length ||
@@ -259,12 +271,19 @@ const make = Effect.gen(function* () {
                   message.text !== thread.messages[index]?.text,
               )
             ) {
-              return false;
+              let matched = 0;
+              for (const { role, text } of stored) {
+                const next = thread.messages[matched];
+                if (next?.role === role && next.text === text) matched += 1;
+              }
+              return matched === thread.messages.length
+                ? ("existing" as const)
+                : ("thread-diverged" as const);
             }
             yield* persistRuntime;
             yield* runtimes.recordImportedTranscript({ threadId, source });
             importedThreadIds.add(threadId);
-            return null;
+            return "existing" as const;
           }
 
           const model = thread.model ?? DEFAULT_MODEL_BY_PROVIDER[driver] ?? DEFAULT_MODEL;
@@ -387,27 +406,33 @@ const make = Effect.gen(function* () {
               },
             ],
           });
-          if (committed.length === 0) return null;
+          if (committed.length === 0) return "existing" as const;
           yield* persistRuntime;
           yield* runtimes.recordImportedTranscript({ threadId, source });
-          return true;
+          return "imported" as const;
         }).pipe(
           Effect.catch((cause) =>
             Effect.logWarning("Could not import an agent session", {
               provider: outcome.thread.source,
               sessionId: outcome.thread.providerSessionId,
               cause,
-            }).pipe(Effect.as(false)),
+            }).pipe(Effect.as("failed" as const)),
           ),
         );
-        if (imported === true) {
+        if (imported === "imported") {
           importedThreadIds.add(threadId);
           importedCount += 1;
-        } else if (imported === false) {
-          skippedCount += 1;
+        } else if (imported !== "existing") {
+          skip(imported);
         }
       }),
     );
+    if (skippedCount > 0) {
+      yield* Effect.logWarning("Skipped agent sessions during import", {
+        projectId: input.projectId,
+        skipped: Object.fromEntries(skipped),
+      });
+    }
 
     return { importedCount, skippedCount } satisfies AgentSessionImportResult;
   });

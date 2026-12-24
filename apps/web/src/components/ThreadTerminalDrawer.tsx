@@ -97,7 +97,7 @@ import { terminalEnvironment } from "../state/terminal";
 import { useEnvironmentScope } from "../state/session";
 import { openTerminalLinkInPreview } from "./preview/openTerminalLinkInPreview";
 import { openInSystemBrowser } from "../browser/openInSystemBrowser";
-import { terminalInputWriter } from "./terminal/terminalInputWriter";
+import { isLegacyPlainWriteAbort, terminalInputWriter } from "./terminal/terminalInputWriter";
 import { useAtomCommand } from "../state/use-atom-command";
 import { preventTerminalCloseShortcut } from "../lib/terminalCloseShortcut";
 import { observeResize } from "../lib/observeResize";
@@ -838,14 +838,6 @@ function TerminalSessionViewport({
           );
         }),
       );
-      if (
-        hasTerminalWriteAccess() &&
-        visibleRef.current &&
-        mount.contains(mount.ownerDocument.activeElement)
-      ) {
-        terminal.focus();
-      }
-
       const clearSelectionAction = () => {
         selectionActionRequestIdRef.current += 1;
       };
@@ -1062,11 +1054,20 @@ function TerminalSessionViewport({
             const expectedPid = session.supportsConditionalWrites ? session.pid : undefined;
             const pidGuard = expectedPid === undefined ? {} : { expectedPid };
             if (!bracketed) {
-              // Only releases the server's hold, which also ends when that process exits.
-              const current = appAtomRegistry.get(terminalSessionAtom);
-              if (current.lifecycleVersion !== lifecycleVersion) return true;
-              await writeInputChunk("", undefined, { plainWrite: "abort", ...pidGuard });
-              return true;
+              // A full resync advances lifecycleVersion even when the same PTY still holds the paste.
+              if (terminalRef.current === terminal) {
+                const current = appAtomRegistry.get(terminalSessionAtom);
+                if (current.version > 0) {
+                  if (current.status === "closed" || current.status === "exited") return true;
+                  if (current.pid !== null && current.pid !== session.pid) return true;
+                }
+              }
+              const result = await writeInputChunk("", undefined, {
+                plainWrite: "abort",
+                ...pidGuard,
+              });
+              if (result._tag === "Success" || isLegacyPlainWriteAbort(result)) return true;
+              return isTerminalProcessChanged(squashAtomCommandFailure(result));
             }
             if (!canWriteInput()) return false;
             if (!session.supportsConditionalWrites) {
@@ -1236,6 +1237,15 @@ function TerminalSessionViewport({
         }
       }, 30);
       setupCleanups.push(() => window.clearTimeout(fitTimer));
+
+      // Focusing can synchronously emit input through onData.
+      if (
+        hasTerminalWriteAccess() &&
+        visibleRef.current &&
+        mount.contains(mount.ownerDocument.activeElement)
+      ) {
+        terminal.focus();
+      }
 
       const cleanups = setupCleanups;
       setupCleanups = [];

@@ -1213,6 +1213,62 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
     }),
   );
 
+  it.effect("recovers skills whose frontmatter uses YAML special characters", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skills-" });
+      const configDir = path.join(tempDir, "claude-home");
+      const skillsDir = path.join(configDir, "skills");
+      const cases = [
+        [
+          "beta-backtick",
+          "---\r\nname: beta-backtick\r\ndescription: [Beta] Run `check` now\r\n---\r\n",
+          "[Beta] Run `check` now",
+          undefined,
+        ],
+        [
+          "comment-description",
+          "---\nname: comment-description\ndescription: # optional description\nargument-hint: [filename] [format]\n---\n",
+          undefined,
+          undefined,
+        ],
+        [
+          "hidden-hint",
+          "---\nname: hidden-hint\ndescription: Internal helper\nuser-invocable: false # hide\nargument-hint: [filename] [format]\n---\n",
+          "Internal helper",
+          false,
+        ],
+        [
+          "multiline-hint",
+          "---\nname: multiline-hint\ndescription: |\n  Line one\n  Line two\nargument-hint: [filename] [format]\n---\n",
+          "Line one\nLine two",
+          undefined,
+        ],
+        [
+          "tagged-hidden",
+          "---\nname: tagged-hidden\ndescription: Internal helper\nuser-invocable: !!bool false\nargument-hint: [filename] [format]\n---\n",
+          "Internal helper",
+          false,
+        ],
+      ] as const;
+      for (const [name, content] of cases) yield* writeSkill(skillsDir, name, content);
+      const skills = yield* discoverClaudeSkills({ homePath: configDir }, undefined);
+      assert.deepEqual(
+        skills.map(({ name, description, userInvocable }) => ({
+          name,
+          description,
+          userInvocable,
+        })),
+        cases.map(([name, , description, userInvocable]) => ({
+          name,
+          description,
+          userInvocable,
+        })),
+      );
+    }),
+  );
+
   it.effect("falls back to the directory name and skips malformed frontmatter", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -1226,6 +1282,7 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
         ["broken-yaml", "name: [unclosed"],
         ["broken-tools", "allowed-tools: [Read, Write"],
         ["broken-quoted", 'name: "unclosed: text'],
+        ["broken-nested", "metadata:\n  tags: [unclosed"],
       ] as const) {
         yield* writeSkill(
           skillsDir,
@@ -1238,12 +1295,12 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
 
       const skills = yield* discoverClaudeSkills({ homePath: configDir }, undefined);
 
-      // Claude falls back to directory names without frontmatter, but skips malformed frontmatter.
+      // Claude quotes broken single-line values and retries; nested ones stay malformed and are skipped.
       assert.deepEqual(
         skills.map((skill) => skill.name),
-        ["no-frontmatter"],
+        ["broken-quoted", "broken-tools", "broken-yaml", "no-frontmatter"],
       );
-      assert.equal(skills[0]?.description, undefined);
+      assert.equal(skills.at(-1)?.description, undefined);
     }),
   );
 

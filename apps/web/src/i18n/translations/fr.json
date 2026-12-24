@@ -7578,7 +7578,8 @@
   "b872b70a1387351a": "Éléments associés indisponibles",
   "ff700a2d719110d8": "L’environnement du fil n’est pas disponible.",
   "b935e8d2dad4d8ba": "Tickets associés",
-  "e18c90152452a50e": "{openCount, plural, one {{openCount} ouverte} other {{openCount} ouvertes}} · {linkCount, plural, one {{linkCount} associée} other {{linkCount} associées}}",
+  "95a1e3c7a0fe0870": "{count, plural, one {{count} associée} other {{count} associées}}",
+  "80ab154e532ca2a5": "{count, plural, one {{count} ouverte} other {{count} ouvertes}}",
   "106c1bf3308a8c33": "Surveillance : l’agent se réveille quand les checks se terminent, que quelqu’un commente ou que la branche entre en conflit",
   "15a560968264b0ed": "Ouvrir",
   "a4e0e1e0bad3dcd8": "Aucune pull request associée",
@@ -7881,21 +7882,6 @@
   "3ce9741f164fb944": "Impossible de charger les fils archivés",
   "ad25ae072f65b934": "Aucun fil archivé",
   "4e690f420bcbdb5d": "Vérification des environnements connectés.",
-  "89d08a5be3347890": "Les fils archivés apparaîtront ici.",
-  "5d3ed45f43611ff4": [
-    "Archivé ",
-    {
-      "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
-    },
-    " · Créé ",
-    {
-      "i": 2,
-      "k": "_gt_time_2",
-      "v": "rt"
-    }
-  ],
   "ae85d885630b0e51": "{count, plural, one {{count} portée} other {{count} portées}}",
   "129431563dc043bc": "{label} : afficher {scopes}",
   "02df8efa1f3f4ba1": "Impossible de copier le lien de l’app hébergée",
@@ -13863,5 +13849,25 @@
   "4c9831cf4c1c7b39": "Insertion des instructions de la compétence dans ce message en cours.",
   "8f9a7ffd7b224c5c": "Renvoyez quand elles apparaissent dans le brouillon.",
   "7a3e1434021a96ad": "Propriétaire",
+  "7f8fa1b8224f635f": "Suivi des demandes de fusion {references}",
+  "2338a3f6bd0c4ae9": "Les fils que vous archivez restent ici et peuvent être restaurés à tout moment.",
+  "b08908e6722d1f69": "Archiver un fil",
+  "3620df83bbb0ca02": "Depuis son menu dans la barre latérale.",
+  "84efb81776b1ced6": "Fils clos",
+  "28bd13def6edfb48": "Retiré de Clos.",
+  "981275a711677086": [
+    "Archivé ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Créé ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
   "caaba3154aaea948": "Ticket"
 }

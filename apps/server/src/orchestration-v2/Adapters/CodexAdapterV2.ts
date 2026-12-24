@@ -8,6 +8,11 @@ import {
   revertCodexThreadFromKnownTurns,
 } from "../../provider/CodexThreadRevert.ts";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
+import {
+  canSuggestPrompt,
+  offerablePromptSuggestion,
+  promptSuggestionSource,
+} from "@t3tools/provider-core/server/promptSuggestion";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import {
   mcpToolPresentation,
@@ -51,7 +56,6 @@ import {
   ProviderSetupError,
   type ServerProviderCompatibilityAdvisory,
   type ServerProviderModel,
-  isDelegatedAppThread,
   ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
@@ -599,6 +603,10 @@ function codexItemStatus(status: "inProgress" | "completed" | "failed" | "declin
  */
 function codexSkillMentionText(text: string): string {
   return text.replace(SKILL_MENTION_PATTERN, "$1$$$2");
+}
+
+function mentionsCodexSkill(text: string, skillNames: ReadonlySet<string>): boolean {
+  return text.matchAll(SKILL_MENTION_PATTERN).some((match) => skillNames.has(match[2] ?? ""));
 }
 
 const BACKGROUND_COMMAND_DETAIL_COMMAND_MAX_LENGTH = 200;
@@ -1523,6 +1531,8 @@ function failureResetAt(
 }
 
 interface ActiveCodexTurnContext {
+  /** Codex took this steer into the turn, so the next prompt follows it rather than the opening one. */
+  lastAcceptedSteer?: ProviderAdapter.ProviderAdapterV2TurnMessage;
   promptPending?: boolean;
   hookStopReason?: string;
   appliedServiceTier?: string;
@@ -1559,7 +1569,8 @@ interface ActiveCodexTurnContext {
   readonly rootNodeId: OrchestrationV2ExecutionNode["id"];
   readonly subagent: CodexSubagentThreadContext | null;
   readonly startedAt: DateTime.Utc;
-  readonly runningCompactionItemIds: Set<string>;
+  latestContextUsage?: ReturnType<typeof codexProviderTurnTokenUsage>;
+  readonly compactionStartUsage: Map<string, { readonly usedTokens: number } | null>;
   readonly runningWebSearchItems: Map<string, CodexWebSearchItem>;
   // Modern approval requests omit paths; keep the kinds without retaining patch bodies.
   readonly fileChangeKindsByItem: Map<string, CodexFileChangeKinds>;
@@ -2633,6 +2644,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ),
             withAppServerDeadline("config/read"),
           );
+        const readSkillNames = Effect.fn("CodexAdapterV2.readSkillNames")(
+          function* (cwd: string | null) {
+            const response = yield* client
+              .request("skills/list", { cwds: cwd === null ? [] : [cwd] })
+              .pipe(Effect.timeout("5 seconds"));
+            return new Set(
+              response.data.flatMap((entry) =>
+                entry.skills.flatMap((skill) => (skill.enabled ? [skill.name] : [])),
+              ),
+            );
+          },
+          // A lookup that fails must not lose the steer.
+          Effect.catch(() =>
+            Effect.logDebug("Codex skills read failed.").pipe(Effect.as(new Set<string>())),
+          ),
+        );
         const now = yield* DateTime.now;
         const session = providerSession({
           providerSessionId: input.providerSessionId,
@@ -2984,10 +3011,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             nativeThreadId: string,
             nativeTurnId: string,
           ) {
-            if (
-              isDelegatedAppThread(context.input.appThread) ||
-              !(yield* promptSuggestionsEnabled)
-            ) {
+            const source = promptSuggestionSource(context.input, context.lastAcceptedSteer);
+            if (!canSuggestPrompt(source) || !(yield* promptSuggestionsEnabled)) {
               return;
             }
             const response = yield* client.raw.request("thread/sample", {
@@ -2996,10 +3021,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               prompt: CODEX_PROMPT_SUGGESTION_PROMPT,
               effort: "low",
             });
-            const suggestion =
-              (yield* decodeCodexThreadSampleResponse(response)).text?.trim() ?? "";
-            // Delegated completion wakes arrive as user input, so samples can imitate one.
-            if (suggestion.length === 0 || suggestion.startsWith("Delegated task")) return;
+            const suggestion = offerablePromptSuggestion(
+              source,
+              (yield* decodeCodexThreadSampleResponse(response)).text ?? "",
+            );
+            if (suggestion === null) return;
             yield* emitProviderEvent({
               type: "prompt_suggestion.updated",
               driver: CODEX_PROVIDER,
@@ -3234,7 +3260,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             fileChangeKindsByItem: new Map(),
             messagePhases: new Map(),
             asyncMessageIds: new Set(),
-            runningCompactionItemIds: new Set(),
+            compactionStartUsage: new Map(),
             runningWebSearchItems: new Map(),
           };
           const nativeThreadId = input.turnInput.providerThread.nativeThreadRef?.nativeId;
@@ -3956,7 +3982,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               fileChangeKindsByItem: new Map(),
               messagePhases: new Map(),
               asyncMessageIds: new Set(),
-              runningCompactionItemIds: new Set(),
+              compactionStartUsage: new Map(),
               runningWebSearchItems: new Map(),
             };
             beginTurnTokenUsage(activeContext);
@@ -5886,7 +5912,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (context === undefined) {
               return;
             }
-            const now = yield* DateTime.now;
+            const tokenUsage = codexProviderTurnTokenUsage(
+              payload.tokenUsage,
+              DateTime.formatIso(yield* DateTime.now),
+            );
+            context.latestContextUsage = tokenUsage;
             yield* emitProviderEvent({
               type: "provider_turn.updated",
               driver: CODEX_PROVIDER,
@@ -5905,10 +5935,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 status: "running",
                 startedAt: context.startedAt,
                 completedAt: null,
-                tokenUsage: codexProviderTurnTokenUsage(
-                  payload.tokenUsage,
-                  DateTime.formatIso(now),
-                ),
+                tokenUsage,
               },
             });
           }).pipe(Effect.orDie),
@@ -6195,8 +6222,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             nativeItemId,
             updatedAt,
           );
-          if (status === "running") context.runningCompactionItemIds.add(nativeItemId);
-          else context.runningCompactionItemIds.delete(nativeItemId);
+          // Codex reports the compacted size in a usage update just before item/completed.
+          const before = context.compactionStartUsage.get(nativeItemId);
+          const latest = context.latestContextUsage;
+          if (status === "running") {
+            context.compactionStartUsage.set(
+              nativeItemId,
+              latest ?? context.providerThread.contextUsage ?? null,
+            );
+          } else {
+            context.compactionStartUsage.delete(nativeItemId);
+          }
           yield* emitProviderEvent({
             type: "turn_item.updated",
             driver: CODEX_PROVIDER,
@@ -6216,6 +6252,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               type: "compaction",
               driver: CODEX_PROVIDER,
               status,
+              ...(status === "completed" && before && latest && latest !== before
+                ? { beforeTokenCount: before.usedTokens, afterTokenCount: latest.usedTokens }
+                : {}),
               title:
                 status === "running"
                   ? "Compacting context"
@@ -7866,7 +7905,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 if (part.turnId === input.nativeTurnId) reasoningParts.delete(key);
               }
               // Failed compaction can end the turn without item/completed.
-              for (const nativeItemId of input.context.runningCompactionItemIds) {
+              for (const nativeItemId of input.context.compactionStartUsage.keys()) {
                 yield* emitCompactionItem(
                   input.context,
                   nativeItemId,
@@ -8441,7 +8480,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             fileChangeKindsByItem: new Map(),
             messagePhases: new Map(),
             asyncMessageIds: new Set(),
-            runningCompactionItemIds: new Set(),
+            compactionStartUsage: new Map(),
             runningWebSearchItems: new Map(),
           };
           const providerTurn = {
@@ -8692,6 +8731,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
             });
+            // Before the turn is pending, so a failure leaves no turn behind.
+            yield* turnInput.onPromptOffer ?? Effect.void;
             const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0, startSent: false };
             yield* Ref.update(pendingRootTurns, (current) => {
               const updated = new Map(current);
@@ -9390,6 +9431,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 );
               }
 
+              // Codex loads skills only from turn/start; turn/steer ignores even a typed skill item.
+              // Declining runs the message as the next turn.
+              if (
+                turnInput.message.text.search(SKILL_MENTION_PATTERN) !== -1 &&
+                mentionsCodexSkill(
+                  turnInput.message.text,
+                  yield* readSkillNames(activeTurn.input.runtimePolicy.cwd),
+                )
+              ) {
+                return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                  driver: CODEX_PROVIDER,
+                  providerThreadId: turnInput.providerThread.id,
+                  providerTurnId: turnInput.providerTurnId,
+                });
+              }
+
               yield* applyServiceTier(threadId, turnInput.modelSelection);
               const codexInput = yield* toCodexInput(turnInput);
               // turn/steer takes no additionalContext, so notes the thread has not been sent go
@@ -9409,6 +9466,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ],
                 threadId,
               });
+              activeTurn.lastAcceptedSteer = turnInput.message;
               if (unsentNotes.length > 0) {
                 yield* Ref.update(additionalContextByThread, (current) => {
                   const next = new Map(current);
@@ -9427,14 +9485,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             },
             (effect, turnInput) =>
               effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterSteerRunError({
-                      driver: CODEX_PROVIDER,
-                      providerThreadId: turnInput.providerThread.id,
-                      providerTurnId: turnInput.providerTurnId,
-                      cause,
-                    }),
+                Effect.mapError((cause) =>
+                  cause._tag === "ProviderAdapterSteerDeclinedError"
+                    ? cause
+                    : new ProviderAdapter.ProviderAdapterSteerRunError({
+                        driver: CODEX_PROVIDER,
+                        providerThreadId: turnInput.providerThread.id,
+                        providerTurnId: turnInput.providerTurnId,
+                        cause,
+                      }),
                 ),
               ),
           ),

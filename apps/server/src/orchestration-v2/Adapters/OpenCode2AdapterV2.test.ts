@@ -158,6 +158,11 @@ const noOpenRequests: ReadonlyArray<ProviderReplayEntry> = [
   replyData("session.form.list", []),
 ];
 
+const noneActive: ReadonlyArray<ProviderReplayEntry> = [
+  out("session.active"),
+  replyData("session.active", {}),
+];
+
 const withInstructions = (
   entries: ReadonlyArray<ProviderReplayEntry>,
 ): ReadonlyArray<ProviderReplayEntry> => {
@@ -351,6 +356,7 @@ const resumed = (
         out("session.get", { sessionID: SESSION }),
         replyData("session.get", sessionInfo()),
         ...noOpenRequests,
+        ...(options?.external === true ? [] : noneActive),
         ...(options?.version === "2.2.5" || options?.version === "2.2.6"
           ? [out("rpc.call", "<any>"), reply("rpc.call", { output: null })]
           : []),
@@ -910,6 +916,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       const resolving = yield* Deferred.make<void>();
       const release = yield* Deferred.make<void>();
       const prompts: Array<unknown> = [];
+      let offers = 0;
       const { runtime, thread } = yield* resumed(
         [
           out("session.instructions.entry.put", {
@@ -932,10 +939,15 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             }),
         },
       );
-      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      const received = yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
       const started = yield* runtime
         .startTurn({
           ...turnInput(thread),
+          onPromptOffer: Effect.sync(() => void offers++),
           message: {
             ...turnInput(thread).message,
             attachments: [
@@ -959,7 +971,13 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       });
       yield* Deferred.succeed(release, undefined);
       yield* Fiber.join(started);
-      assert.equal((yield* Fiber.join(terminal))?.status, "interrupted");
+      const events = yield* Fiber.join(received);
+      const turn = events.findLast((event) => event.type === "provider_turn.updated");
+      const terminal = events.at(-1);
+      assert.equal(turn?.providerTurn.status, "interrupted");
+      assert.isTrue(turn?.providerTurn.promptDropped);
+      assert.isTrue(terminal?.type === "turn.terminal" && terminal.promptDropped === true);
+      assert.equal(offers, 0);
       assert.lengthOf(prompts, 0);
     }),
   );
@@ -1925,6 +1943,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
                   replyData("permission.list", []),
                   out("session.form.list", { sessionID: CHILD }),
                   replyData("session.form.list", []),
+                  ...noneActive,
                   out("shell.list", "<any>"),
                   reply("shell.list", response([shell])),
                   out("shell.get", { id: shell.id }),
@@ -2545,6 +2564,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           replyData("permission.list", []),
           out("session.form.list", { sessionID: OTHER }),
           replyData("session.form.list", []),
+          ...noneActive,
           event("session.execution.started", { sessionID: OTHER }),
           event("session.execution.succeeded", { sessionID: OTHER }),
           out("session.prompt", { sessionID: SESSION, text: "<any>" }),
@@ -3132,6 +3152,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           }),
         ),
         ...noOpenRequests,
+        ...noneActive,
         out("session.update", { sessionID: SESSION, permissions: t3Rules }),
         reply("session.update", null),
       ]);
@@ -3152,6 +3173,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         out("session.get", { sessionID: SESSION }),
         replyData("session.get", sessionInfo()),
         ...noOpenRequests,
+        ...noneActive,
         out("session.move", { sessionID: SESSION, directory: "/work/opencode2-feature" }),
         reply("session.move", null),
       ]);
@@ -4112,6 +4134,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         out("session.get", { sessionID: otherId }),
         replyData("session.get", sessionInfo({ id: otherId })),
         ...requests(otherId),
+        ...noneActive,
         out("session.prompt", { sessionID: SESSION, id: PROMPT_ID, text: "<any>" }),
         promptAccepted,
         out("session.instructions.entry.put", {
@@ -4184,6 +4207,71 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("lets a child left from an expired session carry on without its requests", () =>
+    Effect.gen(function* () {
+      const form = { ...colorForm, sessionID: CHILD };
+      const ask = { ...shellAsk.data, sessionID: CHILD };
+      const lookup = [
+        out("session.get", { sessionID: CHILD }),
+        replyData(
+          "session.get",
+          sessionInfo({ id: CHILD, parentID: SESSION, time: { created: -1, updated: -1 } }),
+        ),
+      ];
+      const decline = (id: string) => [
+        ...lookup,
+        out("session.synthetic", {
+          sessionID: CHILD,
+          text: "<string>",
+          delivery: "steer",
+          resume: false,
+        }),
+        reply("session.synthetic", null),
+        out("permission.reply", {
+          sessionID: CHILD,
+          requestID: id,
+          decision: "reject",
+          message: "<string>",
+        }),
+        reply("permission.reply", null),
+      ];
+      const runtime = yield* openCode2ReplayRuntime([
+        ...opening,
+        out("session.get", { sessionID: SESSION }),
+        replyData("session.get", sessionInfo()),
+        ...noOpenRequests,
+        out("session.active"),
+        replyData("session.active", { [CHILD]: { type: "running" } }),
+        // The two lists are read together.
+        out("permission.list", { sessionID: CHILD }),
+        out("session.form.list", { sessionID: CHILD }),
+        replyData("permission.list", [ask]),
+        replyData("session.form.list", []),
+        ...decline(ask.id),
+        ...withInstructions([
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          event("permission.asked", { ...ask, id: "per_later" }),
+          ...decline("per_later"),
+          event("form.created", { form }),
+          ...lookup,
+          out("session.form.cancel", { sessionID: CHILD, formID: form.id, message: "<string>" }),
+          reply("session.form.cancel", null),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+        ]),
+      ]);
+      const thread = yield* runtime.resumeThread({
+        providerThread: providerThread(yield* DateTime.now),
+        threadId,
+        modelSelection: bigPickle,
+        runtimePolicy: policy(),
+      });
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread));
+      assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+    }),
+  );
+
   it.effect.each([503, 429])(
     "recovers an owned server after more than five HTTP %s reconciliation replies",
     (status) =>
@@ -4211,11 +4299,12 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
                 ? Effect.gen(function* () {
                     attempt += 1;
                     yield* Queue.offer(attempts, undefined);
-                    if (attempt === 7) yield* Deferred.await(allowRecovery);
+                    if (attempt === 8) yield* Deferred.await(allowRecovery);
                   })
                 : Effect.void,
           },
         );
+        yield* Queue.take(attempts);
         const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
         yield* runtime.startTurn(turnInput(thread));
         for (let retry = 0; retry < 6; retry += 1) {
@@ -4552,6 +4641,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           out("session.get", { sessionID: SESSION }),
           replyData("session.get", sessionInfo()),
           ...noOpenRequests,
+          ...noneActive,
           ...inventory,
           ...unavailable,
           ...unavailable,
@@ -6386,6 +6476,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           }),
         ),
         ...noOpenRequests,
+        ...noneActive,
         out("mcp.add", {
           server,
           "location[directory]": WORK,
@@ -6757,6 +6848,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         out("session.get", { sessionID: SESSION }),
         replyData("session.get", sessionInfo()),
         ...noOpenRequests,
+        ...noneActive,
         out("session.prompt", { sessionID: SESSION, text: "<any>" }),
         promptAccepted,
         event("session.execution.succeeded", { sessionID: SESSION }),
@@ -7391,6 +7483,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         replyData("permission.list", []),
         out("session.form.list", { sessionID: OTHER }),
         replyData("session.form.list", []),
+        ...noneActive,
         ...promptInto(SESSION, "msg_recorded_turn_a"),
         ...steerInto(SESSION, "msg_recorded_steer_a"),
         out("session.instructions.entry.put", { sessionID: OTHER, key: "t3-code", value: "<any>" }),
@@ -7465,6 +7558,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         replyData("permission.list", []),
         out("session.form.list", { sessionID: OTHER }),
         replyData("session.form.list", []),
+        ...noneActive,
         ...promptInto(SESSION, "msg_recorded_turn_a"),
         out("session.instructions.entry.put", { sessionID: OTHER, key: "t3-code", value: "<any>" }),
         reply("session.instructions.entry.put", null),
@@ -7795,6 +7889,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
               out("session.get", { sessionID: SESSION }),
               replyData("session.get", sessionInfo()),
               ...noOpenRequests,
+              ...noneActive,
               out("message.list", "<any>"),
               reply("message.list", {
                 data: [
@@ -8875,6 +8970,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           replyData("permission.list", []),
           out("session.form.list", { sessionID: OTHER }),
           replyData("session.form.list", []),
+          ...noneActive,
           ...backgroundLaunch(CHILD),
           event("session.execution.succeeded", { sessionID: SESSION }),
           event("session.execution.succeeded", { sessionID: CHILD }),
@@ -9149,6 +9245,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           out("session.get", { sessionID: SESSION }),
           replyData("session.get", sessionInfo()),
           ...noOpenRequests,
+          ...noneActive,
           out("rpc.call", {
             rpcID: "opencode.goal",
             method: "get",

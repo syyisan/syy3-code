@@ -10645,7 +10645,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             )
             WHERE t.deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND t.thread_id = ${threadId}`}
               AND json_extract(t.payload_json, '$.archivedAt') IS NULL
-              AND json_extract(t.payload_json, '$.settledOverride') IS NULL
+              AND (
+                json_extract(t.payload_json, '$.settledOverride') IS NULL
+                OR (
+                  json_extract(t.payload_json, '$.settledOverride') = 'active'
+                  AND json_extract(t.payload_json, '$.snoozedUntil') IS NOT NULL
+                )
+              )
               AND json_extract(t.payload_json, '$.pinnedAt') IS NULL
               AND json_extract(t.payload_json, '$.autoSettleDisabledAt') IS NULL
               AND (
@@ -10675,7 +10681,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     SELECT 1 FROM orchestration_v2_projection_subagents task
                     WHERE task.child_thread_id = t.thread_id
                       AND (
-                        task.status NOT IN ('completed', 'failed', 'cancelled', 'interrupted')
+                        (
+                          task.status NOT IN ('completed', 'failed', 'cancelled', 'interrupted')
+                          -- A native task that went idle with a completion time has reported back.
+                          AND NOT (
+                            task.origin = 'provider_native' AND task.status = 'idle'
+                            AND task.completed_at IS NOT NULL
+                          )
+                        )
                         OR task.completion_delivery_state IN ('pending', 'claimed')
                       )
                   )

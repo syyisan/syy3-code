@@ -63,16 +63,25 @@ export const make = Effect.fn("ProviderLatestVersions.make")(function* (
       (existing, exit) => {
         if (existing) return Effect.void;
         const version = Exit.isSuccess(exit) ? Option.some(exit.value) : Option.none();
-        return Ref.update(entries, (current) => {
-          if (current.get(key) !== pending) return current;
-          const next = new Map(current);
-          if (Option.isNone(version)) {
-            next.delete(key);
-            return next;
-          }
-          const ttl = version.value === null ? MISSING_TTL : FOUND_TTL;
-          return next.set(key, { version: version.value, expiresAt: now + Duration.toMillis(ttl) });
-        }).pipe(Effect.andThen(Deferred.succeed(inFlight, version)), Effect.asVoid);
+        return DateTime.now.pipe(
+          Effect.flatMap((completedAt) =>
+            Ref.update(entries, (current) => {
+              if (current.get(key) !== pending) return current;
+              const next = new Map(current);
+              if (Option.isNone(version)) {
+                next.delete(key);
+                return next;
+              }
+              const ttl = version.value === null ? MISSING_TTL : FOUND_TTL;
+              return next.set(key, {
+                version: version.value,
+                expiresAt: DateTime.toEpochMillis(completedAt) + Duration.toMillis(ttl),
+              });
+            }),
+          ),
+          Effect.andThen(Deferred.succeed(inFlight, version)),
+          Effect.asVoid,
+        );
       },
     );
   });

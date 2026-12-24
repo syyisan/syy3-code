@@ -25,6 +25,8 @@ export class OpenCodeServerOwner extends Context.Service<
       use: (server: OpenCodeRuntime.OpenCodeServerProcess) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E | OpenCodeRuntime.OpenCodeRuntimeError, R>;
     readonly isRunning: Effect.Effect<boolean>;
+    /** Stops a server no one is borrowing now instead of waiting out its idle TTL. */
+    readonly closeIdle: Effect.Effect<void>;
   }
 >()("@t3tools/provider-opencode/server/OpenCodeServerOwner") {}
 
@@ -93,58 +95,55 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
     );
   });
 
-  const acquireServer = mutex.withPermit(
-    Effect.gen(function* () {
+  // Runs uninterruptible: an interruption between dropping the idle timer and counting the
+  // borrower would leave a server that nothing closes.
+  const borrowServer = Effect.fnUntraced(function* (
+    restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
+  ) {
+    const environmentKey =
+      input.environmentKey === undefined ? undefined : yield* restore(input.environmentKey);
+    if (state.server !== null) {
+      const stale = state.borrowers === 0 && environmentKey !== state.environmentKey;
+      const reusable = !stale && (yield* restore(state.server.isRunning));
       yield* cancelIdleClose();
-      const environmentKey =
-        input.environmentKey === undefined ? undefined : yield* input.environmentKey;
-      if (state.server !== null) {
-        const stale = state.borrowers === 0 && environmentKey !== state.environmentKey;
-        if (!stale && (yield* state.server.isRunning)) {
-          state.borrowers += 1;
-          return state.server;
-        }
-        yield* closeServer(state.server);
+      if (reusable) {
+        state.borrowers += 1;
+        return state.server;
       }
+      yield* closeServer(state.server);
+    }
 
-      return yield* Effect.uninterruptibleMask((restore) =>
+    const serverScope = yield* Scope.make();
+    const started = yield* Effect.exit(
+      restore(
         Effect.gen(function* () {
-          const serverScope = yield* Scope.make();
-          const started = yield* Effect.exit(
-            restore(
-              Effect.gen(function* () {
-                const environment =
-                  input.prepareEnvironment === undefined
-                    ? input.environment
-                    : yield* input.prepareEnvironment(input.environment ?? process.env);
-                return yield* runtime.startOpenCodeServerProcess({
-                  binaryPath: input.binaryPath,
-                  directory: input.directory,
-                  ...(input.serverPassword !== undefined
-                    ? { serverPassword: input.serverPassword }
-                    : {}),
-                  ...(environment ? { environment } : {}),
-                  ...(input.verify ? { verify: input.verify } : {}),
-                });
-              }).pipe(Effect.provideService(Scope.Scope, serverScope)),
-            ),
-          );
-          if (Exit.isFailure(started)) {
-            yield* Scope.close(serverScope, Exit.void).pipe(Effect.ignore);
-            return yield* Effect.failCause(started.cause);
-          }
+          const environment =
+            input.prepareEnvironment === undefined
+              ? input.environment
+              : yield* input.prepareEnvironment(input.environment ?? process.env);
+          return yield* runtime.startOpenCodeServerProcess({
+            binaryPath: input.binaryPath,
+            directory: input.directory,
+            ...(input.serverPassword !== undefined ? { serverPassword: input.serverPassword } : {}),
+            ...(environment ? { environment } : {}),
+            ...(input.verify ? { verify: input.verify } : {}),
+          });
+        }).pipe(Effect.provideService(Scope.Scope, serverScope)),
+      ),
+    );
+    if (Exit.isFailure(started)) {
+      yield* Scope.close(serverScope, Exit.void).pipe(Effect.ignore);
+      return yield* Effect.failCause(started.cause);
+    }
 
-          const server = started.value;
-          state.server = server;
-          state.serverScope = serverScope;
-          state.borrowers = 1;
-          state.environmentKey = environmentKey;
-          yield* watchServerExit(server).pipe(Effect.forkIn(ownerScope));
-          return server;
-        }),
-      );
-    }),
-  );
+    const server = started.value;
+    state.server = server;
+    state.serverScope = serverScope;
+    state.borrowers = 1;
+    state.environmentKey = environmentKey;
+    yield* watchServerExit(server).pipe(Effect.forkIn(ownerScope));
+    return server;
+  });
 
   const releaseServer = (server: OpenCodeRuntime.OpenCodeServerProcess) =>
     mutex.withPermit(
@@ -184,11 +183,23 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
     ),
   );
 
+  const closeIdle = mutex.withPermit(
+    Effect.gen(function* () {
+      if (state.borrowers > 0) {
+        return;
+      }
+      yield* cancelIdleClose();
+      yield* closeServer();
+    }),
+  );
+
   return OpenCodeServerOwner.of({
     isRunning: Effect.sync(() => state.server !== null),
+    closeIdle,
     withServer: Effect.fn("OpenCodeServerOwner.withServer")(function (use) {
       return Effect.uninterruptibleMask((restore) =>
-        restore(acquireServer).pipe(
+        restore(mutex.take(1)).pipe(
+          Effect.andThen(borrowServer(restore).pipe(Effect.ensuring(mutex.release(1)))),
           Effect.flatMap((server) =>
             restore(use(server)).pipe(Effect.ensuring(releaseServer(server))),
           ),
