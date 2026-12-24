@@ -1135,8 +1135,6 @@ const pageAnswer = async <A>(answer: Promise<A>, timeout: number) => {
   return await Promise.race([answer, expired]).finally(() => clearTimeout(timer));
 };
 
-const isOperationError = Schema.is(ServerBrowserOperationError);
-
 // Chromium can redirect a key between keydown and beforeinput. On blur, block
 // that edit in the page and notify the sender without polling across processes.
 const guardTyping = (target: FocusCandidate | null, timeout: number) => {
@@ -1267,7 +1265,9 @@ export const type = async (page: Page, input: PreviewAutomationTypeInput) => {
   // pageAnswer says that no text was typed, which is wrong once keys were sent.
   const guardAnswer = <A>(answer: Promise<A>) =>
     pageAnswer(answer, remaining()).catch((cause: unknown) => {
-      throw sent > 0 && isOperationError(cause) && cause.tag === "PreviewAutomationTimeoutError"
+      throw sent > 0 &&
+        isServerBrowserOperationError(cause) &&
+        cause.tag === "PreviewAutomationTimeoutError"
         ? timedOut()
         : cause;
     });
