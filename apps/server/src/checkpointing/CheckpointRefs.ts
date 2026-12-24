@@ -2,6 +2,7 @@
  * An imported thread, and so its scopes, has the same id in every data home, and homes can share a
  * repository: a ref name carries the home's environment id. Older names do not. A ready row is the
  * best evidence for one, not proof: another home may have written it since, or the row be a copy.
+ * `committedBy` finds most of those.
  */
 import {
   CheckpointRef,
@@ -22,6 +23,9 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { CHECKPOINT_REFS_PREFIX } from "../vcs/VcsDriver.ts";
 
 const SCOPE_BATCH_SIZE = 200;
+// A capture notes its time, then waits for the folder and for Git. Refusing a good snapshot is
+// worse than missing one replaced this soon after, so this is far longer than those waits.
+const COMMIT_DELAY_ALLOWANCE_MS = 60 * 60 * 1000;
 
 export class CheckpointRefs extends Context.Service<
   CheckpointRefs,
@@ -46,6 +50,16 @@ export class CheckpointRefs extends Context.Service<
       ReadonlyMap<CheckpointScopeId, ReadonlyArray<CheckpointRef>>,
       SqlError.SqlError
     >;
+    /**
+     * The latest time, in epoch milliseconds, the snapshot this row recorded can have been
+     * committed: a later commit under its ref is another home's. Undefined when nothing says,
+     * and for this home's names, which no other home writes.
+     */
+    readonly committedBy: (input: {
+      readonly scopeId: CheckpointScopeId;
+      readonly ordinalWithinScope: number;
+      readonly ref: CheckpointRef;
+    }) => Effect.Effect<number | undefined, SqlError.SqlError>;
     /**
      * This home's names, whatever became of the capture, and older names a capture here wrote.
      * Not a name another home made, which a copied database also records.
@@ -111,6 +125,22 @@ export const layer = Layer.effect(
           }
         }
         return found;
+      }),
+      committedBy: Effect.fn("CheckpointRefs.committedBy")(function* (input) {
+        const { scopeId, ordinalWithinScope, ref } = input;
+        if (ref.startsWith(`${yield* scopePrefix(scopeId)}/`)) return undefined;
+        // A baseline's row, which has no run, carries the time its run was requested, and that run
+        // may have been queued for hours. The capture that ended the run is after the baseline.
+        const rows = yield* sql<{ readonly capturedAt: string }>`
+          SELECT captured_at AS "capturedAt"
+          FROM orchestration_v2_projection_checkpoints
+          WHERE scope_id = ${scopeId} AND ordinal_within_scope >= ${ordinalWithinScope}
+            AND run_id IS NOT NULL
+          ORDER BY ordinal_within_scope
+          LIMIT 1
+        `;
+        const capturedAt = Date.parse(rows[0]?.capturedAt ?? "");
+        return Number.isNaN(capturedAt) ? undefined : capturedAt + COMMIT_DELAY_ALLOWANCE_MS;
       }),
       mayDelete: Effect.fnUntraced(function* (scopeId, { ref, status }) {
         if (ref.startsWith(`${yield* scopePrefix(scopeId)}/`)) return true;

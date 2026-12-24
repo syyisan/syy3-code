@@ -2641,6 +2641,19 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         Effect.map((commit) => commit !== null),
       ),
 
+    checkpointCommittedAt: Effect.fn("GitVcsDriver.checkpoints.checkpointCommittedAt")(
+      function* (input) {
+        const commit = yield* resolveCheckpointCommit(input.cwd, input.checkpointRef);
+        if (commit === null) return null;
+        const { stdout } = yield* execute({
+          operation: "GitVcsDriver.checkpoints.checkpointCommittedAt",
+          cwd: input.cwd,
+          args: ["rev-list", "--no-walk", "--timestamp", commit],
+        });
+        return Number.parseInt(stdout, 10) * 1000;
+      },
+    ),
+
     copyCheckpointRef: Effect.fn("GitVcsDriver.checkpoints.copyCheckpointRef")(function* (input) {
       const commit = yield* resolveCheckpointCommit(input.cwd, input.fromCheckpointRef);
       if (commit === null || (yield* listSubmodules(input.cwd)).length > 0) return false;

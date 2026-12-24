@@ -83,6 +83,16 @@ export class CheckpointCaptureError extends Schema.TaggedError<CheckpointCapture
   }
 }
 
+/** The cause of a restore refused because the ref no longer names the snapshot recorded here. */
+export class CheckpointReplacedError extends Schema.TaggedError<CheckpointReplacedError>()(
+  "CheckpointReplacedError",
+  { checkpointRef: CheckpointRef },
+) {
+  override get message(): string {
+    return "The files saved for this point were replaced by another T3 Code or syy3code installation that uses the same repository, so they cannot be restored. You can still rewind the conversation and keep your files as they are.";
+  }
+}
+
 export class CheckpointRestoreError extends Schema.TaggedError<CheckpointRestoreError>()(
   "CheckpointRestoreError",
   {
@@ -260,7 +270,10 @@ export interface CheckpointServiceV2Shape {
     }>,
     CheckpointServiceV2Error
   >;
-  /** Fails when a restore of these would, for want of a snapshot. Changes nothing. */
+  /**
+   * Fails when a restore of these would, for want of a snapshot, or would bring back another
+   * home's. Changes nothing.
+   */
   readonly checkRestorable: (
     targets: ReadonlyArray<CheckpointRestoreTarget>,
   ) => Effect.Effect<void, CheckpointServiceV2Error>;
@@ -410,6 +423,21 @@ export const layer: Layer.Layer<
     const path = yield* Path.Path;
     const checkpointRefs = yield* CheckpointRefs.CheckpointRefs;
     const checkpointRefFor = checkpointRefs.forOrdinal;
+    /** Whether another home has since given the row's ref a snapshot of its own. */
+    const isReplaced = Effect.fnUntraced(function* (input: {
+      readonly cwd: string;
+      readonly scopeId: CheckpointScopeId;
+      readonly ordinalWithinScope: number;
+      readonly ref: CheckpointRef;
+    }) {
+      const committedBy = yield* checkpointRefs.committedBy(input);
+      if (committedBy === undefined) return false;
+      const committedAt = yield* checkpointStore.checkpointCommittedAt({
+        cwd: input.cwd,
+        checkpointRef: input.ref,
+      });
+      return committedAt !== null && committedAt > committedBy;
+    });
     /**
      * Where to read an earlier turn's snapshot: a turn from before names carried the home keeps
      * its old ref. Only a checkpoint row says that ref is this home's, so without one it is not
@@ -1014,6 +1042,19 @@ export const layer: Layer.Layer<
           .pipe(Effect.catch((cause) => Effect.flip(restoreFailed(target, cause))));
         if (!exists)
           return yield* Effect.flip(restoreFailed(target, "Checkpoint ref is unavailable."));
+        const replaced = yield* isReplaced({
+          cwd: target.scope.cwd,
+          scopeId: target.scope.id,
+          ordinalWithinScope: target.checkpoint.ordinalWithinScope,
+          ref: target.checkpoint.ref,
+        }).pipe(Effect.catch((cause) => Effect.flip(restoreFailed(target, cause))));
+        if (replaced)
+          return yield* Effect.flip(
+            restoreFailed(
+              target,
+              new CheckpointReplacedError({ checkpointRef: target.checkpoint.ref }),
+            ),
+          );
       }
     });
 

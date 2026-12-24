@@ -90,6 +90,8 @@ export class CheckpointStore extends Context.Service<
       input: Omit<RestoreCheckpointInput, "fallbackToHead">,
     ) => Effect.Effect<boolean, CheckpointStoreError>;
 
+    readonly checkpointCommittedAt: VcsCheckpointOps["checkpointCommittedAt"];
+
     readonly copyCheckpointRef: VcsCheckpointOps["copyCheckpointRef"];
 
     readonly restoreCheckpoint: (
@@ -165,6 +167,13 @@ export const make = Effect.gen(function* () {
     return yield* checkpoints.hasCheckpointRef(input);
   });
 
+  const checkpointCommittedAt: CheckpointStore["Service"]["checkpointCommittedAt"] = Effect.fn(
+    "CheckpointStore.checkpointCommittedAt",
+  )(function* (input) {
+    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    return yield* checkpoints.checkpointCommittedAt(input);
+  });
+
   const copyCheckpointRef: CheckpointStore["Service"]["copyCheckpointRef"] = Effect.fn(
     "CheckpointStore.copyCheckpointRef",
   )(function* (input) {
@@ -227,6 +236,7 @@ export const make = Effect.gen(function* () {
     resolveCleanHead,
     captureHeadCheckpoint,
     hasCheckpointRef,
+    checkpointCommittedAt,
     copyCheckpointRef,
     restoreCheckpoint,
     listCheckpointPaths,
