@@ -409,7 +409,17 @@ it.each([
   },
 );
 
-function RecordingComposer({ cancel }: { cancel: () => void }) {
+function RecordingComposer({
+  cancel,
+  disabled = false,
+  editorRef,
+  onChange,
+}: {
+  cancel: () => void;
+  disabled?: boolean;
+  editorRef?: ComposerPromptEditorProps["editorRef"];
+  onChange?: ComposerPromptEditorProps["onChange"];
+}) {
   useDictationShortcut({
     keybindings: [],
     speech: {
@@ -423,7 +433,16 @@ function RecordingComposer({ cancel }: { cancel: () => void }) {
     terminalOpen: false,
     modelPickerOpen: false,
   });
-  return composer("");
+  return (
+    <Composer
+      value=""
+      richTextEnabled
+      skills={[]}
+      disabled={disabled}
+      {...(editorRef ? { editorRef } : {})}
+      {...(onChange ? { onChange } : {})}
+    />
+  );
 }
 
 it("keeps dictation recording on an Escape the composing editor holds", async () => {
@@ -455,6 +474,72 @@ it("keeps dictation recording on an Escape the composing editor holds", async ()
   });
   await pressEscape();
   expect(cancel).toHaveBeenCalledOnce();
+});
+
+it.each(["before", "after"])(
+  "commits a composition once when a queued send locks the focused editor %s the draft is read",
+  async (locked) => {
+    const cancel = vi.fn();
+    const onChange = vi.fn<ComposerPromptEditorProps["onChange"]>();
+    const editorRef = createRef<ComposerPromptEditorHandle>();
+    const recording = (disabled: boolean) => (
+      <RecordingComposer
+        cancel={cancel}
+        editorRef={editorRef}
+        onChange={onChange}
+        disabled={disabled}
+      />
+    );
+    await using screen = await render(recording(false));
+    const editor = editorIn(screen.container);
+    await act(async () => {
+      editor.commands.focus();
+    });
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor.view.dom));
+    await cdp().send("Input.imeSetComposition", {
+      text: "にほん",
+      selectionStart: 3,
+      selectionEnd: 3,
+    });
+    await vi.waitFor(() => expect(editor.view.composing).toBe(true));
+
+    const { signal } = new AbortController();
+    const settled = vi.fn();
+    const waitForDraft = () =>
+      void Promise.resolve(editorRef.current?.waitForComposition(signal)).then(settled);
+    if (locked === "after") waitForDraft();
+    await screen.rerender(recording(true));
+    if (locked === "before") waitForDraft();
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
+    expect(editorRef.current?.readSnapshot().value).toBe("にほん");
+    await vi.waitFor(() => expect(onChange.mock.lastCall?.[0]).toBe("にほん"));
+
+    await act(async () => {
+      editor.view.dom.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(cancel).toHaveBeenCalledOnce();
+
+    await screen.rerender(recording(false));
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor.view.dom));
+    expect(serializeEditorDoc(editor.state.doc).value).toBe("にほん");
+  },
+);
+
+it("stops waiting for a composition when the editor unmounts", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  const shown = (visible: boolean) =>
+    visible ? <Composer value="" richTextEnabled skills={[]} editorRef={editorRef} /> : null;
+  await using screen = await render(shown(true));
+  const editor = editorIn(screen.container);
+  await act(async () => {
+    editor.view.dom.dispatchEvent(new CompositionEvent("compositionstart"));
+  });
+  const settled = vi.fn();
+  void editorRef.current?.waitForComposition(new AbortController().signal)?.then(settled);
+  await screen.rerender(shown(false));
+  await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
 });
 
 it("places the requested range when a transcript lands, and waits out a composition", async () => {

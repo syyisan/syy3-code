@@ -6,6 +6,7 @@ import * as Deferred from "effect/Deferred";
 import * as TestClock from "effect/testing/TestClock";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Result from "effect/Result";
 import * as Scheduler from "effect/Scheduler";
 import * as Scope from "effect/Scope";
@@ -561,8 +562,56 @@ it.effect("a streamed dictation keeps its text when the dictionary pass fails", 
     yield* stream.feed(pcm());
     expect(yield* stream.finish).toBe("Use DeepSeq for implementation.");
     expect(native.transcribe.mock.calls[0]?.[0]).toHaveLength(2);
-    expect(native.dispose).toHaveBeenCalledTimes(1);
+    yield* Effect.promise(() => vi.waitFor(() => expect(native.dispose).toHaveBeenCalledTimes(1)));
   }).pipe(Effect.scoped, Effect.provide(layer));
+});
+
+it.effect("a streamed dictation keeps its text when the dictionary pass runs too long", () =>
+  Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    native.supportsVocabulary = true;
+    native.finish.mockResolvedValueOnce("Use DeepSeq for implementation.");
+    const decoding = Promise.withResolvers<void>();
+    native.transcribe.mockImplementationOnce(() => {
+      decoding.resolve();
+      return new Promise(() => {});
+    });
+    const stream = yield* speech.startStream({
+      ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+      speechCustomWords: [{ term: "DeepSeek", aliases: [] }],
+    });
+    yield* stream.feed(pcm());
+    const finishing = yield* Effect.forkChild(stream.finish);
+    yield* Effect.promise(() => decoding.promise);
+    yield* TestClock.adjust("59 seconds");
+    expect(native.dispose).not.toHaveBeenCalled();
+    yield* TestClock.adjust("1 second");
+    expect(finishing.pollUnsafe()).toEqual(Exit.succeed("Use DeepSeq for implementation."));
+    expect(native.dispose).toHaveBeenCalledOnce();
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("logs a failed dictionary pass without the dictated text or dictionary", () => {
+  const logged: unknown[] = [];
+  return Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    native.supportsVocabulary = true;
+    native.finish.mockResolvedValueOnce("Use DeepSeq for implementation.");
+    native.transcribe.mockRejectedValueOnce(new Error("failed near DeepSeek"));
+    const stream = yield* speech.startStream({
+      ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+      speechCustomWords: [{ term: "DeepSeek", aliases: [] }],
+    });
+    yield* stream.feed(pcm());
+    yield* stream.finish;
+    expect(logged).toEqual([[expect.stringContaining("Dictionary pass"), { reason: "failed" }]]);
+    expect(JSON.stringify(logged)).not.toMatch(/DeepSe/);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.merge(layer, Logger.layer([Logger.make(({ message }) => logged.push(message))])),
+    ),
+  );
 });
 
 it.effect("a streamed dictation without dictionary terms is decoded once", () => {
