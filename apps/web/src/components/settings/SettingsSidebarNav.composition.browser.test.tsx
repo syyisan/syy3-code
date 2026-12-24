@@ -125,6 +125,8 @@ it("keeps the query after opening a result on a wide layout and clears it when n
 
 it("Esc clears a search of spaces and a held Esc keeps Settings open", async () => {
   setup();
+  // Below md, Escape closes the search overlay before Settings.
+  await page.viewport(1280, 800);
   await using _screen = await render(
     <AppRouteModal label="Settings">
       <SidebarProvider defaultOpen>
