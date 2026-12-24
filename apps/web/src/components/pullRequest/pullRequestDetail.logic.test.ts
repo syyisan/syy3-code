@@ -1,3 +1,7 @@
+import {
+  canPerformPullRequestAction,
+  type PullRequestActionSubject,
+} from "@t3tools/client-runtime/pull-request-actions";
 import { SourceControlProviderKind } from "@t3tools/contracts";
 import {
   GitCommandError,
@@ -30,7 +34,6 @@ import {
   resolveThreadPanelPullRequestAction,
   buildPullRequestCommentContext,
   buildFixFindingHandoff,
-  canDeletePullRequestBranch,
   buildFixFindingsHandoff,
   groupPullRequestTimelineConversations,
   filterPullRequestConversationItems,
@@ -52,6 +55,7 @@ import {
   checkoutFailureDescription,
   readPullRequestDetailSnapshot,
   resolveDisplayedPullRequestDetail,
+  pullRequestReferenceHostTarget,
   resolvePullRequestReferenceHost,
   resolvePullRequestPrimaryControl,
   allowsSinglePullRequestMerge,
@@ -395,6 +399,20 @@ describe("pull request timeline", () => {
     });
 
     expect(events.map((event) => event.id)).toEqual(["c1", "commit", "created"]);
+  });
+
+  it("puts the later-listed event first at equal instants with different UTC offsets", () => {
+    const commit = TIMELINE_SOURCE.commits[0]!;
+    const events = buildPullRequestTimeline({
+      ...TIMELINE_SOURCE,
+      comments: [],
+      commits: [
+        { ...commit, oid: "a", committedDate: "2026-07-02T03:00:00+03:00" },
+        { ...commit, oid: "b", committedDate: "2026-07-02T00:00:00Z" },
+        { ...commit, oid: "c", committedDate: "2026-07-02T00:01:00Z" },
+      ],
+    });
+    expect(events.map((e) => e.id)).toEqual(["c", "b", "a", "created"]);
   });
 
   it("drops a body that is nothing but a bot's HTML comment, and keeps one that says more", () => {
@@ -1551,10 +1569,10 @@ describe("how the branch stands against its base", () => {
       mergeability: "mergeable",
       baseComparison: "behind",
       behindBy: 12,
-      capabilities: { updateMethods: ["merge", "rebase"] },
-      viewerPermissions: { updateMethods: ["merge", "rebase"] },
+      capabilities: { actions: ["update-branch"], updateMethods: ["merge", "rebase"] },
+      viewerPermissions: { actions: ["update-branch"], updateMethods: ["merge", "rebase"] },
       ...overrides,
-    }) as Parameters<typeof resolveBaseFreshness>[0];
+    }) as unknown as Parameters<typeof resolveBaseFreshness>[0];
 
   it("says nothing where the host could not compare, rather than claiming it is current", () => {
     expect(resolveBaseFreshness(detail({ baseComparison: "unknown" }))).toBeNull();
@@ -1563,7 +1581,9 @@ describe("how the branch stands against its base", () => {
 
   it("narrows to what this reader may actually take", () => {
     expect(
-      resolveBaseFreshness(detail({ viewerPermissions: { updateMethods: ["merge"] } }))?.methods,
+      resolveBaseFreshness(
+        detail({ viewerPermissions: { actions: ["update-branch"], updateMethods: ["merge"] } }),
+      )?.methods,
     ).toEqual(["merge"]);
   });
 });
@@ -1704,16 +1724,16 @@ describe("pull request panel context beside a thread", () => {
       ).toEqual({ ...legacy(15046), host: "github.com" });
     });
 
-    it("reuses the legacy reference only for the same pull request on the same host", () => {
-      const linkedPullRequest = legacy(15046);
-      const onHost = (host: string) =>
+    // regression: a Source PR in a GitHub checkout opened as a GitHub PR "not found"
+    it("names the linked pull request's host even when the legacy field names the same one", () => {
+      const url = "https://source.tanstack.com/@pingdotgg/t3code/pull/49038";
+      expect(
         threadPullRequestPanelTarget({
           projectId: "proj-a",
-          pullRequests: [link(15046, { host, url: `https://${host}/pingdotgg/t3code/pull/15046` })],
-          linkedPullRequest,
-        });
-      expect(onHost("github.com")).toBe(linkedPullRequest);
-      expect(onHost("github.example.com")).toMatchObject({ host: "github.example.com" });
+          pullRequests: [link(49038, { host: "source.tanstack.com", url })],
+          linkedPullRequest: { ...legacy(49038), url },
+        }),
+      ).toEqual({ ...legacy(49038), url, host: "source.tanstack.com" });
     });
 
     // regression: #15061 Pull request panel entry ignored the branch PR
@@ -1730,9 +1750,13 @@ describe("when the source branch can be deleted", () => {
   const branchDetail = (
     state: PullRequestState,
     overrides: { deleteBranch?: boolean; allowed?: boolean } = {},
-  ) => ({
+  ): PullRequestActionSubject => ({
     state,
+    isDraft: false,
+    mergeability: "mergeable",
+    mergeCapabilities: { merge: true, squash: true, rebase: true },
     capabilities: {
+      mergeMethods: ["merge"],
       deleteBranch: overrides.deleteBranch ?? true,
       actions: ["delete-branch" as const],
     },
@@ -1742,8 +1766,12 @@ describe("when the source branch can be deleted", () => {
   });
 
   it("needs both the host capability and the viewer's permission", () => {
-    expect(canDeletePullRequestBranch(branchDetail("merged", { deleteBranch: false }))).toBe(false);
-    expect(canDeletePullRequestBranch(branchDetail("merged", { allowed: false }))).toBe(false);
+    expect(
+      canPerformPullRequestAction(branchDetail("merged", { deleteBranch: false }), "delete-branch"),
+    ).toBe(false);
+    expect(
+      canPerformPullRequestAction(branchDetail("merged", { allowed: false }), "delete-branch"),
+    ).toBe(false);
   });
 });
 
@@ -1937,6 +1965,47 @@ describe("cached pull request detail", () => {
         },
       }),
     ).toBe(explicit);
+  });
+
+  // regression: a Source PR in a GitHub checkout offered "Open on GitHub" at a GitHub URL
+  it("opens a reference on its own host, not the project's", () => {
+    const github = {
+      canonicalKey: "github.com/pingdotgg/t3code",
+      locator: {
+        source: "git-remote",
+        remoteName: "origin",
+        remoteUrl: "https://github.com/pingdotgg/t3code.git",
+      },
+      provider: SourceControlProviderKind.make("github"),
+    } as const;
+    const pr = { projectId: reference.projectId, repository: "pingdotgg/t3code", number: 49038 };
+    expect(pullRequestReferenceHostTarget({ ...pr, host: "source.tanstack.com" }, github)).toEqual({
+      provider: "tanstack-source",
+      url: "https://source.tanstack.com/@pingdotgg/t3code/pull/49038",
+    });
+    expect(pullRequestReferenceHostTarget(pr, github)).toEqual({
+      provider: "github",
+      url: "https://github.com/pingdotgg/t3code/pull/49038",
+    });
+    expect(pullRequestReferenceHostTarget({ ...pr, host: "github.com" }, github).provider).toBe(
+      "github",
+    );
+    // A self-hosted host has no public definition and stays the project's.
+    const gitlab = {
+      canonicalKey: "gitlab.acme.dev/team/web",
+      locator: {
+        source: "git-remote",
+        remoteName: "origin",
+        remoteUrl: "https://gitlab.acme.dev/team/web.git",
+      },
+      provider: SourceControlProviderKind.make("gitlab"),
+    } as const;
+    expect(
+      pullRequestReferenceHostTarget(
+        { ...pr, repository: "team/web", host: "gitlab.acme.dev" },
+        gitlab,
+      ).provider,
+    ).toBe("gitlab");
   });
 
   it("hydrates legacy hostless snapshots only for the matching host", () => {
@@ -2150,5 +2219,42 @@ describe("pullRequestLinkSubject", () => {
       kind: "comment",
       excerpt: "Looks good 🎉 but keep :tada: in code.",
     });
+  });
+
+  it.each([
+    ["Keep `[!NOTE]` in the file.", "Keep [!NOTE] in the file."],
+    ["> [!NOTE]\n> Real alert.", "Real alert."],
+    ["Keep [!WARNING] in prose.", "Keep [!WARNING] in prose."],
+    ["The cache[^1] was stale.\n\n[^1]: Redis TTL is 60s.", "The cache was stale."],
+    ["Please re**start** the job.", "Please restart the job."],
+    ["Run `make`.\n\nThen check CI.", "Run make. Then check CI."],
+    ["# Plan\n- **one**\n- two  \nthree\n\n| a | b |\n|---|---|", "Plan one two three a b"],
+    ["Patch looks fine.<br>Needs a rebase.", "Patch looks fine. Needs a rebase."],
+    ['Linux<img src="https://example.com/linux.svg">Windows', "Linux Windows"],
+    ["<details><summary>Logs</summary>Build failed</details>", "Logs Build failed"],
+    ["Cache holds 10<sup>6</sup> entries.", "Cache holds 10⁶ entries."],
+    ["- [x] Ran the tests\n- [ ] Update the docs", "[x] Ran the tests [ ] Update the docs"],
+    [`${"<div>".repeat(10_000)}deep`, "deep"],
+    // The cut falls inside the flag, which is dropped whole.
+    [`${"i ".repeat(138)}i🇯🇵bb`, `${"i ".repeat(138)}i…`],
+  ])("shows %s as a linked comment's excerpt", (body, excerpt) => {
+    const url = "https://github.com/acme/app/pull/7#issuecomment-5";
+    const subject = pullRequestLinkSubject(url, {
+      comments: [
+        {
+          id: "c5",
+          kind: "issue-comment",
+          author: null,
+          body,
+          createdAt: "2026-12-01T00:00:00Z",
+          url,
+          path: null,
+          reviewState: null,
+        },
+      ],
+      reviewThreads: [],
+      commits: [],
+    });
+    expect(subject).toMatchObject({ kind: "comment", excerpt });
   });
 });

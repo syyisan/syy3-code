@@ -4,7 +4,6 @@ import {
   resolvePullRequestReviewAnchor,
   type PullRequestAnchor,
 } from "@t3tools/shared/pullRequestAnchor";
-import { projectChangeRequestUrl } from "@t3tools/client-runtime/change-request-links";
 import { normalizeThreadPullRequestKey } from "@t3tools/client-runtime/thread-pull-requests";
 import { useAtomValue } from "@effect/atom-react";
 import { usePullRequestStack } from "~/state/usePullRequestStack";
@@ -151,18 +150,20 @@ import {
   mergeHeadPin,
   seenPullRequestHead,
   readableFailure,
+  pullRequestReferenceHostTarget,
   resolvePullRequestReferenceHost,
   resolvePullRequestPrimaryControl,
-  allowedPullRequestMergeMethods,
   allowsSinglePullRequestMerge,
-  canDeletePullRequestBranch,
-  isPullRequestConflicting,
   resolveBaseFreshness,
   resolvePullRequestMergeMethod,
   type PullRequestChatSubject,
   type PullRequestFinding,
   shouldRefreshPullRequestActivity,
 } from "./pullRequestDetail.logic";
+import {
+  allowedPullRequestMergeMethods,
+  canPerformPullRequestAction,
+} from "@t3tools/client-runtime/pull-request-actions";
 import { resolvePickableEnvironments } from "./pullRequestProjectAssignment.logic";
 import { PullRequestChecksPopover } from "./PullRequestChecksPopover";
 import {
@@ -353,9 +354,9 @@ function linkedTab(anchor: PullRequestAnchor | null): PullRequestDetailTab | nul
   }
 }
 
-// The Summary restores its scroll on remount; a header left expanded would condense over the
+// Tabs restore their scroll on remount; a header left expanded would condense over the
 // restored position and its scroll compensation would move the view.
-const summaryCondensedByScopeKey = new Map<string, boolean>();
+const condensedByScopeKey = new Map<string, Partial<Record<PullRequestDetailTab, boolean>>>();
 
 export function PullRequestDetailPanel({
   environmentId,
@@ -423,11 +424,8 @@ export function PullRequestDetailPanel({
     resolvePullRequestReference(requestedReference, repositoryIdentity, supportsThreadPullRequests),
   );
   const loadingCheckoutCommand = loadingPullRequestCheckoutCommand(reference, repositoryIdentity);
-  const unavailableHostUrl = projectChangeRequestUrl(
-    repositoryIdentity,
-    reference.repository,
-    reference.number,
-  );
+  const referenceHost = pullRequestReferenceHostTarget(reference, repositoryIdentity);
+  const unavailableHostUrl = referenceHost.url;
   const matchingListEntry =
     listEntry?.projectId === reference.projectId &&
     listEntry.repository.toLowerCase() === reference.repository.toLowerCase() &&
@@ -571,7 +569,7 @@ export function PullRequestDetailPanel({
   // Each tab restores the condensed state its own scrolling left behind.
   const [condensedByTab, setCondensedByTab] = useState<
     Partial<Record<PullRequestDetailTab, boolean>>
-  >(() => ({ summary: summaryCondensedByScopeKey.get(tabScopeKey) ?? false }));
+  >(() => condensedByScopeKey.get(tabScopeKey) ?? {});
   const condensed = condensedByTab[tab] ?? false;
   const scrollerByTab = useRef<Partial<Record<PullRequestDetailTab, HTMLElement | null>>>({});
   // Fresh ref callbacks would detach and reattach every scroller on each render.
@@ -626,7 +624,7 @@ export function PullRequestDetailPanel({
   const turnRefresh = usePullRequestTurnRefresh(environmentId);
   const handoffSummary = detail ?? sharedSummary;
   const terminology = sourceControlClients.get(
-    handoffSummary?.provider ?? listEntry?.provider ?? repositoryIdentity?.provider,
+    handoffSummary?.provider ?? listEntry?.provider ?? referenceHost.provider,
   ).changeRequest;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const { copyToClipboard: copyReference } = useCopyToClipboard<string>({
@@ -1435,7 +1433,7 @@ export function PullRequestDetailPanel({
   };
   const selectActingEnvironment = (next: EnvironmentId) =>
     setActingScope({ pullRequestKey, environmentId: next });
-  const allowedMergeMethods = allowedPullRequestMergeMethods(detail);
+  const allowedMergeMethods = detail ? allowedPullRequestMergeMethods(detail) : [];
   const currentMergeMethod =
     mergeMethodSelection?.pullRequestKey === pullRequestKey ? mergeMethodSelection.method : null;
   const selectedMergeMethod = resolvePullRequestMergeMethod(
@@ -1446,22 +1444,18 @@ export function PullRequestDetailPanel({
   );
   const selectedMergeMethodLabel = resolve(PULL_REQUEST_MERGE_METHOD_LABELS[selectedMergeMethod]);
   const pendingAutoMergeLabel = resolve(AUTO_MERGE_LABELS[selectedMergeMethod]);
-  const conflicting = isPullRequestConflicting(detail);
   const autoMergeArmed = detail?.state === "open" && detail.autoMergeEnabled === true;
   const armedMergeMethod = detail?.autoMergeMethod;
   const armedAutoMergeLabel = armedMergeMethod
     ? resolve(AUTO_MERGE_LABELS[armedMergeMethod])
     : gt("Auto-merge");
-  const workflowApprovalsRequired =
-    detail?.state === "open" ? (detail.workflowApprovalsRequired ?? 0) : 0;
   const freshness = detail === null ? null : resolveBaseFreshness(detail);
   const visibleTabs = resolveFilterOptions(
     TABS.filter((item) => isTabAvailable(item.value)),
     resolve,
   );
   const can = (action: PullRequestAction) =>
-    detail?.capabilities.actions.includes(action) === true &&
-    detail.viewerPermissions.actions.includes(action);
+    detail !== null && canPerformPullRequestAction(detail, action);
   const detailChecksState = detail ? pullRequestChecksState(detail.checks) : null;
   const latestChecksState =
     sharedSummary?.checksState === undefined ? detailChecksState : sharedSummary.checksState;
@@ -1486,37 +1480,22 @@ export function PullRequestDetailPanel({
       })
     : null;
   const showsDraftToggle =
-    detail?.state === "open" &&
+    detail !== null &&
     can(detail.isDraft ? "ready" : "draft") &&
     !(detail.isDraft && primaryAction === "ready");
   const showsAutoMerge =
     canMergeSinglePullRequest &&
-    detail?.state === "open" &&
-    ((autoMergeArmed && can("disable-auto-merge")) ||
-      (!autoMergeArmed &&
-        primaryAction !== "enable-auto-merge" &&
-        !detail.isDraft &&
-        !conflicting &&
-        can("enable-auto-merge") &&
-        allowedMergeMethods.length > 0));
+    (can("disable-auto-merge") ||
+      (primaryAction !== "enable-auto-merge" && can("enable-auto-merge")));
   const showsMergeNow =
     canMergeSinglePullRequest &&
-    detail?.state === "open" &&
     (primaryAction === "enable-auto-merge" || primaryAction === "auto-merge-armed") &&
-    can("merge") &&
-    !detail.isDraft &&
-    !conflicting &&
-    allowedMergeMethods.length > 0;
-  const showsMergeMethods =
-    detail?.state === "open" &&
-    can("merge") &&
-    !detail.isDraft &&
-    !conflicting &&
-    allowedMergeMethods.length > 1;
+    can("merge");
+  const showsMergeMethods = can("merge") && allowedMergeMethods.length > 1;
   const statePresentation = detail
     ? resolvePullRequestState({ state: detail.state, isDraft: detail.isDraft }, resolve)
     : null;
-  const showsDeleteBranch = detail !== null && canDeletePullRequestBranch(detail);
+  const showsDeleteBranch = can("delete-branch");
   const environmentConnected = environments.some(
     (environment) =>
       environment.environmentId === environmentId && environment.connection.phase === "connected",
@@ -1540,8 +1519,7 @@ export function PullRequestDetailPanel({
     );
     if (confirmed) void perform("delete-branch");
   };
-  const showsApproveWorkflows =
-    workflowApprovalsRequired > 0 && !checksStale && can("approve-workflows");
+  const showsApproveWorkflows = !checksStale && can("approve-workflows");
   const checksSummary = checksStale
     ? checksState === null
       ? gt("No checks reported")
@@ -1675,15 +1653,11 @@ export function PullRequestDetailPanel({
                     onSelect={onSelectPullRequest}
                     mergeMethod={selectedMergeMethod}
                     stale={!nativeStackQuery.isFresh}
-                    canMerge={
-                      supportsStackActions && can("merge") && allowedMergeMethods.length > 0
-                    }
+                    canMerge={supportsStackActions && can("merge")}
                     canRebase={
                       supportsStackActions && detail.viewerPermissions.stackRebase === true
                     }
-                    canAutoMerge={
-                      stackAutoMerge && can("enable-auto-merge") && allowedMergeMethods.length > 0
-                    }
+                    canAutoMerge={stackAutoMerge && can("enable-auto-merge")}
                     preferAutoMerge={checksState !== null && checksState !== "passing"}
                     autoMergeArmed={stackAutoMerge && autoMergeArmed}
                     canCancelAutoMerge={stackAutoMerge && can("disable-auto-merge")}
@@ -2131,7 +2105,7 @@ export function PullRequestDetailPanel({
 
         <SourceControlAppAccessNotice
           environmentId={environmentId}
-          provider={detail?.provider ?? repositoryIdentity?.provider}
+          provider={detail?.provider ?? referenceHost.provider}
           host={reference.host}
           repository={reference.repository}
           className="border-b border-border/60"
@@ -2153,8 +2127,9 @@ export function PullRequestDetailPanel({
               next = true;
             }
             if (next === previous) return;
-            if (tab === "summary") summaryCondensedByScopeKey.set(tabScopeKey, next);
-            setCondensedByTab({ ...condensedByTab, [tab]: next });
+            const nextByTab = { ...condensedByTab, [tab]: next };
+            condensedByScopeKey.set(tabScopeKey, nextByTab);
+            setCondensedByTab(nextByTab);
           }}
         >
           {detailQuery.error && !detail ? (
@@ -2181,7 +2156,7 @@ export function PullRequestDetailPanel({
                     host: {
                       url: unavailableHostUrl,
                       openLabel: openOnHostLabel(
-                        sourceControlClients.get(repositoryIdentity?.provider),
+                        sourceControlClients.get(referenceHost.provider),
                         resolve,
                       ),
                     },

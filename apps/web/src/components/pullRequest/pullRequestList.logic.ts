@@ -19,6 +19,7 @@ import type {
   PullRequestListState,
   PullRequestState,
   PullRequestSummary,
+  ThreadPullRequestSnapshot,
 } from "@t3tools/contracts";
 
 import { isStalePullRequestReply } from "@t3tools/client-runtime/pull-request-reply";
@@ -1133,4 +1134,20 @@ export function isPullRequestSearchShortcut(event: ShortcutEventLike): boolean {
     !event.shiftKey &&
     resolveEventKeys(event).has("f")
   );
+}
+
+// The live summary wins; null in it is an explicit clear, absent falls back to the saved snapshot.
+export function linkedPullRequestRowDetails(
+  summary: PullRequestSummary | null,
+  snapshot: ThreadPullRequestSnapshot | null,
+) {
+  return {
+    checksState: summary?.checksState !== undefined ? summary.checksState : snapshot?.checksState,
+    reviewDecision:
+      summary?.reviewDecision !== undefined ? summary.reviewDecision : snapshot?.reviewDecision,
+    author: summary?.author !== undefined ? summary.author : snapshot?.author,
+    additions: summary?.additions ?? snapshot?.additions ?? 0,
+    deletions: summary?.deletions ?? snapshot?.deletions ?? 0,
+    updatedAt: summary?.updatedAt ?? snapshot?.updatedAt,
+  };
 }

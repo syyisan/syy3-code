@@ -1966,6 +1966,8 @@
   "e4b61c891fed297e": "Ir al archivo",
   "2e353baebd669317": "Clone repository",
   "594bcbef04093f72": "Abrir carpeta de WSL",
+  "b7d863c206e8d923": "Desactivar la barra lateral simple",
+  "792c796ade151268": "Activar la barra lateral simple",
   "04fd71efaa2c3b92": "Abrir pull requests",
   "57e875b79b98ab82": "Abrir issues",
   "3cb89b2c6f54c6db": "Use {appName} in another app (MCP)",
@@ -3165,6 +3167,7 @@
   "3de7871831b4938e": "¿Desfijar el hilo \"este hilo\"?",
   "08f5b642746eebbe": "¿Desfijar el hilo \"{title}\"?",
   "bc574b901d06687c": "Esto sacará el hilo de tu sección de fijados.",
+  "9a78ddf9b76db9b0": "No se pudo deshacer el aplazamiento",
   "b4f6775203e9d0bc": "Hilo eliminado, pero falló la navegación",
   "2e48bc42b04612ab": "No se pudo deshacer el archivado",
   "241a9d368c292ddb": "Este hilo es el único vinculado a este worktree:",
@@ -6813,8 +6816,20 @@
   "a5575aaa5aa20757": "URL de la pull request o #42",
   "2f8c6c481472d521": "Vinculando...",
   "2ca5970220a74140": "Vincular",
+  "a50ef1a38b4f92e8": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " quiere fusionar en ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
   "2fa87a620c5db1e0": "Vincular pull request",
-  "49c4ec00e1d9271b": "Adjunta una pull request a este hilo por su URL, o por su número para el repositorio de este hilo.",
   "56ac2bb7a15e029f": "No se pudo guardar el acceso de los mantenedores",
   "fd5a4c44472e53c7": "No se pudo copiar el enlace de la {term, select, mr {MR} cr {solicitud de cambios} other {PR}}",
   "3de814733baff799": "No se pudo copiar el número de la {term, select, mr {MR} cr {solicitud de cambios} other {PR}}",
@@ -7580,6 +7595,15 @@
   "b935e8d2dad4d8ba": "Issues vinculadas",
   "95a1e3c7a0fe0870": "{count, plural, one {{count} vinculada} other {{count} vinculadas}}",
   "80ab154e532ca2a5": "{count, plural, one {{count} abierta} other {{count} abiertas}}",
+  "d48283f6adc6df23": [
+    "vinculada",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "106c1bf3308a8c33": "Siguiendo: el agente se activa cuando terminan las comprobaciones, alguien comenta o la rama tiene conflictos",
   "15a560968264b0ed": "Abrir",
   "a4e0e1e0bad3dcd8": "No hay pull requests vinculadas",
@@ -10989,7 +11013,7 @@
   "f9251f92691626cd": "Restablecer el cuadro de mensaje con texto enriquecido al valor predeterminado",
   "b59ca5c465dbe742": "Elige cuándo Enter envía un prompt o inserta una línea nueva",
   "147e9953f6fc550d": "Restablecer el atajo de envío al valor predeterminado",
-  "976fb6283481d9af": "Escala las imágenes adjuntas a un máximo de 2000px en el lado más largo. Desactívalo para conservar las dimensiones originales hasta 10 MB; algunos proveedores rechazan imágenes muy grandes en hilos largos. Se guarda en este dispositivo.",
+  "761285f352c1b306": "Escala las imágenes adjuntas a un máximo de 2000px en el lado más largo. Desactívalo para conservar las dimensiones originales hasta 10 MB. Claude indica 8000px por lado como máximo y rechaza las imágenes de más de 3000px cuando una solicitud contiene más de 20 imágenes, incluidas las anteriores del hilo. Se guarda en este dispositivo.",
   "ab85cf6eb1b8a6e7": "Restablecer el redimensionamiento de imágenes adjuntas al valor predeterminado",
   "4a1201bd18283940": "Incluye también las skills en el menú de comandos /. Las skills siempre aparecen al escribir $.",
   "950712602a01125d": "Restablecer las skills del menú de barra al valor predeterminado",
@@ -11771,7 +11795,7 @@
   "199401965e68b97b": "Quitar asistente de captura",
   "988358208ad49792": "{count, plural, one {minuto} other {minutos}}",
   "07b142ed9cc5e3f6": "{count, plural, one {hora} other {horas}}",
-  "26184a346ce1c1dc": "{count, plural, one {día} other {días}}",
+  "edddc9cdb5bb8021": "{count, plural, one {día} other {días}}",
   "f84c89790e008f96": "En",
   "5717fb8ba7e64068": "Hoy",
   "bf61ac437d87efe9": "Opciones de todos los menús de posponer, de la más próxima a la más lejana. Los días de la semana indican el siguiente después de hoy.",
@@ -13007,6 +13031,7 @@
   "fb8673013abe3773": "Se actualizó esta app",
   "e2fa3d950855c417": "Actualizar {servers, plural, one {{servers} servidor} other {{servers} servidores}}",
   "cfff36105c1543b3": "{servers, plural, one {Se actualizó {servers} servidor} other {Se actualizaron {servers} servidores}}",
+  "1abcde1d5e08c5d2": "Actualizar {providers, plural, one {{providers} proveedor} other {{providers} proveedores}} en {machines, plural, one {{machines} máquina} other {{machines} máquinas}}",
   "798e0b640c8a677c": "Actualizar {providers, plural, one {{providers} proveedor} other {{providers} proveedores}}",
   "66985b1a22e981f8": "{providers, plural, one {Se actualizó {providers} proveedor} other {Se actualizaron {providers} proveedores}}",
   "d13e6ed5f93fc0a0": "Actualizar {items}",

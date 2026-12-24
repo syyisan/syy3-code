@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { deriveSubagentElapsedMs, formatDuration } from "./orchestrationTiming.ts";
+import { formatLiveDuration } from "./orchestrationTimingCopy.ts";
 
 describe("formatDuration", () => {
   it.each([
@@ -13,6 +14,13 @@ describe("formatDuration", () => {
     [3_660_000, "1h 1m 0s"],
   ])("formats %i milliseconds as %s", (durationMs, expected) => {
     expect(formatDuration(durationMs)).toBe(expected);
+  });
+});
+
+describe("formatLiveDuration", () => {
+  it("writes tenths with the locale's decimal mark", () => {
+    expect(formatLiveDuration(1_540, undefined, "de-DE")).toBe("1,5s");
+    expect(formatLiveDuration(2_000, undefined, "en-US")).toBe("2.0s");
   });
 });
 

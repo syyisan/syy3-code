@@ -1966,6 +1966,8 @@
   "e4b61c891fed297e": "转到文件",
   "2e353baebd669317": "Clone repository",
   "594bcbef04093f72": "打开 WSL 文件夹",
+  "b7d863c206e8d923": "关闭简洁侧边栏",
+  "792c796ade151268": "开启简洁侧边栏",
   "04fd71efaa2c3b92": "打开 PR",
   "57e875b79b98ab82": "打开 issue",
   "3cb89b2c6f54c6db": "Use {appName} in another app (MCP)",
@@ -3169,6 +3171,7 @@
   "3de7871831b4938e": "取消置顶会话“此会话”？",
   "08f5b642746eebbe": "取消置顶会话“{title}”？",
   "bc574b901d06687c": "这会将会话移出置顶区域。",
+  "9a78ddf9b76db9b0": "无法撤销“稍后处理”",
   "b4f6775203e9d0bc": "会话已删除，但跳转失败",
   "2e48bc42b04612ab": "无法撤销归档",
   "241a9d368c292ddb": "此会话是唯一关联到该工作树的会话：",
@@ -6820,8 +6823,20 @@
   "a5575aaa5aa20757": "PR URL 或 #42",
   "2f8c6c481472d521": "正在关联…",
   "2ca5970220a74140": "关联",
+  "a50ef1a38b4f92e8": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " 想要合并到 ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
   "2fa87a620c5db1e0": "关联 PR",
-  "49c4ec00e1d9271b": "通过 URL 或此会话仓库中的编号，将 pull request 关联到此会话。",
   "56ac2bb7a15e029f": "无法保存维护者权限",
   "fd5a4c44472e53c7": "复制 {term, select, mr {MR} cr {change request} other {PR}} 链接失败",
   "3de814733baff799": "复制 {term, select, mr {MR} cr {change request} other {PR}} 编号失败",
@@ -7594,6 +7609,15 @@
   "b935e8d2dad4d8ba": "已关联的 issue",
   "95a1e3c7a0fe0870": "{count, plural, other {{count} 个已关联}}",
   "80ab154e532ca2a5": "{count, plural, other {{count} 个开放}}",
+  "d48283f6adc6df23": [
+    "关联于",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "106c1bf3308a8c33": "关注中：检查完成、有人评论或分支出现冲突时，智能体会被唤醒",
   "15a560968264b0ed": "打开",
   "a4e0e1e0bad3dcd8": "没有已关联的 PR",
@@ -11006,7 +11030,7 @@
   "f9251f92691626cd": "重置富文本输入框为默认值",
   "b59ca5c465dbe742": "选择 Enter 是发送提示词还是插入换行",
   "147e9953f6fc550d": "重置发送快捷键为默认值",
-  "976fb6283481d9af": "将附加图片的长边缩放至最多 2000px。关闭后可在 10 MB 以内保留原始尺寸；部分提供商可能会在长对话中拒绝过大的图片。仅保存在此设备上。",
+  "761285f352c1b306": "将附加图片的长边缩放至最多 2000px。关闭后可在 10 MB 以内保留原始尺寸。Claude 规定的单边上限为 8000px；当一次请求包含超过 20 张图片（含对话中较早的图片）时，会拒绝单边超过 3000px 的图片。仅保存在此设备上。",
   "ab85cf6eb1b8a6e7": "将图片附件缩放重置为默认设置",
   "4a1201bd18283940": "在 / 命令菜单中也显示技能。输入 $ 时始终会显示技能。",
   "950712602a01125d": "重置斜杠菜单中的技能为默认值",
@@ -11792,7 +11816,7 @@
   "199401965e68b97b": "移除截图辅助程序",
   "988358208ad49792": "{count, plural, other {分钟}}",
   "07b142ed9cc5e3f6": "{count, plural, other {小时}}",
-  "26184a346ce1c1dc": "{count, plural, other {天}}",
+  "edddc9cdb5bb8021": "{count, plural, other {天}}",
   "f84c89790e008f96": "在此时长后",
   "5717fb8ba7e64068": "今天",
   "bf61ac437d87efe9": "所有暂缓菜单的选项，按时间从近到远排列。星期表示今天之后的下一个对应日期。",
@@ -13037,6 +13061,7 @@
   "fb8673013abe3773": "已更新此应用",
   "e2fa3d950855c417": "更新 {servers, plural, other {{servers} 台服务器}}",
   "cfff36105c1543b3": "已更新 {servers, plural, other {{servers} 台服务器}}",
+  "1abcde1d5e08c5d2": "在 {machines, plural, other {{machines} 台机器}}上更新 {providers, plural, other {{providers} 个提供方}}",
   "798e0b640c8a677c": "更新 {providers, plural, other {{providers} 个提供方}}",
   "66985b1a22e981f8": "已更新 {providers, plural, other {{providers} 个提供方}}",
   "d13e6ed5f93fc0a0": "更新 {items}",

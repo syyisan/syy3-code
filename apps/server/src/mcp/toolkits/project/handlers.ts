@@ -800,11 +800,22 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               code: "invalid_request",
               message: "The project was not found.",
             });
-          if (input.subagentBranches?.length && input.bundle === undefined)
-            return yield* new OrchestratorMcpFailure({
-              code: "invalid_request",
-              message: "Subagent branches require a Git bundle.",
-            });
+          const branchCommits = new Map(
+            input.subagentBranches?.map(({ branch, commit }) => [branch, commit]),
+          );
+          const subagentBranches =
+            input.subagentBranches &&
+            Array.from(branchCommits, ([branch, commit]) => ({ branch, commit }));
+          const conflicting = input.subagentBranches?.find(
+            ({ branch, commit }) => branchCommits.get(branch) !== commit,
+          );
+          // Refused in the import, which first confirms a move that already landed.
+          const refusedBranches =
+            subagentBranches?.length && input.bundle === undefined
+              ? "Subagent branches require a Git bundle."
+              : conflicting === undefined
+                ? undefined
+                : `Subagent branch ${conflicting.branch} is listed twice with different commits.`;
           if (input.worktreePath !== undefined && input.bundle !== undefined)
             return yield* new OrchestratorMcpFailure({
               code: "invalid_request",
@@ -843,22 +854,27 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           const handoffs = yield* HandoffImport.HandoffImport;
           const bundle = input.bundle;
           const workspace =
-            bundle === undefined
-              ? undefined
-              : handoffs.applyBundle({
-                  projectId: input.projectId,
-                  repoRoot: project.workspaceRoot,
-                  handoffId: input.source.handoffId,
-                  fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
-                  bundle,
-                  subagentBranches: input.subagentBranches,
-                  uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
-                });
+            refusedBranches !== undefined
+              ? Effect.fail(
+                  new OrchestratorMcpFailure({ code: "invalid_request", message: refusedBranches }),
+                )
+              : bundle === undefined
+                ? undefined
+                : handoffs.applyBundle({
+                    projectId: input.projectId,
+                    repoRoot: project.workspaceRoot,
+                    handoffId: input.source.handoffId,
+                    fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
+                    bundle,
+                    subagentBranches,
+                    uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
+                  });
           // A moved thread keeps its group only where Thread groups is on.
           const { group, ...moved } = input;
           return yield* imports
             .importThread({
               ...moved,
+              ...(subagentBranches === undefined ? {} : { subagentBranches }),
               ...(scope.threadGroups === true && group !== undefined ? { group } : {}),
               ...(worktreePath === undefined ? {} : { worktreePath }),
               runtimeMode: offeredMode,
