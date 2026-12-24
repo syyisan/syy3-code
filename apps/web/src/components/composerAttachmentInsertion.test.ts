@@ -165,6 +165,30 @@ it.each([
   },
 );
 
+it.each([
+  { name: "typing inside it", at: 9, expected: "Hello IMAGE woNEWrld" },
+  { name: "typing before it", at: 1, expected: "NEWHello IMAGE" },
+])("keeps text typed into a selection while its image prepares: $name", ({ at, expected }) => {
+  const editor = createEditor({
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "Hello world" }] }],
+  });
+  try {
+    using _alive = vi.spyOn(editor, "isDestroyed", "get").mockReturnValue(false);
+    editor.view.dispatch(
+      editor.state.tr.setSelection(TextSelection.create(editor.state.doc, 7, 12)),
+    );
+    const insertion = captureComposerAttachmentInsertion(editor, () => "draft");
+    editor.view.dispatch(editor.state.tr.insertText("NEW", at));
+    expect(insertion.insert([image])).toBe(true);
+    expect(serializeEditorDoc(editor.state.doc).value.trimEnd()).toBe(
+      expected.replace("IMAGE", formatInlineContextReference(image)),
+    );
+  } finally {
+    editor.destroy();
+  }
+});
+
 it("keeps a pending image reference as text inside a code block", () => {
   const editor = createEditor({
     type: "doc",

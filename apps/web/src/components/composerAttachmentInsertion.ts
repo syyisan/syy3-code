@@ -60,6 +60,12 @@ function rangeAfterRewrite(
   return { from: keptFrom, to: unchanged ? Math.max(keptFrom, position(keptEnd)) : keptFrom };
 }
 
+function markdownBetween(doc: Node, start: number, end: number) {
+  const map = serializeEditorDoc(doc);
+  const offset = (position: number) => flatToMarkdown(map, pmToFlat(map, position));
+  return map.value.slice(offset(start), offset(end));
+}
+
 export function captureComposerAttachmentInsertion(editor: Editor, readDraftKey: () => string) {
   const order = nextInsertionOrder++;
   const draftKey = readDraftKey();
@@ -107,8 +113,12 @@ export function captureComposerAttachmentInsertion(editor: Editor, readDraftKey:
           continue;
         }
       }
+      const selectionEdited =
+        from < to &&
+        tr.docChanged &&
+        markdownBetween(tr.before, from, to) !== markdownBetween(tr.doc, start.pos, end.pos);
       from = start.pos;
-      to = start.deletedAfter || end.deletedBefore ? from : end.pos;
+      to = start.deletedAfter || end.deletedBefore || selectionEdited ? from : end.pos;
     }
   };
   editor.on("transaction", track);
