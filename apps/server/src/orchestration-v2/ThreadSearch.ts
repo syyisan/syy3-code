@@ -89,7 +89,10 @@ const TokenList = Schema.fromJsonString(Schema.Array(Schema.String));
 const SearchRequest = Schema.Struct({
   /** The trigram index's FTS5 query, or null when it cannot serve the query. */
   match: Schema.NullOr(Schema.String),
-  /** The CJK pair index's FTS5 query, or null. With both null, search scans messages instead. */
+  /**
+   * The CJK pair index's FTS5 query, or null. With both, a hit is in both indexes; with neither,
+   * search scans messages instead.
+   */
   cjkMatch: Schema.NullOr(Schema.String),
   /** Tokens every hit must contain, as typed or as their GLOB folding case and Latin accents. */
   substrings: Schema.fromJsonString(
@@ -106,6 +109,8 @@ const SearchRequest = Schema.Struct({
   ),
   /** For each short word outside ASCII and folded Latin letters, the spellings a hit must contain one of. */
   shortSpellings: Schema.fromJsonString(Schema.Array(Schema.Array(Schema.String))),
+  /** Read only messages older than this rowid, or null. */
+  beforeRowid: Schema.NullOr(Schema.Number),
   /** How many of the newest hits to read. */
   hitLimit: Schema.Number,
   projectIds: Schema.NullOr(TokenList),
@@ -115,6 +120,7 @@ const SearchRequest = Schema.Struct({
   refreshThrough: Schema.Number,
 });
 const SearchRow = Schema.Struct({
+  rowid: Schema.Number,
   messageId: MessageId,
   threadId: ThreadId,
   projectId: ProjectId,
@@ -197,6 +203,8 @@ const accentedForms = Map.groupBy(
   (char) => foldSearchQuery(char),
 );
 const ACCENTED_LATIN = new Set([...accentedForms.values()].flat());
+// The Han letters outside the Basic Multilingual Plane, as in 𠮷野, which migration 179 indexes.
+const RARE_HAN = /[\u{20000}-\u{3fffd}]/u;
 const isLatinSubstringToken = (token: string) =>
   Array.from(token).every((char) => !NON_ASCII.test(char) || ACCENTED_LATIN.has(char));
 // For ASCII tokens, only text that may hold an accented letter (by UTF-8
@@ -206,6 +214,41 @@ const MESSAGE_HOLDS_ACCENTED_LATIN = [
 ]
   .map((lead) => `instr(CAST(message.text AS BLOB), x'${lead}') > 0`)
   .join(" OR ");
+
+// The letters accentInsensitiveGlob folds and the trigram index keeps apart: "łódź" is not "lodz".
+const TRIGRAM_VARIANTS: Readonly<Record<string, string>> = {
+  a: "aǡ",
+  d: "dđð",
+  h: "hħ",
+  i: "iı",
+  l: "lł",
+  o: "oøǿ",
+};
+// Each word is checked in full later, so its first trigrams are enough to narrow by.
+const NARROWING_TRIGRAMS = 12;
+
+/**
+ * The trigram index's query for messages that may hold every one of `tokens` in any spelling the
+ * substring check accepts, or null when it cannot tell.
+ */
+function narrowingMatch(tokens: ReadonlyArray<string>): string | null {
+  const parts = tokens.flatMap((token) => {
+    const letters = Array.from(token, (char) => {
+      const letter = foldSearchQuery(char);
+      return Array.from(TRIGRAM_VARIANTS[letter] ?? char);
+    });
+    if (letters.length < 3 || decomposedToken(token) !== undefined) return [];
+    return letters.slice(2, 2 + NARROWING_TRIGRAMS).map((last, index) => {
+      const spellings = letters[index]!.flatMap((a) =>
+        letters[index + 1]!.flatMap((b) =>
+          last.map((c) => `"${(a + b + c).replaceAll('"', '""')}"`),
+        ),
+      );
+      return `(${spellings.join(" OR ")})`;
+    });
+  });
+  return parts.length === 0 ? null : parts.join(" AND ");
+}
 
 /** A GLOB pattern for `token` anywhere, in any case and with or without Latin accents. */
 function accentInsensitiveGlob(token: string): string {
@@ -232,7 +275,13 @@ function buildMessageSearch(
   query: string,
   hasIndex: boolean,
   hasCjkIndex: boolean,
-): Omit<typeof SearchRequest.Type, "projectIds" | "excludedThreadIds" | "refreshThrough"> | null {
+  refreshThrough: number,
+):
+  | (Omit<typeof SearchRequest.Type, "projectIds" | "excludedThreadIds" | "beforeRowid"> & {
+      /** With `cjkMatch`: the trigram index's query for the words it can serve, or null. */
+      readonly narrowMatch: string | null;
+    })
+  | null {
   const { long, short, words, exact } = messageSearchTokens(query);
   if (long.length === 0) return null;
   const phrase = (token: string) => `"${token.replaceAll('"', '""')}"`;
@@ -243,10 +292,15 @@ function buildMessageSearch(
   // A two-character CJK word is too short for trigrams, so such a query reads the pair index
   // for its CJK words: a message holding one holds each pair of its letters. A pair is the
   // whole of a two-letter word; a longer one stays a substring, since its pairs can sit apart.
-  const cjkWords = !indexed && hasCjkIndex ? long.filter(isCjkWord) : [];
-  const cjkPairs = cjkWords.flatMap((word) =>
-    Array.from({ length: word.length - 1 }, (_, index) => word.slice(index, index + 2)),
-  );
+  // Messages from before migration 179 lack the pairs of rarer Han letters until the refresh ends.
+  const cjkWords =
+    !indexed && hasCjkIndex
+      ? long.filter((token) => isCjkWord(token) && (refreshThrough === 0 || !RARE_HAN.test(token)))
+      : [];
+  const cjkPairs = cjkWords.flatMap((word) => {
+    const letters = Array.from(word);
+    return letters.slice(1).map((letter, index) => letters[index]! + letter);
+  });
   const narrowing = short.filter(isLatinSubstringToken);
   // An exact query's words sit together, so the index reads only hits that hold them that
   // close. The distance covers the widest phrase the matcher accepts, so it never drops a match.
@@ -275,12 +329,17 @@ function buildMessageSearch(
   return {
     match: indexed ? match : null,
     cjkMatch: cjkPairs.length === 0 ? null : quoted(cjkPairs),
+    narrowMatch: cjkPairs.length === 0 || !hasIndex ? null : narrowingMatch(long),
+    refreshThrough,
     // The matcher drops most hits that hold a phrase's words but not together, so a
     // phrase reads every candidate: the newest ones would otherwise hide an older match.
     hitLimit: exact && words.length > 1 ? MESSAGE_CANDIDATE_LIMIT : MESSAGE_HIT_LIMIT,
     substrings: (indexed
       ? narrowing
-      : [...long.filter((token) => token.length > 2 || !cjkWords.includes(token)), ...narrowing]
+      : [
+          ...long.filter((token) => Array.from(token).length > 2 || !cjkWords.includes(token)),
+          ...narrowing,
+        ]
     ).map((token) => ({
       token,
       // The only ASCII spelling admitted by each Latin GLOB class, ignoring case.
@@ -517,6 +576,7 @@ export const messageHitsQuery = (
     cjkMatch,
     substrings,
     shortSpellings,
+    beforeRowid,
     hitLimit,
     projectIds,
     excludedThreadIds,
@@ -537,6 +597,18 @@ export const messageHitsQuery = (
     cjkMatch === null ? "orchestration_v2_message_search" : "orchestration_v2_message_cjk_search",
   );
   const indexMatch = cjkMatch ?? match;
+  // FTS5 reads a table's hits as a sorted list, so merging two lists costs little; joining the
+  // tables instead would run one query per hit of the other.
+  const inBothIndexes =
+    cjkMatch === null || match === null
+      ? null
+      : sql`(
+          SELECT rowid FROM orchestration_v2_message_search
+          WHERE orchestration_v2_message_search MATCH ${match}
+          INTERSECT
+          SELECT rowid FROM orchestration_v2_message_cjk_search
+          WHERE orchestration_v2_message_cjk_search MATCH ${cjkMatch}
+        )`;
   const substringMissWithGlob = sql`
     instr(lower(message.text), json_extract(substring.value, '$.token')) = 0
       ${
@@ -585,9 +657,12 @@ export const messageHitsQuery = (
         : sql`few_hits AS MATERIALIZED (
             -- Unordered: any order finds every hit under the limit, and FTS5 reads
             -- ascending without first reversing each doclist.
-            SELECT ${index}.rowid AS rowid
-            FROM ${index}
-            WHERE ${index} MATCH ${indexMatch}
+            ${
+              inBothIndexes === null
+                ? sql`SELECT ${index}.rowid AS rowid FROM ${index}
+                    WHERE ${index} MATCH ${indexMatch}`
+                : sql`SELECT rowid FROM ${inBothIndexes}`
+            }
             LIMIT ${HIT_THREAD_PROBE_LIMIT + 1}
           ),`
     }
@@ -615,6 +690,7 @@ export const messageHitsQuery = (
       indexMatch === null
         ? sql`
           SELECT
+            messages.rowid AS rowid,
             messages.message_id AS "messageId",
             messages.thread_id AS "threadId",
             eligible.project_id AS "projectId",
@@ -631,10 +707,16 @@ export const messageHitsQuery = (
         `
         : sql`,
           fts_hits AS (
-            SELECT ${index}.rowid AS rowid
-            FROM ${index}
-            WHERE ${index} MATCH ${indexMatch}
-            ORDER BY ${index}.rowid DESC
+            ${
+              inBothIndexes === null
+                ? sql`SELECT ${index}.rowid AS rowid FROM ${index}
+                    WHERE ${index} MATCH ${indexMatch}
+                      ${beforeRowid === null ? sql`` : sql`AND ${index}.rowid < ${beforeRowid}`}
+                    ORDER BY ${index}.rowid DESC`
+                : sql`SELECT rowid FROM ${inBothIndexes}
+                    ${beforeRowid === null ? sql`` : sql`WHERE rowid < ${beforeRowid}`}
+                    ORDER BY rowid DESC`
+            }
             -- A CJK pair is common, and the words beside it are only checked below: a limit
             -- here would drop an older message holding all of them behind newer ones holding
             -- only the pair. Pair hits are read until enough pass, at most every message
@@ -642,6 +724,7 @@ export const messageHitsQuery = (
             ${cjkMatch === null ? sql`LIMIT ${MESSAGE_CANDIDATE_LIMIT}` : sql``}
           )
           SELECT
+            messages.rowid AS rowid,
             messages.message_id AS "messageId",
             messages.thread_id AS "threadId",
             eligible.project_id AS "projectId",
@@ -718,6 +801,20 @@ export const messageHitsQuery = (
     LIMIT ${hitLimit}
   `;
 };
+
+/**
+ * Whether so few messages hold these words that merging them with the pair index beats reading
+ * the pair's own hits. A common word's list is too long to merge, and its newest hits soon fill
+ * the limit.
+ */
+const hasFewTrigramHits = (sql: SqlClient.SqlClient, match: string) =>
+  sql<{ readonly hits: number }>`
+    SELECT count(*) AS hits FROM (
+      SELECT rowid FROM orchestration_v2_message_search
+      WHERE orchestration_v2_message_search MATCH ${match}
+      LIMIT ${MESSAGE_CANDIDATE_LIMIT + 1}
+    )
+  `.pipe(Effect.map((rows) => rows[0]!.hits <= MESSAGE_CANDIDATE_LIMIT));
 
 const LatestUserMessageRow = Schema.Struct({
   threadId: ThreadId,
@@ -1048,7 +1145,7 @@ export const make = Effect.gen(function* () {
       readonly offset: number;
     };
     const limit = input.limit ?? 50;
-    const rows = yield* read(
+    const first = yield* read(
       Effect.gen(function* () {
         const indexes = yield* sql<{ readonly name: string }>`
           SELECT name FROM sqlite_master
@@ -1059,14 +1156,21 @@ export const make = Effect.gen(function* () {
           input.query,
           has("orchestration_v2_message_search"),
           has("orchestration_v2_message_cjk_search"),
+          yield* pendingMessageSearchRefresh(sql),
         );
-        if (messageSearch === null) return [];
-        return yield* searchRows({
-          ...messageSearch,
+        if (messageSearch === null) return null;
+        const { narrowMatch, ...search } = messageSearch;
+        const request = {
+          ...search,
+          match:
+            narrowMatch !== null && (yield* hasFewTrigramHits(sql, narrowMatch))
+              ? narrowMatch
+              : search.match,
           projectIds: input.projectIds,
-          refreshThrough: yield* pendingMessageSearchRefresh(sql),
+          beforeRowid: null,
           excludedThreadIds: [...(input.excludedThreadIds ?? [])],
-        });
+        };
+        return { request, rows: yield* searchRows(request) };
       }),
     );
     const best = new Map<ThreadId, Hit>();
@@ -1076,13 +1180,15 @@ export const make = Effect.gen(function* () {
     const hitCounts = new Map<ThreadId, number>();
     const hitCount = (threadId: ThreadId) => hitCounts.get(threadId) ?? 1;
     const matchMessage = messageMatcher(input.query);
-    for (const row of rows) {
+    let matched = 0;
+    const addMatches = (row: typeof SearchRow.Type) => {
       // A thread shows a link as its text, so messages are matched as they read. Webhook URL
       // tokens are withheld before matching, so a snippet cut inside the URL has none.
       const readable = row.hasSearchText === 1 ? row.text : plainSearchText(row.text);
       const text = readable.includes("/hooks/") ? withoutWebhookUrlToken(readable) : readable;
       const match = matchMessage(text);
-      if (match === null) continue;
+      if (match === null) return;
+      matched++;
       const current = best.get(row.threadId);
       if (current === undefined || match.quality > current.quality) {
         hitCounts.set(row.threadId, 1);
@@ -1099,6 +1205,20 @@ export const make = Effect.gen(function* () {
           best.set(row.threadId, { row, text, quality: match.quality, offset: match.offset });
         }
       }
+    };
+    let rows = first?.rows ?? [];
+    rows.forEach(addMatches);
+    // Newer messages can hold an exact query's words apart, and only the matcher sees that, so
+    // the pair index's hits are read until enough match or none are left.
+    while (
+      first !== null &&
+      first.request.cjkMatch !== null &&
+      rows.length === first.request.hitLimit &&
+      matched < MESSAGE_HIT_LIMIT &&
+      first.request.hitLimit > MESSAGE_HIT_LIMIT
+    ) {
+      rows = yield* read(searchRows({ ...first.request, beforeRowid: rows.at(-1)!.rowid }));
+      rows.forEach(addMatches);
     }
     // Ranked as clients rank them, with picks and use, before the limit cuts:
     // a thread picked for this query must come back even when it only

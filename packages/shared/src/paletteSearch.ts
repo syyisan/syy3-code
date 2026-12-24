@@ -151,13 +151,16 @@ function stripCombiningAccents(word: string): string {
 // punctuation in their blocks are left out: the server's pair index would split a pair on them.
 const KANA_OR_HAN =
   "\\u3005-\\u3007\\u3041-\\u3096\\u309d-\\u309f\\u30a1-\\u30fa\\u30fc-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff";
-/** The Chinese, Japanese and Korean letters search treats as such, as ranges of a character class. */
-export const CJK_LETTERS = `${KANA_OR_HAN}\\uac00-\\ud7af`;
+/**
+ * The Chinese, Japanese and Korean letters search treats as such, as ranges of a character class.
+ * Needs the `u` flag, for the Han letters outside the Basic Multilingual Plane ("𠮷").
+ */
+export const CJK_LETTERS = `${KANA_OR_HAN}\\uac00-\\ud7af\\u{20000}-\\u{3fffd}`;
 
 // Chinese and Japanese text has no spaces, so each ideograph or kana starts a word.
 const KANA_OR_HAN_LETTER = new RegExp(`[${KANA_OR_HAN}]`);
 // Two Chinese, Japanese, or Korean characters already make a common word.
-const CJK_LETTER = new RegExp(`[${CJK_LETTERS}]`);
+const CJK_LETTER = new RegExp(`[${CJK_LETTERS}]`, "u");
 
 // "किताब" does not end a word in "किताबें" or "शक्" in "शक्\u200Dति": a vowel sign, or a
 // joiner before a letter, continues the word. Decomposed accents are read as their letter.
