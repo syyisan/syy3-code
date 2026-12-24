@@ -124,15 +124,20 @@ const spawnFailure = (command: ChildProcess.StandardCommand, code: "ENOENT" | "E
   });
 };
 
-// Node throws ENOTDIR and ELOOP synchronously, and callers recognize them on the defect itself.
-const thrownSpawnFailure = (code: "ENOTDIR" | "ELOOP") =>
-  Effect.die(
-    Object.assign(new Error(`spawn ${code}`), {
+// Node throws ENOTDIR and ELOOP synchronously, without the command, and Effect's spawner maps the throw.
+const thrownSpawnFailure = (command: ChildProcess.StandardCommand, code: "ENOTDIR" | "ELOOP") =>
+  PlatformError.systemError({
+    _tag: "BadResource",
+    module: "ChildProcess",
+    method: "spawn",
+    pathOrDescriptor: CommandLine.display([command.command, ...command.args], { format: "posix" }),
+    syscall: "spawn",
+    cause: Object.assign(new Error(`spawn ${code}`), {
       errno: code === "ENOTDIR" ? -20 : -40,
       code,
       syscall: "spawn",
     }),
-  );
+  });
 
 // The error of the `FileSystem.access(cwd)` Effect's Node spawner runs before it spawns.
 const cwdFailure = (cwd: string, cause: NodeJS.ErrnoException) =>
@@ -178,12 +183,12 @@ const findExecutable = Effect.fnUntraced(function* (
       cwd,
     );
     const code = error?.code;
-    if (code === "ELOOP") return yield* thrownSpawnFailure("ELOOP");
+    if (code === "ELOOP") return yield* thrownSpawnFailure(command, "ELOOP");
     // Any other errno is left for `env` to report through its exit code.
     if (code !== "ENOENT" && code !== "EACCES" && code !== "ENOTDIR") return;
     if (failure !== "EACCES") failure = code;
   }
-  if (failure === "ENOTDIR") return yield* thrownSpawnFailure("ENOTDIR");
+  if (failure === "ENOTDIR") return yield* thrownSpawnFailure(command, "ENOTDIR");
   return yield* spawnFailure(command, failure);
 });
 
@@ -229,7 +234,7 @@ const make = Effect.gen(function* () {
       if (error !== undefined) return yield* cwdFailure(givenCwd, error);
       // Resolving `.` fails as the child's chdir would: ENOTDIR on a file, EACCES unsearchable.
       const chdirError = yield* check(cwd, `${cwd}/.`, NodeFS.constants.F_OK);
-      if (chdirError?.code === "ENOTDIR") return yield* thrownSpawnFailure("ENOTDIR");
+      if (chdirError?.code === "ENOTDIR") return yield* thrownSpawnFailure(command, "ENOTDIR");
       if (chdirError?.code === "EACCES") return yield* spawnFailure(command, "EACCES");
     }
     yield* findExecutable(ChildProcess.make(command.command, command.args, options), cwd);

@@ -156,9 +156,12 @@ function mockHandle(result: {
   readonly kill?: () => Effect.Effect<void>;
   readonly pid?: number;
 }) {
+  const exitCode =
+    result.exitCode ?? Effect.succeed(ChildProcessSpawner.ExitCode(result.code ?? 0));
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(result.pid ?? 1),
-    exitCode: result.exitCode ?? Effect.succeed(ChildProcessSpawner.ExitCode(result.code ?? 0)),
+    exitCode,
+    exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
     isRunning: Effect.succeed(false),
     kill: result.kill ?? (() => Effect.void),
     unref: Effect.succeed(Effect.void),
@@ -2362,6 +2365,10 @@ describe("providerMaintenanceRunner", () => {
               ChildProcessSpawner.makeHandle({
                 pid: ChildProcessSpawner.ProcessId(1),
                 exitCode: Deferred.await(exit),
+                exitStatus: Effect.map(Deferred.await(exit), (code) => ({
+                  _tag: "Exited",
+                  code,
+                })),
                 isRunning: Effect.succeed(true),
                 kill: () => Effect.sync(() => kills.push("kill")),
                 unref: Effect.succeed(Effect.void),
@@ -2432,6 +2439,10 @@ describe("providerMaintenanceRunner", () => {
             ChildProcessSpawner.makeHandle({
               pid: ChildProcessSpawner.ProcessId(1),
               exitCode: Deferred.await(exit),
+              exitStatus: Effect.map(Deferred.await(exit), (code) => ({
+                _tag: "Exited",
+                code,
+              })),
               isRunning: Effect.succeed(true),
               kill: () => Effect.sync(() => kills.push("kill")),
               unref: Effect.succeed(Effect.void),
