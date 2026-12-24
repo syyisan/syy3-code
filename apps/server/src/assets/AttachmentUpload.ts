@@ -4,10 +4,13 @@ import * as NodeFSP from "node:fs/promises";
 import {
   ATTACHMENT_UPLOAD_URL_TTL_MS,
   type AttachmentCreateUploadUrlInput,
+  AttachmentUploadNoSpaceError,
   AttachmentUploadSigningKeyError,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
 } from "@t3tools/contracts";
 import { isSvgAttachment } from "@t3tools/shared/image";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -64,10 +67,79 @@ function decodeClaims(encodedPayload: string): AttachmentUploadClaims | null {
   }
 }
 
+const LARGE_UPLOAD_FREE_SPACE_RESERVE_BYTES = 1024 * 1024 * 1024;
+
+export const FreeDiskBytes = Context.Reference<(directory: string) => Effect.Effect<number>>(
+  "t3/assets/AttachmentUpload/FreeDiskBytes",
+  {
+    defaultValue: () => (directory) =>
+      Effect.promise(() =>
+        NodeFSP.statfs(directory).then(
+          (disk) => disk.bavail * disk.bsize,
+          // A file system that does not report free space must not block uploads.
+          () => Number.POSITIVE_INFINITY,
+        ),
+      ),
+  },
+);
+
+/** Disk room held for the large uploads in progress, by attachments directory. */
+const largeUploadClaimedBytes = new Map<string, number>();
+const largeUploadCumulativeClaimedBytes = new Map<string, number>();
+
+/** A send copies the upload into its thread, so a file needs its size twice. */
+const largeUploadClaimBytes = (sizeBytes: number) => sizeBytes * 2;
+
+/**
+ * Reads whether a large upload fits beside the ones in progress and a reserve, then runs
+ * `whenFits` in the same synchronous step, so two requests cannot take the same room.
+ */
+const checkLargeUploadSpace = Effect.fnUntraced(function* (
+  directory: string,
+  sizeBytes: number,
+  whenFits: () => void = () => {},
+) {
+  const cumulativeClaimedBytes = () => largeUploadCumulativeClaimedBytes.get(directory) ?? 0;
+  const readFreeDiskBytes = yield* FreeDiskBytes;
+  const claimedAtSample = largeUploadClaimedBytes.get(directory) ?? 0;
+  const cumulativeAtSample = cumulativeClaimedBytes();
+  const freeBytes = yield* readFreeDiskBytes(directory);
+  // An upload active at or reserved during the sample may not show in it, so its claim counts.
+  const claimed = claimedAtSample + (cumulativeClaimedBytes() - cumulativeAtSample);
+  const fits =
+    freeBytes >= LARGE_UPLOAD_FREE_SPACE_RESERVE_BYTES + claimed + largeUploadClaimBytes(sizeBytes);
+  if (fits) whenFits();
+  return fits;
+});
+
+/** Holds disk room for a large upload until the scope closes, or gives false when there is none. */
+const reserveLargeUploadSpace = (directory: string, sizeBytes: number) => {
+  const claimBytes = largeUploadClaimBytes(sizeBytes);
+  const add = (claims: Map<string, number>, bytes: number) =>
+    claims.set(directory, (claims.get(directory) ?? 0) + bytes);
+  return Effect.acquireRelease(
+    checkLargeUploadSpace(directory, sizeBytes, () => {
+      add(largeUploadClaimedBytes, claimBytes);
+      add(largeUploadCumulativeClaimedBytes, claimBytes);
+    }),
+    (reserved) =>
+      Effect.sync(() => {
+        if (reserved) add(largeUploadClaimedBytes, -claimBytes);
+      }),
+  );
+};
+
 export const issueAttachmentUploadUrl = Effect.fn("AttachmentUpload.issueUrl")(function* (
   input: AttachmentCreateUploadUrlInput,
 ) {
   const config = yield* ServerConfig.ServerConfig;
+  // A browser sends the whole body before it reads a refusal, so refuse before it starts.
+  if (
+    input.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES &&
+    !(yield* checkLargeUploadSpace(config.attachmentsDir, input.sizeBytes))
+  ) {
+    return yield* new AttachmentUploadNoSpaceError({});
+  }
   const nowMs = yield* Clock.currentTimeMillis;
   const previousSweep = lastPendingSweepByDirectory.get(config.attachmentsDir);
   if (
@@ -147,6 +219,25 @@ export type StoreAttachmentUploadResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly status: number; readonly detail: string };
 
+const noSpaceResult = {
+  ok: false,
+  status: 507,
+  detail: "Not enough disk space for this file.",
+} satisfies StoreAttachmentUploadResult;
+
+const NO_SPACE_CODES = new Set(["ENOSPC", "EDQUOT"]);
+
+/** Whether a file operation failed because the disk, or the user's quota on it, is full. */
+export function isNoSpaceError(error: PlatformError.PlatformError): boolean {
+  const { cause } = error.reason;
+  return (
+    cause instanceof Error &&
+    "code" in cause &&
+    typeof cause.code === "string" &&
+    NO_SPACE_CODES.has(cause.code)
+  );
+}
+
 export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(function* (
   claims: AttachmentUploadClaims,
   body: Uint8Array | HttpServerRequest.HttpServerRequest["stream"],
@@ -184,7 +275,15 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
   let receivedBytes = 0;
   const bodyStream = body instanceof Uint8Array ? Stream.make(body) : body;
   return yield* Effect.gen(function* () {
-    yield* fileSystem.makeDirectory(path.dirname(finalPath), { recursive: true });
+    const directory = path.dirname(finalPath);
+    // Made first, so a new attachments directory still gets its free space checked.
+    yield* fileSystem.makeDirectory(directory, { recursive: true });
+    if (
+      claims.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES &&
+      !(yield* reserveLargeUploadSpace(directory, claims.sizeBytes))
+    ) {
+      return noSpaceResult;
+    }
     yield* Stream.run(
       bodyStream.pipe(
         Stream.takeWhile((chunk) => {
@@ -249,16 +348,21 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
     yield* documents.ensure(finalPath);
     return { ok: true } satisfies StoreAttachmentUploadResult;
   }).pipe(
+    Effect.scoped,
     Effect.catch((cause) =>
       Effect.logError("Failed to persist attachment upload.", {
         attachmentId: claims.attachmentId,
         cause,
       }).pipe(
-        Effect.as({
-          ok: false,
-          status: 500,
-          detail: "Failed to persist upload.",
-        } satisfies StoreAttachmentUploadResult),
+        Effect.as(
+          cause._tag === "PlatformError" && isNoSpaceError(cause)
+            ? noSpaceResult
+            : ({
+                ok: false,
+                status: 500,
+                detail: "Failed to persist upload.",
+              } satisfies StoreAttachmentUploadResult),
+        ),
       ),
     ),
     Effect.ensuring(
