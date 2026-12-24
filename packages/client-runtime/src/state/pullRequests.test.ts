@@ -59,6 +59,7 @@ import {
 import * as PullRequestDiffLoader from "./pullRequestDiffHttp.ts";
 import { executeAtomQuery, queryPersistenceKey } from "./runtime.ts";
 import { EnvironmentQueryStore } from "./queryPersistence.ts";
+import { retainPendingPullRequestReactions, settledReadAt } from "../pullRequestReactions.ts";
 import { createPullRequestRouter } from "./pullRequestRouting.ts";
 import { PullRequestRoutingPermissions } from "../connection/pullRequestRoutingPermissions.ts";
 
@@ -2178,6 +2179,94 @@ it.effect("keeps live detail reads separate from reads that allow stale data", (
       (yield* AtomRegistry.getResult(registry, cached, { suspendOnWaiting: true })).observedAt,
     ).toBe(hostStamp);
   }),
+);
+
+it.effect.each([
+  { host: "pull request", reacted: true },
+  { host: "pull request", reacted: false },
+  { host: "issue", reacted: true },
+  { host: "issue", reacted: false },
+] as const)(
+  "keeps a saved $host reaction (reacted: $reacted) when the connection drops during its read",
+  ({ host, reacted }) =>
+    Effect.gen(function* () {
+      // Query runtimes read the real clock, not the test clock.
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      vi.setSystemTime(1_000);
+      const reactions = [
+        { content: "heart" as const, count: 2, viewerHasReacted: !reacted, actors: ["other"] },
+      ];
+      let hold = false;
+      const readStarted = yield* Latch.make();
+      const read = () =>
+        Effect.gen(function* () {
+          yield* readStarted.open;
+          if (hold) return yield* Effect.never;
+          return { reactions, comments: [] };
+        });
+      const client = {
+        [WS_METHODS.pullRequestsSubscribeRefreshes]: () => Stream.never,
+        [WS_METHODS.pullRequestsActivity]: read,
+        [WS_METHODS.issuesDetail]: read,
+      } as unknown as WsRpcProtocolClient;
+      const { atoms, registry, runtime, supervisor } = yield* makeTestRuntime(client);
+      const { environmentId } = TARGET;
+      const projectId = ProjectId.make("project-1");
+      const reference = { projectId, repository: "acme/web", number: 1 };
+      const query: Atom.Atom<AsyncResult.AsyncResult<unknown, Error>> =
+        host === "issue"
+          ? createIssueEnvironmentAtoms(runtime).detail({
+              environmentId,
+              input: {
+                projectId,
+                tracker: IssueTrackerKind.make("github"),
+                scope: "acme/web",
+                key: "1",
+              },
+            })
+          : atoms.activity({ environmentId, input: reference });
+      const hostRead =
+        host === "issue" ? query : atoms.activityHostRead({ environmentId, input: reference });
+      registry.mount(query);
+      registry.mount(hostRead);
+      yield* AtomRegistry.getResult(registry, query, { suspendOnWaiting: true });
+
+      const pending = new Map([["heart" as const, { reacted, savedAt: 2_000 }]]);
+      const retained = () =>
+        retainPendingPullRequestReactions(
+          reactions,
+          pending,
+          settledReadAt(registry.get(hostRead)),
+        );
+      hold = true;
+      vi.setSystemTime(3_000);
+      yield* readStarted.close;
+      registry.refresh(query);
+      yield* readStarted.await;
+      expect(retained().size).toBe(1);
+
+      yield* SubscriptionRef.update(supervisor.state, (state) => ({
+        ...state,
+        phase: "offline" as const,
+      }));
+      yield* AtomRegistry.getResult(registry, query, { suspendOnWaiting: true }).pipe(Effect.exit);
+      expect(registry.get(query)).toMatchObject({
+        _tag: host === "issue" ? "Failure" : "Success",
+        waiting: false,
+      });
+      expect(retained().size).toBe(1);
+
+      if (host === "issue") return;
+      hold = false;
+      yield* readStarted.close;
+      yield* SubscriptionRef.update(supervisor.state, (state) => ({
+        ...state,
+        phase: "connected" as const,
+      }));
+      yield* readStarted.await;
+      yield* AtomRegistry.getResult(registry, query, { suspendOnWaiting: true });
+      expect(retained().size).toBe(0);
+    }),
 );
 
 it.effect("updates cached labels after successful edits without rereading the host", () =>

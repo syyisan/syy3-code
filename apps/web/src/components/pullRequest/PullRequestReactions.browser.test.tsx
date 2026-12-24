@@ -9,8 +9,14 @@ import { act, render } from "../../../test/render";
 const state = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: () => state.send }));
 const activity = Atom.make<AsyncResult.AsyncResult<unknown>>(AsyncResult.initial());
+// What `activity` shows while disconnected: a cached value dated as new.
+const cached = Atom.make(AsyncResult.success(null, { timestamp: Number.MAX_SAFE_INTEGER }));
 vi.mock("~/state/pullRequests", () => ({
-  pullRequestEnvironment: { setReaction: {}, activity: () => activity },
+  pullRequestEnvironment: {
+    setReaction: {},
+    activity: () => cached,
+    activityHostRead: () => activity,
+  },
 }));
 
 import { PullRequestReactionBar } from "./PullRequestReactions";
@@ -116,4 +122,36 @@ it("drops a saved reaction that was removed elsewhere before the next read", asy
   await expect.element(mine).toBeVisible();
   await act(() => registry.set(activity, read));
   await expect.element(mine).not.toBeInTheDocument();
+});
+
+it.each([
+  ["added", false, "thumbs up, 2"],
+  ["removed", true, "thumbs up, 1"],
+] as const)("keeps a saved reaction %s before a disconnect", async (_name, before, after) => {
+  state.send.mockReset();
+  state.send.mockResolvedValue({ _tag: "Success", value: undefined });
+  const registry = AtomRegistry.make();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const answered = AsyncResult.success(null, { timestamp: 1 });
+  registry.mount(activity);
+  registry.set(activity, answered);
+  await using screen = await render(
+    <RegistryContext.Provider value={registry}>
+      <PullRequestReactionBar
+        environmentId={EnvironmentId.make("test")}
+        reference={{ projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 }}
+        reactions={[
+          { content: "thumbs-up", count: before ? 2 : 1, viewerHasReacted: before, actors: ["o"] },
+        ]}
+        canReact={true}
+        onRefresh={() => registry.set(activity, AsyncResult.waiting(answered))}
+      />
+    </RegistryContext.Provider>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: /^thumbs up,/ }));
+  const saved = screen.getByRole("button", { name: after, exact: true });
+  await expect.element(saved).toHaveAttribute("aria-pressed", String(!before));
+  // The connection drops during the read, and the query settles on its cached value.
+  await act(() => registry.set(activity, answered));
+  await expect.element(saved).toHaveAttribute("aria-pressed", String(!before));
 });

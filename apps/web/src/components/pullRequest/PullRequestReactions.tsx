@@ -26,14 +26,12 @@ import {
   pullRequestReactionName,
   pullRequestReactionTooltip,
   retainPendingPullRequestReactions,
+  settledReadAt,
   togglePullRequestReaction,
 } from "@t3tools/client-runtime/pull-request-reactions";
 
 const PILL_CLASS =
   "inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
-
-const settledReadAt = (result: AsyncResult.AsyncResult<unknown, unknown>): number =>
-  result._tag === "Success" && !result.waiting ? result.timestamp : 0;
 
 /** Reaction pills with a picker. `onReact` resolves to whether the host saved the change. */
 export function ReactionBar({
@@ -46,7 +44,10 @@ export function ReactionBar({
   readonly reactions: ReadonlyArray<PullRequestReaction>;
   readonly canReact: boolean;
   readonly onReact: (content: PullRequestReactionContent, reacted: boolean) => Promise<boolean>;
-  /** The query `reactions` came from, which `onReact` refreshes. Null when no refresh updates them. */
+  /**
+   * Dates the host reads of the query `reactions` came from, which `onReact` refreshes. Null when no
+   * refresh updates them. A query with persistence repeats cached values, so it cannot serve itself.
+   */
   readonly hostRead: Atom.Atom<AsyncResult.AsyncResult<unknown, unknown>> | null;
   readonly className?: string | undefined;
 }) {
@@ -180,7 +181,9 @@ export function PullRequestReactionBar({
       canReact={canReact}
       className={className}
       hostRead={
-        inActivity ? pullRequestEnvironment.activity({ environmentId, input: reference }) : null
+        inActivity
+          ? pullRequestEnvironment.activityHostRead({ environmentId, input: reference })
+          : null
       }
       onReact={async (content, reacted) => {
         const result = await setReaction({

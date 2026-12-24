@@ -1,5 +1,7 @@
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
+import type { AsyncResult } from "effect/reactivity";
+
 import { formatConjunctionList } from "./listFormat.ts";
 import type {
   PullRequestComment,
@@ -147,6 +149,10 @@ export async function togglePullRequestReaction(
   });
   return saved;
 }
+
+/** When the host read behind the reactions settled, or 0 while one is running or has failed. */
+export const settledReadAt = (result: AsyncResult.AsyncResult<unknown, unknown>): number =>
+  result._tag === "Success" && !result.waiting ? result.timestamp : 0;
 
 /**
  * The matching host report and the save can arrive in either order. A host read that settled after
