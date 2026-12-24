@@ -70,11 +70,11 @@ export class ProviderEventPublishError extends Schema.TaggedError<ProviderEventP
   }
 }
 
+const USAGE_IN_USE_ASK_INTERVAL_MS = 60_000;
+
 // A write that outlasts busy_timeout at BEGIN IMMEDIATE fails before anything
 // commits, and the sink publishes only after a commit, so repeating the whole
 // write is safe. Failing it would fail the run over a brief lock.
-const USAGE_IN_USE_ASK_INTERVAL_MS = 60_000;
-
 const isLockTimeout = (error: EventSink.EventSinkV2Error) =>
   SqlError.isSqlError(error.cause) && error.cause.reason._tag === "LockTimeoutError";
 const retryLockTimeout = <A, R>(write: Effect.Effect<A, EventSink.EventSinkV2Error, R>) =>
