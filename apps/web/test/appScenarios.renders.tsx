@@ -160,7 +160,7 @@ __setClientSettingsForTests({
   onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
 });
 
-async function quiet() {
+async function quiet(interval = 100) {
   let seen = -1;
   await vi.waitFor(
     () => {
@@ -169,9 +169,13 @@ async function quiet() {
       seen = now;
       expect(settled).toBe(true);
     },
-    { interval: 100, timeout: 15_000 },
+    { interval, timeout: 15_000 },
   );
 }
+
+// Events that share a frame also share the minimap's scroll follow-ups, and how many share one
+// varies from run to run, so a scenario that streams events lets each one settle.
+const eventSettled = () => quiet(50);
 
 // Relative times and durations re-render on minute and second ticks of the wall clock, so a
 // window that spans a tick counts extra renders. Only Date is frozen; timers run for real.
@@ -296,6 +300,7 @@ it("app-stream-assistant-turn", async () => {
           ),
         }),
       );
+      await eventSettled();
     }
     await expect
       .element(page.getByText(`word${STREAM_DELTAS - 1}`, { exact: false }))
