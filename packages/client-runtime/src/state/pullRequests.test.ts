@@ -26,6 +26,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
@@ -2267,6 +2268,44 @@ it.effect.each([
       yield* AtomRegistry.getResult(registry, query, { suspendOnWaiting: true });
       expect(retained().size).toBe(0);
     }),
+);
+
+it.effect("reads comments again when a view returns after the stale time", () =>
+  Effect.gen(function* () {
+    // Query runtimes read the real clock, not the test clock.
+    yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+    vi.setSystemTime(1_000);
+    const comments = ["first"];
+    const client = {
+      [WS_METHODS.pullRequestsSubscribeRefreshes]: () => Stream.never,
+      [WS_METHODS.pullRequestsActivity]: () => Effect.sync(() => ({ comments: [...comments] })),
+    } as unknown as WsRpcProtocolClient;
+    const { atoms, registry } = yield* makeTestRuntime(client);
+    const target = {
+      environmentId: TARGET.environmentId,
+      input: { projectId: ProjectId.make("project-1"), repository: "acme/web", number: 1 },
+    };
+    const query = atoms.activity(target);
+    // A saved reaction reads this, and it outlives the view.
+    registry.mount(atoms.activityHostRead(target));
+    const close = registry.mount(query);
+    expect((yield* AtomRegistry.getResult(registry, query)).comments).toEqual(["first"]);
+    close();
+    // The registry drops the closed reader in its next task.
+    yield* Effect.yieldNow;
+
+    comments.push("second");
+    vi.setSystemTime(72_000);
+    const shown = yield* AtomRegistry.toStream(registry, query).pipe(
+      Stream.filterMap((result) =>
+        AsyncResult.isSuccess(result) ? Result.succeed(result.value.comments) : Result.fail(null),
+      ),
+      Stream.changesWith((left, right) => left.length === right.length),
+      Stream.take(2),
+      Stream.runCollect,
+    );
+    expect(shown).toEqual([["first"], ["first", "second"]]);
+  }),
 );
 
 it.effect("updates cached labels after successful edits without rereading the host", () =>

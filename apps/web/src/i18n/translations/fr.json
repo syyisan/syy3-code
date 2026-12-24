@@ -10966,7 +10966,6 @@
   "c14b0386a7b5ea1e": "{count, plural, one {{count} machine exécute encore {track}.} other {{count} machines exécutent encore {track}.}}",
   "d549b07e6da417d6": "Bascule cette app et chaque machine connectée dont la base de données est prise en charge par la version cible.",
   "a7963e0a4a243657": "Canal de mise à jour",
-  "0dbc9c6e12b33a8f": "Change le canal de version de l’app hébergée.",
   "54249ccba9ceef5f": "Éléments de navigation",
   "fe5ee6266a8106e0": "Thème",
   "3540317917c8f48b": "Suivre le système",
@@ -11131,7 +11130,6 @@
   "e39a57514be028e9": "Consulter",
   "7c0512387c3a42ea": "Stable",
   "3476687eaa175b32": "Nightly",
-  "0dde92a0e2d0258a": "Dernière",
   "80a5a5cada75eaa6": "Approbations, questions et échecs. Les tours terminés restent silencieux.",
   "cbf6a6bbc17e75e1": "Affiche une notification quand un autre fil se termine, échoue ou attend une réponse ou une approbation pendant que l’app est active.",
   "83ca942c7163904f": "Regroupe les dépôts identiques de tous les environnements.",
@@ -14142,5 +14140,8 @@
     },
     " »"
   ],
-  "9eed6b8050b41f7a": "Aucune pull request chargée jusqu’ici ne correspond. Chargez plus de pull requests pour chercher dans les plus anciennes, ou essayez moins de mots."
+  "9eed6b8050b41f7a": "Aucune pull request chargée jusqu’ici ne correspond. Chargez plus de pull requests pour chercher dans les plus anciennes, ou essayez moins de mots.",
+  "c16fdf82127754c1": "Accès agent 24 h",
+  "7fa3bb0cb95be789": "Masqué pour l’agent",
+  "095cc989ec10d2aa": "Tailscale fonctionne sans MagicDNS, l’hôte n’a donc aucun nom de tailnet à proposer. Activez MagicDNS dans la console d’administration Tailscale."
 }

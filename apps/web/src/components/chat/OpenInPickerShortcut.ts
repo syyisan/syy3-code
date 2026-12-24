@@ -1,7 +1,7 @@
 import {
   buildRemoteOpenUrl,
   type EditorId,
-  type EnvironmentId,
+  EnvironmentId,
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
 import { msg } from "gt-react";
@@ -21,11 +21,14 @@ import { useAtomCommand } from "../../state/use-atom-command";
 
 /** Marks an OpenInPicker's primary button as the target of `editor.openFavorite`. */
 export const OPEN_FAVORITE_EDITOR_ATTRIBUTE = "data-open-favorite-editor";
+/** Names, on that button, the environment whose missing SSH route the shortcut explains instead. */
+export const REMOTE_OPEN_SETUP_ATTRIBUTE = "data-remote-open-setup";
 
 /**
  * `editor.openFavorite` presses the marked OpenInPicker primary button, so the shortcut opens
- * exactly what the button on screen would. A missing or disabled button leaves the chord to the
- * bubble-phase fallback below. Capture phase, so a focused terminal does not swallow the chord.
+ * exactly what the button on screen would, or the SSH setup guide when a missing route is what
+ * disables it. Otherwise a missing or disabled button leaves the chord to the bubble-phase
+ * fallback below. Capture phase, so a focused terminal does not swallow the chord.
  */
 export function registerOpenFavoriteEditorCommand(view: Window = window): () => void {
   return registerCommands(
@@ -37,6 +40,12 @@ export function registerOpenFavoriteEditorCommand(view: Window = window): () => 
             `[${OPEN_FAVORITE_EDITOR_ATTRIBUTE}]`,
           ),
         ].at(-1);
+        const setupEnvironmentId = button?.getAttribute(REMOTE_OPEN_SETUP_ATTRIBUTE);
+        if (setupEnvironmentId) {
+          event.preventDefault();
+          openRemoteOpenSetup(EnvironmentId.make(setupEnvironmentId));
+          return;
+        }
         if (button === undefined || button.disabled) return false;
         event.preventDefault();
         button.click();
@@ -81,6 +90,8 @@ export function useOpenFavoriteEditorShortcut({
       )
         return;
       if (remote.mode === "remote-unavailable") {
+        // A phone or tablet has no editor to set up.
+        if (remoteCapableEditors.length === 0) return;
         event.preventDefault();
         openRemoteOpenSetup(environmentId);
         return;
@@ -123,5 +134,6 @@ export function useOpenFavoriteEditorShortcut({
     openInEditorMutation,
     preferredEditor,
     remote,
+    remoteCapableEditors,
   ]);
 }

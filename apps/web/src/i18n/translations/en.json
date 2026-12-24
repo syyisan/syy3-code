@@ -10977,7 +10977,6 @@
   "c14b0386a7b5ea1e": "{count, plural, one {{count} machine still runs {track}.} other {{count} machines still run {track}.}}",
   "d549b07e6da417d6": "Switches this app and every connected machine whose database the target release supports.",
   "a7963e0a4a243657": "Update track",
-  "0dbc9c6e12b33a8f": "Switches the hosted app release channel.",
   "54249ccba9ceef5f": "Navigation entries",
   "fe5ee6266a8106e0": "Theme",
   "3540317917c8f48b": "Follow system",
@@ -11142,7 +11141,6 @@
   "e39a57514be028e9": "Review",
   "7c0512387c3a42ea": "Stable",
   "3476687eaa175b32": "Nightly",
-  "0dde92a0e2d0258a": "Latest",
   "80a5a5cada75eaa6": "Approvals, questions and failures. Finished turns stay quiet.",
   "cbf6a6bbc17e75e1": "Show a toast when another thread finishes, fails, or needs input or approval while this app has focus.",
   "83ca942c7163904f": "Combine matching repositories across environments.",
@@ -14156,5 +14154,8 @@
     },
     "”"
   ],
-  "9eed6b8050b41f7a": "Nothing loaded so far matches it. Load more pull requests to search older ones, or try fewer words."
+  "9eed6b8050b41f7a": "Nothing loaded so far matches it. Load more pull requests to search older ones, or try fewer words.",
+  "c16fdf82127754c1": "Agent access for 24h",
+  "7fa3bb0cb95be789": "Hidden from agent",
+  "095cc989ec10d2aa": "Tailscale is running without MagicDNS, so the host has no tailnet name to offer. Turn on MagicDNS in the Tailscale admin console."
 }
