@@ -1221,6 +1221,8 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
         instanceId: ProviderInstanceId.make("opencode-usage-recovery"),
         displayName: undefined,
         environment: [
+          // Interval checks look for the installed CLI; disk reads would outlive a clock adjustment.
+          { name: "PATH", sensitive: false, value: "" },
           {
             name: "OPENCODE_AUTH_CONTENT",
             sensitive: true,
@@ -1618,6 +1620,62 @@ const openCode1Runtime = {
 it.layer(Layer.mergeAll(layer, Layer.succeed(OpenCodeRuntime.OpenCodeRuntime, openCode1Runtime)))(
   "OpenCodeDriver on OpenCode 1",
   (it) => {
+    it.effect("re-reads stale Go usage without starting the 1.x CLI", () =>
+      Effect.gen(function* () {
+        let cliMayRun = true;
+        let usageReads = 0;
+        const http = HttpClient.make((request) => {
+          assert.strictEqual(request.url, "https://opencode.ai/zen/go/v1/usage");
+          usageReads += 1;
+          const window = { percent: usageReads, resetsAt: "2026-11-01T00:00:00.000Z" };
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({ usage: { rolling: window, weekly: window, monthly: window } }),
+            ),
+          );
+        });
+        const instance = yield* OpenCodeDriver.create({
+          instanceId: ProviderInstanceId.make("opencode-1-usage"),
+          displayName: undefined,
+          environment: [
+            {
+              name: "OPENCODE_AUTH_CONTENT",
+              sensitive: true,
+              value: JSON.stringify({ "opencode-go": { type: "api", key: "test-go-key" } }),
+            },
+          ],
+          enabled: true,
+          config: OpenCodeDriver.defaultConfig(),
+        }).pipe(
+          Effect.provideService(HttpClient.HttpClient, http),
+          Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
+            ...openCode1Runtime,
+            runOpenCodeCommand: () =>
+              Effect.suspend(() =>
+                cliMayRun
+                  ? Effect.succeed({ stdout: "1.18.18\n", stderr: "", code: 0 })
+                  : Effect.die("a usage poll must not start the CLI"),
+              ),
+          }),
+        );
+        // The startup check takes the refresh permit first, so it is over when this returns.
+        yield* Effect.yieldNow;
+        yield* instance.snapshot.refresh;
+        assert.strictEqual((yield* instance.snapshot.getSnapshot).status, "ready");
+        const readsBefore = usageReads;
+        yield* TestClock.adjust("11 minutes");
+        cliMayRun = false;
+        yield* instance.snapshot.refreshStaleUsage!("read");
+        assert.strictEqual(usageReads, readsBefore + 1);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(TestProviderHost.layer({ runBackgroundWork: false }), TestClock.layer()),
+        ),
+      ),
+    );
+
     it.effect("lists a project's own opencode.jsonc models in that project's snapshot", () =>
       Effect.gen(function* () {
         const instance = yield* create({}, noHttp);

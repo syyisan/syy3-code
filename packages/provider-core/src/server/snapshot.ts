@@ -29,6 +29,12 @@ export interface ManagedServerProvider {
   readonly refreshUsage?: (options?: {
     readonly fresh?: boolean;
   }) => Effect.Effect<void, ServerSettingsError>;
+  /**
+   * Re-reads limits that are too old, without starting the provider's CLI and within its own
+   * pace. "activity" is a running turn, which stays off with the health checks; "read" is
+   * someone asking for the limits.
+   */
+  readonly refreshStaleUsage?: (trigger: "activity" | "read") => Effect.Effect<void>;
   /** Publish a usage read whose `refreshUsage` caller left, without waiting for a health check. */
   readonly publishUsageProbe?: (result: UsageLimitsProbeResult) => Effect.Effect<void>;
   readonly streamChanges: Stream.Stream<ServerProvider>;

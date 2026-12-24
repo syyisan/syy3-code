@@ -303,6 +303,8 @@ export const CursorDriver: ProviderDriver<
         buildInitialCursorProviderSnapshot(settings.provider).pipe(Effect.map(stampSnapshot)),
       checkProvider,
       checkUsageLimits,
+      // Cursor reads usage over HTTP with its saved key, so a poll is the same read.
+      pollUsage: () => checkUsageLimits,
       retryCheckSoon: (provider) =>
         provider.enabled &&
         provider.status === "error" &&

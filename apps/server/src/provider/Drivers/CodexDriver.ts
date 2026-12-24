@@ -56,6 +56,7 @@ import {
   enrichProviderSnapshotWithVersionAdvisory,
   makeCachedProviderMaintenanceResolution,
   makePackageManagedProviderMaintenanceResolver,
+  readInstallFingerprint,
   resolveProviderMaintenanceCapabilitiesEffect,
   type ProviderMaintenanceCapabilities,
 } from "@t3tools/provider-core/server/maintenanceResolver";
@@ -71,6 +72,7 @@ import {
   resolveCodexHomeLayout,
 } from "./CodexHomeLayout.ts";
 import { makeManagedCodexProvider } from "./CodexManagedProvider.ts";
+import { makeCodexUsagePoll } from "../accountUsagePoll.ts";
 import { codexUsageReader } from "./codexUsage.ts";
 import * as CodexInstallation from "../CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "../CodexManagedTokenBroker.ts";
@@ -291,6 +293,10 @@ export const CodexDriver: ProviderDriver<
     // Kick the TTL-gated manifest refresh in the background and classify with the in-memory
     // manifest, so a slow or hung fetch never delays the provider check.
     const gateway = yield* makeCodexGatewaySource(instanceId);
+    const usagePoll = yield* makeCodexUsagePoll({
+      codexHome: homeLayout.effectiveHomePath ?? homeLayout.sharedHomePath,
+      environment: processEnv,
+    });
     const checkProvider = modelCatalog.refreshInBackground.pipe(
       Effect.andThen(
         Effect.all(
@@ -307,6 +313,7 @@ export const CodexDriver: ProviderDriver<
       Effect.map(([draft, catalog, resolution]) =>
         stampIdentity(withCodexGatewayStatus(applyCodexModelCatalog(draft, catalog), resolution)),
       ),
+      usagePoll.observeCheck,
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, pathService),
@@ -326,6 +333,18 @@ export const CodexDriver: ProviderDriver<
       streamSettings: snapshotSettings.streamSettings,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,
       refreshOnInterval: shouldRefreshCodexProviderOnInterval,
+      installFingerprint: readInstallFingerprint(effectiveConfig.binaryPath, processEnv).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, pathService),
+      ),
+      pollUsage: (current) =>
+        usagePoll
+          .poll(current)
+          .pipe(
+            Effect.provideService(HttpClient.HttpClient, httpClient),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, pathService),
+          ),
       initialSnapshot: (settings) =>
         Effect.zipWith(
           makePendingCodexProvider(settings.provider),
@@ -334,8 +353,8 @@ export const CodexDriver: ProviderDriver<
         ),
       checkProvider,
       checkUsageLimits,
-      enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
-        resolveMaintenance().pipe(
+      enrichSnapshot: ({ settings, snapshot, publishSnapshot, reuseMaintenance }) =>
+        resolveMaintenance({ reuse: reuseMaintenance }).pipe(
           Effect.flatMap((maintenanceCapabilities) =>
             enrichProviderSnapshotWithVersionAdvisory(snapshot, maintenanceCapabilities, {
               enableProviderUpdateChecks: settings.enableProviderUpdateChecks,
