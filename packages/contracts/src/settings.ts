@@ -2247,6 +2247,10 @@ function carriesProjectScripts(patch: ServerSettingsPatch): boolean {
   );
 }
 
+/**
+ * What the patch alone shows. Clients send a project's overrides back whole, so only the server can
+ * tell whether its own MCP servers change; it asks for `providers:manage` then, as it saves.
+ */
 export function requiredScopesForServerSettingsPatch(
   patch: ServerSettingsPatch,
 ): ReadonlyArray<AuthEnvironmentScope> {
@@ -2280,14 +2284,6 @@ export function requiredScopesForServerSettingsPatch(
   // Removing a secret provider also clears the settings fields that read from it.
   if (Object.values(patch.secretProviders ?? {}).some((entry) => entry === null)) {
     changesSettings = true;
-  }
-  // A project's own server is a command too. Switching an inherited one on or off is a setting.
-  if (
-    Object.values(patch.projectSettingsOverrides ?? {}).some((entry) =>
-      Object.values(entry?.mcpServers ?? {}).some((server) => server.transport !== undefined),
-    )
-  ) {
-    changesProviders = true;
   }
   return [
     ...(changesSettings || (!changesProviders && !changesAccess) ? [AuthSettingsWriteScope] : []),
