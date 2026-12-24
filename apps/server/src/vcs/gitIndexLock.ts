@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - Telling a lock from its replacement needs a full-width file id.
 import * as NodeFS from "node:fs";
 
 import * as Effect from "effect/Effect";

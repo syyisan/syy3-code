@@ -645,36 +645,51 @@ it.effect("says Git is not installed when a named project cannot start Git", () 
 );
 
 it.effect("keeps a folder that another project owns when the create conflicts", () =>
-  withScratch(({ baseDir }) =>
-    withGitEnv(
-      TEST_IDENTITY,
-      Effect.gen(function* () {
-        const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
-        const projects = yield* ProjectService.ProjectService;
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const taken = path.join(folders.namedProjectsRoot, "taken");
-        yield* projects.create({
-          commandId: CommandId.make("command:owner"),
-          projectId: ProjectId.make("project:owner"),
-          title: "Owner",
-          workspaceRoot: taken,
-          createWorkspaceRootIfMissing: true,
+  withScratch(
+    ({ baseDir }) =>
+      withGitEnv(
+        TEST_IDENTITY,
+        Effect.gen(function* () {
+          const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+          const projects = yield* ProjectService.ProjectService;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const taken = path.join(folders.namedProjectsRoot, "taken");
+          yield* projects.create({
+            commandId: CommandId.make("command:owner"),
+            projectId: ProjectId.make("project:owner"),
+            title: "Owner",
+            workspaceRoot: taken,
+            createWorkspaceRootIfMissing: true,
+          });
+          yield* fileSystem.remove(taken, { recursive: true });
+
+          const failure = yield* Effect.flip(folders.createNamedProject({ name: "Taken" }));
+
+          assert.equal(failure._tag, "NamedProjectCreateError");
+          assert.equal(failure.message, "Failed to create the project.");
+          assert.isTrue(yield* fileSystem.exists(path.join(taken, "README.md")));
+          const owner = yield* projects.getByWorkspaceRoot(taken);
+          assert.equal(Option.getOrThrow(owner).id, ProjectId.make("project:owner"));
+          assert.deepEqual(yield* fileSystem.readDirectory(path.resolve(baseDir, "projects")), [
+            "taken",
+          ]);
+        }),
+      ),
+    {
+      // The other project takes the path between the ownership check and the create.
+      projects: (real) => {
+        let checked = false;
+        return ProjectService.ProjectService.of({
+          ...real,
+          getByWorkspaceRoot: (root, options) => {
+            if (checked) return real.getByWorkspaceRoot(root, options);
+            checked = true;
+            return Effect.succeedNone;
+          },
         });
-        yield* fileSystem.remove(taken, { recursive: true });
-
-        const failure = yield* Effect.flip(folders.createNamedProject({ name: "Taken" }));
-
-        assert.equal(failure._tag, "NamedProjectCreateError");
-        assert.equal(failure.message, "Failed to create the project.");
-        assert.isTrue(yield* fileSystem.exists(path.join(taken, "README.md")));
-        const owner = yield* projects.getByWorkspaceRoot(taken);
-        assert.equal(Option.getOrThrow(owner).id, ProjectId.make("project:owner"));
-        assert.deepEqual(yield* fileSystem.readDirectory(path.resolve(baseDir, "projects")), [
-          "taken",
-        ]);
-      }),
-    ),
+      },
+    },
   ),
 );
 

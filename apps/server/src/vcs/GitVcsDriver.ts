@@ -699,7 +699,8 @@ const GIT_CHECK_IGNORE_MAX_STDIN_BYTES = 256 * 1024;
 const isTransientRemovalError = (error: PlatformError.PlatformError) =>
   error.reason._tag === "Busy" ||
   error.reason._tag === "PermissionDenied" ||
-  error.reason._tag === "DirectoryNotEmpty";
+  // Effect reports ENOTEMPTY as Unknown.
+  (error.reason.cause as NodeJS.ErrnoException | undefined)?.code === "ENOTEMPTY";
 // Reflog subjects that only point a ref at an existing commit. Anything else counts as creating
 // one, so an unknown subject keeps its commit attributed.
 const REF_MOVE_REFLOG_SUBJECT =
