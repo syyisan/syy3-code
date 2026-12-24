@@ -83,6 +83,8 @@ interface SerializedFile {
 }
 
 interface SerializedCache {
+  readonly grokTurnFallback?: boolean;
+  readonly piCacheWrite1h?: boolean;
   readonly version: number;
   readonly models: readonly string[];
   readonly sessions: readonly string[];
@@ -161,6 +163,8 @@ export function makeScanCacheWriter(): (
     const tail = JSON.stringify({
       ...extra,
       version: USAGE_SCAN_CACHE_VERSION,
+      grokTurnFallback: true,
+      piCacheWrite1h: true,
       models: tables.models,
       sessions: tables.sessions,
     });
@@ -321,12 +325,13 @@ export function decodeScanCache(
       continue;
     }
     // Keep history for deleted rollouts, but re-parse incompatible reducer state.
-    // v13 adds Claude 1-hour cache writes; v14 uses Codex request ledgers.
+    // v13: Claude 1-hour cache writes; v14: Codex request ledgers; v17: Grok turns keyed by time.
     // v15 repairs skipped Codex requests whose counters rewound; clean v14 entries stay served.
-    // v17 keys Grok turns by time, restoring turns previously dropped as repeats.
+    // `grokTurnFallback`: Grok turns with all-zero model counts; `piCacheWrite1h`: Pi and OMP writes.
     const legacy =
       (entry.p === "claude" && version < 13) ||
-      (entry.p === "grok" && version < 17) ||
+      (entry.p === "grok" && (version < 17 || root.grokTurnFallback !== true)) ||
+      ((entry.p === "pi" || entry.p === "omp") && root.piCacheWrite1h !== true) ||
       (format.state !== undefined &&
         (version < 6 ||
           (entry.p === "codex" && (version < 14 || (version < 15 && malformedCount > 0)))));

@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import {
   DEFAULT_RESOLVED_KEYBINDINGS,
+  ctrlShiftPunctuationKey,
   parseKeybindingShortcut,
   parseKeybindingWhenExpression,
   US_SHIFTED_TO_UNSHIFTED_KEYS,
@@ -586,11 +587,11 @@ function titleCaseCommandSegment(segment: string): string {
 }
 
 function recordedLayoutShortcutKey(
-  event: Pick<KeyboardEvent, "key" | "code" | "shiftKey" | "altKey">,
+  event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
   platform: string,
 ): string {
   const physicalKey = shortcutKeyFromEvent(event, platform);
-  const layoutKey = event.key.toLowerCase();
+  const layoutKey = ctrlShiftPunctuationKey(event) ?? event.key.toLowerCase();
   if (event.altKey || layoutKey.length !== 1) return physicalKey;
   // Normalize only US shifted glyphs at their US position. Other layouts can
   // produce the same glyph without Shift or at a different position.

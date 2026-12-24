@@ -93,27 +93,46 @@ const TOKEN_SUFFIXES = ["K", "M", "B", "T"] as const;
 
 export function formatTokens(value: number): string {
   if (Math.abs(Math.round(value)) < 1e3) return INTEGER.format(Math.round(value));
-  let scaled = value / 1e3;
   let unit = 0;
   // Choose the unit after rounding, so 999,999 reads 1M rather than 1000K.
-  while (Math.abs(Number(trim(scaled))) >= 1e3 && unit < TOKEN_SUFFIXES.length - 1) {
-    scaled /= 1e3;
+  while (Math.abs(value) / 1e3 ** (unit + 1) >= 999.5 && unit < TOKEN_SUFFIXES.length - 1) {
     unit += 1;
   }
-  return `${trim(scaled)}${TOKEN_SUFFIXES[unit]}`;
-}
-
-function trim(value: number): string {
-  const abs = Math.abs(value);
+  const abs = Math.abs(value) / 1e3 ** (unit + 1);
   const digits = abs >= 100 ? 0 : abs >= 10 ? 1 : 2;
-  return value.toFixed(digits).replace(/\.0+$/, "");
+  // Round the count itself half-up: toFixed rounds the binary value.
+  const rounded =
+    (Math.sign(value) * Math.round(Math.abs(value) / 10 ** (3 * (unit + 1) - digits))) /
+    10 ** digits;
+  return `${rounded.toFixed(digits).replace(/\.0+$/, "")}${TOKEN_SUFFIXES[unit]}`;
 }
 
-export function formatPercent(share: number, digits = 1): string {
+const percentFormatters = new Map<string, Intl.NumberFormat>();
+
+function percentFormatter(locale: string, digits: number): Intl.NumberFormat {
+  const key = `${locale}:${digits}`;
+  let formatter = percentFormatters.get(key);
+  if (formatter === undefined) {
+    formatter = new Intl.NumberFormat(locale, {
+      style: "percent",
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    });
+    percentFormatters.set(key, formatter);
+  }
+  return formatter;
+}
+
+export function formatPercent(share: number, digits = 1, locale?: string): string {
+  const format = (percent: number) =>
+    percentFormatter(formatLocale(locale), digits).format(Number(percent.toFixed(digits)) / 100);
   const percent = share * 100;
   const smallest = 10 ** -digits;
-  if (percent > 0 && percent < smallest) return `<${smallest.toFixed(digits)}%`;
-  return `${percent.toFixed(digits)}%`;
+  if (percent > 0 && percent < smallest) return `<${format(smallest)}`;
+  // A share short of the whole must not round up to 100%, as a nonzero one must not read 0%.
+  const largest = 100 - smallest;
+  if (percent < 100 && percent > largest) return `>${format(largest)}`;
+  return format(percent);
 }
 
 export function formatDayShort(day: string, locale?: string): string {
@@ -174,6 +193,15 @@ function dateTimeFormatter(
     dateTimeFormatters.set(key, formatter);
   }
   return formatter;
+}
+
+// Even en-CA can put the month first, depending on the runtime's locale data.
+export function formatUsageDay(formatter: Intl.DateTimeFormat, at: Date | number): string {
+  const parts = formatter.formatToParts(at);
+  const year = parts.find((part) => part.type === "year")!.value;
+  const month = parts.find((part) => part.type === "month")!.value;
+  const day = parts.find((part) => part.type === "day")!.value;
+  return `${year}-${month}-${day}`;
 }
 
 export function enumerateHourStarts(sinceTime: string, untilTime: string): readonly string[] {
@@ -279,8 +307,8 @@ export function formatRelativeHourShort(
     month: "2-digit",
     day: "2-digit",
   });
-  const instantDay = Date.parse(`${dayFormat.format(instant)}T00:00:00Z`);
-  const referenceDay = Date.parse(`${dayFormat.format(reference)}T00:00:00Z`);
+  const instantDay = Date.parse(`${formatUsageDay(dayFormat, instant)}T00:00:00Z`);
+  const referenceDay = Date.parse(`${formatUsageDay(dayFormat, reference)}T00:00:00Z`);
   const calendarDaysAgo = Math.round((referenceDay - instantDay) / (24 * HOUR_MS));
   const hour = formatHourShort(hourStart, timeZone, hour12, locale);
 
@@ -311,15 +339,15 @@ export function makeWindow(
       day: "2-digit",
     });
   }
-  const untilDay = format.format(now);
+  const untilDay = formatUsageDay(format, now);
   if (resolution === "hour") {
     const untilTimeMs = Math.floor(now.getTime() / 60_000) * 60_000;
     const sinceTimeMs = untilTimeMs - 24 * HOUR_MS;
     const sinceTime = new Date(sinceTimeMs);
     const untilTime = new Date(untilTimeMs);
     return {
-      sinceDay: UsageDay.make(format.format(sinceTime)),
-      untilDay: UsageDay.make(format.format(untilTime)),
+      sinceDay: UsageDay.make(formatUsageDay(format, sinceTime)),
+      untilDay: UsageDay.make(formatUsageDay(format, untilTime)),
       timeZone,
       resolution,
       sinceTime: sinceTime.toISOString(),

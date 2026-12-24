@@ -84,7 +84,9 @@ export function UsageModelDialog({
     perMillion === null
       ? null
       : { label: gt("Per 1M tokens"), value: formatUsd(perMillion, locale) },
-    hitRate === null ? null : { label: gt("Cache hit"), value: formatPercent(hitRate) },
+    hitRate === null
+      ? null
+      : { label: gt("Cache hit"), value: formatPercent(hitRate, undefined, locale) },
   ].filter((stat) => stat !== null);
 
   return (
@@ -108,7 +110,7 @@ export function UsageModelDialog({
             {presentation.label}
             {costUnknown
               ? ""
-              : ` · ${gt("{share} of cost", { share: formatPercent(model.costShare) })}`}
+              : ` · ${gt("{share} of cost", { share: formatPercent(model.costShare, undefined, locale) })}`}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>

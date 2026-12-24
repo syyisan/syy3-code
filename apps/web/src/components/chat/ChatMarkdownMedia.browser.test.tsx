@@ -164,4 +164,8 @@ describe("markdownImageCopy", () => {
       images.map((image) => image.type === "element" && decodeURI(String(image.properties.src))),
     ).toEqual(["/work/my shot.png"]);
   });
+
+  it("keeps the title of an image without a source", () => {
+    expect(markdownImageCopy("Shot", "", 'my "caption"')).toBe('![Shot](<> "my \\"caption\\"")');
+  });
 });
