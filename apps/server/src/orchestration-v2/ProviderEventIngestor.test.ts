@@ -15,6 +15,7 @@ import {
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ProviderThread,
+  type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   ProviderDriverKind,
@@ -2636,6 +2637,130 @@ layer("ProviderEventIngestorV2", (it) => {
     ),
   );
 });
+
+type RootTurn = OrchestrationV2ProviderTurn;
+type TurnEvent =
+  | { readonly terminal: "completed" | "interrupted" | "cancelled" }
+  | { readonly update: Partial<RootTurn> };
+const usage = { usedTokens: 10, maxTokens: 100, updatedAt: "2026-12-24T00:00:00.000Z" };
+
+it.effect.each([
+  // Only turn.terminal arrives.
+  ...(["completed", "interrupted", "cancelled"] as const).map((status) => ({
+    name: `only a ${status} terminal`,
+    sent: [{ terminal: status }] satisfies ReadonlyArray<TurnEvent>,
+    writes: [1],
+    status,
+  })),
+  // How every adapter ends a turn today.
+  {
+    name: "an update, then its terminal",
+    sent: [{ update: { status: "completed" } }, { terminal: "completed" }],
+    writes: [1, 0],
+    status: "completed",
+  },
+  {
+    name: "a terminal, then an update that repeats it",
+    sent: [{ terminal: "completed" }, { update: { status: "completed" } }],
+    writes: [1, 0],
+    status: "completed",
+  },
+  {
+    name: "a terminal, then an update with the turn's usage",
+    sent: [{ terminal: "completed" }, { update: { status: "completed", tokenUsage: usage } }],
+    writes: [1, 1],
+    status: "completed",
+    tokenUsage: usage,
+  },
+  // Codex, when Stop reaches a goal between two of its turns.
+  {
+    name: "a completed update, then an interrupted terminal",
+    sent: [{ update: { status: "completed", tokenUsage: usage } }, { terminal: "interrupted" }],
+    writes: [1, 1],
+    status: "interrupted",
+    tokenUsage: usage,
+  },
+] satisfies ReadonlyArray<{
+  readonly name: string;
+  readonly sent: ReadonlyArray<TurnEvent>;
+  readonly writes: ReadonlyArray<number>;
+  readonly status: RootTurn["status"];
+  readonly tokenUsage?: RootTurn["tokenUsage"];
+}>)(
+  "stores the root turn's end from $name, and no other turn's",
+  ({ name: _name, sent, writes, ...ended }) =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const threadEvent = yield* threadCreatedEvent(now);
+      yield* eventSink.write({ events: [threadEvent] });
+      const { threadId } = threadEvent;
+      const input = {
+        providerSessionId: yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        }),
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      };
+      const providerThreadId = ProviderThreadId.make("provider-thread:ended");
+      const running = (
+        name: string,
+        ordinal: number,
+        runAttemptId: RunAttemptId | null,
+      ): RootTurn => ({
+        id: ProviderTurnId.make(`provider-turn:${name}`),
+        providerThreadId,
+        nodeId: NodeId.make(`node:${name}`),
+        runAttemptId,
+        nativeTurnRef: { driver: CODEX_DRIVER, nativeId: name, strength: "strong" },
+        ordinal,
+        status: "running",
+        startedAt: now,
+        completedAt: null,
+      });
+      const root = running("root", 1, RunAttemptId.make("attempt:root"));
+      const others = [
+        running("next-root", 2, RunAttemptId.make("attempt:next")),
+        running("child", 3, null),
+      ];
+      const update = (providerTurn: RootTurn) =>
+        ingestor.ingestNormalized({
+          ...input,
+          event: { type: "provider_turn.updated", driver: CODEX_DRIVER, providerTurn },
+        });
+      yield* Effect.forEach([root, ...others], update, { discard: true });
+
+      const stored = yield* Effect.forEach(sent, (event: TurnEvent) =>
+        "update" in event
+          ? update({ ...root, completedAt: now, ...event.update })
+          : ingestor.ingestNormalized({
+              ...input,
+              event: {
+                type: "turn.terminal",
+                driver: CODEX_DRIVER,
+                providerThreadId,
+                providerTurnId: root.id,
+                runOrdinal: 1,
+                status: event.terminal,
+                failure: null,
+                threadDisposition: "reusable",
+              },
+            }),
+      );
+      assert.deepEqual(
+        stored.map((events) => events.length),
+        writes,
+      );
+      const { providerTurns } = yield* projectionStore.getThreadProjection(threadId);
+      const byId = new Map(providerTurns.map((turn) => [turn.id, turn]));
+      assert.deepEqual(byId.get(root.id), { ...root, ...ended, completedAt: now });
+      for (const other of others) assert.deepEqual(byId.get(other.id), other);
+    }).pipe(Effect.provide(layerTest)),
+);
 
 const ingestCompletedProviderTurn = (
   guard: Pick<
