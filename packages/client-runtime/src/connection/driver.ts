@@ -68,16 +68,8 @@ const ROUTE_CHECK_TIMEOUT_MS = 2_500;
 const ROUTE_CHECK_HEAD_START_MS = 500;
 // A reachable LAN answers about as soon as a farther route does, so once a
 // farther direct route has answered, a LAN still silent gets only this long.
-// A better-route check moves back to it if it answers. The same wait keeps the saved order between routes of one kind when the later one
-// answers a moment sooner: landing on it would mean a reconnect a minute later.
-const PREFERRED_ROUTE_GRACE_MS = 100;
-
-export interface ConnectionConnectOptions {
-  /** Zero-based retry count. Each retry starts at the next silent route, so none starves. */
-  readonly silentRouteOffset?: number;
-  /** The route a switch is aimed at. It does not give way to a faster route of its own kind. */
-  readonly prioritizedRouteId?: string;
-}
+// A better-route check moves back to it if it answers.
+const NEARBY_ROUTE_GRACE_MS = 100;
 
 export class ConnectionDriver extends Context.Service<
   ConnectionDriver,
@@ -85,7 +77,7 @@ export class ConnectionDriver extends Context.Service<
     readonly connect: (
       entry: ConnectionCatalogEntry,
       reportProgress: (progress: ConnectionDriverProgress) => Effect.Effect<void>,
-      options?: ConnectionConnectOptions,
+      silentRouteOffset?: number,
     ) => Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope>;
     readonly preflight: (
       entry: ConnectionCatalogEntry,
@@ -102,7 +94,8 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
   connectRoute: (
     route: ConnectionRoute,
   ) => Effect.Effect<RouteConnection, ConnectionAttemptError, R | Scope.Scope>,
-  options?: ConnectionConnectOptions,
+  /** Which silent route to try first. Retries advance it, so a route that hangs starves no other. */
+  silentRouteOffset = 0,
 ) {
   const routes = usableRoutes(entry);
   const attemptScope = yield* Scope.Scope;
@@ -141,33 +134,32 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
   }
   const checks = yield* Effect.forEach(routes, (route) => Effect.forkChild(checkRoute(route)));
   const headStart = yield* Effect.forkChild(Effect.sleep(ROUTE_CHECK_HEAD_START_MS));
-  const kinds = routes.map(connectionRouteKind);
-  const isNearby = kinds.map((kind) => kind === "loopback" || kind === "lan");
-  // How long each route may stay silent before the attempt moves on to the next one.
-  const patience = yield* Effect.forEach(routes, (route, index) => {
-    const prioritized = connectionRouteId(route.target) === options?.prioritizedRouteId;
-    const rivals = checks.filter(
-      (_, other) =>
-        (isNearby[index] && !isNearby[other]) ||
-        (!prioritized && other > index && kinds[other] === kinds[index]),
-    );
-    if (rivals.length === 0) return Effect.succeed(headStart);
-    return Effect.raceAll(
-      rivals.map((check) =>
+  const isNearby = routes.map((route) => {
+    const kind = connectionRouteKind(route);
+    return kind === "loopback" || kind === "lan";
+  });
+  const afterFirstAnswer = (candidates: typeof checks, graceMs: number) =>
+    Effect.raceAll(
+      candidates.map((check) =>
         Fiber.join(check).pipe(Effect.filterOrFail((answer) => answer === "answered")),
       ),
     ).pipe(
-      Effect.andThen(Effect.sleep(PREFERRED_ROUTE_GRACE_MS)),
+      Effect.andThen(Effect.sleep(graceMs)),
       Effect.catch(() => Effect.never),
-      Effect.raceFirst(Fiber.join(headStart)),
-      Effect.forkChild,
     );
-  });
+  const nearbyHeadStart = !isNearby.includes(false)
+    ? headStart
+    : yield* afterFirstAnswer(
+        checks.filter((_, index) => !isNearby[index]),
+        NEARBY_ROUTE_GRACE_MS,
+      ).pipe(Effect.raceFirst(Fiber.join(headStart)), Effect.forkChild);
   const silent: Array<{ readonly route: ConnectionRoute; readonly index: number }> = [];
   for (const [index, route] of routes.entries()) {
     const check = yield* Effect.raceFirst(
       Fiber.join(checks[index]!),
-      Fiber.join(patience[index]!).pipe(Effect.as<RouteCheck>("silent")),
+      Fiber.join(isNearby[index] ? nearbyHeadStart : headStart).pipe(
+        Effect.as<RouteCheck>("silent"),
+      ),
     );
     if (check === "silent") {
       silent.push({ route, index });
@@ -178,35 +170,38 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
     // An incompatible server is the same server on every route.
     if (result.failure.reason === "unsupported") return yield* result.failure;
   }
-  const stillSilent: typeof silent = [];
-  while (silent.length > 0) {
-    const { candidate, check } = yield* Effect.raceAllFirst(
-      silent.map((candidate) =>
-        Fiber.join(checks[candidate.index]!).pipe(Effect.map((check) => ({ candidate, check }))),
-      ),
-    );
-    silent.splice(silent.indexOf(candidate), 1);
-    if (check === "silent") {
-      stillSilent.push(candidate);
-      continue;
+  const stillSilent: Array<ConnectionRoute> = [];
+  if (silent.length > 0) {
+    // Once a late route answers, the others get one more head start and no more.
+    // Taking the first answer outright would mean a reconnect a minute later
+    // whenever a route saved above it was only a little slower.
+    const lateDeadline = yield* afterFirstAnswer(
+      silent.map(({ index }) => checks[index]!),
+      ROUTE_CHECK_HEAD_START_MS,
+    ).pipe(Effect.forkChild);
+    for (const { route, index } of silent) {
+      const check = yield* Effect.raceFirst(
+        Fiber.join(checks[index]!),
+        Fiber.join(lateDeadline).pipe(Effect.as<RouteCheck>("silent")),
+      );
+      if (check === "silent") {
+        stillSilent.push(route);
+        continue;
+      }
+      const result = yield* attempt(route);
+      if (result._tag === "Success") return { ...result.success, refusedRouteIds };
+      if (result.failure.reason === "unsupported") return yield* result.failure;
     }
-    const result = yield* attempt(candidate.route);
-    if (result._tag === "Success") return { ...result.success, refusedRouteIds };
-    if (result.failure.reason === "unsupported") return yield* result.failure;
   }
-  stillSilent.sort((left, right) => left.index - right.index);
-  const offset = (options?.silentRouteOffset ?? 0) % Math.max(1, stillSilent.length);
-  // A route still silent after its whole check can hold the attempt open far
-  // longer than the check did. Once a route failed in a way that retries, the
-  // retry reaches the next silent route sooner than waiting here would.
-  let retries = transient !== undefined;
-  for (const { route } of [...stillSilent.slice(offset), ...stillSilent.slice(0, offset)]) {
-    if (retries) break;
+  const firstSilent = silentRouteOffset % Math.max(1, stillSilent.length);
+  for (const route of [...stillSilent.slice(firstSilent), ...stillSilent.slice(0, firstSilent)]) {
+    // A route still silent after its whole check can hold the attempt open far
+    // longer than the check did. Once another route failed in a way that
+    // retries, the retry reaches it sooner than waiting here would.
+    if (transient !== undefined) break;
     const result = yield* attempt(route);
     if (result._tag === "Success") return { ...result.success, refusedRouteIds };
     if (result.failure.reason === "unsupported") return yield* result.failure;
-    // A host refusal stops the retries, so every silent route gets its turn now.
-    retries = transient !== undefined && blocked === undefined;
     // A route that never answered cannot explain why a host that answered refused.
     if ((blocked ?? relayRefused) !== undefined) transient = undefined;
   }
@@ -331,7 +326,7 @@ export const make = Effect.gen(function* () {
   const connect = Effect.fn("ConnectionDriver.connect")(function* (
     entry: ConnectionCatalogEntry,
     reportProgress: (progress: ConnectionDriverProgress) => Effect.Effect<void>,
-    options?: ConnectionConnectOptions,
+    silentRouteOffset?: number,
   ) {
     const target = entry.target;
     yield* Effect.annotateCurrentSpan({
@@ -385,7 +380,7 @@ export const make = Effect.gen(function* () {
         }
         return { prepared, session } satisfies RouteConnection;
       }),
-      options,
+      silentRouteOffset,
     );
   });
 

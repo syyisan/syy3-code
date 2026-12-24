@@ -380,22 +380,17 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     routes: new Map(),
   }));
 
-  const attemptPlan = Effect.gen(function* () {
+  const attemptEntry = Effect.gen(function* () {
     const latest = yield* Ref.get(currentEntry);
     const routes = connectionRoutes(latest);
     const preferred = yield* Ref.getAndSet(preferredRouteId, Option.none());
-    const route = Option.isNone(preferred)
-      ? undefined
-      : routes.find((candidate) => connectionRouteId(candidate.target) === preferred.value);
+    if (Option.isNone(preferred)) return latest;
+    const route = routes.find(
+      (candidate) => connectionRouteId(candidate.target) === preferred.value,
+    );
     return route === undefined
-      ? { entry: latest, options: {} }
-      : {
-          entry: entryWithRoutes(latest, [
-            route,
-            ...routes.filter((candidate) => candidate !== route),
-          ]),
-          options: { prioritizedRouteId: connectionRouteId(route.target) },
-        };
+      ? latest
+      : entryWithRoutes(latest, [route, ...routes.filter((candidate) => candidate !== route)]);
   });
 
   const makeRouteLearner = Effect.fnUntraced(function* (
@@ -761,15 +756,14 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     lastFailure: ConnectionAttemptError | null,
     synchronizedRoutes: Ref.Ref<number>,
   ) {
-    const plan = yield* attemptPlan;
     return yield* driver.connect(
-      plan.entry,
+      yield* attemptEntry,
       (progress) =>
         (progress.stage === "synchronizing"
           ? Ref.update(synchronizedRoutes, (count) => count + 1)
           : Effect.void
         ).pipe(Effect.andThen(reportProgress(attempt, nextGeneration, lastFailure, progress))),
-      { ...plan.options, silentRouteOffset: Math.max(0, attempt - 1) },
+      attempt - 1,
     );
   });
 
