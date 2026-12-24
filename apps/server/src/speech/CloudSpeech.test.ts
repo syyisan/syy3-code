@@ -245,7 +245,7 @@ it.effect.each([
   }),
 );
 
-it.effect("keeps what the provider said on a failed transcription, for the server trace", () =>
+it.effect("records only the status and error identifiers of a failed transcription", () =>
   Effect.gen(function* () {
     const upstream = vi.fn<typeof fetch>();
     const service = yield* CloudSpeech.CloudSpeech.pipe(
@@ -267,11 +267,37 @@ it.effect("keeps what the provider said on a failed transcription, for the serve
         .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream)),
     );
     upstream.mockRejectedValueOnce(new TypeError("fetch failed"));
-    expect((yield* failure).cause).toBeDefined();
-    upstream.mockResolvedValueOnce(new Response("upstream overloaded", { status: 500 }));
-    expect((yield* failure).cause).toBeDefined();
-    upstream.mockResolvedValueOnce(Response.json({ transcript: "hello" }));
-    expect((yield* failure).cause).toBeDefined();
+    expect((yield* failure).cause).toEqual(new TypeError("fetch failed"));
+    for (const [response, cause] of [
+      [new Response("upstream overloaded", { status: 500 }), "HTTP 500"],
+      [
+        Response.json(
+          {
+            error: {
+              message: "Incorrect API key provided: sk-secret. Keyword Kestrel rejected.",
+              type: "invalid_request_error",
+              param: "Kestrel",
+              code: "invalid_api_key",
+            },
+          },
+          { status: 401 },
+        ),
+        "HTTP 401 invalid_api_key invalid_request_error",
+      ],
+      [
+        Response.json({ code: "Key sk-secret is blocked", error: "Kestrel" }, { status: 403 }),
+        "HTTP 403",
+      ],
+      [
+        Response.json({ error: { code: 429, message: "Kestrel" } }, { status: 429 }),
+        "HTTP 429 429",
+      ],
+      [Response.json({ transcript: "hello" }), "HTTP 200 with an unreadable transcription"],
+      [new Response("hello"), "HTTP 200 with an unreadable transcription"],
+    ] as const) {
+      upstream.mockResolvedValueOnce(response);
+      expect((yield* failure).cause).toEqual(new Error(cause));
+    }
   }),
 );
 
