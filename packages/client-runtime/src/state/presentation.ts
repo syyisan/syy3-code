@@ -265,7 +265,7 @@ export interface EnvironmentConnectionSummary {
   readonly connectionErrorTraceId: string | null;
   /**
    * A machine that is often offline (`alwaysOn: false`) does not answer. That is its normal
-   * state, so a workspace does not wait for it or report it.
+   * state, so a workspace does not wait for it or report it. Never the machine that serves this app.
    */
   readonly isExpectedOffline?: boolean;
   readonly awaitingApproval?: true;
@@ -295,6 +295,7 @@ export function projectEnvironmentConnectionSummary(
 
 function isExpectedOffline(environment: EnvironmentPresentation): boolean {
   return (
+    environment.entry.target._tag !== "PrimaryConnectionTarget" &&
     environment.serverConfig?.environment.alwaysOn === false &&
     (environment.connection.phase === "connecting" ||
       (environment.connection.phase === "reconnecting" &&

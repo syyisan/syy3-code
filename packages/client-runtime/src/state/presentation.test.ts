@@ -8,6 +8,7 @@ import {
   AVAILABLE_CONNECTION_STATE,
   ConnectionBlockedError,
   ConnectionTransientError,
+  BearerConnectionTarget,
   PrimaryConnectionTarget,
   type SupervisorConnectionState,
 } from "../connection/model.ts";
@@ -273,14 +274,29 @@ describe("machines that are often offline", () => {
     phase,
     ...overrides,
   });
-  const machines = (stays: { readonly alwaysOn?: boolean } = { alwaysOn: false }) => {
+  const machines = (
+    stays: { readonly alwaysOn?: boolean } = { alwaysOn: false },
+    laptopIsPrimary = false,
+  ) => {
     const states = Atom.family((_id: EnvironmentId) =>
       Atom.make(AsyncResult.success(connection("connecting"))),
     );
     const catalog = Atom.make<EnvironmentCatalogState>({
       isReady: true,
       entries: new Map([
-        [LAPTOP, entry(LAPTOP)],
+        [
+          LAPTOP,
+          laptopIsPrimary
+            ? entry(LAPTOP)
+            : {
+                ...entry(LAPTOP),
+                target: new BearerConnectionTarget({
+                  environmentId: LAPTOP,
+                  connectionId: LAPTOP,
+                  label: LAPTOP,
+                }),
+              },
+        ],
         [SERVER, entry(SERVER)],
       ]),
     });
@@ -356,6 +372,12 @@ describe("machines that are often offline", () => {
 
   it.each([{ alwaysOn: true }, {}])("waits for a machine that reports %j", (stays) => {
     const h = machines(stays);
+    h.set(SERVER, connection("connected"));
+    expect(h.leftOut()).toEqual([]);
+  });
+
+  it("waits for the machine that serves the app, even a laptop", () => {
+    const h = machines({ alwaysOn: false }, true);
     h.set(SERVER, connection("connected"));
     expect(h.leftOut()).toEqual([]);
   });

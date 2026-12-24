@@ -273,11 +273,12 @@ describe("all environment shells bootstrapped", () => {
 describe("startup beside a machine that is often offline", () => {
   const LAPTOP = REMOTE;
 
-  /** Startup readiness with the local machine live and the laptop as given. */
-  function startup(input: {
+  /** The app with the local machine live and the laptop as given. */
+  function start(input: {
     readonly phase: SupervisorConnectionState["phase"];
     readonly shell: EnvironmentShellState;
     readonly leftOut: boolean;
+    readonly attempt?: number;
   }) {
     const registry = AtomRegistry.make({
       initialValues: [
@@ -292,7 +293,7 @@ describe("startup beside a machine that is often offline", () => {
             ...AVAILABLE_CONNECTION_STATE,
             desired: true,
             phase: input.phase,
-            attempt: 1,
+            attempt: input.attempt ?? 1,
           }),
         ],
         [environmentShell.stateValueAtom(LOCAL), shellState("live")],
@@ -300,31 +301,56 @@ describe("startup beside a machine that is often offline", () => {
         [environmentSummaries.leftOutEnvironmentIdsAtom, new Set(input.leftOut ? [LAPTOP] : [])],
       ],
     });
-    try {
-      return {
+    registry.mount(allReachableShellsLiveAtom);
+    return {
+      read: () => ({
         bootstrapped: registry.get(allEnvironmentShellsBootstrappedAtom),
         settled: registry.get(allReachableShellsLiveAtom),
-      };
-    } finally {
-      registry.dispose();
-    }
+      }),
+      [Symbol.dispose]: () => registry.dispose(),
+    };
   }
+  const startup = (input: Parameters<typeof start>[0]) => {
+    using app = start(input);
+    return app.read();
+  };
 
-  it.each(["connecting", "backoff"] as const)("goes on without it while %s", (phase) => {
+  it.each([
+    { phase: "connecting", attempt: 2 },
+    { phase: "backoff", attempt: 1 },
+  ] as const)("goes on without it while $phase, attempt $attempt", (connection) => {
     for (const shell of [shellState("empty"), shellState("cached"), shellState("synchronizing")]) {
-      expect(startup({ phase, shell, leftOut: true })).toEqual({
+      expect(startup({ ...connection, shell, leftOut: true })).toEqual({
         bootstrapped: true,
         settled: true,
       });
     }
-    expect(startup({ phase, shell: shellState("empty"), leftOut: false })).toEqual({
+    expect(startup({ ...connection, shell: shellState("empty"), leftOut: false })).toEqual({
       bootstrapped: false,
       settled: false,
     });
   });
 
+  it("shows the first screen at once, but gives one-time work a moment for its first connection", () => {
+    vi.useFakeTimers();
+    try {
+      const connecting = { phase: "connecting", shell: shellState("cached") } as const;
+      using app = start({ ...connecting, leftOut: true });
+      using reliable = start({ ...connecting, leftOut: false });
+      expect(app.read()).toEqual({ bootstrapped: true, settled: false });
+      vi.advanceTimersByTime(2_999);
+      expect(app.read().settled).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(app.read().settled).toBe(true);
+      // The moment does not end the wait for a machine that is expected to answer.
+      expect(reliable.read().settled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reads its cached rows before going on", () => {
-    expect(startup({ phase: "connecting", shell: EMPTY_SHELL_STATE, leftOut: true })).toEqual({
+    expect(startup({ phase: "backoff", shell: EMPTY_SHELL_STATE, leftOut: true })).toEqual({
       bootstrapped: false,
       settled: false,
     });

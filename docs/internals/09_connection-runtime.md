@@ -55,6 +55,11 @@ active connections stay manageable without extending the credential's lifetime.
   version), a device that is offline itself, and environments the user opened stay as they are.
   `leftOutEnvironmentIds` in
   [presentation.ts](../../packages/client-runtime/src/state/presentation.ts) decides this.
+- The machine that serves the app (the primary) is never left out, even when it is a laptop.
+- Work that picks a machine once and never looks again, such as opening a link, must also give a
+  left-out machine a few seconds to finish its first connection. Without that, a link opened at
+  startup lands on whichever machine answers first. `allReachableShellsLiveAtom` in
+  [shell.ts](../../apps/web/src/state/shell.ts) does this; the first screen does not wait.
 - Leaving a machine out only ends the wait. Its connection keeps retrying and its cached rows
   stay. Code that treats a missing row as deleted, such as clearing a saved sidebar scope, must
   still wait for every machine.

@@ -157,13 +157,49 @@ export function expectsPrimaryEnvironment(): boolean {
   return !isHostedStaticApp() && !isLocalEnvironmentDisabled();
 }
 
+/** How long one-time work, such as opening a link, waits for a machine that may be offline. */
+const FIRST_CONNECTION_GRACE_MS = 3_000;
+
+const firstConnectionGraceOverAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => {
+    const timer = setTimeout(() => get.setSelf(true), FIRST_CONNECTION_GRACE_MS);
+    get.addFinalizer(() => clearTimeout(timer));
+    return false;
+  }).pipe(Atom.withLabel(`web-first-connection-grace-over:${environmentId}`)),
+);
+
+/** Whether the machine is still on its first connection attempt, within the grace period. */
+const awaitingFirstConnectionAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => {
+    const connection = AsyncResult.getOrElse(
+      get(environmentCatalog.stateAtom(environmentId)),
+      () => AVAILABLE_CONNECTION_STATE,
+    );
+    const firstAttempt =
+      connection.phase === "available" ||
+      (connection.phase === "connecting" &&
+        connection.attempt <= 1 &&
+        connection.lastFailure === null);
+    return firstAttempt && !get(firstConnectionGraceOverAtom(environmentId));
+  }).pipe(Atom.withLabel(`web-awaiting-first-connection:${environmentId}`)),
+);
+
+/**
+ * Turns true when one-time work can pick a machine. Unlike the first screen, that work never
+ * looks again, so it also gives a machine that is often offline a moment to connect.
+ */
 export const allReachableShellsLiveAtom = Atom.make((get) => {
   const catalog = get(environmentCatalog.catalogValueAtom);
   if (!catalogIsComplete(catalog, expectsPrimaryEnvironment())) return false;
-  for (const environmentId of enabledEnvironmentIds(catalog)) {
+  const environmentIds = [...enabledEnvironmentIds(catalog)];
+  // Read for every machine up front, so the grace periods run side by side.
+  const awaitingFirstConnection = new Set(
+    environmentIds.filter((environmentId) => get(awaitingFirstConnectionAtom(environmentId))),
+  );
+  for (const environmentId of environmentIds) {
     const shell = get(environmentShell.stateValueAtom(environmentId));
     if (shell.status === "live" && Option.isSome(shell.snapshot)) continue;
-    if (isLeftOut(get, environmentId)) continue;
+    if (isLeftOut(get, environmentId) && !awaitingFirstConnection.has(environmentId)) continue;
     const state = AsyncResult.value(get(environmentCatalog.stateAtom(environmentId)));
     if (Option.isNone(state)) return false;
     const connection = state.value;
