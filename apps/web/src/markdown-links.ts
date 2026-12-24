@@ -36,6 +36,8 @@ export function rewriteMarkdownFileUriHref(href: string | undefined): string | n
   const normalized = normalizeMarkdownLinkDestination(href);
   const target = parseFileUrlHref(normalized);
   if (!target) return null;
+  // Neither names a file, and as a bare path it would open this app's own page.
+  if (/^\/*$/.test(target.path) || /%00|\0/.test(target.path)) return null;
   const rewritten = `${target.path}${target.hash}`;
   // Only the scheme marks some host paths, like `/nix/store/x/bin/tool`, as files.
   return parseMarkdownFileLink(rewritten) || !parseMarkdownFileLink(normalized)
