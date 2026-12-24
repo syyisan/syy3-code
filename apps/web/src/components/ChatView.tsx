@@ -140,11 +140,12 @@ import {
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
   getUserQueuedThreadRuns,
+  hasPendingMergeBack,
   threadCanSteer,
   threadSupportsProviderHandoff,
 } from "@t3tools/client-runtime/state/thread-workflows";
 import { resolvePendingHandoff } from "@t3tools/client-runtime/handoff";
-import { HandoffRow } from "./chat/V2LifecycleRow";
+import { HandoffRow, PendingMergeBackRow } from "./chat/V2LifecycleRow";
 import {
   deriveWorkspaceMutationId,
   isCompleteTurnItemRow,
@@ -3007,6 +3008,10 @@ export default function ChatView(props: ChatViewProps) {
     providerStatuses,
     freshSessionPending,
   );
+  // A send in flight is already taking the merged context along.
+  const mergeBackPending =
+    !isSendBusy &&
+    hasPendingMergeBack(serverProjection?.thread.id, serverProjection?.contextTransfers);
   const compactThreadUnavailable =
     !canOperateThread ||
     !activeThread ||
@@ -3888,6 +3893,7 @@ export default function ChatView(props: ChatViewProps) {
   // its lifecycle status, guest messages awaiting you, then your queued messages.
   const timelineFooter =
     pendingHandoff === null &&
+    !mergeBackPending &&
     !hasThreadNow &&
     threadStatusLine === null &&
     pendingGuestMessageCount === 0 &&
@@ -3904,6 +3910,11 @@ export default function ChatView(props: ChatViewProps) {
             />
           </div>
         )}
+        {mergeBackPending ? (
+          <div className="chat-content-lane">
+            <PendingMergeBackRow />
+          </div>
+        ) : null}
         <ThreadNow
           key={routeThreadKey}
           attention={attentionNow}

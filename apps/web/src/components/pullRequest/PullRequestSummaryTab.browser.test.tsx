@@ -57,6 +57,7 @@ import "~/index.css";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { act, render as renderUi } from "../../../test/render";
 import { PullRequestSummaryTab } from "./PullRequestSummaryTab";
+import { PULL_REQUEST_COMMENT_ORDER_STORAGE_KEY } from "./pullRequestDetail.logic";
 
 const detail: PullRequestDetailView = {
   provider: SourceControlProviderKind.make("github"),
@@ -286,8 +287,9 @@ it("shows a comment's exact time in the chosen 24-hour clock", async () => {
   );
 });
 
-it("keeps the chosen comment order when the right panel remounts the tab", async () => {
+it("keeps the chosen comment order across remounts and pull requests", async () => {
   setup();
+  localStorage.removeItem(PULL_REQUEST_COMMENT_ORDER_STORAGE_KEY);
   const comment = (id: string, createdAt: string) => ({
     id,
     kind: "review-comment" as const,
@@ -311,10 +313,11 @@ it("keeps the chosen comment order when the right panel remounts the tab", async
       .toBeVisible();
   }
   // Switching to another right-panel tab unmounts the pull request surface.
-  await using screen = await render(value);
+  await using screen = await render({ ...value, number: 2, url: `${value.url}2` });
   await expect
     .element(screen.getByRole("button", { name: "Show newest comments first" }))
     .toBeVisible();
+  localStorage.removeItem(PULL_REQUEST_COMMENT_ORDER_STORAGE_KEY);
 });
 
 it("comes back at the scroll position it left when the right panel remounts the tab", async () => {

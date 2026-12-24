@@ -4218,6 +4218,18 @@ describe("CursorAdapterV2", () => {
           driver: CursorAgentSdk.CURSOR_PROVIDER,
           nativeTurnId: "native-cursor-steer-run",
         });
+        const plugin = path.join(workspace, ".cursor", "plugins", "local", "acme", "skills");
+        for (const [name, metadata] of [
+          ["deploy", "name: acme-deploy"],
+          ["private", "user-invocable: false"],
+        ] as const) {
+          yield* fileSystem.makeDirectory(path.join(plugin, name), { recursive: true });
+          yield* fileSystem.writeFileString(
+            path.join(plugin, name, "SKILL.md"),
+            `---\n${metadata}\n---\n`,
+          );
+        }
+
         yield* runtime.startTurn(turn);
         yield* runtime.steerTurn({
           threadId,
@@ -4228,11 +4240,11 @@ describe("CursorAdapterV2", () => {
             messageId: MessageId.make("cursor-steer-follow-up"),
             createdBy: "user",
             creationSource: "web",
-            text: "$review Look at the tests instead.",
+            text: "$review $acme-deploy $private Look at the tests instead.",
             attachments: [],
           },
         });
-        assert.deepEqual(steered, ["/review Look at the tests instead."]);
+        assert.deepEqual(steered, ["/review /acme-deploy $private Look at the tests instead."]);
         assert.equal(cancelled, 0);
         yield* runtime.steerTurn({
           threadId,

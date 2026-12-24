@@ -5,6 +5,7 @@ import {
   canForkProjectedAssistantItem,
   deriveThreadQueueWorkflowState,
   getUserQueuedThreadRuns,
+  hasPendingMergeBack,
   resolveLatestMergeBackRun,
   threadCanSteer,
   threadSupportsProviderHandoff,
@@ -531,4 +532,22 @@ describe("thread workflows", () => {
       expect(resolveLatestMergeBackRun(projection)).toBeNull();
     },
   );
+
+  it("shows a merge back only while the next message can deliver it", () => {
+    const target = "thread-target" as OrchestrationV2ThreadProjection["thread"]["id"];
+    const transfer = {
+      type: "merge_back",
+      status: "pending",
+      targetThreadId: target,
+      error: null,
+    } as OrchestrationV2ThreadProjection["contextTransfers"][number];
+
+    expect(hasPendingMergeBack(target, [transfer])).toBe(true);
+    expect(hasPendingMergeBack(target, undefined)).toBe(false);
+    expect(hasPendingMergeBack(undefined, [transfer])).toBe(false);
+    expect(hasPendingMergeBack(target, [{ ...transfer, status: "consumed" }])).toBe(false);
+    expect(hasPendingMergeBack(target, [{ ...transfer, type: "fork" }])).toBe(false);
+    expect(hasPendingMergeBack(target, [{ ...transfer, error: "Source is gone" }])).toBe(false);
+    expect(hasPendingMergeBack("thread-other" as typeof target, [transfer])).toBe(false);
+  });
 });

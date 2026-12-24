@@ -43,6 +43,12 @@ fragment PullRequestRow on PullRequest {
       }
     }
   }
+  latestOpinionatedReviews(first: 20) {
+    nodes {
+      state
+      isMinimized
+    }
+  }
   additions @include(if: $stats)
   deletions @include(if: $stats)
   createdAt
