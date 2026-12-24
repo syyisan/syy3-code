@@ -43,6 +43,7 @@ const mocks = vi.hoisted(() => ({
   voiceCapable: new Set<string>(),
   cloudVoiceCapable: new Set<string>(),
   canDictate: new Set<string>(),
+  longRecordings: true,
   prepared: new Map<string, unknown>(),
   primaryEnvironmentId: "primary-env",
   statusRequests: [] as string[],
@@ -106,6 +107,7 @@ vi.mock("../state/presentation", async () => {
                     capabilities: {
                       voiceTranscription: mocks.voiceCapable.has(environmentId),
                       cloudVoiceTranscription: mocks.cloudVoiceCapable.has(environmentId),
+                      ...(mocks.longRecordings ? { longVoiceRecordings: true } : {}),
                     },
                   },
                 },
@@ -255,6 +257,7 @@ function setup(options: { readonly destination?: string | null } = {}) {
   mocks.connected = new Set(["primary-env", THREAD_ENV, "env-a", "env-b"]);
   mocks.voiceCapable = new Set(["primary-env", THREAD_ENV, "env-a", "env-b"]);
   mocks.cloudVoiceCapable.clear();
+  mocks.longRecordings = true;
   mocks.canDictate = new Set(mocks.voiceCapable);
   mocks.prepared.clear();
   mocks.statusRequests = [];
@@ -1142,6 +1145,30 @@ it("delivers a queued submission for a persistent draft after switching owners",
   expect(staleSubmit).not.toHaveBeenCalled();
   expect(mocks.storedDraft).toBe("dictated");
 });
+
+it.each([true, false])(
+  "finishes before an older environment would refuse the recording when cloud is %s",
+  async (cloud) => {
+    setup({ destination: "env-a" });
+    mocks.longRecordings = false;
+    if (cloud) {
+      mocks.cloudVoiceCapable.add("env-a");
+      chooseAudioDestination({
+        kind: "cloud",
+        provider: "openai",
+        environmentId: EnvironmentId.make("env-a"),
+      });
+    }
+    await using _screen = await render(<Probe />);
+    using _timers = fakeTimers();
+    await act(() => mocks.voice.start());
+    await act(() => vi.advanceTimersByTimeAsync(4 * 60_000));
+    expect(mocks.voice.state.phase).toBe("recording");
+    await act(() => vi.advanceTimersByTimeAsync(59_000));
+    expect(mocks.transcribeCalls).toHaveLength(1);
+    expect(mocks.committed).toHaveBeenCalledOnce();
+  },
+);
 
 it("reports a refused transcript and drops the send queued behind it", async () => {
   setup({ destination: "env-a" });

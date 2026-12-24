@@ -165,6 +165,11 @@ export function useVoiceTranscriptionDestination() {
         provider ? "cloudVoiceTranscription" : "voiceTranscription"
       ] === true,
   );
+  const acceptsLongRecordings = useAtomValue(
+    environmentPresentationAtom,
+    (presentation) =>
+      presentation?.serverConfig?.environment.capabilities.longVoiceRecordings === true,
+  );
   return {
     ...(hydrated && choice === null ? { offerFirstRunSetup: true } : {}),
     environmentId,
@@ -181,6 +186,7 @@ export function useVoiceTranscriptionDestination() {
           })
         : environmentLabel,
     prepared: supported && canDictate ? connection : null,
+    ...(acceptsLongRecordings ? { acceptsLongRecordings } : {}),
   };
 }
 
@@ -227,6 +233,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     onDevice: destination.onDevice,
     cloudProvider,
     cloudModel,
+    acceptsLongRecordings: destination.acceptsLongRecordings,
   });
   const snapshot = useVoiceInputSessionSnapshot(session);
   const owns = snapshot.target?.ownerKey === input.ownerKey;

@@ -92,7 +92,10 @@ type SessionKey = {
 
 // OpenAI refuses files over 25 MB, about 13.6 minutes of the WAV the environment uploads, and a
 // refused recording is lost. Finishing sooner keeps the transcript.
-const CLOUD_RECORDING_LIMIT_MS = 13 * 60_000;
+const CLOUD_RECORDING_LIMIT_SECONDS = 13 * 60;
+// Servers without `longVoiceRecordings` refuse audio over five minutes; the margin covers the
+// audio captured between the timer and the stop.
+const LEGACY_SERVER_RECORDING_LIMIT_SECONDS = 5 * 60 - 5;
 
 const SILENT_ACTIVITY: VoiceInputSessionActivity = { level: 0, preview: null };
 
@@ -132,6 +135,8 @@ export class VoiceInputSession {
   private readonly activityListeners = new Set<() => void>();
   private disposed = false;
   private prepared: PreparedConnection | null = null;
+  private acceptsLongRecordings = false;
+  private recordingLimitSeconds: number | null = null;
   private limitTimer: ReturnType<typeof setTimeout> | undefined;
   private onSpeechStatus: ((status: EnvironmentSpeechStatus) => void) | undefined;
 
@@ -267,8 +272,11 @@ export class VoiceInputSession {
       onStateChange: (state) => {
         clearTimeout(this.limitTimer);
         if (this.disposed) return;
-        if (state.phase === "recording" && key.cloudProvider)
-          this.limitTimer = setTimeout(() => void this.controller.stop(), CLOUD_RECORDING_LIMIT_MS);
+        if (state.phase === "recording" && this.recordingLimitSeconds !== null)
+          this.limitTimer = setTimeout(
+            () => void this.controller.stop(),
+            this.recordingLimitSeconds * 1_000,
+          );
         const recordingStartedAt =
           state.phase !== "recording" ? null : (this.snapshot.recordingStartedAt ?? Date.now());
         this.publish({
@@ -297,8 +305,15 @@ export class VoiceInputSession {
   }
 
   /** A dropped connection is null; the recording goes on and is sent over the next one. */
-  connect(prepared: PreparedConnection | null): void {
+  connect(prepared: PreparedConnection | null, acceptsLongRecordings: boolean): void {
     this.prepared = prepared;
+    this.acceptsLongRecordings = acceptsLongRecordings;
+  }
+
+  private readRecordingLimitSeconds(): number | null {
+    if (this.key.onDevice) return null;
+    if (!this.acceptsLongRecordings) return LEGACY_SERVER_RECORDING_LIMIT_SECONDS;
+    return this.key.cloudProvider ? CLOUD_RECORDING_LIMIT_SECONDS : null;
   }
 
   get ownerKey(): string | null {
@@ -332,6 +347,7 @@ export class VoiceInputSession {
     this.pendingSubmission = null;
     this.target = target;
     this.onSpeechStatus = onSpeechStatus;
+    this.recordingLimitSeconds = this.readRecordingLimitSeconds();
     this.publishActivity(SILENT_ACTIVITY);
     this.publish({ ...this.snapshot, target });
     return this.controller.start();
@@ -481,8 +497,9 @@ export function useRetainedVoiceInputSession(input: {
   readonly onDevice?: boolean | undefined;
   readonly cloudProvider?: CloudSpeechProvider | undefined;
   readonly cloudModel?: CloudSpeechModelId | undefined;
+  readonly acceptsLongRecordings?: boolean | undefined;
 }): VoiceInputSession | null {
-  const { prepared, grantId, cloudProvider, cloudModel } = input;
+  const { prepared, grantId, cloudProvider, cloudModel, acceptsLongRecordings = false } = input;
   const onDevice = input.onDevice === true;
   // `onDevice` is false, not absent, when the person chose Apple Speech and this Mac lacks it.
   const ready = grantId !== null && input.onDevice !== false;
@@ -495,7 +512,10 @@ export function useRetainedVoiceInputSession(input: {
     ready && grantId ? findSession({ onDevice, grantId, cloudProvider, cloudModel }) : null,
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hands the shared session the environment's latest connection, so a reconnect does not end its recording
-  useEffect(() => session?.connect(prepared), [session, prepared]);
+  useEffect(
+    () => session?.connect(prepared, acceptsLongRecordings),
+    [session, prepared, acceptsLongRecordings],
+  );
   return session;
 }
 
