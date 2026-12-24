@@ -7877,7 +7877,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const nowIso = DateTime.formatIso(now);
       const threadId = ThreadId.make("thread:paged-scrollback");
       const runId = RunId.make("run:paged-scrollback");
-      const itemCount = 1_200;
+      const itemCount = 2_100;
       yield* projectionStore.apply({
         id: EventId.make("event:paged-scrollback:thread"),
         type: "thread.created",
@@ -8018,6 +8018,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       }
       assert.strictEqual(new Set(timelineIds).size, itemCount);
       assert.isAtLeast(timelinePages, 4);
+
+      for (const index of [0, 1, itemCount - 2, itemCount - 1]) {
+        const page = yield* projectionStore.getTimelinePage(threadId, {
+          view: "activity",
+          itemId: TurnItemId.make(timelineIds[index]!),
+          limit: 1,
+        });
+        assert.strictEqual(page.items[0]?.position, index);
+      }
 
       assert.isAtMost(
         wholeThreadReads(history.statements),
