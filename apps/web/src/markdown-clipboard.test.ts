@@ -628,6 +628,29 @@ describe("copying a table as HTML", () => {
       return align ? ` align="${align}"` : "";
     });
 
+  it("keeps visible image labels, and the labels of adjacent badges apart, without leaking decorative images", () => {
+    const badge = (alt: string, href: string) =>
+      new FakeElement("A", [], { href }).append(
+        new FakeElement("IMG", [], { src: `${alt}.svg`, alt, "data-markdown-copy": alt }),
+      );
+    const cellContent = new FakeElement("SPAN").append(
+      badge("build", "https://x/ci"),
+      badge("coverage", "https://x/cov"),
+      new FakeElement("IMG", [], { src: "e.svg", alt: "" }),
+      new FakeElement("IMG", [], { src: "l.svg", alt: "license" }),
+      new FakeElement("IMG", [], { src: "missing.svg" }),
+      new FakeElement("IMG", [], { alt: "private", hidden: "" }),
+      new FakeElement("IMG", [], { alt: "private", "aria-hidden": "true" }),
+    );
+    const table = new FakeElement("TABLE").append(
+      new FakeElement("THEAD").append(row(cell("TH", "Status"))),
+      new FakeElement("TBODY").append(
+        new FakeElement("TR").append(new FakeElement("TD").append(cellContent)),
+      ),
+    );
+    expect(html(table).includes(">build coverage license</td>")).toBe(true);
+  });
+
   it("escapes text and keeps column alignment from the style or the align attribute", () => {
     const table = new FakeElement("TABLE").append(
       new FakeElement("THEAD").append(
