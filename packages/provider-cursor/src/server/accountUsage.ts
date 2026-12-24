@@ -45,7 +45,7 @@ export interface CursorAccountUsageReadResult {
 
 class CursorAccountUsageInvalidError extends Schema.TaggedError<CursorAccountUsageInvalidError>()(
   "CursorAccountUsageInvalidError",
-  { reason: Schema.String, cause: Schema.optional(Schema.Defect()) },
+  { reason: Schema.String },
 ) {
   override get message(): string {
     return this.reason;
