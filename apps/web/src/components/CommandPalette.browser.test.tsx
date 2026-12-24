@@ -218,6 +218,48 @@ describe("CommandPalette open intents", () => {
     await expect.element(page.getByRole("option").nth(1)).not.toHaveAttribute("data-highlighted");
   });
 
+  it("highlights the first submenu row on hover when none is active yet", async () => {
+    setup({ projects: [makeProject("Acme"), makeProject("Beta")] });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({ open: "new-thread-in" });
+    await expect.element(page.getByPlaceholder("Search...")).toHaveFocus();
+    const first = page.getByRole("option").first();
+    await expect.element(first).toBeVisible();
+    await expect.element(first).not.toHaveAttribute("data-active");
+    await first.hover();
+    await expect.element(first).toHaveAttribute("data-active");
+  });
+
+  it("keeps a thread link in reach when the thread has a pull request, on one line", async () => {
+    const environmentId = EnvironmentId.make("local");
+    setup({
+      projects: [makeProject("Acme")],
+      activeThread: makeThreadFixture({
+        environmentId,
+        id: ThreadId.make("linked"),
+        projectId: ProjectId.make("Acme"),
+        title: "検索の並び順",
+        linkedPullRequest: {
+          projectId: ProjectId.make("Acme"),
+          repository: "acme/app",
+          number: 7,
+          url: "https://github.com/acme/app/pull/7",
+        },
+      }),
+    });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({ query: "copy" });
+    await expect.element(page.getByRole("option", { name: /^Copy PR link/ })).toBeVisible();
+    const row = page.getByRole("option", { name: /^Copy thread/ });
+    await expect.element(row).toBeVisible();
+    const title = row.getByText("Copy thread", { exact: true }).element().getBoundingClientRect();
+    const detail = row.getByText("検索の並び順").element().getBoundingClientRect();
+    expect(detail.top).toBeLessThan(title.bottom);
+    expect(detail.left).toBeGreaterThanOrEqual(title.right);
+  });
+
   it("opens a search intent with its query in the focused input", async () => {
     setup();
     await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
@@ -355,6 +397,25 @@ describe("CommandPalette open intents", () => {
     );
   });
 
+  it("lets Shift+Home and Shift+End select text in the search input", async () => {
+    setup({ projects: [makeProject("server"), makeProject("lima")] });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({ query: "lima" });
+    const input = page.getByRole("combobox");
+    await expect.element(input).toHaveValue("lima");
+    await expect.element(page.getByRole("option", { name: /lima/ }).first()).toBeVisible();
+    const element = input.element() as HTMLInputElement;
+    element.setSelectionRange(4, 4);
+
+    await userEvent.keyboard("{Shift>}{Home}{/Shift}");
+    expect([element.selectionStart, element.selectionEnd]).toEqual([0, 4]);
+
+    element.setSelectionRange(0, 0);
+    await userEvent.keyboard("{Shift>}{End}{/Shift}");
+    expect([element.selectionStart, element.selectionEnd]).toEqual([0, 4]);
+  });
+
   it("leaves a submenu only on a fresh, unmodified Backspace", async () => {
     setup({ projects: [makeProject("Acme"), makeProject("Beta")] });
     await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
@@ -389,6 +450,23 @@ describe("CommandPalette open intents", () => {
 
     await userEvent.keyboard("{Backspace}");
     await expect.element(rootInput).toHaveFocus();
+  });
+
+  it("steps back from a submenu on Escape, then closes on the next press", async () => {
+    setup({ projects: [makeProject("Acme"), makeProject("Beta")] });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({ open: "new-thread-in" });
+    await expect.element(page.getByPlaceholder("Search...")).toHaveFocus();
+
+    await userEvent.keyboard("{Escape}");
+    await expect
+      .element(page.getByPlaceholder("Search commands, projects, and threads..."))
+      .toHaveFocus();
+    expect(useCommandPaletteStore.getState().open).toBe(true);
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByTestId("command-palette")).not.toBeInTheDocument();
   });
 
   it("ignores repeated Escape keydowns after stepping back from file search", async () => {

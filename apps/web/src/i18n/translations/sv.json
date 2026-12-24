@@ -2925,7 +2925,6 @@
   "fcf482cda9bf739f": "Beteende för automatisk markering som klar",
   "39eb35d54cacd314": "Följ inställningarna",
   "65e3725b1c46b314": "Aldrig",
-  "4bbe9b821de91d9d": "Tråd",
   "f053d7461b8ecce5": "Tråd-ID",
   "70399412ec5a7026": "Arkivera tråd",
   "95184480a503090c": "Ta bort",
@@ -13894,5 +13893,6 @@
   "53ea14bd731b00dd": "Det här flyttar dessa trådar från dina fästa trådar.",
   "caaba3154aaea948": "Ärende",
   "cf3b3edcc97810fb": "Mappnamnet slutar med ett blanktecken som inte kan bevaras i en projektsökväg. Byt namn på mappen och välj den igen.",
-  "8e88c79246f9b4a5": "Den här enheten är inte längre tillgänglig. Öppna den igen för att fortsätta."
+  "8e88c79246f9b4a5": "Den här enheten är inte längre tillgänglig. Öppna den igen för att fortsätta.",
+  "6fa081a65a3eed5a": "Kopiera annat"
 }

@@ -20,36 +20,64 @@ function backtracksSafely(pattern: string) {
   );
 }
 
+// ripgrep reads patterns by code point, as JavaScript's `u` flag does: `.` and classes keep an
+// emoji whole and `\p{…}` works. Patterns only valid without it, like `\-`, still highlight.
+function compilePattern(pattern: string, flags: string) {
+  try {
+    return new RegExp(pattern, `${flags}u`);
+  } catch {
+    return new RegExp(pattern, flags);
+  }
+}
+
 // Provider patterns are ripgrep regexes; JavaScript reads most of them the same way. Every
 // matched line is known to match, so when the case-sensitive form misses one the search
 // was case-insensitive. A pattern JavaScript can't parse just goes unhighlighted.
-function patternMatchers(pattern: string | undefined): ReadonlyArray<RegExp> {
-  if (!pattern?.trim() || !backtracksSafely(pattern)) return [];
+function patternMatcher(
+  pattern: string | undefined,
+  lines: ReadonlyArray<string>,
+): RegExp | undefined {
+  if (!pattern?.trim() || !backtracksSafely(pattern)) return undefined;
   try {
-    return [new RegExp(pattern, "g"), new RegExp(pattern, "gi")];
+    const caseSensitive = compilePattern(pattern, "g");
+    const ignoreCase = compilePattern(pattern, "gi");
+    const ignoredCase = lines.some(
+      (text) =>
+        matchRanges(text, caseSensitive).length === 0 && matchRanges(text, ignoreCase).length > 0,
+    );
+    return ignoredCase ? ignoreCase : caseSensitive;
   } catch {
-    return [];
+    return undefined;
   }
 }
 
-function matchRanges(text: string, matchers: ReadonlyArray<RegExp>): ReadonlyArray<SearchRange> {
-  if (text.length > MAX_HIGHLIGHTED_LINE_CHARS) return [];
-  for (const matcher of matchers) {
-    const ranges: SearchRange[] = [];
-    for (const match of text.matchAll(matcher)) {
-      if (match[0].length === 0) continue;
-      ranges.push({ start: match.index, end: match.index + match[0].length });
-      if (ranges.length === MAX_HIGHLIGHTS_PER_LINE) break;
-    }
-    if (ranges.length > 0) return ranges;
-  }
-  return [];
+function visibleLine(line: string) {
+  const trimmedStart = line.trimStart();
+  return { text: trimmedStart.trimEnd(), offset: line.length - trimmedStart.length };
 }
 
-function MatchedLine(props: { readonly text: string; readonly matchers: ReadonlyArray<RegExp> }) {
-  const ranges = matchRanges(props.text, props.matchers);
-  if (ranges.length === 0) return props.text;
-  return splitSearchText(props.text, ranges).map((part) =>
+// Ranges are in the trimmed preview's coordinates. Matching the original line keeps anchors like
+// `^ {2}` working; a line only over the limit because of indentation matches its visible text.
+function matchRanges(line: string, matcher: RegExp | undefined): ReadonlyArray<SearchRange> {
+  const { text, offset } = visibleLine(line);
+  if (!matcher || text.length > MAX_HIGHLIGHTED_LINE_CHARS) return [];
+  const [source, shift] = line.length > MAX_HIGHLIGHTED_LINE_CHARS ? [text, 0] : [line, offset];
+  const ranges: SearchRange[] = [];
+  for (const match of source.matchAll(matcher)) {
+    const start = Math.max(0, match.index - shift);
+    const end = Math.min(text.length, match.index + match[0].length - shift);
+    if (start >= end) continue;
+    ranges.push({ start, end });
+    if (ranges.length === MAX_HIGHLIGHTS_PER_LINE) break;
+  }
+  return ranges;
+}
+
+function MatchedLine(props: { readonly text: string; readonly matcher: RegExp | undefined }) {
+  const { text } = visibleLine(props.text);
+  const ranges = matchRanges(props.text, props.matcher);
+  if (ranges.length === 0) return text;
+  return splitSearchText(text, ranges).map((part) =>
     part.highlighted ? (
       <mark key={part.start} className="rounded-xs bg-warning/20 text-foreground">
         {part.text}
@@ -78,10 +106,23 @@ export function FileSearchResults(props: {
   readonly workspaceRoot: string | undefined;
 }) {
   const gt = useGT();
-  const matchers = patternMatchers(props.pattern);
+  // Formatting can give config.py and demo/config.py the same label in a workspace named demo.
+  // Show the original file names only for groups whose labels collide.
+  const labelCounts = new Map<string, number>();
+  const groups = groupFileSearchResults(props.results).map((group) => {
+    const label = formatWorkspaceRelativePath(group.fileName, props.workspaceRoot);
+    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+    return { ...group, label };
+  });
+  const displayPath = (group: (typeof groups)[number]) =>
+    labelCounts.get(group.label) === 1 ? group.label : group.fileName;
+  const matcher = patternMatcher(
+    props.pattern,
+    props.results.flatMap((result) => (result.line === undefined ? [] : [result.preview ?? ""])),
+  );
   return (
     <div className="max-h-96 divide-y divide-border/60 overflow-y-auto rounded-md border border-border/70 bg-muted/45 font-mono text-(length:--font-size-code,var(--text-2xs)) leading-relaxed select-text">
-      {groupFileSearchResults(props.results).map((group) => {
+      {groups.map((group) => {
         const lines = group.results.filter((result) => result.line !== undefined);
         const notes = group.results.flatMap((result) =>
           result.line === undefined && result.preview?.trim() ? [result.preview.trimEnd()] : [],
@@ -95,7 +136,7 @@ export function FileSearchResults(props: {
         return (
           <section key={group.fileName} className="min-w-0 px-2.5 py-1.5">
             <div className="flex min-w-0 items-baseline gap-2">
-              <FilePath path={formatWorkspaceRelativePath(group.fileName, props.workspaceRoot)} />
+              <FilePath path={displayPath(group)} />
               {lines.length > 1 ? (
                 <span className="shrink-0 text-muted-foreground/60 tabular-nums">
                   {gt("{count, plural, one {{count} match} other {{count} matches}}", {
@@ -115,7 +156,7 @@ export function FileSearchResults(props: {
                       {result.line}
                     </span>
                     <span className="line-clamp-3 break-words whitespace-pre-wrap text-muted-foreground">
-                      <MatchedLine text={result.preview?.trim() ?? ""} matchers={matchers} />
+                      <MatchedLine text={result.preview ?? ""} matcher={matcher} />
                     </span>
                   </div>
                 ))}

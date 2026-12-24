@@ -1,6 +1,7 @@
 import type { ContextMenuItem, ScopedThreadRef } from "@t3tools/contracts";
 import {
   ArchiveIcon,
+  CheckIcon,
   CircleCheckIcon,
   ClockIcon,
   CopyIcon,
@@ -58,7 +59,11 @@ const ICONS: Record<string, LucideIcon> = {
 };
 
 // The palette has its own rows for these, and no inline title editor for rename.
-const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set(["rename", "project-settings"]);
+const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set([
+  "rename",
+  "project-settings",
+  "copy-thread",
+]);
 
 const SEARCH_TERMS: Partial<Record<ThreadActionMenuId, ReadonlyArray<string>>> = {
   popout: ["popout", "pop out", "detach", "window", "new window", "main window"],
@@ -105,6 +110,13 @@ export function useCommandPaletteThreadActions(input: {
       kind: "action",
       ...(shortcutCommand ? { shortcutCommand } : {}),
       ...(item.checked !== undefined ? { checked: item.checked } : {}),
+      ...(item.checked
+        ? {
+            titleTrailingContent: (
+              <CheckIcon className="ms-auto size-4 shrink-0 text-muted-foreground/70" />
+            ),
+          }
+        : {}),
       run: () => menu.run(item.id),
     };
   };

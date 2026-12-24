@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./icon-search": {
+      "types": "./src/iconSearch.ts",
+      "default": "./src/iconSearch.ts"
+    },
     "./list-format": {
       "types": "./src/listFormat.ts",
       "default": "./src/listFormat.ts"

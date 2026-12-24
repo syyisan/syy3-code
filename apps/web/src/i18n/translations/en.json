@@ -2925,7 +2925,6 @@
   "fcf482cda9bf739f": "Auto-settle behavior",
   "39eb35d54cacd314": "Follow settings",
   "65e3725b1c46b314": "Never",
-  "4bbe9b821de91d9d": "Thread",
   "f053d7461b8ecce5": "Thread ID",
   "70399412ec5a7026": "Archive thread",
   "95184480a503090c": "Delete",
@@ -13898,5 +13897,6 @@
   "53ea14bd731b00dd": "This will move these threads out of your pinned section.",
   "caaba3154aaea948": "Issue",
   "cf3b3edcc97810fb": "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again.",
-  "8e88c79246f9b4a5": "This device is no longer available. Open it again to continue."
+  "8e88c79246f9b4a5": "This device is no longer available. Open it again to continue.",
+  "6fa081a65a3eed5a": "Copy other"
 }

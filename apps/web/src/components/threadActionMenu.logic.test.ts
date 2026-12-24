@@ -90,6 +90,16 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.map((item) => item.id)).not.toContain("mark-unread");
   });
 
+  it("copies the thread link without opening a submenu", () => {
+    const items = buildThreadActionMenuItems({ ...baseState, branch: "main" });
+    expect(items.map((item) => item.id)).toContain("copy-thread");
+    expect(items.find((item) => item.id === "copy")?.children?.map((child) => child.id)).toEqual([
+      "copy-path",
+      "copy-branch",
+      "copy-thread-id",
+    ]);
+  });
+
   it("disables only rename where no inline title editor exists", () => {
     const items = buildThreadActionMenuItems({ ...baseState, canRename: false });
     expect(items.filter((item) => item.disabled).map((item) => item.id)).toEqual(["rename"]);
