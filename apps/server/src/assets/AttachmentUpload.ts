@@ -83,7 +83,7 @@ export const FreeDiskBytes = Context.Reference<(directory: string) => Effect.Eff
   },
 );
 
-/** Disk room held for the large uploads in progress, by attachments directory. */
+/** Disk room held for the large uploads and copies in progress, by attachments directory. */
 const largeUploadClaimedBytes = new Map<string, number>();
 const largeUploadCumulativeClaimedBytes = new Map<string, number>();
 
@@ -91,12 +91,12 @@ const largeUploadCumulativeClaimedBytes = new Map<string, number>();
 const largeUploadClaimBytes = (sizeBytes: number) => sizeBytes * 2;
 
 /**
- * Reads whether a large upload fits beside the ones in progress and a reserve, then runs
+ * Reads whether `claimBytes` fit beside the room already held and a reserve, then runs
  * `whenFits` in the same synchronous step, so two requests cannot take the same room.
  */
-const checkLargeUploadSpace = Effect.fnUntraced(function* (
+const checkLargeFileSpace = Effect.fnUntraced(function* (
   directory: string,
-  sizeBytes: number,
+  claimBytes: number,
   whenFits: () => void = () => {},
 ) {
   const cumulativeClaimedBytes = () => largeUploadCumulativeClaimedBytes.get(directory) ?? 0;
@@ -106,19 +106,17 @@ const checkLargeUploadSpace = Effect.fnUntraced(function* (
   const freeBytes = yield* readFreeDiskBytes(directory);
   // An upload active at or reserved during the sample may not show in it, so its claim counts.
   const claimed = claimedAtSample + (cumulativeClaimedBytes() - cumulativeAtSample);
-  const fits =
-    freeBytes >= LARGE_UPLOAD_FREE_SPACE_RESERVE_BYTES + claimed + largeUploadClaimBytes(sizeBytes);
+  const fits = freeBytes >= LARGE_UPLOAD_FREE_SPACE_RESERVE_BYTES + claimed + claimBytes;
   if (fits) whenFits();
   return fits;
 });
 
-/** Holds disk room for a large upload until the scope closes, or gives false when there is none. */
-const reserveLargeUploadSpace = (directory: string, sizeBytes: number) => {
-  const claimBytes = largeUploadClaimBytes(sizeBytes);
+/** Holds disk room for large files until the scope closes, or gives false when there is none. */
+export const reserveLargeFileSpace = (directory: string, claimBytes: number) => {
   const add = (claims: Map<string, number>, bytes: number) =>
     claims.set(directory, (claims.get(directory) ?? 0) + bytes);
   return Effect.acquireRelease(
-    checkLargeUploadSpace(directory, sizeBytes, () => {
+    checkLargeFileSpace(directory, claimBytes, () => {
       add(largeUploadClaimedBytes, claimBytes);
       add(largeUploadCumulativeClaimedBytes, claimBytes);
     }),
@@ -136,7 +134,7 @@ export const issueAttachmentUploadUrl = Effect.fn("AttachmentUpload.issueUrl")(f
   // A browser sends the whole body before it reads a refusal, so refuse before it starts.
   if (
     input.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES &&
-    !(yield* checkLargeUploadSpace(config.attachmentsDir, input.sizeBytes))
+    !(yield* checkLargeFileSpace(config.attachmentsDir, largeUploadClaimBytes(input.sizeBytes)))
   ) {
     return yield* new AttachmentUploadNoSpaceError({});
   }
@@ -280,7 +278,7 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
     yield* fileSystem.makeDirectory(directory, { recursive: true });
     if (
       claims.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES &&
-      !(yield* reserveLargeUploadSpace(directory, claims.sizeBytes))
+      !(yield* reserveLargeFileSpace(directory, largeUploadClaimBytes(claims.sizeBytes)))
     ) {
       return noSpaceResult;
     }

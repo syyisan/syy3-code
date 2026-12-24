@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { isSvgAttachment } from "@t3tools/shared/image";
 
-import { isNoSpaceError } from "../assets/AttachmentUpload.ts";
+import { isNoSpaceError, reserveLargeFileSpace } from "../assets/AttachmentUpload.ts";
 import {
   parseThreadSegmentFromAttachmentId,
   PENDING_ATTACHMENT_THREAD_SEGMENT,
@@ -65,6 +65,12 @@ export const releaseClaimedAttachments = Effect.fn("AttachmentClaims.releaseClai
   },
 );
 
+const noSpaceError = (attachment: ChatAttachment, cause?: unknown) =>
+  new AttachmentClaimError({
+    message: `Attachment '${attachment.name}' cannot be sent: not enough disk space.`,
+    ...(cause === undefined ? {} : { cause }),
+  });
+
 /** Copies preserve the pending retry source after failed bootstrap; the pending sweep reclaims it. */
 export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingAttachments")(
   function* (input: {
@@ -80,11 +86,23 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
         message: "Duplicate attachment ids are not allowed.",
       });
     }
-    if (!input.attachments.some(attachmentIsPendingUpload)) {
-      return { attachments: input.attachments, claimedPaths: [] } satisfies ClaimedAttachments;
-    }
     const serverConfig = yield* ServerConfig.ServerConfig;
     const fileSystem = yield* FileSystem.FileSystem;
+    // Every copy is checked before the first one starts, and holds its room until all are done.
+    const largeCopies = input.attachments.filter(
+      (attachment) =>
+        attachmentIsPendingUpload(attachment) &&
+        attachment.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+    );
+    if (
+      largeCopies.length > 0 &&
+      !(yield* reserveLargeFileSpace(
+        serverConfig.attachmentsDir,
+        largeCopies.reduce((total, attachment) => total + attachment.sizeBytes, 0),
+      ))
+    ) {
+      return yield* noSpaceError(largeCopies[0]!);
+    }
     const claimedPaths: string[] = [];
     const documents = yield* DocumentText.DocumentText;
     const attachments = yield* Effect.forEach(
@@ -141,17 +159,14 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
           // Copies isolate edits from the retry source. Keep the uncancellable copy and rollback registration
           // uninterruptible so cleanup always sees completed writes.
           yield* fileSystem.copyFile(claim.currentPath, claim.finalPath).pipe(
-            Effect.mapError(
-              (cause) =>
-                new AttachmentClaimError({
-                  // Agents cannot send past the usual cap, so the text they read stays the same.
-                  message:
-                    attachment.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES &&
-                    isNoSpaceError(cause)
-                      ? `Attachment '${attachment.name}' cannot be sent: not enough disk space.`
-                      : `Failed to claim attachment '${attachment.name}' for this thread.`,
-                  cause,
-                }),
+            Effect.mapError((cause) =>
+              // Agents cannot send past the usual cap, so the text they read stays the same.
+              attachment.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES && isNoSpaceError(cause)
+                ? noSpaceError(attachment, cause)
+                : new AttachmentClaimError({
+                    message: `Failed to claim attachment '${attachment.name}' for this thread.`,
+                    cause,
+                  }),
             ),
             Effect.andThen(Effect.sync(() => claimedPaths.push(claim.finalPath))),
             Effect.uninterruptible,
@@ -176,4 +191,5 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
     ).pipe(Effect.onError(() => releaseClaimedAttachments(claimedPaths)));
     return { attachments, claimedPaths } satisfies ClaimedAttachments;
   },
+  Effect.scoped,
 );
