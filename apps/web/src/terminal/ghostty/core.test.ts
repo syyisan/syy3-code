@@ -175,22 +175,50 @@ describe("GhosttyTerminalCore snapshots", () => {
     { code: "Backspace", key: "Backspace", expected: "\x7f" },
     { code: "Delete", key: "Backspace", expected: "\x1b[3~" },
     { code: "", key: "a", expected: "a" },
+    { code: "Backquote", key: "`", ctrlKey: true, expected: "\x00" },
+    { mode: "\x1b[>1u", code: "Backquote", key: "`", ctrlKey: true, expected: "\x1b[96;5u" },
+    { mode: "\x1b[>4;2m", code: "Backquote", key: "`", ctrlKey: true, expected: "\x1b[27;5;96~" },
+    { code: "KeyI", key: "i", ctrlKey: true, expected: "\t" },
+    { code: "BracketLeft", key: "[", ctrlKey: true, expected: "\x1b" },
+    { code: "Digit2", key: "@", ctrlKey: true, shiftKey: true, expected: "\x00" },
+    { code: "KeyM", key: "M", ctrlKey: true, capsLock: true, expected: "\r" },
+    {
+      code: "KeyM",
+      key: "m",
+      ctrlKey: true,
+      shiftKey: true,
+      capsLock: true,
+      expected: "\x1b[109;5u",
+    },
+    { code: "KeyM", key: "m", ctrlKey: true, metaKey: true, expected: "\x1b[109;5u" },
+    { code: "KeyA", key: "𐐀", expected: "𐐀" },
     { code: "", key: "Unidentified", expected: "" },
   ])(
     "encodes key $key with physical code '$code'",
-    async ({ mode = "", code, key, numLock = false, expected }) => {
+    async ({
+      mode = "",
+      code,
+      key,
+      ctrlKey = false,
+      shiftKey = false,
+      metaKey = false,
+      capsLock = false,
+      numLock = false,
+      expected,
+    }) => {
       const core = await createCore();
       core.write(mode);
       const event = {
         code,
         key,
         repeat: false,
-        shiftKey: false,
-        ctrlKey: false,
+        shiftKey,
+        ctrlKey,
         altKey: false,
-        metaKey: false,
+        metaKey,
         isComposing: false,
-        getModifierState: (modifier: string) => modifier === "NumLock" && numLock,
+        getModifierState: (modifier: string) =>
+          (modifier === "NumLock" && numLock) || (modifier === "CapsLock" && capsLock),
       } as unknown as KeyboardEvent;
 
       expect(core.encodeKey(event)).toBe(expected);
@@ -633,6 +661,50 @@ describe("GhosttyTerminalCore scrollback", () => {
 });
 
 describe("GhosttyTerminalCore mouse encoding", () => {
+  it("clamps clicks past a narrower shared grid on a non-integer cell width", async () => {
+    const cols = 10;
+    const cellWidth = 8.4;
+    const screenWidth = 520.5;
+    const core = await GhosttyTerminalCore.create(
+      cols,
+      4,
+      cellWidth,
+      18,
+      {
+        foreground: { r: 255, g: 255, b: 255 },
+        background: { r: 0, g: 0, b: 0 },
+        cursor: { r: 255, g: 255, b: 255 },
+      },
+      () => {},
+    );
+    const press = (x: number) =>
+      core.encodeMouse({
+        action: "press",
+        button: 1,
+        mods: 0,
+        x,
+        y: 10,
+        screenWidth,
+        screenHeight: 80,
+        cellWidth,
+        cellHeight: 18,
+        cols,
+        rows: 4,
+        paddingLeft: 4,
+        paddingRight: 4,
+        paddingTop: 4,
+        paddingBottom: 4,
+        anyButtonPressed: true,
+      }).data;
+    try {
+      core.write("\x1b[?1000h\x1b[?1006h");
+      expect(press(4 + (cols - 0.5) * cellWidth)).toBe(`\x1b[<0;${cols};1M`);
+      expect(press(screenWidth - 1)).toBe(`\x1b[<0;${cols};1M`);
+    } finally {
+      core.dispose();
+    }
+  });
+
   it("reports the cell drawn under the pointer on a fractional grid", async () => {
     // The default 13px font measures a fractional 7.82666015625px cell; rows are 18px.
     const cellWidth = 7.82666015625;
@@ -649,6 +721,7 @@ describe("GhosttyTerminalCore mouse encoding", () => {
       },
       () => {},
     );
+    let cols = 54;
     const report = (
       x: number,
       y: number,
@@ -666,6 +739,8 @@ describe("GhosttyTerminalCore mouse encoding", () => {
         screenHeight: 279,
         cellWidth,
         cellHeight,
+        cols,
+        rows: 15,
         paddingLeft: 4,
         paddingRight: 4,
         paddingTop,
@@ -682,7 +757,8 @@ describe("GhosttyTerminalCore mouse encoding", () => {
       expect(mouse(500, 140, 4, 305, "release")).toBe("\x1b[<0;37;8m");
       core.write("\x1b[?1016h");
       expect(mouse(218.5, 22, 4.5)).toBe("\x1b[<0;215;17M");
-      core.resize(160, 15, cellWidth, cellHeight);
+      cols = 160;
+      core.resize(cols, 15, cellWidth, cellHeight);
       core.write("\x1b[?1002;1006;1016l\x1b[?1000h");
       expect(report(4 + 99.5 * cellWidth, 140, 4, 1261)).toEqual({
         data: "\x1b[M \x84(",
