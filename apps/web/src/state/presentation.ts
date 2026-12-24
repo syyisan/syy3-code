@@ -13,8 +13,8 @@ import { Atom } from "effect/reactivity";
 import { shallow } from "zustand/shallow";
 
 import { environmentCatalog } from "../connection/catalog";
+import { expectsPrimaryEnvironment } from "../expectedPrimaryEnvironment";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
-import { expectsPrimaryEnvironment } from "./shell";
 
 const presentationConfigAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => {
