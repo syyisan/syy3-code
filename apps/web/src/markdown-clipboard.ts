@@ -1,5 +1,7 @@
 import { UNFINISHED_DRIVE_PATH } from "@t3tools/shared/markdownLinks";
 
+import { markdownTree } from "./markdown/wordsHast";
+
 const SKIPPED_TAGS = new Set(["BUTTON", "INPUT", "SCRIPT", "STYLE", "TEMPLATE"]);
 const SKIPPED_CLASS_NAMES = ["select-none", "sr-only"];
 export const MARKDOWN_CHROME_SELECTOR = SKIPPED_CLASS_NAMES.map(
@@ -257,6 +259,20 @@ function escapeProse(text: string): string {
   });
 }
 
+function autolinksBare(label: string, href: string, following: () => string): boolean {
+  if (label !== href) return false;
+  if (!/^https?:/i.test(href)) return true;
+  // Ask Words where the link ends: a trailing "?" stays outside, but "?q" joins the URL.
+  // A slash is never trimmed, so stop there too rather than rescanning adjacent URLs.
+  const suffix = /^[^ \t\r\n</]*\/?/.exec(following())?.[0];
+  if (!suffix) return true;
+  const [paragraph] = markdownTree(label + suffix, { singleTilde: false }).children;
+  const link = paragraph?.type === "element" ? paragraph.children[0] : undefined;
+  return (
+    link?.type === "element" && link.tagName === "a" && link.position?.end.offset === label.length
+  );
+}
+
 const LIST_MARKER = /(?:\d{1,9}[.)]|[•◦▪‣·*+-])(?=\s)/y;
 
 /** Restores link destinations only when the HTML and plain clipboard describe the same text. */
@@ -338,7 +354,7 @@ export function restorePastedMarkdownLinks(plain: string, html: string): string 
     const href = destinations.get(node);
     if (href === undefined || start === undefined) continue;
     const label = plain.slice(start, end);
-    if (label === href) continue;
+    if (autolinksBare(label, href, () => plain.slice(end))) continue;
     const prefix = plain.slice(resultEnd, start).replace(/(?<!\\)((?:\\\\)*)([!\\])$/, "$1\\$2");
     const destination = href.replaceAll("&", "&amp;");
     parts.push(
@@ -377,7 +393,21 @@ function serializeAnchor(anchor: Element, inTableCell: boolean): string {
   if (label !== content) return markdownAnchor(content, href, inTableCell);
   // The label arrives escaped; a bare address goes out as shown, since GFM links it again.
   const shown = label.replace(ESCAPED_PUNCTUATION, "$1");
-  if (shown === href) return escapeTablePipes(href, inTableCell);
+  const bare = autolinksBare(shown, href, () => {
+    let after = "";
+    let node: Node = anchor;
+    for (;;) {
+      // Chat wraps a link and its punctuation in a span, leaving the rest of "?q" outside it.
+      while (!node.nextSibling && node.parentElement?.tagName === "SPAN") node = node.parentElement;
+      const next = node.nextSibling;
+      if (!next || (next.nodeType !== Node.COMMENT_NODE && next.nodeType !== Node.TEXT_NODE))
+        return after;
+      after += serializeNode(next, inTableCell);
+      if (/[ \t\r\n</]/.test(after)) return after;
+      node = next;
+    }
+  });
+  if (bare) return escapeTablePipes(shown, inTableCell);
   // GFM autolinks a bare address only when it fits this shape.
   if (href === `mailto:${shown}` && /^[\w.+-]+@[\w-]+(?:\.[\w-]+)+(?<=[a-zA-Z])$/.test(shown))
     return shown;
@@ -775,6 +805,8 @@ function preformattedCellText(text: string): string {
     .replaceAll(" ", "\u00a0");
 }
 
+const imageLabelEnds = new WeakMap<string[], number>();
+
 /** Collects a cell's text with block edges and breaks marked, and each formula as its TeX. */
 function collectHtmlCellText(node: Node, parts: string[], preformatted: boolean): void {
   for (const child of node.childNodes) {
@@ -785,6 +817,17 @@ function collectHtmlCellText(node: Node, parts: string[], preformatted: boolean)
     }
     if (child.nodeType !== Node.ELEMENT_NODE) continue;
     const element = child as Element;
+    if (element.tagName === "IMG") {
+      const alt = element.getAttribute("alt");
+      if (alt && !isSkippedElement(element) && !element.hasAttribute("hidden")) {
+        // Adjacent badges are separate labels, not "buildcoverage"; an empty one adds nothing.
+        const end = imageLabelEnds.get(parts);
+        const adjacent = end !== undefined && parts.slice(end).every((part) => part === "");
+        parts.push(adjacent ? ` ${alt}` : alt);
+        imageLabelEnds.set(parts, parts.length);
+      }
+      continue;
+    }
     if (isSkippedElement(element) && !element.hasAttribute("data-markdown-copy")) continue;
     if (element.hasAttribute("data-markdown-math")) {
       parts.push(element.getAttribute("data-markdown-copy")?.trim() ?? "");
