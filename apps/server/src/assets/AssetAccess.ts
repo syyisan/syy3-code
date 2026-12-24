@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - FileSystem has no lookup of the temporary folder.
+import * as NodeOS from "node:os";
+
 import type { AssetResource } from "@t3tools/contracts";
 import {
   AssetAttachmentNotFoundError,
@@ -64,6 +67,7 @@ import {
   leadsToForeignShare,
 } from "../workspace/foreignShareLinks.ts";
 import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
+import { realPathWithinRoots } from "../workspace/pathWithinRoots.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import { extractIcnsPng } from "./icns.ts";
@@ -543,6 +547,48 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
       imageDimensions: opened.dimensions,
     };
   },
+);
+
+/**
+ * The pixel size of an image a finished message or tool call names, or null. Nobody asked to see
+ * the image yet, so beyond what `issueAssetUrl` refuses a client, it touches nothing outside the
+ * thread's folder and the temporary folders.
+ */
+export const readLocalImageDimensions = Effect.fn("AssetAccess.readLocalImageDimensions")(
+  function* (input: {
+    readonly threadId: ThreadId;
+    readonly path: string;
+    readonly workspaceRoot: string;
+  }) {
+    const path = yield* Path.Path;
+    const requestedPath = expandHomePath(
+      yield* toHostDrivePath(input.path),
+      yield* HostProcess.HomeDirectory,
+    );
+    if (
+      !path.isAbsolute(requestedPath) ||
+      !HEADER_IMAGE_EXTENSIONS.has(path.extname(requestedPath).toLowerCase())
+    ) {
+      return null;
+    }
+    const roots = [input.workspaceRoot, NodeOS.tmpdir()];
+    if ((yield* HostProcess.Platform) !== "win32") roots.push("/tmp");
+    const inside = yield* Effect.promise(() =>
+      realPathWithinRoots({ path, target: requestedPath, roots }),
+    );
+    if (inside === null) return null;
+    const finalized = yield* finalizeAbsoluteMediaFileAsset({
+      requestedPath: inside,
+      // Refuses a file swapped for a link since the check, before opening it.
+      expectedCanonicalPath: inside,
+      // As for a client's request, the project root only vouches for a network path.
+      workspaceRoot: isNetworkPath(input.path) ? input.workspaceRoot : undefined,
+      resource: { _tag: "media-file", threadId: input.threadId, path: input.path },
+      expiresAt: 0,
+    });
+    return finalized.imageDimensions;
+  },
+  Effect.orElseSucceed(() => null),
 );
 
 const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileAsset")(
