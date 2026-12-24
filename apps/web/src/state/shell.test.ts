@@ -15,10 +15,10 @@ import {
   allEnvironmentShellsBootstrappedAtom,
   allReachableShellsLiveAtom,
   createAllEnvironmentProjectSnapshotsReadyAtom,
-  expectsPrimaryEnvironment,
   environmentShell,
 } from "./shell";
 import { environmentCatalog } from "../connection/catalog";
+import { expectsPrimaryEnvironment } from "../expectedPrimaryEnvironment";
 import { environmentSummaries, environmentUnreachableAtom } from "./presentation";
 import { defaultProjectFallbackReadyAtom } from "./projects";
 

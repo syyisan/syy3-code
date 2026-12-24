@@ -21,8 +21,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
-import { isHostedStaticApp } from "../hostedPairing";
-import { isLocalEnvironmentDisabled } from "../localEnvironment";
+import { expectsPrimaryEnvironment } from "../expectedPrimaryEnvironment";
 import { environmentSummaries } from "./presentation";
 
 export const shellEnvironment = createShellEnvironmentAtoms(connectionAtomRuntime);
@@ -151,11 +150,6 @@ export const allEnvironmentProjectSnapshotsReadyAtom =
     shellStateValueAtom: environmentShell.stateValueAtom,
     requiresPrimaryEnvironment: expectsPrimaryEnvironment(),
   });
-
-/** Hosted clients and desktops with the local environment disabled never discover a primary. */
-export function expectsPrimaryEnvironment(): boolean {
-  return !isHostedStaticApp() && !isLocalEnvironmentDisabled();
-}
 
 /** How long one-time work, such as opening a link, waits for a machine that may be offline. */
 const FIRST_CONNECTION_GRACE_MS = 3_000;
