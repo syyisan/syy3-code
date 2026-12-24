@@ -230,6 +230,18 @@ describe("CDP relay extra sessions", () => {
     ack(extra, 100);
     await settle();
     expect(delivered()).toEqual([[extra, 102]]);
+    // A resize drops the skipped frame of the old size and lets Chromium send the next one.
+    const acked = nativeAcks.length;
+    frame(103);
+    expect(nativeAcks).toHaveLength(acked);
+    relay.event("Page.frameResized", {}, undefined);
+    expect(nativeAcks.at(-1)).toBe(103);
+    delivered();
+    ack(extra, 102);
+    await settle();
+    expect(delivered()).toEqual([]);
+    frame(104);
+    expect(delivered()).toEqual([[extra, 104]]);
     // Other events still reach a session while its frame is unacknowledged.
     relay.event("Page.loadEventFired", { timestamp: 1 }, undefined);
     expect(delivered().map(([session]) => session)).toEqual(["t3-preview-page", extra]);

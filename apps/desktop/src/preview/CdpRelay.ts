@@ -366,6 +366,11 @@ export function createCdpRelayConnection(
         method === "Runtime.bindingCalled"
           ? ((params as { name?: string } | null)?.name ?? "")
           : undefined;
+      if (method === "Page.frameResized") {
+        // Buffered frames belong to the previous viewport. Keep the consumer ack slots.
+        skippedFrames.clear();
+        releaseHeldFramesWithoutHolders();
+      }
       for (const [id, kind] of sessions) {
         if (kind !== "page") continue;
         if (binding !== undefined && !bindingsBySession.get(id)?.has(binding)) continue;

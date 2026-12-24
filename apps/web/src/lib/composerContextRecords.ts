@@ -34,6 +34,7 @@ import type {
 } from "@t3tools/contracts";
 import { decodeMsg, msg } from "gt-react";
 import { upgradeLegacyContextMessage } from "@t3tools/shared/composerContextLegacy";
+import { graphemeCutIndex, trimCutPrefix } from "@t3tools/shared/String";
 import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import { DIFF_EXCERPT_TRUNCATION_MARKER } from "@t3tools/shared/diffExcerpt";
 import {
@@ -149,6 +150,17 @@ export function reviewCommentRangeText(rangeLabel: string, resolve: MessageResol
       });
 }
 
+// Older records keep region and drawing counts only in the English summary.
+function previewAnnotationShapeCounts(
+  record: Pick<PreviewAnnotationContextRecord, "targetSummary" | "regionCount" | "strokeCount">,
+) {
+  const summaryCount = (pattern: RegExp) => Number(pattern.exec(record.targetSummary)?.[1] ?? 0);
+  return {
+    regions: record.regionCount ?? summaryCount(/(?:^|, )(\d+) marked regions?\b/),
+    strokes: record.strokeCount ?? summaryCount(/(?:^|, )(\d+) drawings?\b/),
+  };
+}
+
 /** A preview annotation record's `targetSummary` rebuilt in the UI language when it has counts. */
 export function previewAnnotationTargetText(
   record: Pick<
@@ -162,6 +174,7 @@ export function previewAnnotationTargetText(
   const summaryElements = /^(\d+) selected elements?\b/.exec(record.targetSummary)?.[1];
   const elements =
     summaryElements === undefined ? (record.elementIds?.length ?? 0) : Number(summaryElements);
+  const { regions, strokes } = previewAnnotationShapeCounts(record);
   if (elements > 0) {
     parts.push(
       resolve(
@@ -171,25 +184,24 @@ export function previewAnnotationTargetText(
       ),
     );
   }
-  if ((record.regionCount ?? 0) > 0) {
+  if (regions > 0) {
     parts.push(
       resolve(
         msg("{count, plural, one {{count} marked region} other {{count} marked regions}}", {
-          count: record.regionCount!,
+          count: regions,
         }),
       ),
     );
   }
-  if ((record.strokeCount ?? 0) > 0) {
+  if (strokes > 0) {
     parts.push(
       resolve(
         msg("{count, plural, one {{count} drawing} other {{count} drawings}}", {
-          count: record.strokeCount!,
+          count: strokes,
         }),
       ),
     );
   }
-  // Older records carry only the English summary.
   return parts.length === 0 ? record.targetSummary : parts.join(", ");
 }
 
@@ -277,11 +289,13 @@ export function previewAnnotationContextLabel(
   const comment = annotation.comment.trim().replace(/\s+/g, " ");
   if (comment) {
     if (comment.length <= PREVIEW_LABEL_MAX_CHARS) return comment;
-    let end = PREVIEW_LABEL_MAX_CHARS - 1;
-    const previous = comment.charCodeAt(end - 1);
-    const next = comment.charCodeAt(end);
-    if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end -= 1;
-    return `${comment.slice(0, end)}…`;
+    const characters = Array.from(comment);
+    let end = 0;
+    for (let units = 0; units + characters[end]!.length < PREVIEW_LABEL_MAX_CHARS; end++) {
+      units += characters[end]!.length;
+    }
+    end = graphemeCutIndex(characters, end);
+    return `${trimCutPrefix(characters.slice(0, end).join(""), characters[end] ?? "")}…`;
   }
   const fallback = msg("Preview annotation");
   return annotation.pageTitle?.trim() || (resolve ? resolve(fallback) : decodeMsg(fallback));
@@ -704,9 +718,15 @@ export function reviewCommentFromRecord(record: ReviewCommentContextRecord): Rev
   };
 }
 
+const PREVIEW_ANNOTATION_SHAPES_MAX = 500;
+
 export function previewAnnotationFromRecord(
   record: PreviewAnnotationContextRecord,
 ): PreviewAnnotationPayload {
+  // Pasted records are untrusted and placeholders only carry the count, so cap the allocation.
+  const counts = previewAnnotationShapeCounts(record);
+  const regions = Math.min(counts.regions, PREVIEW_ANNOTATION_SHAPES_MAX);
+  const strokes = Math.min(counts.strokes, PREVIEW_ANNOTATION_SHAPES_MAX);
   return {
     id:
       record.annotationId ||
@@ -719,11 +739,11 @@ export function previewAnnotationFromRecord(
       rect: { x: 0, y: 0, width: 0, height: 0 },
       element: { ...element, stack: [], pickedAt: new Date().toISOString() },
     })),
-    regions: Array.from({ length: record.regionCount ?? 0 }, (_unused, index) => ({
+    regions: Array.from({ length: regions }, (_unused, index) => ({
       id: `${record.contextId}-region-${index + 1}`,
       rect: { x: 0, y: 0, width: 0, height: 0 },
     })),
-    strokes: Array.from({ length: record.strokeCount ?? 0 }, (_unused, index) => ({
+    strokes: Array.from({ length: strokes }, (_unused, index) => ({
       id: `${record.contextId}-stroke-${index + 1}`,
       color: "",
       width: 0,

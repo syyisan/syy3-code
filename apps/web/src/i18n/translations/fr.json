@@ -1,4 +1,5 @@
 {
+  "d4ece5c971d4b3e8": "Ouvrir dans un nouvel onglet",
   "ccae41e656b3966e": "Aperçu : rechercher dans la page ou le fichier Markdown",
   "dde180accbcfcc4c": "Le démarrage d’une nouvelle conversation a arrêté ces tâches en arrière-plan : {work}",
   "ec868c8538b5c31d": "Claude a démarré sans ces serveurs MCP, car l’un d’eux n’a jamais fini de se connecter : {servers}. Pour les utiliser à nouveau, corrigez ou désactivez le serveur qui ne peut pas se connecter. Laissez ensuite ce fil inactif quelques minutes, sans tâche en arrière-plan, puis envoyez un message.",
