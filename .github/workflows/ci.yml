@@ -289,6 +289,9 @@ jobs:
 
       # The desktop tests compile the browser secret helper.
       - name: Install browser secret helper build libraries
+        if: >-
+          needs.changes.outputs.test_packages == '' ||
+          contains(needs.changes.outputs.test_packages, '@t3tools/desktop')
         run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config
 
       - name: Setup Vite+
@@ -301,12 +304,18 @@ jobs:
         run: node --test .github/scripts/*.test.cjs
 
       - name: Cache Electron download
+        if: >-
+          needs.changes.outputs.test_packages == '' ||
+          contains(needs.changes.outputs.test_packages, '@t3tools/desktop')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/electron
           key: electron-${{ runner.os }}-${{ runner.arch }}-${{ runner.environment }}-${{ hashFiles('node_modules/.pnpm/electron@*/node_modules/electron/package.json') }}
 
       - name: Ensure Electron runtime is installed
+        if: >-
+          needs.changes.outputs.test_packages == '' ||
+          contains(needs.changes.outputs.test_packages, '@t3tools/desktop')
         run: vp run --filter @t3tools/desktop ensure:electron
 
       # `changes` lists the affected packages, or nothing when all of them are.
