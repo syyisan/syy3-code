@@ -8,6 +8,8 @@ import {
   issuePicksAfterFailedWrite,
   issuePicksFor,
   issueWriteAfterPicks,
+  matchingIssueAssignees,
+  matchingIssueLabels,
   noIssuePicks,
 } from "@t3tools/client-runtime/issue-selection";
 import { isSelected, toggleSelection } from "@t3tools/client-runtime/pull-request-selection";
@@ -27,6 +29,7 @@ import type {
   PullRequestRef,
   ScopedThreadRef,
 } from "@t3tools/contracts";
+import { formatCount } from "@t3tools/shared/usageFormat";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -41,12 +44,13 @@ import { flushSync } from "react-dom";
 
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { preloadPullRequestDetailPanel } from "~/components/chat/rightPanelSurfacePreload";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { m } from "~/i18n/messages";
 import { issueEnvironment, refreshIssueLists } from "~/state/issues";
 import { useProjects } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { formatRelativeTimeLabel } from "~/timestampFormat";
+import { RelativeTime } from "~/components/RelativeTime";
 
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button, InlineButton } from "../ui/button";
@@ -59,7 +63,10 @@ import { PullRequestCandidatePicker } from "../pullRequest/PullRequestCandidateP
 import { PullRequestCommentBody } from "../pullRequest/PullRequestCommentBody";
 import { PullRequestDetailTitleRow } from "../pullRequest/PullRequestDetailLayout";
 import { PullRequestEditButton } from "../pullRequest/PullRequestEditButton";
-import { PullRequestMarkdown } from "../pullRequest/PullRequestMarkdown";
+import {
+  PullRequestMarkdown,
+  PullRequestMarkdownContext,
+} from "../pullRequest/PullRequestMarkdown";
 import { PullRequestMarkdownEditor } from "../pullRequest/PullRequestMarkdownEditor";
 import { readableFailure } from "../pullRequest/pullRequestDetail.logic";
 import { pullRequestLabelColor } from "../pullRequest/pullRequestList.logic";
@@ -74,7 +81,7 @@ import { IssueDetailGhost } from "./IssueDetailGhost";
 import { IssueThreadLinks } from "./IssueThreadLinks";
 import { ReactionBar } from "../pullRequest/PullRequestReactions";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
-import { issueTrackerPresentation, issueStatePresentation } from "./issuePresentation";
+import { IssueGlyph, issueTrackerPresentation, issueStatePresentation } from "./issuePresentation";
 
 function IssueReactionBar({
   reactions,
@@ -134,13 +141,7 @@ function IssueLabelPicker({
   );
   const update = useAtomCommand(issueEnvironment.update, { reportFailure: false });
   const applied = new Set(detail.labels.map((label) => label.name));
-  const needle = query.toLowerCase();
-  const candidates = (candidatesQuery.data?.labels ?? []).filter(
-    (label) =>
-      needle.length === 0 ||
-      label.name.toLowerCase().includes(needle) ||
-      (label.description ?? "").toLowerCase().includes(needle),
-  );
+  const candidates = matchingIssueLabels(candidatesQuery.data?.labels ?? [], query);
   const onOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
     if (nextOpen) {
@@ -250,13 +251,7 @@ function IssueAssigneePicker({
     open ? issueEnvironment.candidates({ environmentId, input: reference }) : null,
   );
   const update = useAtomCommand(issueEnvironment.update, { reportFailure: false });
-  const needle = query.toLowerCase();
-  const candidates = (candidatesQuery.data?.assignees ?? []).filter(
-    (candidate) =>
-      needle.length === 0 ||
-      candidate.login.toLowerCase().includes(needle) ||
-      (candidate.name ?? "").toLowerCase().includes(needle),
-  );
+  const candidates = matchingIssueAssignees(candidatesQuery.data?.assignees ?? [], query);
   const onOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
     if (nextOpen) {
@@ -441,6 +436,7 @@ export function IssueDetailPanel({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const locale = useFormattingLocale();
   const detailAtom = issueEnvironment.detail({ environmentId, input: reference });
   const detailQuery = useEnvironmentQuery(detailAtom);
   const registry = useContext(RegistryContext);
@@ -469,6 +465,7 @@ export function IssueDetailPanel({
     if (detailQuery.error !== null && !detailQuery.isPending) {
       return (
         <PullRequestsUnavailableState
+          icon={<IssueGlyph.issue />}
           title={gt("Could not load this issue")}
           error={detailQuery.error}
           onRetry={detailQuery.refresh}
@@ -487,6 +484,13 @@ export function IssueDetailPanel({
     }
     return <IssueDetailGhost seed={listEntry} />;
   }
+
+  const markdownContext = {
+    extensions: { mediaPage: { provider: detail.tracker, url: detail.url } },
+    lineBreaks: false,
+    threadRef,
+    repository: null,
+  };
 
   const timeline: ReadonlyArray<TimelineItem> = [
     ...comments.map((c): TimelineItem => ({ kind: "comment", at: c.createdAt, comment: c })),
@@ -754,13 +758,13 @@ export function IssueDetailPanel({
             <PullRequestActorLabel actor={detail.author} />
             <span>
               <T>
-                opened <Var>{formatRelativeTimeLabel(detail.createdAt, undefined, messages)}</Var>
+                opened <Var>{<RelativeTime timestamp={detail.createdAt} />}</Var>
               </T>
             </span>
             {detail.closedAt ? (
               <span>
                 <T>
-                  closed <Var>{formatRelativeTimeLabel(detail.closedAt, undefined, messages)}</Var>
+                  closed <Var>{<RelativeTime timestamp={detail.closedAt} />}</Var>
                 </T>
               </span>
             ) : null}
@@ -770,62 +774,6 @@ export function IssueDetailPanel({
               </span>
             )}
           </PullRequestMetaLine>
-
-          <div className="mt-4 space-y-2">
-            <PullRequestMetaRow icon={<TagIcon className="size-3.5" />} label={gt("Labels")}>
-              <span className="flex min-w-0 flex-wrap items-center gap-1">
-                {detail.labels.length === 0 ? (
-                  <span className="text-muted-foreground">
-                    <T context="no labels">None</T>
-                  </span>
-                ) : (
-                  detail.labels.map((label) => (
-                    <PullRequestLabelChip
-                      key={label.name}
-                      label={label}
-                      size="default"
-                      className="max-w-48"
-                    />
-                  ))
-                )}
-                {detail.capabilities.labels ? (
-                  <IssueLabelPicker
-                    environmentId={environmentId}
-                    reference={reference}
-                    detail={detail}
-                    allowed={canLabel}
-                    disabledReason={
-                      blocked ?? gt("Changing labels needs triage access on this tracker.")
-                    }
-                  />
-                ) : null}
-              </span>
-            </PullRequestMetaRow>
-            <PullRequestMetaRow icon={<UsersIcon className="size-3.5" />} label={gt("Assignees")}>
-              <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                {detail.assignees.length === 0 ? (
-                  <span className="text-muted-foreground">
-                    <T context="no assignees">None</T>
-                  </span>
-                ) : (
-                  detail.assignees.map((actor) => (
-                    <PullRequestActorLabel key={actor.login} actor={actor} />
-                  ))
-                )}
-                {detail.capabilities.assignees ? (
-                  <IssueAssigneePicker
-                    environmentId={environmentId}
-                    reference={reference}
-                    detail={detail}
-                    allowed={canAssign}
-                    disabledReason={
-                      blocked ?? gt("Changing assignees needs triage access on this tracker.")
-                    }
-                  />
-                ) : null}
-              </span>
-            </PullRequestMetaRow>
-          </div>
         </div>
 
         <PullRequestSection
@@ -857,14 +805,16 @@ export function IssueDetailPanel({
                 onCancel={() => cancelEditing("body")}
               />
             ) : (
-              <PullRequestMarkdown
-                text={
-                  detail.body.trim().length > 0 ? detail.body : gt("_No description provided._")
-                }
-                cwd={cwd}
-                environmentId={environmentId}
-                threadRef={threadRef}
-              />
+              <PullRequestMarkdownContext value={markdownContext}>
+                <PullRequestMarkdown
+                  text={
+                    detail.body.trim().length > 0 ? detail.body : gt("_No description provided._")
+                  }
+                  cwd={cwd}
+                  environmentId={environmentId}
+                  threadRef={threadRef}
+                />
+              </PullRequestMarkdownContext>
             )}
             {detail.reactions !== undefined ? (
               <IssueReactionBar
@@ -876,6 +826,62 @@ export function IssueDetailPanel({
             ) : null}
           </div>
         </PullRequestSection>
+
+        <div className="space-y-2 px-4 pb-3">
+          <PullRequestMetaRow icon={<TagIcon className="size-3.5" />} label={gt("Labels")}>
+            <span className="flex min-w-0 flex-wrap items-center gap-1">
+              {detail.labels.length === 0 ? (
+                <span className="text-muted-foreground">
+                  <T context="no labels">None</T>
+                </span>
+              ) : (
+                detail.labels.map((label) => (
+                  <PullRequestLabelChip
+                    key={label.name}
+                    label={label}
+                    size="default"
+                    className="max-w-48"
+                  />
+                ))
+              )}
+              {detail.capabilities.labels ? (
+                <IssueLabelPicker
+                  environmentId={environmentId}
+                  reference={reference}
+                  detail={detail}
+                  allowed={canLabel}
+                  disabledReason={
+                    blocked ?? gt("Changing labels needs triage access on this tracker.")
+                  }
+                />
+              ) : null}
+            </span>
+          </PullRequestMetaRow>
+          <PullRequestMetaRow icon={<UsersIcon className="size-3.5" />} label={gt("Assignees")}>
+            <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+              {detail.assignees.length === 0 ? (
+                <span className="text-muted-foreground">
+                  <T context="no assignees">None</T>
+                </span>
+              ) : (
+                detail.assignees.map((actor) => (
+                  <PullRequestActorLabel key={actor.login} actor={actor} />
+                ))
+              )}
+              {detail.capabilities.assignees ? (
+                <IssueAssigneePicker
+                  environmentId={environmentId}
+                  reference={reference}
+                  detail={detail}
+                  allowed={canAssign}
+                  disabledReason={
+                    blocked ?? gt("Changing assignees needs triage access on this tracker.")
+                  }
+                />
+              ) : null}
+            </span>
+          </PullRequestMetaRow>
+        </div>
 
         {detail.linkedPullRequests.length > 0 ? (
           <PullRequestSection key={`linked:${detail.url}`} title={gt("Linked pull requests")}>
@@ -906,7 +912,7 @@ export function IssueDetailPanel({
           key={`activity:${detail.url}`}
           title={
             detail.commentCount > 0
-              ? gt("Activity ({count})", { count: detail.commentCount })
+              ? gt("Activity ({count})", { count: formatCount(detail.commentCount, locale) })
               : gt("Activity")
           }
         >
@@ -943,21 +949,23 @@ export function IssueDetailPanel({
                             <a href={item.comment.url} target="_blank" rel="noopener noreferrer" />
                           }
                         >
-                          {formatRelativeTimeLabel(item.comment.createdAt, undefined, messages)}
+                          <RelativeTime timestamp={item.comment.createdAt} />
                         </InlineButton>
                       ) : (
                         <span>
-                          {formatRelativeTimeLabel(item.comment.createdAt, undefined, messages)}
+                          <RelativeTime timestamp={item.comment.createdAt} />
                         </span>
                       )}
                     </PullRequestMetaLine>
                   </h3>
-                  <PullRequestCommentBody
-                    text={item.comment.body}
-                    cwd={cwd}
-                    environmentId={environmentId}
-                    threadRef={threadRef}
-                  />
+                  <PullRequestMarkdownContext value={markdownContext}>
+                    <PullRequestCommentBody
+                      text={item.comment.body}
+                      cwd={cwd}
+                      environmentId={environmentId}
+                      threadRef={threadRef}
+                    />
+                  </PullRequestMarkdownContext>
                   {item.comment.reactions !== undefined ? (
                     <IssueReactionBar
                       reactions={item.comment.reactions}
@@ -979,7 +987,9 @@ export function IssueDetailPanel({
                     sentence={issueEventSentence(item.event, messages)}
                     onOpen={openEventSource}
                   />
-                  <span>{formatRelativeTimeLabel(item.event.createdAt, undefined, messages)}</span>
+                  <span>
+                    <RelativeTime timestamp={item.event.createdAt} />
+                  </span>
                 </PullRequestMetaLine>
               ),
             )}

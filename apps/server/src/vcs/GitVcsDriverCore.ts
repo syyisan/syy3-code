@@ -9624,6 +9624,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ],
       {
         fallbackErrorDetail: "git fetch ref into branch failed",
+        ...(input.neverPrompts ? { env: yield* upstreamRefreshEnvironment } : {}),
       },
     );
   });
@@ -9668,6 +9669,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ],
         {
           fallbackErrorDetail: "git fetch ref failed",
+          ...(input.neverPrompts ? { env: yield* upstreamRefreshEnvironment } : {}),
         },
       );
       return yield* resolveCommit({ cwd: input.cwd, revision: fetchedRef });
