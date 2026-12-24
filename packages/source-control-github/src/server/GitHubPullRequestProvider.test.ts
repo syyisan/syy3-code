@@ -31,13 +31,17 @@ const coreFields = {
   },
 };
 
+const mockGitHubPullRequestApi = Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi);
+const mockApi = (api: Parameters<typeof mockGitHubPullRequestApi>[0]) =>
+  mockGitHubPullRequestApi({ getPullRequestChecks: () => Effect.succeed(null), ...api });
+
 it.effect("maps credential verification failures without relabeling operation failures", () =>
   Effect.gen(function* () {
     let verificationFails = true;
     let operations = 0;
     const provider = yield* make.pipe(
       Effect.provide(
-        Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+        mockApi({
           revalidateChecks: (_input, read) => read,
           withVerifiedCredential: (_input, use) =>
             verificationFails
@@ -81,7 +85,7 @@ it.effect.each([
   Effect.gen(function* () {
     const provider = yield* make.pipe(
       Effect.provide(
-        Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+        mockApi({
           revalidateChecks: (_input, read) => read,
           getPullRequestDetail: () =>
             Effect.fail(
@@ -112,7 +116,7 @@ it.effect("advertises standalone branch deletion for source repository writers",
     let action: string | undefined;
     const provider = yield* make.pipe(
       Effect.provide(
-        Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+        mockApi({
           runPullRequestAction: (input) =>
             Effect.sync(() => {
               action = input.action;
@@ -280,7 +284,7 @@ describe("gitHubViewerPermissions", () => {
       }
     }).pipe(
       Effect.provide(
-        Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+        mockApi({
           revalidateChecks: (_input, read) => read,
           getPullRequestDetail: () =>
             Effect.succeed({
@@ -373,7 +377,7 @@ describe("gitHubViewerPermissions", () => {
       ]);
     }).pipe(
       Effect.provide(
-        Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+        mockApi({
           revalidateChecks: (_input, read) => read,
           getPullRequestDetail: () =>
             Effect.succeed({
@@ -485,12 +489,8 @@ const sameRepositoryChecks = [
 it.effect("shows deployment reviewer holds without adding fork workflow approvals", () =>
   Effect.gen(function* () {
     const provider = yield* make;
-    const detail = yield* provider.getChangeRequest({
-      cwd: "/w",
-      repository: "acme/web",
-      host: "github.com",
-      number: 7,
-    });
+    const input = { cwd: "/w", repository: "acme/web", host: "github.com", number: 7 };
+    const detail = yield* provider.getChangeRequest(input);
 
     expect(detail.workflowApprovalsRequired).toBe(0);
     expect(detail.checks).toEqual([
@@ -508,12 +508,22 @@ it.effect("shows deployment reviewer holds without adding fork workflow approval
         url: "https://github.com/acme/web/actions/runs/203/job/9",
       },
     ]);
+    // Reading the checks alone keeps the same unfinished runs.
+    const refreshed = yield* provider.getChangeRequestChecks!(input);
+    expect(refreshed.checks).toEqual(detail.checks);
   }).pipe(
     Effect.provide(
-      Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+      mockApi({
         revalidateChecks: (_input, read) => read,
         getPullRequestDetail: () =>
           Effect.succeed({ ...openDetail, isCrossRepository: false, checks: sameRepositoryChecks }),
+        getPullRequestChecks: () =>
+          Effect.succeed({
+            state: "open",
+            headSha: openDetail.headSha,
+            checks: sameRepositoryChecks,
+            workflowRuns: { awaitingApproval: false, unfinished: [] },
+          }),
         // Run 201 is represented by its running job; run 202 is queued before any job exists; run
         // 203 has a job held by its environment.
         listUnfinishedWorkflowRuns: () =>
@@ -576,7 +586,7 @@ it.effect("discovers workflow approval for a same-repository bot pull request", 
     ]);
   }).pipe(
     Effect.provide(
-      Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+      mockApi({
         revalidateChecks: (_input, read) => read,
         getPullRequestDetail: () => Effect.succeed({ ...openDetail, isCrossRepository: false }),
         listUnfinishedWorkflowRuns: () => Effect.succeed([]),
@@ -625,7 +635,7 @@ it.effect("keeps an unsafe workflow approval scope visible as unknown", () =>
     ]);
   }).pipe(
     Effect.provide(
-      Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+      mockApi({
         revalidateChecks: (_input, read) => read,
         getPullRequestDetail: () => Effect.succeed(openDetail),
         listUnfinishedWorkflowRuns: () => Effect.succeed([]),
@@ -667,7 +677,7 @@ describe("getViewerPermissions", () => {
     detail: Effect.Effect<GitHubPullRequestCore, GitHubPullRequestApi.GitHubPullRequestApiError>,
     onDetail: (allowReserve: boolean) => void = () => {},
   ) =>
-    Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+    mockApi({
       revalidateChecks: (_input, read) => read,
       getPullRequestDetail: () =>
         SourceControlRateLimit.Interactive.pipe(
@@ -712,7 +722,7 @@ describe("getViewerPermissions", () => {
       expect(permissions.actions).not.toContain("update-branch");
     }).pipe(
       Effect.provide(
-        Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+        mockApi({
           revalidateChecks: (_input, read) => read,
           getPullRequestDetail: () =>
             Effect.fail(
@@ -789,7 +799,7 @@ describe("getChangeRequest commits", () => {
   };
 
   const layerWith = (commits: GitHubReviewThreadComments["commits"]) =>
-    Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+    mockApi({
       revalidateChecks: (_input, read) => read,
       getPullRequestActivity: () =>
         Effect.succeed({
@@ -889,7 +899,7 @@ describe("getChangeRequestActivity", () => {
     viewer: { canUpdate: true, didAuthor: false },
   };
   const layerFor = (body: string) =>
-    Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+    mockApi({
       revalidateChecks: (_input, read) => read,
       getPullRequestActivity: () =>
         Effect.succeed({
@@ -922,7 +932,7 @@ describe("getChangeRequestActivity", () => {
   );
 
   const failingThreadRead = (error: GitHubPullRequestApi.GitHubPullRequestApiError) =>
-    Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+    mockApi({
       getPullRequestActivity: () =>
         Effect.succeed({ author: null, comments: [], commits: [], truncated: false }),
       listReviewThreadComments: () => Effect.fail(error),
@@ -1025,7 +1035,7 @@ describe("listChangeRequestsAcross", () => {
   }) =>
     make.pipe(
       Effect.provide(
-        Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+        mockApi({
           searchPullRequests: (search: Search) => {
             if (search.state !== "all") return Effect.succeed(input.pages.shift()!);
             const repository = search.repositories[0]!;
@@ -1063,10 +1073,18 @@ describe("listChangeRequestsAcross", () => {
 
   it.effect("leaves a repository search does not cover to be read on its own", () =>
     Effect.gen(function* () {
+      const checks: Array<string> = [];
+      const page = { items: [searched("acme/web")], truncated: false };
       const read = yield* providerAnswering({
-        pages: [{ items: [searched("acme/web")], truncated: false }],
+        pages: [page, page, page],
         covered: (repository) => repository !== "acme/docs",
+        checks,
       });
+      // Its own read of a text or a cursor is the same search again.
+      const cursor = { updatedBefore: "2026-07-02T00:00:00Z", delivered: 1, seenAt: [] };
+      expect((yield* read({ ...across, query: "scroll" })).unresolved).toEqual([]);
+      expect((yield* read({ ...across, cursor })).unresolved).toEqual([]);
+      expect(checks).toEqual([]);
       expect((yield* read(across)).unresolved).toEqual(["acme/docs"]);
     }),
   );
@@ -1095,23 +1113,6 @@ describe("listChangeRequestsAcross", () => {
         covered: () => true,
       });
       expect((yield* read(across)).unresolved).toEqual(["acme/docs"]);
-    }),
-  );
-
-  it.effect("past the first slice, believes a covered repository and not an uncovered one", () =>
-    Effect.gen(function* () {
-      const read = yield* providerAnswering({
-        pages: [
-          { items: [searched("acme/web")], truncated: true },
-          { items: [searched("acme/web")], truncated: true },
-        ],
-        covered: (repository) => repository !== "acme/renamed",
-      });
-      const later = { ...across, cursor: { updatedBefore: "2026-07-02T00:00:00Z", delivered: 1 } };
-      expect((yield* read(later)).unresolved).toEqual([]);
-      expect(
-        (yield* read({ ...later, repositories: ["acme/web", "acme/renamed"] })).unresolved,
-      ).toEqual(["acme/renamed"]);
     }),
   );
 

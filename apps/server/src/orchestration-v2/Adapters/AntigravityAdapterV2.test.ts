@@ -6303,6 +6303,15 @@ describe("Antigravity approval details and thread-scoped memory", () => {
           }
         }
       });
+    const nextToolItem = () =>
+      Effect.gen(function* () {
+        while (true) {
+          const event = yield* Queue.take(events);
+          if (event.type === "turn_item.updated" && event.turnItem.type === "file_change") {
+            return event.turnItem;
+          }
+        }
+      });
     const waitTurnTerminal = () =>
       Effect.gen(function* () {
         while (true) {
@@ -6395,6 +6404,7 @@ describe("Antigravity approval details and thread-scoped memory", () => {
       },
       askPermission,
       nextPendingApproval,
+      nextToolItem,
       startHeldTurn,
     };
   });
@@ -6495,6 +6505,31 @@ describe("Antigravity approval details and thread-scoped memory", () => {
 
         yield* turn.finish();
       }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("places a pending edit at its line in the workspace file", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-edit-line-" });
+      const targetPath = path.join(cwd, "example.ts");
+      yield* fileSystem.writeFileString(targetPath, "one\ntwo\nold\nfour\n");
+      const harness = yield* openApprovalTestSession({ cwd });
+      const turn = yield* harness.startHeldTurn(1);
+      yield* harness.sendUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "edit-line",
+        title: "Run edit_file?",
+        kind: "edit",
+        status: "pending",
+        locations: [{ path: targetPath }],
+        content: [{ type: "diff", path: targetPath, oldText: "old", newText: "new" }],
+        rawInput: { TargetFile: targetPath, TargetContent: "old", ReplacementContent: "new" },
+      });
+      const shown = yield* harness.nextToolItem();
+      assert.include(JSON.stringify(shown), "@@ -3,1 +3,1 @@");
+      yield* turn.finish();
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect(

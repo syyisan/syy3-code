@@ -1,9 +1,11 @@
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import type * as FileSystem from "effect/FileSystem";
-import type * as Path from "effect/Path";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
+
+import { agentPathLeadsToForeignShare } from "../../workspace/foreignShareLinks.ts";
 
 const CLIENT_FILE_MAX_BYTES = 8 * 1024 * 1024;
 
@@ -36,6 +38,15 @@ const resolveClientFilePath = Effect.fn("AntigravityClientFiles.resolveClientFil
     } else {
       return yield* outside;
     }
+    // Resolving a path onto another share would already sign in to it.
+    const leadsToShare = yield* agentPathLeadsToForeignShare({
+      target: resolved,
+      folders: input.allowedRoots,
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, input.fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
+    if (leadsToShare) return yield* outside;
     // Canonicalize the deepest existing ancestor, so a link above missing directories cannot escape.
     let candidate = resolved;
     const missingSuffix: Array<string> = [];

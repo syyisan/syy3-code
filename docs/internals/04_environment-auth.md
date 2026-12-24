@@ -96,7 +96,10 @@ model.
   Git's configuration defines (`hook.<name>.command` with `hook.<name>.event`, which Git 2.54 and
   later run, read from every configuration file Git reads and whatever those include). Off means
   `-c core.hooksPath=/dev/null` on the command line, which every supported Git honors, and
-  `hook.<name>.enabled=false` for each configured hook. The driver reads the hooks again as its
+  `hook.<name>.enabled=false` for each configured hook. Those names are read again before every
+  command but the few in [`hooklessGitCommands`](../../apps/server/src/vcs/hooklessGitCommands.ts),
+  forms that start no other program. Reading only is not enough to be there: `show-ref` can start
+  hooks, by fetching a commit a partial clone lacks. The driver reads the hooks again as its
   last step before starting that push. If they are not the approved ones, nothing is pushed and
   the person is asked about the hooks as they are now; if none is left to run, the push goes ahead
   with hooks off and no request. A hook file or a setting that cannot be read (anything but a

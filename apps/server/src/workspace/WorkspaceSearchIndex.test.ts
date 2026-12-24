@@ -1790,6 +1790,68 @@ it.live("releases a watcher subscription that arrives after the index closes", (
   }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
 
+// Elsewhere `//tmp/x` opens `/tmp/x` while reading as a share, so a real link stands in for one.
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "indexes only symlinks that stay off other shares",
+  () =>
+    Effect.forEach(
+      [
+        { platform: "win32", kept: ["file-link", "folder-link", "linked/through"] },
+        {
+          platform: "linux",
+          kept: ["file-link", "folder-link", "linked/through", "on-share", "via"],
+        },
+      ] as const,
+      (expected) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-share-symlinks-" });
+          const real = path.join(parent, "packages", "app");
+          const cwd = path.join(parent, "opened");
+          yield* fs.makeDirectory(path.join(real, "linked"), { recursive: true });
+          yield* fs.makeDirectory(path.join(real, "folder"));
+          yield* fs.writeFileString(path.join(real, "folder", "a.ts"), "a\n");
+          yield* fs.symlink(real, cwd);
+          yield* fs.symlink("folder/a.ts", path.join(real, "file-link"));
+          yield* fs.symlink("folder", path.join(real, "folder-link"));
+          yield* fs.symlink(path.join(cwd, "folder/a.ts"), path.join(real, "linked", "through"));
+          yield* fs.symlink(`/${real}/folder`, path.join(real, "on-share"));
+          yield* fs.symlink(`/${real}/folder`, path.join(parent, "packages", "brand"));
+          yield* fs.symlink("../brand/a.ts", path.join(real, "via"));
+
+          const finder = {
+            destroy: () => undefined,
+            waitForIndexReady: async () => ({ ok: true, value: true }),
+            getScanProgressAsync: async () => ({ ok: true, value: { isScanning: false } }),
+            watchAsync: async () => ({ ok: true, value: () => undefined }),
+            directorySearchAsync: async () => ({
+              ok: true,
+              value: { items: ["folder", "linked"].map((relativePath) => ({ relativePath })) },
+            }),
+            mixedSearchAsync: async () => ({ ok: true, value: { items: [], totalMatched: 0 } }),
+          } as unknown as FileFinder;
+          const index = yield* WorkspaceSearchIndex.make(cwd).pipe(
+            Effect.provideService(HostProcess.Platform, expected.platform),
+            Effect.provideService(WorkspaceSearchIndex.FileFinderCreate, () => ({
+              ok: true,
+              value: finder,
+            })),
+          );
+          const { entries } = yield* index
+            .list()
+            .pipe(Effect.provideService(HostProcess.Platform, expected.platform));
+          expect(
+            entries
+              .map((entry) => entry.path)
+              .filter((entry) => entry !== "folder" && entry !== "linked")
+              .toSorted(),
+          ).toEqual(expected.kept);
+        }).pipe(Effect.scoped, Effect.provide(testLayer)),
+      { discard: true },
+    ),
+);
+
 it.effect("rereads the folders that changed since the last symlink scan", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

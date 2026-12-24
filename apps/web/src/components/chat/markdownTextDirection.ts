@@ -68,6 +68,8 @@ export function rehypeTextDirection() {
 function blockTextDirections(tree: HastNode) {
   for (const block of tree.children ?? []) {
     if (block.type !== "element" || block.tagName === "pre") continue;
+    // Display math on its own is laid out left to right, whatever its text says.
+    if (block.properties?.dataMarkdownMath !== undefined) continue;
     const dir = scriptOf(block) === "rtl" ? textDirection(proseText(block)) : scriptOf(block);
     if (dir) block.properties = { ...block.properties, dir };
   }

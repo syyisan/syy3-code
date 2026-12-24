@@ -236,6 +236,104 @@ it.effect("shows a listed pull request's preview without asking the host again",
   }),
 );
 
+it.effect("replies to and resolves a thread on one permission read made for that thread", () =>
+  Effect.gen(function* () {
+    const github = SourceControlProviderKind.make("github");
+    const calls: Array<string> = [];
+    let viewer = { comment: true, resolve: true };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(github, {
+          getViewerPermissions: ({ threadId }) =>
+            Effect.sync(() => {
+              calls.push(`permissions ${threadId}`);
+              return {
+                ...viewer,
+                verdicts: [],
+                requestReviewers: false,
+                actions: [],
+                threadVerified: threadId === "PRRT_1",
+              };
+            }),
+          replyToThread: ({ threadVerified }) =>
+            Effect.suspend(() => {
+              calls.push(`reply ${threadVerified}`);
+              return threadVerified === true
+                ? Effect.void
+                : Effect.fail(
+                    new PullRequestProviderError({
+                      provider: github,
+                      operation: "replyToThread",
+                      reason: "failed",
+                      detail: "On another pull request.",
+                    }),
+                  );
+            }),
+          setThreadResolution: ({ threadVerified }) =>
+            Effect.sync(() => void calls.push(`resolve ${threadVerified}`)),
+        }),
+      ],
+    });
+    const ref = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const respond = (threadId: string) => {
+      calls.length = 0;
+      return service.respondToThread({ ...ref, threadId, body: "Fixed", resolved: true });
+    };
+
+    assert.deepStrictEqual(yield* respond("PRRT_1"), {});
+    assert.deepStrictEqual(calls, ["permissions PRRT_1", "reply true", "resolve true"]);
+
+    // A reply that failed resolves nothing.
+    assert.include((yield* Effect.flip(respond("PRRT_other"))).message, "On another pull request.");
+    assert.deepStrictEqual(calls, ["permissions PRRT_other", "reply false"]);
+
+    viewer = { comment: true, resolve: false };
+    const { resolutionError } = yield* respond("PRRT_1");
+    assert.include(resolutionError?.message, "to resolve a review conversation");
+    assert.deepStrictEqual(calls, ["permissions PRRT_1", "reply true"]);
+
+    // The screen's own two writes keep their checks.
+    calls.length = 0;
+    const thread = { ...ref, threadId: "PRRT_1" };
+    const refused = yield* Effect.flip(service.setThreadResolution({ ...thread, resolved: true }));
+    assert.include(refused.message, "to resolve a review conversation");
+    viewer = { comment: false, resolve: true };
+    const silent = yield* Effect.flip(service.replyToThread({ ...thread, body: "Fixed" }));
+    assert.include(silent.message, "to reply to a review conversation");
+    assert.deepStrictEqual(calls, ["permissions PRRT_1", "permissions PRRT_1"]);
+  }),
+);
+
+it.effect("a brief list never answers for the screen's own list", () =>
+  Effect.gen(function* () {
+    const asked: Array<boolean | undefined> = [];
+    const label = { name: "bug", color: null, description: null };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/w", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: (input) =>
+            Effect.sync(() => {
+              asked.push(input.brief);
+              const row = changeRequest(1, "2026-07-02T00:00:00Z");
+              return {
+                items: [{ ...row, labels: input.brief === true ? [] : [label] }],
+                truncated: false,
+                continues: false,
+              };
+            }),
+        }),
+      ],
+    });
+    yield* service.list({ state: "open", brief: true });
+    yield* service.list({ state: "open", brief: true });
+    const shown = yield* service.list({ state: "open" });
+    assert.deepStrictEqual(shown.entries[0]?.labels, [label]);
+    assert.deepStrictEqual(asked, [true, false]);
+  }),
+);
+
 it.effect("a list read under a pinned account leaves the shared preview to the host", () =>
   Effect.gen(function* () {
     let previewReads = 0;
@@ -1980,6 +2078,7 @@ it.effect("gates arming a merge for later exactly as it gates merging now", () =
 
 it.effect("keeps two hosts of one provider kind as two accounts", () =>
   Effect.gen(function* () {
+    const cloudSearch = yield* Deferred.make<void>();
     const viewerFor: Record<string, string> = { "/cloud": "bilal", "/enterprise": "b.hassan" };
     const service = yield* makeService({
       projects: [
@@ -1994,12 +2093,19 @@ it.effect("keeps two hosts of one provider kind as two accounts", () =>
       ],
       providers: [
         fakePullRequestProvider(SourceControlProviderKind.make("github"), {
-          getViewer: (input) => Effect.succeed(viewerFor[input.cwd] ?? "unknown"),
-          listChangeRequests: () =>
-            Effect.succeed({
-              items: [changeRequest(1, "2026-07-02T00:00:00Z")],
-              truncated: false,
-              continues: true,
+          getViewer: ({ cwd }) =>
+            (cwd === "/enterprise" ? Deferred.await(cloudSearch) : Effect.void).pipe(
+              Effect.as(viewerFor[cwd] ?? "unknown"),
+            ),
+          listChangeRequests: ({ cwd, viewer }) =>
+            Effect.gen(function* () {
+              assert.equal(viewer, viewerFor[cwd]);
+              if (cwd === "/cloud") yield* Deferred.succeed(cloudSearch, undefined);
+              return {
+                items: [changeRequest(1, "2026-07-02T00:00:00Z")],
+                truncated: false,
+                continues: true,
+              };
             }),
         }),
       ],

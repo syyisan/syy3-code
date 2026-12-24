@@ -249,6 +249,41 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         }),
     );
 
+    // Elsewhere `//tmp/x` opens `/tmp/x` while reading as a share, so a real link stands in for one.
+    it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
+      "follows a relative link from where a linked workspace really is",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const repository = yield* makeTempDir();
+          const share = yield* makeTempDir();
+          const cwd = path.join(yield* makeTempDir(), "linked");
+          const app = path.join(repository, "packages", "app");
+          yield* writeTextFile(share, "docs/notes.md");
+          yield* writeTextFile(app, "src/index.ts");
+          yield* writeTextFile(repository, "packages/shared/a.md");
+          yield* fileSystem.symlink(app, cwd);
+          yield* fileSystem.symlink(`/${share}`, path.join(repository, "packages", "brand"));
+          yield* fileSystem.symlink("../brand/docs", path.join(app, "docs"));
+          yield* fileSystem.symlink("../shared", path.join(app, "shared"));
+          yield* fileSystem.symlink(path.join(cwd, "src"), path.join(app, "named"));
+
+          const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+          const list = (directoryPath: string) =>
+            workspaceEntries.list({ cwd, directoryPath }).pipe(
+              Effect.provideService(HostProcess.Platform, "win32"),
+              Effect.map(({ entries }) => entries.map((entry) => entry.path).toSorted()),
+            );
+
+          expect(yield* list("")).toEqual(["named", "shared", "src"]);
+          expect(yield* list("shared")).toEqual(["shared/a.md"]);
+          expect(yield* list("named")).toEqual(["named/index.ts"]);
+          const error = yield* list("docs").pipe(Effect.flip);
+          expect(error._tag).toBe("WorkspaceEntriesReadDirectoryError");
+        }),
+    );
+
     // Windows opens `.git` under any casing, so its listings match the name the way writes
     // do. Elsewhere only `.git` itself is hidden.
     it.effect.each(["win32", "linux", "darwin"] as const)(

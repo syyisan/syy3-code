@@ -17358,6 +17358,46 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("reads the configured hooks before each command that may start one", () =>
+      Effect.gen(function* () {
+        const repo = yield* repoToPush();
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const spawned: Array<ReadonlyArray<string>> = [];
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) => {
+              if (ChildProcess.isStandardCommand(command)) spawned.push(command.args.map(String));
+              return delegate.spawn(command);
+            }),
+          ),
+        );
+        const run = (args: ReadonlyArray<string>, pushes = false) =>
+          Effect.gen(function* () {
+            spawned.length = 0;
+            yield* driver
+              .execute({
+                operation: "GitVcsDriver.test.hooks",
+                cwd: repo.cwd,
+                args,
+                ...(pushes ? { pushes } : {}),
+              })
+              .pipe(Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "none" }));
+            assert.deepEqual(spawned.at(-1), ["-c", "core.hooksPath=/dev/null", ...args]);
+            return spawned.length;
+          });
+        assert.equal(yield* run(["symbolic-ref", "--quiet", "HEAD"]), 1);
+        assert.equal(yield* run(["symbolic-ref", "--quiet", "HEAD"], true), 2);
+        assert.equal(yield* run(["show-ref", "--verify", "--quiet", "refs/heads/topic"]), 2);
+
+        // Added since the last command, which a remembered answer would miss.
+        yield* git(repo.cwd, ["config", "hook.checks.command", `echo ran >> '${repo.ran}'`]);
+        yield* git(repo.cwd, ["config", "hook.checks.event", "reference-transaction"]);
+        assert.equal(yield* run(["update-ref", "refs/heads/other", "HEAD"]), 2);
+        assert.equal(repo.hooksRun(), "");
+      }),
+    );
+
     it.effect("a configured hook moved to another point of the push is asked about again", () =>
       Effect.gen(function* () {
         const repo = yield* repoToPush();
