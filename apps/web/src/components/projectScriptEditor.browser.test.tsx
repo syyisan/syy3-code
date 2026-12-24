@@ -121,6 +121,19 @@ describe("project action editor keybinding capture", () => {
     await field.click();
     await expect.element(field).toHaveFocus();
 
+    const metaKey = /mac/i.test(navigator.platform);
+    const keydown = new KeyboardEvent("keydown", {
+      key: "#",
+      code: "Backslash",
+      metaKey,
+      ctrlKey: !metaKey,
+      bubbles: true,
+    });
+    await act(() => {
+      field.element().dispatchEvent(keydown);
+    });
+    await expect.element(field).toHaveValue("mod+#");
+
     await userEvent.keyboard("{Shift>}{Escape}{/Shift}");
     await expect.element(field).toHaveValue("shift+esc");
     expect(onClose).not.toHaveBeenCalled();

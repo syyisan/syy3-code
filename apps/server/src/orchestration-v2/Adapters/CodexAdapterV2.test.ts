@@ -2749,6 +2749,128 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
+  it.effect.each([
+    { name: "an enabled skill", text: "then run $zebra-probe", reads: true, declined: true },
+    { name: "a shell variable", text: "then check $HOME now", reads: true, declined: false },
+    { name: "a failed skill read", text: "then run $zebra-probe", reads: false, declined: false },
+  ])("a steer that mentions $name is declined: $declined", ({ name, text, reads, declined }) =>
+    Effect.gen(function* () {
+      const nativeThreadId = "steer-skill-thread";
+      const nativeTurnId = "steer-skill-turn";
+      const cwd = "/workspace";
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: `steer-skill-${name}`,
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Work." }),
+            {
+              type: "expect_outbound",
+              label: "skills/list",
+              frame: { id: 4, method: "skills/list", params: { cwds: [cwd] } },
+            },
+            {
+              type: "emit_inbound",
+              frame: {
+                id: 4,
+                ...(reads
+                  ? {
+                      result: {
+                        data: [
+                          {
+                            cwd,
+                            errors: [],
+                            skills: [
+                              {
+                                name: "zebra-probe",
+                                description: "Prints the probe code.",
+                                enabled: true,
+                                path: `${cwd}/.agents/skills/zebra-probe/SKILL.md`,
+                                scope: "repo",
+                              },
+                            ],
+                          },
+                        ],
+                      },
+                    }
+                  : { error: { code: -32601, message: "Method not found" } }),
+              },
+            },
+            ...(declined
+              ? []
+              : ([
+                  {
+                    type: "expect_outbound",
+                    label: "turn/steer",
+                    frame: {
+                      id: 5,
+                      method: "turn/steer",
+                      params: {
+                        threadId: nativeThreadId,
+                        expectedTurnId: nativeTurnId,
+                        input: [{ type: "text", text }],
+                      },
+                    },
+                  },
+                  { type: "emit_inbound", frame: { id: 5, result: { turnId: nativeTurnId } } },
+                ] as const)),
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            },
+          ],
+        }),
+      );
+      const turnInput = makeCodexTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("steer-skill-attempt"),
+        text: "Work.",
+      });
+      yield* harness.runtime.startTurn(turnInput);
+      yield* harness.until(() =>
+        harness.events.some(
+          (event) =>
+            event.type === "provider_turn.updated" &&
+            event.providerTurn.nativeTurnRef?.nativeId === nativeTurnId,
+        ),
+      );
+      const providerTurnId = harness.events.flatMap((event) =>
+        event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+      )[0];
+      assert.isDefined(providerTurnId);
+      if (providerTurnId === undefined) return;
+      const steered = yield* harness.runtime
+        .steerTurn({ ...turnInput, providerTurnId, message: { ...turnInput.message, text } })
+        .pipe(Effect.result);
+      if (declined) {
+        assert.equal(steered._tag, "Failure");
+        if (steered._tag === "Failure")
+          assert.equal(steered.failure._tag, "ProviderAdapterSteerDeclinedError");
+      } else {
+        assert.equal(steered._tag, "Success");
+      }
+      yield* harness.firstTerminal;
+      assert.equal(harness.terminalEvents()[0]?.status, "completed");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   // regression: #38541 an MCP app note that changes mid-turn reaches the next steer, once.
   it.effect("steers carry MCP app notes Codex has not been sent", () =>
     Effect.gen(function* () {

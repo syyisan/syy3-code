@@ -135,6 +135,23 @@ describe("usage source messages", () => {
   });
 });
 
+describe("token formatting by language", () => {
+  it("uses the app language's decimal separator and keeps English unchanged", () => {
+    expect([1_500, 1_250_000, 12_300, 999_999].map((n) => formatTokens(n))).toEqual([
+      "1.50K",
+      "1.25M",
+      "12.3K",
+      "1M",
+    ]);
+    expect([1_500, 1_250_000, 12_300, 999_999].map((n) => formatTokens(n, "de"))).toEqual([
+      "1,50K",
+      "1,25M",
+      "12,3K",
+      "1M",
+    ]);
+  });
+});
+
 describe("hourly usage formatting", () => {
   it("keeps requested zones separate when formatting repeated calls", () => {
     const instant = "2026-08-11T12:37:00.000Z";
