@@ -643,6 +643,10 @@
       "types": "./src/threadSearch.ts",
       "import": "./src/threadSearch.ts"
     },
+    "./markdownLines": {
+      "types": "./src/markdownLines.ts",
+      "import": "./src/markdownLines.ts"
+    },
     "./markdownLinks": {
       "types": "./src/markdownLinks.ts",
       "import": "./src/markdownLinks.ts"

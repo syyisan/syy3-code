@@ -25,6 +25,8 @@ import * as NodeSqlite from "node:sqlite";
 
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { DEFERRED_COMMAND_MESSAGE_CONDITION } from "../orchestration-v2/deferredCommandMessage.ts";
+import { pendingMessageSearchRefresh } from "../orchestration-v2/messageSearchIndex.ts";
+import * as MessageSearchRefresh from "../orchestration-v2/MessageSearchRefresh.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -599,11 +601,69 @@ describe("databases upstream releases created", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("a database with upstream 180 and 181 opens, and search reads its messages again", () =>
+    Effect.gen(function* () {
+      const touched = "2026-02-01T00:00:00.000Z";
+      // Written from upstream's migrations, because no upstream tag has them yet.
+      const { file } = yield* upstreamDatabase(newest, (db) => {
+        for (const index of ["message_search", "message_cjk_search"]) {
+          const table = `orchestration_v2_${index}`;
+          db.exec(`
+            DROP TRIGGER IF EXISTS ${table}_thread_exclude;
+            CREATE TRIGGER ${table}_thread_exclude
+            AFTER UPDATE OF deleted_at, archived_at, payload_json
+            ON orchestration_v2_projection_threads
+            WHEN old.archived_at IS NULL AND new.archived_at IS NOT NULL
+            BEGIN
+              DELETE FROM ${table} WHERE rowid IN (
+                SELECT rowid FROM orchestration_v2_projection_messages
+                WHERE thread_id = new.thread_id
+              );
+            END;
+          `);
+        }
+        db.exec(`
+          UPDATE orchestration_v2_projection_threads SET updated_at = '${touched}'
+          WHERE thread_id = 'thread:main';
+          INSERT INTO effect_sql_migrations (migration_id, name) VALUES
+            (179, 'ContextHandoffWindowIndex'),
+            (180, 'ScopedMessageSearchThreadTriggers'),
+            (181, 'RefreshEscapeSearchText');
+        `);
+        db.prepare(
+          `UPDATE orchestration_v2_projection_messages
+           SET payload_json = json_set(payload_json, '$.text', ?) WHERE message_id = ?`,
+        ).run(String.raw`The \*lit\* [港の〆切](<docs/a b.md>)`, `message:${threadId}:deadline`);
+      });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const { search } = yield* ThreadSearch.ThreadSearch;
+        const found = (query: string) =>
+          Effect.map(search({ query }), ({ matches }) => matches.map((match) => match.threadId));
+        assert.isFalse(yield* hasPendingMigrations());
+        assert.isAbove(yield* pendingMessageSearchRefresh(sql), 0);
+        yield* MessageSearchRefresh.run();
+        assert.equal(yield* pendingMessageSearchRefresh(sql), 0);
+        const expected = yield* runMigrations().pipe(
+          Effect.andThen(searchTriggers),
+          Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
+        );
+        assert.deepEqual(yield* searchTriggers, expected);
+        for (const query of ["*lit*", "〆切", "港の〆切"]) {
+          assert.deepEqual(yield* found(query), [threadId], query);
+        }
+        // Upstream no longer writes updatedAt into the payload, so the column has the newer time.
+        assert.equal(DateTime.formatIso((yield* store.getThread(threadId)).updatedAt), touched);
+      }).pipe(Effect.provide(openedBy(file)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect(
     "a database with a migration this build has not checked is refused and left as it was",
     () =>
       Effect.gen(function* () {
-        const later = [180, "LaterUpstreamMigration"] as const;
+        const later = [182, "LaterUpstreamMigration"] as const;
         const { file, ledger } = yield* upstreamDatabase(newest, (db) =>
           db
             .prepare("INSERT INTO effect_sql_migrations (migration_id, name) VALUES (?, ?)")

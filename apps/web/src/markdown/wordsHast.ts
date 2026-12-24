@@ -18,7 +18,7 @@ import {
 } from "@t3tools/shared/markdownGithubAlerts";
 import { isWindowsDrivePath } from "@t3tools/shared/path";
 import { parseUrl } from "@t3tools/shared/url";
-import { absoluteFilePathMatches } from "@t3tools/shared/markdownLinks";
+import { absoluteFilePathMatches, literalFileLinkLabel } from "@t3tools/shared/markdownLinks";
 import {
   rehypeNormalizeLocalFileLinks,
   rehypePreserveImageSourceMeta,
@@ -57,6 +57,13 @@ export interface MarkdownExtensions {
   readonly mediaPage?: { readonly provider: string; readonly url: string };
   /** Expand GitHub `:alias:` emoji shortcodes in prose outside code. */
   readonly githubEmoji?: boolean;
+  /**
+   * Chunked Markdown footnote rendering mode:
+   * - `"omit"` hides the per-chunk `<section data-footnotes>`.
+   * - `"omit-seeded"` also strips the synthetic leading `<p>` used to seed prior footnote numbers.
+   * - `"only"` keeps only the `<section data-footnotes>` element.
+   */
+  readonly footnotes?: "omit" | "omit-seeded" | "only";
 }
 
 export interface WordsHastOptions {
@@ -493,9 +500,23 @@ function parse(markdown: string, options: RenderOptions): Root {
         escapedAlertQuotes.add(quote);
     });
   }
-  if (options.escapeHtml || options.skipHtml || !/data-sourcepos/i.test(markdown)) return root;
+  if (!options.escapeHtml && !options.skipHtml && /data-sourcepos/i.test(markdown)) {
+    verifyPositions(positioned, render(true).positioned);
+  }
+  if (options.math && markdown.includes("$")) {
+    for (const node of positioned) {
+      if (node.tagName !== "a" || !node.position || typeof node.properties.href !== "string")
+        continue;
+      const value = literalFileLinkLabel(markdown, node.properties.href, node.children);
+      if (value !== null) node.children = [{ type: "text", value }];
+    }
+  }
+  return root;
+}
+
+function verifyPositions(positioned: Element[], escaped: Element[]) {
   const generated = new Map<string, number>();
-  for (const node of render(true).positioned) {
+  for (const node of escaped) {
     const key = positionKey(node);
     generated.set(key, (generated.get(key) ?? 0) + 1);
   }
@@ -508,7 +529,6 @@ function parse(markdown: string, options: RenderOptions): Root {
     const key = positionKey(node);
     if (claimed.get(key)! > (generated.get(key) ?? 0)) delete node.position;
   }
-  return root;
 }
 
 /** The stack index of the `<p>` an HTML parser would close, or -1 when none is in scope. */
@@ -1389,6 +1409,12 @@ function flattenPreview(tree: Root, preview: NonNullable<MarkdownExtensions["pre
       fragments.push(take(node.value));
       return;
     }
+    if (
+      node.type === "element" &&
+      (node.properties.dataFootnotes !== undefined || node.properties.dataFootnoteRef !== undefined)
+    ) {
+      return;
+    }
     if (node.type === "element" && node.properties.dataMarkdownMath !== undefined) {
       flush();
       // One line has no room for display math, which a preview shows inline.
@@ -1470,6 +1496,73 @@ function makeInert(node: Root | Element) {
   if (expanded) node.children = expanded.finish();
 }
 
+function isFootnotesSection(node: Element): boolean {
+  return node.tagName === "section" && node.properties.dataFootnotes !== undefined;
+}
+
+/** Removes and returns the sections in `node`. One nests when an HTML block is still open at the end. */
+function takeFootnotesSections(node: Root | Element): Element[] {
+  const taken: Element[] = [];
+  node.children = (node.children as ElementContent[]).filter((child) => {
+    if (child.type !== "element") return true;
+    if (isFootnotesSection(child)) {
+      taken.push(child);
+      return false;
+    }
+    taken.push(...takeFootnotesSections(child));
+    return true;
+  });
+  return taken;
+}
+
+function isFootnoteSeedParagraph(node: Root["children"][number]): boolean {
+  if (node.type !== "element" || node.tagName !== "p") return false;
+  let hasRef = false;
+  for (const child of node.children) {
+    if (child.type === "text") {
+      if (child.value.trim() !== "") return false;
+      continue;
+    }
+    if (
+      child.type === "element" &&
+      child.tagName === "sup" &&
+      child.children.length === 1 &&
+      child.children[0]?.type === "element" &&
+      child.children[0].tagName === "a" &&
+      child.children[0].properties.dataFootnoteRef !== undefined
+    ) {
+      hasRef = true;
+      continue;
+    }
+    return false;
+  }
+  return hasRef;
+}
+
+function applyFootnoteMode(hast: Root, mode: NonNullable<MarkdownExtensions["footnotes"]>) {
+  const sections = takeFootnotesSections(hast);
+  if (mode === "only") {
+    hast.children = sections;
+    return;
+  }
+  let droppedSeed = mode !== "omit-seeded";
+  const kept: Root["children"] = [];
+  for (const child of hast.children) {
+    if (!droppedSeed && isFootnoteSeedParagraph(child)) {
+      droppedSeed = true;
+      continue;
+    }
+    if (kept.length === 0 && child.type === "text" && child.value.trim() === "") continue;
+    kept.push(child);
+  }
+  while (kept.length > 0) {
+    const tail = kept.at(-1);
+    if (tail?.type === "text" && tail.value.trim() === "") kept.pop();
+    else break;
+  }
+  hast.children = kept;
+}
+
 /** ChatMarkdown's sanitized hast for `text`, rendered by Words. */
 export function wordsHast(text: string, options: WordsHastOptions): Root {
   const { extensions } = options;
@@ -1517,6 +1610,7 @@ export function wordsHast(text: string, options: WordsHastOptions): Root {
   const hast = sanitizeChatHast(tree);
   if (walk.math.size > 0) restoreMath(hast, walk.math);
   if (insights) restorePositions(hast, insights.toOriginal);
+  if (extensions.footnotes) applyFootnoteMode(hast, extensions.footnotes);
   if (extensions.inert) makeInert(hast);
   if (extensions.preview) return flattenPreview(hast, extensions.preview);
   addHeadingIds(hast);
@@ -1604,7 +1698,7 @@ export function markdownTree(
 
 /** The formulas Words reads in `text`, as source offsets, for editors that keep math as source. */
 export function markdownMathRanges(text: string): Array<{ start: number; end: number }> {
-  if (!/[$\\]|(?:`{3,}|~{3,})[ \t]*math\b/.test(text)) return [];
+  if (!/[$\\]|(?:(?<!`)`{3,}|(?<!~)~{3,})[ \t]*math\b/.test(text)) return [];
   const ranges: Array<{ start: number; end: number }> = [];
   const visit = (node: Root | Element) => {
     for (const child of node.children) {
@@ -1655,6 +1749,58 @@ export function markdownHtmlComments(markdown: string): Array<{ start: number; e
     const close = markdown.indexOf("-->", start + 4);
     return { start, end: close < 0 ? markdown.length : close + 3 };
   });
+}
+
+const footnoteRefAnchor = (node: Element) => {
+  const [sup] = node.children;
+  return isElement(sup, "sup") && isElement(sup.children[0], "a") ? sup.children[0] : undefined;
+};
+
+/** Labels of the footnotes `markdown` defines, in quotes and lists too, as Words reads them. */
+export function markdownFootnoteLabels(markdown: string): string[] {
+  const candidates = new Map<string, string>();
+  for (const match of markdown.matchAll(/\[\^((?:[^\s\\[\]]|\\.)+)\]:/g)) {
+    const key = match[1]!.toLowerCase();
+    if (!candidates.has(key)) candidates.set(key, match[1]!);
+  }
+  const labels = [...candidates.values()];
+  if (labels.length === 0) return [];
+  // Each label is cited in its own paragraph ahead of the text; it links only when defined.
+  const probe = `${labels.map((label) => `[^${label}]`).join("\n\n")}\n\n`;
+  const paragraphs = parse(probe + markdown.replace(/^\uFEFF/, ""), { windowsPaths: true })
+    .children.filter((child) => isElement(child, "p"))
+    .slice(0, labels.length);
+  return labels.filter((_, index) => {
+    const paragraph = paragraphs[index];
+    return (
+      paragraph !== undefined &&
+      footnoteRefAnchor(paragraph)?.properties.dataFootnoteRef !== undefined
+    );
+  });
+}
+
+/** The labels `markdown` cites, in order and once per citation, when `labels` are defined. */
+export function markdownFootnoteCitations(markdown: string, labels: readonly string[]): string[] {
+  if (labels.length === 0 || !markdown.includes("[^")) return [];
+  const stubs = labels.map((label, index) => `[^${label}]: ${index}`).join("\n");
+  const tree = parse(`${stubs}\n\n<!-- -->\n\n${markdown}`, { windowsPaths: true });
+  const numbers: string[] = [];
+  const labelByNumber = new Map<string, string>();
+  const visit = (node: Root | Element) => {
+    for (const child of node.children) {
+      if (child.type !== "element") continue;
+      const id = typeof child.properties.id === "string" ? child.properties.id : "";
+      if (child.tagName === "a" && child.properties.dataFootnoteRef !== undefined) {
+        numbers.push(String(child.properties.href).replace(/^#fn-/, ""));
+      } else if (child.tagName === "li" && id.startsWith("fn-")) {
+        const text = child.children.find((item) => isElement(item, "p"))?.children[0];
+        const label = text?.type === "text" ? labels[Number(text.value.trim())] : undefined;
+        if (label !== undefined) labelByNumber.set(id.slice(3), label);
+      } else visit(child);
+    }
+  };
+  visit(tree);
+  return numbers.flatMap((number) => labelByNumber.get(number) ?? []);
 }
 
 /**

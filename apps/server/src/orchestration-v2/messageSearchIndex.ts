@@ -1,6 +1,9 @@
-import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
+import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
+import { visitMarkdownLines } from "@t3tools/shared/markdownLines";
+import { markdownLinkDestinationScanner } from "@t3tools/shared/markdownLinks";
 import { CJK_LETTERS, INDEX_DROPPED_ACCENTS } from "@t3tools/shared/paletteSearch";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -18,6 +21,20 @@ export const nonPlaceholderMessageCondition = (sql: SqlClient.SqlClient, row = "
     ELSE json_extract(${row}.payload_json, '$.text')
   END COLLATE BINARY <> '${ATTACHMENT_ONLY_BOOTSTRAP_PROMPT.replaceAll("'", "''")}'
 `);
+
+// The threads searchableThreadCondition leaves out. The triggers compare a row before and after an
+// update, so every term is true or false, never NULL.
+const excludedThreadSql = (alias: string) => `(
+  ${alias}.deleted_at IS NOT NULL
+  OR ${alias}.archived_at IS NOT NULL
+  OR (
+    json_valid(${alias}.payload_json) IS 1
+    AND (
+      json_extract(${alias}.payload_json, '$.lineage.relationshipToParent') IS 'subagent'
+      OR json_extract(${alias}.payload_json, '$.lineage.sideChat') IS 1
+    )
+  )
+)`;
 
 /**
  * Threads thread search lists: not archived, deleted, subagent or side chat. The lineage terms
@@ -58,6 +75,28 @@ export const indexedMessageCondition = (sql: SqlClient.SqlClient, row = "message
   AND ${nonPlaceholderMessageCondition(sql, row)}
 `;
 
+/**
+ * indexedMessageCondition that also leaves out the threads search never lists, once the triggers
+ * that put such a thread back exist. An older build can go on using a database without them after
+ * `t3 doctor` rebuilt it, so its index keeps archived threads.
+ */
+const indexedNow = Effect.fn("MessageSearchIndex.indexedNow")(function* (sql: SqlClient.SqlClient) {
+  const triggers = yield* sql`
+    SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name IN (
+      'orchestration_v2_message_search_thread_include',
+      'orchestration_v2_message_cjk_search_thread_include'
+    )
+  `;
+  return (row = "messages") =>
+    triggers.length === 0
+      ? indexedMessageCondition(sql, row)
+      : sql`${indexedMessageCondition(sql, row)} AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_threads AS excluded_threads
+          WHERE excluded_threads.thread_id = ${sql.literal(`${row}.thread_id`)}
+            AND ${sql.literal(excludedThreadSql("excluded_threads"))}
+        )`;
+});
+
 // Curly apostrophes straight, as search folds a query, since iOS keyboards
 // type "’" and others type "'".
 const foldApostrophes = (text: string) => `replace(replace(${text}, '’', ''''), '‘', '''')`;
@@ -66,21 +105,211 @@ const readableText = (row: string) =>
   `COALESCE(${row}.search_text, json_extract(${row}.payload_json, '$.text'))`;
 
 // A file mention stores `__init__.py` as `[\_\_init\_\_.py](...)`; the index
-// holds the label as it reads, so search can find the name as typed.
-const LINK_LABEL = /(!?\[)([^\]\n]*)(\]\([^)\s]*\))/g;
+// holds the label as it reads, so search can find the name as typed. As CommonMark allows, a label
+// may hold balanced brackets or nested images, an address balanced or escaped parentheses, or spaces
+// inside <...> (as file citations and image embeds write it), and either address may carry a "title".
+const ESCAPE = /\\([!-/:-@[-`{-~])|&#9([13]);/y;
+const DRIVE_PATH = /(?<!\w)[A-Za-z]:[\\/]\S*/y;
+
+const indexLineBackticks = (text: string, start: number, limit: number) => {
+  const runs = new Map<number, number[]>();
+  let j = start;
+  while (j < limit) {
+    j = text.indexOf("`", j);
+    if (j === -1 || j >= limit) break;
+    let end = j + 1;
+    while (end < limit && text[end] === "`") end += 1;
+    const len = end - j;
+    const list = runs.get(len);
+    if (list) list.push(j);
+    else runs.set(len, [j]);
+    j = end;
+  }
+  return runs;
+};
+
+const decodeSearchText = (base: string) => {
+  if (
+    !base.includes("\\") &&
+    !base.includes("&#9") &&
+    (!base.includes("[") || !base.includes("]("))
+  ) {
+    return { plain: base, stored: null };
+  }
+
+  // Quoted passages and comments are plain text, even when they contain Markdown escapes.
+  const literals = new Map<number, { end: number; replacement?: string }>();
+  for (const { start, end, citation } of collectAssistantCitations(base)) {
+    const comment = citation.comment === undefined ? "" : `\nComment: ${citation.comment}`;
+    literals.set(start, { end, replacement: citation.text + comment });
+  }
+  if (/ {4}|\t|```|~~~/.test(base)) {
+    visitMarkdownLines(base.replace(/\r(?!\n)/g, "\n"), (line, start, code) => {
+      if (code) literals.set(start, { end: start + line.length });
+    });
+  }
+
+  // Scan raw Markdown for delimiters. Decode only the prose we emit so escapes in
+  // code stay literal and decoded brackets never become link syntax.
+  const tokens: string[] = [];
+  const stack: Array<{ open: "[" | "!["; tokenIndex: number; active: boolean }> = [];
+  const activeLinks: Array<{ active: boolean }> = [];
+  const backtickCursors = new Map<number, number>();
+  let lineBackticks: Map<number, number[]> | null = null;
+  let scanDestination: ReturnType<typeof markdownLinkDestinationScanner> | undefined;
+  let nextLf = -2;
+  let nextCr = -2;
+  let changed = false;
+  let driveEnd = 0;
+  let sliceStart = 0;
+
+  const flushRaw = (end: number) => {
+    if (end > sliceStart) tokens.push(base.slice(sliceStart, end));
+  };
+
+  const currentLineEnd = (from: number) => {
+    if (nextLf === -2 || (nextLf !== -1 && nextLf < from)) {
+      nextLf = base.indexOf("\n", from);
+    }
+    if (nextCr === -2 || (nextCr !== -1 && nextCr < from)) {
+      nextCr = base.indexOf("\r", from);
+    }
+    if (nextLf === -1) return nextCr === -1 ? base.length : nextCr;
+    return nextCr === -1 || nextLf < nextCr ? nextLf : nextCr;
+  };
+
+  for (let i = 0; i < base.length;) {
+    const ch = base[i]!;
+    const literal = literals.get(i);
+    if (literal) {
+      if (literal.replacement !== undefined) {
+        flushRaw(i);
+        tokens.push(literal.replacement);
+        changed = true;
+        sliceStart = literal.end;
+      }
+      i = literal.end;
+      continue;
+    }
+    // Keep drive paths intact across brackets, as in C:\logs[old]\.t3.
+    if (ch === ":" && i > 0 && i >= driveEnd) {
+      DRIVE_PATH.lastIndex = i - 1;
+      if (DRIVE_PATH.test(base)) driveEnd = DRIVE_PATH.lastIndex;
+    }
+    if ((ch === "\\" && i >= driveEnd) || ch === "&") {
+      ESCAPE.lastIndex = i;
+      const escape = ESCAPE.exec(base);
+      if (escape) {
+        flushRaw(i);
+        tokens.push(escape[1] ?? (escape[2] === "1" ? "[" : "]"));
+        changed = true;
+        i = ESCAPE.lastIndex;
+        sliceStart = i;
+        continue;
+      }
+    }
+    if (ch === "\n" || ch === "\r") {
+      stack.length = 0;
+      activeLinks.length = 0;
+      lineBackticks = null;
+      backtickCursors.clear();
+      i += 1;
+      continue;
+    }
+    if (ch === "`") {
+      let openEnd = i + 1;
+      while (openEnd < base.length && base[openEnd] === "`") openEnd += 1;
+      const ticks = openEnd - i;
+      if (lineBackticks === null) {
+        lineBackticks = indexLineBackticks(base, openEnd, currentLineEnd(openEnd));
+      }
+      const positions = lineBackticks.get(ticks);
+      let closeStart = -1;
+      if (positions !== undefined) {
+        let cursor = backtickCursors.get(ticks) ?? 0;
+        while (cursor < positions.length && positions[cursor]! < openEnd) cursor += 1;
+        if (cursor < positions.length) {
+          closeStart = positions[cursor]!;
+          cursor += 1;
+        }
+        backtickCursors.set(ticks, cursor);
+      }
+      if (closeStart !== -1) {
+        const closeEnd = closeStart + ticks;
+        flushRaw(i);
+        tokens.push(base.slice(i, closeEnd));
+        i = closeEnd;
+        sliceStart = i;
+        continue;
+      }
+      i = openEnd;
+      continue;
+    }
+    if (ch === "[" || (ch === "!" && base[i + 1] === "[")) {
+      const open = ch === "[" ? "[" : "![";
+      flushRaw(i);
+      const frame: { open: "[" | "!["; tokenIndex: number; active: boolean } = {
+        open,
+        tokenIndex: tokens.length,
+        active: true,
+      };
+      stack.push(frame);
+      if (open === "[") activeLinks.push(frame);
+      tokens.push(open);
+      i += open.length;
+      sliceStart = i;
+      continue;
+    }
+    if (ch === "]" && stack.length > 0) {
+      flushRaw(i);
+      const frame = stack.pop()!;
+      if (frame.open === "[" && frame.active) activeLinks.pop();
+      const destination =
+        frame.active && base[i + 1] === "("
+          ? (scanDestination ??= markdownLinkDestinationScanner(base))(i + 1)
+          : null;
+      if (
+        destination !== null &&
+        destination.end <= currentLineEnd(i + 1) &&
+        (base[destination.hrefStart] !== "<" ||
+          base.slice(destination.hrefStart, destination.hrefEnd) === "<>")
+      ) {
+        tokens[frame.tokenIndex] = "";
+        if (frame.open === "[") {
+          for (const ancestor of activeLinks) ancestor.active = false;
+          activeLinks.length = 0;
+        }
+        i = destination.end;
+        sliceStart = i;
+        continue;
+      }
+      tokens.push("]");
+      i += 1;
+      sliceStart = i;
+      continue;
+    }
+    i += 1;
+  }
+
+  flushRaw(base.length);
+  const plain = tokens.join("");
+  return { plain, stored: changed ? plain : null };
+};
 
 /**
  * What search_text holds for a message: its text as it reads, a quote's
  * percent-encoded link replaced by its words and comment. NULL when that is
  * the stored text, so most messages store nothing extra.
  */
-export const readableSearchText = (text: string) => {
-  const readable = assistantCitationsToPlainText(text).replace(
-    LINK_LABEL,
-    (_link, open: string, label: string, close: string) =>
-      open + label.replace(/\\([*_])/g, "$1") + close,
-  );
-  return readable === text ? null : readable;
+export const readableSearchText = (text: string) => decodeSearchText(text).stored;
+
+/** A message's text as it reads, for thread search. */
+export const plainSearchText = (text: string) => decodeSearchText(text).plain;
+
+/** The search columns a settled message stores. Writes and the refresh of older messages share it. */
+export const messageSearchColumns = (text: string) => {
+  const searchText = readableSearchText(text);
+  return { searchText, cjkBigrams: cjkSearchPairs(searchText ?? text) };
 };
 
 /** What the index stores for a message, so a scan matches the folded query as the index does. */
@@ -141,7 +370,7 @@ export const isCjkWord = (token: string) => CJK_WORD.test(token);
  * none. Trigrams cannot find a two-character word, which is a common one in these scripts, so
  * the pair index holds these instead. Queries are NFC, so the text is read that way too.
  */
-export const cjkSearchPairs = (text: string): string | null => {
+const cjkSearchPairs = (text: string): string | null => {
   if (!MAY_HOLD_CJK.test(text)) return null;
   const seen = new Set<number>();
   const pairs: string[] = [];
@@ -161,10 +390,11 @@ export const cjkSearchPairs = (text: string): string | null => {
 export const createMessageSearchTriggers = Effect.fn("MessageSearchIndex.createTriggers")(
   function* (sql: SqlClient.SqlClient) {
     const text = yield* indexedText(sql);
+    const indexed = yield* indexedNow(sql);
     yield* sql`
       CREATE TRIGGER orchestration_v2_message_search_insert
       AFTER INSERT ON orchestration_v2_projection_messages
-      WHEN ${indexedMessageCondition(sql, "new")}
+      WHEN ${indexed("new")}
       BEGIN
         INSERT INTO orchestration_v2_message_search (rowid, text)
         SELECT new.rowid, ${text("new")}
@@ -191,7 +421,7 @@ export const createMessageSearchTriggers = Effect.fn("MessageSearchIndex.createT
         DELETE FROM orchestration_v2_message_search WHERE rowid = old.rowid AND old.streaming = 0;
         INSERT INTO orchestration_v2_message_search (rowid, text)
         SELECT new.rowid, ${text("new")}
-        WHERE ${indexedMessageCondition(sql, "new")}
+        WHERE ${indexed("new")}
           AND json_extract(new.payload_json, '$.text') IS NOT NULL;
       END
     `;
@@ -206,6 +436,66 @@ export const createMessageSearchTriggers = Effect.fn("MessageSearchIndex.createT
   },
 );
 
+/**
+ * Takes a thread's messages out of the indexes when search stops listing it, and puts them back
+ * when it lists it again. Only migration 178 creates these: migration 159 takes a thread trigger
+ * as the mark of a database upstream wrote.
+ */
+export const recreateMessageSearchThreadTriggers = Effect.fn(
+  "MessageSearchIndex.recreateThreadTriggers",
+)(function* (sql: SqlClient.SqlClient) {
+  const text = yield* indexedText(sql);
+  for (const [index, stored, isStored] of [
+    [
+      "orchestration_v2_message_search",
+      text("messages"),
+      sql.literal("json_extract(messages.payload_json, '$.text') IS NOT NULL"),
+    ],
+    [
+      "orchestration_v2_message_cjk_search",
+      sql.literal("messages.cjk_bigrams"),
+      sql.literal("messages.cjk_bigrams IS NOT NULL"),
+    ],
+  ] as const) {
+    yield* sql`DROP TRIGGER IF EXISTS main.${sql.literal(`${index}_thread_exclude`)}`;
+    yield* sql`DROP TRIGGER IF EXISTS main.${sql.literal(`${index}_thread_include`)}`;
+    if (!(yield* hasTable(sql, index))) continue;
+    const table = sql.literal(index);
+    const before = sql.literal(excludedThreadSql("old"));
+    const after = sql.literal(excludedThreadSql("new"));
+    // Naming the columns keeps a touch of updated_at alone from running the conditions.
+    yield* sql`
+      CREATE TRIGGER ${sql.literal(`${index}_thread_exclude`)}
+      AFTER UPDATE OF deleted_at, archived_at, payload_json ON orchestration_v2_projection_threads
+      WHEN ${after} AND NOT ${before}
+      BEGIN
+        DELETE FROM ${table} WHERE rowid IN (
+          SELECT messages.rowid FROM orchestration_v2_projection_messages AS messages
+          WHERE messages.thread_id = new.thread_id AND messages.streaming = 0
+        );
+      END
+    `;
+    // A message search never took out, as in a database from before migration 178, is still indexed.
+    yield* sql`
+      CREATE TRIGGER ${sql.literal(`${index}_thread_include`)}
+      AFTER UPDATE OF deleted_at, archived_at, payload_json ON orchestration_v2_projection_threads
+      WHEN ${before} AND NOT ${after}
+      BEGIN
+        DELETE FROM ${table} WHERE rowid IN (
+          SELECT messages.rowid FROM orchestration_v2_projection_messages AS messages
+          WHERE messages.thread_id = new.thread_id AND messages.streaming = 0
+        );
+        INSERT INTO ${table} (rowid, text)
+        SELECT messages.rowid, ${stored}
+        FROM orchestration_v2_projection_messages AS messages
+        WHERE messages.thread_id = new.thread_id
+          AND ${isStored}
+          AND ${indexedMessageCondition(sql)};
+      END
+    `;
+  }
+});
+
 const hasTable = (sql: SqlClient.SqlClient, name: string) =>
   sql`SELECT 1 FROM sqlite_master WHERE name = ${name}`.pipe(Effect.map((rows) => rows.length > 0));
 
@@ -216,13 +506,14 @@ const hasTable = (sql: SqlClient.SqlClient, name: string) =>
 const createMessageCjkSearchTriggers = Effect.fn("MessageSearchIndex.createCjkTriggers")(function* (
   sql: SqlClient.SqlClient,
 ) {
+  const indexed = yield* indexedNow(sql);
   yield* sql`DROP TRIGGER IF EXISTS main.orchestration_v2_message_cjk_search_insert`;
   yield* sql`DROP TRIGGER IF EXISTS main.orchestration_v2_message_cjk_search_update`;
   yield* sql`DROP TRIGGER IF EXISTS main.orchestration_v2_message_cjk_search_delete`;
   yield* sql`
       CREATE TRIGGER orchestration_v2_message_cjk_search_insert
       AFTER INSERT ON orchestration_v2_projection_messages
-      WHEN new.cjk_bigrams IS NOT NULL AND ${indexedMessageCondition(sql, "new")}
+      WHEN new.cjk_bigrams IS NOT NULL AND ${indexed("new")}
       BEGIN
         INSERT INTO orchestration_v2_message_cjk_search (rowid, text)
         VALUES (new.rowid, new.cjk_bigrams);
@@ -245,7 +536,7 @@ const createMessageCjkSearchTriggers = Effect.fn("MessageSearchIndex.createCjkTr
         WHERE rowid = old.rowid AND old.cjk_bigrams IS NOT NULL;
         INSERT INTO orchestration_v2_message_cjk_search (rowid, text)
         SELECT new.rowid, new.cjk_bigrams
-        WHERE new.cjk_bigrams IS NOT NULL AND ${indexedMessageCondition(sql, "new")};
+        WHERE new.cjk_bigrams IS NOT NULL AND ${indexed("new")};
       END
     `;
   yield* sql`
@@ -291,6 +582,7 @@ export const fillMessageCjkSearch = Effect.fn("MessageSearchIndex.fillCjk")(func
   yield* sql`DROP TRIGGER IF EXISTS main.orchestration_v2_message_search_update`;
   yield* sql`DROP TRIGGER IF EXISTS main.orchestration_v2_message_cjk_search_update`;
 
+  const indexed = yield* indexedNow(sql);
   const pageSize = 500;
   // Read in table order. A text cursor preserves all 64 bits of SQLite's rowid.
   let afterRowid: string | undefined;
@@ -345,9 +637,143 @@ export const fillMessageCjkSearch = Effect.fn("MessageSearchIndex.fillCjk")(func
     SELECT messages.rowid, messages.cjk_bigrams
     FROM orchestration_v2_projection_messages AS messages
     WHERE messages.cjk_bigrams IS NOT NULL
-      AND ${indexedMessageCondition(sql)}
+      AND ${indexed()}
   `;
   yield* recreateMessageSearchTriggers(sql);
+});
+
+// The messages whose stored search text may predate this build: rowids through last_sequence. The
+// refresh works down from the newest, so this one number is its progress. No row: all are current.
+const REFRESH_PENDING = "message-search-refresh-through";
+
+/** The highest message rowid whose stored search text may be out of date, or 0. */
+export const pendingMessageSearchRefresh = (sql: SqlClient.SqlClient) =>
+  sql<{ readonly through: number }>`
+    SELECT last_sequence AS through FROM orchestration_v2_projection_metadata
+    WHERE projection_name = ${REFRESH_PENDING}
+  `.pipe(Effect.map((rows) => rows[0]?.through ?? 0));
+
+const setPendingMessageSearchRefresh = (sql: SqlClient.SqlClient, through: number) =>
+  through <= 0
+    ? sql`DELETE FROM orchestration_v2_projection_metadata WHERE projection_name = ${REFRESH_PENDING}`
+    : sql`
+        INSERT INTO orchestration_v2_projection_metadata (
+          projection_name, schema_version, last_sequence, updated_at
+        ) VALUES (${REFRESH_PENDING}, 2, ${through}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        ON CONFLICT(projection_name) DO UPDATE SET
+          last_sequence = excluded.last_sequence,
+          updated_at = excluded.updated_at
+      `;
+
+/** Has every message stored so far read again by the refresh, which search does not wait for. */
+export const requestMessageSearchRefresh = Effect.fn("MessageSearchIndex.requestRefresh")(
+  function* (sql: SqlClient.SqlClient) {
+    const [newest] = yield* sql<{ readonly rowid: number | null }>`
+      SELECT max(rowid) AS rowid FROM orchestration_v2_projection_messages
+    `;
+    yield* setPendingMessageSearchRefresh(sql, newest?.rowid ?? 0);
+  },
+);
+
+// Bounds how long one page holds the writer: each changed message is indexed again.
+const REFRESH_PAGE_MESSAGES = 100;
+const REFRESH_PAGE_BYTES = 1_000_000;
+
+/**
+ * Brings one page of older messages, the newest first, to what messageSearchColumns stores today
+ * and takes the messages of threads search never lists out of the indexes. Progress commits with
+ * the page, so a stopped refresh continues where it was. False once nothing is left.
+ */
+export const refreshMessageSearchPage = Effect.fn("MessageSearchIndex.refreshPage")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  const page = yield* Effect.gen(function* () {
+    const through = yield* pendingMessageSearchRefresh(sql);
+    if (through === 0) return null;
+    // octet_length reads a row's size without its text.
+    const sizes = yield* sql<{ readonly rowid: number; readonly bytes: number }>`
+      SELECT rowid, octet_length(payload_json) AS bytes
+      FROM orchestration_v2_projection_messages
+      WHERE rowid <= ${through} ORDER BY rowid DESC LIMIT ${REFRESH_PAGE_MESSAGES}
+    `;
+    let from = sizes.length < REFRESH_PAGE_MESSAGES ? 0 : sizes.at(-1)!.rowid;
+    let bytes = 0;
+    for (const [index, size] of sizes.entries()) {
+      bytes += size.bytes;
+      // A message past the limit on its own still makes a page.
+      if (index > 0 && bytes > REFRESH_PAGE_BYTES) {
+        from = sizes[index - 1]!.rowid;
+        break;
+      }
+    }
+    // Only these marks, which JSON keeps as they are, make a text read differently. The rest is
+    // skipped without parsing its JSON, unless it stores a search text to clear.
+    const rows = yield* sql<{
+      readonly rowid: number;
+      readonly payload_json: string;
+      readonly text: string;
+      readonly search_text: string | null;
+      readonly cjk_bigrams: string | null;
+    }>`
+      SELECT rowid, payload_json, json_extract(payload_json, '$.text') AS text, search_text,
+             cjk_bigrams
+      FROM orchestration_v2_projection_messages
+      WHERE rowid BETWEEN ${from} AND ${through}
+        AND streaming = 0
+        AND (
+          search_text IS NOT NULL
+          OR instr(payload_json, '](') > 0
+          OR instr(payload_json, ${"\\\\"}) > 0
+          OR instr(payload_json, '&#9') > 0
+        )
+        AND json_valid(payload_json)
+        AND json_type(payload_json, '$.text') = 'text'
+    `;
+    return { through, from, rows };
+  }).pipe(sql.withTransaction, NodeSqliteClient.readOnly);
+  if (page === null) return false;
+
+  const changed = page.rows.flatMap((row) => {
+    const next = messageSearchColumns(row.text);
+    return next.searchText === row.search_text && next.cjkBigrams === row.cjk_bigrams
+      ? []
+      : [{ ...row, ...next }];
+  });
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      // A repair that renumbered the messages since the read starts the refresh over.
+      if ((yield* pendingMessageSearchRefresh(sql)) !== page.through) return;
+      for (const row of changed) {
+        // The update triggers index the message again. One rewritten since the read is current.
+        // SQLite reads both texts: an unpaired surrogate would not survive a trip through here.
+        yield* sql`
+          UPDATE orchestration_v2_projection_messages
+          SET search_text = ${row.searchText}, cjk_bigrams = ${row.cjkBigrams}
+          WHERE rowid = ${row.rowid}
+            AND streaming = 0
+            AND json_extract(payload_json, '$.text') = json_extract(${row.payload_json}, '$.text')
+        `;
+      }
+      for (const index of [
+        "orchestration_v2_message_search",
+        "orchestration_v2_message_cjk_search",
+      ]) {
+        if (!(yield* hasTable(sql, index))) continue;
+        yield* sql`
+          DELETE FROM ${sql.literal(index)} WHERE rowid IN (
+            SELECT messages.rowid
+            FROM orchestration_v2_projection_messages AS messages
+            CROSS JOIN orchestration_v2_projection_threads AS threads
+              ON threads.thread_id = messages.thread_id
+            WHERE messages.rowid BETWEEN ${page.from} AND ${page.through}
+              AND ${sql.literal(excludedThreadSql("threads"))}
+          )
+        `;
+      }
+      yield* setPendingMessageSearchRefresh(sql, page.from - 1);
+    }),
+  );
+  return page.from > 1;
 });
 
 /**
@@ -363,6 +789,7 @@ export const rebuildMessageSearch = Effect.fn("MessageSearchIndex.rebuild")(func
     ? yield* indexedText(sql)
     : null;
   const hasCjkIndex = yield* hasTable(sql, "orchestration_v2_message_cjk_search");
+  const indexed = yield* indexedNow(sql);
   // One transaction: an interrupt between clear and refill would leave an
   // empty index that nothing repairs, since search only checks the table exists.
   yield* sql.withTransaction(
@@ -376,11 +803,18 @@ export const rebuildMessageSearch = Effect.fn("MessageSearchIndex.rebuild")(func
           INSERT INTO orchestration_v2_message_search (rowid, text)
           SELECT messages.rowid, ${text("messages")}
           FROM orchestration_v2_projection_messages AS messages
-          WHERE ${indexedMessageCondition(sql)}
+          WHERE ${indexed()}
             AND json_extract(messages.payload_json, '$.text') IS NOT NULL
         `;
       }
       if (hasCjkIndex) yield* fillMessageCjkSearch(sql);
+      // The copy or VACUUM behind this rebuild may have renumbered the messages still to refresh.
+      if (
+        (yield* hasTable(sql, "orchestration_v2_projection_metadata")) &&
+        (yield* pendingMessageSearchRefresh(sql)) > 0
+      ) {
+        yield* requestMessageSearchRefresh(sql);
+      }
     }),
   );
 });

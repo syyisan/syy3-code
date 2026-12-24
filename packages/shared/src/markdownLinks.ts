@@ -1,3 +1,8 @@
+// Registers `inlineMath` in mdast for packages that never import remark-math themselves.
+/// <reference types="remark-math" />
+import type { ElementContent } from "hast";
+import type { PhrasingContent } from "mdast";
+import { decodeString } from "micromark-util-decode-string";
 import type { mediaKindFromPath } from "./mediaPreview.ts";
 import {
   isHostPath,
@@ -412,6 +417,32 @@ export function isMarkdownFileLinkLabel(label: string, href: string): boolean {
   return destinationPath === labelPath || destinationPath.endsWith(`/${labelPath}`);
 }
 
+/** Only a label that names its file takes precedence over math inside it, as in `$org-$repo.ts`. */
+export function literalFileLinkLabel(
+  source: string,
+  href: string,
+  children: ReadonlyArray<PhrasingContent | ElementContent>,
+): string | null {
+  if (!href.includes("$") && !href.includes("%24")) return null;
+  let label = "";
+  let hasMath = false;
+  for (const child of children) {
+    if (child.type === "text") {
+      label += child.value;
+      continue;
+    }
+    if (child.type !== "inlineMath" && !(child.type === "element" && child.tagName === "svg")) {
+      return null;
+    }
+    const start = child.position?.start.offset;
+    const end = child.position?.end.offset;
+    if (start === undefined || end === undefined || source[start] !== "$") return null;
+    label += decodeString(source.slice(start, end));
+    hasMath = true;
+  }
+  return hasMath && isMarkdownFileLinkLabel(label, href) ? label : null;
+}
+
 export function isRelativeFilePath(path: string): boolean {
   return (
     RELATIVE_PATH_PREFIX_PATTERN.test(path) ||
@@ -540,7 +571,9 @@ function markdownRunEndFinder(markdown: string, delimiter: RegExp) {
     if (start >= runStart && start <= runEnd) return runEnd;
     delimiter.lastIndex = start;
     runStart = start;
-    runEnd = delimiter.exec(markdown)?.index ?? markdown.length;
+    let match = delimiter.exec(markdown);
+    while (match?.[0].length === 2 && match[0][0] === "\\") match = delimiter.exec(markdown);
+    runEnd = match?.index ?? markdown.length;
     return runEnd;
   };
 }
@@ -548,16 +581,20 @@ function markdownRunEndFinder(markdown: string, delimiter: RegExp) {
 function markdownLinkTailScanner(markdown: string) {
   // A blank line ends the paragraph, so no part of a link's tail runs past one.
   const whitespaceEnd = markdownRunEndFinder(markdown, /[^ \t\r\n\f\v]|\n[ \t\r]*\n/g);
-  const doubleQuoteEnd = markdownRunEndFinder(markdown, /"|\n[ \t\r]*\n/g);
-  const singleQuoteEnd = markdownRunEndFinder(markdown, /'|\n[ \t\r]*\n/g);
+  // Escape pairs (`\"`, `\\`) match so the finder can skip them.
+  const doubleQuoteEnd = markdownRunEndFinder(markdown, /\\[\\"]|"|\n[ \t\r]*\n/g);
+  const singleQuoteEnd = markdownRunEndFinder(markdown, /\\[\\']|'|\n[ \t\r]*\n/g);
+  const parenthesisEnd = markdownRunEndFinder(markdown, /\\[\\()]|[()]|\n[ \t\r]*\n/g);
   const titleWhitespaceEnd = markdownRunEndFinder(markdown, /[^ \t\r\n\f\v]|\n[ \t\r]*\n/g);
   return (start: number) => {
     const end = whitespaceEnd(start);
     const quote = markdown[end];
     if (quote === ")") return end + 1;
-    if (end === start || (quote !== '"' && quote !== "'")) return null;
-    const quoteEnd = (quote === '"' ? doubleQuoteEnd : singleQuoteEnd)(end + 1);
-    if (markdown[quoteEnd] !== quote) return null;
+    if (end === start || (quote !== '"' && quote !== "'" && quote !== "(")) return null;
+    const titleEnd =
+      quote === '"' ? doubleQuoteEnd : quote === "'" ? singleQuoteEnd : parenthesisEnd;
+    const quoteEnd = titleEnd(end + 1);
+    if (markdown[quoteEnd] !== (quote === "(" ? ")" : quote)) return null;
     const close = titleWhitespaceEnd(quoteEnd + 1);
     return markdown[close] === ")" ? close + 1 : null;
   };
@@ -568,7 +605,8 @@ function markdownLinkTailScanner(markdown: string) {
 const MAX_BARE_DESTINATION_PAREN_DEPTH = 32;
 
 function bareMarkdownLinkDestinationEnd(markdown: string, start: number): number | null {
-  const delimiter = /[ \t\r\n\f\v()\\]/g;
+  // Destinations end at ASCII spaces and controls but not NUL, which micromark reads as U+FFFD.
+  const delimiter = /[\x01-\x20\x7f()\\]/g;
   delimiter.lastIndex = start;
   let depth = 0;
   while (true) {
@@ -588,8 +626,8 @@ function bareMarkdownLinkDestinationEnd(markdown: string, start: number): number
 }
 
 export function markdownLinkDestinationScanner(markdown: string) {
-  const whitespaceEnd = markdownRunEndFinder(markdown, /[^ \t\r\n\f\v]/g);
-  const angleEnd = markdownRunEndFinder(markdown, /[>\n]/g);
+  const whitespaceEnd = markdownRunEndFinder(markdown, /[^ \t\r\n\f\v]|\n[ \t\r]*\n/g);
+  const angleEnd = markdownRunEndFinder(markdown, /\\[\\<>]|[<>\r\n]/g);
   // Separate caches keep scans moving forward when angle destinations fall back to bare ones.
   const angleTail = markdownLinkTailScanner(markdown);
   const bareTail = markdownLinkTailScanner(markdown);
