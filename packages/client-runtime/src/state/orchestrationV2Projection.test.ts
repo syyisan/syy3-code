@@ -20,7 +20,10 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
+import {
+  applyOrchestrationV2ProjectionEvent,
+  restoreCachedProjectionVisibility,
+} from "./orchestrationV2Projection.ts";
 
 const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
 const threadId = ThreadId.make("thread-reducer");
@@ -500,6 +503,50 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
     });
   });
 
+  it("restores a cache of queued messages without searching the timeline for each one", () => {
+    const messages = Array.from({ length: 200 }, (_, index) => ({
+      id: TurnItemId.make(`queued-${index}`),
+      threadId,
+      runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: index,
+      status: "completed" as const,
+      title: null,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      type: "user_message" as const,
+      messageId: MessageId.make(`queued-${index}`),
+      inputIntent: "queued_turn" as const,
+      text: "queued",
+      attachments: [],
+      createdBy: "user" as const,
+      creationSource: "web" as const,
+    })) satisfies ReadonlyArray<OrchestrationV2TurnItem>;
+    let reads = 0;
+    const projection: OrchestrationV2ThreadProjection = {
+      ...emptyProjection,
+      runs: [run],
+      turnItems: messages,
+      visibleTurnItems: messages.map((item, position) => ({
+        position,
+        visibility: "local",
+        sourceThreadId: threadId,
+        get sourceItemId() {
+          reads += 1;
+          return item.id;
+        },
+        item,
+      })),
+    };
+    expect(restoreCachedProjectionVisibility(projection)).toBe(projection);
+    expect(reads).toBeLessThanOrEqual(messages.length * 2);
+  });
+
   it("hides a steer that fell back to the queue until its run starts", () => {
     const queuedRunId = RunId.make("run-requeued-steer");
     const queuedRun = {
@@ -580,6 +627,23 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
     });
     expect(visibleIds(apply(requeued, [dispatchedSteer, starting]))).toEqual([steer.id, reply.id]);
     expect(visibleIds(apply(requeued, [starting, dispatchedSteer]))).toEqual([steer.id, reply.id]);
+    const delivered = apply(requeued, [dispatchedSteer, starting])!;
+    expect(restoreCachedProjectionVisibility(delivered)).toBe(delivered);
+    const stale = {
+      ...delivered,
+      visibleTurnItems: [
+        { ...delivered.visibleTurnItems[0]!, item: { ...steer, text: "old draft" } },
+        delivered.visibleTurnItems[1]!,
+      ],
+    };
+    expect(restoreCachedProjectionVisibility(stale)).toEqual(delivered);
+    expect(
+      restoreCachedProjectionVisibility({
+        ...delivered,
+        visibleTurnItems: requeued!.visibleTurnItems,
+      }),
+    ).toEqual(delivered);
+    expect(restoreCachedProjectionVisibility(requeued!)).toBe(requeued);
     const cancelled = event("run.updated", { ...queuedRun, status: "cancelled" });
     expect(visibleIds(apply(requeued, [cancelled]))).toEqual([reply.id]);
 
