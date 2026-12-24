@@ -8,7 +8,10 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type { Atom } from "effect/reactivity";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
-import { getEnvironmentSpeechModels } from "@t3tools/client-runtime/voice-input";
+import {
+  getEnvironmentSpeechModels,
+  VoiceTranscriptionError,
+} from "@t3tools/client-runtime/voice-input";
 import {
   DEFAULT_CLIENT_SETTINGS,
   DEFAULT_SERVER_SETTINGS,
@@ -1196,6 +1199,30 @@ it.each([
   await act(() => mocks.voice.start());
   await screen.rerender(view("thread-b"));
   expect(screen.getByText(time, { exact: true }).query()).not.toBeNull();
+});
+
+it.each([
+  ["inference failed", () => new Error("inference failed")],
+  [
+    "the environment explained why",
+    () => new VoiceTranscriptionError({ code: "transcription-failed", message: "Rate limited" }),
+  ],
+])("offers to transcribe the kept recording again when %s", async (_name, failure) => {
+  setup({ destination: "env-a" });
+  mocks.transcripts = [failure()];
+  const view = (ownerKey: string) => (
+    <>
+      <Probe ownerKey={ownerKey} persistent />
+      <GlobalVoiceInputIndicator />
+    </>
+  );
+  await using screen = await render(view("thread-a"));
+  await act(() => mocks.voice.start());
+  await screen.rerender(view("thread-b"));
+  await screen.getByRole("button", { name: "Finish voice input" }).click();
+  await screen.getByRole("button", { name: "Retry transcription" }).click();
+  await vi.waitFor(() => expect(mocks.storedDraft).toBe("dictated"));
+  expect(mocks.microphoneRequests).toEqual(["env-a"]);
 });
 
 it("reports a refused transcript and drops the send queued behind it", async () => {

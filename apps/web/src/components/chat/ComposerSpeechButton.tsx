@@ -172,6 +172,7 @@ export function ComposerSpeechRecordingPill(props: {
         error={props.state.error}
         errorAction={props.state.errorAction}
         errorCode={props.state.errorCode}
+        recordingKept={props.state.recordingKept}
         disabled={props.disabled ?? false}
         cancelShortcutLabel={props.cancelShortcutLabel ?? null}
         onRetry={props.onStart}

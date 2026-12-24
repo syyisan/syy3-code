@@ -62,6 +62,8 @@ export type VoiceInputState = {
   readonly error: string | null;
   readonly errorAction: "retry" | "settings" | null;
   readonly errorCode?: VoiceInputErrorCode;
+  /** The next start transcribes the kept recording instead of recording again. */
+  readonly recordingKept?: true;
 };
 
 type VoiceInputFailure = { readonly message: string; readonly code?: VoiceInputErrorCode };
@@ -650,7 +652,7 @@ export class VoiceInputController {
               transcription,
             };
           }
-          this.setFailure(transcriptionFailure(error, this.resolve), "retry");
+          this.setTranscriptionError(error);
         }
         return;
       }
@@ -815,6 +817,17 @@ export class VoiceInputController {
         ? { phase: "error", error, errorAction }
         : { phase: "error", error, errorAction, errorCode },
     );
+  }
+
+  private setTranscriptionError(error: unknown): void {
+    const { message, code } = transcriptionFailure(error, this.resolve);
+    this.setState({
+      phase: "error",
+      error: message,
+      errorAction: "retry",
+      ...(code === undefined ? {} : { errorCode: code }),
+      ...(this.retryRecording ? { recordingKept: true } : {}),
+    });
   }
 
   private setDraftChangedError(): void {

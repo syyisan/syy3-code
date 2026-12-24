@@ -99,7 +99,7 @@ describe("environment voice input", () => {
     });
     await harness.controller.start();
     await harness.controller.stop();
-    expect(harness.controller.currentState.phase).toBe("error");
+    expect(harness.controller.currentState).toMatchObject({ phase: "error", recordingKept: true });
     expect(harness.deleted).toEqual([]);
 
     harness.setDraft(draft({ text: "updated ", selection: { start: 8, end: 8 } }));
