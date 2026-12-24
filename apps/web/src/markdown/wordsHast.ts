@@ -14,6 +14,7 @@ import { expandGithubEmojiAliases } from "@t3tools/client-runtime/pull-request-m
 import { resolveChangeRequestMediaUrl } from "@t3tools/client-runtime/pull-request-references";
 import { GITHUB_ALERT_MARKER } from "@t3tools/shared/markdownGithubAlerts";
 import { isWindowsDrivePath } from "@t3tools/shared/path";
+import { parseUrl } from "@t3tools/shared/url";
 import { absoluteFilePathMatches } from "@t3tools/shared/markdownLinks";
 import {
   rehypeNormalizeLocalFileLinks,
@@ -390,6 +391,15 @@ function normalizeRawTables(node: Root | Element) {
 const UNSAFE_URL_CHARACTERS = /[\\[\]`{}|^"<> ]/g;
 const normalizeUri = (value: string) =>
   value.replace(UNSAFE_URL_CHARACTERS, (character) => encodeURIComponent(character));
+
+// Words also escapes the brackets delimiting an IPv6 host. Restore only those, not URL data.
+const restoreIpv6Host = (href: string) => {
+  const restored = href.replace(
+    /^(https?:\/\/)%5B([\da-f:.]+)%5D(?=(?::\d+)?(?:[/?#]|$))/i,
+    "$1[$2]",
+  );
+  return restored !== href && parseUrl(restored) ? restored : href;
+};
 
 const windowsPath = (url: string) => {
   const path = url.replace(/%5C/gi, "\\");
@@ -791,6 +801,7 @@ function transform(node: Root | Element, walk: Walk, inLink: boolean, inCode: bo
         ? resolveChangeRequestMediaUrl(props.href, changeRequest)
         : props.href;
       props.href = path ? driveFileUrl(path) : normalizeUri(href);
+      if (child.position) props.href = restoreIpv6Host(props.href);
     } else if (tagName === "img" && typeof props.src === "string") {
       const changeRequest = walk.options.extensions.changeRequest;
       const src = changeRequest
