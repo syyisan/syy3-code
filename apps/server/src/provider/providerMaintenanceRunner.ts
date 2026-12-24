@@ -8,6 +8,7 @@ import {
   type ServerProviderUpdateState,
 } from "@t3tools/contracts";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
+import { AgentScope, type AgentScopeShape } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Cause from "effect/Cause";
@@ -25,6 +26,8 @@ import * as Stream from "effect/Stream";
 import { HttpClient } from "effect/http";
 import * as NodeUtil from "node:util";
 
+import { BOOT_SERVICE_UNIT_FILE } from "../cloud/bootService.ts";
+import { SERVICE_UNIT_ENV } from "../cloud/serviceProtocol.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as InstallerProcess from "./installerProcess.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -136,6 +139,7 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
     readonly command: string;
     readonly args: ReadonlyArray<string>;
     readonly env?: NodeJS.ProcessEnv;
+    readonly agentScope: AgentScopeShape;
     readonly homebrew: boolean;
     readonly lockKey: string;
     readonly installation: ProviderInstallationGate.LocatedInstallation | null;
@@ -173,10 +177,23 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
         const env = { env: environment, extendEnv: true };
         // Windows batch shims require shell dispatch through resolveSpawnCommand.
         const resolved = yield* resolveSpawnCommand(input.command, input.args, env);
+        // Stopping a systemd service kills its whole control group, so there the installer gets a
+        // scope of its own. Without a user manager it stays, and a stop still ends it.
+        const wrapped =
+          (yield* HostProcess.Environment)[SERVICE_UNIT_ENV] === BOOT_SERVICE_UNIT_FILE
+            ? yield* input.agentScope.wrap({
+                command: resolved.command,
+                args: resolved.args,
+                name: "provider-update",
+                env: environment,
+                survivesRestart: true,
+              })
+            : undefined;
+        const launch = wrapped?.unit === undefined ? resolved : wrapped;
         const child = yield* input
           .spawn({
-            command: resolved.command,
-            args: resolved.args,
+            command: launch.command,
+            args: launch.args,
             shell: resolved.shell,
             env: environment,
           })
@@ -418,6 +435,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const manifestService = yield* ModelManifest.ModelManifest;
   const spawn = yield* InstallerProcess.InstallerSpawner;
+  const agentScope = yield* AgentScope;
   const httpClient = yield* HttpClient.HttpClient;
   const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
   const serviceScope = yield* Effect.scope;
@@ -430,6 +448,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
   ) =>
     runProviderMaintenanceCommandWithSpawner({
       spawn,
+      agentScope,
       fileSystem,
       command: update.executable,
       args: update.args,

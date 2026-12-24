@@ -30,6 +30,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 
@@ -702,6 +703,53 @@ describe("providerMaintenanceRunner", () => {
               return ChildProcessSpawner.ExitCode(0);
             }),
           })),
+        ),
+      ),
+    );
+  });
+
+  it.effect.each([
+    { name: "in the systemd service", unit: "syy3code.service", scopes: true, expected: "scoped" },
+    { name: "outside the service", unit: undefined, scopes: true, expected: "codex" },
+    { name: "without a user manager", unit: "syy3code.service", scopes: false, expected: "codex" },
+  ])("gives the installer a scope of its own only where one helps: $name", (testCase) => {
+    const spawned: string[] = [];
+    return Effect.gen(function* () {
+      const { registry } = yield* makeRegistry(baseProvider);
+      const updater = yield* makeTestRunner({
+        ...registry,
+        getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
+          Effect.succeed({
+            ...lifecycleFor(provider),
+            update: {
+              command: "codex update",
+              executable: "codex",
+              args: ["update"],
+              lockKey: "codex-native",
+            },
+          }),
+      });
+      yield* updater.updateProvider(CODEX_DRIVER);
+      assert.deepStrictEqual(spawned, [testCase.expected]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.succeed(HostProcess.Environment, { T3_BOOT_SERVICE_UNIT: testCase.unit }),
+          Layer.succeed(AgentScope, {
+            ...AgentScope.defaultValue(),
+            wrap: ({ command, args, survivesRestart }) =>
+              Effect.succeed(
+                testCase.scopes && survivesRestart
+                  ? { command: "scoped", args: [command, ...args], unit: "t3code-test.scope" }
+                  : { command: "/bin/sh", args },
+              ),
+          }),
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner((command) => {
+            spawned.push(command);
+            return { stdout: "updated" };
+          }),
         ),
       ),
     );
