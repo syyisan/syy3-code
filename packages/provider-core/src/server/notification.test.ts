@@ -39,7 +39,6 @@ describe("backgroundWorkNotification", () => {
         source: { kind: "command", commandCount: 1 },
         outcome: "failed",
         summary: 'Command "npm test" failed (exit 1)',
-        detail: "npm test\nnpm run lint",
       },
     );
     assert.deepEqual(

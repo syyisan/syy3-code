@@ -8,7 +8,6 @@ import {
   dynamicToolSurface,
   fileChangeOperation,
   mergeToolActivityData,
-  truncatedCommandNotificationPrefix,
 } from "./toolActivity.ts";
 
 describe("toolActivity", () => {
@@ -64,7 +63,6 @@ describe("toolActivity", () => {
       'Command "a" failed (exit 1), command was stopped (exit -15) and command "c" finished',
     ]) {
       expect(commandNotificationLabel(command(summary))).toBeUndefined();
-      expect(truncatedCommandNotificationPrefix(command(summary))).toBeUndefined();
     }
 
     expect(commandNotificationLabel(command('Command "echo "a" and command" finished'))).toEqual({
@@ -72,16 +70,12 @@ describe("toolActivity", () => {
       command: 'echo "a" and command',
       suffix: '" finished',
     });
-    expect(
-      truncatedCommandNotificationPrefix(command('Command "pnpm test --filter…" failed (exit -1)')),
-    ).toBe("pnpm test --filter");
 
     const counted = (commandCount: number) => ({
       source: { kind: "command" as const, commandCount },
       summary: 'Command "alpha" and command "beta…" finished',
     });
     expect(commandNotificationLabel(counted(1))?.suffix).toBe('" finished');
-    expect(truncatedCommandNotificationPrefix(counted(1))).toBe('alpha" and command "beta');
     expect(commandNotificationLabel(counted(2))).toBeUndefined();
   });
 
