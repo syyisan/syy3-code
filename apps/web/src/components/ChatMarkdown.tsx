@@ -891,9 +891,7 @@ function useChatMarkdownState(
   // Keyed by the file links found, not the text, so streamed text that adds none keeps the
   // renderer context, and every block reading it, unchanged.
   // A template literal marks the key as a string, so the compiler memoizes the maps on its value.
-  const fileLinksKey = sourceControlContent
-    ? fileLinkSourcesKey("", cwd, imageBaseDir, null)
-    : `${fileLinkSourcesKey(text, cwd, imageBaseDir, streamingBlocks ?? (isStreaming ? (splitMarkdownBlocks(text) ?? [text]) : null))}`;
+  const fileLinksKey = `${sourceControlContent ? fileLinkSourcesKey("", cwd, imageBaseDir, null) : fileLinkSourcesKey(text, cwd, imageBaseDir, streamingBlocks ?? (isStreaming ? (splitMarkdownBlocks(text) ?? [text]) : null))}`;
   const { markdownFileLinkMetaByHref, inlineCodeFileLinkMetaByText, fileLinkParentSuffixByPath } =
     resolveFileLinkSources(fileLinksKey, cwd, imageBaseDir, windowsDrivePaths);
   const resolveThreadPullRequest = (
