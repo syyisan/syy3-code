@@ -14,6 +14,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#105 プロバイダー利用量と上限表示](upstream-ledger/105.md)
 - [#109 端末パネルの検索・表示・操作の改善](upstream-ledger/109.md)
 - [#110 委譲・サブエージェント・バックグラウンド待機](upstream-ledger/110.md)
+- [#103 の区切り 1: 音声入力の録音と入力を失わないようにする](upstream-ledger/syy3-103-1.md)
 - [#112 デスクトップの SSH 接続の再接続を安定させる（区切り 1）](upstream-ledger/syy3-112-1.md)
 - [#112 経路が切れたときに、直接接続を別の経路へ移す（区切り 2）](upstream-ledger/syy3-112-2.md)
 - [#112 SSH の経路の探し方、クローン先の URL、リンク画面の再接続（区切り 3）](upstream-ledger/syy3-112-3.md)
