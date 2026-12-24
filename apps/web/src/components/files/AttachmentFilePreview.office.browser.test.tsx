@@ -1,4 +1,4 @@
-import { act, render } from "../../../test/render";
+import { act, render, stubGlobal } from "../../../test/render";
 import { expect, it, vi } from "vite-plus/test";
 import { inFrame } from "../../../test/inFrame";
 import { createRef } from "react";
@@ -306,6 +306,177 @@ it("scrolls to a page requested before layout adds it once its row mounts", asyn
     expect(row).not.toBeNull();
     expect(scroller.scrollTop).toBe(row!.offsetTop - 24);
   });
+});
+
+it("gives office pages their height before the first resize callback", async () => {
+  const { OfficePages } = await import("./office/OfficePages");
+  const { createRoot } = await import("react-dom/client");
+  const { flushSync } = await import("react-dom");
+  const container = document.createElement("div");
+  container.style.cssText = "display:flex;flex-direction:column;width:400px;height:400px";
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    flushSync(() =>
+      root.render(
+        <OfficePages
+          pages={[{ width: 400, height: 240 }]}
+          kind="page"
+          paint={async () => undefined}
+          onError={(error) => {
+            throw error;
+          }}
+        />,
+      ),
+    );
+    const row = container.querySelector<HTMLElement>('[aria-label="Page 1"]')!;
+    expect(row.offsetHeight).toBeGreaterThan(0);
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+it("drops a page jump still waiting for its row once the reader has scrolled", async () => {
+  const { OfficePages } = await import("./office/OfficePages");
+  const scroll = createRef<(index: number, y?: number) => void>();
+  const container = document.createElement("div");
+  container.style.cssText = "display:flex;flex-direction:column;width:400px;height:400px";
+  const pages = (count: number) => (
+    <OfficePages
+      pages={Array.from({ length: count }, () => ({ width: 400, height: 240 }))}
+      kind="page"
+      paint={async () => undefined}
+      scrollRef={scroll}
+      onError={(error) => {
+        throw error;
+      }}
+    />
+  );
+  await using screen = await render(pages(6), { container });
+  const scroller = screen.container.querySelector<HTMLElement>("[data-office-pages]")!;
+  await vi.waitFor(() => expect(scroller.scrollHeight).toBeGreaterThan(600));
+  await act(() => scroll.current?.(58));
+  // Dragging the native scrollbar moves the pages without a wheel, pointer or key event here.
+  await act(() => {
+    scroller.scrollTop = 100;
+  });
+  await screen.rerender(pages(60));
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector('[aria-label="Page 59"]')).not.toBeNull(),
+  );
+  expect(scroller.scrollTop).toBe(100);
+});
+
+/** A Word document whose contents link names a page that only the finished layout has. */
+async function renderWordLayout() {
+  const { default: WordDocument } =
+    await vi.importActual<typeof import("./office/WordDocument")>("./office/WordDocument");
+  const pages = (count: number) =>
+    Array.from({ length: count }, () => ({ width: 400, height: 240, background: undefined }));
+  const link = {
+    text: "Appendix",
+    left: 0.1,
+    top: 0.1,
+    size: 0.05,
+    transform: "none",
+    dir: "ltr",
+    link: { kind: "internal", bookmark: "appendix" },
+    title: undefined,
+    after: undefined,
+  };
+  let laidOut = false;
+  let finishLayout = () => {};
+  const layout = new Promise<void>((resolve) => {
+    finishLayout = () => {
+      laidOut = true;
+      resolve();
+    };
+  });
+  const lookups = vi.fn();
+  const answer = async (method: string, input: { index?: number }) => {
+    if (method === "open") return { pages: pages(6), loading: true };
+    if (method === "text") return input.index === 0 ? [link] : [];
+    if (method === "bookmark") {
+      lookups();
+      return laidOut ? { index: 40, y: 0 } : undefined;
+    }
+    if (method === "layout") {
+      await layout;
+      return { done: true, pages: pages(60), kept: [] };
+    }
+    return undefined;
+  };
+  class StubWorker extends EventTarget {
+    postMessage(message: { id?: number; method?: string; input?: object }) {
+      const { id, method } = message;
+      if (id === undefined || method === undefined) return;
+      void answer(method, message.input ?? {}).then((value) =>
+        this.dispatchEvent(
+          new MessageEvent("message", { data: { id, ok: true, value, transferred: [] } }),
+        ),
+      );
+    }
+    terminate() {}
+  }
+  const worker = stubGlobal("Worker", StubWorker);
+  const container = document.createElement("div");
+  container.style.cssText = "display:flex;flex-direction:column;width:400px;height:400px";
+  const screen = await render(
+    <WordDocument
+      bytes={new ArrayBuffer(0)}
+      onDetails={() => {}}
+      onError={(error) => {
+        throw error;
+      }}
+    />,
+    { container },
+  );
+  await expect.element(screen.getByRole("link", { name: "Appendix" })).toBeVisible();
+  const scroller = screen.container.querySelector<HTMLElement>("[data-office-pages]")!;
+  await vi.waitFor(() => expect(scroller.scrollHeight).toBeGreaterThan(600));
+  return {
+    scroller,
+    lookups,
+    page: (number: number) =>
+      screen.container.querySelector<HTMLElement>(`[aria-label="Page ${number}"]`),
+    follow: () => act(() => screen.container.querySelector<HTMLElement>('[role="link"]')!.click()),
+    finishLayout: () => act(finishLayout),
+    async [Symbol.asyncDispose]() {
+      await screen[Symbol.asyncDispose]();
+      worker[Symbol.dispose]();
+    },
+  };
+}
+
+it("follows a Word contents link pressed during layout once its page is laid out", async () => {
+  await using word = await renderWordLayout();
+  await word.follow();
+  await vi.waitFor(() => expect(word.lookups).toHaveBeenCalledOnce());
+  await word.finishLayout();
+  await vi.waitFor(() => {
+    expect(word.page(41)).not.toBeNull();
+    expect(word.scroller.scrollTop).toBe(word.page(41)!.offsetTop - 24);
+  });
+});
+
+it.each([
+  ["scrolled away", [100]],
+  ["scrolled away and back", [100, 0]],
+])("drops a waiting Word contents link after the reader has %s", async (_, moves) => {
+  await using word = await renderWordLayout();
+  await word.follow();
+  await vi.waitFor(() => expect(word.lookups).toHaveBeenCalledOnce());
+  for (const top of moves) {
+    const scrolled = new Promise((resolve) =>
+      word.scroller.addEventListener("scroll", resolve, { once: true }),
+    );
+    word.scroller.scrollTop = top;
+    await scrolled;
+  }
+  await word.finishLayout();
+  await vi.waitFor(() => expect(word.page(60)).not.toBeNull());
+  expect(word.scroller.scrollTop).toBe(moves.at(-1));
 });
 
 it("preserves merged text across tile clears", async () => {

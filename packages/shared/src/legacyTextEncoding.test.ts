@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createLegacyTextEncodingDetector } from "./legacyTextEncoding.ts";
 
@@ -21,5 +21,12 @@ describe("createLegacyTextEncodingDetector", () => {
   it("keeps Chinese whose bytes are all Hangul in CP949 as Chinese", () => {
     expect(guess("c4e3bac3")).toEqual(["gb18030", "你好"]);
     expect(guess("c4e3bac3c4e3bac3c4e3bac3")).toEqual(["gb18030", "你好你好你好"]);
+  });
+
+  it("builds its character sets once, not for every detector", () => {
+    createLegacyTextEncodingDetector();
+    using sets = vi.spyOn(globalThis, "Set");
+    createLegacyTextEncodingDetector();
+    expect(sets).not.toHaveBeenCalled();
   });
 });
