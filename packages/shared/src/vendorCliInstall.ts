@@ -1,22 +1,31 @@
 /**
+ * Downloads the whole script before a shell reads any of it, and fails when the download does.
+ * `curl … | sh` runs whatever part arrived and reports the shell's exit code, not curl's. The outer
+ * `sh -c` keeps the command working when a user pastes it into fish.
+ */
+const posixInstall = (url: string, shell: string) =>
+  `sh -c 'script=$(curl -fsSL ${url}) && printf "%s\\n" "$script" | ${shell}'`;
+
+/**
  * The vendors' own install scripts for the CLIs the app can set up on first run. The server runs
  * these and the clients show them, so both read this one table. None needs Node or sudo.
+ * On Windows `irm` returns the whole script or raises an error, which stops the pipeline.
  */
 const VENDOR_CLI_INSTALL_COMMANDS = {
   claudeAgent: {
     binary: "claude",
-    posix: "curl -fsSL https://claude.ai/install.sh | bash",
+    posix: posixInstall("https://claude.ai/install.sh", "bash"),
     windows: "irm https://claude.ai/install.ps1 | iex",
   },
   codex: {
     binary: "codex",
     // CODEX_NON_INTERACTIVE skips the script's "Start Codex now?" prompt.
-    posix: "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh",
+    posix: posixInstall("https://chatgpt.com/codex/install.sh", "CODEX_NON_INTERACTIVE=1 sh"),
     windows: "$env:CODEX_NON_INTERACTIVE='1'; irm https://chatgpt.com/codex/install.ps1 | iex",
   },
   antigravity: {
     binary: "agy",
-    posix: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    posix: posixInstall("https://antigravity.google/cli/install.sh", "bash"),
     windows: "irm https://antigravity.google/cli/install.ps1 | iex",
   },
 } as const;

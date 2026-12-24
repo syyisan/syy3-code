@@ -26,18 +26,23 @@ const isTerminal = (state: ProviderInstallState) =>
 const claudeCli = `#!/bin/sh\nprintf '%s\\n' '2.1.400 (Claude Code)'\n`;
 
 /** A temp HOME and a fake vendor script; the service runs `sh <script>` in place of the vendor's. */
-const makeHarness = Effect.fn("VendorCliInstallation.test.makeHarness")(function* (script: string) {
+const makeHarness = Effect.fn("VendorCliInstallation.test.makeHarness")(function* (
+  script: string,
+  options: { readonly vendorCommand?: boolean } = {},
+) {
   const fs = yield* FileSystem.FileSystem;
   const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-vendor-install-" });
   const scriptPath = `${home}/install.sh`;
   yield* fs.writeFileString(scriptPath, script.replaceAll("$T3_TEST_HOME", home));
-  const service = yield* VendorCliInstallation.make({
-    scriptCommand: () => ({ command: "/bin/sh", args: [scriptPath] }),
-  }).pipe(Effect.provideService(HostProcess.HomeDirectory, home));
+  const service = yield* VendorCliInstallation.make(
+    options.vendorCommand
+      ? {}
+      : { scriptCommand: () => ({ command: "/bin/sh", args: [scriptPath] }) },
+  ).pipe(Effect.provideService(HostProcess.HomeDirectory, home));
   // Only the tools the fixtures use, so a real CLI on this machine never answers the verify.
   const tools = `${home}/tools`;
   yield* fs.makeDirectory(tools);
-  for (const tool of ["cat", "chmod", "mkdir", "sleep", "touch"]) {
+  for (const tool of ["bash", "cat", "chmod", "mkdir", "sh", "sleep", "touch"]) {
     const target = (yield* fs.exists(`/bin/${tool}`)) ? `/bin/${tool}` : `/usr/bin/${tool}`;
     yield* fs.symlink(target, `${tools}/${tool}`);
   }
@@ -111,6 +116,41 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("VendorCliInsta
       assert.strictEqual(done.phase, "failed");
       // Every subscriber sees this message, so it names the CLI and the exit code only.
       assert.strictEqual(done.message, "The Codex installer failed (exit code 3).");
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  // The real vendor command, with a fake curl as the only one on PATH, so nothing is downloaded.
+  it.live.each([
+    ["the download breaks off", `echo 'touch "$HOME/ran"'\nexit 18`],
+    ["the download fails", "exit 22"],
+    ["curl is missing", null],
+  ] as const)("runs nothing and fails when %s", ([, curl]) =>
+    Effect.gen(function* () {
+      const { fs, home, service, env, finished } = yield* makeHarness("", { vendorCommand: true });
+      if (curl !== null) {
+        yield* fs.writeFileString(`${home}/tools/curl`, `#!/bin/sh\n${curl}\n`, { mode: 0o755 });
+      }
+      for (const driver of ["claudeAgent", "codex", "antigravity"] as const) {
+        const started = yield* service.start({ driver, env });
+        const done = yield* finished(driver, started.operationId);
+        assert.strictEqual(done.phase, "failed");
+        assert.match(done.message ?? "", /installer failed \(exit code/);
+        assert.isFalse(yield* fs.exists(`${home}/ran`));
+      }
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.live("runs the whole script once the vendor command has downloaded it", () =>
+    Effect.gen(function* () {
+      const { fs, home, service, env, finished } = yield* makeHarness("", { vendorCommand: true });
+      yield* fs.writeFileString(
+        `${home}/tools/curl`,
+        `#!/bin/sh\ncat <<'SCRIPT'\nprintf '%s\\n' "it's 100% \\n" > "$HOME/ran"\nmkdir -p "$HOME/.local/bin"\ncat > "$HOME/.local/bin/claude" <<'EOF'\n${claudeCli}EOF\nchmod +x "$HOME/.local/bin/claude"\nSCRIPT\n`,
+        { mode: 0o755 },
+      );
+      const started = yield* service.start({ driver: "claudeAgent", env });
+      assert.strictEqual((yield* finished("claudeAgent", started.operationId)).phase, "succeeded");
+      assert.strictEqual(yield* fs.readFileString(`${home}/ran`), "it's 100% \\n\n");
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 

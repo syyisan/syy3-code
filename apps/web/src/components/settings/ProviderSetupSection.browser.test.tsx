@@ -188,9 +188,7 @@ describe("Antigravity setup", () => {
     await using screen = await renderSetup({ provider: { ...provider, installed: false } });
 
     expect(screen.occurrences("Runs Google's installer")).toBe(1);
-    expect(screen.occurrences("curl -fsSL https://antigravity.google/cli/install.sh | bash")).toBe(
-      1,
-    );
+    expect(screen.occurrences("curl -fsSL https://antigravity.google/cli/install.sh")).toBe(1);
     expect(screen.button("Install Antigravity")).not.toBeNull();
     expect(setup.startInstall).not.toHaveBeenCalled();
 
