@@ -485,10 +485,23 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig",
 
   it.effect("opens a current T3 home while a running server owns it", () =>
     Effect.gen(function* () {
+      const { dbPath } = yield* ServerConfig.ServerConfig;
       yield* migrateTo();
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`ANALYZE`;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
       yield* ownT3Home();
 
-      yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerCliConfig));
+      const startedBefore = workerData.length;
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const [stats] = yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM sqlite_stat1`;
+        assert.isAbove(stats?.count ?? 0, 0);
+        const [pragma] = yield* sql<{ wal_autocheckpoint: number }>`PRAGMA wal_autocheckpoint`;
+        assert.equal(pragma?.wal_autocheckpoint, 0);
+      }).pipe(Effect.provide(SqlitePersistence.layerCliConfig));
+      assert.equal(workerData.length, startedBefore);
     }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
   );
 });
