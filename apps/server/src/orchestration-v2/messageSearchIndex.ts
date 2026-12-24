@@ -49,8 +49,8 @@ export const searchableThreadCondition = (sql: SqlClient.SqlClient, alias = "thr
 )`);
 
 /**
- * Exclude attachment placeholders and generated notices, so their messages do not use up the
- * candidate limit.
+ * Exclude attachment placeholders, generated notices and subagent threads. ACP subagents
+ * rewrite their finished answer while it streams.
  * Migration triggers, backfill, rebuild and scans share this predicate; `row` may be `new`.
  */
 export const indexedMessageCondition = (sql: SqlClient.SqlClient, row = "messages") =>
@@ -65,6 +65,12 @@ export const indexedMessageCondition = (sql: SqlClient.SqlClient, row = "message
       AND COALESCE(json_extract(${row}.payload_json, '$.createdBy'), 'user') = 'user'
     )
   )
+  AND NOT EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_threads AS subagent_threads
+    WHERE subagent_threads.thread_id = ${row}.thread_id
+      AND json_valid(subagent_threads.payload_json)
+      AND json_extract(subagent_threads.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+  )
 `)}
   AND ${nonPlaceholderMessageCondition(sql, row)}
 `;
@@ -72,7 +78,7 @@ export const indexedMessageCondition = (sql: SqlClient.SqlClient, row = "message
 /**
  * indexedMessageCondition that also leaves out the threads search never lists, once the triggers
  * that put such a thread back exist. An older build can go on using a database without them after
- * `t3 doctor` rebuilt it, so its index keeps every thread.
+ * `t3 doctor` rebuilt it, so its index keeps archived threads.
  */
 const indexedNow = Effect.fn("MessageSearchIndex.indexedNow")(function* (sql: SqlClient.SqlClient) {
   const triggers = yield* sql`
