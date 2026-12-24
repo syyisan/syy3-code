@@ -20,7 +20,6 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { identity } from "effect/Function";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -404,10 +403,7 @@ it.effect.each([
           : undefined;
       const rollback = yield* service
         .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles })
-        .pipe(
-          linkedTo === undefined ? identity : Effect.provideService(HostProcess.Platform, "win32"),
-          Effect.forkChild({ startImmediately: true }),
-        );
+        .pipe(Effect.forkChild({ startImmediately: true }));
       if (order === "cleanup-first") assert.deepEqual(calls, []);
       if (order === "rollback-first") yield* Deferred.await(openEntered);
       const laterCleanup =
@@ -477,7 +473,13 @@ it.effect.each([
       if (!recreates && linkedTo === undefined) {
         assert.isTrue(yield* fileSystem.exists(path.join(worktreePath, "unsaved.txt")));
       }
-    }).pipe(Effect.provide(testLayer));
+    }).pipe(
+      Effect.provide(testLayer),
+      Effect.provideService(
+        HostProcess.Platform,
+        linkedTo === undefined ? yield* HostProcess.Platform : "win32",
+      ),
+    );
   }).pipe(Effect.scoped, Effect.provide(layerRollbackGit)),
 );
 

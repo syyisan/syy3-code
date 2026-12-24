@@ -237,12 +237,10 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
       if (adminDir === undefined) return null;
       const target = path.join(path.resolve(worktreePath, adminDir), PENDING_SUBMODULES_MARK);
       // The file may name any share; only one the repository is on can hold its worktrees.
-      const leavesRepository =
-        (yield* agentPathLeadsToForeignShare({ target, folders: [cwd, path.join(cwd, ".git")] })) &&
-        (yield* agentPathLeadsToForeignShare({
-          target,
-          folders: [yield* commonGitDirectory(cwd)],
-        }));
+      const leavesRepository = yield* agentPathLeadsToForeignShare({
+        target,
+        folders: [yield* commonGitDirectory(cwd)],
+      });
       return leavesRepository ? null : target;
     },
     Effect.orElseSucceed(() => null),
