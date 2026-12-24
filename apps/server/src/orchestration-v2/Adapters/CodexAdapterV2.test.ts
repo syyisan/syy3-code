@@ -6548,7 +6548,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                   { kind: "warning", text: "Unrelated hook diagnostic" },
                   {
                     kind: hook === "warning" ? "warning" : "stop",
-                    text: hook === "empty" ? "  " : stopReason,
+                    text: hook === "empty" ? "  " : `\u001b[1m\u001b[31m${stopReason}\u001b[0m`,
                   },
                 ],
               },
