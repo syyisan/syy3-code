@@ -240,10 +240,10 @@ describe("colon-namespaced labels typed as a search", () => {
     ]);
   });
 
-  it("keeps a quoted token as text, which is the way back to a literal search", () => {
+  it("keeps a quoted token as text without its quotes, which is the way back to a literal search", () => {
     const parsed = parsePullRequestQuery('"size:XXL"');
     expect(parsed.filters.labels).toBeUndefined();
-    expect(parsed.text).toBe('"size:XXL"');
+    expect(parsed.text).toBe("size:XXL");
   });
 
   it("reads a hyphenated namespace as a label too", () => {
