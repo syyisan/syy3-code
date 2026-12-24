@@ -195,6 +195,12 @@ function seedEvents(data: IdleCompactionRecords): Array<OrchestrationV2DomainEve
       type: "provider-turn.updated",
       payload,
     })),
+    ...data.turnItems.map((payload): OrchestrationV2DomainEvent => ({
+      ...event,
+      id: EventId.make(`seed:${payload.id}`),
+      type: "turn-item.updated",
+      payload,
+    })),
   ];
 }
 
@@ -281,6 +287,73 @@ describe("idleCompactionWindow", () => {
     expect(idleCompactionWindow(delegating, NOW_MS)?.runId).toBe(runId);
   });
 });
+
+/** A conversation on another provider, then a fresh-session schedule run on Claude. */
+function scheduledFreshRunAfterConversation(
+  usage: Parameters<typeof records>[0],
+): IdleCompactionRecords {
+  const data = records(usage);
+  const conversationId = ProviderThreadId.make("conversation-provider-thread");
+  const codex = ProviderInstanceId.make("codex");
+  const messageId = MessageId.make("message-2");
+  const scheduledTaskId = ScheduledTaskId.make("task-1");
+  const conversation = data.runs[0]!;
+  const session = data.providerThreads[0]!;
+  const scheduledRun = {
+    ...conversation,
+    id: RunId.make("run-2"),
+    ordinal: 2,
+    userMessageId: messageId,
+    freshContext: true,
+  };
+  return {
+    ...data,
+    runs: [
+      { ...conversation, providerInstanceId: codex, providerThreadId: conversationId },
+      scheduledRun,
+    ],
+    messages: [
+      ...data.messages,
+      { ...data.messages[0]!, id: messageId, runId: scheduledRun.id, scheduledTaskId },
+    ],
+    providerThreads: [
+      {
+        ...session,
+        id: conversationId,
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: codex,
+        ownerNodeId: null,
+      },
+      { ...session, ownerNodeId: null, firstRunOrdinal: 2, lastRunOrdinal: 2 },
+    ],
+    turnItems: [
+      {
+        id: TurnItemId.make("item-1"),
+        type: "user_message",
+        threadId,
+        runId: scheduledRun.id,
+        nodeId: scheduledRun.rootNodeId,
+        providerThreadId,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "completed",
+        title: null,
+        startedAt: at(-MINUTE_MS),
+        completedAt: at(-MINUTE_MS),
+        updatedAt: at(-MINUTE_MS),
+        createdBy: "agent",
+        creationSource: "server",
+        messageId,
+        scheduledTaskId,
+        inputIntent: "turn_start",
+        text: "Check the build",
+        attachments: [],
+      },
+    ],
+  };
+}
 
 function completedRunRuntime(
   data: IdleCompactionRecords,
@@ -673,33 +746,45 @@ describe("IdleCompactionService", () => {
   );
 
   // The service checks eligibility from a snapshot, then dispatches; a Snooze or Settle that
-  // commits in between must not be undone by the stale /compact.
+  // commits in between must not be undone by the stale /compact. After a fresh-session schedule
+  // run, the /compact would hand the other provider's conversation to an empty session.
   it.effect.each([
-    { label: "left alone", command: null },
+    { label: "the user left alone", seed: records, command: null },
     {
-      label: "snoozed",
+      label: "the user snoozed",
+      seed: records,
       command: { type: "thread.snooze", snoozedUntil: DateTime.formatIso(at(60 * MINUTE_MS)) },
     },
-    { label: "settled", command: { type: "thread.settle" } },
-  ] as const)("rechecks an idle compaction on a thread the user $label", (test) =>
+    { label: "the user settled", seed: records, command: { type: "thread.settle" } },
+    {
+      label: "whose conversation is on another provider than its last scheduled run",
+      seed: scheduledFreshRunAfterConversation,
+      command: null,
+    },
+  ] as const)("rechecks an idle compaction on a thread $label", (test) =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
-      const adapter = {
-        instanceId,
-        driver: ProviderDriverKind.make("claudeAgent"),
+      const adapterFor = (driver: string) => ({
+        instanceId: ProviderInstanceId.make(driver),
+        driver: ProviderDriverKind.make(driver),
         getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
         planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
         openSession: () => Effect.die("no provider session expected"),
-      } as unknown as Parameters<typeof ProviderAdapterRegistry.layerFromAdapters>[0][number];
+      });
+      const adapters = [adapterFor("claudeAgent"), adapterFor("codex")] as unknown as Parameters<
+        typeof ProviderAdapterRegistry.layerFromAdapters
+      >[0];
       const runtimeLayer = ProviderReplayHarness.layerWithRegistry(
         { name: "idle-compaction-stale" },
-        ProviderAdapterRegistry.layerFromAdapters([adapter]),
+        ProviderAdapterRegistry.layerFromAdapters(adapters),
         { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false },
       );
       yield* Effect.gen(function* () {
         const sink = yield* EventSink.EventSinkV2;
         const orchestrator = yield* Orchestrator.OrchestratorV2;
-        yield* sink.write({ events: seedEvents(records({ cacheExpiresInMs: 2 * MINUTE_MS })) });
+        const data = test.seed({ cacheExpiresInMs: 2 * MINUTE_MS });
+        const latestRunId = data.runs.at(-1)!.id;
+        yield* sink.write({ events: seedEvents(data) });
         if (test.command !== null) {
           yield* orchestrator.dispatch({
             ...test.command,
@@ -709,8 +794,8 @@ describe("IdleCompactionService", () => {
         }
         yield* orchestrator.dispatch({
           type: "message.dispatch",
-          commandId: CommandId.make(`server:idle-compact:${threadId}:${runId}`),
-          messageId: MessageId.make(`idle-compact:${threadId}:${runId}`),
+          commandId: CommandId.make(`server:idle-compact:${threadId}:${latestRunId}`),
+          messageId: MessageId.make(`idle-compact:${threadId}:${latestRunId}`),
           threadId,
           text: IDLE_COMPACTION_TEXT,
           attachments: [],
@@ -720,9 +805,13 @@ describe("IdleCompactionService", () => {
           dispatchMode: { type: "start_immediately" },
         });
         const after = yield* orchestrator.getThreadProjection(threadId);
-        expect(after.runs).toHaveLength(test.command === null ? 2 : 1);
-        if (test.label === "snoozed") expect(after.thread.snoozedUntil).not.toBeNull();
-        if (test.label === "settled") expect(after.thread.settledOverride).toBe("settled");
+        expect(after.runs).toHaveLength(
+          data.runs.length + (test.label === "the user left alone" ? 1 : 0),
+        );
+        if (test.command?.type === "thread.snooze")
+          expect(after.thread.snoozedUntil).not.toBeNull();
+        if (test.command?.type === "thread.settle")
+          expect(after.thread.settledOverride).toBe("settled");
       }).pipe(Effect.provide(runtimeLayer));
     }),
   );
