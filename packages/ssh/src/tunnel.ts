@@ -506,10 +506,9 @@ t3_release_lock() {
     fi
   fi
   T3_LOCK_HELD=0
-  if [ "$T3_BREAK_HELD" = 1 ]; then
-    rm -f "$1.break"
-    T3_BREAK_HELD=0
-  fi
+  # A signal can land before T3_BREAK_HELD is set, so the recorded PID decides.
+  if [ "$(cat "$1.break" 2>/dev/null || true)" = "$$" ]; then rm -f "$1.break"; fi
+  T3_BREAK_HELD=0
   exec 9>&-
 }
 t3_pid_alive() {
@@ -527,10 +526,13 @@ t3_acquire_lock() {
   T3_WRITE_FAILURES=0
   while true; do
     T3_RC=0
+    T3_BREAK_BLOCKED=0
     t3_claim_guard "$1" || T3_RC=$?
     if [ "$T3_RC" -gt 1 ]; then exit 1; fi
     # Older launchers serialize stale removal only on .break. Claim it
-    # before reading the PID, or leave an abandoned marker in place.
+    # before reading the PID. An abandoned marker must go: a later process
+    # that reuses its PID would block every launch. No launcher removes another
+    # live launch's marker, and the guard keeps other recoveries out.
     if [ "$T3_RC" = 0 ] && [ "$T3_BREAK_HELD" = 0 ]; then
       if (umask 077; set -C; { printf '%s\\n' "$$" || { rm -f "$1.break"; exit 3; }; } >"$1.break") 2>/dev/null; then
         T3_BREAK_HELD=1
@@ -539,10 +541,17 @@ t3_acquire_lock() {
         T3_WRITE_PATH="$1.break"
       elif [ -z "$T3_BREAK_OWNER" ]; then
         T3_BREAK_UNOWNED=$((T3_BREAK_UNOWNED + 1))
-        if [ "$T3_BREAK_UNOWNED" -lt 5 ]; then T3_RC=1; fi
+        if [ "$T3_BREAK_UNOWNED" -lt 5 ]; then T3_BREAK_BLOCKED=1; fi
       else
         T3_BREAK_UNOWNED=0
-        if t3_pid_alive "$T3_BREAK_OWNER"; then T3_RC=1; fi
+        if t3_pid_alive "$T3_BREAK_OWNER"; then T3_BREAK_BLOCKED=1; fi
+      fi
+      if [ "$T3_BREAK_BLOCKED" = 1 ]; then
+        T3_RC=1
+      elif [ "$T3_RC" = 0 ] && [ "$T3_BREAK_HELD" = 0 ] && [ "$T3_GUARDED" = 1 ]; then
+        if [ "$(cat "$1.break" 2>/dev/null || true)" = "$T3_BREAK_OWNER" ]; then rm -f "$1.break"; fi
+        T3_BREAK_UNOWNED=0
+        continue
       fi
     fi
     if [ "$T3_RC" = 0 ]; then
@@ -651,7 +660,11 @@ t3_acquire_lock() {
     sleep 1
     T3_LOCK_WAITED=$((T3_LOCK_WAITED + 1))
   done
-  printf 'Another %s %s has held %s for too long.\\n' "$3" "$4" "$1" >&2
+  if [ "$T3_BREAK_BLOCKED" = 1 ]; then
+    printf 'Another %s %s has held %s and its recovery lock %s.break for too long. If no %s is running, remove %s.break and retry.\\n' "$3" "$4" "$1" "$1" "$4" "$1" >&2
+  else
+    printf 'Another %s %s has held %s for too long.\\n' "$3" "$4" "$1" >&2
+  fi
   exit 1
 }`;
 
@@ -1218,7 +1231,8 @@ while [ -z "$REMOTE_PORT" ] && ! managed_server_running "$(cat "$PID_FILE" 2>/de
   REMOTE_PID=""
   REMOTE_PORT=""
   REMOTE_MANAGED=""
-  OWNER_HOST="$(owner_elsewhere || true)"
+  # A CLI without this command prints its usage on stdout and fails.
+  OWNER_HOST="$(owner_elsewhere)" || OWNER_HOST=""
   if [ -n "$OWNER_HOST" ]; then
     printf 'The T3 server that holds %s runs on %s, which shares this home directory, so no server was started here. To use T3 on both machines, stop that server and replace %s with a symlink to a directory on a disk the machines do not share. Each machine then has its own T3 home.\\n' "$DEFAULT_SERVER_HOME" "$OWNER_HOST" "$DEFAULT_SERVER_HOME" >&2
     exit 1

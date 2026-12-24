@@ -77,7 +77,11 @@ function CommandDialogPopup({
   onBackdropPointerDown?: React.PointerEventHandler<HTMLDivElement>;
 }) {
   const popupRef = useRef<HTMLDivElement>(null);
-  const searchInput = () => popupRef.current?.querySelector("input");
+  // Skip disabled inputs and Autocomplete's hidden sync input so Base UI focuses the popup.
+  const searchInput = () =>
+    popupRef.current?.querySelector<HTMLInputElement>(
+      'input:not(:disabled):not([aria-hidden="true"])',
+    );
   return (
     <CommandDialogPortal>
       <CloseOpenPopups />
