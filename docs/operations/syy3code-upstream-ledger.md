@@ -98,6 +98,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#351 サイドバーと、スレッドの整理・題名・スヌーズを直す（区切り 1）](upstream-ledger/syy3-351-1.md)
 - [#351 サイドバーと、スレッドの整理・題名・スヌーズを直す（区切り 2）](upstream-ledger/syy3-351-2.md)
 - [#351 サイドバーと、スレッドの整理・題名・スヌーズを直す（区切り 3）](upstream-ledger/syy3-351-3.md)
+- [#352 の区切り 1: プロジェクトと作業フォルダーの表示・選択を正しく行う](upstream-ledger/syy3-352-1.md)
 - [#353 の区切り 1: 端末セッションの表示・入力・復元を安定させる](upstream-ledger/syy3-353-1.md)
 - [#354 ショートカット・右クリック・支援技術での操作を直す（区切り 1）](upstream-ledger/syy3-354-1.md)
 - [#362 レビュー専用のスレッドを PR のマージ後に片付ける](upstream-ledger/362.md)

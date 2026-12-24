@@ -162,7 +162,7 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
         if (results.length === 0) onBlocked();
       },
     );
-    return results[0] ?? null;
+    return results.find((result) => result._tag === "Failure") ?? results.at(-1) ?? null;
   };
 
   return {
