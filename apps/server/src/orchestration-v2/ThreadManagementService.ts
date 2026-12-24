@@ -2254,24 +2254,13 @@ const make = Effect.gen(function* () {
           : [],
       ),
     );
-    // A coordinator can have thousands of finished children; checking each one costs several reads.
-    const idleChildThreadIds = new Set(
-      subagents.some(
-        (task) =>
-          task.origin === "app_owned" &&
-          task.childThreadId !== null &&
-          !activeChildThreadIds.has(task.childThreadId),
-      )
-        ? yield* orchestrator.listIdleAppOwnedChildThreadIds(input.threadId)
-        : [],
-    );
     const stoppedChildThreadIds = new Set<ThreadId>();
-    for (const task of subagents) {
-      if (task.origin !== "app_owned") continue;
+    const appOwned = subagents.filter((task) => task.origin === "app_owned");
+    const stopTask = Effect.fnUntraced(function* (task: (typeof appOwned)[number]) {
       if (task.childThreadId === null) {
         // A task in a linked environment ends here; its follower then stops it there.
         // One with its result keeps it, but its thread there may run follow-up work.
-        if (task.remoteChild === undefined) continue;
+        if (task.remoteChild === undefined) return;
         const commandId = CommandId.make(`${input.commandId}:stop:${task.id}`);
         yield* (input.remoteDispatch ?? dispatch)(
           task.result === null
@@ -2301,13 +2290,12 @@ const make = Effect.gen(function* () {
             }).pipe(Effect.andThen(Effect.sync(() => failures.push(error)))),
           ),
         );
-        continue;
+        return;
       }
       const threadId = task.childThreadId;
       // Follow-up tasks reuse a child thread; walk its subtree only once.
-      if (stoppedChildThreadIds.has(threadId)) continue;
+      if (stoppedChildThreadIds.has(threadId)) return;
       stoppedChildThreadIds.add(threadId);
-      if (idleChildThreadIds.has(threadId) && !activeChildThreadIds.has(threadId)) continue;
       yield* Effect.gen(function* () {
         let shouldStop = activeChildThreadIds.has(threadId);
         let hasAppOwnedChildren = true;
@@ -2346,6 +2334,20 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.andThen(Effect.sync(() => failures.push(error)))),
         ),
       );
+    });
+    const isSettledChild = (task: (typeof appOwned)[number]) =>
+      task.childThreadId !== null && !activeChildThreadIds.has(task.childThreadId);
+    for (const task of appOwned) if (!isSettledChild(task)) yield* stopTask(task);
+    const settled = appOwned.filter(isSettledChild);
+    if (settled.length > 0) {
+      // A coordinator can have thousands of finished children; checking each one costs several
+      // reads. Listed after the stops above, which take a while and may start one of them.
+      const idleChildThreadIds = new Set(
+        yield* orchestrator.listIdleAppOwnedChildThreadIds(input.threadId),
+      );
+      for (const task of settled) {
+        if (!idleChildThreadIds.has(task.childThreadId!)) yield* stopTask(task);
+      }
     }
     if (failures[0] !== undefined) return yield* failures[0];
   });
