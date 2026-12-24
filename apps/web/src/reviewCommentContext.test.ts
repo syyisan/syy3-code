@@ -137,7 +137,7 @@ describe("review comment context parsing", () => {
       rangeLabel: comment.rangeLabel,
     });
 
-    const single = build(`first\n${"😀".repeat(max)}\nlast`, 3);
+    const single = build(`first\nx${"😀".repeat(max)}\nlast`, 3);
     expect(single.diff.length).toBeLessThanOrEqual(max);
     expect(single.rangeLabel).toBe("L2");
     expect(single.diff).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
