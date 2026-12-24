@@ -3955,7 +3955,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             Effect.annotateLogs({ errorTag: error._tag }),
           );
         }),
-        // A new execution, Stop, or the turn's end interrupts this fiber, so the retry needs no limit.
+        // oxlint-disable-next-line t3code/no-unbounded-retry -- a new execution, Stop, or the turn's end interrupts this fiber
         Effect.retry({
           schedule: RECOVERY_BACKOFF,
           while: (error) =>
