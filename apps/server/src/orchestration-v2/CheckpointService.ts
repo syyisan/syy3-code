@@ -21,6 +21,7 @@ import * as Exit from "effect/Exit";
 import * as FiberMap from "effect/FiberMap";
 import * as FileSystem from "effect/FileSystem";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { isNetworkPath } from "@t3tools/shared/path";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -33,6 +34,7 @@ import * as CheckpointRefs from "../checkpointing/CheckpointRefs.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { parseGitfileTarget } from "../project/worktreeContainer.ts";
+import { entryLeadsToForeignShare } from "../workspace/foreignShareLinks.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 
@@ -144,13 +146,20 @@ export const isOrphanedCheckout = Effect.fn("CheckpointService.isOrphanedCheckou
     if (typeof repositoryPath !== "string" || repositoryPath === cwd) return false;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    if (yield* fileSystem.exists(path.join(repositoryPath, ".git"))) return false;
+    // On Windows, following a link onto a share signs in to it, so both entries are looked at first.
+    if (
+      (yield* entryLeadsToForeignShare(repositoryPath, ".git")) ||
+      (yield* fileSystem.exists(path.join(repositoryPath, ".git")))
+    )
+      return false;
+    if (yield* entryLeadsToForeignShare(cwd, ".git")) return true;
     const entry = path.join(cwd, ".git");
     if (!(yield* fileSystem.exists(entry))) return yield* fileSystem.exists(cwd);
     if ((yield* fileSystem.stat(entry)).type === "Directory")
       return !(yield* fileSystem.exists(path.join(entry, "HEAD")));
     const gitDir = parseGitfileTarget(yield* fileSystem.readFileString(entry));
-    return gitDir !== undefined && !(yield* fileSystem.exists(path.resolve(cwd, gitDir)));
+    if (gitDir === undefined) return false;
+    return isNetworkPath(gitDir) || !(yield* fileSystem.exists(path.resolve(cwd, gitDir)));
   },
   Effect.orElseSucceed(() => false),
 );
@@ -1310,10 +1319,25 @@ export const layer: Layer.Layer<
     const captureRepository: CheckpointServiceV2Shape["captureRepository"] = Effect.fn(
       "CheckpointService.captureRepository",
     )(function* (input) {
-      if (yield* isOrphaned(input.scope)) return Option.none();
       const { cwd, id } = input.scope;
       const baselineOrdinal = input.ordinalWithinScope - 1;
       const capturesBeforeLock = capturesSoFar(cwd);
+      if (yield* isOrphaned(input.scope)) {
+        // The repository can come back, as a renamed folder does. A rewind past this turn must
+        // then find that its changes went unrecorded.
+        repositoryStates.delete(id);
+        const checkpoint = yield* capture({
+          scope: input.scope,
+          runId: input.runId,
+          nodeId: input.nodeId,
+          ordinalWithinScope: input.ordinalWithinScope,
+          appRunOrdinal: null,
+          capturedAt: input.capturedAt,
+          capturesBeforeLock,
+          forceMissing: true,
+        });
+        return Option.some({ baseline: null, checkpoint });
+      }
       const start = yield* withWorkspaceLock(
         cwd,
         Effect.gen(function* () {

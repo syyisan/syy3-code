@@ -17,6 +17,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -1009,8 +1010,12 @@ it.live.each(["dangling", "missing"])(
           recreate: () => Effect.die("nothing to recreate"),
         });
 
-        // The turn's snapshots leave the orphaned worktree out, also from the folder around it.
-        assert.deepEqual(yield* thread.turn(3, edit("3")), { shop: ["a.txt"], web: ["a.txt"] });
+        // The folder around the orphaned worktree leaves it out; its own snapshot is only missing.
+        assert.deepEqual(yield* thread.turn(3, edit("3")), {
+          shop: ["a.txt"],
+          api: [],
+          web: ["a.txt"],
+        });
         const diff = yield* CheckpointDiffQuery.CheckpointDiffQuery.pipe(
           Effect.flatMap((query) =>
             query.getTurnDiff({ threadId, fromTurnCount: 1, toTurnCount: 3 }),
@@ -1039,7 +1044,100 @@ it.live.each(["dangling", "missing"])(
           requestId,
           repositories: ["api"],
         });
-        assert.deepEqual(yield* thread.turn(4, edit("4")), { shop: ["a.txt"], web: ["a.txt"] });
+        assert.deepEqual(yield* thread.turn(4, edit("4")), {
+          shop: ["a.txt"],
+          api: [],
+          web: ["a.txt"],
+        });
       }),
     ),
+);
+
+it.live.each([
+  { away: "for the whole turn", later: "api" },
+  { away: "for the whole turn", later: "web" },
+  { away: "as the turn ends", later: "api" },
+  { away: "as the turn ends", later: "web" },
+] as const)(
+  "names a repository that was away $away and came back before a turn edited $later",
+  ({ away, later }) =>
+    withThread({ projectIsRepository: true }, (thread) =>
+      Effect.gen(function* () {
+        const { path, fileSystem, folders, write, read, taskFolder } = thread;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const { repositoryPath } = taskFolder.repositories.find((entry) => entry.name === "api")!;
+        const elsewhere = `${repositoryPath}-away`;
+        const hide = fileSystem.rename(repositoryPath, elsewhere).pipe(Effect.orDie);
+        const file = path.join(folders.api, "a.txt");
+        yield* thread.turn(1, write(path.join(folders.web, "a.txt"), "1"));
+        if (away === "for the whole turn") yield* hide;
+        yield* thread.turn(
+          2,
+          write(file, "2").pipe(Effect.andThen(away === "as the turn ends" ? hide : Effect.void)),
+        );
+        yield* fileSystem.rename(elsewhere, repositoryPath);
+        yield* thread.turn(3, write(path.join(folders[later], "a.txt"), "3"));
+        const requestId = CommandId.make("command:rewind:came-back");
+
+        yield* thread.rewind(1, requestId);
+
+        assert.deepEqual(yield* Effect.all([read(file), read(path.join(folders.web, "a.txt"))]), [
+          later === "api" ? "3" : "2",
+          "1",
+        ]);
+        assert.deepEqual((yield* store.getThread(threadId)).rollbackUnrestored, {
+          requestId,
+          repositories: ["api"],
+        });
+      }),
+    ),
+);
+
+it.live.each(["a link", "a gitfile"])(
+  "leaves a worktree alone when its .git is %s onto another share, without following it",
+  (kind) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-orphaned-" }),
+      );
+      const share = "//share.test/files/repository";
+      const entry = path.join(cwd, ".git");
+      if (kind === "a link") yield* fileSystem.symlink(share, entry);
+      else yield* fileSystem.writeFileString(entry, `gitdir: ${share}\n`);
+      const followed: string[] = [];
+      const track = (target: string) => {
+        if (target.includes("share.test") || (kind === "a link" && target === entry))
+          followed.push(target);
+      };
+
+      const orphaned = yield* CheckpointService.isOrphanedCheckout({
+        cwd,
+        repositoryPath: path.join(cwd, "deleted"),
+      }).pipe(
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fileSystem,
+          exists: (target) =>
+            Effect.andThen(
+              Effect.sync(() => track(target)),
+              fileSystem.exists(target),
+            ),
+          stat: (target) =>
+            Effect.andThen(
+              Effect.sync(() => track(target)),
+              fileSystem.stat(target),
+            ),
+          readFileString: (target, encoding) =>
+            Effect.andThen(
+              Effect.sync(() => track(target)),
+              fileSystem.readFileString(target, encoding),
+            ),
+        }),
+      );
+
+      assert.isTrue(orphaned);
+      assert.deepEqual(followed, []);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
