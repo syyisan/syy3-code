@@ -389,9 +389,10 @@ describe("ExpandedImageDialog", () => {
     await userEvent.click(screen.getByRole("button", { name: "Draw on image" }));
     await expect.element(screen.getByRole("button", { name: "Done" })).toHaveFocus();
     expect(rects()).toEqual(before);
+    // The hidden header keeps its place, so only the drawing controls can be reached.
     await expect
       .element(screen.getByRole("button", { name: "Draw on image" }))
-      .toHaveAttribute("aria-pressed", "true");
+      .not.toBeInTheDocument();
     await expect.element(screen.getByRole("button", { name: "Next media" })).toBeEnabled();
 
     // The close button cancels the drawing and keeps the preview open.

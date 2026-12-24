@@ -143,8 +143,9 @@ vi.mock(import("./OfficeFilePreview"), () => ({
 }));
 vi.mock(import("./FileBreadcrumbs"), () => ({ FileBreadcrumbs: () => <></> }));
 vi.mock(import("./FileBrowserPanel"), () => ({
-  default: () => (
+  default: ({ onRefreshSelectedFile }) => (
     <div role="tree">
+      <button type="button" aria-label="Refresh workspace files" onClick={onRefreshSelectedFile} />
       <button type="button" role="treeitem" data-item-path="src/">
         src
       </button>
