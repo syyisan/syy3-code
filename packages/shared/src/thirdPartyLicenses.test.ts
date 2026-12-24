@@ -4,7 +4,6 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   decodeThirdPartyLicenseManifest,
   filterThirdPartyLicenseEntries,
-  formatLicenseBundles,
   thirdPartyLicenseEntryKey,
   type ThirdPartyLicenseEntry,
 } from "./thirdPartyLicenses.js";
@@ -41,10 +40,10 @@ describe("third-party license manifests", () => {
   });
 
   it("finds entries by their translated bundle label, typed without accents", () => {
+    const translate = ((message: string) =>
+      mFallback(message) === "Mobile" ? "Móvil" : mFallback(message)) as typeof mFallback;
     const names = (query: string) =>
-      filterThirdPartyLicenseEntries(ENTRIES, query, (message) =>
-        formatLicenseBundles(["mobile"]) === mFallback(message) ? "Móvil" : mFallback(message),
-      ).map((entry) => entry.name);
+      filterThirdPartyLicenseEntries(ENTRIES, query, translate).map((entry) => entry.name);
     expect(names("movil")).toEqual(["sample-icons"]);
     expect(names("móvil icons")).toEqual(["sample-icons"]);
     expect(names("mobile")).toEqual(["sample-icons"]);
