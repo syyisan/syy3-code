@@ -3189,6 +3189,87 @@ describe("EnvironmentSupervisor routes", () => {
       }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("does not move a token paired over HTTPS to a plain HTTP route when HTTP stops", () =>
+    Effect.gen(function* () {
+      const bearerRoute = (connectionId: string, httpBaseUrl: string): ConnectionRoute => ({
+        target: new BearerConnectionTarget({
+          environmentId: TARGET.environmentId,
+          label: TARGET.label,
+          connectionId,
+        }),
+        profile: Option.some(
+          new BearerConnectionProfile({
+            connectionId,
+            environmentId: TARGET.environmentId,
+            label: TARGET.label,
+            httpBaseUrl,
+            wsBaseUrl: httpBaseUrl.replace("http", "ws"),
+          }),
+        ),
+      });
+      const paired = bearerRoute("bearer:paired", "https://host.example.com/");
+      const plainUrl = "http://192.168.1.5:3773";
+      const entry: ConnectionCatalogEntry = {
+        ...paired,
+        alternateRoutes: [
+          bearerRoute(`learned:${TARGET.environmentId}:${plainUrl}@bearer:paired`, `${plainUrl}/`),
+        ],
+        enabled: true,
+      };
+      const alive = yield* Ref.make(true);
+      const checks = yield* Ref.make(0);
+      const contacted = yield* Ref.make<ReadonlyArray<string>>([]);
+      const contact = (target: ConnectionTarget) =>
+        Ref.update(contacted, (current) => [...current, connectionRouteId(target)]);
+      const harness = yield* makeHarness({
+        initialConfig: () => Effect.succeed({} as unknown as ServerConfig),
+        serverGetConfig: () =>
+          Effect.succeed({
+            directEndpoints: [
+              { httpBaseUrl: plainUrl },
+              { httpBaseUrl: "http://host.example.com" },
+              { httpBaseUrl: "http://host.example.com.lan:3773" },
+            ],
+          } as unknown as ServerConfig),
+        checkRoute: (route) => contact(route.target).pipe(Effect.as("answered")),
+        checkHost: () =>
+          Ref.update(checks, (count) => count + 1).pipe(
+            Effect.andThen(Ref.get(alive)),
+            Effect.map((value) => (value ? "answered" : "silent")),
+          ),
+        prepare: (_attempt, target) => contact(target).pipe(Effect.as(preparedFor(target))),
+      });
+      const current = yield* Ref.make(entry);
+      const supervisor = yield* EnvironmentSupervisor.make(entry, {
+        initiallyDesired: true,
+        learnRoutes: ({ activeRoute, reported }) =>
+          Effect.gen(function* () {
+            const saved = yield* Ref.get(current);
+            const routes = mergeLearnedRoutes({
+              entry: saved,
+              activeRoute,
+              reported,
+              allowInsecure: true,
+            });
+            if (routes === null) return Option.none();
+            const next = entryWithRoutes(saved, routes);
+            yield* Ref.set(current, next);
+            return Option.some(next);
+          }),
+      }).pipe(Effect.provide(harness.dependencies));
+      yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+
+      yield* Ref.set(alive, false);
+      yield* supervisor.checkHttpOrigin ?? Effect.fail("missing checkHttpOrigin");
+      yield* TestClock.adjust("20 seconds");
+
+      expect(yield* Ref.get(checks)).toBeGreaterThan(0);
+      expect(new Set(yield* Ref.get(contacted))).toEqual(new Set(["bearer:paired"]));
+      const state = yield* SubscriptionRef.get(supervisor.state);
+      expect(state).toMatchObject({ phase: "connected", generation: 1 });
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect(
     "keeps the live session when the HTTP origin still answers or no alternate route is ready, and throttles repeated checks",
     () =>
