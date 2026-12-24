@@ -589,8 +589,8 @@ export const make = Effect.gen(function* () {
           ...new Set(
             result.stdout.split("\n").flatMap((line) => {
               // Partial clones append the promisor filter, e.g. `(fetch) [blob:none]`.
-              const url = /^\S+\s+(https?:\/\/\S+)\s+\(fetch\)(?:\s+\[[^\]]+\])?$/.exec(
-                line.trim(),
+              const url = /^[^\t]+\t(https?:\/\/\S+)\s+\(fetch\)(?:\s+\[[^\]]+\])?$/.exec(
+                line.trimEnd(),
               )?.[1];
               return url && parseForgejoRemote(url)?.host === input.host?.toLowerCase()
                 ? [url]
