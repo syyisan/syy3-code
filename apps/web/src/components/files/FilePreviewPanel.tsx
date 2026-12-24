@@ -110,6 +110,7 @@ import { FileExplorerPane } from "./FileExplorerPane";
 import { FileBreadcrumbs } from "./FileBreadcrumbs";
 import { breadcrumbPathOf, retainedBreadcrumbTrail, trailChildOf } from "./filePath";
 import { ChunkedMarkdown } from "./ChunkedMarkdown";
+import { PreviewPositionKey } from "./previewPosition";
 import { splitMarkdown } from "@t3tools/shared/markdownChunks";
 import {
   type FileCommentAnnotationEntry,
@@ -414,22 +415,24 @@ export function WorkspaceBrowserPreview(props: {
   }
   const documentId = `${props.environmentId}:${resource._tag}:${props.threadRef.threadId}:${props.absolutePath}`;
   return (
-    <BrowserDocumentFrame
-      src={`${url}${revisionSuffix}`}
-      documentKey={`${documentId}:${revision}${pdf ? "" : `:${frame?.renewAt}:${frame?.reconnects}`}`}
-      documentId={documentId}
-      reconnects={reconnects}
-      title={props.title}
-      pdf={pdf}
-      threadRef={props.threadRef}
-      pdfActions={
-        <WorkspacePdfSaveAction
-          environmentId={props.environmentId}
-          resource={resource}
-          name={props.title}
-        />
-      }
-    />
+    <PreviewPositionKey value={documentId}>
+      <BrowserDocumentFrame
+        src={`${url}${revisionSuffix}`}
+        documentKey={`${documentId}:${revision}${pdf ? "" : `:${frame?.renewAt}:${frame?.reconnects}`}`}
+        documentId={documentId}
+        reconnects={reconnects}
+        title={props.title}
+        pdf={pdf}
+        threadRef={props.threadRef}
+        pdfActions={
+          <WorkspacePdfSaveAction
+            environmentId={props.environmentId}
+            resource={resource}
+            name={props.title}
+          />
+        }
+      />
+    </PreviewPositionKey>
   );
 }
 

@@ -37,6 +37,7 @@ import { createAttachmentId } from "../attachmentStore.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
+import { decodeHtmlAttribute } from "./decodeHtmlAttribute.ts";
 import * as HeadlessChrome from "./headlessChrome.ts";
 import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
@@ -113,20 +114,71 @@ export class HtmlRenderViewportHeightError extends Schema.TaggedError<HtmlRender
   }
 }
 
-// Check only stylesheets and style attributes, even inside scripts; skip comments whole.
-// Consume unclosed comments, tags, or quotes through EOF to keep both patterns linear.
-const CSS_SOURCE =
-  /<!--[\s\S]*?(?:-->|$)|<style\b[^>]*(?:>|$)([\s\S]*?)(?:<\/style\s*>|$)|\sstyle\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]+))/gi;
+// Check stylesheets, style attributes, and scripts (which may write either); skip comments whole.
+// Consume unclosed comments, tags, or quotes through EOF to keep every pattern linear.
+// A start tag's attributes, where a quoted value may hold `>`, as in `media="(width > 400px)"`.
+const TAG_BODY = String.raw`(?:=[\t\n\f\r ]*(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s>]*)|[^>])*`;
+const HTML_CSS_SOURCE = new RegExp(
+  String.raw`<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<script(?=[\s/>])(${TAG_BODY})(?:>|$)([\s\S]*?)(?:<\/script\s*>|$)|<style(?=[\s/>])${TAG_BODY}(?:>|$)([\s\S]*?)(?:<\/style\s*>|$)|<[a-z](${TAG_BODY})`,
+  "gi",
+);
+// Inside a tag, skip other attributes' quoted values, such as a title that mentions style=.
+// A quote opens a value only right after `=`; an unquoted value such as `it's` or `a="b` runs to a space.
+const TAG_STYLE =
+  /\sstyle\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]+))|=\s*(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s>]*)/gi;
+// A script is not markup, so take any style block or attribute it spells out.
+const SCRIPT_STYLE =
+  /<!--[\s\S]*?(?:-->|$)|<style(?=[\s/>])[^>]*(?:>|$)([\s\S]*?)(?:<\/style\s*>|$)|\sstyle\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]+))/gi;
 // vb and vmax follow the frame height too; vmin stays, as the frame width caps it.
+const VIEWPORT_HEIGHT_LENGTH = String.raw`[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[sld]?v(?:h|b|max)(?![\w-])`;
 // The lookbehind skips base64 runs, such as an inlined image that happens to contain "1vh",
-// and identifiers such as the class `.h-100vmax`, while a negative `-50vh` still counts.
-const VIEWPORT_HEIGHT_UNIT =
-  /(?<![\w.+/]|[\w-]-)(?:\d+(?:\.\d+)?|\.\d+)[sld]?v(?:h|b|max)(?![\w-])/i;
+// and identifiers such as `.h-100vmax` or `.h\+100vh`, while signed and scientific-notation lengths still count.
+const VIEWPORT_HEIGHT_UNIT = new RegExp(String.raw`(?<![\w.+/\\-])${VIEWPORT_HEIGHT_LENGTH}`, "i");
+// In CSS, skip comments, strings (ended by a newline, as CSS does) and unquoted url() bodies whole,
+// so a length may follow `/`, as in `*/100vh` or `14px/3vh`. Escapes go first, running on
+// through their identifier (`.h\/100vh`): after one, a quote or `/*` is plain text.
+const CSS_VIEWPORT_HEIGHT_UNIT = new RegExp(
+  String.raw`\\[\s\S][\w-]*|url\((?!\s*["'])[^)]*\)?|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\(?:\r\n|[\s\S])|[^"\\\r\n\f])*"?|'(?:\\(?:\r\n|[\s\S])|[^'\\\r\n\f])*'?|((?<![\w.+\\-])${VIEWPORT_HEIGHT_LENGTH})`,
+  "gi",
+);
+
+const findInCss = (css: string) => {
+  for (const [, found] of css.matchAll(CSS_VIEWPORT_HEIGHT_UNIT)) {
+    if (found !== undefined) return found;
+  }
+  return undefined;
+};
+
+// A style attribute is CSS once its character references are decoded.
+const findInStyleAttributes = (tag: string) => {
+  for (const [, ...values] of tag.matchAll(TAG_STYLE)) {
+    for (const css of values) {
+      const found = css === undefined ? undefined : findInCss(decodeHtmlAttribute(css, true));
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+};
+
+// Scripts hold their own quotes, so what they write is not parsed as CSS strings.
+const findInScript = (script: string) => {
+  for (const [, ...captures] of script.matchAll(SCRIPT_STYLE)) {
+    for (const css of captures) {
+      const found = css === undefined ? undefined : VIEWPORT_HEIGHT_UNIT.exec(css)?.[0];
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+};
 
 const rejectViewportHeight = (html: string) => {
-  for (const [, sheet, doubleQuoted, singleQuoted, unquoted] of html.matchAll(CSS_SOURCE)) {
-    const css = sheet ?? doubleQuoted ?? singleQuoted ?? unquoted ?? "";
-    const found = VIEWPORT_HEIGHT_UNIT.exec(css)?.[0];
+  for (const [, scriptTag, script, sheet, tag] of html.matchAll(HTML_CSS_SOURCE)) {
+    const found =
+      script !== undefined
+        ? (findInStyleAttributes(scriptTag ?? "") ?? findInScript(script))
+        : tag !== undefined
+          ? findInStyleAttributes(tag)
+          : findInCss(sheet ?? "");
     if (found !== undefined) return Effect.fail(new HtmlRenderViewportHeightError({ found }));
   }
   return Effect.void;
@@ -215,16 +267,87 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
 const IMAGE_EXTENSIONS = Object.keys(IMAGE_MIME_TYPES).join("|");
 const ABSOLUTE_PATH = String.raw`(?:file:\/\/(?=\/(?![\\/]))|file:\/\/\/(?=[a-z]:[\\/]))?(?:/(?![\\/])|[a-z]:[\\/])`;
 const LOCAL_IMAGE_PATTERN = new RegExp(
-  String.raw`(["'\x60])(${ABSOLUTE_PATH}(?:(?!\1)[^\r\n]){0,2048}?\.(?:${IMAGE_EXTENSIONS}))\1` +
-    String.raw`|url\(\s*(${ABSOLUTE_PATH}[^\r\n"'\x60()]{0,2048}?\.(?:${IMAGE_EXTENSIONS}))\s*\)`,
+  String.raw`(["'\x60])(${ABSOLUTE_PATH}(?:(?!\1)[^\r\n]){0,2048}?\.(?:${IMAGE_EXTENSIONS}))(?:(?<=\.svg)#(?:(?!\1)[^\r\n]){0,2048})?\1` +
+    String.raw`|url\(\s*(${ABSOLUTE_PATH}[^\r\n"'\x60()]{0,2048}?\.(?:${IMAGE_EXTENSIONS}))(?:(?<=\.svg)#[^\s"'\x60()]{0,2048})?\s*\)`,
   "gid",
 );
+const HTML_TAG_END = String.raw`(?:[^"'<>]|"[^"]*(?:"|$)|'[^']*(?:'|$))*(?:>|$)`;
+// The lookahead-and-backreference makes the tag name atomic, so an unterminated tag cannot backtrack quadratically.
+const HTML_TOKEN = new RegExp(
+  String.raw`<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(\/?)(?=([a-z][^\s"'<>/=]*))\2${HTML_TAG_END}|<[!/?]${HTML_TAG_END}`,
+  "gi",
+);
+const HTML_TAG_ATTR = /([^\s"'<>/=]+)(?:\s*=\s*("[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s>]*))?/g;
+const PLAIN_TEXT_ATTR = /^(?:title|alt|placeholder|aria-label|aria-description)$/i;
+const CODE_ELEMENT = /^(?:script|style)$/;
+const TEXT_ELEMENT = /^(?:textarea|title|xmp|iframe|noembed|noframes|noscript)$/;
+const FOREIGN_ELEMENT = /^(?:svg|math)$/;
+// Elements inside SVG/MathML whose children browsers parse as HTML again.
+const HTML_INTEGRATION_POINT = /^(?:svg (?:foreignobject|desc)|math (?:mi|mo|mn|ms|mtext))$/;
+const blank = (source: string) => source.replace(/[^\r\n]+/g, (run) => " ".repeat(run.length));
+const blankPlainTextAttrs = (tag: string) =>
+  tag.replace(HTML_TAG_ATTR, (attr, name: string, value: string | undefined) =>
+    value && PLAIN_TEXT_ATTR.test(name) ? attr.slice(0, -value.length) + blank(value) : attr,
+  );
 
-const findLocalImages = (html: string) =>
-  Array.from(html.matchAll(LOCAL_IMAGE_PATTERN)).flatMap((match) => {
-    const span = match.indices?.[2] ?? match.indices?.[3];
-    return span ? [{ start: span[0], end: span[1], path: html.slice(span[0], span[1]) }] : [];
-  });
+// Text content, comments and text attributes like `title` are visible text, never image references.
+const findLocalImages = (html: string) => {
+  const images: Array<{ readonly start: number; readonly end: number; readonly path: string }> = [];
+  const scan = (offset: number, source: string, inTag: boolean) => {
+    for (const match of source.matchAll(LOCAL_IMAGE_PATTERN)) {
+      const span = match.indices?.[2] ?? match.indices?.[3];
+      if (!span) continue;
+      const start = offset + span[0];
+      const end = offset + span[1];
+      const rawPath = html.slice(start, end);
+      const path = inTag ? decodeHtmlAttribute(rawPath, true) : rawPath;
+      if (path === rawPath || !isNetworkPath(path)) images.push({ start, end, path });
+    }
+  };
+  // Inside SVG/MathML `<x/>` closes itself and `</svg>` ends an unclosed `title`. Script and style
+  // still end only at their own close tag, since SVG script bodies may quote markup in CDATA.
+  // One entry per open `<svg>`/`<math>`, with the HTML integration point open in it, if any.
+  const foreignRoots: Array<{ readonly root: string; htmlIn?: string | undefined }> = [];
+  const tokens = new RegExp(HTML_TOKEN);
+  for (let token = tokens.exec(html); token; token = tokens.exec(html)) {
+    const [source, closing, rawName] = token;
+    const name = rawName?.toLowerCase();
+    if (!name) continue;
+    const current = foreignRoots.at(-1);
+    if (closing) {
+      if (FOREIGN_ELEMENT.test(name)) foreignRoots.pop();
+      else if (current?.htmlIn === name) current.htmlIn = undefined;
+      continue;
+    }
+    scan(token.index, blankPlainTextAttrs(source), true);
+    // Unquoted values keep a trailing `/` (`data-base=/assets/>`), so drop attributes first.
+    const selfClosing = source.replace(HTML_TAG_ATTR, "").endsWith("/>");
+    const foreign = current !== undefined && current.htmlIn === undefined;
+    if (FOREIGN_ELEMENT.test(name)) {
+      // An `<svg>` directly inside `<math>` stays MathML, and the reverse.
+      if (!selfClosing) foreignRoots.push({ root: foreign ? current.root : name });
+      continue;
+    }
+    if (foreign && !selfClosing && HTML_INTEGRATION_POINT.test(`${current.root} ${name}`)) {
+      current.htmlIn = name;
+      continue;
+    }
+    if (!foreign && name === "plaintext") break;
+    const code = CODE_ELEMENT.test(name);
+    if ((!code && !TEXT_ELEMENT.test(name)) || (foreign && selfClosing)) continue;
+    const bodyStart = token.index + source.length;
+    const close = new RegExp(
+      String.raw`</(${name}${foreign && !code ? "|svg|math" : ""})(?=[\s/>])${HTML_TAG_END}`,
+      "gi",
+    );
+    close.lastIndex = bodyStart;
+    const end = close.exec(html);
+    const bodyEnd = end?.index ?? html.length;
+    if (code) scan(bodyStart, html.slice(bodyStart, bodyEnd), false);
+    tokens.lastIndex = end?.[1]!.toLowerCase() === name ? bodyEnd + end[0].length : bodyEnd;
+  }
+  return images;
+};
 
 // Inside a JS string literal a Windows path's backslashes are escaped.
 const filePathFor = (reference: string) => {
@@ -359,7 +482,7 @@ const inlineLocalImages = Effect.fn("HtmlRender.inlineLocalImages")(function* (
       : total +
           dataUriPrefix(reference.path).length +
           Math.ceil(size / 3) * 4 -
-          Buffer.byteLength(reference.path);
+          Buffer.byteLength(html.slice(reference.start, reference.end));
   }, Buffer.byteLength(html));
   if (pageBytes > MAX_PAGE_BYTES) {
     return yield* new HtmlRenderPageTooLargeError({ sizeBytes: pageBytes });

@@ -94,6 +94,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#346 の区切り 2: 組み込みブラウザーのタブと操作結果を保つ](upstream-ledger/syy3-346-2.md)
 - [#346 の区切り 3: プレビューのタブと開いた位置を復元する](upstream-ledger/syy3-346-3.md)
 - [#346 の区切り 4: 正しい環境でプレビューを開いて操作する](upstream-ledger/syy3-346-4.md)
+- [#346 の区切り 5: HTML プレビューを開き、表示と位置を保つ](upstream-ledger/syy3-346-5.md)
 - [#347 の区切り 2: PDF の検索・表示・選択を正しく動かす](upstream-ledger/syy3-347-2.md)
 - [#347 の区切り 3: 表計算プレビューの値・選択・移動を正しく表示する](upstream-ledger/syy3-347-3.md)
 - [#347 の区切り 4: Word 文書プレビューの文字・リンク・コピーを正しくする](upstream-ledger/syy3-347-4.md)
