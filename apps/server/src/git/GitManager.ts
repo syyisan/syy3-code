@@ -1410,10 +1410,11 @@ export const make = Effect.gen(function* () {
         repository,
         ...pullRequestHostOptions(pullRequest.url),
       });
+      const originRemoteUrl = yield* readRemoteUrl(cwd, "origin");
       const remoteName = yield* gitCore.ensureRemote({
         cwd,
         preferredName: repository.split("/")[0] || "pull-request",
-        url: cloneUrls.url,
+        url: shouldPreferSshRemote(originRemoteUrl) ? cloneUrls.sshUrl : cloneUrls.url,
       });
       return { ref, remoteName };
     }

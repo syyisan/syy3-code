@@ -7535,6 +7535,32 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect("reads a github.com pull request URL with GitHub in a GitLab checkout", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const url = "https://github.com/acme/web/pull/7";
+      const pullRequest = {
+        number: 7,
+        title: "GitHub fix",
+        url,
+        baseRefName: "main",
+        headRefName: "fix",
+        state: "open" as const,
+      };
+      const github = createFakeSourceControlProvider({ kind: "github", pullRequest });
+      const gitlab = createFakeSourceControlProvider({ kind: "gitlab" });
+      const { manager } = yield* makeManager({
+        sourceControlProvider: gitlab.service,
+        providersByKind: { github: github.service },
+      });
+      const resolved = yield* manager.resolvePullRequest({ cwd: repoDir, reference: url });
+      expect(resolved.pullRequest.url).toBe(url);
+      expect(github.calls.map((call) => call.operation)).toContain("getChangeRequest");
+      expect(gitlab.calls).toEqual([]);
+    }),
+  );
+
   it.effect(
     "finds a branch's TanStack Source PR when it tracks a Source remote in a GitHub checkout",
     () =>
@@ -7670,7 +7696,10 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
 
   // regression: a Source PR synced from a fork names its head only by Source's pull ref, and the
   // same number on a GitHub checkout's origin is an unrelated pull request
-  it.effect("fetches a Source pull ref head from Source in a GitHub checkout's worktree", () =>
+  it.effect.each([
+    { protocol: "HTTPS", originUrl: "https://github.com/acme/web.git" },
+    { protocol: "SSH", originUrl: "git@github.com:acme/web.git" },
+  ])("fetches a Source pull ref head from Source over the $protocol origin's protocol", (origin) =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
       yield* initRepo(repoDir);
@@ -7679,7 +7708,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       yield* configureVisibleRemoteUrlWithLocalRewrite(
         repoDir,
         "origin",
-        "https://github.com/acme/web.git",
+        origin.originUrl,
         originDir,
       );
       yield* runGit(repoDir, ["push", "origin", "main"]);
@@ -7694,7 +7723,12 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       yield* runGit(repoDir, ["add", "source.txt"]);
       yield* runGit(repoDir, ["commit", "-m", "Source PR head"]);
       const expectedHead = (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
-      const sourceUrl = "https://source.tanstack.com/@acme/web.git";
+      const cloneUrls = {
+        url: "https://source.tanstack.com/@acme/web.git",
+        sshUrl: "ssh://git@source.tanstack.com/@acme/web.git",
+      };
+      // Only the expected URL reaches the repository, so the other protocol fails to fetch.
+      const sourceUrl = origin.protocol === "SSH" ? cloneUrls.sshUrl : cloneUrls.url;
       yield* runGit(repoDir, ["config", `url.${sourceDir}.insteadOf`, sourceUrl]);
       yield* runGit(repoDir, ["push", sourceUrl, "HEAD:refs/pull/42/head"]);
       yield* runGit(repoDir, ["checkout", "main"]);
@@ -7715,8 +7749,8 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           headRepositoryOwnerLogin: "fork",
         },
         repositoryCloneUrls: {
-          "source.tanstack.com/acme/web": { url: sourceUrl, sshUrl: sourceUrl },
-          "source.tanstack.com/fork/web": { url: sourceUrl, sshUrl: sourceUrl },
+          "source.tanstack.com/acme/web": cloneUrls,
+          "source.tanstack.com/fork/web": cloneUrls,
         },
       });
       const { manager } = yield* makeManager({
