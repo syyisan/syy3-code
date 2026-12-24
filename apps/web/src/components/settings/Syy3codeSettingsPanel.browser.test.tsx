@@ -1,5 +1,5 @@
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
-import { EnvironmentId, ProjectId, ServerConfig } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ServerConfig, ServerProvider } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -15,30 +15,12 @@ import type { EnvironmentPresentation } from "../../state/environments";
 import type { Project } from "../../types";
 
 const decodeServerConfig = Schema.decodeSync(ServerConfig);
-const codexProvider = (models: ReadonlyArray<string>) => ({
-  instanceId: "codex",
-  driver: "codex",
-  enabled: true,
-  installed: true,
-  version: "1.0.0",
-  status: "ready",
-  auth: { status: "authenticated" },
-  checkedAt: "2026-01-01T00:00:00.000Z",
-  models: models.map((name) => ({
-    slug: name.toLowerCase().replaceAll(" ", "-"),
-    name,
-    isCustom: false,
-    capabilities: null,
-  })),
-  slashCommands: [],
-  skills: [],
-});
+const decodeServerProvider = Schema.decodeUnknownSync(ServerProvider);
 const makeConfig = (
   environmentId: EnvironmentId,
   label: string,
   settings: object = {},
   capabilities: object = { webhookNotifications: true },
-  models: ReadonlyArray<string> = [],
 ) =>
   decodeServerConfig({
     environment: {
@@ -59,7 +41,7 @@ const makeConfig = (
     keybindingsConfigPath: "/workspace/keybindings.json",
     keybindings: [],
     issues: [],
-    providers: models.length === 0 ? [] : [codexProvider(models)],
+    providers: [],
     availableEditors: [],
     settings,
     // Inert compatibility key upstream clients require; this fork exports nothing.
@@ -79,12 +61,7 @@ const awayId = EnvironmentId.make("away");
 const makeEnvironment = (
   environmentId: EnvironmentId,
   label: string,
-  options: {
-    settings?: object;
-    connected?: boolean;
-    capabilities?: object;
-    models?: ReadonlyArray<string>;
-  } = {},
+  options: { settings?: object; connected?: boolean; capabilities?: object } = {},
 ): EnvironmentPresentation => ({
   environmentId,
   label,
@@ -110,17 +87,35 @@ const makeEnvironment = (
   serverConfig:
     options.connected === false
       ? null
-      : makeConfig(environmentId, label, options.settings, options.capabilities, options.models),
+      : makeConfig(environmentId, label, options.settings, options.capabilities),
 });
 const environments = [
-  makeEnvironment(deskId, "Desk", { models: ["Desk Model"] }),
-  makeEnvironment(labId, "Lab", { models: ["Lab Model"] }),
+  makeEnvironment(deskId, "Desk"),
+  makeEnvironment(labId, "Lab"),
   makeEnvironment(quietId, "Quiet", {
     settings: { deleteOneTimeTasksAfterSuccess: false },
     capabilities: {},
   }),
   makeEnvironment(awayId, "Away", { connected: false }),
 ];
+const codexProvider = (slug: string, name: string) =>
+  decodeServerProvider({
+    instanceId: "codex",
+    driver: "codex",
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    models: [{ slug, name, isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+  });
+const providersByEnvironment = new Map([
+  [deskId, [codexProvider("desk-model", "Desk Model")]],
+  [labId, [codexProvider("lab-model", "Lab Model")]],
+]);
 const projects: Project[] = [
   {
     id: ProjectId.make("shared-project"),
@@ -171,13 +166,7 @@ vi.mock(import("../../state/environments"), async (original) => ({
     environments,
     presentationById: new Map(),
   }),
-  useEnvironmentProviders: () =>
-    new Map(
-      environments.map((environment) => [
-        environment.environmentId,
-        environment.serverConfig?.providers ?? [],
-      ]),
-    ),
+  useEnvironmentProviders: () => providersByEnvironment,
   usePrimaryEnvironmentId: () => deskId,
   usePrimaryEnvironment: () => environments[0]!,
   readEnvironment: (environmentId: EnvironmentId) =>
