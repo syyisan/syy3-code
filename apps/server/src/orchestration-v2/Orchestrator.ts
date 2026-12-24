@@ -165,6 +165,7 @@ import {
   resolveMessageDispatchIntent,
 } from "./CommandPolicy.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
+import { idleCompactionWindow } from "./IdleCompaction.ts";
 import {
   ContextHandoffServiceV2,
   readForkHistoryItems,
@@ -8911,12 +8912,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
-    // The service checked idleness before this command; a run or a delegated result that landed
-    // since makes the thread busy, and that turn refreshes the cache anyway.
+    // The service checked eligibility on an earlier snapshot. Recheck it here so a Snooze, Settle,
+    // selection change or cache expiry that committed since drops the /compact instead of being
+    // undone; a run or a delegated result that landed since makes the thread busy.
     if (
       command.idleCompaction === "beforeCacheExpires" &&
-      (projection.thread.archivedAt !== null ||
-        projection.thread.deletedAt !== null ||
+      (idleCompactionWindow(projection, DateTime.toEpochMillis(yield* DateTime.now)) === null ||
         projection.runs.some(
           (run) =>
             run.status === "queued" ||
@@ -15320,6 +15321,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .pipe(Effect.catchCause(() => Effect.succeed(true)))
       );
     });
+    const stoppedSessionId = input.projection.providerThreads.find(
+      (candidate) => candidate.id === input.stoppedProviderThreadId,
+    )?.providerSessionId;
     for (const item of pendingBackgroundTurnItems({
       turnItems: input.projection.turnItems,
       runs: input.projection.runs,
@@ -15327,12 +15331,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const itemRunOrdinal = item.runId === null ? undefined : runOrdinals.get(item.runId);
       if (itemRunOrdinal !== undefined && itemRunOrdinal > input.throughRunOrdinal) continue;
       const providerThreadId = item.providerThreadId ?? null;
-      if (
-        providerThreadId !== null &&
-        providerThreadId !== input.stoppedProviderThreadId &&
-        (yield* hasLiveSession(providerThreadId))
-      ) {
-        continue;
+      if (providerThreadId !== null && providerThreadId !== input.stoppedProviderThreadId) {
+        const providerThread = input.projection.providerThreads.find(
+          (candidate) => candidate.id === providerThreadId,
+        );
+        // A native subagent can share the stopped thread's session, which stays live after Stop.
+        const survives =
+          providerThread?.providerSessionId != null &&
+          providerThread.providerSessionId === stoppedSessionId
+            ? yield* stillReportsBackgroundWork(providerThread)
+            : yield* hasLiveSession(providerThreadId);
+        if (survives) continue;
       }
       const run = input.projection.runs.find((candidate) => candidate.id === item.runId);
       yield* emitEvent({

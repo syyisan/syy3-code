@@ -17,6 +17,7 @@ import {
   deriveTimelineEntriesFromVisibleTurnItemsWithState,
   workEntryDisplayIndicatesToolFailure,
   type TimelineEntry,
+  type WorkLogEntry,
 } from "../../session-logic";
 import {
   makeStreamingTimelineFixture,
@@ -1727,6 +1728,56 @@ describe("deriveMessagesTimelineRows", () => {
     },
   );
 
+  it.each(["sending", "pending", "read"] as const)(
+    "places a %s steer around the ongoing work",
+    (state) => {
+      const runId = RunId.make("steered-run");
+      const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+      const work = (id: string, second: number): TimelineEntry => ({
+        kind: "work",
+        id,
+        createdAt: time(second),
+        entry: { id, createdAt: time(second), runId, label: "Ran command", tone: "tool" },
+      });
+      const steer: TimelineEntry = {
+        kind: "message",
+        id: "steer",
+        createdAt: time(5),
+        message: {
+          id: MessageId.make("steer"),
+          role: "user",
+          text: "steer",
+          runId: state === "sending" ? null : runId,
+          inputIntent: "steer",
+          createdAt: time(5),
+          updatedAt: time(5),
+          streaming: false,
+        },
+        ...(state === "sending"
+          ? { optimistic: true }
+          : {
+              projectedItem: {
+                item: { status: state === "pending" ? "pending" : "completed" },
+              } as OrchestrationV2ProjectedTurnItem,
+            }),
+      };
+      const rowIds = deriveMessagesTimelineRows({
+        timelineEntries: [work("before", 3), steer, work("after", 8)],
+        latestRun: { runId, status: "running", startedAt: time(0), completedAt: null },
+        isWorking: true,
+        activeTurnStartedAt: time(0),
+        expandedRunIds: new Set(),
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+      }).map((row) => row.id);
+      if (state === "read") {
+        expect(rowIds.indexOf("steer")).toBeLessThan(rowIds.length - 1);
+      } else {
+        expect(rowIds.at(-1)).toBe("steer");
+      }
+    },
+  );
+
   it("splits a settled turn's work at each steer and keeps the total time on top", () => {
     const runId = RunId.make("steered-run");
     const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
@@ -2237,6 +2288,50 @@ describe("deriveMessagesTimelineRows", () => {
         { id: "completed-edit" },
         { id: "completed-command" },
       ],
+    });
+  });
+
+  it("names the running command while a Read sent with it waits its turn", () => {
+    const work = (id: string, second: number, entry: Partial<WorkLogEntry>) => {
+      const createdAt = `2026-01-01T00:00:0${second}Z`;
+      return {
+        id: `${id}-entry`,
+        kind: "work" as const,
+        createdAt,
+        entry: {
+          id,
+          createdAt,
+          runId: RunId.make("turn-1"),
+          label: id,
+          tone: "tool" as const,
+          toolLifecycleStatus: "inProgress" as const,
+          ...entry,
+        },
+      };
+    };
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        work("command", 5, {
+          itemType: "command_execution",
+          requestKind: "command",
+          command: "sleep 60; cp source.png shot.png",
+        }),
+        work("read", 6, { itemType: "dynamic_tool", viewedImagePath: "/repo/shot.png" }),
+      ],
+      latestRun: {
+        runId: RunId.make("turn-1"),
+        status: "running",
+        startedAt: "2026-01-01T00:00:00Z",
+        completedAt: null,
+      },
+      isWorking: true,
+      activeTurnStartedAt: "2026-01-01T00:00:00Z",
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+
+    expect(rows.find((row) => row.kind === "work-live")).toMatchObject({
+      entry: { id: "command" },
     });
   });
 

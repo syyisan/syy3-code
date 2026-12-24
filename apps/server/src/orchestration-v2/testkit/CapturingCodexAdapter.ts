@@ -181,6 +181,7 @@ export const makeCapturingCodexAdapter = (
           resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
           startTurn: (turnInput) =>
             Effect.gen(function* () {
+              yield* turnInput.onPromptOffer ?? Effect.void;
               yield* Ref.update(capturedTurns, (turns) => [
                 ...turns,
                 {

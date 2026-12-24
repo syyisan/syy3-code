@@ -257,6 +257,11 @@ function transformCodexDirectives(node: MarkdownAstNode, source: string, insideL
   }
 }
 
+const hasCodexDirectiveMarker = (markdown: string) =>
+  markdown.includes(`:${CODEX_FILE_CITATION_NAME}`) ||
+  markdown.includes(`:${CODEX_FOLLOW_UP_NAME}`) ||
+  markdown.includes(`::${CODEX_ARTIFACT_TEMPLATE_NAME}`);
+
 function attachCodexDirectives(this: Processor) {
   const data = this.data();
   const micromarkExtensions = data.micromarkExtensions ?? (data.micromarkExtensions = []);
@@ -265,6 +270,7 @@ function attachCodexDirectives(this: Processor) {
   fromMarkdownExtensions.push(CODEX_DIRECTIVE_FROM_MARKDOWN);
 
   return (tree: unknown, file: MarkdownFile) => {
+    if (typeof file.value === "string" && !hasCodexDirectiveMarker(file.value)) return;
     transformCodexDirectives(tree as MarkdownAstNode, String(file.value));
   };
 }
@@ -315,16 +321,19 @@ function renderDirectiveMatches(
 ): string {
   const matches: DirectiveMatch[] = [];
   collectDirectiveMatches(parseCodexMarkdown(markdown), matches);
-  let rendered = markdown;
-  for (const match of matches.sort((left, right) => right.start - left.start)) {
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (const match of matches.sort((left, right) => left.start - right.start)) {
     const replacement = match.labelRange
       ? markdown.slice(...match.labelRange)
       : replacementFor(match);
     if (replacement !== undefined) {
-      rendered = rendered.slice(0, match.start) + replacement + rendered.slice(match.end);
+      chunks.push(markdown.slice(cursor, match.start), replacement);
+      cursor = match.end;
     }
   }
-  return rendered;
+  chunks.push(markdown.slice(cursor));
+  return chunks.join("");
 }
 
 export function renderCodexInlineDirectivesAsMarkdown(markdown: string): string {
@@ -339,13 +348,7 @@ export function renderCodexInlineDirectivesAsMarkdown(markdown: string): string 
 }
 
 export function renderCodexDirectivesForCopy(markdown: string): string {
-  if (
-    !markdown.includes(`:${CODEX_FILE_CITATION_NAME}`) &&
-    !markdown.includes(`:${CODEX_FOLLOW_UP_NAME}`) &&
-    !markdown.includes(`::${CODEX_ARTIFACT_TEMPLATE_NAME}`)
-  ) {
-    return markdown;
-  }
+  if (!hasCodexDirectiveMarker(markdown)) return markdown;
 
   return renderDirectiveMatches(markdown, (match) => {
     if (match.markdown !== undefined) return match.markdown;

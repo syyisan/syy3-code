@@ -13,6 +13,7 @@ import {
 export {
   createKeybindingShortcutMatcher,
   ctrlShiftPunctuationKey,
+  duplicateSymbolLetterKey,
   EVENT_CODE_SHORTCUT_KEYS,
   isMacPlatform,
   matchesKeybindingShortcut,
