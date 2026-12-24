@@ -1845,7 +1845,16 @@ const permissionRequest = {
   ],
 };
 
-it.effect.each([
+const sessionContent = { type: "session", sessionId: "child" };
+const unreadSessionContent = {
+  type: "_t3_unknown",
+  originalType: "session",
+  raw: sessionContent,
+};
+
+it.effect.each<
+  readonly [name: string, patch: Record<string, unknown>, content?: ReadonlyArray<unknown>]
+>([
   [
     "option kind",
     { options: [...permissionRequest.options, { optionId: "x", name: "X", kind: "allow_future" }] },
@@ -1864,17 +1873,29 @@ it.effect.each([
         ],
       },
     },
+    [
+      { type: "diff", path: "/repo/a.ts", oldText: "a", newText: "b" },
+      {
+        type: "_t3_unknown",
+        originalType: "future_content",
+        raw: { type: "future_content", value: 1 },
+      },
+      {
+        type: "content",
+        content: {
+          type: "_t3_unknown",
+          originalType: "future_block",
+          raw: { type: "future_block" },
+        },
+      },
+    ],
   ],
   [
     "subagent session content",
-    {
-      toolCall: {
-        ...permissionRequest.toolCall,
-        content: [{ type: "session", sessionId: "child" }],
-      },
-    },
+    { toolCall: { ...permissionRequest.toolCall, content: [sessionContent] } },
+    [unreadSessionContent],
   ],
-] as const)("still asks for approval when a v1 request has an unknown %s", ([, patch]) =>
+])("still asks for approval when a v1 request has an unknown %s", ([, patch, content]) =>
   Effect.gen(function* () {
     const { stdio, input, output } = yield* makeInMemoryStdio();
     const acp = yield* AcpClient.make(stdio);
@@ -1900,7 +1921,38 @@ it.effect.each([
       id: 91,
       result: { outcome: { outcome: "selected", optionId: "yes" } },
     });
-    assert.deepEqual(yield* Ref.get(asked), params);
+    assert.deepEqual(
+      yield* Ref.get(asked),
+      content === undefined ? params : { ...params, toolCall: { ...params.toolCall, content } },
+    );
+  }).pipe(Effect.scoped),
+);
+
+it.effect("marks v1 subagent session content next to a diff as unread", () =>
+  Effect.gen(function* () {
+    const { stdio, input } = yield* makeInMemoryStdio();
+    const acp = yield* AcpClient.make(stdio);
+    const received = yield* Deferred.make<unknown>();
+    yield* acp.handleSessionUpdate((notification) =>
+      Deferred.succeed(received, notification.update).pipe(Effect.asVoid),
+    );
+    const diff = { type: "diff", path: "/repo/a.ts", oldText: "a", newText: "b" };
+    const update = { sessionUpdate: "tool_call_update", toolCallId: "tool-1" };
+    yield* Queue.offer(
+      input,
+      yield* encodeJsonl(jsonRpcNotification("session/update", Schema.Unknown), {
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "session-1",
+          update: { ...update, content: [diff, sessionContent] },
+        },
+      }),
+    );
+    assert.deepEqual(yield* Deferred.await(received), {
+      ...update,
+      content: [diff, unreadSessionContent],
+    });
   }).pipe(Effect.scoped),
 );
 

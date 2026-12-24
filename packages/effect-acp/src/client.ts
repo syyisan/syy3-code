@@ -313,6 +313,13 @@ function normalizeToolCallContent(content: AcpSchemaV2.ToolCallContent): AcpSche
   return content as Extract<AcpSchemaV2.ToolCallContent, { readonly type: "diff" }>;
 }
 
+/** v1 content reaches consumers as is, except the kinds they cannot show. */
+function withNormalizedV1ToolContent<T extends { readonly content?: unknown }>(toolCall: T): T {
+  return Array.isArray(toolCall.content)
+    ? { ...toolCall, content: toolCall.content.map(normalizeToolCallContent) }
+    : toolCall;
+}
+
 function normalizeToolCallUpdate(update: AcpSchemaV2.ToolCallUpdate): AcpSchema.ToolCallUpdate {
   return {
     toolCallId: update.toolCallId,
@@ -529,14 +536,17 @@ function normalizeV1SessionUpdate(
           },
     };
   }
-  const update = notification.update;
-  // v1 defines a null tool name as unchanged; v2 consumers read null as a clear.
   if (
-    (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
-    update.name === null
+    notification.update.sessionUpdate === "tool_call" ||
+    notification.update.sessionUpdate === "tool_call_update"
   ) {
-    const { name: _name, ...rest } = update;
-    return { ...notification, update: rest } as unknown as AcpSchema.SessionNotification;
+    const update = withNormalizedV1ToolContent(notification.update);
+    // v1 defines a null tool name as unchanged; v2 consumers read null as a clear.
+    const { name, ...rest } = update;
+    return {
+      ...notification,
+      update: name === null ? rest : update,
+    } as unknown as AcpSchema.SessionNotification;
   }
   if (notification.update.sessionUpdate !== "available_commands_update") {
     return notification as unknown as AcpSchema.SessionNotification;
@@ -949,7 +959,10 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
         runHandler(
           coreHandlers.requestPermission,
           "toolCall" in payload
-            ? (payload as AcpSchema.RequestPermissionRequest)
+            ? ({
+                ...payload,
+                toolCall: withNormalizedV1ToolContent(payload.toolCall),
+              } as AcpSchema.RequestPermissionRequest)
             : normalizePermissionRequest(
                 payload,
                 requestContext(requestId, CLIENT_METHODS.session_request_permission),
