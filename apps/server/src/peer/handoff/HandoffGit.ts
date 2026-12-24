@@ -21,7 +21,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { branchNameFromHeadRef } from "../../vcs/gitRefs.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
-import { removeLinkedWorktree } from "../../vcs/worktreeRemoval.ts";
+import { removeLinkedWorktree, worktreeIdentity } from "../../vcs/worktreeRemoval.ts";
 
 /** A bundle larger than one upload can carry is refused; push the branch first. */
 export const MAX_HANDOFF_BUNDLE_BYTES = 50 * 1024 * 1024;
@@ -529,19 +529,10 @@ const make = Effect.gen(function* () {
     function* (input: {
       readonly repoRoot: string;
       readonly worktreePath: string;
+      /** Read when it was made. The path can lead elsewhere since, even to someone's own checkout. */
+      readonly identity: string | null;
       readonly env: NodeJS.ProcessEnv;
     }) {
-      // A link put in the worktree's place would lead to a checkout this apply did not make.
-      const made = yield* fileSystem.readLink(input.worktreePath).pipe(
-        Effect.as(false),
-        Effect.orElseSucceed(() => true),
-      );
-      if (!made) {
-        return yield* new HandoffGitStepError({
-          step: "worktree",
-          detail: "The checkout to take back was replaced by a link.",
-        });
-      }
       const noHooks = [...NO_HOOKS_ARGS, "-c", "core.fsmonitor=false"];
       yield* removeLinkedWorktree({
         operation: "HandoffGit",
@@ -549,6 +540,7 @@ const make = Effect.gen(function* () {
         worktreePath: input.worktreePath,
         force: true,
         retryChanged: true,
+        identity: input.identity,
         execute: ({ timeoutMs, args, env, ...command }) =>
           processes
             .run({
@@ -2642,12 +2634,16 @@ const make = Effect.gen(function* () {
               ],
               { env: noHooksEnv },
             ).pipe(
-              Effect.tap(() =>
+              Effect.andThen(worktreeIdentity(input.worktreePath)),
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.tap((identity) =>
                 Effect.sync(() => {
                   undo.push(
                     removeMadeWorktree({
                       repoRoot,
                       worktreePath: input.worktreePath,
+                      identity,
                       env: noHooksEnv,
                     }).pipe(
                       Effect.catchCause((cause) =>

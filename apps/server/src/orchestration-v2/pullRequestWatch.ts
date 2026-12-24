@@ -333,6 +333,11 @@ export function evaluatePullRequestWatch(
     checksPending = true;
   }
 
+  const checksPendingSince =
+    checksPending && watch.checksPending !== true
+      ? DateTime.formatIso(DateTime.makeUnsafe(now))
+      : watch.checksPendingSince;
+
   const own = (detail.viewer ?? detail.author?.login)?.toLowerCase();
   const through = Date.parse(watch.remarksThrough);
   const activeAt = (remark: PullRequestComment) => remark.editedAt ?? remark.createdAt;
@@ -421,6 +426,7 @@ export function evaluatePullRequestWatch(
         }),
       checksAwaitedSince,
       checksPending,
+      ...(checksPendingSince !== undefined && { checksPendingSince }),
       ...(headMovedAt !== undefined && { headMovedAt }),
       ...(watch.until !== undefined && { until: watch.until }),
     },

@@ -397,7 +397,8 @@ the thread is active, the server checks the pull request every two minutes and w
 check fails or waits for a maintainer's approval, the required checks pass, the other checks finish after a failure, someone else comments or reviews, or the branch starts to
 conflict. On github.com it also wakes the agent, with GitHub's reason, when the merge queue drops
 the pull request without merging it. Threads in a project that watch the same pull request share one check. On hosts such as Forgejo that
-offer separate check results but no live updates, running checks are also read every 30 seconds. On GitHub, a check
+offer separate check results but no live updates, running checks are also read every 30 seconds. When nothing has changed for two hours, those reads
+become less frequent, so the agent can learn of a result up to 10 minutes late. On GitHub, a check
 first asks whether anything changed and reads the pull request only when it did, which keeps
 watching inside GitHub's rate limit. Comments from your own account do not wake it. When the pull
 request merges or closes, watching ends, and the agent is woken once unless it merged or closed the

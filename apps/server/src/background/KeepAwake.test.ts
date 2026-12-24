@@ -279,6 +279,19 @@ it.effect(
         active: true,
         until: limit + Duration.toMillis("8 hours"),
       });
+
+      // Someone reran finished checks on the host, with no push and no run.
+      yield* TestClock.adjust("12 hours");
+      expect(yield* holdsAwake).toBe(false);
+      yield* insertThread("rerun", {
+        startedAt,
+        checksPending: true,
+        checksPendingSince: "1970-01-01T19:00:00.000Z",
+      });
+      expect(yield* KeepAwake.hasActiveWork).toEqual({
+        active: true,
+        until: limit + Duration.toMillis("19 hours"),
+      });
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 

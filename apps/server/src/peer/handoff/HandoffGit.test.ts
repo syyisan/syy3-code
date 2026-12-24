@@ -2403,37 +2403,54 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
-  it.effect.skipIf(!symlinksSupported)(
-    "leaves the checkout a link put in the worktree's place leads to",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const handoff = yield* HandoffGit.HandoffGit;
-          const fileSystem = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const { root, laptop, box, outDir } = yield* repos;
-          yield* workOnLaptop(laptop);
-          const packed = yield* handoff.pack({ cwd: laptop, handoffId: "h-link", outDir });
-          const worktree = path.join(root, "box-worktree");
-          const applied = yield* handoff.apply({
-            repoRoot: box,
-            worktreePath: worktree,
-            handoffId: "h-link",
-            bundlePath: packed.bundlePath,
-            branch: packed.branch,
-            tip: packed.tip,
-            snapshot: packed.snapshot,
-          });
-          const theirs = path.join(root, "theirs");
-          yield* sh(box, ["worktree", "add", "--quiet", "-b", "theirs", theirs]);
-          yield* fileSystem.rename(worktree, path.join(root, "moved-away"));
-          yield* fileSystem.symlink(theirs, worktree);
-          yield* applied.undo;
-          assert.isTrue(yield* fileSystem.exists(path.join(theirs, "app.ts")));
-          assert.include(yield* sh(box, ["worktree", "list"]), "theirs");
-        }),
-      ),
-  );
+  for (const replacement of [
+    "another worktree at its path",
+    "a link at its path",
+    "a link at its parent folder",
+  ] as const) {
+    it.effect.skipIf(replacement.startsWith("a link") && !symlinksSupported)(
+      `undo leaves someone's own checkout alone behind ${replacement}`,
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const handoff = yield* HandoffGit.HandoffGit;
+            const fileSystem = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const { root, laptop, box, outDir } = yield* repos;
+            yield* workOnLaptop(laptop);
+            const packed = yield* handoff.pack({ cwd: laptop, handoffId: "h-link", outDir });
+            const parent = path.join(root, "made");
+            yield* fileSystem.makeDirectory(parent);
+            const worktree = path.join(parent, "box-worktree");
+            const applied = yield* handoff.apply({
+              repoRoot: box,
+              worktreePath: worktree,
+              handoffId: "h-link",
+              bundlePath: packed.bundlePath,
+              branch: packed.branch,
+              tip: packed.tip,
+              snapshot: packed.snapshot,
+            });
+            const samePlace = replacement === "another worktree at its path";
+            const theirs = samePlace ? worktree : path.join(root, "theirs", "box-worktree");
+            if (samePlace) yield* sh(box, ["worktree", "remove", "--force", worktree]);
+            yield* sh(box, ["worktree", "add", "--quiet", "-b", "theirs", theirs]);
+            if (replacement === "a link at its path") {
+              yield* fileSystem.rename(worktree, path.join(root, "moved-away"));
+              yield* fileSystem.symlink(theirs, worktree);
+            } else if (replacement === "a link at its parent folder") {
+              yield* fileSystem.rename(parent, path.join(root, "moved-away"));
+              yield* fileSystem.symlink(path.dirname(theirs), parent);
+            }
+            const draft = path.join(theirs, "draft.txt");
+            yield* fileSystem.writeFileString(draft, "unsaved");
+            yield* applied.undo;
+            assert.equal(yield* fileSystem.readFileString(draft), "unsaved");
+            assert.include(yield* sh(box, ["worktree", "list"]), "[theirs]");
+          }),
+        ),
+    );
+  }
 
   it.effect("runs no repository hooks, and its undo keeps a branch someone moved since", () =>
     Effect.scoped(

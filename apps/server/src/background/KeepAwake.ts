@@ -205,6 +205,7 @@ export const hasActiveWork = Effect.gen(function* () {
     SELECT MAX(MAX(
       IFNULL(json_extract(link.value, '$.watch.startedAt'), ''),
       IFNULL(json_extract(link.value, '$.watch.headMovedAt'), ''),
+      IFNULL(json_extract(link.value, '$.watch.checksPendingSince'), ''),
       IFNULL((
         SELECT MAX(run.requested_at, IFNULL(run.completed_at, ''))
         FROM orchestration_v2_projection_runs AS run

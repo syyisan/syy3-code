@@ -49,6 +49,7 @@ import {
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -15794,6 +15795,7 @@ it.layer(Layer.fresh(layerTest))("pull request watch over hours", (it) => {
       const checks = () => [{ name: "ci", status, description: null, url: null }];
       let probes = 0;
       let details = 0;
+      let unreadable = false;
       const reactor = yield* PullRequestWatchReactor.make.pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -15814,7 +15816,7 @@ it.layer(Layer.fresh(layerTest))("pull request watch over hours", (it) => {
               checks: (input) =>
                 Effect.sync(() => {
                   if (input.projectId === projectId) probes++;
-                  return { state: "open" as const, checks: checks() };
+                  return unreadable ? null : { state: "open" as const, checks: checks() };
                 }),
               pollsChecks: () => Effect.succeed(true),
               activity: () =>
@@ -15844,13 +15846,27 @@ it.layer(Layer.fresh(layerTest))("pull request watch over hours", (it) => {
       });
       yield* setWatching(true);
       yield* reactor.sweep;
-      // Short runs keep the shortest interval.
-      assert.deepEqual(yield* reads(4), { probes: 8, details: 2 });
+      // Ordinary runs keep the shortest interval.
+      assert.deepEqual(yield* reads(116), { probes: 232, details: 58 });
       yield* reads(6 * 60);
       const quiet = yield* reads(60);
       assert.isAtMost(quiet.probes, 7);
       assert.isAtMost(quiet.details, 7);
       assert.isAtLeast(quiet.details, 5);
+
+      // A read that failed is tried again soon, not after another long interval.
+      const probesAfter = Effect.fnUntraced(function* (delay: Duration.Input) {
+        const before = probes;
+        yield* TestClock.adjust(delay);
+        yield* reactor.checks;
+        return probes - before;
+      });
+      unreadable = true;
+      assert.equal(yield* probesAfter("10 minutes"), 1);
+      assert.equal(yield* probesAfter("30 seconds"), 1);
+      unreadable = false;
+      assert.equal(yield* probesAfter("30 seconds"), 1);
+      assert.equal(yield* probesAfter("30 seconds"), 0);
 
       // A push read from the host, whoever made it, starts over.
       headSha = "bbbbbbbbbb";

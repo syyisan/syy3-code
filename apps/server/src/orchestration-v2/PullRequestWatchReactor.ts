@@ -85,6 +85,8 @@ const SWEEP_MINUTES = 2;
 const CHECKS_INTERVAL_MS = 30_000;
 /** Polled checks can stay pending for good, so an unchanged pull request is read ever less often. */
 const QUIET_CHECKS_FRACTION = 10;
+/** Ordinary CI can run this long without a check changing. */
+const QUIET_CHECKS_AFTER_MS = 2 * 60 * 60_000;
 /** A push can target another branch, so an unchanged head cannot hold the thread forever. */
 const PUSH_GRACE_MS = 30_000;
 const READ_FAILURE_LIMIT = 8;
@@ -97,7 +99,10 @@ const FINGERPRINT_REREAD_MS = 30 * 60_000;
 
 /** Whether a pull request unchanged since `quietSince` and last read at `readAt` is due again. */
 const checksDueAgain = (quietSince: number, readAt: number, now: number) => {
-  const interval = Math.min(QUIET_REREAD_MS, (readAt - quietSince) / QUIET_CHECKS_FRACTION);
+  const interval = Math.min(
+    QUIET_REREAD_MS,
+    (readAt - quietSince - QUIET_CHECKS_AFTER_MS) / QUIET_CHECKS_FRACTION,
+  );
   // The callers' own timers keep the shortest interval.
   return interval <= CHECKS_INTERVAL_MS || now - readAt >= interval;
 };
@@ -897,22 +902,30 @@ export const make = Effect.gen(function* () {
       return;
     const now = yield* Clock.currentTimeMillis;
     if (!checksDueAgain(pending.quietSince, pending.polledAt, now)) return;
-    lastReads.set(group.key, { ...last, pendingChecks: { ...pending, polledAt: now } });
+    // Only a read that worked counts, so a failed one is tried again soon. A run that started
+    // during the read may have replaced the entry.
+    const polled = (change?: Partial<PendingChecks>) => {
+      const current = lastReads.get(group.key);
+      if (current?.pendingChecks === undefined) return;
+      lastReads.set(group.key, {
+        ...current,
+        pendingChecks: { ...current.pendingChecks, polledAt: now, ...change },
+      });
+    };
     // GitLab's fingerprint sees pipeline changes before its cached detail and checks expire.
     if (last.status !== null) {
       const fingerprint = yield* fingerprintOf(group);
-      if (fingerprint === "paused" || fingerprint?.status === last.status) return;
+      if (fingerprint === "paused") return;
+      if (fingerprint?.status === last.status) return polled();
       if (fingerprint !== null) return yield* readGroup(group, fingerprint);
     }
     const reference = referenceOf(group);
     const result = yield* pullRequests.checks(reference);
-    if (
-      !result ||
-      (result.state === "open" && checksFingerprint(result.checks) === pending.fingerprint)
-    )
-      return;
+    if (!result) return;
+    if (result.state === "open" && checksFingerprint(result.checks) === pending.fingerprint)
+      return polled();
     // Check results carry no head SHA. Confirm the transition against fresh detail before waking.
-    lastReads.set(group.key, { ...last, pendingChecks: { ...pending, quietSince: now } });
+    polled({ quietSince: now });
     yield* pullRequests.invalidate({ reference });
     yield* readGroup(group, null);
   });
