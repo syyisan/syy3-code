@@ -1,7 +1,7 @@
 import * as Cause from "effect/Cause";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -11,6 +11,11 @@ const state = vi.hoisted(() => ({
   threadActions: {} as Record<string, unknown>,
   shell: null as unknown,
   markThreadRead: (() => undefined) as (target: unknown) => void,
+}));
+
+vi.mock(import("../../state/linkedThreadView"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  readLinkedThreadOpen: async () => "unavailable" as const,
 }));
 
 vi.mock(import("../../state/session"), async (importOriginal) => ({
@@ -125,6 +130,39 @@ it.each([
   });
 });
 
+it.each([
+  // Where this thread came from needed no link back, so its own page asks to connect.
+  { related: "delegator", pathname: "/remote/delegator" },
+  // Any other thread there was reached over a link that is gone, which the read-only view says.
+  { related: "other", pathname: "/linked/environment%3Atest/remote/other" },
+])("opens $related in an environment that is out of reach", async ({ related, pathname }) => {
+  setup();
+  const remote = EnvironmentId.make("remote");
+  const thread = threadInput("child", "main");
+  await using screen = await render(
+    <RestoreBranchHarness
+      thread={{
+        ...thread,
+        activeThread: {
+          ...(thread.activeThread as object),
+          delegatedFrom: {
+            environmentId: remote,
+            threadId: ThreadId.make("delegator"),
+            title: "Delegator",
+          },
+        } as never,
+      }}
+      currentRouteThreadKeyRef={{ current: thread.routeThreadKey }}
+      refreshGitStatus={() => undefined}
+      focusComposer={() => undefined}
+      related={scopeThreadRef(remote, ThreadId.make(related))}
+    />,
+    { router: "/environment:test/child" },
+  );
+  await screen.getByRole("button", { name: "Open related" }).click();
+  await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe(pathname));
+});
+
 function RestoreBranchHarness(props: {
   readonly thread: ThreadInput;
   readonly currentRouteThreadKeyRef: { readonly current: string | null };
@@ -132,6 +170,7 @@ function RestoreBranchHarness(props: {
   readonly focusComposer: () => void;
   readonly shell?: EnvironmentThreadShell;
   readonly onShortcuts?: (shortcuts: Shortcuts) => void;
+  readonly related?: ScopedThreadRef;
 }) {
   const lifecycle = useThreadLifecycle({
     ...props.thread,
@@ -177,6 +216,19 @@ function RestoreBranchHarness(props: {
       >
         {lifecycle.isRestoringThreadBranch ? "Restoring..." : "Restore branch"}
       </button>
+      {props.related ? (
+        <button
+          type="button"
+          onClick={() =>
+            void lifecycle.onOpenRelatedThreadStable(
+              props.related!.threadId,
+              props.related!.environmentId,
+            )
+          }
+        >
+          Open related
+        </button>
+      ) : null}
     </>
   );
 }
