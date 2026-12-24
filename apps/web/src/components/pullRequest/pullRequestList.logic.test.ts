@@ -16,6 +16,7 @@ import {
   findProjectForRepository,
   findScopedProject,
   matchesPullRequestFilters,
+  matchesPullRequestQuery,
   mergePullRequestLists,
   pullRequestEntryKey,
   pullRequestListAnsweredEmpty,
@@ -24,10 +25,14 @@ import {
   pullRequestStatsKeysToRequest,
   pullRequestStatsRefreshBatches,
   mergePullRequestDiffStats,
+  withDiffStat,
   partitionPullRequestsWithPriority,
   pullRequestAuthorChoices,
   selectedPullRequestAuthor,
+  selectedPullRequestLabels,
   pullRequestLabelChoices,
+  rememberPullRequestAuthors,
+  rememberPullRequestLabels,
   rankPullRequestMatches,
   rankPullRequestsBlockedOnAuthor,
   rankPullRequestsByMergeReadiness,
@@ -39,6 +44,7 @@ import {
   pullRequestOverrideAfterAction,
   reusePullRequestEntries,
   settlePullRequestOverrides,
+  isPullRequestSearchShortcut,
 } from "./pullRequestList.logic";
 import { pullRequestGroups } from "./pullRequestListGroups.logic";
 import {
@@ -89,6 +95,7 @@ describe("visible pull request line-count targets", () => {
       {
         environmentId: ENV_1,
         projectId: "project-1",
+        repository: "pingdotgg/t3code",
         number: 1,
         additions: 1,
         deletions: 1,
@@ -105,6 +112,24 @@ describe("visible pull request line-count targets", () => {
     expect(pullRequestStatsBatches(entriesByKey, keys)[0]?.input.refs).toEqual([
       { projectId: "project-1", repository: "pingdotgg/t3code", number: 2 },
     ]);
+  });
+
+  it("matches diff stats by repository, ignoring case", () => {
+    const own = entry({ additions: 0, deletions: 0, number: 42 });
+    const stat = { environmentId: ENV_1, projectId: "project-1", number: 42, deletions: 2 };
+    const stats = mergePullRequestDiffStats(new Map(), [
+      { ...stat, repository: "other/lib", additions: 120 },
+    ]);
+
+    expect(withDiffStat(own, stats)).toEqual(own);
+    expect(
+      withDiffStat(
+        own,
+        mergePullRequestDiffStats(stats, [
+          { ...stat, repository: "PingDotGG/T3Code", additions: 7 },
+        ]),
+      ),
+    ).toMatchObject({ additions: 7, deletions: 2 });
   });
 
   it("keeps every per-environment batch within the stats contract limit", () => {
@@ -235,6 +260,13 @@ describe("ranking what a search found", () => {
     });
 
     expect(entries.map((entry) => entry.number)).toEqual([1, 2, 3]);
+  });
+
+  it("matches whitespace-separated terms anywhere in a pull request", () => {
+    const pr = row({ number: 42, title: "Fix bitbucket pull request commit links" });
+    expect(matchesPullRequestQuery(pr, "bitbucket comm")).toBe(true);
+    expect(matchesPullRequestQuery(pr, "commit   octo")).toBe(true);
+    expect(matchesPullRequestQuery(pr, "bitbucket missing")).toBe(false);
   });
 });
 
@@ -520,6 +552,24 @@ describe("merging the environments' own listings", () => {
       [ENV_2, 2],
       [ENV_1, 1],
     ]);
+  });
+
+  it("puts unreadable times last and keeps equal times in arrival order", () => {
+    const merged = mergePullRequestLists([
+      [
+        ENV_1,
+        answer({
+          entries: [
+            entry({ number: 1, updatedAt: "not a date" }),
+            entry({ number: 2, updatedAt: "2026-07-01T00:00:00Z" }),
+            entry({ number: 3, updatedAt: "" }),
+            entry({ number: 4, updatedAt: "2026-07-01T00:00:00Z" }),
+            entry({ number: 5, updatedAt: "2026-08-01T00:00:00Z" }),
+          ],
+        }),
+      ],
+    ]);
+    expect(merged?.entries.map((row) => row.number)).toEqual([5, 2, 4, 1, 3]);
   });
 
   it.each([false, true])(
@@ -1021,5 +1071,76 @@ describe("filter picker choices", () => {
       { name: "size:XL", color: "d93f0b", count: 7 },
       { name: "bug", color: null, count: 0 },
     ]);
+  });
+
+  it("matches loaded authors and labels when the search types accents as combining marks", () => {
+    const authors = [{ actor: actor("renee", "Ren\u00e9e"), count: 1, mergedCount: 0 }];
+    const labels = [{ name: "am\u00e9lioration", color: null, count: 1 }];
+
+    expect(pullRequestAuthorChoices(authors, [], "Rene\u0301e")).toEqual(authors);
+    expect(pullRequestLabelChoices(labels, [], "ame\u0301lioration")).toEqual(labels);
+  });
+
+  it("keeps matching a decomposed loaded label by the letters before its combining mark", () => {
+    const labels = [{ name: "cafe\u0301", color: null, count: 1 }];
+
+    expect(pullRequestLabelChoices(labels, [], "cafe")).toEqual(labels);
+  });
+
+  it("restores a selected label's color and count from loaded facets or host labels", () => {
+    const loaded = [{ name: "bug", color: "d73a4a", count: 5 }];
+    const hosted = [{ name: "size:XL", color: "d93f0b" }];
+
+    expect(selectedPullRequestLabels(loaded, hosted, ["BUG", "size:xl", "custom"])).toEqual([
+      { name: "bug", color: "d73a4a", count: 5 },
+      { name: "size:XL", color: "d93f0b", count: 0 },
+      { name: "custom", color: null, count: 0 },
+    ]);
+  });
+
+  it("keeps a host-only label's color after the host answers a new search without it", () => {
+    const first = rememberPullRequestLabels([], [{ name: "release-blocker", color: "b60205" }]);
+    const next = rememberPullRequestLabels(first, [{ name: "docs", color: "0075ca" }]);
+
+    expect(selectedPullRequestLabels([], next, ["release-blocker"])).toEqual([
+      { name: "release-blocker", color: "b60205", count: 0 },
+    ]);
+    expect(rememberPullRequestLabels(next, [{ name: "docs", color: "0075ca" }])).toBe(next);
+  });
+
+  it("keeps a host-only author's avatar after the host answers a new search without them", () => {
+    const juliana = { login: "Juliana", name: "Juliana", avatarUrl: "https://host/juliana.png" };
+    const first = rememberPullRequestAuthors([], [juliana]);
+    const next = rememberPullRequestAuthors(first, [actor("theo")]);
+
+    expect(selectedPullRequestAuthor([], next, "juliana")?.actor).toEqual(juliana);
+    expect(rememberPullRequestAuthors(next, [actor("theo")])).toBe(next);
+    expect(rememberPullRequestAuthors(next, [])).toBe(next);
+
+    const moved = { ...juliana, avatarUrl: "https://host/juliana-new.png" };
+    expect(
+      selectedPullRequestAuthor([], rememberPullRequestAuthors(first, [moved]), "juliana")?.actor,
+    ).toEqual(moved);
+  });
+
+  it("matches loaded authors typed without their accents", () => {
+    const authors = [{ actor: actor("rlefevre", "Ren\u00e9e"), count: 1, mergedCount: 0 }];
+
+    expect(pullRequestAuthorChoices(authors, [], "Renee")).toEqual(authors);
+  });
+});
+
+describe("isPullRequestSearchShortcut", () => {
+  const plain = { key: "f", code: "KeyF", shiftKey: false, altKey: false };
+  it.each([
+    ["Ctrl+F", { ...plain, metaKey: false, ctrlKey: true }, true],
+    ["Cmd+F on a Russian layout", { ...plain, key: "а", metaKey: true, ctrlKey: false }, true],
+    [
+      "Cmd on the Dvorak key that types u",
+      { ...plain, key: "u", metaKey: true, ctrlKey: false },
+      false,
+    ],
+  ] as const)("%s", (_, event, expected) => {
+    expect(isPullRequestSearchShortcut(event)).toBe(expected);
   });
 });
