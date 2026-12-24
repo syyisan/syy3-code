@@ -21,8 +21,6 @@ export type EpubFrameCommand =
   | { readonly type: "ping" };
 
 const EpubFrameReport = Schema.Union([
-  /** The page's script runs and waits for the chapter. */
-  Schema.Struct({ type: Schema.Literal("ready") }),
   Schema.Struct({ type: Schema.Literal("pong") }),
   /** Something in the chapter plays, and `started` when it only now began. */
   Schema.Struct({ type: Schema.Literal("playing"), started: Schema.Boolean }),
@@ -38,11 +36,11 @@ const EpubFrameReport = Schema.Union([
 ]);
 export type EpubFrameReport = typeof EpubFrameReport.Type;
 
-const Envelope = Schema.Struct({ key: Schema.String, report: EpubFrameReport });
-const decode = Schema.decodeUnknownOption(Envelope);
+const decode = Schema.decodeUnknownOption(EpubFrameReport);
 
-/** The report in a window message, if it has the key only this frame's own page was given. */
-export function readEpubFrameReport(data: unknown, key: string): EpubFrameReport | undefined {
-  const message = Option.getOrUndefined(decode(data));
-  return message?.key === key ? message.report : undefined;
-}
+/** Whether a window message is the page's script offering its port, by the key only it was given. */
+export const isEpubFrameReady = (data: unknown, key: string) =>
+  typeof data === "object" && data !== null && Reflect.get(data, "epubFrameReady") === key;
+
+export const readEpubFrameReport = (data: unknown): EpubFrameReport | undefined =>
+  Option.getOrUndefined(decode(data));

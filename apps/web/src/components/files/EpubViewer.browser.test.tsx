@@ -1,7 +1,7 @@
 import JSZip from "jszip";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { cdp, commands, page as browserPage, userEvent } from "vite-plus/test/browser";
+import { cdp, page as browserPage, userEvent } from "vite-plus/test/browser";
 
 import { inFrame } from "../../../test/inFrame";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
@@ -10,7 +10,8 @@ import EpubViewer from "./EpubViewer";
 import { openEpub } from "./epubPreview";
 import { prepareEpubDocument } from "./epubDocument";
 import { epubSource } from "./epubSource";
-import { isUnfinished, setUnfinished } from "./epubUnfinished";
+import { hasUnfinishedMark, setUnfinishedMark } from "./epubUnfinished";
+import { readEpubFrameReport } from "./epubFrameProtocol";
 import OfficeViewer from "./OfficeViewer";
 import type { EpubPage, OfficeWorkerRequest, OfficeWorkerResult } from "./officePreviewProtocol";
 import "~/index.css";
@@ -430,88 +431,194 @@ it("handles links itself and never lets the frame leave the chapter", async () =
   expect(await inChapter(() => window.location.href)).toBe("about:srcdoc");
 });
 
-it("ignores messages that do not come from the frame's own page", async () => {
-  const open = vi.fn();
-  using _open = stubGlobal("open", open);
-  await using screen = await render(
-    <Reader
-      chapters={[
-        { title: "First", linear: true },
-        { title: "Last", linear: true },
-      ]}
-    />,
-  );
-  await expect.element(screen.getByTitle("book.epub: First")).toBeVisible();
+it("takes a port only from its own page, and only reports it knows", async () => {
+  await using screen = await render(<Reader />);
   await vi.waitFor(async () =>
     expect(await inChapter(() => document.body.textContent)).toBe("Chapter 1"),
   );
-  await inChapter(() => {
-    const go = { type: "go", index: 1 };
-    window.parent.postMessage({ report: go }, "*");
-    window.parent.postMessage({ key: "guess", report: go }, "*");
-  });
-  // The page's own key is only good for messages from its window, and for known reports.
   const key = /nonce-([^']+)/.exec(screen.container.querySelector("iframe")!.srcdoc)![1]!;
-  window.postMessage({ key, report: { type: "go", index: 1 } }, "*");
-  // The app's listener came first, so by the time this one hears the last message all were handled.
+  // The app's listener came first, so once this one hears the last message all were handled.
   const handled = Promise.withResolvers<void>();
   const last = ({ data }: MessageEvent) => {
     if (data === "last") handled.resolve();
   };
   window.addEventListener("message", last);
-  await commands.evaluateInFrame(
-    "book.epub: First",
-    `for (const report of [{ type: "go", index: 7 }, { type: "go", index: "1" }, { type: "run" }, { type: "link", url: "https://example.test/" }])
-      window.parent.postMessage({ key: ${JSON.stringify(key)}, report }, "*");
-    window.parent.postMessage("last", "*")`,
-  );
+  const forged = new MessageChannel();
+  const heard = vi.fn();
+  forged.port1.addEventListener("message", heard);
+  forged.port1.start();
+  // The right key from the wrong window, then the right window with the wrong key.
+  window.postMessage({ epubFrameReady: key }, "*", [forged.port2]);
+  await inChapter(() => {
+    const { port1, port2 } = new MessageChannel();
+    port1.postMessage({ type: "go", index: 1 });
+    window.parent.postMessage({ epubFrameReady: "guess" }, "*", [port2]);
+    window.parent.postMessage("last", "*");
+  });
   await handled.promise;
   window.removeEventListener("message", last);
+  expect(heard).not.toHaveBeenCalled();
   await expect.element(screen.getByRole("status")).toHaveTextContent("Chapter 1 of 2");
-  // Nobody pressed a link, so nothing opens either.
-  expect(open).not.toHaveBeenCalled();
-  await commands.evaluateInFrame(
-    "book.epub: First",
-    `window.parent.postMessage({ key: ${JSON.stringify(key)}, report: { type: "go", index: 1 } }, "*")`,
-  );
-  await expect.element(screen.getByRole("status")).toHaveTextContent("Chapter 2 of 2");
+  for (const report of [
+    { type: "go", index: "1" },
+    { type: "run" },
+    { type: "link", url: 1 },
+    null,
+  ])
+    expect(readEpubFrameReport(report)).toBeUndefined();
 });
 
-it("removes a frame that stops answering and leaves the book closed until the reader opens it", async () => {
+// As if the chapter kept its process busy: its script no longer gets a word out.
+const silence = (title?: string) =>
+  inChapter(() => {
+    MessagePort.prototype.postMessage = () => {};
+  }, title);
+const settled = (book: string) =>
+  vi.waitFor(() => expect(hasUnfinishedMark(book)).toBe(false), { timeout: 10_000 });
+
+it("removes a frame that never finishes and leaves the book closed until the reader opens it", async () => {
   using _timers = fakeTimers();
   const chapter = <Chapter result={{ html: "<p data-ready>Text</p>" }} />;
   {
     await using screen = await render(chapter);
     await chapterShows();
-    expect(isUnfinished("book")).toBe(true);
-    await vi.waitFor(() => expect(isUnfinished("book")).toBe(false), { timeout: 10_000 });
-    // As if the chapter kept its process busy: nothing reaches the frame's script any more.
-    await inChapter(() =>
-      window.addEventListener("message", (event) => event.stopImmediatePropagation(), true),
-    );
+    expect(hasUnfinishedMark("book")).toBe(true);
+    await silence();
     await act(() => vi.advanceTimersByTime(5_000));
     expect(screen.container.querySelector("iframe")).not.toBeNull();
     await act(() => vi.advanceTimersByTime(8_000));
     await expect.element(screen.getByText("This book can’t be displayed")).toBeVisible();
     expect(screen.container.querySelector("iframe")).toBeNull();
   }
-  expect(isUnfinished("book")).toBe(true);
+  expect(hasUnfinishedMark("book")).toBe(true);
   await using screen = await render(chapter);
   await expect.element(screen.getByText("This book can’t be displayed")).toBeVisible();
   expect(screen.container.querySelector("iframe")).toBeNull();
   await screen.getByRole("button", { name: "Open it again" }).click();
   await chapterShows();
-  await vi.waitFor(() => expect(isUnfinished("book")).toBe(false), { timeout: 10_000 });
+  await settled("book");
+});
+
+const named = (id: string) => (
+  <div className="h-[300px]">
+    <EpubViewer
+      name={`${id}.epub`}
+      book={{
+        type: "epub",
+        id,
+        first: 0,
+        rtl: false,
+        chapters: [{ title: "First", linear: true }],
+        contents: [],
+      }}
+      response={{ type: "epub-page", index: 0, result: { html: `<p data-ready>${id}</p>` } }}
+      sizeBytes={undefined}
+      loadPage={() => {}}
+    />
+  </div>
+);
+const titles = (container: HTMLElement) =>
+  Array.from(container.querySelectorAll("iframe"), (frame) => frame.title);
+
+it("blames only the book still being drawn when a shared process stops answering", async () => {
+  using _timers = fakeTimers();
+  await using screen = await render(<>{named("good")}</>);
+  await chapterShows("good.epub: First");
+  await settled("good");
+  await screen.rerender(
+    <>
+      {named("good")}
+      {named("bad")}
+    </>,
+  );
+  await chapterShows("bad.epub: First");
+  await silence("good.epub: First");
+  await silence("bad.epub: First");
+  await act(() => vi.advanceTimersByTime(12_000));
+  expect(titles(screen.container)).toEqual(["good.epub: First"]);
+  expect([hasUnfinishedMark("good"), hasUnfinishedMark("bad")]).toEqual([false, true]);
+  // Its process never came back, so it goes as well, but without blame.
+  await act(() => vi.advanceTimersByTime(12_000));
+  expect(titles(screen.container)).toEqual([]);
+  expect(hasUnfinishedMark("good")).toBe(false);
+  setUnfinishedMark("bad", false);
+});
+
+it("marks no book when it cannot tell which one hung", async () => {
+  using _timers = fakeTimers();
+  {
+    await using screen = await render(<>{[named("one"), named("two")]}</>);
+    for (const book of ["one", "two"]) {
+      await chapterShows(`${book}.epub: First`);
+      await silence(`${book}.epub: First`);
+    }
+    await act(() => vi.advanceTimersByTime(13_000));
+    expect(titles(screen.container)).toEqual([]);
+    expect([hasUnfinishedMark("one"), hasUnfinishedMark("two")]).toEqual([false, false]);
+  }
+  {
+    // Hung only later, as when the pointer reaches something.
+    await using screen = await render(<>{named("one")}</>);
+    await chapterShows("one.epub: First");
+    await settled("one");
+    await silence("one.epub: First");
+    await act(() => vi.advanceTimersByTime(13_000));
+    expect(titles(screen.container)).toEqual([]);
+    expect(hasUnfinishedMark("one")).toBe(false);
+  }
+  // An HTML preview runs its own scripts in the same process.
+  await using screen = await render(
+    <>
+      {named("one")}
+      <iframe title="page" sandbox="allow-scripts" srcDoc="<p>Page</p>" />
+    </>,
+  );
+  await chapterShows("one.epub: First");
+  await silence("one.epub: First");
+  await act(() => vi.advanceTimersByTime(13_000));
+  expect(titles(screen.container)).toEqual(["page"]);
+  expect(hasUnfinishedMark("one")).toBe(false);
+});
+
+it("opens a book that is being drawn in another place or window", async () => {
+  await using _first = await render(<>{named("twice")}</>);
+  await chapterShows("twice.epub: First");
+  expect(hasUnfinishedMark("twice")).toBe(true);
+  await using second = await render(<>{named("twice")}</>);
+  await vi.waitFor(() => expect(titles(second.container)).toEqual(["twice.epub: First"]));
+
+  using _timers = fakeTimers();
+  vi.setSystemTime(1_800_000_000_000);
+  const key = "t3code:epub-unfinished:v2";
+  const mark = (at: number) =>
+    localStorage.setItem(key, JSON.stringify([{ book: "other", owner: "another window", at }]));
+  mark(1_800_000_000_000 - 1_000);
+  await using fresh = await render(<>{named("other")}</>);
+  await vi.waitFor(() => expect(titles(fresh.container)).toEqual(["other.epub: First"]));
+  await fresh.unmount();
+  mark(1_800_000_000_000 - 60_000);
+  await using stale = await render(<>{named("other")}</>);
+  await expect.element(stale.getByText("This book can’t be displayed")).toBeVisible();
+  localStorage.removeItem(key);
+});
+
+it("shows the new text when the file changes under an open chapter", async () => {
+  await using screen = await render(<Chapter result={{ html: "<p data-ready>Old</p>" }} />);
+  await chapterShows();
+  await screen.rerender(<Chapter result={{ html: "<p data-ready>New</p>" }} />);
+  await vi.waitFor(async () =>
+    expect(await inChapter(() => document.body.textContent)).toBe("New"),
+  );
 });
 
 it("opens another chapter of a book that stopped, and does not blame a book the reader left", async () => {
-  setUnfinished("book", true);
+  setUnfinishedMark("book", true);
   await using screen = await render(<Reader />);
   await expect.element(screen.getByText("This book can’t be displayed")).toBeVisible();
   await screen.getByRole("button", { name: "Next chapter" }).click();
   await expect.element(screen.getByTitle("book.epub: Last")).toBeVisible();
   await screen.unmount();
-  expect(isUnfinished("book")).toBe(false);
+  expect(hasUnfinishedMark("book")).toBe(false);
 });
 
 it("removes a frame that shows anything but the book", async () => {
@@ -524,8 +631,8 @@ it("removes a frame that shows anything but the book", async () => {
   await vi.waitFor(async () => expect(await inChapter(() => document.body.textContent)).toBe(""));
   await act(() => vi.advanceTimersByTime(1_000));
   await expect.element(screen.getByText("This book can’t be displayed")).toBeVisible();
-  expect(isUnfinished("book")).toBe(true);
-  setUnfinished("book", false);
+  expect(hasUnfinishedMark("book")).toBe(true);
+  setUnfinishedMark("book", false);
 });
 
 it("plays one thing at a time and stops when its panel is no longer shown", async () => {

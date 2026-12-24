@@ -26,22 +26,17 @@ import { epubShell, epubSource } from "./epubSource";
 import {
   type EpubFrameCommand,
   type EpubFrameReport,
+  isEpubFrameReady,
   readEpubFrameReport,
 } from "./epubFrameProtocol";
 import { EpubNarration } from "./EpubNarration";
 import { isShown } from "./epubDocument";
-import { isUnfinished, setUnfinished } from "./epubUnfinished";
+import { isHeldBack, watchEpubFrame } from "./epubFrameWatch";
 import { hasRightToLeftLetter, textDirection } from "~/textDirection";
 import { previewFailureText } from "./previewFailureMessages";
 
 type Book = Extract<OfficeWorkerResult, { type: "epub" }>;
 type PageResponse = Extract<OfficeWorkerResult, { type: "epub-page" }>;
-
-const PING_MS = 1_000;
-/** Pings in a row the frame may leave unanswered: a long chapter takes seconds to lay out. */
-const MAX_MISSED = 10;
-/** Answers in a row after which the chapter counts as drawn. Painting follows the first of them. */
-const SETTLED = 3;
 
 function ReadingFrame(props: {
   readonly bookId: string;
@@ -64,7 +59,8 @@ function ReadingFrame(props: {
   /** Pages that loaded in the frame, and how many of them were ours. */
   const loads = useRef(0);
   const openings = useRef(0);
-  const waiting = useRef(true);
+  const port = useRef<MessagePort | null>(null);
+  const watch = useRef<ReturnType<typeof watchEpubFrame> | null>(null);
   const fixed = props.page.fixed;
   const [size, setSize] = useState({ width: 0, height: 0 });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fit the authored viewport to its container as the preview resizes.
@@ -78,51 +74,12 @@ function ReadingFrame(props: {
   const scale = fixed
     ? Math.min(size.width / fixed.width, size.height / fixed.height) * props.zoom
     : 1;
-  // The frame has an opaque origin, which no target origin can name.
-  const post = (command: EpubFrameCommand) =>
-    frame.current?.contentWindow?.postMessage({ key, command }, "*");
-  const send = (command: EpubFrameCommand) => {
-    if (openings.current) post(command);
-  };
+  const send = (command: EpubFrameCommand) => port.current?.postMessage(command);
   const stall = useEffectEvent(props.onStalled);
   const ping = useEffectEvent(() => {
-    waiting.current = true;
-    send({ type: "ping" });
+    if (loads.current > openings.current) watch.current?.strayed();
+    else send({ type: "ping" });
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Watches the frame's process, which a hostile book can hang or crash without any event here.
-  useEffect(() => {
-    let missed = 0;
-    let answered = 0;
-    setUnfinished(bookId, true);
-    // Counting ticks rather than time keeps a computer's sleep from looking like a hang.
-    const timer = window.setInterval(() => {
-      // Something else loaded in the place of the book.
-      if (loads.current > openings.current) missed = MAX_MISSED;
-      if (!waiting.current && missed < MAX_MISSED) {
-        missed = 0;
-        answered += 1;
-        if (answered === SETTLED) setUnfinished(bookId, false);
-        ping();
-      } else {
-        answered = 0;
-        missed += 1;
-        if (missed < MAX_MISSED) return;
-        window.clearInterval(timer);
-        setUnfinished(bookId, true);
-        stall();
-      }
-    }, PING_MS);
-    // Leaving a chapter that still answers is no failure, even before it settles.
-    const leave = () => {
-      if (missed < 2) setUnfinished(bookId, false);
-    };
-    window.addEventListener("pagehide", leave);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("pagehide", leave);
-      leave();
-    };
-  }, [bookId]);
   const resize = useEffectEvent((zoom: number) => send({ type: "zoom", zoom }));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Change the sandboxed document's reading size without reloading or losing position.
   useEffect(() => {
@@ -131,19 +88,25 @@ function ReadingFrame(props: {
   const go = useEffectEvent((anchor: string | undefined) => send({ type: "go", anchor }));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A link or a table-of-contents entry can lead within the current document.
   useEffect(() => go(location.anchor), [location]);
+  const open = useEffectEvent((chapter: string) => {
+    // Until the frame offers its port, connecting to it opens the chapter.
+    if (!port.current) return;
+    watch.current?.opening();
+    send({
+      type: "open",
+      html: chapter,
+      files: props.page.files ?? new Map(),
+      zoom: fixed ? undefined : props.zoom,
+      anchor: location.anchor,
+    });
+    send({ type: "ping" });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Hands the sandboxed frame the chapter again when the file changed under it.
+  useEffect(() => open(html), [html]);
+  const connected = useEffectEvent(() => open(html));
   const onReport = useEffectEvent((element: HTMLIFrameElement, report: EpubFrameReport) => {
-    if (report.type === "ready") {
-      openings.current++;
-      post({
-        type: "open",
-        html,
-        files: props.page.files ?? new Map(),
-        zoom: fixed ? undefined : props.zoom,
-        anchor: location.anchor,
-      });
-      post({ type: "ping" });
-    } else if (report.type === "pong") {
-      waiting.current = false;
+    if (report.type === "pong") {
+      watch.current?.answer();
     } else if (report.type === "playing") {
       if (!isShown(element)) send({ type: "pause" });
       else if (report.started) narration.current?.querySelector("audio")?.pause();
@@ -153,27 +116,51 @@ function ReadingFrame(props: {
     } else {
       const { ownerDocument } = element;
       const view = ownerDocument.defaultView ?? window;
-      if (ownerDocument.activeElement !== element) return;
+      // Safari may leave the focus on the page when a link in a frame is tapped.
+      const focused = ownerDocument.activeElement;
+      if (focused !== element && focused !== ownerDocument.body) return;
       if (view.navigator.userActivation?.isActive === false) return;
       const url = externalUrl(report.url);
       if (url) window.open(url, "_blank", "noopener,noreferrer");
     }
   });
   // Attach at commit, before the frame's script can say it is ready.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Listens for the reports of the frame's own script.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Connects to the frame's own script and watches its process, which a hostile book can hang.
   useLayoutEffect(() => {
     const element = frame.current;
     if (!element) return;
     // A frame in a thread pop-out posts to the pop-out's window.
     const view = element.ownerDocument.defaultView ?? window;
-    const listen = (event: MessageEvent) => {
+    watch.current = watchEpubFrame({
+      book: bookId,
+      element,
+      ping: () => ping(),
+      stop: () => stall(),
+    });
+    const connect = (event: MessageEvent) => {
       if (event.source === null || event.source !== element.contentWindow) return;
-      const report = readEpubFrameReport(event.data, key);
-      if (report) onReport(element, report);
+      const [offered] = event.ports;
+      if (!offered || !isEpubFrameReady(event.data, key)) return;
+      // Only the page that said it is ours holds the other end; one that replaces it gets nothing.
+      port.current?.close();
+      port.current = offered;
+      openings.current++;
+      offered.addEventListener("message", ({ data }) => {
+        const report = readEpubFrameReport(data);
+        if (report && port.current === offered) onReport(element, report);
+      });
+      offered.start();
+      connected();
     };
-    view.addEventListener("message", listen);
-    return () => view.removeEventListener("message", listen);
-  }, [key]);
+    view.addEventListener("message", connect);
+    return () => {
+      view.removeEventListener("message", connect);
+      watch.current?.leave();
+      watch.current = null;
+      port.current?.close();
+      port.current = null;
+    };
+  }, [bookId, key]);
   return (
     <>
       {props.page.narration?.length ? (
@@ -229,7 +216,7 @@ export default function EpubViewer(props: {
   const [zoom, setZoom] = useState(1);
   const { resolvedTheme } = useTheme();
   const bookId = props.book.id;
-  const [stopped, setStopped] = useState(() => isUnfinished(bookId));
+  const [stopped, setStopped] = useState(() => isHeldBack(bookId));
   const { index, anchor } = location;
   const loadPage = props.loadPage;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Request the selected section from the EPUB worker.
@@ -401,7 +388,7 @@ export default function EpubViewer(props: {
           </div>
         ) : page ? (
           <ReadingFrame
-            key={`${index}:${dark}`}
+            key={`${bookId}:${index}:${dark}`}
             bookId={bookId}
             dark={dark}
             onStalled={() => setStopped(true)}

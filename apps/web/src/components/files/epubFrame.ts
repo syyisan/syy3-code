@@ -13,9 +13,9 @@ import {
 import type { EpubFrameCommand, EpubFrameReport } from "./epubFrameProtocol";
 import { safeId } from "./epubIds";
 
-const app = window.parent;
+const { port1: port, port2: offered } = new MessageChannel();
 const key = (document.currentScript as HTMLScriptElement).nonce;
-const post = (report: EpubFrameReport) => app.postMessage({ key, report }, "*");
+const post = (report: EpubFrameReport) => port.postMessage(report);
 let marked: Element | null = null;
 
 function open({ html, files, zoom, anchor }: Extract<EpubFrameCommand, { type: "open" }>) {
@@ -63,9 +63,7 @@ function mark(anchor: string | undefined) {
     scrollToElement(target, { block: "nearest", inline: "nearest" });
 }
 
-window.addEventListener("message", ({ data }: MessageEvent) => {
-  if (data?.key !== key) return;
-  const command = data.command as EpubFrameCommand;
+port.addEventListener("message", ({ data: command }: MessageEvent<EpubFrameCommand>) => {
   if (command.type === "open") open(command);
   else if (command.type === "zoom") resize(command.zoom);
   else if (command.type === "go") go(command.anchor);
@@ -98,7 +96,11 @@ document.addEventListener(
     click.preventDefault();
     if (!click.isTrusted) return;
     const url = link.getAttribute("data-epub-external");
-    if (url !== null) return post({ type: "link", url });
+    if (url !== null) {
+      // Safari does not always move the focus here on a tap, and the app looks at it.
+      window.focus();
+      return post({ type: "link", url });
+    }
     const index = link.getAttribute("data-epub-index");
     if (index === null) return;
     const anchor = link.getAttribute("data-epub-anchor");
@@ -107,4 +109,5 @@ document.addEventListener(
   true,
 );
 
-post({ type: "ready" });
+port.start();
+window.parent.postMessage({ epubFrameReady: key }, "*", [offered]);
