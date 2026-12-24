@@ -75,8 +75,10 @@ In **Settings → Worktrees → Worktree branch naming**, choose a static prefix
 a model-selected semantic prefix such as `feat/` or `fix/`, or custom instructions
 for the complete name. The static prefix defaults to `t3/`; a trailing slash is
 optional, and an empty prefix adds nothing. Invalid characters in a static prefix
-are replaced with hyphens. Custom instructions are appended to
-the naming prompt and can specify issue IDs, namespaces, and casing.
+are replaced with hyphens. With a static prefix, a thread or task that already has a
+title gets its branch name from that title, unless the title only repeats the start of
+the request or contains letters outside the Latin alphabet, such as Japanese. Custom
+instructions are appended to the naming prompt and can specify issue IDs, namespaces, and casing.
 
 These settings apply to automatically named new worktree branches. Select a project
 to override its environment defaults. Worktree directories keep their original names.

@@ -34,6 +34,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
@@ -196,6 +197,7 @@ const openCursorRunHarness = Effect.fnUntraced(function* (input: {
     };
   });
   return {
+    events: (): ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event> => seen,
     turnItems: () =>
       seen.flatMap((event) => (event.type === "turn_item.updated" ? [event.turnItem] : [])),
     thread: {
@@ -945,6 +947,100 @@ describe("CursorAdapterV2", () => {
       const terminal = yield* turn.awaitTerminal();
       assert.isFalse(cancelled);
       assert.equal(terminal.status, "completed");
+    }).pipe(Effect.scoped, Effect.provide(layerCursorTest)),
+  );
+
+  it.effect("coalesces streamed Cursor text and reasoning chunks between flushes", () =>
+    Effect.gen(function* () {
+      const chunks = (prefix: string, count: number) =>
+        Array.from({ length: count }, (_, index) => `${prefix}${index} `);
+      const rootReasoning = chunks("r", 40);
+      const rootText = chunks("t", 80);
+      const childText = chunks("c", 40);
+      const { events, childThreadId } = yield* runCursorTaskTurn(
+        [
+          ...childText.map((text) => ({ type: "text-delta", text }) as const),
+          { type: "step-completed", stepId: 1, stepDurationMs: 1 },
+        ],
+        [{ assistantMessage: { text: childText.join("") } }],
+        [
+          ...rootReasoning.map((text) => ({ type: "thinking-delta", text }) as const),
+          ...rootText.map((text) => ({ type: "text-delta", text }) as const),
+        ],
+      );
+      const textEvents = events.filter(
+        (event) =>
+          (event.type === "message.updated" && event.message.role === "assistant") ||
+          (event.type === "node.updated" &&
+            (event.node.kind === "assistant_message" || event.node.kind === "reasoning")) ||
+          (event.type === "turn_item.updated" &&
+            (event.turnItem.type === "assistant_message" || event.turnItem.type === "reasoning")),
+      );
+      // One opening and one completed snapshot per segment: root reasoning (node + item),
+      // root answer and child answer (node + message + item).
+      assert.equal(textEvents.length, 2 * 2 + 2 * 3 + 2 * 3, "text snapshots per streamed chunk");
+      assert.deepEqual(
+        events.flatMap((event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.status === "completed" &&
+          (event.turnItem.type === "assistant_message" || event.turnItem.type === "reasoning")
+            ? [{ child: event.turnItem.threadId === childThreadId, text: event.turnItem.text }]
+            : [],
+        ),
+        [
+          { child: true, text: childText.join("") },
+          { child: false, text: rootReasoning.join("") },
+          { child: false, text: rootText.join("") },
+        ],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerCursorTest)),
+  );
+
+  it.effect("flushes pending Cursor text on its timer and completes it before the next tool", () =>
+    Effect.gen(function* () {
+      const text = (value: string): InteractionUpdate => ({ type: "text-delta", text: value });
+      const call = {
+        callId: "read-1",
+        modelCallId: "model-call",
+        toolCall: { type: "read" as const, args: { path: "a.txt" } },
+      };
+      const { events, thread } = yield* openCursorRunHarness({
+        onSend: ({ emitDelta, agentId, runId }) =>
+          Effect.succeed({
+            agentId,
+            runId,
+            wait: Effect.gen(function* () {
+              for (const value of ["a", "b", "c"]) yield* emitDelta(text(value));
+              yield* TestClock.adjust("50 millis");
+              yield* emitDelta(text("d"));
+              yield* emitDelta({ type: "tool-call-started", ...call });
+              yield* TestClock.adjust("50 millis");
+              yield* emitDelta({ type: "tool-call-completed", ...call });
+              return cursorRunResult("finished", { id: runId });
+            }),
+            cancel: Effect.void,
+          }),
+      });
+      const { terminal } = yield* thread.turn("hi");
+      assert.equal(terminal.status, "completed");
+      assert.deepEqual(
+        events().flatMap((event) =>
+          event.type === "message.updated"
+            ? [`${event.message.text}:${event.message.streaming ? "live" : "done"}`]
+            : event.type === "node.updated"
+              ? [`${event.node.kind}:${event.node.status}`]
+              : [],
+        ),
+        [
+          "assistant_message:running",
+          "a:live",
+          "abc:live",
+          "assistant_message:completed",
+          "abcd:done",
+          "tool_call:running",
+          "tool_call:completed",
+        ],
+      );
     }).pipe(Effect.scoped, Effect.provide(layerCursorTest)),
   );
 
@@ -4328,6 +4424,7 @@ type CursorTaskUpdate = Extract<
 const runCursorTaskTurn = Effect.fnUntraced(function* (
   taskUpdates: ReadonlyArray<CursorTaskUpdate>,
   conversationSteps: ReadonlyArray<unknown>,
+  afterTask: ReadonlyArray<InteractionUpdate> = [],
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-v2-task-" });
@@ -4390,6 +4487,7 @@ const runCursorTaskTurn = Effect.fnUntraced(function* (
                   },
                 },
               });
+              for (const update of afterTask) yield* input.onDelta!(update);
               return {
                 agentId: "native-cursor-task",
                 runId: "native-cursor-run",

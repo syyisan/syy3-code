@@ -3,6 +3,7 @@ import {
   CheckpointId,
   CheckpointScopeId,
   CommandId,
+  MessageId,
   NodeId,
   ProjectId,
   ProviderInstanceId,
@@ -92,6 +93,7 @@ function layerExecutorFor(input: {
   readonly failFirstStart?: Ref.Ref<boolean>;
   readonly threads?: Partial<ThreadManagementService.ThreadManagementService["Service"]>;
   readonly continueAfterRestart?: boolean;
+  readonly steer?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["steer"];
   readonly interrupt?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["interrupt"];
   readonly applyRuntimeMode?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["applyRuntimeMode"];
   readonly rollback?: CheckpointRollbackService.CheckpointRollbackServiceV2Shape["execute"];
@@ -103,7 +105,7 @@ function layerExecutorFor(input: {
       ProviderTurnControlService.ProviderTurnControlServiceV2,
       ProviderTurnControlService.ProviderTurnControlServiceV2.of({
         interrupt: input.interrupt ?? (() => Effect.void),
-        steer: () => Effect.void,
+        steer: input.steer ?? (() => Effect.void),
         applyModelSelection: () => Effect.void,
         applyThreadTitle: () => Effect.void,
         applyRuntimeMode: input.applyRuntimeMode ?? (() => Effect.void),
@@ -238,6 +240,70 @@ it.effect.each([
       });
     }).pipe(Effect.provide(layer));
     assert.deepEqual(yield* Ref.get(events), dispatched);
+  }),
+);
+
+it.effect("a steer never reads every run of the thread", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const messageId = MessageId.make("message:steer");
+    const steer: EffectOutbox.OrchestrationEffectV2 = {
+      ...restartEffect(now, { type: "detach" }),
+      request: {
+        type: "provider-turn.steer",
+        providerSessionId: oldSessionId,
+        providerThreadId,
+        providerTurnId,
+        messageId,
+      },
+    };
+    const readsAfter = Effect.fnUntraced(function* (
+      outcome: Effect.Effect<void, ProviderTurnControlService.ProviderTurnControlError>,
+    ) {
+      const reads: Array<unknown> = [];
+      const dispatched: Array<unknown> = [];
+      const layer = layerExecutorFor({
+        events: yield* Ref.make<ReadonlyArray<string>>([]),
+        steer: () => outcome,
+        threads: {
+          getThreadRecords: (_threadId, fields, filter) =>
+            Effect.sync(() => {
+              reads.push([fields, filter]);
+              return {
+                messages: [{ id: messageId, runId, text: "Steer", attachments: [] }],
+                runs: [{ id: runId, userMessageId: MessageId.make("message:first") }],
+              } as never;
+            }),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              if (command.type === "message.dispatch")
+                dispatched.push(command.steerFollowUpOfRunId);
+              return { sequence: 1, storedEvents: [] };
+            }),
+        },
+      });
+      yield* Effect.gen(function* () {
+        const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+        yield* executor.execute(steer, { willRetry: true });
+      }).pipe(Effect.provide(layer));
+      return { reads, dispatched };
+    });
+
+    const messageRead = [["messages"], { messageIds: [messageId] }];
+    assert.deepEqual(yield* readsAfter(Effect.void), { reads: [messageRead], dispatched: [] });
+    assert.deepEqual(
+      yield* readsAfter(
+        Effect.fail(
+          new ProviderTurnControlService.ProviderTurnControlError({
+            threadId,
+            operation: "steer",
+            providerTurnId,
+            turnCompleted: true,
+          }),
+        ),
+      ),
+      { reads: [messageRead, [["runs"], { runIds: [runId] }]], dispatched: [runId] },
+    );
   }),
 );
 

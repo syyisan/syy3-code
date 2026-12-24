@@ -337,6 +337,94 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
   };
 });
 
+/** One OpenCode turn fed by native events, with the text it publishes. */
+const openTextStreamHarness = Effect.fnUntraced(function* (suffix: string) {
+  const nativeEvents = asyncEventStream();
+  let promptId = "";
+  const harness = yield* makeOpenCodeRuntimeHarness(suffix, "root", {
+    event: { subscribe: async () => ({ stream: nativeEvents.stream }) },
+    session: {
+      create: async () => ({ data: { id: "root", time: { created: 1, updated: 1 } } }),
+      promptAsync: async (input: { messageID: string }) => {
+        promptId = input.messageID;
+        return { data: true };
+      },
+      abort: async () => ({ data: true }),
+      children: async () => ({ data: [] }),
+    },
+  });
+  const seen: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+  const terminal = yield* harness.events.pipe(
+    Stream.tap((event) => Effect.sync(() => seen.push(event))),
+    Stream.takeUntil((event) => event.type === "turn.terminal"),
+    Stream.runDrain,
+    Effect.forkScoped({ startImmediately: true }),
+  );
+  yield* harness.startTurn();
+  const push = (...values: ReadonlyArray<unknown>) =>
+    Effect.forEach(values, (value) => Effect.promise(() => nativeEvents.push(value)), {
+      discard: true,
+    });
+  const message = (info: object) => ({
+    type: "message.updated",
+    properties: { sessionID: "root", info: { sessionID: "root", ...info } },
+  });
+  return {
+    push,
+    status: (type: "busy" | "idle") => ({
+      type: "session.status",
+      properties: { sessionID: "root", status: { type } },
+    }),
+    user: () => message({ id: promptId, role: "user", time: { created: 1 } }),
+    assistant: (completed?: number) =>
+      message({
+        id: "msg_a",
+        role: "assistant",
+        parentID: promptId,
+        time: { created: 1, ...(completed === undefined ? {} : { completed }) },
+      }),
+    part: (id: string, text: string, start: number) => ({
+      type: "message.part.updated",
+      properties: {
+        sessionID: "root",
+        part: {
+          id,
+          sessionID: "root",
+          messageID: "msg_a",
+          type: id === "r" ? "reasoning" : "text",
+          text,
+          time: { start },
+        },
+      },
+    }),
+    delta: (partID: string, text: string) => ({
+      type: "message.part.delta",
+      properties: { sessionID: "root", messageID: "msg_a", partID, field: "text", delta: text },
+    }),
+    awaitTerminal: Fiber.join(terminal),
+    nodes: () =>
+      seen.flatMap((event) =>
+        event.type === "node.updated" &&
+        (event.node.kind === "reasoning" || event.node.kind === "assistant_message")
+          ? [event.node]
+          : [],
+      ),
+    items: () =>
+      seen.flatMap((event) =>
+        event.type === "turn_item.updated" &&
+        (event.turnItem.type === "reasoning" || event.turnItem.type === "assistant_message")
+          ? [event.turnItem]
+          : [],
+      ),
+    messages: () =>
+      seen.flatMap((event) =>
+        event.type === "message.updated" && event.message.role === "assistant"
+          ? [event.message]
+          : [],
+      ),
+  };
+});
+
 describe("OpenCodeAdapterV2", () => {
   it.effect("cleans abandoned native descendants before registering their root thread", () =>
     Effect.gen(function* () {
@@ -1175,14 +1263,12 @@ describe("OpenCodeAdapterV2", () => {
       const register = Effect.fn("register")(function* (suffix: string, owned: boolean) {
         const added: string[] = [];
         yield* setUserTools(ThreadId.make(`thread-opencode-${suffix}`), {
-          servers: [
-            {
-              name: "reports",
-              transport: { type: "stdio", command: "reports-mcp", args: [], env: [] },
-            },
-          ],
+          servers: ["hangs", "reports"].map((name) => ({
+            name,
+            transport: { type: "stdio" as const, command: `${name}-mcp`, args: [], env: [] },
+          })),
         });
-        yield* makeOpenCodeRuntimeHarness(
+        const opened = yield* makeOpenCodeRuntimeHarness(
           suffix,
           "root",
           {
@@ -1193,16 +1279,19 @@ describe("OpenCodeAdapterV2", () => {
             mcp: {
               add: async ({ name }: { name: string }) => {
                 added.push(name);
+                if (name === "hangs") await new Promise<never>(() => {});
                 return { data: { [name]: { status: "connected" } } };
               },
             },
           },
           {},
           owned ? { exitCode: Effect.never } : {},
-        );
+        ).pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* TestClock.adjust("10 seconds");
+        yield* Fiber.join(opened);
         return added;
       });
-      assert.deepEqual(yield* register("user-mcp-owned", true), ["t3-code", "reports"]);
+      assert.deepEqual(yield* register("user-mcp-owned", true), ["t3-code", "hangs", "reports"]);
       // Another thread in the same directory would reach a server added to a shared one.
       assert.deepEqual(yield* register("user-mcp-external", false), []);
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
@@ -1456,6 +1545,100 @@ describe("OpenCodeAdapterV2", () => {
             event.turnItem.text === "Post-compaction step",
         ),
       );
+    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+  );
+
+  it.effect("sends a streaming part's running node once per change, keeping every text", () =>
+    Effect.gen(function* () {
+      const turn = yield* openTextStreamHarness("delta-nodes");
+      const { push, part, delta } = turn;
+      yield* push(turn.user(), turn.status("busy"), turn.assistant());
+      yield* push(part("r", "a", 2), delta("r", "b"), part("r", "ab", 5), part("t", "x", 3));
+      yield* push(delta("r", "c"), delta("t", "y"), delta("t", "z"));
+      yield* push(turn.assistant(9), delta("t", "!"), delta("t", "?"));
+      yield* push(turn.status("idle"));
+      yield* turn.awaitTerminal;
+
+      assert.deepEqual(
+        turn
+          .nodes()
+          .map(
+            (node) =>
+              `${node.nativeItemRef?.nativeId} ${node.status} ${DateTime.toEpochMillis(node.startedAt!)}`,
+          ),
+        [
+          "r running 2",
+          "r running 5",
+          "t running 3",
+          "r running 5",
+          "t running 3",
+          "r completed 5",
+          "t completed 3",
+          "t running 3",
+          "r completed 5",
+          "t completed 3",
+        ],
+      );
+      assert.deepEqual(
+        turn.items().map((item) => `${item.type} ${item.text} ${item.status}`),
+        [
+          "reasoning a running",
+          "reasoning ab running",
+          "reasoning ab running",
+          "assistant_message x running",
+          "reasoning abc running",
+          "assistant_message xy running",
+          "assistant_message xyz running",
+          "reasoning abc completed",
+          "assistant_message xyz completed",
+          "assistant_message xyz! running",
+          "assistant_message xyz!? running",
+          "reasoning abc completed",
+          "assistant_message xyz!? completed",
+        ],
+      );
+    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+  );
+
+  it.effect("publishes a streaming part's running text once per window, not once per delta", () =>
+    Effect.gen(function* () {
+      const turn = yield* openTextStreamHarness("delta-window");
+      const { push } = turn;
+      // A build touching watched files interleaves notifications that emit nothing.
+      const watcher = {
+        type: "file.watcher.updated",
+        properties: { file: "/repo/src/index.ts", event: "change" },
+      };
+      const burst = (count: number) =>
+        push(...Array.from({ length: count }, () => [turn.delta("t", "chunk "), watcher]).flat());
+      yield* push(turn.user(), turn.status("busy"), turn.assistant(), turn.part("t", "a", 3));
+      yield* burst(200);
+      yield* TestClock.adjust("50 millis");
+      // A quiet window lets the flusher exit; the next burst starts another.
+      yield* TestClock.adjust("50 millis");
+      yield* burst(200);
+      yield* TestClock.adjust("50 millis");
+      yield* burst(100);
+      yield* push(turn.status("idle"));
+      yield* turn.awaitTerminal;
+      yield* TestClock.adjust("200 millis");
+
+      const full = `a${"chunk ".repeat(500)}`;
+      assert.deepEqual(
+        turn.items().map((item) => [item.status, item.text.length]),
+        [
+          ["running", 1],
+          ["running", 1 + 6 * 200],
+          ["running", 1 + 6 * 400],
+          ["running", full.length],
+          ["completed", full.length],
+        ],
+      );
+      assert.deepEqual(
+        turn.messages().map((message) => [message.streaming, message.text]),
+        turn.items().map((item) => [item.status === "running", item.text]),
+      );
+      assert.equal(turn.items().at(-1)?.text, full);
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
   );
 

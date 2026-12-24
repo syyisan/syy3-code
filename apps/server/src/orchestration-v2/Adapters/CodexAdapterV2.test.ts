@@ -71,6 +71,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { AgentScope, type AgentScopeShape } from "@t3tools/shared/AgentScope";
 
 import packageJson from "../../../package.json" with { type: "json" };
+import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -3807,6 +3808,115 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           },
         },
       ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("a browser MCP server gets a start limit of its own instead of the thread id", () =>
+    Effect.gen(function* () {
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      const openThread = Effect.fnUntraced(function* (scenario: string) {
+        const devtools = {
+          type: "stdio" as const,
+          command: "C:\\Program Files\\nodejs\\npx.cmd",
+          args: ["chrome-devtools-mcp@latest"],
+          env: [],
+        };
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make("environment-codex-mcp"),
+          threadId: ThreadId.make(`thread-${scenario}`),
+          providerSessionId: `provider-session-${scenario}`,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer secret-codex-token",
+          browserToolsAvailable: true,
+          tools: {
+            ...McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+            servers: [{ name: "devtools", transport: devtools }],
+          },
+        });
+        let config: Record<string, unknown> = {};
+        const preamble = codexReplayPreamble({
+          nativeThreadId: `native-${scenario}`,
+          nativeTurnId: "unused",
+          prompt: "unused",
+        });
+        yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...preamble.slice(0, 3),
+              {
+                type: "expect_outbound",
+                label: "config/read",
+                frame: { id: 2, method: "config/read", params: { includeLayers: false } },
+              },
+              {
+                type: "emit_inbound",
+                label: "config/read",
+                frame: {
+                  id: 2,
+                  result: {
+                    config: {
+                      mcp_servers: {
+                        playwright: {
+                          command: "npx",
+                          args: ["-y", "@playwright/mcp@latest"],
+                          startup_timeout_sec: 60,
+                        },
+                        gateway: {
+                          command: "node",
+                          args: ["./gateway.mjs", "--package", "@playwright/mcp@latest"],
+                        },
+                        wrapped: { command: "npx", args: ["-p", "@playwright/mcp", "gateway"] },
+                      },
+                    },
+                    origins: {},
+                  },
+                },
+              },
+              ...preamble.slice(3, 5).map((entry) => withReplayRequestId(entry, 3)),
+            ],
+          }),
+          () => Effect.void,
+          (method, params) =>
+            Effect.sync(() => {
+              if (method === "thread/start")
+                config = (params as { readonly config: Record<string, unknown> }).config;
+            }),
+        );
+        return config;
+      });
+
+      const config = yield* openThread("browser-mcp-first");
+      // A gateway that only gets a browser server's package as an argument is another server.
+      for (const name of ["gateway", "wrapped"])
+        assert.equal(
+          config[`mcp_servers.${name}.env.T3CODE_THREAD_ID`],
+          "thread-browser-mcp-first",
+        );
+      // Codex finds a server's saved tools by its env, so a browser server's is the same in every
+      // thread. The start limit is what differs, or Codex could share the browser.
+      assert.notProperty(config, "mcp_servers.playwright.env.T3CODE_THREAD_ID");
+      const limit = Number(config["mcp_servers.playwright.startup_timeout_sec"]);
+      assert.isTrue(limit > 60 && limit < 61);
+      const devtools = config["mcp_servers.devtools"] as {
+        readonly env: unknown;
+        readonly startup_timeout_sec: number;
+      };
+      assert.deepEqual(devtools.env, { T3CODE_MCP_SERVER: "1" });
+      assert.isTrue(devtools.startup_timeout_sec > 30 && devtools.startup_timeout_sec < 31);
+      const second = yield* openThread("browser-mcp-second");
+      assert.notEqual(Number(second["mcp_servers.playwright.startup_timeout_sec"]), limit);
     }).pipe(
       Effect.scoped,
       Effect.provide(
