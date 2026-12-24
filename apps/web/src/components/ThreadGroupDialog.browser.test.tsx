@@ -11,9 +11,20 @@ import { makeThreadFixture } from "../test-fixtures";
 import { orchestrationEnvironment } from "../state/orchestration";
 import { openThreadGroupDialog, ThreadGroupDialogHost } from "./ThreadGroupDialog";
 
-const sent = vi.hoisted(() => [] as Array<{ environmentId: string; group: ThreadGroup | null }>);
-const failOnce = vi.hoisted(() => new Set<string>());
-const listed = vi.hoisted(() => ({ groups: null as unknown, shells: null as unknown }));
+const sent = vi.hoisted(
+  () =>
+    [] as Array<{
+      environmentId: string;
+      group: ThreadGroup | null;
+      expectedGroup?: ThreadGroup | null;
+    }>,
+);
+const failOnce = vi.hoisted(() => new Map<string, string>());
+const listed = vi.hoisted(() => ({
+  groups: null as unknown,
+  shells: null as unknown,
+  server: null as unknown,
+}));
 
 // The session's operate grant, so a test can revoke it mid-dialog; "read-only" never has it.
 vi.mock(import("../state/orchestration"), async (importOriginal) => {
@@ -53,8 +64,11 @@ vi.mock(import("../state/threads"), async (importOriginal) => {
   listed.groups = groups;
   const shells = Atom.make<EnvironmentThreadShell[]>([]);
   listed.shells = shells;
+  const server = Atom.make<{ threads: EnvironmentThreadShell[] } | null>(null);
+  listed.server = server;
   return {
     ...original,
+    threadFamilies: { ...original.threadFamilies, snapshotAtom: () => server as never },
     environmentThreadShells: {
       ...original.environmentThreadShells,
       listedThreadGroupsAtom: groups,
@@ -71,11 +85,13 @@ vi.mock(import("../state/use-orchestration-command"), async (importOriginal) => 
       input,
     }: {
       environmentId: string;
-      input: { group: ThreadGroup | null };
+      input: { group: ThreadGroup | null; expectedGroup?: ThreadGroup | null };
     }) => {
-      sent.push({ environmentId, group: input.group });
-      if (failOnce.delete(environmentId)) {
-        return AsyncResult.failure(Cause.fail(new Error("The environment did not answer.")));
+      sent.push({ environmentId, ...input });
+      const failure = failOnce.get(environmentId);
+      if (failure !== undefined) {
+        failOnce.delete(environmentId);
+        return AsyncResult.failure(Cause.fail(new Error(failure)));
       }
       return AsyncResult.success(undefined);
     }) as never,
@@ -88,7 +104,7 @@ it("retries a partly created group under the same id", async () => {
       id: ThreadId.make(id),
       title: id,
     });
-  failOnce.add("box");
+  failOnce.set("box", "The environment did not answer.");
 
   await using _screen = await render(
     <AppAtomRegistryProvider>
@@ -116,6 +132,39 @@ it("retries a partly created group under the same id", async () => {
   await expect.poll(() => sent.length).toBe(3);
   expect(sent[2]?.environmentId).toBe("box");
   expect(sent[2]?.group?.id).toBe(sent[0]?.group?.id);
+  await expect.element(dialog).not.toBeInTheDocument();
+});
+
+it("retries a thread another client moved from the group it is in now", async () => {
+  const before = sent.length;
+  const thread = makeThreadFixture({
+    environmentId: EnvironmentId.make("laptop"),
+    id: ThreadId.make("moved-elsewhere"),
+    title: "moved-elsewhere",
+  });
+  const moved = { id: "moved", name: "Moved" };
+  failOnce.set("laptop", "The thread group changed. Review its membership and try again.");
+
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <ThreadGroupDialogHost />
+    </AppAtomRegistryProvider>,
+  );
+  openThreadGroupDialog({ kind: "add", threads: [thread] });
+
+  const dialog = page.getByRole("dialog");
+  const input = dialog.getByRole("textbox", { name: "Group name" });
+  await userEvent.fill(input, "Target");
+  await userEvent.type(input, "{Enter}");
+  await expect.element(dialog.getByRole("button", { name: "Create group" })).toBeEnabled();
+  // The refusal can arrive before the list shows the move.
+  appAtomRegistry.set(
+    listed.server as Atom.Writable<{ threads: EnvironmentThreadShell[] } | null>,
+    { threads: [{ ...thread, group: moved }] },
+  );
+  await userEvent.type(input, "{Enter}");
+  await expect.poll(() => sent.length).toBe(before + 2);
+  expect(sent.slice(before).map((change) => change.expectedGroup)).toEqual([null, moved]);
   await expect.element(dialog).not.toBeInTheDocument();
 });
 
@@ -154,8 +203,8 @@ it("joins a same-name group that appears after every first write failed", async 
       id: ThreadId.make(id),
       title: id,
     });
-  failOnce.add("laptop");
-  failOnce.add("box");
+  failOnce.set("laptop", "The environment did not answer.");
+  failOnce.set("box", "The environment did not answer.");
   const before = sent.length;
 
   await using _screen = await render(

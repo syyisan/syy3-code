@@ -355,6 +355,84 @@ it.effect.each([
   }).pipe(Effect.provide(layerTest));
 });
 
+it.effect("getTurnItem returns no item once a tool's output was deleted from history", () => {
+  const stored = {
+    id: TurnItemId.make("item:tool"),
+    type: "dynamic_tool",
+    threadId: ThreadId.make("thread:expired"),
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    toolName: "chart",
+    input: {},
+    startedAt: null,
+    completedAt: null,
+    updatedAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+  } satisfies OrchestrationV2TurnItem;
+  const read = (item: OrchestrationV2TurnItem) =>
+    Effect.flatMap(ThreadManagementService.ThreadManagementService, (service) =>
+      service.getTurnItem({ threadId: item.threadId, itemId: item.id }),
+    ).pipe(
+      Effect.provide(
+        ThreadManagementService.layer.pipe(
+          Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({ getTurnItem: () => Effect.succeed(item) }),
+          ),
+          Layer.provide(Layer.mock(CommandReceiptStore.CommandReceiptStoreV2)({})),
+          Layer.provide(ServerSettings.layerTest()),
+        ),
+      ),
+    );
+  return Effect.gen(function* () {
+    expect(yield* read({ ...stored, output: "done" })).toMatchObject({ item: { output: "done" } });
+    expect(yield* read({ ...stored, outputExpired: true })).toEqual({ item: null });
+  });
+});
+
+it.effect("a thread attachment does not carry the deleted-output mark", () => {
+  const threadId = ThreadId.make("thread:expired-transcript");
+  const row = (item: Record<string, unknown>) => ({ visibility: "local", item });
+  const kept = row({ id: "kept", type: "dynamic_tool", toolName: "chart", output: "done" });
+  const expired = { id: "expired", type: "dynamic_tool", toolName: "chart", input: {} };
+  const layerTest = ThreadManagementService.layer.pipe(
+    Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+    Layer.provide(
+      Layer.mock(Orchestrator.OrchestratorV2)({
+        getTranscriptByteFloor: () => Effect.succeed(0),
+        getThreadSnapshot: () =>
+          Effect.succeed({
+            schemaVersion: 1,
+            snapshotSequence: 1,
+            projection: {
+              thread: { id: threadId, title: "Expired" },
+              updatedAt: DateTime.makeUnsafe(0),
+              visibleTurnItems: [kept, row({ ...expired, outputExpired: true })],
+            } as unknown as OrchestrationV2ThreadProjection,
+          }),
+      }),
+    ),
+    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(layerReceiptsTest),
+  );
+  return Effect.gen(function* () {
+    const service = yield* ThreadManagementService.ThreadManagementService;
+    const { items } = yield* service.getThreadTranscript(threadId);
+    expect(items).toStrictEqual([kept, row(expired)]);
+  }).pipe(
+    Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, {
+      getEnvironmentId: Effect.succeed(EnvironmentId.make("environment:export")),
+    }),
+    Effect.provide(layerTest),
+  );
+});
+
 it.effect("waitForThread follows a restart continuation instead of the cut run", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -1246,7 +1324,7 @@ const layerRestartWait = Layer.suspend(() => {
     Layer.provide(
       Layer.mergeAll(EventStore.layer, ProjectionStore.layer, IdAllocator.layer).pipe(
         Layer.provide(NodeCrypto.layerDigest),
-        Layer.provide(layerDb),
+        Layer.provideMerge(layerDb),
       ),
     ),
   );

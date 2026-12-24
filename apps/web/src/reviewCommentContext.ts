@@ -102,6 +102,21 @@ export function isCutFileReviewComment(comment: ReviewCommentContext): boolean {
   return comment.diff.endsWith(DIFF_EXCERPT_TRUNCATION_MARKER);
 }
 
+/** Lines break where the editor breaks them: at `\n`, `\r\n` and a lone `\r`. */
+export function fileLineRange(contents: string, startLine: number, endLine: number): string[] {
+  return contents.split(/\r\n|\r|\n/, Math.min(endLine, 0xffffffff)).slice(startLine - 1);
+}
+
+/** Whether the lines a file comment points at still hold the code it quotes. */
+export function fileReviewCommentMatches(comment: ReviewCommentContext, contents: string): boolean {
+  const lines = fileLineRange(contents, comment.startIndex + 1, comment.endIndex + 1);
+  if (lines.length !== comment.endIndex - comment.startIndex + 1) return false;
+  const code = lines.join("\n");
+  return isCutFileReviewComment(comment)
+    ? code.startsWith(comment.diff.slice(0, -DIFF_EXCERPT_TRUNCATION_MARKER.length))
+    : code === comment.diff;
+}
+
 export function buildFileReviewComment(input: {
   id: string;
   filePath: string;
@@ -112,10 +127,7 @@ export function buildFileReviewComment(input: {
 }): ReviewCommentContext {
   const startLine = Math.max(1, Math.min(input.startLine, input.endLine));
   const lastLine = Math.max(startLine, Math.max(input.startLine, input.endLine));
-  // Lines break where the editor breaks them: at `\n`, `\r\n` and a lone `\r`.
-  const selectedLines = input.contents
-    .split(/\r\n|\r|\n/, Math.min(lastLine, 0xffffffff))
-    .slice(startLine - 1);
+  const selectedLines = fileLineRange(input.contents, startLine, lastLine);
   const excerpt = boundedFileExcerpt(selectedLines);
   const endLine =
     excerpt.lineCount < selectedLines.length ? startLine + excerpt.lineCount - 1 : lastLine;

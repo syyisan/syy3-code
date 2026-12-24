@@ -5,6 +5,7 @@ import {
   TurnItemId,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { expect, it } from "vite-plus/test";
@@ -62,6 +63,7 @@ it("uses the thread provider for stale background work without provider threads"
           },
         }),
         IdAllocator.layer,
+        NodeSqliteClient.layer({ filename: ":memory:" }),
         Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
           runRecoveryOnce: Effect.succeed(false),
         }),

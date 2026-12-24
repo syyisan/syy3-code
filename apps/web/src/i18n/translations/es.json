@@ -4452,6 +4452,7 @@
   "767ee404e18c27cf": "Con un servidor SSH (no Tailscale SSH), añade la clave pública del ordenador donde se ejecuta tu editor a {file} en el host.",
   "41370dc3adaf8287": "Ningún servidor SSH escucha en el puerto 22 en una dirección accesible desde otros equipos.",
   "0b68788e32ce25e9": "Tailscale no está en ejecución, así que el host no tiene un nombre de tailnet que ofrecer.",
+  "095cc989ec10d2aa": "Tailscale está en ejecución sin MagicDNS, así que el host no tiene un nombre de tailnet que ofrecer. Activa MagicDNS en la consola de administración de Tailscale.",
   "e110d5eec08b747e": "Tailscale SSH está desactivado.",
   "7521ddc18dc16159": "Tailscale SSH no puede ejecutarse en un host Windows, así que hace falta OpenSSH Server.",
   "42c569e5ab5e2080": "Ruta SSH encontrada: {host}. Ya puedes abrir este proyecto en tu editor.",
@@ -10965,7 +10966,6 @@
   "c14b0386a7b5ea1e": "{count, plural, one {{count} máquina aún ejecuta {track}.} other {{count} máquinas aún ejecutan {track}.}}",
   "d549b07e6da417d6": "Cambia esta app y todas las máquinas conectadas cuya base de datos admita la versión de destino.",
   "a7963e0a4a243657": "Canal de actualizaciones",
-  "0dbc9c6e12b33a8f": "Cambia el canal de versiones de la app alojada.",
   "54249ccba9ceef5f": "Elementos de navegación",
   "fe5ee6266a8106e0": "Tema",
   "3540317917c8f48b": "Seguir al sistema",
@@ -11130,7 +11130,6 @@
   "e39a57514be028e9": "Revisar",
   "7c0512387c3a42ea": "Estable",
   "3476687eaa175b32": "Nightly",
-  "0dde92a0e2d0258a": "Última",
   "80a5a5cada75eaa6": "Aprobaciones, preguntas y fallos. Los turnos terminados no avisan.",
   "cbf6a6bbc17e75e1": "Muestra un aviso cuando otro hilo termina, falla o necesita una respuesta o aprobación mientras la app está en primer plano.",
   "83ca942c7163904f": "Combina los repositorios coincidentes de distintos entornos.",
@@ -14109,5 +14108,7 @@
   "f176841f32adda9c": "Redirige el turno actual cuando puede recibir nuevas instrucciones. Si no, funciona como «En cola», que inicia un turno nuevo cuando el hilo está inactivo.",
   "fbc459a7d34b4986": "En cola",
   "7f62a49b219003ce": "Entrega",
-  "86483cadbf3ff97f": "Solo funciona con acceso completo. En cualquier otro modo, la ejecución falla."
+  "86483cadbf3ff97f": "Solo funciona con acceso completo. En cualquier otro modo, la ejecución falla.",
+  "c16fdf82127754c1": "Acceso del agente 24 h",
+  "7fa3bb0cb95be789": "Oculto para el agente"
 }

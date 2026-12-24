@@ -90,7 +90,11 @@ describe("173 to 177, the workflow read indexes", () => {
               parent: runId === "child" ? { runId: "parent", wait: "child" } : undefined,
             });
           }
-          yield* store.stepStarted("parent", "write", "agent");
+          // The store writes a column that migration 191 adds.
+          yield* sql`
+            INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at)
+            VALUES ('parent', 'write', 'agent', 'running', 1, '2026-01-01T00:00:00.000Z')
+          `;
           yield* store.stepThread("parent", "write", "thread-1", null, "turn-1");
           yield* store.mailPut({
             signalId: "kept",

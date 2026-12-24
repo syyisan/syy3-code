@@ -571,6 +571,29 @@ describe("buildProjectGroups", () => {
     expect(pathGroups.map((group) => group.label)).toEqual(["Design docs", "t3code"]);
   });
 
+  it.each([
+    ["the machines title it differently", "docs", "Docs"],
+    ["the folder shares the repository's name", "t3code", "t3code"],
+  ])("names a subfolder group for its folder when %s", (_case, title, remoteTitle) => {
+    const groups = buildProjectGroups({
+      projects: [
+        makeProject("local", "/work/repo/folder", {
+          title,
+          repositoryIdentity: { ...repositoryIdentity, rootPath: "/work/repo" },
+        }),
+        makeProject("remote", "/remote/repo/folder", {
+          title: remoteTitle,
+          environmentId: EnvironmentId.make("remote"),
+          repositoryIdentity: { ...repositoryIdentity, rootPath: "/remote/repo" },
+        }),
+      ],
+      settings: settings("repository_path"),
+      preferredEnvironmentId: environmentId,
+    });
+
+    expect(groups.map((group) => group.label)).toEqual([title]);
+  });
+
   it("applies a physical-project override without dropping its siblings", () => {
     const first = makeProject("t3code", "/work/t3code");
     const second = makeProject("t3code-2", "/work/t3code-2");

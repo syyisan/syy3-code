@@ -202,6 +202,11 @@ describe("orchestration V2 wire projection", () => {
     expect(item.output).toEqual({ ok: true });
   });
 
+  it("tells clients that a result deleted from history is missing", () => {
+    const item = { ...base, outputExpired: true } satisfies OrchestrationV2TurnItem;
+    expect(projectTurnItemForWire(item)).toEqual({ ...item, outputOmitted: true });
+  });
+
   it("uses encoded JSON bytes for strings near the dynamic-value limit", () => {
     const small = '"'.repeat(8_191);
     const large = '"'.repeat(8_192);

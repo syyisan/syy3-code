@@ -272,15 +272,19 @@ export class WorkflowStore extends Context.Service<
     /** The run's tags from now on, in place of any it had. */
     readonly runTags: (runId: string, tags: ReadonlyArray<string>) => Effect.Effect<void>;
     /**
-     * Marks the step running and returns how many times it has now been started. With
-     * `cutOffIsNoTry`, a start over one still marked running is not counted: that one was cut off.
+     * Marks the step running and returns how many times it has now been started. `messageId` is
+     * the message an agent step is about to send. With `cutOffIsNoTry`, a start over one still
+     * marked running is not counted: that one was cut off.
      */
     readonly stepStarted: (
       runId: string,
       name: string,
       kind: WorkflowStep["kind"],
+      messageId?: string,
       cutOffIsNoTry?: boolean,
     ) => Effect.Effect<number>;
+    /** The running agent step is about to send another message. */
+    readonly stepMessage: (runId: string, name: string, messageId: string) => Effect.Effect<void>;
     /** Forgets the step's earlier tries, so its next start counts as its first. */
     readonly stepTriesReset: (runId: string, name: string) => Effect.Effect<void>;
     readonly stepEnded: (
@@ -494,6 +498,28 @@ export class WorkflowStore extends Context.Service<
     readonly references: (runId: string) => Effect.Effect<ReadonlyArray<WorkflowRunReference>>;
   }
 >()("t3/workflows/WorkflowStore") {}
+
+/**
+ * Gives the turn a message started to the step that sent it, and says whether there is one: a
+ * running step of a run that has not ended. A step cut off while it launched never recorded its
+ * turn, and cancelling its run can only stop a turn that is recorded.
+ */
+export const adoptStepTurn = Effect.fn("WorkflowStore.adoptStepTurn")(function* (turn: {
+  readonly messageId: string;
+  readonly threadId: string;
+  readonly turnId: string;
+}) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql`
+    UPDATE workflow_steps
+    SET thread_id = ${turn.threadId}, environment_id = NULL, turn_id = ${turn.turnId}
+    WHERE status = 'running' AND message_id = ${turn.messageId} AND EXISTS (
+      SELECT 1 FROM workflow_runs r WHERE r.run_id = workflow_steps.run_id AND r.ended_at IS NULL
+    )
+    RETURNING name
+  `;
+  return rows.length > 0;
+});
 
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -754,22 +780,28 @@ export const make = Effect.gen(function* () {
       runId,
       name,
       kind,
+      messageId,
       cutOffIsNoTry = false,
     ) {
       const at = yield* now;
       const rows = yield* sql<{ attempts: number | bigint }>`
-        INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at)
-        VALUES (${runId}, ${name}, ${kind}, 'running', 1, ${at})
+        INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at, message_id)
+        VALUES (${runId}, ${name}, ${kind}, 'running', 1, ${at}, ${messageId ?? null})
         ON CONFLICT (run_id, name) DO UPDATE
         SET status = 'running',
             attempts = attempts + CASE WHEN ${cutOffIsNoTry ? 1 : 0} = 1 AND status = 'running'
               THEN 0 ELSE 1 END,
             detail = NULL, ended_at = NULL,
-            started_at = excluded.started_at
+            started_at = excluded.started_at, message_id = excluded.message_id
         RETURNING attempts
       `.pipe(Effect.orDie);
       yield* PubSub.publish(changes, runId);
       return Number(rows[0]?.attempts ?? 1);
+    }),
+    stepMessage: Effect.fn("WorkflowStore.stepMessage")(function* (runId, name, messageId) {
+      yield* sql`
+        UPDATE workflow_steps SET message_id = ${messageId} WHERE run_id = ${runId} AND name = ${name}
+      `.pipe(Effect.orDie);
     }),
     stepTriesReset: Effect.fn("WorkflowStore.stepTriesReset")(function* (runId, name) {
       // Not left running: `stepStarted` can take that for a try cut off, and count no new one.
