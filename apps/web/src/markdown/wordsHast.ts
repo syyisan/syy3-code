@@ -1485,12 +1485,23 @@ function makeInert(node: Root | Element) {
   if (expanded) node.children = expanded.finish();
 }
 
-function isFootnotesSection(node: Root["children"][number]): boolean {
-  return (
-    node.type === "element" &&
-    node.tagName === "section" &&
-    node.properties.dataFootnotes !== undefined
-  );
+function isFootnotesSection(node: Element): boolean {
+  return node.tagName === "section" && node.properties.dataFootnotes !== undefined;
+}
+
+/** Removes and returns the sections in `node`. One nests when an HTML block is still open at the end. */
+function takeFootnotesSections(node: Root | Element): Element[] {
+  const taken: Element[] = [];
+  node.children = (node.children as ElementContent[]).filter((child) => {
+    if (child.type !== "element") return true;
+    if (isFootnotesSection(child)) {
+      taken.push(child);
+      return false;
+    }
+    taken.push(...takeFootnotesSections(child));
+    return true;
+  });
+  return taken;
 }
 
 function isFootnoteSeedParagraph(node: Root["children"][number]): boolean {
@@ -1518,14 +1529,14 @@ function isFootnoteSeedParagraph(node: Root["children"][number]): boolean {
 }
 
 function applyFootnoteMode(hast: Root, mode: NonNullable<MarkdownExtensions["footnotes"]>) {
+  const sections = takeFootnotesSections(hast);
   if (mode === "only") {
-    hast.children = hast.children.filter(isFootnotesSection);
+    hast.children = sections;
     return;
   }
   let droppedSeed = mode !== "omit-seeded";
   const kept: Root["children"] = [];
   for (const child of hast.children) {
-    if (isFootnotesSection(child)) continue;
     if (!droppedSeed && isFootnoteSeedParagraph(child)) {
       droppedSeed = true;
       continue;

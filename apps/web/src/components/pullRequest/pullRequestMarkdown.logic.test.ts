@@ -175,6 +175,22 @@ describe("splitPullRequestBody", () => {
     expect(render(segments[3]!).text).toContain("note");
   });
 
+  it.each(["details", "div"])("leaves no stub notes in a <%s> that lifted video splits", (tag) => {
+    const video = "https://github.com/user-attachments/assets/2f8c1a90-1b2c-4d5e-8f90-abcdef123456";
+    const body = `<${tag}>\n\nInside[^1].\n\n${video}\n\n</${tag}>\n\nAfter[^1].\n\n[^1]: Real note`;
+    const rendered = splitPullRequestBody(body).flatMap((segment) =>
+      segment.kind === "markdown" && segment.footnotes ? [renderFootnotes(segment)] : [],
+    );
+    const ids = rendered.map(({ anchors }) => anchors.map(([id]) => id).filter(Boolean));
+    expect(ids).toEqual([
+      ["user-content-user-content-fnref-1"],
+      ["user-content-user-content-fnref-1-2"],
+      [],
+    ]);
+    expect(rendered.map(({ text }) => text.includes("↩"))).toEqual([false, false, true]);
+    expect(rendered.at(-1)!.text).toContain("Real note");
+  });
+
   it("ignores fenced footnote text after a leading BOM when numbering across lifted video", () => {
     const body = [
       "\uFEFF```\n[^b] fake\n```",
