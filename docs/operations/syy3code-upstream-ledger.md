@@ -69,6 +69,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#339 入力欄の編集・候補・貼り付けの不具合を直す（区切り 7）](upstream-ledger/syy3-339-7.md)
 - [#339 入力欄の編集・候補・貼り付けの不具合を直す（区切り 8）](upstream-ledger/syy3-339-8.md)
 - [#340 会話の表示・スクロール・質問カードの不具合を直す](upstream-ledger/syy3-340.md)
+- [#354 ショートカット・右クリック・支援技術での操作を直す（区切り 1）](upstream-ledger/syy3-354-1.md)
 - [#341 各プロバイダーの会話の状態と、モデルの選択・利用量の表示を直す](upstream-ledger/syy3-341.md)
 - [#341 新しい会話を、使えるプロバイダーのあるマシンで開く](upstream-ledger/syy3-341-10.md)
 - [#341 Claude の会話が、組織の制限で変わったモデルに従う](upstream-ledger/syy3-341-11.md)
