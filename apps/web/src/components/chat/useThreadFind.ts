@@ -1,6 +1,8 @@
 import type { InlineSkill } from "@t3tools/shared/inlineSkills";
 import type { OrchestrationV2SearchThreadResult, ScopedThreadRef } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { noneSelectedLabel } from "@t3tools/client-runtime/work-log/user-input";
+import { useMessages } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { useOwnerWindow } from "~/lib/ownerWindow";
@@ -297,6 +299,7 @@ function useServerResults(
   progressive: boolean,
   theme: ThemeAppearance,
 ) {
+  const answerLabel = noneSelectedLabel(useMessages());
   const skillLabels = skills.map(({ name, displayName }) => ({ name, displayName }));
   const normalizedQuery = query.trim();
   const debouncedQuery = useDebouncedValue(normalizedQuery, 100);
@@ -310,6 +313,7 @@ function useServerResults(
             threadId,
             query: debouncedQuery,
             theme,
+            noneSelectedLabel: answerLabel,
             ...(start ? { start } : {}),
             ...(offset !== 0 ? { offset } : {}),
             skills: skillLabels,
@@ -328,7 +332,14 @@ function useServerResults(
   }
   const result = useEnvironmentQuery(atom);
   const key = thread
-    ? JSON.stringify([thread.environmentId, thread.threadId, normalizedQuery, skillLabels, theme])
+    ? JSON.stringify([
+        thread.environmentId,
+        thread.threadId,
+        normalizedQuery,
+        skillLabels,
+        theme,
+        answerLabel,
+      ])
     : null;
   const [previous, setPrevious] = useState({
     key,

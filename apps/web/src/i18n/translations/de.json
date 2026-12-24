@@ -2926,7 +2926,6 @@
   "fcf482cda9bf739f": "Verhalten beim automatischen Erledigen",
   "39eb35d54cacd314": "Einstellungen folgen",
   "65e3725b1c46b314": "Nie",
-  "4bbe9b821de91d9d": "Thread",
   "f053d7461b8ecce5": "Thread-ID",
   "70399412ec5a7026": "Thread archivieren",
   "95184480a503090c": "Löschen",
@@ -13885,5 +13884,6 @@
   "53ea14bd731b00dd": "Dadurch werden diese Threads aus deinem Bereich „Angeheftet“ entfernt.",
   "caaba3154aaea948": "Issue",
   "cf3b3edcc97810fb": "Der Ordnername endet mit einem Leerzeichen oder einem anderen Leerraumzeichen. Projektpfade können diese Zeichen am Ende nicht beibehalten. Benenne den Ordner um und wähle ihn erneut aus.",
-  "8e88c79246f9b4a5": "Dieses Gerät ist nicht mehr verfügbar. Öffne es erneut, um fortzufahren."
+  "8e88c79246f9b4a5": "Dieses Gerät ist nicht mehr verfügbar. Öffne es erneut, um fortzufahren.",
+  "6fa081a65a3eed5a": "Anderes kopieren"
 }

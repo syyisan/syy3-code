@@ -16,11 +16,13 @@ const mocks = vi.hoisted(() => ({
   sent: [] as PreviewStreamInput[],
   access: { url: "ws://preview.test", token: "test" },
   painted: null as (() => void) | null,
+  upload: vi.fn<() => Promise<void>>(),
 }));
 
 vi.mock(import("@t3tools/client-runtime/preview/server-browser-stream"), async (original) => ({
   ...(await original()),
   createPreviewStreamClient: mocks.createClient as never,
+  uploadPreviewStreamFiles: mocks.upload,
   createPreviewFramePainter: (_canvas, onPainted) => {
     mocks.painted = onPainted ?? null;
     return { paint: () => undefined, stop: () => undefined };
@@ -72,7 +74,7 @@ async function renderSurface(controller: PreviewStreamControl["controller"]) {
   const input = container.querySelector("textarea")!;
   const canvas = container.querySelector("canvas")!;
   stack.move();
-  return { screen, input, canvas };
+  return { screen, container, input, canvas };
 }
 
 const keys = () => mocks.sent.filter((input) => input.type === "key");
@@ -99,6 +101,33 @@ it("moves browser keyboard focus to the HTTP sign-in prompt", async () => {
   await expect.element(screen.getByRole("textbox", { name: "Username" })).toHaveFocus();
   await userEvent.keyboard("tester");
   expect(mocks.sent).toEqual([]);
+});
+
+it("keeps offering the page's file picker until an upload succeeds", async () => {
+  setup();
+  const { screen, container } = await renderSurface("you");
+  await using _screen = screen;
+  const handlers = mocks.createClient.mock.calls.at(-1)![1];
+  await act(() =>
+    handlers.onFileChooser?.({ multiple: false, accept: "", uploadUrl: "/u", credentials: false }),
+  );
+  const picker = screen.getByRole("dialog", { name: "Choose files for the page" });
+  const choose = screen.getByRole("button", { name: "Choose file" });
+  const pick = () =>
+    userEvent.upload(
+      container.querySelector<HTMLInputElement>('input[type="file"]')!,
+      new File(["x"], "a.txt"),
+    );
+
+  mocks.upload.mockReset().mockRejectedValueOnce(new Error("Too large"));
+  await pick();
+  await vi.waitFor(() => expect(mocks.upload).toHaveBeenCalledOnce());
+  await expect.element(choose).toBeEnabled();
+  await expect.element(picker).toBeVisible();
+
+  mocks.upload.mockResolvedValueOnce(undefined);
+  await pick();
+  await expect.element(picker).not.toBeInTheDocument();
 });
 
 describe("ServerBrowserSurface clipboard commands", () => {

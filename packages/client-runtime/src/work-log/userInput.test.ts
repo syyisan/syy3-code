@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { getQuestionAnswerHistory, getQuestionAnswerText } from "./userInput.js";
+import { getQuestionAnswerText } from "@t3tools/shared/questionAnswers";
+
+import { getQuestionAnswerHistory } from "./userInput.js";
 
 // Shape the web client submits for an answer holding a review-comment chip.
 const answerWithReviewComment = [
