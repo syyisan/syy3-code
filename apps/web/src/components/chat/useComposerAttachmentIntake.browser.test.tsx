@@ -861,7 +861,7 @@ it("adds a pasted file whose held match was removed while a path fallback ran", 
 
   const paste = intake.addComposerAttachments([notes("gold"), archive]);
   await fallbackStarted.promise;
-  act(() => store.removeFile(target, original.id));
+  await act(() => store.removeFile(target, original.id));
   fallback.resolve({ insertedCount: 1, failedEntries: [] });
   await act(() => paste);
 
