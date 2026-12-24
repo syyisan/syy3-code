@@ -709,6 +709,13 @@ it.live.each([
         const a = yield* makeLaptop(laptopRepo, laptopTurns, undefined, dropped);
         yield* linkTo(a.links, b, "full-access");
         yield* seedThread(a, laptopRepo);
+        yield* a.orchestrator.dispatch({
+          type: "thread.pin",
+          commandId: CommandId.make("command:pin:laptop-login"),
+          threadId,
+          orderKey: "gm",
+        });
+        const { pinnedAt } = (yield* a.orchestrator.getThreadProjection(threadId)).thread;
 
         // The thread's work on the laptop: an unpushed commit, then uncommitted edits.
         yield* git(laptopRepo, ["checkout", "--quiet", "-b", "fix/login"]);
@@ -752,6 +759,8 @@ it.live.each([
         // On the box: the thread, its history, its first run with that context.
         const there = yield* idle(b.orchestrator, moved.threadId);
         expect(there.thread.historyOrigin).toBe("v1_import");
+        expect(pinnedAt).toBeDefined();
+        expect(there.thread).toMatchObject({ pinnedAt, pinOrderKey: "gm" });
         expect(there.messages.some((message) => message.text.includes("LAPTOP_QUESTION"))).toBe(
           true,
         );
@@ -964,9 +973,9 @@ it.live("a thread whose subagents were stopped moves with their task and their w
   ).pipe(Effect.provide(layerTestHost)),
 );
 
-/** As a box from before moves carried groups, tool switches and subagent branches answers them. */
+/** As a box from before moves carried groups, tool switches, pins and subagent branches answers them. */
 const olderBox = (input: unknown) => {
-  const unknown = ["group", "toolOverrides", "subagentBranches"].filter(
+  const unknown = ["group", "toolOverrides", "pin", "subagentBranches"].filter(
     (name) => typeof input === "object" && input !== null && name in input,
   );
   return unknown.length === 0
@@ -1092,6 +1101,12 @@ const movesSubagentWorkToOlderBox = (group?: ThreadGroup, toolOverrides?: Thread
         });
       }
       if (toolOverrides !== undefined) yield* switchTools(a, toolOverrides);
+      yield* a.orchestrator.dispatch({
+        type: "thread.pin",
+        commandId: CommandId.make("command:pin:laptop-login"),
+        threadId,
+        orderKey: "gm",
+      });
       const own = yield* leaveSubagentWork(a, laptopRepo, root);
 
       yield* a.handoff.start({ threadId, environmentId: box.environmentId });
@@ -1100,6 +1115,7 @@ const movesSubagentWorkToOlderBox = (group?: ThreadGroup, toolOverrides?: Thread
       const there = yield* idle(b.orchestrator, moved.threadId);
       expect(there.thread.movedSubagentBranches).toBeUndefined();
       expect(there.thread.toolOverrides).toBeUndefined();
+      expect(there.thread.pinnedAt).toBeNull();
       expect(there.thread.group ?? undefined).toBeUndefined();
       const reports = there.messages.find((message) =>
         message.text.includes("Task: SUBAGENT_TASK: bisect the flake"),
