@@ -44,7 +44,7 @@ interface ScopedSettingsEnvironment {
   readonly connection: { readonly phase: EnvironmentConnectionPhase };
   readonly serverConfig: {
     readonly settings: ServerSettings;
-    readonly environment?: { readonly serverVersion: string };
+    readonly environment?: { readonly serverVersion?: string };
   } | null;
 }
 
@@ -257,7 +257,7 @@ export function scopedSettingsSource(
 interface ScopedServerWrite {
   readonly environmentId: EnvironmentId;
   readonly label: string;
-  readonly serverVersion: string | undefined;
+  readonly serverVersion?: string | undefined;
   readonly patch: ServerSettingsPatch;
   readonly previous: ServerSettings;
 }
