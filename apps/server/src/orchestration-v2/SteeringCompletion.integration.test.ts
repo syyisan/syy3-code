@@ -34,6 +34,7 @@ import {
   serializeAssistantCitation,
 } from "@t3tools/shared/assistantCitations";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -51,6 +52,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -545,6 +547,9 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
     readonly reportsSteerAcceptance?: boolean;
     readonly activeSteeringInterruptsTools?: boolean;
   } = {},
+  wrapProjectionStore?: NonNullable<
+    Parameters<typeof ProviderReplayHarness.layerWithRegistry>[2]
+  >["wrapProjectionStore"],
 ) {
   const driver = ProviderDriverKind.make(nativeGoals === undefined ? "codex" : "opencode");
   const cwd = yield* checkpointWorkspace(name);
@@ -692,7 +697,7 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   const layer = ProviderReplayHarness.layerWithRegistry(
     { name },
     ProviderAdapterRegistry.layerFromAdapters([adapter, ...extraAdapters]),
-    { runEffectWorker: false },
+    { runEffectWorker: false, ...(wrapProjectionStore ? { wrapProjectionStore } : {}) },
   );
   const startFirstTurn = Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -6776,6 +6781,208 @@ it.effect("cancels an unread launch notice once its caller is archived", () =>
       );
       assert.lengthOf(after.runs, 1);
     }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+// A failed read must not use up the requeue's fixed command id, or the steer is lost for good.
+it.effect.each([
+  "the read fails twice",
+  "the read keeps failing",
+  "another turn starts before a read works",
+  "an older server recorded the failure",
+] as const)("requeues an unread steer later, or reports it in the end, when %s", (failure) =>
+  Effect.gen(function* () {
+    const steerId = MessageId.make("message:steer");
+    const failsReads = failure !== "an older server recorded the failure";
+    const givesUp = failure === "the read keeps failing";
+    const overtaken = failure === "another turn starts before a read works";
+    const clock = yield* Clock.Clock;
+    let failedAt: { readonly now: number; readonly reads: number } | undefined;
+    let failures = 0;
+    const { events, started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      `steering-requeue-${failure.replaceAll(" ", "-")}`,
+      false,
+      true,
+      Effect.void,
+      true,
+      undefined,
+      () => Effect.void,
+      [],
+      true,
+      { reportsSteerAcceptance: true },
+      (store) => ({
+        ...store,
+        getTurnItem: (input) => {
+          if (
+            failures === 0 ||
+            input.itemId !== IdAllocator.derive.userTurnItem({ messageId: steerId })
+          )
+            return store.getTurnItem(input);
+          // The last two attempts share an instant; the read after them closes the steer.
+          const now = clock.currentTimeMillisUnsafe();
+          failedAt = failedAt?.now === now ? { now, reads: failedAt.reads + 1 } : { now, reads: 1 };
+          if (givesUp && failedAt.reads > 2) return store.getTurnItem(input);
+          failures -= 1;
+          return Effect.fail(
+            new ProjectionStore.ProjectionStoreReadError({ threadId: input.threadId }),
+          );
+        },
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = yield* startFirstTurn;
+      const first = started[0]!;
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("steer"),
+        threadId,
+        messageId: steerId,
+        text: "late steer",
+        attachments: [],
+        dispatchMode: { type: "steer_active", targetRunId: first.runId },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+      const unread = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "turn-item.updated" &&
+            event.payload.type === "user_message" &&
+            event.payload.messageId === steerId &&
+            event.payload.status === "pending",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* Queue.offer(events, {
+        type: "steer.updated",
+        driver,
+        threadId,
+        runId: first.runId,
+        messageId: steerId,
+        status: "pending",
+      });
+      yield* Fiber.join(unread);
+      if (!failsReads) {
+        yield* eventSink.commitRejectedCommand({
+          commandId: CommandId.make(`command:unread-steer:${first.runId}:${steerId}`),
+          threadId,
+          commandType: "message.dispatch",
+          rejectedAt: yield* DateTime.now,
+          error: "Failed to read the thread.",
+        });
+      }
+      if (failsReads) failures = givesUp || overtaken ? 1_000 : 2;
+      const settled = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === first.runId &&
+            event.payload.status === "completed",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      const turn = (yield* orchestrator.getThreadProjection(threadId)).providerTurns[0]!;
+      yield* Queue.offer(events, {
+        type: "provider_turn.updated",
+        driver,
+        providerTurn: { ...turn, status: "completed", completedAt: yield* DateTime.now },
+      });
+      yield* Queue.offer(events, {
+        type: "turn.terminal",
+        driver,
+        providerThreadId: turn.providerThreadId,
+        providerTurnId: turn.id,
+        runOrdinal: first.runOrdinal,
+        status: "completed",
+        failure: null,
+        threadDisposition: "reusable",
+      });
+      yield* Fiber.join(settled);
+      yield* worker.drain();
+      // The retry starts its delays after an async reaction, so keep the clock moving for it.
+      const untilRetried = <E>(done: Fiber.Fiber<void, E>) =>
+        Effect.raceFirst(
+          Fiber.join(done),
+          TestClock.adjust("10 seconds").pipe(Effect.andThen(Effect.yieldNow), Effect.forever),
+        );
+      if (givesUp) {
+        const reported = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "turn-item.updated" && event.payload.type === "system_notice",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        assert.lengthOf(steerNotices(yield* orchestrator.getThreadProjection(threadId)), 0);
+        yield* untilRetried(reported);
+        assert.lengthOf(steerNotices(yield* orchestrator.getThreadProjection(threadId)), 1);
+        assert.lengthOf(started, 1);
+        return;
+      }
+      if (overtaken) {
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("next"),
+          threadId,
+          messageId: MessageId.make("message:next"),
+          text: "next",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* worker.drain();
+        assert.lengthOf(started, 2);
+        const placed = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              (event.type === "run.created" && event.payload.userMessageId === steerId) ||
+              (event.type === "turn-item.updated" && event.payload.type === "system_notice"),
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        failures = 0;
+        yield* untilRetried(placed);
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(steerNotices(after), []);
+        assert.equal(after.runs.find((run) => run.userMessageId === steerId)?.status, "queued");
+        return;
+      }
+      if (failsReads) {
+        // Nothing else asks again: no send, and no restart.
+        const requeued = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.userMessageId === steerId &&
+              event.payload.status === "starting",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* untilRetried(requeued);
+      } else {
+        yield* orchestrator.recoverDelegatedTasks;
+      }
+      yield* worker.drain();
+      if (failsReads) assert.equal(failures, 0, "the injected reads failed");
+      assert.deepEqual(
+        started.map((entry) => entry.message.messageId),
+        [MessageId.make("message:first"), steerId],
+      );
+    }).pipe(Effect.provide(layer));
   }),
 );
 
