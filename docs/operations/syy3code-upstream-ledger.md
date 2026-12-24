@@ -200,6 +200,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#645 正常なプロバイダーの版のお知らせ・入っている版・利用量を古いまま残さない](upstream-ledger/syy3-645.md)
 - [#726 一覧から漏れていた GitLab・Forgejo・Git リモートの修正](upstream-ledger/syy3-726.md)
 - [#727 取りこぼしていたプロバイダーの修正 8 件](upstream-ledger/syy3-727.md)
+- [#35 SQLite の読み取り、同期、Usage の高速化](upstream-ledger/syy3-35.md)
 - [#743 2 GiB までの添付](upstream-ledger/syy3-743.md)
 - [#13 削除した取り込みスレッドの復元と、再接続後の読み直し](upstream-ledger/syy3-13.md)
 - [#113 プロバイダーの修正 129 件](upstream-ledger/113.md)
