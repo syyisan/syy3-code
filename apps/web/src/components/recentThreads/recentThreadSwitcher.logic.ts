@@ -10,6 +10,7 @@ export interface SwitcherOpen {
 export type SwitcherEvent =
   | { type: "tab"; backwards: boolean }
   | { type: "show" }
+  | { type: "retain"; openable: ReadonlySet<string> }
   | { type: "commit" }
   | { type: "choose"; index: number }
   | { type: "cancel" };
@@ -56,6 +57,8 @@ export function updateSwitcher(state: SwitcherOpen, event: SwitcherEvent): Switc
     }
     case "show":
       return { state: { ...state, shown: true }, switchTo: null };
+    case "retain":
+      return { state: retain(state, event.openable), switchTo: null };
     case "commit":
       return choose(state, state.highlight);
     case "choose":
@@ -63,6 +66,21 @@ export function updateSwitcher(state: SwitcherOpen, event: SwitcherEvent): Switc
     case "cancel":
       return closed;
   }
+}
+
+/** Drops threads deleted or archived while the list is open; the row after a dropped one is next. */
+function retain(state: SwitcherOpen, openable: ReadonlySet<string>): SwitcherOpen | null {
+  const order = state.order.filter((key) => openable.has(key));
+  if (order.length === state.order.length) return state;
+  if (order.length === 0) return null;
+  const before = state.order.slice(0, state.highlight).filter((key) => openable.has(key)).length;
+  return {
+    ...state,
+    order,
+    highlight: Math.min(before, order.length - 1),
+    // Without the thread the window is on, the first row is one to switch to.
+    covered: state.covered || order[0] !== state.order[0],
+  };
 }
 
 function choose(state: SwitcherOpen, index: number): SwitcherResult {
