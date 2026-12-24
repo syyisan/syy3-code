@@ -628,6 +628,7 @@ it.effect.each(["restored", "restored, forked, and deleted again"] as const)(
     Effect.gen(function* () {
       const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
       const sink = yield* EventSink.EventSinkV2;
+      const sql = yield* SqlClient.SqlClient;
       const now = yield* DateTime.now;
       const threads = ["thread:sweep-a", "thread:sweep-b"].map((id) =>
         makeThread(ThreadId.make(id), now),
@@ -671,7 +672,7 @@ it.effect.each(["restored", "restored, forked, and deleted again"] as const)(
             },
           ],
         });
-      }).pipe(Effect.orDie);
+      }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie);
 
       assert.isAbove((yield* maintenance.pruneEventStore(changeWaiting)).purgedRowCount, 0);
 

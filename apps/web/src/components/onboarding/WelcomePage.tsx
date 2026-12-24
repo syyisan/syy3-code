@@ -2017,6 +2017,7 @@ function ImportCandidateRow({
 const RESTORE_FAILURE_MESSAGES: Record<AgentSessionRestoreError["reason"], string> = {
   "not-deleted": msg("This thread is no longer deleted."),
   "transcript-missing": msg("The original conversation was not found."),
+  "worktree-missing": msg("The folder this thread worked in no longer exists."),
   "still-deleting": msg("The deletion has not finished, or a fork still shows this thread."),
   "in-use": msg("Another thread already continues this conversation."),
 };
@@ -2067,6 +2068,7 @@ function DeletedThreadList({
     deletedAgentSessions({ environmentId, input: { projectId } }),
   );
   const restoreThread = useAtomCommand(agentSessionRestore, { reportFailure: false });
+  const canRestore = useAtomValue(agentSessionRestore.permissionAtom(environmentId));
   const [restoringId, setRestoringId] = useState<ThreadId | null>(null);
 
   const restore = async ({ threadId, title }: AgentSessionDeletedThread) => {
@@ -2098,14 +2100,8 @@ function DeletedThreadList({
       </p>
     );
   }
-  if (data.threads.length === 0) {
-    return (
-      <p className="px-2 py-1.5 pl-8 text-xs text-muted-foreground">
-        <T>No original conversation from the last 30 days was found.</T>
-      </p>
-    );
-  }
-  return data.threads.map((thread) => (
+  const worktreeMissingCount = data.worktreeMissingCount ?? 0;
+  const rows = data.threads.map((thread) => (
     <div key={thread.threadId} className="flex items-center gap-2.5 px-2 py-1 pl-8">
       <ProviderInstanceIcon
         driverKind={ProviderDriverKind.make(thread.provider)}
@@ -2113,17 +2109,35 @@ function DeletedThreadList({
         iconClassName="size-3"
       />
       <span className="min-w-0 flex-1 truncate text-xs">{thread.title}</span>
-      <Button
-        size="xs"
-        variant="outline"
-        aria-label={gt("Restore {title}", { title: thread.title })}
-        disabled={restoringId !== null}
-        onClick={() => void restore(thread)}
-      >
-        <T>Restore</T>
-      </Button>
+      {canRestore ? (
+        <Button
+          size="xs"
+          variant="outline"
+          aria-label={gt("Restore {title}", { title: thread.title })}
+          disabled={restoringId !== null}
+          onClick={() => void restore(thread)}
+        >
+          <T>Restore</T>
+        </Button>
+      ) : null}
     </div>
   ));
+  return (
+    <>
+      {rows}
+      {worktreeMissingCount > 0 ? (
+        <p className="px-2 py-1.5 pl-8 text-xs text-muted-foreground">
+          {gt("Not restorable because their folder no longer exists: {count}", {
+            count: worktreeMissingCount,
+          })}
+        </p>
+      ) : rows.length === 0 ? (
+        <p className="px-2 py-1.5 pl-8 text-xs text-muted-foreground">
+          <T>No original conversation from the last 30 days was found.</T>
+        </p>
+      ) : null}
+    </>
+  );
 }
 
 const IMPORT_SOURCE_NAMES: Record<AgentSessionSource, string> = {

@@ -66,6 +66,7 @@ const persistence = Layer.mergeAll(
   ProjectionMaintenance.layer.pipe(Layer.provide(stores)),
   ProviderSessionRuntime.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
   IdAllocator.layer,
+  NodeServices.layer,
 );
 
 function candidate(
@@ -1344,5 +1345,20 @@ it.effect("repeated imports reach linked-worktree sessions behind the scan budge
       ),
     );
     expect(oldest.worktreePath).toBe(worktree);
-  }).pipe(Effect.scoped, Effect.provide(Layer.merge(persistence, NodeServices.layer))),
+
+    // A deleted import comes back however many newer sessions there are.
+    yield* deleteThread(oldest.id, "deletion");
+    expect((yield* importer.listDeleted).threads.map((thread) => thread.threadId)).toEqual([
+      oldest.id,
+    ]);
+    expect(yield* importer.restore(oldest.id)).toEqual({ threadId: oldest.id });
+
+    // Without its folder nothing says which project the session belongs to.
+    yield* deleteThread(oldest.id, "second-deletion");
+    yield* fs.remove(worktree, { recursive: true });
+    expect(yield* importer.listDeleted).toEqual({ threads: [], worktreeMissingCount: 1 });
+    expect(yield* Effect.flip(importer.restore(oldest.id))).toMatchObject({
+      reason: "worktree-missing",
+    });
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
 );

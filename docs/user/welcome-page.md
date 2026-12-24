@@ -118,7 +118,9 @@ again. To bring one back, select **Review all**, open **Deleted threads in** the
 project below the list, and select **Restore**. The thread returns with the
 history of the original conversation. What you wrote in it with syy3code comes
 back only as far as that conversation holds it. A conversation with no activity
-in the last 30 days, or whose file is gone, is not listed. If the deletion is
+in the last 30 days, or whose file is gone, is not listed. A thread that worked in
+a separate folder (a worktree) cannot come back once that folder is gone;
+syy3code shows how many there are. If the deletion is
 still running, or a fork still shows the thread, syy3code says so and leaves it
 deleted.
 

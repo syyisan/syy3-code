@@ -13979,5 +13979,7 @@
   "e9b42e5e0d144ed1": "Buscando las conversaciones originales…",
   "ae8f8d07cff85cd4": "Restaurar {title}",
   "0c9ee4c6d003bc5f": "No se encontró ninguna conversación original de los últimos 30 días.",
-  "4fc630d6b2bf647f": "Restaurar"
+  "4fc630d6b2bf647f": "Restaurar",
+  "b0364137779aae82": "La carpeta en la que trabajaba este hilo ya no existe.",
+  "7628bfc4f4b45861": "No se pueden restaurar porque su carpeta ya no existe: {count}"
 }

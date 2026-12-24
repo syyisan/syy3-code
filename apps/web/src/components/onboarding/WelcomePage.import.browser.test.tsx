@@ -41,6 +41,7 @@ const state = vi.hoisted(() => ({
   importThreads: vi.fn(),
   restoreThread: vi.fn(),
   deletedThreads: null as unknown,
+  canRestore: null as unknown,
   refreshProviders: vi.fn(),
   completeOnboarding: vi.fn(),
   onDone: vi.fn(),
@@ -136,7 +137,10 @@ vi.mock(import("../../state/projects"), async (original) => ({
 vi.mock(import("../../state/agentSessions"), async (original) => ({
   ...(await original()),
   agentSessionImport: "importThreads" as never,
-  agentSessionRestore: "restoreThread" as never,
+  agentSessionRestore: {
+    toString: () => "restoreThread",
+    permissionAtom: () => state.canRestore,
+  } as never,
   deletedAgentSessions: (() => state.deletedThreads) as never,
 }));
 vi.mock(import("../../onboarding/useProjectScans"), async (original) => {
@@ -199,7 +203,7 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
       | "openTerminal"
       | "writeTerminal"
       | "closeTerminal",
-  ) => state[command]) as never,
+  ) => state[`${command}`]) as never,
 }));
 
 import { welcomeImportSelectionKey } from "../../onboarding/welcomeState";
@@ -363,6 +367,7 @@ function setup() {
     .mockReset()
     .mockResolvedValue(AsyncResult.success({ importedCount: 1, skippedCount: 0 }));
   state.restoreThread.mockReset();
+  state.canRestore = Atom.make(true);
   state.refreshProviders.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   state.completeOnboarding.mockReset().mockResolvedValue(undefined);
   state.onDone.mockReset();
@@ -707,6 +712,38 @@ it("restores one deleted thread, and says why another cannot come back", async (
   );
   expect(pageText()).toContain("Add tests");
   expect(state.importThreads).not.toHaveBeenCalled();
+});
+
+it("lists deleted threads without a restore button to a connection that may not restore", async () => {
+  using _now = setup();
+  const projectId = ProjectId.make("existing");
+  state.canRestore = Atom.make(false);
+  state.deletedThreads = Atom.make(
+    AsyncResult.success({
+      threads: [
+        {
+          threadId: ThreadId.make("import:codex:one"),
+          provider: "codex",
+          title: "Fix login",
+          updatedAt: new Date(NOW).toISOString(),
+        },
+      ],
+      worktreeMissingCount: 2,
+    } satisfies AgentSessionListDeletedResult),
+  );
+  appAtomRegistry.set(projectsAtom(), [
+    { id: projectId, environmentId: primaryId, workspaceRoot: "/projects/first" },
+  ]);
+  appAtomRegistry.set(candidatesAtom(), [
+    candidate("/projects/first", { alreadyImported: true, projectId, deletedThreadCount: 3 }),
+    candidate("/projects/second"),
+  ]);
+  await using _screen = await mountWelcome();
+  await click("Review all 2");
+  await click("Deleted threads in first");
+  await vi.waitFor(() => expect(pageText()).toContain("Fix login"));
+  expect(document.querySelector('button[aria-label="Restore Fix login"]')).toBeNull();
+  expect(pageText()).toContain("Not restorable because their folder no longer exists: 2");
 });
 
 it("keeps the started projects checked when the page opens again after a quit", async () => {

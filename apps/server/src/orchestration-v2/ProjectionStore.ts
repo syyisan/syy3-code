@@ -697,7 +697,11 @@ export interface ProjectionStoreV2Shape {
   ) => Effect.Effect<ReadonlyArray<string>, ProjectionStoreV2Error>;
   /** Deleted threads that came from importing an agent's own sessions. */
   readonly getDeletedImportedThreads: Effect.Effect<
-    ReadonlyArray<{ readonly threadId: ThreadId; readonly projectId: ProjectId }>,
+    ReadonlyArray<{
+      readonly threadId: ThreadId;
+      readonly projectId: ProjectId;
+      readonly worktreePath: string | null;
+    }>,
     ProjectionStoreV2Error
   >;
   /** Deletion keeps a thread's history through the last run a live fork shows. */
@@ -8414,8 +8418,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const getDeletedImportedThreads = sql<{
       readonly threadId: ThreadId;
       readonly projectId: ProjectId;
+      readonly worktreePath: string | null;
     }>`
-      SELECT thread_id AS "threadId", project_id AS "projectId"
+      SELECT thread_id AS "threadId", project_id AS "projectId",
+        json_extract(payload_json, '$.worktreePath') AS "worktreePath"
       FROM orchestration_v2_projection_threads
       WHERE deleted_at IS NOT NULL
         AND thread_id >= 'import:' AND thread_id < 'import;'

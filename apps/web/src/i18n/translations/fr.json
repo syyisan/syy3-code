@@ -13983,5 +13983,7 @@
   "e9b42e5e0d144ed1": "Recherche des conversations d’origine…",
   "ae8f8d07cff85cd4": "Restaurer {title}",
   "0c9ee4c6d003bc5f": "Aucune conversation d’origine des 30 derniers jours n’a été trouvée.",
-  "4fc630d6b2bf647f": "Restaurer"
+  "4fc630d6b2bf647f": "Restaurer",
+  "b0364137779aae82": "Le dossier dans lequel ce fil travaillait n’existe plus.",
+  "7628bfc4f4b45861": "Impossibles à restaurer, car leur dossier n’existe plus : {count}"
 }

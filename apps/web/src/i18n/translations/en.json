@@ -13995,5 +13995,7 @@
   "e9b42e5e0d144ed1": "Looking for the original conversations…",
   "ae8f8d07cff85cd4": "Restore {title}",
   "0c9ee4c6d003bc5f": "No original conversation from the last 30 days was found.",
-  "4fc630d6b2bf647f": "Restore"
+  "4fc630d6b2bf647f": "Restore",
+  "b0364137779aae82": "The folder this thread worked in no longer exists.",
+  "7628bfc4f4b45861": "Not restorable because their folder no longer exists: {count}"
 }

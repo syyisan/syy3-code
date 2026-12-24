@@ -31,6 +31,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -57,8 +58,9 @@ const IMPORT_EVENT_PREFIX = "agent-session-import:v2";
 const CLAUDE_SESSION_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-const sourceThreadId = (source: AgentSessionImportSource) =>
-  ThreadId.make(`import:${source.providerInstanceId}:${source.providerSessionId}`);
+const sourceThreadId = (
+  source: Pick<AgentSessionImportSource, "providerInstanceId" | "providerSessionId">,
+) => ThreadId.make(`import:${source.providerInstanceId}:${source.providerSessionId}`);
 
 type ImportableSession = Extract<
   AgentSessionScanner.AgentSessionRecentThread,
@@ -133,6 +135,7 @@ const messageEvents = (input: {
 }) => ImportedHistory.importedMessageEvents({ prefix: IMPORT_EVENT_PREFIX, ...input });
 
 const make = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
   const scanner = yield* AgentSessionScanner.AgentSessionScanner;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projects = yield* ProjectService.ProjectService;
@@ -359,21 +362,38 @@ const make = Effect.gen(function* () {
     new AgentSessionScanError({ operation: "read-projects", cause });
   const deletedThreads = projections.getDeletedImportedThreads.pipe(Effect.mapError(scanError));
 
-  /** The project's deleted imports whose transcripts the scan still finds. */
-  const restorableSessions = (project: Project) =>
+  type DeletedThread = Effect.Success<typeof deletedThreads>[number];
+
+  // The scan drops sessions whose folder is gone, as it cannot tell their project.
+  const isWorktreeMissing = ({ worktreePath }: DeletedThread) =>
+    worktreePath === null
+      ? Effect.succeed(false)
+      : fileSystem.exists(worktreePath).pipe(
+          Effect.map((exists) => !exists),
+          Effect.orElseSucceed(() => false),
+        );
+
+  /** Those of the project's deleted imports whose transcripts the scan still finds. */
+  const restorableSessions = (project: Project, threads: ReadonlyArray<DeletedThread>) =>
     Stream.unwrap(
       Effect.gen(function* () {
-        const deleted = new Set(
-          (yield* deletedThreads)
-            .filter(({ projectId }) => projectId === project.id)
-            .map(({ threadId }) => threadId),
-        );
+        const deleted = new Set(threads.map(({ threadId }) => threadId));
         if (deleted.size === 0) return Stream.empty;
-        const completed = yield* readCompletedSources(project.id);
+        const recordedFiles = new Set(
+          (yield* readCompletedSources(project.id)).flatMap((source) =>
+            deleted.has(sourceThreadId(source))
+              ? [`${source.providerInstanceId}\0${source.filePath}`]
+              : [],
+          ),
+        );
         return scanner
           .recentThreads(
             project.workspaceRoot,
-            completed.filter((source) => !deleted.has(sourceThreadId(source))),
+            [],
+            ({ providerInstanceId, sessionId, filePath }) =>
+              sessionId === undefined ||
+              deleted.has(sourceThreadId({ providerInstanceId, providerSessionId: sessionId })) ||
+              recordedFiles.has(`${providerInstanceId}\0${filePath}`),
           )
           .pipe(
             Stream.filter(
@@ -405,7 +425,8 @@ const make = Effect.gen(function* () {
     projectId: ProjectId,
   ) {
     const project = yield* readProject(projectId);
-    const threads = yield* restorableSessions(project).pipe(
+    const deleted = (yield* deletedThreads).filter((thread) => thread.projectId === project.id);
+    const threads = yield* restorableSessions(project, deleted).pipe(
       Stream.map(({ source, thread }): AgentSessionDeletedThread => ({
         threadId: sourceThreadId(source),
         provider: thread.source,
@@ -414,7 +435,15 @@ const make = Effect.gen(function* () {
       })),
       Stream.runCollect,
     );
-    return { threads } satisfies AgentSessionListDeletedResult;
+    const found = new Set(threads.map(({ threadId }) => threadId));
+    const missing = yield* Effect.filter(
+      deleted.filter(({ threadId }) => !found.has(threadId)),
+      isWorktreeMissing,
+    );
+    return {
+      threads,
+      ...(missing.length > 0 ? { worktreeMissingCount: missing.length } : {}),
+    } satisfies AgentSessionListDeletedResult;
   });
 
   /** Brings back one deleted import, as its transcript alone. Importing never does. */
@@ -425,17 +454,19 @@ const make = Effect.gen(function* () {
     const refuse = (reason: AgentSessionRestoreError["reason"]) =>
       new AgentSessionRestoreError({ threadId, reason });
     const project = yield* readProject(input.projectId);
-    const isDeleted = deletedThreads.pipe(
+    const readDeleted = deletedThreads.pipe(
       Effect.map((threads) =>
-        threads.some((thread) => thread.threadId === threadId && thread.projectId === project.id),
+        threads.find((thread) => thread.threadId === threadId && thread.projectId === project.id),
       ),
     );
-    if (!(yield* isDeleted)) return yield* refuse("not-deleted");
-    const found = yield* restorableSessions(project).pipe(
-      Stream.filter(({ source }) => sourceThreadId(source) === threadId),
-      Stream.runHead,
-    );
-    if (Option.isNone(found)) return yield* refuse("transcript-missing");
+    const deleted = yield* readDeleted;
+    if (deleted === undefined) return yield* refuse("not-deleted");
+    const found = yield* restorableSessions(project, [deleted]).pipe(Stream.runHead);
+    if (Option.isNone(found)) {
+      return yield* refuse(
+        (yield* isWorktreeMissing(deleted)) ? "worktree-missing" : "transcript-missing",
+      );
+    }
     const session = yield* importedSession(
       found.value,
       project,
@@ -448,7 +479,7 @@ const make = Effect.gen(function* () {
     yield* threadCommands.withLock(
       threadId,
       Effect.gen(function* () {
-        if (!(yield* isDeleted)) return yield* refuse("not-deleted");
+        if ((yield* readDeleted) === undefined) return yield* refuse("not-deleted");
         const written = yield* maintenance
           .replaceDeletedThread(
             threadId,

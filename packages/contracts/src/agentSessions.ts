@@ -100,6 +100,8 @@ export type AgentSessionDeletedThread = typeof AgentSessionDeletedThread.Type;
 
 export const AgentSessionListDeletedResult = Schema.Struct({
   threads: Schema.Array(AgentSessionDeletedThread),
+  // Deleted imports left out because the worktree they ran in is gone.
+  worktreeMissingCount: Schema.optionalKey(NonNegativeInt),
 });
 export type AgentSessionListDeletedResult = typeof AgentSessionListDeletedResult.Type;
 
@@ -115,6 +117,7 @@ export type AgentSessionRestoreResult = typeof AgentSessionRestoreResult.Type;
 const RESTORE_FAILURES = {
   "not-deleted": "is not a deleted import of this project",
   "transcript-missing": "has no recent transcript to restore from",
+  "worktree-missing": "ran in a worktree that no longer exists",
   "still-deleting": "is still being deleted, or a fork still shows it",
   "in-use": "belongs to a session another thread already uses",
 } as const;
@@ -123,7 +126,13 @@ export class AgentSessionRestoreError extends Schema.TaggedError<AgentSessionRes
   "AgentSessionRestoreError",
   {
     threadId: ThreadId,
-    reason: Schema.Literals(["not-deleted", "transcript-missing", "still-deleting", "in-use"]),
+    reason: Schema.Literals([
+      "not-deleted",
+      "transcript-missing",
+      "worktree-missing",
+      "still-deleting",
+      "in-use",
+    ]),
   },
 ) {
   override get message(): string {

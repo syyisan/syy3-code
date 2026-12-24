@@ -141,10 +141,15 @@ const runScan = (input: ScannerTestInput) =>
     return yield* scanner.scan;
   }).pipe(Effect.provide(layerScannerTest(input)));
 
-const runRecentThreadOutcomes = (input: ScannerTestInput & { readonly workspaceRoot: string }) =>
+const runRecentThreadOutcomes = (
+  input: ScannerTestInput & {
+    readonly workspaceRoot: string;
+    readonly isWanted?: (file: AgentSessionScanner.AgentSessionTranscriptFile) => boolean;
+  },
+) =>
   Effect.gen(function* () {
     const scanner = yield* AgentSessionScanner.AgentSessionScanner;
-    return yield* scanner.recentThreads(input.workspaceRoot).pipe(
+    return yield* scanner.recentThreads(input.workspaceRoot, [], input.isWanted).pipe(
       Stream.runCollect,
       Effect.map((outcomes) => Array.from(outcomes)),
     );
@@ -2612,6 +2617,60 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         expect(threads.map((thread) => thread.messages.map((message) => message.text))).toEqual([
           ["Earlier request", "Earlier reply", "Latest request"],
         ]);
+      }),
+    );
+
+    it.effect("reads only the wanted transcripts, past the 100-thread limit", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+        yield* TestClock.setTime(nowMs);
+        const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+        const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+        const workspaceRoot = yield* makeTempDir("t3code-workspace-");
+        const ids = Array.from(
+          { length: 102 },
+          (_, i) => `019a0000-0000-7000-8000-${String(i).padStart(12, "0")}`,
+        );
+        for (const [index, id] of ids.entries()) {
+          yield* writeTranscript({
+            filePath: path.join(
+              codexHomePath,
+              "sessions/2026/08/24",
+              `rollout-2026-08-24T10-00-00-${id}.jsonl`,
+            ),
+            contents: [
+              encodeTranscriptRecord({ type: "session_meta", payload: { id, cwd: workspaceRoot } }),
+              encodeTranscriptRecord({
+                type: "event_msg",
+                payload: { type: "user_message", message: `Prompt ${index}` },
+              }),
+            ].join("\n"),
+            mtimeMs: nowMs - index * 1000,
+          });
+        }
+        const claudeId = "00000000-0000-4000-8000-000000000001";
+        yield* writeTranscript({
+          filePath: path.join(claudeHomePath, "projects", "project", `${claudeId}.jsonl`),
+          contents: claudeTranscript(workspaceRoot, claudeId),
+          mtimeMs: nowMs - 200_000,
+        });
+
+        const read = (wanted: ReadonlyArray<string | undefined>) =>
+          runRecentThreadOutcomes({
+            claudeHomePath,
+            codexHomePath,
+            workspaceRoot,
+            isWanted: ({ sessionId }) => wanted.includes(sessionId),
+          }).pipe(
+            Effect.map((outcomes) =>
+              outcomes.map((outcome) =>
+                outcome._tag === "Importable" ? outcome.thread.providerSessionId : outcome,
+              ),
+            ),
+          );
+        expect(yield* read([ids[101], claudeId])).toEqual([ids[101], claudeId]);
+        expect(yield* read(ids)).toEqual(ids);
       }),
     );
 
