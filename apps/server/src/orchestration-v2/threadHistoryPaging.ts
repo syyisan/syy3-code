@@ -328,7 +328,8 @@ export function selectDeferredWorkPage<Row extends HistoryRow>(input: {
   if (input.throughEntryId === undefined || found >= end)
     throw new InvalidThreadHistoryCursorError();
   // Upstream's cleanup deletes rows without an event, so a client can still show their fold from
-  // its cache. Give it what is left of the fold's run; it drops rows from before the fold.
+  // its cache. Give it what is left of the fold's run, of any attempt, because the last row can be a
+  // notification with none; the client drops rows from before the fold.
   const anchor =
     found >= 0
       ? input.items[found]
@@ -341,7 +342,7 @@ export function selectDeferredWorkPage<Row extends HistoryRow>(input: {
       (row) =>
         row.sourceThreadId === anchor.sourceThreadId &&
         row.item.runId === anchor.item.runId &&
-        row.item.attemptId === anchor.item.attemptId &&
+        (found < 0 || row.item.attemptId === anchor.item.attemptId) &&
         isDeferrableWorkItem(row.item),
     );
   return selectOlderTimelinePage({

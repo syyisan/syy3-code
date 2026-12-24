@@ -820,7 +820,12 @@ const make = Effect.gen(function* () {
         threadId: projection.thread.id,
         title: projection.thread.title,
         updatedAt: projection.updatedAt,
-        items: projection.visibleTurnItems,
+        // An agent reads these rows as a file, so what they say changes only with an eval.
+        items: projection.visibleTurnItems.map((row) => {
+          if (row.item.type !== "dynamic_tool" || !row.item.outputExpired) return row;
+          const { outputExpired: _, ...item } = row.item;
+          return { ...row, item };
+        }),
       };
       let sizeBytes = Buffer.byteLength(
         threadTranscriptHeader(yield* environment.getEnvironmentId, transcript),
