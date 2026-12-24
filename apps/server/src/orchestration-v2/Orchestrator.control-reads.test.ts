@@ -3125,6 +3125,60 @@ it.effect("explicit settle clears snooze atomically and stays idempotent after r
   }).pipe(Effect.provide(layerTest)),
 );
 
+const finishedThreadToSettle = Effect.fn(function* (threadId: ThreadId, queueWake: boolean) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const sql = yield* SqlClient.SqlClient;
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make(`create:${threadId}`),
+    threadId,
+    projectId: ProjectId.make("project:settle-long-history"),
+    title: "Long history",
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  const send = (name: string, createdBy: "user" | "agent") =>
+    orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`send:${name}:${threadId}`),
+      threadId,
+      messageId: MessageId.make(`message:${name}:${threadId}`),
+      text: name,
+      attachments: [],
+      dispatchMode: { type: createdBy === "user" ? "start_immediately" : "queue_after_active" },
+      createdBy,
+      creationSource: "server",
+    });
+  yield* send("work", "user");
+  if (queueWake) yield* send("wake", "agent");
+  const run = (yield* projections.getThreadRecords(threadId, ["runs"])).runs[0]!;
+  const completedAt = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+  yield* projections.apply({
+    id: EventId.make(`event:finish:${threadId}`),
+    type: "run.updated",
+    threadId,
+    runId: run.id,
+    occurredAt: completedAt,
+    payload: { ...run, status: "completed", startedAt: completedAt, completedAt },
+  });
+  // Older than the run above; reading either row fails.
+  yield* sql`INSERT INTO orchestration_v2_projection_runs
+    (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+    VALUES ('obsolete-run', ${threadId}, 0, 'codex', 'completed', '2025-01-01T00:00:00.000Z',
+      '2025-01-01T00:00:00.000Z', '{"obsolete":true}')`;
+  yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests
+    (runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
+    VALUES ('obsolete-request', ${threadId}, 'old-node', 'command', 'resolved',
+      '2025-01-01T00:00:00.000Z', '{"obsolete":true}')`;
+  return run;
+});
+
 it.effect.each(["thread.settle", "thread.auto-settle"] as const)(
   "%s does not read finished runs or answered requests",
   (type) =>

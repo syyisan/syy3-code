@@ -2950,7 +2950,16 @@ it.effect("a follow-up sent after the parent's own run ended is still a task", (
 it.effect("a follow-up is still a task when an old run of its parent cannot be read", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { thread, database, a } = yield* setupDelegation({ startRemote: true });
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* a.remote.start();
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
       const delegated = yield* delegateToBox(a);
       yield* Ref.set(thread.status, "completed");
       yield* Deferred.succeed(thread.finished, undefined);
