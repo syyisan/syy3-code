@@ -283,6 +283,9 @@ describe("searchSettings", () => {
       ["Custom search URL", "browser-search-engine"],
       ["Native sessions", "providers"],
       ["CODEX_HOME path", "providers"],
+      ["12-hour", "time-format"],
+      ["24-hour", "time-format"],
+      ["Source control providers", "source-control"],
       ["Shadow home path", "providers"],
     ] as const) {
       expect(searchSettings(title)[0]?.id, title).toBe(id);
