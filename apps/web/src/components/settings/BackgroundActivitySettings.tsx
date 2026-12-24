@@ -157,7 +157,7 @@ function BackgroundActivityAdvancedDialog({
               >
                 <SelectTrigger
                   size="sm"
-                  className="w-full sm:w-40"
+                  className="w-full shrink-0 sm:w-auto"
                   aria-label={gt("Shared background policy")}
                 >
                   <SelectValue>{m(BACKGROUND_ACTIVITY_PROFILE_LABELS[activeProfile])}</SelectValue>
@@ -327,7 +327,7 @@ function BackgroundActivityAdvancedDialog({
               {BACKGROUND_ACTIVITY_BOOLEAN_OVERRIDES.map(({ key, label }) => (
                 <label
                   key={key}
-                  className="flex items-center justify-between gap-3 border-b px-4 py-3 last:border-b-0 sm:border-r sm:even:border-r-0"
+                  className="flex items-center justify-between gap-3 border-b px-4 py-3 last:border-b-0 sm:border-r sm:even:border-r-0 sm:nth-last-2:odd:border-b-0"
                 >
                   <span className="text-sm font-medium">{m(label)}</span>
                   <Switch
@@ -432,7 +432,7 @@ export function BackgroundActivitySettingsRow() {
           >
             <SelectTrigger
               size="sm"
-              className="w-full sm:w-40"
+              className="w-full sm:w-auto sm:min-w-40"
               aria-label={gt("Background activity profile")}
             >
               <SelectValue>

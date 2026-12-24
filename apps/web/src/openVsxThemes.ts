@@ -45,6 +45,7 @@ const USED_WORKBENCH_COLORS = new Set([
   "badge.background",
   "button.background",
   "button.foreground",
+  "button.hoverBackground",
   "contrastBorder",
   "descriptionForeground",
   "disabledForeground",

@@ -3,6 +3,7 @@ import { expect, it } from "vite-plus/test";
 import { recommendSpeechModels } from "@t3tools/shared/speech";
 
 import { filterSpeechModels } from "./speechModelBrowser";
+import { vi } from "vite-plus/test";
 
 const model: EnvironmentSpeechModel = {
   id: "active",
@@ -75,6 +76,7 @@ it.each([
     expect(
       filterSpeechModels(models, {
         search: "",
+        locale: "en",
         languages: [],
         downloadedOnly: false,
         sort,
@@ -89,6 +91,7 @@ it.each([
 it("combines text, all selected languages, and completed downloads without retaining the active model", () => {
   const options = {
     search: "  LOCAL  ",
+    locale: "en",
     languages: ["en", "fr"],
     downloadedOnly: true,
     sort: "size",
@@ -110,6 +113,7 @@ it("ranks language recommendations before the rest without changing explicit sor
   }));
   const options = {
     search: "",
+    locale: "en",
     languages: ["en"],
     downloadedOnly: false,
     sort: "recommended",
@@ -155,4 +159,44 @@ it("ranks language recommendations before the rest without changing explicit sor
   expect(
     recommendSpeechModels(catalog, options.languages, options.benchmarkTier).has("small"),
   ).toBe(false);
+});
+
+it("matches ASCII and Turkish capital I queries under a Turkish locale", () => {
+  const localeLower = String.prototype.toLocaleLowerCase;
+  using _turkish = vi.spyOn(String.prototype, "toLocaleLowerCase").mockImplementation(function (
+    this: string,
+  ) {
+    return localeLower.call(this, "tr");
+  });
+  const models = [{ ...model, description: "Fast Italian recognition" }];
+  const options = {
+    locale: "en",
+    languages: [],
+    downloadedOnly: false,
+    sort: "size",
+    accuracyLanguage: "en",
+    benchmarkTier: "accelerated",
+  } as const;
+
+  for (const search of ["ITALIAN", "İtalian"]) {
+    expect(filterSpeechModels(models, { ...options, search })).toEqual(models);
+  }
+});
+
+it("matches a supported language by its localized name", () => {
+  const options = {
+    languages: [],
+    downloadedOnly: false,
+    sort: "size",
+    accuracyLanguage: "en",
+    benchmarkTier: "accelerated",
+  } as const;
+  const english = [{ ...model, languages: ["en"] }];
+  expect(filterSpeechModels(models, { ...options, search: "French", locale: "en" })).toHaveLength(
+    3,
+  );
+  expect(filterSpeechModels(models, { ...options, search: "français", locale: "fr" })).toHaveLength(
+    3,
+  );
+  expect(filterSpeechModels(english, { ...options, search: "French", locale: "en" })).toEqual([]);
 });

@@ -91,4 +91,19 @@ describe("Restore device defaults", () => {
     expect(state.settings?.threadDetailsItems).toEqual({});
     expect(state.settings?.threadDetailsUsageEnabled).toBe(false);
   });
+
+  it("lists and resets font smoothing", async () => {
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      fontSmoothing: false,
+    } as UnifiedSettings;
+    await using screen = await render(<RestoreProbe />);
+
+    await expect
+      .element(screen.getByRole("button", { name: /Font smoothing/ }))
+      .toBeInTheDocument();
+    await screen.getByRole("button").click();
+    await expect.element(screen.getByRole("button", { name: "Restore: nothing" })).toBeVisible();
+    expect(state.settings?.fontSmoothing).toBe(true);
+  });
 });

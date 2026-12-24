@@ -17,6 +17,12 @@ import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
 import { makePersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
+import * as NetService from "@t3tools/shared/Net";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as ConfigProvider from "effect/ConfigProvider";
+import { Command } from "effect/cli";
+import * as SqlClient from "effect/sql/SqlClient";
+import { doctorCommand } from "./doctor.ts";
 
 // An empty home, so no boot service unit installed on this machine is read.
 const layerHost = Layer.mergeAll(
@@ -398,4 +404,45 @@ it.effect.each([
     assert.deepEqual(seen, [...calls]);
     assert.lengthOf(done, failure === undefined ? 1 : 0);
   }).pipe(Effect.provide(Layer.merge(layerHost, TestConsole.layer))),
+);
+
+it.effect("doctor names a settings file the server rejects, and why", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-doctor-settings-" });
+    const stateDir = path.join(baseDir, "userdata");
+    const settingsPath = path.join(stateDir, "settings.json");
+    yield* fs.makeDirectory(stateDir, { recursive: true });
+    yield* fs.writeFileString(settingsPath, `{ "backgroundActivityProfile": "custom" }`);
+    yield* SqlClient.SqlClient.pipe(
+      Effect.flatMap((sql) => sql`CREATE TABLE fixture (id INTEGER)`),
+      Effect.provide(NodeSqliteClient.layer({ filename: path.join(stateDir, "statev2.sqlite") })),
+    );
+
+    yield* Command.runWith(doctorCommand, { version: "0.0.0" })([
+      "--base-dir",
+      baseDir,
+      "--dry-run",
+    ]).pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env: {
+              T3CODE_PORT: "3773",
+              T3CODE_TRACE_FILE: path.join(baseDir, "trace", "trace.ndjson"),
+            },
+          }),
+        ),
+      ),
+    );
+
+    const output = (yield* TestConsole.logLines).join("\n");
+    assert.include(output, `Settings file rejected: ${settingsPath}`);
+    assert.include(output, "backgroundActivityProfile");
+    assert.equal(
+      yield* fs.readFileString(settingsPath),
+      `{ "backgroundActivityProfile": "custom" }`,
+    );
+  }).pipe(Effect.provide(Layer.mergeAll(layerHost, NetService.layer, TestConsole.layer))),
 );

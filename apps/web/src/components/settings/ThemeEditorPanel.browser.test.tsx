@@ -204,6 +204,8 @@ describe("ThemeEditorPanel", () => {
     const hue = page.getByRole("slider", { name: "Accent hue" });
     await expect.element(hue).toBeInTheDocument();
     const hueSlider = hue.element() as HTMLElement;
+    // Tailwind is not loaded here; without a height the slider ignores the pointer.
+    hueSlider.style.height = "16px";
 
     await act(async () => {
       pointerAt(hueSlider, "pointerdown", 0.5);

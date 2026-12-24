@@ -149,12 +149,12 @@ export function SettingsScopeNotice({
         }}
       >
         {choice.icon}
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium">{choice.label}</span>
+        <span className="flex min-w-0 flex-1 items-baseline gap-2">
+          <span className="min-w-0 truncate text-sm font-medium">{choice.label}</span>
           {choice.secondary ? (
             <Tooltip>
               <TooltipTrigger
-                render={<span className="block truncate text-xs text-muted-foreground" />}
+                render={<span className="min-w-16 flex-1 truncate text-xs text-muted-foreground" />}
               >
                 {choice.secondary}
               </TooltipTrigger>
