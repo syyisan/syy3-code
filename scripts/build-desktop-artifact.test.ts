@@ -40,6 +40,7 @@ import {
   MacPasskeySigningConfigurationResolutionError,
   MissingMacPasskeyProvisioningProfileError,
   packWindowsServerAsar,
+  pruneCursorSdkBuilds,
   preflightWindowsDesktopBuild,
   renderMacPasskeyEntitlements,
   resolveDesktopProductName,
@@ -926,6 +927,26 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
             ),
           );
         }
+      }),
+    ),
+  );
+
+  it.effect("ships only the Cursor SDK build that require() resolves to", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cursor-builds-" });
+        const dist = path.join(root, "node_modules/@cursor/sdk/dist");
+        for (const build of ["cjs", "esm", "bundled"]) {
+          yield* fs.makeDirectory(path.join(dist, build), { recursive: true });
+        }
+        yield* pruneCursorSdkBuilds(root);
+        assert.lengthOf(yield* fs.readDirectory(dist), 3);
+
+        yield* fs.writeFileString(path.join(dist, "cjs/index.js"), "");
+        yield* pruneCursorSdkBuilds(root);
+        assert.deepEqual(yield* fs.readDirectory(dist), ["cjs"]);
       }),
     ),
   );
