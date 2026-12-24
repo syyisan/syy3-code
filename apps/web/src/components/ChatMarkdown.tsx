@@ -18,6 +18,7 @@ import {
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { taskListMarkerOffset } from "@t3tools/shared/markdownTaskEdits";
 import { isHostPath, isWindowsDrivePath, resolveWorkspaceFilePath } from "@t3tools/shared/path";
+import { isLoopbackHostname } from "@t3tools/shared/preview";
 import { usePullRequestLinking } from "~/hooks/usePullRequestLinking";
 import {
   AuthFilesystemReadScope,
@@ -154,7 +155,7 @@ import {
 import { isElectron } from "../env";
 import { readLocalApi } from "../localApi";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
+import { hostEnvironmentIdAtom, readLocalEnvironmentId } from "../state/primaryEnvironment";
 import { cn } from "../lib/utils";
 import { resolveRemoteOpenState, useRemoteOpenResolution } from "../remoteOpen";
 import { rightPanelHostRef, useRightPanelStore } from "../rightPanelStore";
@@ -465,9 +466,16 @@ function safeUrl(value: string): string {
 }
 
 // A thread route on this page's origin, the configured hosted app, or the message's own server.
+// `localhost` in a message from another machine names that machine, so this page's loopback origin
+// counts only for messages written here.
+const pageOriginServes = (environmentId: EnvironmentId | null) =>
+  environmentId === null ||
+  !isLoopbackHostname(window.location.hostname) ||
+  environmentId === readLocalEnvironmentId();
+
 const parseChatThreadLinkHref = (href: string, environmentId: EnvironmentId | null) =>
   parseThreadLinkHref(href, [
-    window.location.origin,
+    ...(pageOriginServes(environmentId) ? [window.location.origin] : []),
     configuredHostedAppUrl(),
     ...(environmentId ? [readPreparedConnection(environmentId)?.httpBaseUrl ?? ""] : []),
   ]);
