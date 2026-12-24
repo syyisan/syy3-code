@@ -714,6 +714,8 @@ export const layer: Layer.Layer<
         ...repositoryTargets,
       ];
       if (restoreFiles && restoreTargets.length === 0) return yield* invalidTarget();
+      // A lost snapshot fails the restore, by then with the provider's conversation rewound.
+      if (restoreFiles) yield* checkpoints.checkRestorable(restoreTargets);
 
       const modelSelection = context.thread.modelSelection;
       const resolvedRuntimePolicy = yield* runtimePolicy.resolve({

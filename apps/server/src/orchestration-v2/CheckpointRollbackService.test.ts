@@ -106,6 +106,7 @@ it.effect.each(["initial", "waiting"])(
           ThreadCommandExecutor.layer,
           Layer.mock(CheckpointService.CheckpointServiceV2)({
             restore,
+            checkRestorable: () => Effect.void,
             discardRepositorySnapshots: () => Effect.void,
           }),
           Layer.mock(EventSink.EventSinkV2)({}),
@@ -265,6 +266,7 @@ it.effect.each([
               }),
           }),
           Layer.mock(CheckpointService.CheckpointServiceV2)({
+            checkRestorable: () => Effect.void,
             discardRepositorySnapshots: () => Effect.void,
             listCheckpointPaths: () => Effect.succeed(new Set<string>()),
             restore: () =>
@@ -462,6 +464,7 @@ it.effect.each([
             layerNoTaskFolders,
             Layer.mock(GitWorkflow.GitWorkflowService)({}),
             Layer.mock(CheckpointService.CheckpointServiceV2)({
+              checkRestorable: () => Effect.void,
               discardRepositorySnapshots: () => Effect.void,
               restore: () =>
                 Deferred.succeed(restoreEntered, undefined).pipe(
@@ -805,6 +808,7 @@ const seedRollbackHistory = Effect.gen(function* () {
             Effect.sync(() => {
               deletedRefs.push(...checkpoints.map((checkpoint) => checkpoint.id));
             }),
+          checkRestorable: () => Effect.void,
           discardRepositorySnapshots: ({ ordinals }) =>
             Effect.sync(() => {
               discardedRepositoryOrdinals.push(...ordinals);

@@ -69,6 +69,7 @@ interface Options {
 /** What the test supplies before the layer is built; the last commit's events land in `committed`. */
 interface State extends TaskFoldersTestState {
   readonly committed: Array<OrchestrationV2DomainEvent>;
+  conversationRewinds: number;
 }
 
 const layerFor = (state: State, options: Options) => {
@@ -185,7 +186,10 @@ const layerFor = (state: State, options: Options) => {
             open: () =>
               Effect.succeed({
                 rollbackThread: (input: { readonly providerThread: unknown }) =>
-                  Effect.succeed({ providerThread: input.providerThread }),
+                  Effect.sync(() => {
+                    state.conversationRewinds += 1;
+                    return { providerThread: input.providerThread };
+                  }),
               } as never),
           }),
           Layer.mock(RuntimePolicy.RuntimePolicyV2)({ resolve: () => Effect.succeed({} as never) }),
@@ -485,6 +489,7 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
     recorded,
     records,
     apply,
+    conversationRewinds: () => state.conversationRewinds,
   };
 });
 
@@ -494,7 +499,13 @@ const withThread = <A, E>(
     thread: Effect.Success<ReturnType<typeof taskFolderThread>>,
   ) => Effect.Effect<A, E, Layer.Success<ReturnType<typeof layerFor>>>,
 ) => {
-  const state: State = { workspaceRoot: "/unset", trackedFolders: [], thread: null, committed: [] };
+  const state: State = {
+    workspaceRoot: "/unset",
+    trackedFolders: [],
+    thread: null,
+    committed: [],
+    conversationRewinds: 0,
+  };
   return taskFolderThread(state, options).pipe(
     Effect.flatMap(test),
     Effect.provide(layerFor(state, options)),
@@ -653,7 +664,7 @@ it.live("refuses to restore files when a linked project folder has no repository
   ),
 );
 
-it.live("refuses a project folder whose own snapshot is missing, before any folder changes", () =>
+it.live("refuses a project folder whose own snapshot is missing, before anything changes", () =>
   withThread({ projectIsRepository: true }, (thread) =>
     Effect.gen(function* () {
       const { path, folders, write, read } = thread;
@@ -665,6 +676,7 @@ it.live("refuses a project folder whose own snapshot is missing, before any fold
       const untouched = Effect.gen(function* () {
         assert.equal(yield* read(path.join(folders.api, "a.txt")), "2");
         assert.deepEqual((yield* thread.recorded).runs, ["completed", "completed"]);
+        assert.equal(thread.conversationRewinds(), 0);
       });
 
       // Recorded as present, but the snapshot itself is gone.
