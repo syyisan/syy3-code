@@ -1,4 +1,4 @@
--- The empty database upstream T3 Code v0.1.18-nightly.20261222.6640 (dae274ea78) creates.
+-- The empty database upstream T3 Code v0.1.18-nightly.20261224.6733 (2d5a5625c1) creates.
 -- Written by scripts/syy3code-upstream-databases.sh; do not edit.
 CREATE TABLE "effect_sql_migrations" (
   migration_id integer PRIMARY KEY NOT NULL,
@@ -183,6 +183,10 @@ INSERT INTO "effect_sql_migrations" VALUES (175, '2026-01-01 00:00:00', 'RunProv
 INSERT INTO "effect_sql_migrations" VALUES (176, '2026-01-01 00:00:00', 'WorkflowStepThreadIndexes');
 INSERT INTO "effect_sql_migrations" VALUES (177, '2026-01-01 00:00:00', 'ProviderAutoUpdateReleases');
 INSERT INTO "effect_sql_migrations" VALUES (178, '2026-01-01 00:00:00', 'ScheduledTaskCreatedFrom');
+INSERT INTO "effect_sql_migrations" VALUES (179, '2026-01-01 00:00:00', 'ContextHandoffWindowIndex');
+INSERT INTO "effect_sql_migrations" VALUES (180, '2026-01-01 00:00:00', 'ScopedMessageSearchThreadTriggers');
+INSERT INTO "effect_sql_migrations" VALUES (181, '2026-01-01 00:00:00', 'RefreshEscapeSearchText');
+INSERT INTO "effect_sql_migrations" VALUES (182, '2026-01-01 00:00:00', 'WorkflowStepMessage');
 CREATE TABLE orchestration_events (
       sequence INTEGER PRIMARY KEY AUTOINCREMENT,
       event_id TEXT NOT NULL UNIQUE,
@@ -769,7 +773,7 @@ CREATE TABLE workflow_steps (
       -- An agent that returns data also says something at the end; a person reads that first.
       said TEXT,
       -- The agent step's own turn, so cancelling its run stops that turn and not the whole thread.
-      turn_id TEXT,
+      turn_id TEXT, message_id TEXT,
       PRIMARY KEY (run_id, name)
     );
 CREATE TABLE workflow_waits (
@@ -1555,6 +1559,17 @@ CREATE INDEX orchestration_v2_projection_threads_project_settled_idx
       CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledAt') END
     )
   ;
+CREATE INDEX orchestration_v2_projection_context_handoffs_window_idx
+    ON orchestration_v2_projection_context_handoffs(
+      thread_id,
+      status,
+      context_handoff_id,
+      CASE WHEN json_valid(payload_json) THEN json_replace(
+        json_remove(payload_json, '$.history', '$.delivery.omittedItemIds', '$.delivery.runId'),
+        '$.summaryText', '', '$.delivery.itemIds', json('[]')
+      ) END
+    )
+  ;
 CREATE TRIGGER orchestration_v2_turn_item_counts_insert
     AFTER INSERT ON orchestration_v2_projection_turn_items
     BEGIN
@@ -1646,6 +1661,149 @@ CREATE TRIGGER orchestration_v2_thread_item_counts_run_delete
         SELECT thread_id FROM orchestration_v2_projection_turn_items WHERE run_id = old.run_id
       );
     END;
+CREATE TRIGGER orchestration_v2_turn_item_ordinal_buckets_insert
+    AFTER INSERT ON orchestration_v2_projection_turn_items
+    BEGIN
+      INSERT INTO orchestration_v2_projection_turn_item_ordinal_buckets (
+        thread_id, level, bucket, item_count
+      )
+      VALUES
+        (new.thread_id, 1, new.ordinal >> 26, 1),
+        (new.thread_id, 2, new.ordinal >> 10, 1)
+      ON CONFLICT (thread_id, level, bucket) DO UPDATE SET item_count = item_count + 1;
+    END;
+CREATE TRIGGER orchestration_v2_turn_item_ordinal_buckets_update
+    AFTER UPDATE OF thread_id, ordinal ON orchestration_v2_projection_turn_items
+    WHEN old.thread_id IS NOT new.thread_id OR old.ordinal IS NOT new.ordinal
+    BEGIN
+      UPDATE orchestration_v2_projection_turn_item_ordinal_buckets
+      SET item_count = item_count - 1
+      WHERE thread_id = old.thread_id AND level = 1 AND bucket = old.ordinal >> 26;
+      DELETE FROM orchestration_v2_projection_turn_item_ordinal_buckets
+      WHERE thread_id = old.thread_id AND level = 1 AND bucket = old.ordinal >> 26 AND item_count <= 0;
+      UPDATE orchestration_v2_projection_turn_item_ordinal_buckets
+      SET item_count = item_count - 1
+      WHERE thread_id = old.thread_id AND level = 2 AND bucket = old.ordinal >> 10;
+      DELETE FROM orchestration_v2_projection_turn_item_ordinal_buckets
+      WHERE thread_id = old.thread_id AND level = 2 AND bucket = old.ordinal >> 10 AND item_count <= 0;
+      INSERT INTO orchestration_v2_projection_turn_item_ordinal_buckets (
+        thread_id, level, bucket, item_count
+      )
+      VALUES
+        (new.thread_id, 1, new.ordinal >> 26, 1),
+        (new.thread_id, 2, new.ordinal >> 10, 1)
+      ON CONFLICT (thread_id, level, bucket) DO UPDATE SET item_count = item_count + 1;
+    END;
+CREATE TRIGGER orchestration_v2_turn_item_ordinal_buckets_delete
+    AFTER DELETE ON orchestration_v2_projection_turn_items
+    BEGIN
+      UPDATE orchestration_v2_projection_turn_item_ordinal_buckets
+      SET item_count = item_count - 1
+      WHERE thread_id = old.thread_id AND level = 1 AND bucket = old.ordinal >> 26;
+      DELETE FROM orchestration_v2_projection_turn_item_ordinal_buckets
+      WHERE thread_id = old.thread_id AND level = 1 AND bucket = old.ordinal >> 26 AND item_count <= 0;
+      UPDATE orchestration_v2_projection_turn_item_ordinal_buckets
+      SET item_count = item_count - 1
+      WHERE thread_id = old.thread_id AND level = 2 AND bucket = old.ordinal >> 10;
+      DELETE FROM orchestration_v2_projection_turn_item_ordinal_buckets
+      WHERE thread_id = old.thread_id AND level = 2 AND bucket = old.ordinal >> 10 AND item_count <= 0;
+    END;
+CREATE TRIGGER orchestration_v2_run_anchor_insert
+      AFTER INSERT ON orchestration_v2_projection_runs WHEN NEW.status = 'completed'
+      BEGIN
+        UPDATE orchestration_v2_projection_runs SET model_anchor = CASE WHEN json_valid(payload_json) THEN
+    json_extract(payload_json, '$.contextHandoffId') IS NOT NULL OR EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+        INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+      WHERE item.thread_id = orchestration_v2_projection_runs.thread_id
+        AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
+        AND json_extract(item.payload_json, '$.messageId') = json_extract(orchestration_v2_projection_runs.payload_json, '$.userMessageId')
+        AND item.type = 'user_message'
+        AND NOT (json_extract(item.payload_json, '$.inputIntent') IS 'queued_turn' AND item.status = 'pending')
+        AND json_extract(item.payload_json, '$.messageId') NOT GLOB 'async-answer:*'
+        AND (lower(trim(json_extract(item.payload_json, '$.text'), ' 	
+                 　﻿')) <> '/compact'
+          OR json_array_length(item.payload_json, '$.attachments') > 0)
+    ) ELSE 0 END WHERE run_id = NEW.run_id;
+      END;
+CREATE TRIGGER orchestration_v2_run_anchor_update
+      AFTER UPDATE OF status, payload_json ON orchestration_v2_projection_runs WHEN NEW.status = 'completed'
+      BEGIN
+        UPDATE orchestration_v2_projection_runs SET model_anchor = CASE WHEN json_valid(payload_json) THEN
+    json_extract(payload_json, '$.contextHandoffId') IS NOT NULL OR EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+        INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+      WHERE item.thread_id = orchestration_v2_projection_runs.thread_id
+        AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
+        AND json_extract(item.payload_json, '$.messageId') = json_extract(orchestration_v2_projection_runs.payload_json, '$.userMessageId')
+        AND item.type = 'user_message'
+        AND NOT (json_extract(item.payload_json, '$.inputIntent') IS 'queued_turn' AND item.status = 'pending')
+        AND json_extract(item.payload_json, '$.messageId') NOT GLOB 'async-answer:*'
+        AND (lower(trim(json_extract(item.payload_json, '$.text'), ' 	
+                 　﻿')) <> '/compact'
+          OR json_array_length(item.payload_json, '$.attachments') > 0)
+    ) ELSE 0 END WHERE run_id = NEW.run_id;
+      END;
+CREATE TRIGGER orchestration_v2_prompt_anchor_insert
+      AFTER INSERT ON orchestration_v2_projection_turn_items
+      WHEN NEW.type = 'user_message'
+      BEGIN
+        UPDATE orchestration_v2_projection_runs SET model_anchor = CASE WHEN json_valid(payload_json) THEN
+    json_extract(payload_json, '$.contextHandoffId') IS NOT NULL OR EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+        INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+      WHERE item.thread_id = orchestration_v2_projection_runs.thread_id
+        AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
+        AND json_extract(item.payload_json, '$.messageId') = json_extract(orchestration_v2_projection_runs.payload_json, '$.userMessageId')
+        AND item.type = 'user_message'
+        AND NOT (json_extract(item.payload_json, '$.inputIntent') IS 'queued_turn' AND item.status = 'pending')
+        AND json_extract(item.payload_json, '$.messageId') NOT GLOB 'async-answer:*'
+        AND (lower(trim(json_extract(item.payload_json, '$.text'), ' 	
+                 　﻿')) <> '/compact'
+          OR json_array_length(item.payload_json, '$.attachments') > 0)
+    ) ELSE 0 END
+        WHERE run_id IN (NEW.run_id) AND status = 'completed';
+      END;
+CREATE TRIGGER orchestration_v2_prompt_anchor_update
+      AFTER UPDATE ON orchestration_v2_projection_turn_items
+      WHEN OLD.type = 'user_message' OR NEW.type = 'user_message'
+      BEGIN
+        UPDATE orchestration_v2_projection_runs SET model_anchor = CASE WHEN json_valid(payload_json) THEN
+    json_extract(payload_json, '$.contextHandoffId') IS NOT NULL OR EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+        INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+      WHERE item.thread_id = orchestration_v2_projection_runs.thread_id
+        AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
+        AND json_extract(item.payload_json, '$.messageId') = json_extract(orchestration_v2_projection_runs.payload_json, '$.userMessageId')
+        AND item.type = 'user_message'
+        AND NOT (json_extract(item.payload_json, '$.inputIntent') IS 'queued_turn' AND item.status = 'pending')
+        AND json_extract(item.payload_json, '$.messageId') NOT GLOB 'async-answer:*'
+        AND (lower(trim(json_extract(item.payload_json, '$.text'), ' 	
+                 　﻿')) <> '/compact'
+          OR json_array_length(item.payload_json, '$.attachments') > 0)
+    ) ELSE 0 END
+        WHERE run_id IN (OLD.run_id, NEW.run_id) AND status = 'completed';
+      END;
+CREATE TRIGGER orchestration_v2_prompt_anchor_delete
+      AFTER DELETE ON orchestration_v2_projection_turn_items
+      WHEN OLD.type = 'user_message'
+      BEGIN
+        UPDATE orchestration_v2_projection_runs SET model_anchor = CASE WHEN json_valid(payload_json) THEN
+    json_extract(payload_json, '$.contextHandoffId') IS NOT NULL OR EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+        INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+      WHERE item.thread_id = orchestration_v2_projection_runs.thread_id
+        AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
+        AND json_extract(item.payload_json, '$.messageId') = json_extract(orchestration_v2_projection_runs.payload_json, '$.userMessageId')
+        AND item.type = 'user_message'
+        AND NOT (json_extract(item.payload_json, '$.inputIntent') IS 'queued_turn' AND item.status = 'pending')
+        AND json_extract(item.payload_json, '$.messageId') NOT GLOB 'async-answer:*'
+        AND (lower(trim(json_extract(item.payload_json, '$.text'), ' 	
+                 　﻿')) <> '/compact'
+          OR json_array_length(item.payload_json, '$.attachments') > 0)
+    ) ELSE 0 END
+        WHERE run_id IN (OLD.run_id) AND status = 'completed';
+      END;
 CREATE TRIGGER orchestration_v2_message_search_insert
       AFTER INSERT ON orchestration_v2_projection_messages
       WHEN 
@@ -1757,7 +1915,7 @@ CREATE TRIGGER orchestration_v2_message_search_delete
         DELETE FROM orchestration_v2_message_search WHERE rowid = old.rowid;
       END;
 CREATE TRIGGER orchestration_v2_message_search_thread_exclude
-      AFTER UPDATE ON orchestration_v2_projection_threads
+      AFTER UPDATE OF deleted_at, archived_at, payload_json ON orchestration_v2_projection_threads
       WHEN NOT (
   old.deleted_at IS NOT NULL
   OR old.archived_at IS NOT NULL
@@ -1796,7 +1954,7 @@ CREATE TRIGGER orchestration_v2_message_search_thread_exclude
         );
       END;
 CREATE TRIGGER orchestration_v2_message_search_thread_include
-      AFTER UPDATE ON orchestration_v2_projection_threads
+      AFTER UPDATE OF deleted_at, archived_at, payload_json ON orchestration_v2_projection_threads
       WHEN (
   old.deleted_at IS NOT NULL
   OR old.archived_at IS NOT NULL
@@ -1879,53 +2037,6 @@ CREATE TRIGGER orchestration_v2_message_search_thread_include
 
           AND json_extract(messages.payload_json, '$.text') IS NOT NULL;
       END;
-CREATE TRIGGER orchestration_v2_turn_item_ordinal_buckets_insert
-    AFTER INSERT ON orchestration_v2_projection_turn_items
-    BEGIN
-      INSERT INTO orchestration_v2_projection_turn_item_ordinal_buckets (
-        thread_id, level, bucket, item_count
-      )
-      VALUES
-        (new.thread_id, 1, new.ordinal >> 26, 1),
-        (new.thread_id, 2, new.ordinal >> 10, 1)
-      ON CONFLICT (thread_id, level, bucket) DO UPDATE SET item_count = item_count + 1;
-    END;
-CREATE TRIGGER orchestration_v2_turn_item_ordinal_buckets_update
-    AFTER UPDATE OF thread_id, ordinal ON orchestration_v2_projection_turn_items
-    WHEN old.thread_id IS NOT new.thread_id OR old.ordinal IS NOT new.ordinal
-    BEGIN
-      UPDATE orchestration_v2_projection_turn_item_ordinal_buckets
-      SET item_count = item_count - 1
-      WHERE thread_id = old.thread_id AND level = 1 AND bucket = old.ordinal >> 26;
-      DELETE FROM orchestration_v2_projection_turn_item_ordinal_buckets
-      WHERE thread_id = old.thread_id AND level = 1 AND bucket = old.ordinal >> 26 AND item_count <= 0;
-      UPDATE orchestration_v2_projection_turn_item_ordinal_buckets
-      SET item_count = item_count - 1
-      WHERE thread_id = old.thread_id AND level = 2 AND bucket = old.ordinal >> 10;
-      DELETE FROM orchestration_v2_projection_turn_item_ordinal_buckets
-      WHERE thread_id = old.thread_id AND level = 2 AND bucket = old.ordinal >> 10 AND item_count <= 0;
-      INSERT INTO orchestration_v2_projection_turn_item_ordinal_buckets (
-        thread_id, level, bucket, item_count
-      )
-      VALUES
-        (new.thread_id, 1, new.ordinal >> 26, 1),
-        (new.thread_id, 2, new.ordinal >> 10, 1)
-      ON CONFLICT (thread_id, level, bucket) DO UPDATE SET item_count = item_count + 1;
-    END;
-CREATE TRIGGER orchestration_v2_turn_item_ordinal_buckets_delete
-    AFTER DELETE ON orchestration_v2_projection_turn_items
-    BEGIN
-      UPDATE orchestration_v2_projection_turn_item_ordinal_buckets
-      SET item_count = item_count - 1
-      WHERE thread_id = old.thread_id AND level = 1 AND bucket = old.ordinal >> 26;
-      DELETE FROM orchestration_v2_projection_turn_item_ordinal_buckets
-      WHERE thread_id = old.thread_id AND level = 1 AND bucket = old.ordinal >> 26 AND item_count <= 0;
-      UPDATE orchestration_v2_projection_turn_item_ordinal_buckets
-      SET item_count = item_count - 1
-      WHERE thread_id = old.thread_id AND level = 2 AND bucket = old.ordinal >> 10;
-      DELETE FROM orchestration_v2_projection_turn_item_ordinal_buckets
-      WHERE thread_id = old.thread_id AND level = 2 AND bucket = old.ordinal >> 10 AND item_count <= 0;
-    END;
 CREATE TRIGGER orchestration_v2_message_cjk_search_insert
       AFTER INSERT ON orchestration_v2_projection_messages
       WHEN new.cjk_bigrams IS NOT NULL AND 
@@ -2036,7 +2147,7 @@ CREATE TRIGGER orchestration_v2_message_cjk_search_delete
         DELETE FROM orchestration_v2_message_cjk_search WHERE rowid = old.rowid;
       END;
 CREATE TRIGGER orchestration_v2_message_cjk_search_thread_exclude
-      AFTER UPDATE ON orchestration_v2_projection_threads
+      AFTER UPDATE OF deleted_at, archived_at, payload_json ON orchestration_v2_projection_threads
       WHEN NOT (
   old.deleted_at IS NOT NULL
   OR old.archived_at IS NOT NULL
@@ -2075,7 +2186,7 @@ CREATE TRIGGER orchestration_v2_message_cjk_search_thread_exclude
         );
       END;
 CREATE TRIGGER orchestration_v2_message_cjk_search_thread_include
-      AFTER UPDATE ON orchestration_v2_projection_threads
+      AFTER UPDATE OF deleted_at, archived_at, payload_json ON orchestration_v2_projection_threads
       WHEN (
   old.deleted_at IS NOT NULL
   OR old.archived_at IS NOT NULL
@@ -2157,100 +2268,4 @@ CREATE TRIGGER orchestration_v2_message_cjk_search_thread_include
   END COLLATE BINARY <> '[User attached one or more files without additional text. Respond using the conversation context and the attached files.]'
 
 ;
-      END;
-CREATE TRIGGER orchestration_v2_run_anchor_insert
-      AFTER INSERT ON orchestration_v2_projection_runs WHEN NEW.status = 'completed'
-      BEGIN
-        UPDATE orchestration_v2_projection_runs SET model_anchor = CASE WHEN json_valid(payload_json) THEN
-    json_extract(payload_json, '$.contextHandoffId') IS NOT NULL OR EXISTS (
-      SELECT 1 FROM orchestration_v2_projection_turn_items AS item
-        INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
-      WHERE item.thread_id = orchestration_v2_projection_runs.thread_id
-        AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
-        AND json_extract(item.payload_json, '$.messageId') = json_extract(orchestration_v2_projection_runs.payload_json, '$.userMessageId')
-        AND item.type = 'user_message'
-        AND NOT (json_extract(item.payload_json, '$.inputIntent') IS 'queued_turn' AND item.status = 'pending')
-        AND json_extract(item.payload_json, '$.messageId') NOT GLOB 'async-answer:*'
-        AND (lower(trim(json_extract(item.payload_json, '$.text'), ' 	
-                 　﻿')) <> '/compact'
-          OR json_array_length(item.payload_json, '$.attachments') > 0)
-    ) ELSE 0 END WHERE run_id = NEW.run_id;
-      END;
-CREATE TRIGGER orchestration_v2_run_anchor_update
-      AFTER UPDATE OF status, payload_json ON orchestration_v2_projection_runs WHEN NEW.status = 'completed'
-      BEGIN
-        UPDATE orchestration_v2_projection_runs SET model_anchor = CASE WHEN json_valid(payload_json) THEN
-    json_extract(payload_json, '$.contextHandoffId') IS NOT NULL OR EXISTS (
-      SELECT 1 FROM orchestration_v2_projection_turn_items AS item
-        INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
-      WHERE item.thread_id = orchestration_v2_projection_runs.thread_id
-        AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
-        AND json_extract(item.payload_json, '$.messageId') = json_extract(orchestration_v2_projection_runs.payload_json, '$.userMessageId')
-        AND item.type = 'user_message'
-        AND NOT (json_extract(item.payload_json, '$.inputIntent') IS 'queued_turn' AND item.status = 'pending')
-        AND json_extract(item.payload_json, '$.messageId') NOT GLOB 'async-answer:*'
-        AND (lower(trim(json_extract(item.payload_json, '$.text'), ' 	
-                 　﻿')) <> '/compact'
-          OR json_array_length(item.payload_json, '$.attachments') > 0)
-    ) ELSE 0 END WHERE run_id = NEW.run_id;
-      END;
-CREATE TRIGGER orchestration_v2_prompt_anchor_insert
-      AFTER INSERT ON orchestration_v2_projection_turn_items
-      WHEN NEW.type = 'user_message'
-      BEGIN
-        UPDATE orchestration_v2_projection_runs SET model_anchor = CASE WHEN json_valid(payload_json) THEN
-    json_extract(payload_json, '$.contextHandoffId') IS NOT NULL OR EXISTS (
-      SELECT 1 FROM orchestration_v2_projection_turn_items AS item
-        INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
-      WHERE item.thread_id = orchestration_v2_projection_runs.thread_id
-        AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
-        AND json_extract(item.payload_json, '$.messageId') = json_extract(orchestration_v2_projection_runs.payload_json, '$.userMessageId')
-        AND item.type = 'user_message'
-        AND NOT (json_extract(item.payload_json, '$.inputIntent') IS 'queued_turn' AND item.status = 'pending')
-        AND json_extract(item.payload_json, '$.messageId') NOT GLOB 'async-answer:*'
-        AND (lower(trim(json_extract(item.payload_json, '$.text'), ' 	
-                 　﻿')) <> '/compact'
-          OR json_array_length(item.payload_json, '$.attachments') > 0)
-    ) ELSE 0 END
-        WHERE run_id IN (NEW.run_id) AND status = 'completed';
-      END;
-CREATE TRIGGER orchestration_v2_prompt_anchor_update
-      AFTER UPDATE ON orchestration_v2_projection_turn_items
-      WHEN OLD.type = 'user_message' OR NEW.type = 'user_message'
-      BEGIN
-        UPDATE orchestration_v2_projection_runs SET model_anchor = CASE WHEN json_valid(payload_json) THEN
-    json_extract(payload_json, '$.contextHandoffId') IS NOT NULL OR EXISTS (
-      SELECT 1 FROM orchestration_v2_projection_turn_items AS item
-        INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
-      WHERE item.thread_id = orchestration_v2_projection_runs.thread_id
-        AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
-        AND json_extract(item.payload_json, '$.messageId') = json_extract(orchestration_v2_projection_runs.payload_json, '$.userMessageId')
-        AND item.type = 'user_message'
-        AND NOT (json_extract(item.payload_json, '$.inputIntent') IS 'queued_turn' AND item.status = 'pending')
-        AND json_extract(item.payload_json, '$.messageId') NOT GLOB 'async-answer:*'
-        AND (lower(trim(json_extract(item.payload_json, '$.text'), ' 	
-                 　﻿')) <> '/compact'
-          OR json_array_length(item.payload_json, '$.attachments') > 0)
-    ) ELSE 0 END
-        WHERE run_id IN (OLD.run_id, NEW.run_id) AND status = 'completed';
-      END;
-CREATE TRIGGER orchestration_v2_prompt_anchor_delete
-      AFTER DELETE ON orchestration_v2_projection_turn_items
-      WHEN OLD.type = 'user_message'
-      BEGIN
-        UPDATE orchestration_v2_projection_runs SET model_anchor = CASE WHEN json_valid(payload_json) THEN
-    json_extract(payload_json, '$.contextHandoffId') IS NOT NULL OR EXISTS (
-      SELECT 1 FROM orchestration_v2_projection_turn_items AS item
-        INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
-      WHERE item.thread_id = orchestration_v2_projection_runs.thread_id
-        AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
-        AND json_extract(item.payload_json, '$.messageId') = json_extract(orchestration_v2_projection_runs.payload_json, '$.userMessageId')
-        AND item.type = 'user_message'
-        AND NOT (json_extract(item.payload_json, '$.inputIntent') IS 'queued_turn' AND item.status = 'pending')
-        AND json_extract(item.payload_json, '$.messageId') NOT GLOB 'async-answer:*'
-        AND (lower(trim(json_extract(item.payload_json, '$.text'), ' 	
-                 　﻿')) <> '/compact'
-          OR json_array_length(item.payload_json, '$.attachments') > 0)
-    ) ELSE 0 END
-        WHERE run_id IN (OLD.run_id) AND status = 'completed';
       END;

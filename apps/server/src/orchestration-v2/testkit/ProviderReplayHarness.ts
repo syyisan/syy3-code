@@ -619,7 +619,13 @@ export function layerWithRegistry<Error>(
   );
   const layerRecoveryProvided = ProviderRuntimeRecoveryService.layer.pipe(
     Layer.provide(
-      Layer.mergeAll(layerStores, layerEventSinkProvided, IdAllocator.layer, layerServerSettings),
+      Layer.mergeAll(
+        layerStores,
+        layerEventSinkProvided,
+        IdAllocator.layer,
+        layerServerSettings,
+        layerDatabase,
+      ),
     ),
   );
   const layerReplayRuntime = Layer.mergeAll(
