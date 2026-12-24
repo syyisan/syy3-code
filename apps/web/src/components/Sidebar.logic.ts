@@ -887,13 +887,32 @@ export function isSidebarNestedLinkClick(target: EventTarget | null): boolean {
   return nodeClosest(parent, "a[href]") !== null;
 }
 
-/** The "New thread in" picker opens unless there is one open project or none; then the current context decides. */
+/** Threads an environment filter hides that wait on the user. A snoozed one counts once it wakes. */
+export function countHiddenThreadsNeedingUser(input: {
+  readonly threads: readonly SidebarThreadSummary[];
+  readonly excludedEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly delegatedUnderParent: ReadonlySet<string>;
+  readonly now: string;
+}): number {
+  if (input.excludedEnvironmentIds.size === 0) return 0;
+  const waiting = input.threads.filter((thread) => {
+    if (!input.excludedEnvironmentIds.has(thread.environmentId)) return false;
+    const status = resolveSidebarThreadStatus(thread);
+    return (
+      (status === "approval" || status === "input" || status === "action") &&
+      !effectiveSnoozed(thread, { now: input.now })
+    );
+  });
+  return filterSidebarV2VisibleThreads(waiting, null, input.delegatedUnderParent).length;
+}
+
+/** An environment filter restricts automatic targets to the visible groups. */
 export function shouldCreateNewThreadInCurrentProject(
-  shiftKey: boolean,
+  hasEnvironmentFilter: boolean,
   openProjectGroupCount: number,
   projectGroupCount: number,
 ): boolean {
-  return shiftKey || openProjectGroupCount === 1 || projectGroupCount === 0;
+  return !hasEnvironmentFilter && (openProjectGroupCount === 1 || projectGroupCount === 0);
 }
 
 /**
