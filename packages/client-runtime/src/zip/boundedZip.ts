@@ -304,6 +304,7 @@ export async function boundedZip(
     if (limits.password === undefined) throw new ZipError({ code: "password-required" });
     const { readEncryptedZip } = await import("./encryptedZip.ts");
     return readEncryptedZip(bytes, limits.password, {
+      maxEntries: ARCHIVE_MAX_ENTRIES,
       entryLimit,
       totalLimit: Math.min(
         limits.totalLimit ?? ARCHIVE_MAX_BYTES,

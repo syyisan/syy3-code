@@ -688,3 +688,46 @@ it("retries an incorrect password and renders the encrypted PDF", async () => {
   await userEvent.keyboard("{Enter}");
   await expect.element(screen.getByText("Unlocked PDF")).toBeVisible();
 });
+
+it("shows a PDF without a password that a reconnect loads while the password form is open", async () => {
+  const { default: locked } = await import("../../../test/fixtures/file-passwords/locked.pdf?url");
+  const container = document.createElement("div");
+  container.style.cssText = "display:flex;width:500px;height:400px";
+  const open = URL.createObjectURL(testPdf());
+  try {
+    await using screen = await render(
+      <PdfViewer src={locked} title="Locked PDF" reconnects={0} />,
+      { container },
+    );
+    const password = screen.getByLabelText("File password");
+    await expect.element(password).toBeVisible();
+    await screen.rerender(<PdfViewer src={open} title="Locked PDF" reconnects={1} />);
+    await expect.element(screen.getByText("1 / 2 pages")).toBeVisible();
+    await expect.element(password).not.toBeInTheDocument();
+    await expect.element(screen.getByLabelText("Page 1", { exact: true })).toBeVisible();
+  } finally {
+    URL.revokeObjectURL(open);
+  }
+});
+
+it("uses a password sent while a reconnect is loading the PDF again", async () => {
+  const { default: src } = await import("../../../test/fixtures/file-passwords/locked.pdf?url");
+  const container = document.createElement("div");
+  container.style.cssText = "display:flex;width:500px;height:400px";
+  await using screen = await render(<PdfViewer src={src} title="Locked PDF" reconnects={0} />, {
+    container,
+  });
+  const password = screen.getByLabelText("File password");
+  await password.fill("open me");
+  const reload = Promise.withResolvers<void>();
+  const load = globalThis.fetch;
+  using fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    await reload.promise;
+    return load(input, init);
+  });
+  await screen.rerender(<PdfViewer src={src} title="Locked PDF" reconnects={1} />);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await screen.getByRole("button", { name: "Unlock" }).click();
+  reload.resolve();
+  await expect.element(screen.getByText("Unlocked PDF")).toBeVisible();
+});

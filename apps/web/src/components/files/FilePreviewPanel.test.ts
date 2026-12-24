@@ -1,5 +1,7 @@
-// @effect-diagnostics nodeBuiltinImport:off - reads a binary test fixture.
+// @effect-diagnostics nodeBuiltinImport:off - reads a binary test fixture and encrypts test files.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeZlib from "node:zlib";
 import JSZip from "jszip";
 import { openRtf, openNotebook, openDocument } from "./extendedDocumentPreview";
 import { unlockOpenDocument } from "./openDocumentEncryption";
@@ -194,7 +196,7 @@ describe("document preview contents", () => {
 
   it("reports the aggregate OpenDocument decryption limit for supported encryption", async () => {
     const parts = Array.from(
-      { length: 3 },
+      { length: 21 },
       (_, index) => `<m:file-entry m:full-path="part-${index}.xml" m:size="1">
         <m:encryption-data m:checksum-type="SHA1/1K" m:checksum="AA==">
           <m:algorithm m:algorithm-name="http://www.w3.org/2001/04/xmlenc#aes256-cbc" m:initialisation-vector="AA=="/>
@@ -206,9 +208,11 @@ describe("document preview contents", () => {
       "META-INF/manifest.xml",
       `<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">${parts.join("")}</m:manifest>`,
     );
+    using derive = vi.spyOn(crypto.subtle, "deriveBits");
     await expect(unlockOpenDocument(archive, "open me")).rejects.toMatchObject({
       code: "office-decryption-limit",
     });
+    expect(derive).not.toHaveBeenCalled();
   });
 
   it("decodes rich text formatting and Unicode without showing hidden destinations", () => {
@@ -999,6 +1003,53 @@ describe("unlockOpenDocument", () => {
     );
     await expect(unlockOpenDocument(archive)).rejects.toMatchObject({
       code: "encryption-unsupported",
+    });
+  });
+
+  // Each part has its own AES-256 key from 100,000 rounds, as LibreOffice writes them.
+  function encryptedParts(
+    count: number,
+    compress: (data: Uint8Array) => Uint8Array = (data) => NodeZlib.deflateRawSync(data),
+  ) {
+    const archive = new JSZip();
+    const entries = Array.from({ length: count }, (_, index) => {
+      const salt = new Uint8Array(16).fill(index);
+      const iv = new Uint8Array(16).fill(index + 1);
+      const start = NodeCrypto.createHash("sha256").update("open me").digest();
+      const key = NodeCrypto.pbkdf2Sync(start, salt, 100_000, 32, "sha1");
+      const compressed = compress(new TextEncoder().encode(`part ${index}`));
+      const aes = NodeCrypto.createCipheriv("aes-256-cbc", key, iv);
+      archive.file(`${index}.bin`, Buffer.concat([aes.update(compressed), aes.final()]));
+      const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+      const checksum = NodeCrypto.createHash("sha256")
+        .update(compressed.subarray(0, 1024))
+        .digest();
+      return `<m:file-entry m:full-path="${index}.bin" m:size="${`part ${index}`.length}"><m:encryption-data m:checksum-type="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0#sha256-1k" m:checksum="${base64(checksum)}"><m:algorithm m:algorithm-name="http://www.w3.org/2001/04/xmlenc#aes256-cbc" m:initialisation-vector="${base64(iv)}"/><m:key-derivation m:key-derivation-name="PBKDF2" m:iteration-count="100000" m:salt="${base64(salt)}"/><m:start-key-generation m:start-key-generation-name="http://www.w3.org/2000/09/xmldsig#sha256"/></m:encryption-data></m:file-entry>`;
+    });
+    return archive.file(
+      "META-INF/manifest.xml",
+      `<m:manifest xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">${entries.join("")}</m:manifest>`,
+    );
+  }
+
+  it("opens a document with many encrypted parts, but only where WebCrypto derives the keys", async () => {
+    const archive = encryptedParts(21);
+    vi.stubGlobal("crypto", undefined);
+    try {
+      await expect(unlockOpenDocument(archive, "open me")).rejects.toMatchObject({
+        code: "office-decryption-limit",
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    await unlockOpenDocument(archive, "open me");
+    expect(await archive.file("20.bin")?.async("string")).toBe("part 20");
+  });
+
+  it("reports damaged compressed data with a code, not library text", async () => {
+    const archive = encryptedParts(1, () => new Uint8Array(40).fill(0xff));
+    await expect(unlockOpenDocument(archive, "open me")).rejects.toMatchObject({
+      code: "office-invalid",
     });
   });
 

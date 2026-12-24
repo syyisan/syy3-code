@@ -320,6 +320,106 @@ it("rejects an encrypted ZIP whose Unicode path field exceeds the filename limit
   });
 });
 
+async function zipOf(
+  files: ReadonlyArray<readonly [name: string, text: string]>,
+  password?: string,
+) {
+  const { Uint8ArrayWriter, TextReader, ZipWriter } =
+    await import("@zip.js/zip.js/index-native.js");
+  const writer = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false });
+  for (const [name, text] of files)
+    await writer.add(name, name.endsWith("/") ? undefined : new TextReader(text), {
+      directory: name.endsWith("/"),
+      ...(password === undefined ? {} : { password }),
+    });
+  return (await writer.close()).buffer;
+}
+
+it("counts the entries zip.js reads, not only those a ZIP64 directory declares", async () => {
+  const count = 2049;
+  const many = new Uint8Array(
+    buildZip(
+      Array.from({ length: count }, (_, i) => ({
+        name: `${i}.txt`,
+        data: new Uint8Array(),
+        method: 0 as const,
+      })),
+    ),
+  );
+  const end = many.byteLength - 22;
+  // One encrypted entry in a ZIP64 directory, which the ordinary end record does not point to.
+  const single = new Uint8Array(buildZip([{ name: "a.txt", data: new Uint8Array(), method: 0 }]));
+  const directory = single.slice(
+    new DataView(single.buffer).getUint32(single.byteLength - 6, true),
+    single.byteLength - 22,
+  );
+  new DataView(directory.buffer).setUint16(8, 1, true);
+  const record = end + directory.byteLength;
+  const bytes = new Uint8Array(record + 56 + 20 + 22);
+  bytes.set(many.subarray(0, end));
+  bytes.set(directory, end);
+  bytes.set(many.subarray(end), record + 76);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(record, 0x06064b50, true);
+  view.setBigUint64(record + 4, 44n, true);
+  view.setBigUint64(record + 24, 1n, true);
+  view.setBigUint64(record + 32, 1n, true);
+  view.setBigUint64(record + 40, BigInt(directory.byteLength), true);
+  view.setBigUint64(record + 48, BigInt(end), true);
+  view.setUint32(record + 56, 0x07064b50, true);
+  view.setBigUint64(record + 64, BigInt(record), true);
+  view.setUint32(record + 72, 1, true);
+  view.setUint16(record + 76 + 8, 0xffff, true);
+
+  await expect(boundedZip(bytes.buffer, undefined, { password: "open me" })).rejects.toMatchObject({
+    code: "archive-too-many-entries",
+  });
+});
+
+it("names the entries of an encrypted ZIP like those of an unencrypted one", async () => {
+  const files = [
+    ["/rooted.txt", "1"],
+    ["../parent.txt", "2"],
+    ["C:\\drive.txt", "3"],
+    ["a//./b/../c.txt", "4"],
+    ["/folder/", ""],
+    ["plain.txt", "5"],
+  ] as const;
+  const read = async (bytes: ArrayBuffer, password?: string) =>
+    [...(await boundedZip(bytes, undefined, { password }))].map(([name, file]) => [
+      name,
+      file.directory,
+      new TextDecoder().decode(file.bytes),
+    ]);
+  const encrypted = await read(await zipOf(files, "open me"), "open me");
+  expect(encrypted).toEqual(await read(await zipOf(files)));
+  expect(encrypted.map(([name]) => name)).toEqual([
+    "/rooted.txt",
+    "parent.txt",
+    "C:\\drive.txt",
+    "a/c.txt",
+    "/folder/",
+    "plain.txt",
+  ]);
+});
+
+it.each([
+  ["damaged data", (view: DataView) => view.setUint8(80, view.getUint8(80) ^ 0xff)],
+  [
+    "a wrong size",
+    (view: DataView) => {
+      const directory = view.getUint32(view.byteLength - 6, true);
+      view.setUint32(directory + 24, view.getUint32(directory + 24, true) + 1, true);
+    },
+  ],
+])("reports %s in an encrypted ZIP with a code, not library text", async (_case, damage) => {
+  const bytes = await zipOf([["a.txt", "Locked ".repeat(40)]], "open me");
+  damage(new DataView(bytes));
+  await expect(boundedZip(bytes, undefined, { password: "open me" })).rejects.toMatchObject({
+    code: "zip-unreadable",
+  });
+});
+
 // Writes each name as raw bytes with no UTF-8 flag, as legacy and macOS archivers do.
 async function zipWithRawNames(entries: ReadonlyArray<readonly [number[], string]>) {
   const placeholders = entries.map(([raw], index) => String(index).padStart(raw.length, "_"));

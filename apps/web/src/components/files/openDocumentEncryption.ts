@@ -7,10 +7,14 @@ import type JSZip from "jszip";
 import { officeXmlDecoder } from "./officeArchive";
 import { find, parseXml } from "./documentPreviewXml";
 import { OFFICE_PREVIEW_MAX_BYTES } from "./officePreviewProtocol";
-import { PreviewError } from "./previewFailure";
+import { isPreviewError, PreviewError } from "./previewFailure";
 
 const manifest = "{urn:oasis:names:tc:opendocument:xmlns:manifest:1.0}";
 const manifestAlgorithm = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0#";
+
+// Rounds of SHA-1 key derivation before the preview gives up. Every part has its own key, so
+// a document with many pictures needs many rounds. WebCrypto does 40 million in about 4 seconds.
+const MAX_ROUNDS = { webCrypto: 40_000_000, script: 4_000_000 };
 
 function unsupported(): never {
   throw new PreviewError({ code: "encryption-unsupported" });
@@ -51,7 +55,7 @@ async function inflate(compressed: Uint8Array<ArrayBuffer>, size: number) {
   }
 }
 
-export async function unlockOpenDocument(archive: JSZip, password?: string) {
+async function unlock(archive: JSZip, password?: string) {
   const source = await archive.file("META-INF/manifest.xml")?.async("uint8array");
   if (!source?.length) return;
   const manifestXml = officeXmlDecoder(source).decode(source);
@@ -114,7 +118,11 @@ export async function unlockOpenDocument(archive: JSZip, password?: string) {
     (sum, part) => sum + part.iterations * Math.ceil(part.keyBytes / 20),
     0,
   );
-  if (rounds > 4_000_000 || parts.some((part) => part.iterations > 1_000_000))
+  const subtle = globalThis.crypto?.subtle;
+  if (
+    rounds > (subtle ? MAX_ROUNDS.webCrypto : MAX_ROUNDS.script) ||
+    parts.some((part) => part.iterations > 1_000_000)
+  )
     throw new PreviewError({ code: "office-decryption-limit" });
   if (
     total > OFFICE_PREVIEW_MAX_BYTES ||
@@ -122,7 +130,6 @@ export async function unlockOpenDocument(archive: JSZip, password?: string) {
   )
     throw new PreviewError({ code: "office-too-large-expanded" });
   const utf8 = new TextEncoder().encode(password);
-  const subtle = globalThis.crypto?.subtle;
   for (const part of parts) {
     const encrypted = await archive.file(part.path)?.async("uint8array");
     if (
@@ -155,5 +162,14 @@ export async function unlockOpenDocument(archive: JSZip, password?: string) {
     )
       throw new PreviewError({ code: "password-incorrect" });
     archive.file(part.path, await inflate(compressed, part.size), { createFolders: false });
+  }
+}
+
+export async function unlockOpenDocument(archive: JSZip, password?: string) {
+  try {
+    await unlock(archive, password);
+  } catch (cause) {
+    if (isPreviewError(cause)) throw cause;
+    invalid();
   }
 }

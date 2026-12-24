@@ -279,6 +279,8 @@ export default function PdfViewer(props: {
   const [error, setError] = useState<string | null>(null);
   const [incorrectPassword, setIncorrectPassword] = useState<boolean | null>(null);
   const submitPassword = useRef<((password: string) => void) | null>(null);
+  // Sent while the document was loading again; the reload uses it when it asks.
+  const earlyPassword = useRef<string | null>(null);
   const [revision, setRevision] = useState(0);
   // Signed URL renewals do not reload the document; one that had not loaded follows a reconnect.
   const [src, setSrc] = useState(props.src);
@@ -354,6 +356,9 @@ export default function PdfViewer(props: {
             timeout = startTimeout();
             updatePassword(password);
           };
+          const early = earlyPassword.current;
+          earlyPassword.current = null;
+          if (early !== null) return submitPassword.current(early);
           setIncorrectPassword(reason === PasswordResponses.INCORRECT_PASSWORD);
         };
         const document = await task.promise;
@@ -378,6 +383,9 @@ export default function PdfViewer(props: {
                 (_, index) => sizes[index] ?? first.height / first.width,
               ),
         );
+        earlyPassword.current = null;
+        // The reload can bring a file without a password while the form for the old one is open.
+        setIncorrectPassword(null);
         setPdf(document);
       })
       .catch((cause: unknown) => {
@@ -785,7 +793,8 @@ export default function PdfViewer(props: {
             incorrect={incorrectPassword}
             onSubmit={(password) => {
               setIncorrectPassword(null);
-              submitPassword.current?.(password);
+              if (submitPassword.current) submitPassword.current(password);
+              else earlyPassword.current = password;
             }}
           />
         ) : !pdf ? (

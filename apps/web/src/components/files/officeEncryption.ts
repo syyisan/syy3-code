@@ -6,7 +6,7 @@ import { concatBytes } from "@noble/hashes/utils.js";
 import { SaxesParser } from "saxes";
 
 import { readOfficeEncryptedStreams } from "./officeEncryptedStreams";
-import { PreviewError } from "./previewFailure";
+import { isPreviewError, PreviewError } from "./previewFailure";
 
 const CBC = { disablePadding: true };
 const ENCRYPTION_NS = "http://schemas.microsoft.com/office/2006/encryption";
@@ -57,6 +57,10 @@ function passwordHash(hash: Hash, salt: Uint8Array, password: string, spins: num
     block.set(hash(block), 4);
   }
   return block.subarray(4);
+}
+
+function paddedSize(size: number) {
+  return Math.ceil(size / 16) * 16;
 }
 
 function base64(value: string | undefined) {
@@ -163,7 +167,7 @@ function agileDecrypt(info: Uint8Array, pkg: Uint8Array, size: number, password?
     const length = Math.min(size - offset, 4096);
     const chunk = decrypt(
       uint32(offset / 4096),
-      pkg.subarray(8 + offset, 8 + offset + Math.ceil(length / 16) * 16),
+      pkg.subarray(8 + offset, 8 + offset + paddedSize(length)),
     );
     output.set(chunk.subarray(0, length), offset);
   }
@@ -205,13 +209,16 @@ function standardDecrypt(info: Uint8Array, pkg: Uint8Array, size: number, passwo
   const verifier = ecb(key, CBC).decrypt(info.subarray(verifierOffset + 20, verifierOffset + 36));
   const digest = ecb(key, CBC).decrypt(info.subarray(verifierOffset + 40, verifierOffset + 72));
   if (!equal(sha1(verifier), digest.subarray(0, 20))) wrongPassword();
-  return ecb(key, CBC).decrypt(pkg.subarray(8)).slice(0, size).buffer;
+  return ecb(key, CBC)
+    .decrypt(pkg.subarray(8, 8 + paddedSize(size)))
+    .slice(0, size).buffer;
 }
 
-export function decryptOffice(bytes: ArrayBuffer, password?: string) {
+function decrypt(bytes: ArrayBuffer, password?: string) {
   const { info, package: pkg } = readOfficeEncryptedStreams(bytes);
   const size = Number(new DataView(pkg.buffer, pkg.byteOffset).getBigUint64(0, true));
-  if (size < 22 || Math.ceil(size / 16) * 16 !== pkg.length - 8) invalid();
+  // [MS-OFFCRYPTO] 2.3.4.4: the stream can be longer than the size it declares.
+  if (size < 22 || paddedSize(size) > pkg.length - 8) invalid();
   const header = new DataView(info.buffer, info.byteOffset);
   const major = header.getUint16(0, true);
   const minor = header.getUint16(2, true);
@@ -219,4 +226,13 @@ export function decryptOffice(bytes: ArrayBuffer, password?: string) {
   if ((major === 2 || major === 3 || major === 4) && minor === 2)
     return standardDecrypt(info, pkg, size, password);
   unsupported();
+}
+
+export function decryptOffice(bytes: ArrayBuffer, password?: string) {
+  try {
+    return decrypt(bytes, password);
+  } catch (cause) {
+    if (isPreviewError(cause)) throw cause;
+    invalid();
+  }
 }
