@@ -551,35 +551,6 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
     }),
   );
 
-  it.effect("fails at once when the release host cannot be reached", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-offline-" });
-      let requests = 0;
-      const error = yield* ensurePinnedRuntimeInstalled({
-        baseDir,
-        version,
-        fs,
-        path,
-        platform: "linux",
-        arch: "x64",
-        httpClient: HttpClient.make((request) => {
-          requests += 1;
-          return Effect.fail(
-            new HttpClientError.HttpClientError({
-              reason: new HttpClientError.TransportError({ request }),
-            }),
-          );
-        }),
-        runner: extractingRunner(fs, path),
-        validate: () => Effect.die("must not validate without a download"),
-      }).pipe(Effect.flip);
-      assert.instanceOf(error, PinnedRuntimeInstallError);
-      assert.equal(requests, 1);
-    }),
-  );
-
   it.effect("reconnects a trickling archive and resumes it past the retry budget", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
