@@ -1564,8 +1564,13 @@ it.effect("an import takes a repeated subagent branch once, and refuses two comm
     const [one, two] = ["1".repeat(40), "2".repeat(40)];
     const applied: Array<unknown> = [];
     const imported: Array<unknown> = [];
+    // As the import service does: a move that landed is confirmed without its workspace, and a
+    // failure of the workspace is what it records as a refusal.
+    let landed = false;
+    const refused: Array<unknown> = [];
     const importWith = (
       subagentBranches: ReadonlyArray<{ readonly branch: string; readonly commit: string }>,
+      withBundle = true,
     ) =>
       toolkit
         .handle("t3_thread_import", {
@@ -1578,7 +1583,9 @@ it.effect("an import takes a repeated subagent branch once, and refuses two comm
           title: "Moved",
           modelSelection,
           messages: [],
-          bundle: { attachmentId: "pending-bundle", branch: null, tip: one, snapshot: two },
+          ...(withBundle
+            ? { bundle: { attachmentId: "pending-bundle", branch: null, tip: one, snapshot: two } }
+            : {}),
           subagentBranches,
         })
         .pipe(
@@ -1589,12 +1596,27 @@ it.effect("an import takes a repeated subagent branch once, and refuses two comm
               dependencies,
               Layer.mock(ThreadImportService.ThreadImportService)({
                 importThread: (input) =>
-                  Effect.sync(() => {
+                  Effect.gen(function* () {
+                    if (!landed && input.workspace !== undefined) {
+                      yield* input.workspace.pipe(
+                        Effect.catchTags({
+                          OrchestratorMcpFailure: ({ message }) => {
+                            refused.push(message);
+                            return Effect.fail(
+                              new ThreadImportService.ThreadImportRefusedError({
+                                threadId: ThreadId.make("thread:imported"),
+                                reason: message,
+                              }),
+                            );
+                          },
+                        }),
+                      );
+                    }
                     imported.push(input.subagentBranches);
                     return {
                       threadId: ThreadId.make("thread:imported"),
                       projectId: input.projectId,
-                      created: true,
+                      created: !landed,
                       runId: null,
                     };
                   }),
@@ -1602,7 +1624,12 @@ it.effect("an import takes a repeated subagent branch once, and refuses two comm
               Layer.mock(HandoffImport.HandoffImport)({
                 applyBundle: (input) => {
                   applied.push(input.subagentBranches);
-                  return Effect.never;
+                  return Effect.succeed({
+                    worktreePath: "/worktrees/moved",
+                    branch: null,
+                    undo: Effect.void,
+                    commit: Effect.void,
+                  });
                 },
               }),
             ),
@@ -1620,11 +1647,22 @@ it.effect("an import takes a repeated subagent branch once, and refuses two comm
     expect(applied).toEqual([distinct]);
     expect(imported).toEqual([distinct]);
 
-    expect(yield* importWith([...distinct, { branch, commit: two }])).toMatchObject({
-      message: expect.stringContaining(`Subagent branch ${branch} is listed twice`),
+    const conflict = [...distinct, { branch, commit: two }];
+    const twice = `Subagent branch ${branch} is listed twice with different commits.`;
+    const bundleless = "Subagent branches require a Git bundle.";
+    expect(yield* importWith(conflict)).toMatchObject({
+      message: HandoffImport.refusedForGood(twice),
     });
+    expect(yield* importWith(distinct, false)).toMatchObject({
+      message: HandoffImport.refusedForGood(bundleless),
+    });
+    expect(refused).toEqual([twice, bundleless]);
     expect(applied).toHaveLength(1);
     expect(imported).toHaveLength(1);
+
+    landed = true;
+    expect(yield* importWith(conflict)).toMatchObject({ created: false });
+    expect(yield* importWith(distinct, false)).toMatchObject({ created: false });
   }),
 );
 
