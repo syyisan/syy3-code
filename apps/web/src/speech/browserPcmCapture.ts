@@ -6,6 +6,7 @@ import {
   type VoiceInputErrorCode,
   type VoiceTranscriptionOptions,
 } from "@t3tools/client-runtime/voice-input";
+import { encodeSpeechPcm16, speechPcm16ToFloat32 } from "@t3tools/shared/speech";
 import * as Schema from "effect/Schema";
 import { requestMicrophone } from "./requestMicrophone";
 import workletUrl from "./pcmWorklet.ts?worker&url";
@@ -16,6 +17,9 @@ const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
 /** A request that failed on the way, unlike a destination that answered it cannot transcribe. */
 const isTransientFailure = (cause: unknown) =>
   !isVoiceTranscriptionError(cause) || cause.code === "transcription-failed";
+
+/** About half a minute. Whole parts become Blobs, which the browser can keep out of the page's memory. */
+const PART_BYTES = 1024 * 1024;
 
 /** A track can mute for a moment (a device renegotiating) and recover with the take intact. */
 const MUTE_GRACE_MS = 1_000;
@@ -48,7 +52,12 @@ export function createBrowserPcmCapture(
 ) {
   let stream: MediaStream | undefined;
   let recordingUri: string | null = null;
-  let chunks: Float32Array<ArrayBuffer>[] = [];
+  // The recording as 16-bit PCM: finished parts, then the chunks since the last one.
+  let parts: Blob[] = [];
+  let chunks: Uint8Array<ArrayBuffer>[] = [];
+  let chunkBytes = 0;
+  // Set while a destination that may stream is still preparing, because it is fed `chunks` first.
+  let awaitingDestination: object | undefined;
   let audioContext: AudioContext | undefined;
   let worklet: AudioWorkletNode | undefined;
   let signal: AbortSignal | undefined;
@@ -60,6 +69,12 @@ export function createBrowserPcmCapture(
   let stopped:
     | { readonly resolve: () => void; readonly reject: (error: Error) => void }
     | undefined;
+
+  const discardAudio = () => {
+    parts = [];
+    chunks = [];
+    chunkBytes = 0;
+  };
 
   const cleanupCapture = () => {
     clearTimeout(muteTimeout);
@@ -73,7 +88,7 @@ export function createBrowserPcmCapture(
     audioContext = undefined;
     stopped?.resolve();
     stopped = undefined;
-    chunks = [];
+    discardAudio();
     stopAcceptingAudio?.();
     stopAcceptingAudio = undefined;
     feed = undefined;
@@ -82,6 +97,7 @@ export function createBrowserPcmCapture(
     input.onLevel(0);
   };
 
+  /** `uri` holds 16 kHz mono PCM16. */
   const recorder: VoiceRecorder = {
     get uri() {
       return recordingUri;
@@ -92,7 +108,7 @@ export function createBrowserPcmCapture(
       captureSignal.throwIfAborted();
       if (recordingUri) URL.revokeObjectURL(recordingUri);
       recordingUri = null;
-      chunks = [];
+      discardAudio();
       const microphoneId = await input.getMicrophoneId();
       captureSignal.throwIfAborted();
       const captured = await new Promise<MediaStream>((resolve, reject) => {
@@ -157,8 +173,15 @@ export function createBrowserPcmCapture(
             return;
           }
           // Kept even while streaming, so a stream that breaks does not lose the recording.
-          chunks.push(data);
+          const samples = encodeSpeechPcm16(data);
+          chunks.push(samples);
+          chunkBytes += samples.byteLength;
           feed?.(data);
+          if (!awaitingDestination && chunkBytes >= PART_BYTES) {
+            parts.push(new Blob(chunks));
+            chunks = [];
+            chunkBytes = 0;
+          }
         };
         node.onprocessorerror = () => {
           stopped?.reject(new Error(m(msg("Microphone processing failed."))));
@@ -206,8 +229,8 @@ export function createBrowserPcmCapture(
       worklet.port.postMessage("stop");
       try {
         await pending;
-        if (chunks.length) {
-          const blob = new Blob(chunks, { type: "application/octet-stream" });
+        if (parts.length || chunks.length) {
+          const blob = new Blob([...parts, ...chunks], { type: "application/octet-stream" });
           recordingUri = URL.createObjectURL(blob);
         }
       } finally {
@@ -229,6 +252,8 @@ export function createBrowserPcmCapture(
         signal = options.signal;
         hasRecorded = false;
         let acceptingAudio = true;
+        const preparation = {};
+        awaitingDestination = preparation;
         stopAcceptingAudio = () => {
           acceptingAudio = false;
         };
@@ -257,7 +282,8 @@ export function createBrowserPcmCapture(
                 },
               };
               feed = live.feed;
-              for (const chunk of chunks) feed(chunk);
+              for (const chunk of chunks)
+                feed(new Float32Array(speechPcm16ToFloat32(chunk).buffer));
             }
             return prepared;
           })
@@ -269,6 +295,9 @@ export function createBrowserPcmCapture(
             );
             if (canStream() && !kept) input.onError(error.message);
             throw error;
+          })
+          .finally(() => {
+            if (awaitingDestination === preparation) awaitingDestination = undefined;
           });
         void pending.catch(() => {});
         return {
