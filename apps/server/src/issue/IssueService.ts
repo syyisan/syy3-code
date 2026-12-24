@@ -160,7 +160,10 @@ export class IssueService extends Context.Service<
   IssueService,
   {
     readonly list: (input: IssueListInput) => Effect.Effect<IssueListResult, IssueError>;
-    readonly detail: (input: IssueRef) => Effect.Effect<IssueDetail, IssueError>;
+    /** A `brief` detail may lack reactions, events and permissions, for a faster answer. */
+    readonly detail: (
+      input: IssueRef & { readonly brief?: boolean },
+    ) => Effect.Effect<IssueDetail, IssueError>;
     readonly linkMetadata: (input: IssueRef) => Effect.Effect<TrackerIssueLink, IssueError>;
     readonly comments: (
       input: IssueCommentsPageInput,
@@ -570,6 +573,7 @@ const make = Effect.gen(function* () {
             host: project.host,
             scope: project.scope,
             key: input.key,
+            brief: input.brief === true,
           })
           .pipe(
             Effect.mapError(toIssueError("detail")),

@@ -153,7 +153,9 @@ const make = Effect.gen(function* () {
   });
 
   const readIssue = (target: ResolvedTarget) =>
-    target.issue === undefined ? issues.detail(refOf(target)) : Effect.succeed(target.issue);
+    target.issue === undefined
+      ? issues.detail({ ...refOf(target), brief: true })
+      : Effect.succeed(target.issue);
 
   /** A link needs the issue's URL, which a key-only reference does not carry; one read fills it. */
   const linkFailure = <E>(cause: Cause.Cause<E>) =>

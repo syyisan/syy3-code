@@ -256,6 +256,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#841 F1 の区切り 2: 画面・Cursor・GitHub・CLI の残り](upstream-ledger/syy3-841-f1-2.md)
 - [#841 Claude、共有の部品、テスト（区切り 2）](upstream-ledger/syy3-841-2.md)
 - [#841 とても長いスレッドでのエージェントの切り替え](upstream-ledger/syy3-841-switch.md)
+- [#841 PR と issue の読み取り（5 件）](upstream-ledger/syy3-841-pr-reads.md)
 - [#852 長い会話の履歴をページで読む](upstream-ledger/syy3-852.md)
 - [#896 新しい上流の修正（区切り 2: Web・デスクトップ・CI）](upstream-ledger/syy3-896-web.md)
 - [#104 バックグラウンドのコンテキスト圧縮](upstream-ledger/syy3-104.md)
