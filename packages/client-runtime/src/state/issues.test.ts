@@ -292,6 +292,40 @@ describe("createMergedIssueListAtoms", () => {
     }
   });
 
+  it("lists the others without a left-out machine, and waits for it again once it is back", () => {
+    const registry = AtomRegistry.make();
+    const LAPTOP = EnvironmentId.make("laptop");
+    const SERVER = EnvironmentId.make("server");
+    const lists = Atom.family((_: string) =>
+      Atom.make<AsyncResult.AsyncResult<IssueListResult, string>>(AsyncResult.initial(true)),
+    );
+    const listings = createMergedIssueListAtoms(
+      { list: (target) => lists(target.environmentId), refreshList: () => {} },
+      String,
+    );
+    const targets = [LAPTOP, SERVER].map((environmentId) => ({
+      environmentId,
+      input: { state: "open" as const },
+    }));
+    const read = (leftOut: ReadonlyArray<EnvironmentId>) => {
+      const { answers, error, isPending } = registry.get(listings.atom(targets, new Set(leftOut)));
+      return { from: answers.map(([environmentId]) => environmentId), error, isPending };
+    };
+    try {
+      registry.set(lists(SERVER), AsyncResult.success(answer));
+      expect(read([])).toEqual({ from: [SERVER], error: null, isPending: true });
+      expect(read([LAPTOP])).toEqual({ from: [SERVER], error: null, isPending: false });
+      registry.set(lists(LAPTOP), AsyncResult.fail("Connection lost"));
+      expect(read([LAPTOP])).toEqual({ from: [SERVER], error: null, isPending: false });
+      registry.set(lists(LAPTOP), AsyncResult.initial(true));
+      expect(read([]).isPending).toBe(true);
+      registry.set(lists(LAPTOP), AsyncResult.success(answer));
+      expect(read([])).toEqual({ from: [LAPTOP, SERVER], error: null, isPending: false });
+    } finally {
+      registry.dispose();
+    }
+  });
+
   it("retries only failed environments, leaving one still loading to finish", () => {
     const registry = AtomRegistry.make();
     const targets = ["slow", "flaky"].map((environmentId) => ({

@@ -6,6 +6,7 @@ import {
   type IssueListInput,
   type IssueListResult,
 } from "@t3tools/contracts";
+import type { EnvironmentConnectionSummary } from "@t3tools/client-runtime/state/presentation";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -57,6 +58,12 @@ vi.mock(import("~/state/environments"), async (original) => ({
         connection: state.connection,
         serverConfig: { environment: { capabilities: { issues: true } } },
       },
+      {
+        environmentId: "env-2",
+        label: "Server",
+        connection: { phase: "connected", error: null },
+        serverConfig: { environment: { capabilities: { issues: true } } },
+      },
     ],
   })) as never,
   useIssuesSupported: () => true,
@@ -93,6 +100,7 @@ import {
   selectThreadRightPanelState,
   useRightPanelStore,
 } from "~/rightPanelStore";
+import { environmentSummaries } from "~/state/presentation";
 import { IssuesPage } from "./IssuesPage";
 
 function setup() {
@@ -184,6 +192,45 @@ describe("IssuesPage shortcuts", () => {
       );
     }
   });
+});
+
+it("does not wait for a machine that is often offline, and does again once it is back", async () => {
+  using _setup = setup();
+  state.connection = { phase: "reconnecting", error: null };
+  const live = { viewers: {}, trackers: [], errors: [], entries: [], nextCursors: {} };
+  const summary = (id: string, overrides: Partial<EnvironmentConnectionSummary>) => ({
+    environmentId: EnvironmentId.make(id),
+    environmentLabel: id,
+    displayUrl: "",
+    isRelayManaged: false,
+    isEnabled: true,
+    isPinned: false,
+    connectionState: "connected" as const,
+    connectionError: null,
+    connectionErrorTraceId: null,
+    ...overrides,
+  });
+  const laptop = summary("env-1", { connectionState: "reconnecting", isExpectedOffline: true });
+  for (const [summaries, settled] of [
+    [[laptop, summary("env-2", {})], true],
+    [[laptop], false],
+    // Another machine that lists no issues cannot take its place on this page.
+    [[laptop, summary("env-3", {})], false],
+    [[summary("env-1", { connectionState: "reconnecting" }), summary("env-2", {})], false],
+  ] as const) {
+    const registry = AtomRegistry.make({
+      initialValues: [[environmentSummaries.environmentsAtom, summaries]],
+    });
+    using _registry = { [Symbol.dispose]: () => registry.dispose() };
+    registry.set(answers, [[environmentId, live]]);
+    await using screen = await render(
+      <RegistryContext value={registry}>
+        <IssuesPage />
+      </RegistryContext>,
+    );
+    const button = screen.getByRole("button", { name: "Refresh issues" }).element();
+    expect(!button.hasAttribute("disabled")).toBe(settled);
+  }
 });
 
 const cursorKey = "github.com owner/repo";
