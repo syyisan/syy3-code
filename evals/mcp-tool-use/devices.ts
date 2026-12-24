@@ -25,6 +25,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as ByteSize from "effect/ByteSize";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as References from "effect/References";
@@ -686,6 +687,24 @@ export const makeDeviceTools = Effect.fn("evaluateMcpToolUse.makeDeviceTools")(f
     makeDirectory: () => Effect.void,
     writeFileString: () => Effect.void,
     chmod: () => Effect.void,
+    // T3 checks each device state directory it makes.
+    lstat: () =>
+      Effect.succeed({
+        type: "Directory" as const,
+        mtime: Option.none(),
+        atime: Option.none(),
+        birthtime: Option.none(),
+        dev: 0n,
+        ino: Option.none(),
+        mode: 0o700,
+        nlink: Option.none(),
+        uid: Option.none(),
+        gid: Option.none(),
+        rdev: Option.none(),
+        size: ByteSize.zero,
+        blksize: Option.none(),
+        blocks: Option.none(),
+      }),
   });
   const devices = Layer.effect(
     DeviceService.DeviceService,
