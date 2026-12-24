@@ -1823,6 +1823,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         const inlineIds = new Set(
           (Array.isArray(results) ? results : []).map((result) => recordString(result, "id")),
         );
+        for (const id of inlineIds) if (id !== undefined) settledOmpMembers.delete(id);
         const progress = recordField(details, "progress");
         const hasOmpProgress = ompTaskDetails && Array.isArray(progress) && progress.length > 0;
         if (hasOmpProgress) {
@@ -4678,8 +4679,17 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           function* (interruptInput) {
             const turn = threadState?.activeTurn ?? null;
             if (turn === null && interruptInput.requestRuntimeRestart === true) {
-              if (pendingWake !== null)
-                yield* sessionEventPermit.withPermits(1)(stopPendingWake(pendingWake));
+              yield* sessionEventPermit.withPermits(1)(
+                Effect.gen(function* () {
+                  if (pendingWake !== null) {
+                    yield* stopPendingWake(pendingWake);
+                  } else if (!closed && [...piAsyncRuns.values()].some((run) => run.omp)) {
+                    // Cancelling each job instead would wake the idle agent with its result.
+                    stopRequested = true;
+                    yield* connection.terminate;
+                  }
+                }),
+              );
               return;
             }
             if (turn === null || turn.providerTurn.id !== interruptInput.providerTurnId) {

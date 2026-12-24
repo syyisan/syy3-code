@@ -5135,10 +5135,9 @@ describe("PiAdapterV2", () => {
     yield* fake.takeRequest("prompt");
     const started = yield* takeEvent((event) => event.type === "provider_turn.updated");
     if (started.type !== "provider_turn.updated") return yield* Effect.die("Missing turn");
-    const interrupt = runtime.interruptTurn({
-      providerThread,
-      providerTurnId: started.providerTurn.id,
-    });
+    const stop = { providerThread, providerTurnId: started.providerTurn.id };
+    const interrupt = runtime.interruptTurn(stop);
+    const stopWithRestart = runtime.interruptTurn({ ...stop, requestRuntimeRestart: true });
     yield* fake.emit({ type: "agent_start" });
     const task = (phase: "update" | "end", details: Record<string, unknown>, isError = false) =>
       fake.emit({
@@ -5168,7 +5167,7 @@ describe("PiAdapterV2", () => {
           ...(jobs === undefined ? {} : { details: { jobs } }),
         },
       });
-    return { fake, runtime, interrupt, takeEvent, task, takeCard, deliver };
+    return { fake, runtime, interrupt, stopWithRestart, takeEvent, task, takeCard, deliver };
   });
   const ompMember = (id: string, status: string) => ({
     id,
@@ -5417,6 +5416,56 @@ describe("PiAdapterV2", () => {
       yield* takeEvent((event) => event.type === "background_work.updated" && !event.pending);
       assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps the inline result of an OMP member that progress ended first", () =>
+    Effect.gen(function* () {
+      const { task, takeCard, deliver } = yield* openOmpTurn();
+      yield* task("update", {
+        results: [],
+        progress: [ompMember("Alpha", "completed"), ompMember("Beta", "running")],
+        async: { state: "running", jobId: "Beta", type: "task" },
+      });
+      yield* takeCard;
+      yield* takeCard;
+      yield* task("end", {
+        results: [
+          { id: "Alpha", agent: "sonic", task: "Write Alpha", exitCode: 0, output: "Done" },
+        ],
+        progress: [ompMember("Alpha", "completed"), ompMember("Beta", "running")],
+        async: { state: "running", jobId: "Beta", type: "task" },
+      });
+      assert.deepInclude(yield* takeCard, { prompt: "Write Alpha", result: "Done" });
+      yield* takeCard;
+      yield* deliver(ompResult("Alpha", "failed (exit 1)", "<error>A later turn</error>"));
+      yield* deliver(ompResult("Beta", "completed", "<output>Beta done</output>"));
+      assert.deepInclude(yield* takeCard, { prompt: "Write Beta", result: "Beta done" });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([{ when: "during" }, { when: "after" }])(
+    "ends OMP with its background jobs when Stop restarts it $when the turn",
+    ({ when }) =>
+      Effect.gen(function* () {
+        const { fake, runtime, stopWithRestart, task, takeCard, takeEvent } = yield* openOmpTurn();
+        yield* task("end", ompSpawn("Alpha"));
+        yield* takeCard;
+        yield* takeEvent((event) => event.type === "background_work.updated" && event.pending);
+        if (when === "after") {
+          yield* fake.emit({ type: "agent_end", messages: [], willRetry: false });
+          yield* fake.emit({ type: "session_settled" });
+          yield* takeEvent((event) => event.type === "turn.terminal");
+        }
+        yield* stopWithRestart;
+        assert.equal((yield* takeCard).status, "interrupted");
+        yield* takeEvent((event) => event.type === "background_work.updated" && !event.pending);
+        yield* takeEvent(
+          (event) =>
+            event.type === "provider_session.updated" && event.providerSession.status === "stopped",
+        );
+        assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+        assert.isFalse(fake.allRequests().some(({ type }) => type === "cancel_subagent"));
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("releases an OMP call whose members all finished before it ended", () =>
