@@ -245,6 +245,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#841 F1 の区切り 1: プロバイダー・PR 一覧・CLI の修正](upstream-ledger/syy3-841-f1.md)
 - [#841 F1 の区切り 2: 画面・Cursor・GitHub・CLI の残り](upstream-ledger/syy3-841-f1-2.md)
 - [#841 Claude、共有の部品、テスト（区切り 2）](upstream-ledger/syy3-841-2.md)
+- [#841 とても長いスレッドでのエージェントの切り替え](upstream-ledger/syy3-841-switch.md)
 - [#104 バックグラウンドのコンテキスト圧縮](upstream-ledger/syy3-104.md)
 - [#93 定期タスクのゲートスクリプトと送信方式](upstream-ledger/syy3-93.md)
 - [#18 Effect の更新とプロセスの起動](upstream-ledger/syy3-18.md)
