@@ -26,6 +26,9 @@ export const MAX_HANDOFF_BUNDLE_BYTES = 50 * 1024 * 1024;
 const SUBMODULE_CHECKOUT_TIMEOUT_MS = 120_000;
 const MAX_SUBMODULE_DEPTH = 16;
 
+/** For everything one check has to download. */
+const FETCH_MISSING_TIMEOUT_MS = 120_000;
+
 const LFS_POINTER_MAX_BYTES = 1024;
 // 250 SHA-256 ids are about 16,000 characters, well under Windows' 32,767-character command line.
 const LFS_GREP_BATCH = 250;
@@ -889,31 +892,6 @@ const make = Effect.gen(function* () {
     );
   });
 
-  /**
-   * The blobs in `tree` that are Git LFS pointers. Pointer files are under 1024 bytes (the
-   * spec's limit, and git-lfs's own cutoff), so only blobs that small are read: grepping the
-   * whole tree costs seconds of CPU and gigabytes of memory on a repository with large binaries.
-   */
-  const lfsPointerBlobs = Effect.fn("HandoffGit.lfsPointerBlobs")(function* (
-    repoRoot: string,
-    tree: string,
-  ) {
-    const candidates = new Set<string>();
-    yield* streamNullRecords(
-      repoRoot,
-      ["ls-tree", "-r", "-l", "-z", "--full-tree", tree],
-      (entry) => {
-        const tab = entry.indexOf("\t");
-        if (tab === -1) return;
-        const [, type, oid, size] = entry.slice(0, tab).split(/ +/);
-        if (type === "blob" && oid !== undefined && Number(size) < LFS_POINTER_MAX_BYTES) {
-          candidates.add(oid);
-        }
-      },
-    );
-    return yield* lfsPointersAmong(repoRoot, [...candidates]);
-  });
-
   /** Which of `blobs`, each small enough to be one, are Git LFS pointers. */
   const lfsPointersAmong = Effect.fn("HandoffGit.lfsPointersAmong")(function* (
     repoRoot: string,
@@ -955,21 +933,6 @@ const make = Effect.gen(function* () {
     return pointers;
   });
 
-  /** A submodule is cloned there under its own LFS settings, which a move does not vet. */
-  const requireNoLfsPointers = (repoRoot: string, tree: string) =>
-    lfsPointerBlobs(repoRoot, tree).pipe(
-      Effect.flatMap((pointers) =>
-        pointers.size === 0
-          ? Effect.void
-          : Effect.fail(
-              new HandoffGitStepError({
-                step: "grep",
-                detail: "Thread moves do not support Git LFS files inside submodules.",
-              }),
-            ),
-      ),
-    );
-
   /** Calls `take` with each line of an ASCII listing, such as object ids. */
   const forEachLine = Effect.fn("HandoffGit.forEachLine")(function* (
     cwd: string,
@@ -1005,26 +968,23 @@ const make = Effect.gen(function* () {
     );
 
   /**
-   * The LFS pointers in the commits a push from `tip` would send, and the objects there this
-   * clone lacks. git-lfs checks every such commit on push, not only the files at the tip.
+   * The Git LFS pointers `revisions` reach, and the objects there this clone lacks. Pointer
+   * files are under 1024 bytes (the spec's limit, and git-lfs's own cutoff), so only blobs that
+   * small are read: reading them all costs gigabytes of memory on a repository with large binaries.
    */
-  const unpushedLfsPointers = Effect.fn("HandoffGit.unpushedLfsPointers")(function* (
-    topLevel: string,
-    tip: string,
-    remote: string | null,
-    checked: ReadonlyArray<string>,
+  const lfsPointersIn = Effect.fn("HandoffGit.lfsPointersIn")(function* (
+    repoRoot: string,
+    revisions: ReadonlyArray<string>,
   ) {
     const present: string[] = [];
     const missing = new Set<string>();
-    yield* forEachObject(
-      topLevel,
-      [tip, "--not", ...(remote === null ? [] : [`--remotes=${remote}`]), ...checked],
-      (oid, lacks) => (lacks ? missing.add(oid) : present.push(oid)),
+    yield* forEachObject(repoRoot, revisions, (oid, lacks) =>
+      lacks ? missing.add(oid) : present.push(oid),
     );
     const candidates: string[] = [];
     if (present.length > 0) {
       yield* forEachLine(
-        topLevel,
+        repoRoot,
         ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"],
         (line) => {
           const [oid = "", type, size] = line.split(" ");
@@ -1033,9 +993,108 @@ const make = Effect.gen(function* () {
         { stdin: `${present.join("\n")}\n` },
       );
     }
-    return { pointers: yield* lfsPointersAmong(topLevel, candidates), missing };
+    return { pointers: yield* lfsPointersAmong(repoRoot, candidates), missing };
   });
 
+  /**
+   * Downloads objects a partial clone lacks, false when it could not. Packing them makes Git
+   * fetch them all in one request, from whichever remote promised them.
+   */
+  const fetchMissing = (cwd: string, oids: ReadonlySet<string>, timeoutMs: number) =>
+    timeoutMs <= 0
+      ? Effect.succeed(false)
+      : git(cwd, ["pack-objects", "--stdout", "--quiet", "--window=0"], {
+          stdin: `${[...oids].join("\n")}\n`,
+          env: { GIT_TERMINAL_PROMPT: "0" },
+          timeoutMs,
+        }).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+
+  /** A submodule is cloned there under its own LFS settings, which a move does not vet. */
+  const requireNoLfsPointers = Effect.fn("HandoffGit.requireNoLfsPointers")(function* (
+    repoRoot: string,
+    commit: string,
+  ) {
+    const deadlineMs = (yield* Clock.currentTimeMillis) + FETCH_MISSING_TIMEOUT_MS;
+    const asked = new Set<string>();
+    for (;;) {
+      const { pointers, missing } = yield* lfsPointersIn(repoRoot, ["--no-walk", commit]);
+      if (pointers.size > 0) {
+        return yield* new HandoffGitStepError({
+          step: "grep",
+          detail: "Thread moves do not support Git LFS files inside submodules.",
+        });
+      }
+      if (missing.size === 0) return;
+      const remainingMs = deadlineMs - (yield* Clock.currentTimeMillis);
+      if (
+        [...missing].some((oid) => asked.has(oid)) ||
+        !(yield* fetchMissing(repoRoot, missing, remainingMs))
+      ) {
+        return yield* new HandoffGitStepError({
+          step: "grep",
+          detail: "The checkout could not be checked for Git LFS files.",
+        });
+      }
+      for (const oid of missing) asked.add(oid);
+    }
+  });
+
+  /** Whether `tree` says it keeps files in Git LFS, for one whose files are not all here. */
+  const declaresLfs = (repoRoot: string, tree: string) =>
+    git(
+      repoRoot,
+      ["grep", "--quiet", "--fixed-strings", "filter=lfs", tree, "--", ":(glob)**/.gitattributes"],
+      { allowNonZeroExit: true, timeoutMs: 30_000 },
+    ).pipe(
+      Effect.map((found) => found.exitCode === 0),
+      Effect.orElseSucceed(() => false),
+    );
+
+  /** Which of `oids` neither the remote's side of `tip` nor the rest of its history shows it has. */
+  const notOnRemote = Effect.fn("HandoffGit.notOnRemote")(function* (
+    topLevel: string,
+    tip: string,
+    remote: string | null,
+    oids: ReadonlySet<string>,
+  ) {
+    const unproven = new Set(oids);
+    let historyIncomplete = false;
+    if (remote !== null && unproven.size > 0) {
+      const bases: string[] = [];
+      let pushed = true;
+      yield* forEachLine(
+        topLevel,
+        ["rev-list", "--boundary", tip, "--not", `--remotes=${remote}`],
+        (line) => {
+          pushed = false;
+          if (line.startsWith("-")) bases.push(line.slice(1));
+        },
+      );
+      if (pushed) bases.push(tip);
+      for (const base of bases) {
+        if (unproven.size === 0) break;
+        yield* streamNullRecords(
+          topLevel,
+          ["ls-tree", "-r", "-t", "-z", "--full-tree", base],
+          (entry) => unproven.delete(entry.slice(0, entry.indexOf("\t")).split(" ")[2] ?? ""),
+        );
+      }
+      // A restored file can be absent from every boundary tree but still in remote history.
+      // The id alone shows the remote has a blob, so one a partial clone lacks counts too.
+      if (unproven.size > 0) {
+        yield* forEachObject(topLevel, [`--remotes=${remote}`], (oid, missing) => {
+          if (missing) historyIncomplete = true;
+          unproven.delete(oid);
+        });
+      }
+    }
+    return { unproven, historyIncomplete };
+  });
+
+  /** Whether the work holds LFS files. Refuses it when the remote has not been shown to have them. */
   const requireLfsOnRemote = Effect.fn("HandoffGit.requireLfsOnRemote")(function* (
     topLevel: string,
     tip: string,
@@ -1048,14 +1107,51 @@ const make = Effect.gen(function* () {
     } = {},
   ) {
     const { checkout, checked = [] } = options;
-    const pointers = new Set<string>();
-    for (const tree of new Set(trees)) {
-      for (const oid of yield* lfsPointerBlobs(topLevel, tree)) pointers.add(oid);
+    const deadlineMs = (yield* Clock.currentTimeMillis) + FETCH_MISSING_TIMEOUT_MS;
+    const asked = new Set<string>();
+    let files = yield* lfsPointersIn(topLevel, ["--no-walk", ...new Set(trees)]);
+    for (;;) {
+      // git-lfs checks every commit a push sends, not only the files at the tip.
+      const history = yield* lfsPointersIn(topLevel, [
+        tip,
+        "--not",
+        ...(remote === null ? [] : [`--remotes=${remote}`]),
+        ...checked,
+      ]);
+      const pointers = new Set([...files.pointers, ...history.pointers]);
+      const { unproven, historyIncomplete } = yield* notOnRemote(
+        topLevel,
+        tip,
+        remote,
+        new Set([...pointers, ...files.missing, ...history.missing]),
+      );
+      if (unproven.size === 0) break;
+      const has = (oids: ReadonlySet<string>) => [...unproven].some((oid) => oids.has(oid));
+      if (!has(pointers)) {
+        // The bundle needs these too. A fetched tree can name more that is missing.
+        const remainingMs = deadlineMs - (yield* Clock.currentTimeMillis);
+        if (!has(asked) && (yield* fetchMissing(topLevel, unproven, remainingMs))) {
+          for (const oid of unproven) asked.add(oid);
+          files = yield* lfsPointersIn(topLevel, ["--no-walk", ...new Set(trees)]);
+          continue;
+        }
+        return yield* new HandoffGitStepError({
+          step: "lfs",
+          detail:
+            "This clone lacks some files in commits that are not on the remote, so they could not be checked for Git LFS files. Push the branch, then move again.",
+        });
+      }
+      const caveat = historyIncomplete
+        ? " This partial clone also lacks some of the remote's history, so files already there may not be recognized."
+        : "";
+      return yield* new HandoffGitStepError({
+        step: "lfs",
+        detail: has(files.pointers)
+          ? `Git LFS files changed here are not on the remote yet. Commit and push them, then move again.${caveat}`
+          : `Unpushed commits here hold Git LFS files that are not on the remote yet, even if a later commit removes them. Push the branch, or drop those files from its history, then move again.${caveat}`,
+      });
     }
-    const history = yield* unpushedLfsPointers(topLevel, tip, remote, checked);
-    // Objects whose files the remote has not been shown to have.
-    const unproven = new Set([...pointers, ...history.pointers, ...history.missing]);
-    if (unproven.size === 0) return pointers.size > 0;
+    const { pointers, missing } = files;
 
     // Pull hydrates the index. An unstaged rename would recreate the old path and leave
     // the new one as a pointer. Compare paths as well as blobs, even for a copy.
@@ -1083,50 +1179,6 @@ const make = Effect.gen(function* () {
         },
       );
     }
-    let remoteHistoryIncomplete = false;
-    if (remote !== null) {
-      const bases: string[] = [];
-      let pushed = true;
-      yield* forEachLine(
-        topLevel,
-        ["rev-list", "--boundary", tip, "--not", `--remotes=${remote}`],
-        (line) => {
-          pushed = false;
-          if (line.startsWith("-")) bases.push(line.slice(1));
-        },
-      );
-      if (pushed) bases.push(tip);
-      for (const base of bases) {
-        if (unproven.size === 0) break;
-        yield* streamNullRecords(
-          topLevel,
-          ["ls-tree", "-r", "-t", "-z", "--full-tree", base],
-          (entry) => unproven.delete(entry.slice(0, entry.indexOf("\t")).split(" ")[2] ?? ""),
-        );
-      }
-      // A restored file can be absent from every boundary tree but still in remote history.
-      // The id alone shows the remote has a blob, so one a partial clone lacks counts too.
-      if (unproven.size > 0) {
-        yield* forEachObject(topLevel, [`--remotes=${remote}`], (oid, missing) => {
-          if (missing) remoteHistoryIncomplete = true;
-          unproven.delete(oid);
-        });
-      }
-    }
-    if (unproven.size > 0) {
-      const has = (oids: ReadonlySet<string>) => [...unproven].some((oid) => oids.has(oid));
-      const caveat = remoteHistoryIncomplete
-        ? " This partial clone also lacks some of the remote's history, so files already there may not be recognized."
-        : "";
-      return yield* new HandoffGitStepError({
-        step: "lfs",
-        detail: has(pointers)
-          ? `Git LFS files changed here are not on the remote yet. Commit and push them, then move again.${caveat}`
-          : has(history.pointers)
-            ? `Unpushed commits here hold Git LFS files that are not on the remote yet, even if a later commit removes them. Push the branch, or drop those files from its history, then move again.${caveat}`
-            : "This clone lacks some files in commits that are not on the remote, so they could not be checked for Git LFS files. Push the branch, then move again.",
-      });
-    }
     if (unstaged) {
       return yield* new HandoffGitStepError({
         step: "lfs",
@@ -1134,7 +1186,10 @@ const make = Effect.gen(function* () {
           "Stage the changes to Git LFS files before moving, so git lfs pull preserves the same files there.",
       });
     }
-    return pointers.size > 0;
+    if (pointers.size > 0) return true;
+    if (missing.size === 0) return false;
+    for (const tree of new Set(trees)) if (yield* declaresLfs(topLevel, tree)) return true;
+    return false;
   });
 
   const hasNonEmptyDirectory = (dir: string) =>
