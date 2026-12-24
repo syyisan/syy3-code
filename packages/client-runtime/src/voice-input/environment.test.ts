@@ -1,6 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId, type EnvironmentSpeechModel } from "@t3tools/contracts";
+import {
+  DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+  EnvironmentId,
+  type EnvironmentSpeechModel,
+} from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import { TestClock } from "effect/testing";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { BearerConnectionTarget, type PreparedConnection } from "../connection/model.ts";
@@ -8,6 +15,7 @@ import {
   downloadEnvironmentSpeechModel,
   installEnvironmentSpeechModel,
   speechModelDownloadErrorDetail,
+  transcribeCloudPcm,
 } from "./environment.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
@@ -138,3 +146,32 @@ describe("speechModelDownloadErrorDetail", () => {
     }),
   );
 });
+
+it.effect.each([
+  ["a short recording", 1, "Failure"],
+  ["a ten-minute recording", 600, "Success"],
+] as const)(
+  "waits for the cloud transcript of %s in proportion to its length",
+  ([, seconds, tag]) =>
+    Effect.gen(function* () {
+      const sent = yield* Deferred.make<void>();
+      const answer = yield* Deferred.make<void>();
+      const client = HttpClient.make((request) =>
+        Deferred.succeed(sent, undefined).pipe(
+          Effect.andThen(Deferred.await(answer)),
+          Effect.as(HttpClientResponse.fromWeb(request, Response.json({ text: "all of it" }))),
+        ),
+      );
+      const job = yield* transcribeCloudPcm(
+        PREPARED,
+        "openai",
+        new Uint8Array(seconds * 16_000 * 4),
+        DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+        () => true,
+      ).pipe(Effect.provideService(HttpClient.HttpClient, client), Effect.forkChild);
+      yield* Deferred.await(sent);
+      yield* TestClock.adjust("12 minutes");
+      yield* Deferred.succeed(answer, undefined);
+      expect((yield* Fiber.await(job))._tag).toBe(tag);
+    }),
+);

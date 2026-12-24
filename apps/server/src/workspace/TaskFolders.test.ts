@@ -2922,6 +2922,80 @@ it.live("removes an untouched folder of nested checkouts, and none of one that h
   }).pipe(Effect.provide(layerFor(state)), Effect.scoped);
 });
 
+it.live("treats only an emptied place of a recorded nested checkout as gone", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, run, repository, tmp } = yield* fixture;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const shop = yield* repository("shop");
+      const web = yield* repository("shop/packages/web");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(web);
+      const plan = yield* taskFolders.plan({ projectId });
+      const setup = Effect.fnUntraced(function* (branch: string) {
+        const { taskFolder } = yield* taskFolders.create({
+          plan: plan!,
+          branch,
+          projectStart: { refName: "main", baseRefName: "main" },
+          startFromOrigin: false,
+          projectCommands: "permitted",
+        });
+        const nested = taskFolder.repositories[0]!.worktreePath;
+        yield* run(web, "worktree", "remove", "--force", nested);
+        const remove = (keepLocalWork: boolean) =>
+          taskFolders.remove({
+            root: taskFolder.root,
+            force: false,
+            forget: true,
+            projectCommands: "permitted",
+            deleteBranch: branch,
+            ...(keepLocalWork ? { keepLocalWork } : {}),
+          });
+        return { taskFolder, nested, remove };
+      });
+
+      for (const keepLocalWork of [false, true]) {
+        const { taskFolder, nested, remove } = yield* setup(`feature/empty-${keepLocalWork}`);
+        yield* fileSystem.makeDirectory(nested, { recursive: true });
+        assert.deepEqual((yield* remove(keepLocalWork)).kept, []);
+        assert.isFalse(yield* fileSystem.exists(taskFolder.root));
+      }
+
+      const file = yield* setup("feature/file");
+      yield* fileSystem.makeDirectory(file.nested, { recursive: true });
+      yield* fileSystem.writeFileString(path.join(file.nested, "draft.txt"), "work");
+      assert.isNotEmpty((yield* file.remove(false)).kept);
+      assert.equal(yield* fileSystem.readFileString(path.join(file.nested, "draft.txt")), "work");
+
+      const elsewhere = path.join(tmp, "elsewhere");
+      yield* fileSystem.makeDirectory(path.join(elsewhere, "web"), { recursive: true });
+      const link = yield* setup("feature/link");
+      yield* fileSystem.makeDirectory(path.dirname(link.nested), { recursive: true });
+      yield* fileSystem.symlink(path.join(elsewhere, "web"), link.nested);
+      assert.isNotEmpty((yield* link.remove(false)).kept);
+      assert.equal(yield* fileSystem.readLink(link.nested), path.join(elsewhere, "web"));
+
+      const above = yield* setup("feature/link-above");
+      yield* fileSystem.remove(path.dirname(above.nested), { recursive: true, force: true });
+      yield* fileSystem.symlink(elsewhere, path.dirname(above.nested));
+      assert.isNotEmpty((yield* above.remove(false)).kept);
+      assert.isTrue(yield* fileSystem.exists(path.join(elsewhere, "web")));
+
+      const unrecorded = yield* setup("feature/unrecorded");
+      const other = path.join(unrecorded.taskFolder.projectPath, "other");
+      yield* fileSystem.makeDirectory(other);
+      yield* fileSystem.writeFileString(
+        path.join(unrecorded.taskFolder.projectPath, "README.md"),
+        "work",
+      );
+      yield* fileSystem.makeDirectory(unrecorded.nested, { recursive: true });
+      assert.isNotEmpty((yield* unrecorded.remove(false)).kept);
+      assert.isTrue(yield* fileSystem.exists(other));
+      assert.isFalse(yield* fileSystem.exists(unrecorded.nested));
+    }),
+  ),
+);
+
 it.live("removes an untouched folder whose record spells a checkout in another case", () => {
   const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
   // The service runs as on Windows. Git stays native.

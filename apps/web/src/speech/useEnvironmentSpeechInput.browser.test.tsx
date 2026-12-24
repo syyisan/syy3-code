@@ -6,9 +6,12 @@ import { page, userEvent } from "vite-plus/test/browser";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import type { Atom } from "effect/reactivity";
+import { Atom } from "effect/reactivity";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
-import { getEnvironmentSpeechModels } from "@t3tools/client-runtime/voice-input";
+import {
+  getEnvironmentSpeechModels,
+  VoiceTranscriptionError,
+} from "@t3tools/client-runtime/voice-input";
 import {
   DEFAULT_CLIENT_SETTINGS,
   DEFAULT_SERVER_SETTINGS,
@@ -20,7 +23,7 @@ import {
   type SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
 
-import { act, render, stubGlobal } from "../../test/render";
+import { act, fakeTimers, render, stubGlobal } from "../../test/render";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
 import { toastManager } from "../components/ui/toast";
 import { AppRouteModal } from "../components/AppRouteModal";
@@ -43,6 +46,9 @@ const mocks = vi.hoisted(() => ({
   voiceCapable: new Set<string>(),
   cloudVoiceCapable: new Set<string>(),
   canDictate: new Set<string>(),
+  scopeDenied: new Set<string>(),
+  unreachable: null as Atom.Writable<boolean> | null,
+  longRecordings: true,
   prepared: new Map<string, unknown>(),
   primaryEnvironmentId: "primary-env",
   statusRequests: [] as string[],
@@ -68,7 +74,7 @@ const mocks = vi.hoisted(() => ({
   committed: vi.fn(),
   draft: "",
   appleSpeech: false,
-  storedDraft: "",
+  storedDraft: "" as string | null,
 }));
 
 vi.mock("../components/sidebar/mainAppLocation", () => ({
@@ -76,6 +82,7 @@ vi.mock("../components/sidebar/mainAppLocation", () => ({
 }));
 vi.mock("../state/session", () => ({
   useEnvironmentScope: (id: string) => mocks.canDictate.has(id),
+  useEnvironmentScopeDenied: (id: string) => mocks.scopeDenied.has(id),
   usePreparedConnection: (environmentId: string | null) => {
     if (!environmentId || !mocks.connected.has(environmentId)) return Option.none();
     let prepared = mocks.prepared.get(environmentId);
@@ -94,6 +101,7 @@ vi.mock("../state/environments", () => ({
 vi.mock("../state/presentation", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
+    environmentUnreachableAtom: () => mocks.unreachable!,
     environmentPresentations: {
       presentationAtom: (environmentId: string) =>
         (environmentId === THREAD_ENV ? mocks.pinnedPresentation : null) ??
@@ -106,6 +114,7 @@ vi.mock("../state/presentation", async () => {
                     capabilities: {
                       voiceTranscription: mocks.voiceCapable.has(environmentId),
                       cloudVoiceTranscription: mocks.cloudVoiceCapable.has(environmentId),
+                      ...(mocks.longRecordings ? { longVoiceRecordings: true } : {}),
                     },
                   },
                 },
@@ -198,31 +207,35 @@ vi.mock("./appleSpeech", () => ({
 vi.mock("./browserVoiceInput", () => ({
   createAppleSpeechVoiceInputPlatform: (
     input: Omit<Parameters<typeof createBrowserVoiceInputPlatform>[0], "prepared">,
-  ) => mockPlatform("apple-speech", input),
+  ) => mockPlatform(() => "apple-speech", input),
   createBrowserVoiceInputPlatform: (input: Parameters<typeof createBrowserVoiceInputPlatform>[0]) =>
-    mockPlatform(input.prepared.environmentId, input),
+    mockPlatform(() => {
+      if (!input.prepared) throw new Error("The environment is not connected.");
+      return input.prepared.environmentId;
+    }, input),
 }));
 
 function mockPlatform(
-  environmentId: string,
+  readEnvironmentId: () => string,
   input: Omit<Parameters<typeof createBrowserVoiceInputPlatform>[0], "prepared">,
 ) {
-  mocks.platforms.push(environmentId);
   return {
     recorder: {
-      uri: `blob:${environmentId}`,
+      uri: "blob:recording",
       prepareToRecordAsync: async () => {
-        mocks.microphoneRequests.push(environmentId);
+        mocks.microphoneRequests.push(readEnvironmentId());
       },
       record() {},
       stop: async () => {},
     },
     transcriber: {
       prepare: async () => {
+        mocks.platforms.push(readEnvironmentId());
         mocks.recordingOptions.push(input.getTranscriptionOptions());
         return {
           locale: "en",
           transcribe: async () => {
+            const environmentId = readEnvironmentId();
             mocks.transcribeCalls.push(
               input.cloudProvider
                 ? `${[input.cloudProvider, (input as { cloudModel?: string }).cloudModel].filter(Boolean).join(":")} via ${environmentId}`
@@ -251,6 +264,9 @@ function setup(options: { readonly destination?: string | null } = {}) {
   mocks.connected = new Set(["primary-env", THREAD_ENV, "env-a", "env-b"]);
   mocks.voiceCapable = new Set(["primary-env", THREAD_ENV, "env-a", "env-b"]);
   mocks.cloudVoiceCapable.clear();
+  mocks.longRecordings = true;
+  mocks.scopeDenied.clear();
+  mocks.unreachable = Atom.make(false).pipe(Atom.keepAlive);
   mocks.canDictate = new Set(mocks.voiceCapable);
   mocks.prepared.clear();
   mocks.statusRequests = [];
@@ -294,6 +310,8 @@ function Probe(props: {
   readonly ownerKey?: string;
   readonly persistent?: boolean;
   readonly allowDraftEdits?: boolean;
+  readonly disabled?: boolean;
+  readonly startDisabled?: boolean;
 }) {
   const value = useEnvironmentSpeechInput({
     environmentId: THREAD_ENV as EnvironmentId,
@@ -302,6 +320,8 @@ function Probe(props: {
     cleanup: props.cleanup,
     ownerKey: props.ownerKey ?? "draft",
     allowDraftEdits: props.allowDraftEdits,
+    disabled: props.disabled,
+    startDisabled: props.startDisabled,
     persistentDraft: props.persistent
       ? {
           readStoredText: () => mocks.storedDraft,
@@ -516,6 +536,66 @@ it.each([
   await vi.waitFor(() => expect(mocks.storedDraft).toBe("Earlier text dictated"));
   expect(mocks.transcribeCalls).toEqual([onDevice ? "apple-speech" : "env-a"]);
   expect(mocks.committed).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["comes back before it ends", false],
+  ["is still down when it ends", true],
+])("keeps a recording whose environment connection %s", async (_name, stopWhileOffline) => {
+  setup({ destination: "env-a" });
+  await using screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  mocks.connected.delete("env-a");
+  await screen.rerender(<Probe startDisabled />);
+  expect(mocks.voice.state.phase).toBe("recording");
+  expect(mocks.voice.available).toBe(true);
+  if (stopWhileOffline) {
+    await act(() => mocks.voice.stop());
+    expect(mocks.voice.state).toMatchObject({ phase: "error", errorAction: "retry" });
+    await act(() => mocks.voice.start());
+    expect(mocks.committed).not.toHaveBeenCalled();
+  }
+  mocks.connected.add("env-a");
+  mocks.prepared.delete("env-a");
+  await screen.rerender(<Probe />);
+  await act(() => (stopWhileOffline ? mocks.voice.start() : mocks.voice.stop()));
+  expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("dictated", expect.anything());
+  expect(mocks.transcribeCalls).toEqual(["env-a"]);
+  expect(mocks.microphoneRequests).toEqual(["env-a"]);
+  expect(toastManager.add).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["refuses this client", () => mocks.scopeDenied.add("env-a")],
+  ["is removed", () => appAtomRegistry.set(mocks.unreachable!, true)],
+])("abandons a recording when its environment %s", async (_name, loseAccess) => {
+  setup({ destination: "env-a" });
+  const view = () => (
+    <AppAtomRegistryProvider>
+      <Probe />
+    </AppAtomRegistryProvider>
+  );
+  await using screen = await render(view());
+  await act(() => mocks.voice.start());
+  mocks.connected.delete("env-a");
+  await act(async () => void loseAccess());
+  await screen.rerender(view());
+  expect(mocks.voice.state.phase).toBe("idle");
+  expect(mocks.voice.available).toBe(false);
+  await act(() => mocks.voice.stop());
+  expect(mocks.transcribeCalls).toEqual([]);
+});
+
+it("starts nothing while the draft's environment is offline, and stops once it takes no text", async () => {
+  setup({ destination: "env-a" });
+  await using screen = await render(<Probe startDisabled />);
+  await act(() => mocks.voice.start());
+  expect(mocks.microphoneRequests).toEqual([]);
+  await screen.rerender(<Probe />);
+  await act(() => mocks.voice.start());
+  await screen.rerender(<Probe disabled />);
+  expect(mocks.voice.state.phase).toBe("idle");
+  expect(mocks.transcribeCalls).toEqual([]);
 });
 
 it("finishes an off-screen recording with the keyboard while Settings is open", async () => {
@@ -1081,16 +1161,95 @@ it("lets the user retry after a status failure without reselecting the destinati
 
 it("delivers a queued submission for a persistent draft after switching owners", async () => {
   setup({ destination: "env-a" });
+  const staleSubmit = vi.fn();
   const submit = vi.fn();
   await using screen = await render(<Probe ownerKey="thread-a" persistent />);
   await act(() => mocks.voice.start());
   expect(mocks.voice.state.phase).toBe("recording");
   await act(async () => {
+    mocks.voice.submitAfterDictation(staleSubmit);
     mocks.voice.submitAfterDictation(submit);
     await screen.rerender(<Probe ownerKey="thread-b" persistent />);
   });
   await vi.waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith("dictated"));
+  expect(staleSubmit).not.toHaveBeenCalled();
   expect(mocks.storedDraft).toBe("dictated");
+});
+
+it.each([true, false])(
+  "finishes before an older environment would refuse the recording when cloud is %s",
+  async (cloud) => {
+    setup({ destination: "env-a" });
+    mocks.longRecordings = false;
+    if (cloud) {
+      mocks.cloudVoiceCapable.add("env-a");
+      chooseAudioDestination({
+        kind: "cloud",
+        provider: "openai",
+        environmentId: EnvironmentId.make("env-a"),
+      });
+    }
+    await using _screen = await render(<Probe />);
+    using _timers = fakeTimers();
+    await act(() => mocks.voice.start());
+    await act(() => vi.advanceTimersByTimeAsync(4 * 60_000));
+    expect(mocks.voice.state.phase).toBe("recording");
+    await act(() => vi.advanceTimersByTimeAsync(59_000));
+    expect(mocks.transcribeCalls).toHaveLength(1);
+    expect(mocks.committed).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([
+  ["a cloud provider", true, true, "0:00 / 13:00"],
+  ["an older environment", false, false, "0:00 / 4:55"],
+  ["this environment", false, true, "0:00"],
+])("shows when a recording for %s ends by itself", async (_name, cloud, longRecordings, time) => {
+  setup({ destination: "env-a" });
+  mocks.longRecordings = longRecordings;
+  if (cloud) {
+    mocks.cloudVoiceCapable.add("env-a");
+    chooseAudioDestination({
+      kind: "cloud",
+      provider: "openai",
+      environmentId: EnvironmentId.make("env-a"),
+    });
+  }
+  const view = (ownerKey: string) => (
+    <>
+      <Probe ownerKey={ownerKey} persistent />
+      <GlobalVoiceInputIndicator />
+    </>
+  );
+  await using screen = await render(view("thread-a"));
+  using _timers = fakeTimers();
+  await act(() => mocks.voice.start());
+  await screen.rerender(view("thread-b"));
+  expect(screen.getByText(time, { exact: true }).query()).not.toBeNull();
+});
+
+it.each([
+  ["inference failed", () => new Error("inference failed")],
+  [
+    "the environment explained why",
+    () => new VoiceTranscriptionError({ code: "transcription-failed", message: "Rate limited" }),
+  ],
+])("offers to transcribe the kept recording again when %s", async (_name, failure) => {
+  setup({ destination: "env-a" });
+  mocks.transcripts = [failure()];
+  const view = (ownerKey: string) => (
+    <>
+      <Probe ownerKey={ownerKey} persistent />
+      <GlobalVoiceInputIndicator />
+    </>
+  );
+  await using screen = await render(view("thread-a"));
+  await act(() => mocks.voice.start());
+  await screen.rerender(view("thread-b"));
+  await screen.getByRole("button", { name: "Finish voice input" }).click();
+  await screen.getByRole("button", { name: "Retry transcription" }).click();
+  await vi.waitFor(() => expect(mocks.storedDraft).toBe("dictated"));
+  expect(mocks.microphoneRequests).toEqual(["env-a"]);
 });
 
 it("reports a refused transcript and drops the send queued behind it", async () => {
@@ -1130,4 +1289,38 @@ it("stays quiet when the person cancels the recording", async () => {
   await act(() => mocks.voice.cancel());
   expect(mocks.voice.state.phase).toBe("idle");
   expect(toastManager.add).not.toHaveBeenCalled();
+});
+
+it("cancels a persistent recording immediately on owner switch when the stored draft is gone", async () => {
+  setup({ destination: "env-a" });
+  await using screen = await render(<Probe ownerKey="thread-a" persistent />);
+  await act(() => mocks.voice.start());
+  expect(mocks.voice.state.phase).toBe("recording");
+  mocks.storedDraft = null;
+  await screen.rerender(<Probe ownerKey="thread-b" persistent />);
+  await vi.waitFor(() => expect(mocks.voice.state.phase).toBe("idle"));
+  expect(mocks.transcribeCalls).toEqual([]);
+});
+
+it.each([
+  ["finishes a cloud recording before the provider would refuse its upload", true],
+  ["leaves a local recording running", false],
+])("%s", async (_name, cloud) => {
+  setup({ destination: "env-a" });
+  if (cloud) {
+    mocks.cloudVoiceCapable.add("env-a");
+    chooseAudioDestination({
+      kind: "cloud",
+      provider: "openai",
+      environmentId: EnvironmentId.make("env-a"),
+    });
+  }
+  await using _screen = await render(<Probe />);
+  using _timers = fakeTimers();
+  await act(() => mocks.voice.start());
+  await act(() => vi.advanceTimersByTimeAsync(12 * 60_000));
+  expect(mocks.voice.state.phase).toBe("recording");
+  await act(() => vi.advanceTimersByTimeAsync(2 * 60_000));
+  expect(mocks.transcribeCalls).toEqual(cloud ? ["openai via env-a"] : []);
+  expect(mocks.committed).toHaveBeenCalledTimes(cloud ? 1 : 0);
 });

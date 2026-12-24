@@ -1286,6 +1286,24 @@ const make = Effect.gen(function* () {
       keepBranchIn.has(repositoryPath) || input.deleteBranchIn?.has(repositoryPath) === false
         ? undefined
         : input.deleteBranch;
+    const holders = checkouts.map((checkout) => checkout.worktreePath);
+    const holds = (holder: string, target: string) =>
+      holder !== target && isWithinRoot(path, target, holder);
+    // `git restore` makes a folder for a gitlink whose checkout an earlier pass removed, and
+    // deleting files written there leaves one too. Git no longer knows it as a worktree.
+    const isEmptied = Effect.fnUntraced(function* ({ worktreePath }: TaskFolderCheckout) {
+      // Before layout, an empty folder can be one a concurrent `git worktree add` just claimed.
+      if (!laidOut || !holders.some((holder) => holds(holder, worktreePath))) return false;
+      if (Option.isSome(yield* fileSystem.readLink(worktreePath).pipe(Effect.option))) return false;
+      const names = yield* fileSystem.readDirectory(worktreePath).pipe(Effect.option);
+      if (Option.isNone(names) || names.value.length > 0) return false;
+      // A folder above it may have become a link that leads elsewhere.
+      return yield* Effect.zipWith(
+        fileSystem.realPath(worktreePath),
+        fileSystem.realPath(taskFolder.root),
+        (target, root) => isWithinRoot(path, target, root),
+      ).pipe(Effect.orElseSucceed(() => false));
+    });
     let work: { readonly path: string; readonly reason: string } | null = null;
     const findWork = Effect.gen(function* () {
       if (input.keepLocalWork !== true) return;
@@ -1333,7 +1351,7 @@ const make = Effect.gen(function* () {
       const allGo = Effect.gen(function* () {
         if (input.checkUnused) yield* input.checkUnused;
         for (const checkout of checkouts) {
-          if (!(yield* exists(checkout.worktreePath))) continue;
+          if (!(yield* exists(checkout.worktreePath)) || (yield* isEmptied(checkout))) continue;
           if ((yield* inspect(checkout, "teardown")).keep !== null) return false;
         }
         return true;
@@ -1360,7 +1378,13 @@ const make = Effect.gen(function* () {
     // Teardown can take minutes. A thread may have joined before Git gets its turn.
     if (input.checkUnused) yield* input.checkUnused;
     const removeOne = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
-      if (!(yield* exists(checkout.worktreePath))) {
+      const gone =
+        !(yield* exists(checkout.worktreePath)) ||
+        ((yield* isEmptied(checkout)) &&
+          (yield* removeEmptyDirectory(checkout.worktreePath).pipe(
+            Effect.orElseSucceed(() => false),
+          )));
+      if (gone) {
         // Before layout, a missing checkout is one Git never made. A prune then could delete a
         // concurrent `git worktree add`'s folder before Git locks it.
         if (laidOut) {
@@ -1391,12 +1415,6 @@ const make = Effect.gen(function* () {
         ),
       );
     });
-    const holders = [
-      ...taskFolder.repositories.map((repository) => repository.worktreePath),
-      ...(taskFolder.projectIsWorktree ? [taskFolder.projectPath] : []),
-    ];
-    const holds = (holder: string, target: string) =>
-      holder !== target && isWithinRoot(path, target, holder);
     const forgetWithin = Effect.fnUntraced(function* (worktreePath: string) {
       remaining = remaining.filter(
         (entry) => !isWithinRoot(path, entry.worktreePath, worktreePath),

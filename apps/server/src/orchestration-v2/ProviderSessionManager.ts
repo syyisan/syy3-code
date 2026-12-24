@@ -113,6 +113,11 @@ type ProviderRetryItem = ProviderErrorItem & {
   readonly providerThreadId: ProviderThreadId;
   readonly retry: NonNullable<ProviderErrorItem["retry"]>;
 };
+/**
+ * Drivers whose background compaction sends model-facing text that has not passed the evals yet.
+ * They compact as if the setting were off; remove a driver here once its evals pass.
+ */
+const BACKGROUND_COMPACTION_AWAITING_EVALS: ReadonlySet<string> = new Set(["opencode", "pi"]);
 /** Suggestions outlive their sessions, so keep only the most recently updated threads. */
 const MAX_PROMPT_SUGGESTIONS = 256;
 const WORKING_RUN_STATUSES: ReadonlyArray<OrchestrationV2Run["status"]> = [
@@ -374,6 +379,9 @@ interface LiveSessionEntry {
   readonly eventSubscribers: Ref.Ref<
     ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
   >;
+  readonly preparingCompactions: Ref.Ref<number>;
+  /** Native ids of prepared copies not yet applied or discarded. */
+  readonly readyCompactions: Ref.Ref<ReadonlySet<string>>;
   readonly requestEventPermit: Semaphore.Semaphore;
   readonly scope: Scope.Closeable;
   /** Increases with every open, so a late release can tell a replacement took its session id. */
@@ -545,6 +553,13 @@ export const layerWithOptions = (
         ? Effect.succeed(false)
         : serverSettings.value.getSettings.pipe(
             Effect.map((settings) => settings.promptSuggestionsEnabled),
+            Effect.orElseSucceed(() => false),
+          );
+      // Labs flag, read live: Codex picks it up when a thread loads, the others at once.
+      const backgroundCompactionEnabled = Option.isNone(serverSettings)
+        ? Effect.succeed(false)
+        : serverSettings.value.getSettings.pipe(
+            Effect.map((settings) => settings.backgroundCompactionEnabled),
             Effect.orElseSucceed(() => false),
           );
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
@@ -1931,6 +1946,9 @@ export const layerWithOptions = (
           const hasPendingWork =
             hasPendingRuntimeWork ||
             hasListeningAgentServer ||
+            // Releasing the session drops its background copies, while preparing and once ready.
+            (yield* Ref.get(entry.preparingCompactions)) > 0 ||
+            (yield* Ref.get(entry.readyCompactions)).size > 0 ||
             // Closing now would skip the archive of a child whose parent has not taken its result.
             Option.isSome(
               yield* Effect.findFirst(entry.idleThreadUnloads.values(), ({ threadId }) =>
@@ -2908,8 +2926,24 @@ export const layerWithOptions = (
         eventSubscribers: Ref.Ref<
           ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
         >,
+        preparingCompactions: LiveSessionEntry["preparingCompactions"],
+        readyCompactions: LiveSessionEntry["readyCompactions"],
       ): ProviderAdapter.ProviderAdapterV2SessionRuntime => {
         const providerSessionId = runtime.providerSessionId;
+        const { prepareCompaction: adapterPrepareCompaction, ...undecorated } = runtime;
+        const prepareCompaction = BACKGROUND_COMPACTION_AWAITING_EVALS.has(runtime.driver)
+          ? undefined
+          : adapterPrepareCompaction;
+        const applyPreparedCompaction = runtime.applyPreparedCompaction;
+        const discardPreparedCompaction = runtime.discardPreparedCompaction;
+        const releaseReadyCompaction = (
+          prepared: ProviderAdapter.ProviderAdapterV2PreparedCompaction,
+        ) =>
+          Ref.update(readyCompactions, (ready) => {
+            const next = new Set(ready);
+            next.delete(prepared.nativeThreadId);
+            return next;
+          });
         const subscribeEvents = makeEventSubscription(eventSubscribers);
         // A start, continuation or compaction keeps the session busy until its turn.terminal.
         const busyTurn = <E>(
@@ -2991,7 +3025,7 @@ export const layerWithOptions = (
             ),
           );
         return {
-          ...runtime,
+          ...undecorated,
           // Pi replaces its session snapshot as metadata changes.
           get providerSession() {
             return runtime.providerSession;
@@ -3134,6 +3168,42 @@ export const layerWithOptions = (
             : {
                 compactThread: (input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
                   busyTurn(input, () => runtime.compactThread!(input)),
+              }),
+          ...(prepareCompaction === undefined
+            ? {}
+            : {
+                prepareCompaction: (input) =>
+                  Effect.acquireUseRelease(
+                    Ref.update(preparingCompactions, (count) => count + 1),
+                    () =>
+                      prepareCompaction(input).pipe(
+                        // Only an applied or discarded copy says it is done. Pi's extension takes its copy unseen.
+                        Effect.tap((prepared) =>
+                          prepared === null || applyPreparedCompaction === undefined
+                            ? Effect.void
+                            : Ref.update(readyCompactions, (ready) =>
+                                new Set(ready).add(prepared.nativeThreadId),
+                              ),
+                        ),
+                      ),
+                    () => Ref.update(preparingCompactions, (count) => count - 1),
+                  ),
+              }),
+          ...(applyPreparedCompaction === undefined
+            ? {}
+            : {
+                applyPreparedCompaction: (input) =>
+                  applyPreparedCompaction(input).pipe(
+                    Effect.ensuring(releaseReadyCompaction(input.prepared)),
+                  ),
+              }),
+          ...(discardPreparedCompaction === undefined
+            ? {}
+            : {
+                discardPreparedCompaction: (prepared) =>
+                  discardPreparedCompaction(prepared).pipe(
+                    Effect.ensuring(releaseReadyCompaction(prepared)),
+                  ),
               }),
           steerTurn: (input) =>
             observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
@@ -3773,6 +3843,9 @@ export const layerWithOptions = (
                     modelSelection: input.modelSelection,
                     runtimePolicy: input.runtimePolicy,
                     promptSuggestions: promptSuggestionsEnabled,
+                    backgroundCompaction: BACKGROUND_COMPACTION_AWAITING_EVALS.has(adapter.driver)
+                      ? Effect.succeed(false)
+                      : backgroundCompactionEnabled,
                     ...(input.resumeFromSession === undefined
                       ? {}
                       : { resumeFromSession: input.resumeFromSession }),
@@ -3817,7 +3890,14 @@ export const layerWithOptions = (
               const eventSubscribers = yield* Ref.make<
                 ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
               >(new Map());
-              const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
+              const preparingCompactions = yield* Ref.make(0);
+              const readyCompactions = yield* Ref.make<ReadonlySet<string>>(new Set());
+              const exposedRuntime = decorateRuntime(
+                runtime,
+                eventSubscribers,
+                preparingCompactions,
+                readyCompactions,
+              );
               const entry: LiveSessionEntry = {
                 openedCwd: cwd,
                 openedRuntimeMode: input.runtimePolicy.runtimeMode,
@@ -3835,6 +3915,8 @@ export const layerWithOptions = (
                 runtime,
                 exposedRuntime,
                 eventSubscribers,
+                preparingCompactions,
+                readyCompactions,
                 requestEventPermit: yield* Semaphore.make(1),
                 scope: sessionScope,
                 openGeneration: yield* Ref.updateAndGet(openGenerations, (last) => last + 1),

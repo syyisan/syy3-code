@@ -27,6 +27,7 @@ import * as McpSessionRegistryTestkit from "../../mcp/McpSessionRegistry.testkit
 import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
+import * as BackgroundCompactionService from "../BackgroundCompactionService.ts";
 import * as CheckpointCaptureService from "../CheckpointCaptureService.ts";
 import * as CheckpointService from "../CheckpointService.ts";
 import { layerCheckpointRefs } from "./CheckpointRefsTestkit.ts";
@@ -477,6 +478,7 @@ export function layerWithRegistry<Error>(
   const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        BackgroundCompactionService.layer,
         layerContextHandoffServiceProvided,
         layerEventSinkProvided,
         IdAllocator.layer,

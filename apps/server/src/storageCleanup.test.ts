@@ -2122,7 +2122,8 @@ it.live.each([
 const mergedTaskFolderWithNestedCheckout = (
   unregisteredGitlinkFiles: boolean,
   withTeardown?: "gitlink" | "ignored checkout",
-  deleteWhileEdited = false,
+  deleteWhileEdited?: "restore the file" | "restore everything" | "delete files left inside",
+  lateNestedFile = false,
 ) =>
   runCleanupTest(
     Effect.gen(function* () {
@@ -2182,7 +2183,7 @@ if (operation === "create") {
   execFileSync("git", ["-C", "nested", "worktree", "add", "-b", branch, nested, "main"]);
   writeFileSync("task-cache", "");
 } else {
-  statSync(join(nested, requiredFile));
+  if (requiredFile) statSync(join(nested, requiredFile));
   unlinkSync("task-cache");
 }`,
         );
@@ -2191,7 +2192,7 @@ if (operation === "create") {
           JSON.stringify({
             worktreeLayout: {
               create: "node layout.cjs create",
-              remove: `node layout.cjs remove ${ignoredNestedCheckout ? "task-cache" : "tracked.txt"}`,
+              remove: `node layout.cjs remove ${deleteWhileEdited ? "" : ignoredNestedCheckout ? "task-cache" : "tracked.txt"}`,
             },
           }),
         );
@@ -2235,9 +2236,25 @@ if (operation === "create") {
         expect(yield* fs.readFileString(`${projectCheckout}/tracked.txt`)).toBe("uncommitted\n");
         expect(yield* fs.exists(`${projectCheckout}/nested`)).toBe(false);
 
-        yield* command(projectCheckout, ["restore", "tracked.txt"]);
+        const nested = `${projectCheckout}/nested`;
+        if (deleteWhileEdited === "delete files left inside") {
+          yield* fs.makeDirectory(nested);
+          yield* fs.writeFileString(`${nested}/late.txt`, "local\n");
+          yield* command(projectCheckout, ["restore", "tracked.txt"]);
+          yield* service.runNow;
+          expect(yield* fs.readFileString(`${nested}/late.txt`)).toBe("local\n");
+          yield* fs.remove(`${nested}/late.txt`);
+        } else {
+          yield* command(projectCheckout, [
+            "restore",
+            deleteWhileEdited === "restore everything" ? "." : "tracked.txt",
+          ]);
+        }
+        expect(yield* fs.exists(nested)).toBe(deleteWhileEdited !== "restore the file");
+        if (withTeardown) expect(yield* fs.exists(`${repo}/task-cache`)).toBe(true);
         yield* service.runNow;
         expect(yield* fs.exists(root)).toBe(false);
+        expect(yield* fs.exists(`${repo}/task-cache`)).toBe(false);
         return;
       }
       yield* fs.writeFileString(`${projectCheckout}/tracked.txt`, "shipped\n");
@@ -2258,7 +2275,27 @@ if (operation === "create") {
           updatedAt: "2026-06-08T12:00:00.000Z",
         } as GitManager.GitBranchPullRequest,
       });
-      setTaskFolders(taskFolders);
+      // Written where the removed checkout was, which git status does not look into.
+      const late = `${projectCheckout}/nested/late.txt`;
+      const writeLate = fs
+        .makeDirectory(`${projectCheckout}/nested`)
+        .pipe(Effect.andThen(fs.writeFileString(late, "local\n")), Effect.orDie);
+      setTaskFolders(
+        lateNestedFile
+          ? {
+              ...taskFolders,
+              remove: (input) =>
+                taskFolders.remove({
+                  ...input,
+                  inspect: (checkout, phase) =>
+                    (phase === "remove" && checkout.worktreePath === projectCheckout
+                      ? writeLate
+                      : Effect.void
+                    ).pipe(Effect.andThen(input.inspect!(checkout, phase))),
+                }),
+            }
+          : taskFolders,
+      );
       setThreads([
         shell({
           branch: "task",
@@ -2273,6 +2310,10 @@ if (operation === "create") {
       const report = yield* service.runNow;
 
       if (withTeardown) expect(yield* fs.exists(`${repo}/task-cache`)).toBe(false);
+      if (lateNestedFile) {
+        expect(yield* fs.readFileString(late)).toBe("local\n");
+        return;
+      }
       if (unregisteredGitlinkFiles) {
         expect(report.entries.find((entry) => entry.path === root)).toMatchObject({
           outcome: "kept",
@@ -2332,8 +2373,17 @@ it.live.each(["with", "without"])(
     ),
 );
 
-it.live("finishes deleting a task folder after edits in the outer checkout are reverted", () =>
-  mergedTaskFolderWithNestedCheckout(false, undefined, true),
+it.live.each(["restore the file", "restore everything", "delete files left inside"] as const)(
+  "finishes deleting a task folder after edits in the outer checkout are reverted: %s",
+  (how) => mergedTaskFolderWithNestedCheckout(false, undefined, how),
+);
+
+it.live("runs the layout teardown once the emptied place of a nested checkout is left", () =>
+  mergedTaskFolderWithNestedCheckout(false, "gitlink", "restore everything"),
+);
+
+it.live("keeps files written into a nested checkout's folder after its removal", () =>
+  mergedTaskFolderWithNestedCheckout(false, undefined, undefined, true),
 );
 
 it.live("removes clean submodules recursively, including deinitialized repositories", () =>

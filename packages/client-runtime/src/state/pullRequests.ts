@@ -32,6 +32,7 @@ import {
   PullRequestSummary,
   type VcsStatusResult,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -906,6 +907,12 @@ export function createPullRequestEnvironmentAtoms<R, E>(
     mode: "serial",
     key: ({ environmentId }: { readonly environmentId: string }) => environmentId,
   } as const;
+  const activityAnsweredAtAtoms = Atom.family((_key: string) =>
+    Atom.make(0).pipe(Atom.setIdleTTL(5 * 60_000)),
+  );
+  const activityAnsweredAt = normalizePullRequestQuery((target) =>
+    activityAnsweredAtAtoms(JSON.stringify(target)),
+  );
   const activity = writableQueryFamily(
     createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:pull-requests:activity",
@@ -914,7 +921,27 @@ export function createPullRequestEnvironmentAtoms<R, E>(
       execute: (input) => routedRequest(WS_METHODS.pullRequestsActivity, input),
       staleTimeMs: 60_000,
       refreshTrigger: ({ environmentId }) => refreshes({ environmentId, input: {} }),
+      onAnswer: (target, _activity, registry) =>
+        Effect.map(Clock.currentTimeMillis, (at) => registry.set(activityAnsweredAt(target), at)),
     }),
+  );
+  const activityHostReads = Atom.family((source: ReturnType<typeof activity>) =>
+    Atom.family((answeredAt: ReturnType<typeof activityAnsweredAt>) =>
+      Atom.make((get): AsyncResult.AsyncResult<null> => {
+        const result = get(source);
+        const timestamp = get(answeredAt);
+        return result._tag === "Success" && !result.waiting && timestamp > 0
+          ? AsyncResult.success(null, { timestamp })
+          : AsyncResult.initial(result.waiting);
+      }).pipe(Atom.setIdleTTL(5 * 60_000)),
+    ),
+  );
+  /**
+   * When the host last answered `activity`. The query itself dates a cached value that it repeats
+   * while disconnected as new.
+   */
+  const activityHostRead = normalizePullRequestQuery((target) =>
+    activityHostReads(activity(target))(activityAnsweredAt(target)),
   );
   const detailAnswerAtoms = Atom.family((_key: string) =>
     Atom.make<{ readonly value: PullRequestDetail; readonly version: number } | null>(null).pipe(
@@ -1333,6 +1360,7 @@ export function createPullRequestEnvironmentAtoms<R, E>(
     previewCard,
     checks,
     activity,
+    activityHostRead,
     threadComments: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:pull-requests:thread-comments",
       tag: WS_METHODS.pullRequestsThreadComments,

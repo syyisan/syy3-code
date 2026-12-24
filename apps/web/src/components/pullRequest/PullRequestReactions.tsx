@@ -6,12 +6,14 @@ import type {
   PullRequestRef,
 } from "@t3tools/contracts";
 import { msg, useGT, useLocale, useMessages } from "gt-react";
+import type { AsyncResult, Atom } from "effect/reactivity";
 import { SmilePlusIcon } from "lucide-react";
 import { useState } from "react";
 
 import { m } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import { pullRequestEnvironment } from "~/state/pullRequests";
+import { useEnvironmentQuerySelector } from "~/state/query";
 
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { toastManager } from "../ui/toast";
@@ -24,6 +26,7 @@ import {
   pullRequestReactionName,
   pullRequestReactionTooltip,
   retainPendingPullRequestReactions,
+  settledReadAt,
   togglePullRequestReaction,
 } from "@t3tools/client-runtime/pull-request-reactions";
 
@@ -35,11 +38,17 @@ export function ReactionBar({
   reactions,
   canReact,
   onReact,
+  hostRead,
   className,
 }: {
   readonly reactions: ReadonlyArray<PullRequestReaction>;
   readonly canReact: boolean;
   readonly onReact: (content: PullRequestReactionContent, reacted: boolean) => Promise<boolean>;
+  /**
+   * Dates the host reads of the query `reactions` came from, which `onReact` refreshes. Null when no
+   * refresh updates them. A query with persistence repeats cached values, so it cannot serve itself.
+   */
+  readonly hostRead: Atom.Atom<AsyncResult.AsyncResult<unknown, unknown>> | null;
   readonly className?: string | undefined;
 }) {
   const gt = useGT();
@@ -47,7 +56,9 @@ export function ReactionBar({
   const locale = useLocale();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pending, setPending] = useState(EMPTY_PENDING_REACTIONS);
-  const values = retainPendingPullRequestReactions(reactions, pending);
+  // A read that changes nothing keeps `reactions` as is, so only its time tells that it happened.
+  const readAt = useEnvironmentQuerySelector(pending.size > 0 ? hostRead : null, settledReadAt);
+  const values = retainPendingPullRequestReactions(reactions, pending, readAt);
   if (values.size !== pending.size) setPending(values);
   const shown = applyPendingPullRequestReactions(reactions, values);
 
@@ -144,6 +155,7 @@ export function PullRequestReactionBar({
   reactions,
   canReact,
   subjectId,
+  inActivity = true,
   environmentId,
   reference,
   onRefresh,
@@ -153,6 +165,8 @@ export function PullRequestReactionBar({
   readonly canReact: boolean;
   /** Omit to react to the pull request description. */
   readonly subjectId?: string | undefined;
+  /** False for a comment loaded on its own, which refreshing the activity does not update. */
+  readonly inActivity?: boolean;
   readonly environmentId: EnvironmentId;
   readonly reference: PullRequestRef;
   readonly onRefresh: () => void;
@@ -166,6 +180,11 @@ export function PullRequestReactionBar({
       reactions={reactions}
       canReact={canReact}
       className={className}
+      hostRead={
+        inActivity
+          ? pullRequestEnvironment.activityHostRead({ environmentId, input: reference })
+          : null
+      }
       onReact={async (content, reacted) => {
         const result = await setReaction({
           environmentId,

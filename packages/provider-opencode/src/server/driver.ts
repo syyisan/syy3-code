@@ -397,6 +397,15 @@ export const OpenCodeDriver: ProviderDriver<
       environment: processEnv,
       prepareEnvironment: gateway.forProcess,
       environmentKey: gateway.processKey,
+      // Read at spawn, including after idle expiry. A shared server keeps its
+      // setting until it exits so a toggle cannot interrupt another thread.
+      disableBackgroundCompaction: Effect.gen(function* () {
+        const runtime = yield* runtimeProbe.lastSuccess;
+        if (Option.isNone(runtime) || compareSemverVersions(runtime.value.version, "2.3.1") < 0) {
+          return false;
+        }
+        return !(yield* host.settings.get).backgroundCompactionEnabled;
+      }).pipe(Effect.orElseSucceed(() => true)),
     }).pipe(
       Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),
       Effect.provideService(

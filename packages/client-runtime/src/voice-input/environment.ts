@@ -1,4 +1,4 @@
-import { encodeSpeechPcmRequest } from "@t3tools/shared/speech";
+import { encodeSpeechPcmRequest, speechPcmDurationMs } from "@t3tools/shared/speech";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -140,7 +140,8 @@ export const transcribeCloudPcm = (
     prepared,
     method: "POST",
     canSend,
-    timeoutMs: 130_000,
+    // The environment allows two minutes plus the recording's length, after receiving the upload.
+    timeoutMs: 130_000 + 2 * speechPcmDurationMs(pcm.byteLength),
     path: (urls) => urls.transcribeCloud({ params: { provider }, query }),
     run: ({ client, headers }) =>
       client.transcribeCloud({

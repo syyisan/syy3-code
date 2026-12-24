@@ -13,7 +13,11 @@ import {
   type SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
-import { cloudSpeechLanguages, effectiveSpeechLanguage } from "@t3tools/shared/speech";
+import {
+  cloudSpeechLanguages,
+  effectiveSpeechLanguage,
+  speechPcmDurationMs,
+} from "@t3tools/shared/speech";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -34,6 +38,7 @@ const endpoints = {
 };
 const OPENROUTER_CATALOG_URL =
   "https://openrouter.ai/api/v1/models?output_modalities=transcription&zdr=true";
+const CLOUD_REQUEST_BASE_TIMEOUT_MS = 2 * 60_000;
 const isApiKey = Schema.is(CloudSpeechApiKey);
 const isModelId = Schema.is(CloudSpeechModelId);
 const sameCredential = Schema.toEquivalence(SettingsSecretValue);
@@ -248,10 +253,11 @@ export const layer = Layer.effect(
             : corrected
         ).trim();
       },
-      (effect, provider) =>
+      (effect, provider, pcm) =>
         effect.pipe(
           Effect.timeoutOrElse({
-            duration: "2 minutes",
+            // A long recording takes longer to upload and transcribe; timing out loses the paid work.
+            duration: CLOUD_REQUEST_BASE_TIMEOUT_MS + speechPcmDurationMs(pcm.byteLength),
             orElse: () => Effect.fail(new CloudSpeechError({ provider, reason: "unavailable" })),
           }),
         ),

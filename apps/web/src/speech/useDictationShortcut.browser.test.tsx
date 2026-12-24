@@ -1,8 +1,9 @@
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
-import { createRef, type RefObject } from "react";
+import { createRef, useRef, useState, type RefObject } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
-import { render } from "../../test/render";
+import { act, render } from "../../test/render";
+import { ComposerStashMenu } from "../components/chat/ComposerStashMenu";
 import { useDictationShortcut, type DictationKeyHandlers } from "./useDictationShortcut";
 import { useDictationSubmissionShortcut } from "./useDictationSubmissionShortcut";
 
@@ -50,11 +51,13 @@ const press = (repeat = false) =>
 
 function actions(available: boolean, mode: typeof settings.mode = "hold") {
   settings.mode = mode;
+  const stop = vi.fn(async () => {});
   return {
     available,
     state: { phase: "idle" as const, error: null, errorAction: null },
     start: vi.fn(async () => {}),
-    stop: vi.fn(async () => {}),
+    stop,
+    bindRecording: () => ({ stop, cancel: () => {} }),
     cancel: vi.fn(),
   };
 }
@@ -78,6 +81,30 @@ it("stops on a new press when the OS omitted keyup, but ignores autorepeat", asy
   expect(speech.stop).not.toHaveBeenCalled();
   press();
   expect(speech.stop).toHaveBeenCalledOnce();
+});
+
+it("stops the draft that started a hold when the chord is released after its editor unmounts", async () => {
+  const speech = actions(true);
+  const bound = { stop: vi.fn(async () => {}), cancel: vi.fn() };
+  speech.bindRecording = () => bound;
+  await using screen = await render(<Probe speech={speech} />);
+  press();
+  await screen.unmount();
+  window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyD" }));
+  await speech.start.mock.results[0]?.value;
+  expect(bound.stop).toHaveBeenCalledOnce();
+  expect(speech.stop).not.toHaveBeenCalled();
+});
+
+it("cancels the draft that started a hold on Escape after another editor replaced it", async () => {
+  const speech = actions(true);
+  const bound = { stop: vi.fn(async () => {}), cancel: vi.fn() };
+  speech.bindRecording = () => bound;
+  await using screen = await render(<Probe key="first" speech={speech} />);
+  press();
+  await screen.rerender(<Probe key="second" speech={actions(true)} />);
+  window.dispatchEvent(escape());
+  expect(bound.cancel).toHaveBeenCalledOnce();
 });
 
 it("finishes a released hold after startup even if the chord was pressed again while preparing", async () => {
@@ -237,6 +264,91 @@ it("cancels the recording on Escape outside other shown dictation editors", asyn
     control.dispatchEvent(escape());
   }
   expect(speech.cancel).toHaveBeenCalledTimes(2);
+});
+
+function StashComposer({ speech }: { speech: ShortcutInput["speech"] }) {
+  const formRef = useRef<HTMLFormElement>(null);
+  const [open, setOpen] = useState(true);
+  return (
+    <>
+      <Probe speech={speech} />
+      <button type="button">Thread row</button>
+      <form ref={formRef}>
+        <textarea aria-label="Composer" />
+        <button type="button">Stop voice input</button>
+      </form>
+      {open && (
+        <ComposerStashMenu
+          composerFormRef={formRef}
+          entries={[]}
+          stashShortcutLabel={null}
+          onClose={() => setOpen(false)}
+          onRestore={() => {}}
+          onDelete={() => {}}
+        />
+      )}
+    </>
+  );
+}
+
+it.each([
+  ["textbox", "Composer"],
+  ["button", "Stop voice input"],
+] as const)(
+  "closes the open stash drawer on Escape from the %s %s before cancelling dictation",
+  async (role, name) => {
+    const speech = recording();
+    await using screen = await render(<StashComposer speech={speech} />);
+    const control = screen.getByRole(role, { name }).element() as HTMLElement;
+    await act(async () => control.focus());
+    await userEvent.keyboard("{Escape}");
+    await expect
+      .element(screen.getByRole("list", { name: "Stashed prompts" }))
+      .not.toBeInTheDocument();
+    expect(speech.cancel).not.toHaveBeenCalled();
+    await act(async () => control.focus());
+    await userEvent.keyboard("{Escape}");
+    expect(speech.cancel).toHaveBeenCalledOnce();
+  },
+);
+
+it("cancels dictation on Escape from a control the open stash drawer does not serve", async () => {
+  const speech = recording();
+  await using screen = await render(<StashComposer speech={speech} />);
+  const row = screen.getByRole("button", { name: "Thread row" }).element() as HTMLElement;
+  await act(async () => row.focus());
+  await userEvent.keyboard("{Escape}");
+  expect(speech.cancel).toHaveBeenCalledOnce();
+  await expect.element(screen.getByRole("list", { name: "Stashed prompts" })).toBeInTheDocument();
+});
+
+it("leaves Escape to an open find bar unless the terminal has focus outside it", async () => {
+  const speech = recording();
+  await using screen = await render(
+    <>
+      <Probe speech={speech} />
+      <div data-thread-find-bar>
+        <input aria-label="Find in thread" />
+      </div>
+      <input aria-label="Thread row" />
+      <div data-terminal-owner="drawer">
+        <textarea aria-label="Terminal" />
+        <div role="search">
+          <input aria-label="Find in terminal" />
+        </div>
+      </div>
+    </>,
+  );
+  for (const [name, cancels] of [
+    ["Thread row", 0],
+    ["Terminal", 1],
+    ["Find in terminal", 1],
+  ] as const) {
+    const control = screen.getByLabelText(name).element() as HTMLElement;
+    control.focus();
+    control.dispatchEvent(escape());
+    expect(speech.cancel).toHaveBeenCalledTimes(cancels);
+  }
 });
 
 it.each([

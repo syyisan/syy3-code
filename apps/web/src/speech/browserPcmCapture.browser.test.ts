@@ -13,7 +13,6 @@ it("records from the chosen microphone, cancels an unanswered prompt, and stops 
     {
       getMicrophoneId: async () => "blue-yeti",
       onLevel: vi.fn(),
-      onDurationLimit: vi.fn(),
       onError: vi.fn(),
     },
     async () => ({ locale: "en", transcribe: async () => "" }),
@@ -118,14 +117,14 @@ async function recordingMicrophone(
   );
   const onError = vi.fn();
   const capture = createBrowserPcmCapture(
-    { getMicrophoneId: async () => "default", onLevel: vi.fn(), onDurationLimit: vi.fn(), onError },
+    { getMicrophoneId: async () => "default", onLevel: vi.fn(), onError },
     async () => ({ locale: "en", transcribe: async () => "" }),
   );
   const abort = new AbortController();
   resources.use(fakeTimers());
   await capture.transcriber.prepare({ signal: abort.signal });
   await capture.recorder.prepareToRecordAsync(abort.signal);
-  capture.recorder.record({ forDuration: 300 });
+  capture.recorder.record();
   resources.defer(() => capture.cancelRecording());
   return {
     track,

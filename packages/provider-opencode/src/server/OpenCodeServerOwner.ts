@@ -39,7 +39,7 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
   readonly binaryPath: string;
   readonly directory: string;
   readonly serverPassword?: string;
-  readonly environment?: NodeJS.ProcessEnv;
+  readonly environment?: NodeJS.ProcessEnv | Effect.Effect<NodeJS.ProcessEnv>;
   readonly prepareEnvironment?: PrepareEnvironment;
   /** When this changes, an idle server is replaced so new sessions see the new environment. */
   readonly environmentKey?: Effect.Effect<string>;
@@ -117,10 +117,13 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
     const started = yield* Effect.exit(
       restore(
         Effect.gen(function* () {
+          const base = Effect.isEffect(input.environment)
+            ? yield* input.environment
+            : input.environment;
           const environment =
             input.prepareEnvironment === undefined
-              ? input.environment
-              : yield* input.prepareEnvironment(input.environment ?? process.env);
+              ? base
+              : yield* input.prepareEnvironment(base ?? process.env);
           return yield* runtime.startOpenCodeServerProcess({
             binaryPath: input.binaryPath,
             directory: input.directory,

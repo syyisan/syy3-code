@@ -1025,7 +1025,6 @@
   "9994f83bb646b63a": "Resposta inválida do stream de fala.",
   "3a4c2fefeedda58e": "A conexão de voz foi encerrada. Grave novamente.",
   "225377109c2176bf": "Não foi possível conectar à transcrição ao vivo.",
-  "d4d76679622159b1": "As gravações de voz são limitadas a cinco minutos.",
   "c89f26f6281ae8e3": "Não foi possível enviar o áudio do microfone.",
   "a632405c369fa0cb": "Não foi possível concluir a transcrição ao vivo.",
   "4236c0d288853bf7": "Falha ao compactar o contexto",
@@ -4163,47 +4162,6 @@
   "9f53a68da14181e5": "Não foi possível carregar o trabalho. Clique para tentar novamente.",
   "2e5c8e3a72fe169b": "Carregando o histórico de trabalho",
   "70267e0b78c1df51": "Envie uma mensagem para iniciar a conversa.",
-  "fcb06624d70ce0f1": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    {
-      "i": 3,
-      "t": "ArrowRightIcon"
-    },
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " tokens"
-  ],
-  "2f41c67ef702413b": [
-    "Contexto compactado de ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    {
-      "i": 2,
-      "t": "ArrowRightIcon"
-    },
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " tokens"
-  ],
   "5e304d3afa0b58f1": "Interrompido por um redirecionamento",
   "60a0764e22592973": "Novo modelo",
   "67daabe2b2e6e200": "Novo",
@@ -5349,6 +5307,7 @@
   ],
   "0832a03c4dc5eac4": "Thread criada",
   "50581b0c78ba5b66": "Microfone bloqueado",
+  "7d55ac09b7ef4bb5": "Nenhum microfone encontrado",
   "8aca0bbde1b8c032": "Rascunho indisponível",
   "036e6ffe9fa26742": "Já está gravando",
   "aeaaaf4a9ffbf186": "Entrada de voz indisponível",
@@ -14066,5 +14025,27 @@
   "f505b62311ba6476": "Outros ambientes",
   "e2785467ac011d2a": "Desafixar {label}",
   "d31be69e1822fc92": "Fixar {label}",
-  "d8ce3f7287cadb41": "Localizar no arquivo"
+  "d8ce3f7287cadb41": "Localizar no arquivo",
+  "4fd62ecdaafad38f": "Compactação em segundo plano",
+  "34cd7ecdba15034c": "Contexto compactado",
+  "0ef507551b6c4248": [
+    "(",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    {
+      "t": "ArrowRightIcon",
+      "i": 2
+    },
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " tokens)"
+  ],
+  "372a8f2a46112c87": "Prepara o contexto enquanto o agente trabalha com {providers}. Isso consome mais tokens, mesmo que o contexto preparado nunca seja usado. No {openCode}, as alterações entram em vigor na próxima vez que o {appName} iniciar o servidor. Nos testes com o Codex, as pausas caíram de 7–8 segundos para cerca de 20 ms. O Codex requer compactação remota v2 e aplica as alterações no próximo turno.",
+  "d47e410e79270e13": "beta compactar compactação contexto janela de contexto resumir pausa codex claude opencode tokens uso"
 }
