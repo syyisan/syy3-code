@@ -887,7 +887,7 @@ it.layer(
   // Omarchy puts a plain-script dispatcher first on PATH; it drops its own folder from PATH and execs the next match.
   // Omarchy 4.6.1 moved the dispatchers to ~/.local/state; older sessions keep ~/.local/share.
   for (const base of [".local/share", ".local/state"]) {
-    it.effect.skipIf(!symlinksSupported)(
+    it.effect.skipIf(windowsHost)(
       `sees past Omarchy's account dispatcher in ~/${base}/omarchy to the npm install it runs`,
       () =>
         Effect.gen(function* () {
@@ -3077,7 +3077,7 @@ it.layer(
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true })),
         );
-        const link = NodePath.join(directory, "tool");
+        const link = NodePath.join(directory, windowsHost ? "tool.exe" : "tool");
         const install = (version: string) => {
           const target = NodePath.join(directory, version);
           NodeFS.writeFileSync(target, version, { mode: 0o755 });
