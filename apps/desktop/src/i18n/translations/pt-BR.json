@@ -48,6 +48,9 @@
   "c2d01b5e4dc87bbe": "The {appName} background service is using this data folder (PID {pid}, port {port}). Stop it with `{command}` and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
   "ce2280f16dc2af42": "Another {appName} server (for example `{cli} serve`, or one started over SSH) is using this data folder (PID {pid}, port {port}, version {version}). If a {appName} app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
   "99097397d2d15e8d": "Another {appName} server (for example `{cli} serve`, or one started over SSH) is using this data folder (PID {pid}, port {port}). If a {appName} app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
+  "06873604593555f2": "Desativar o ambiente local?",
+  "ee662ba12a8ac7e4": "O serviço em segundo plano já está em execução, então o {appName} não pode iniciar o próprio servidor. O serviço continua em execução, e você pode se conectar a ele em Configurações → Ambientes.",
+  "046ab57e6df20628": "Desativar e abrir",
   "6574442caf8bfd15": "Configurar Gravação de Tela",
   "a8210440c691b062": "Configurar Acessibilidade",
   "0cbbbd8abd25f9d4": "Configurar Acesso Total ao Disco",
@@ -81,6 +84,10 @@
   "709219ff9ff49a4f": "{origin} quer saber sua localização",
   "8fc0b116123fb50b": "{origin} quer ver textos e imagens copiados para a área de transferência",
   "9f29c5c32fe4f81e": "Permita o {appName} em Ajustes do Sistema › Privacidade e Segurança e reinicie o {appName}.",
+  "874c523f4d71a4a7": "Sair",
+  "5d48de6a0ba779d3": "Permanecer",
+  "174cfbcefc587482": "Sair desta página?",
+  "0ebaafb5b4c8d6df": "As alterações feitas talvez não sejam salvas.",
   "c0f756221736393f": "Pré-visualização · {title}",
   "6994444f4fec4070": "Pré-visualização do navegador",
   "49de6209699eb616": "Chave de acesso sem nome",
@@ -157,9 +164,5 @@
   "a728ef6faa6a1794": "Close app",
   "82ef6eeb5a867994": "Don't ask again (remember this choice)",
   "9c1b20fbc881de5d": "Configuração do desktop",
-  "1b14230874f19eb9": "Imagens",
-  "874c523f4d71a4a7": "Sair",
-  "5d48de6a0ba779d3": "Permanecer",
-  "174cfbcefc587482": "Sair desta página?",
-  "0ebaafb5b4c8d6df": "As alterações feitas talvez não sejam salvas."
+  "1b14230874f19eb9": "Imagens"
 }

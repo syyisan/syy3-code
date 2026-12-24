@@ -62,6 +62,16 @@ downloaded versions after showing you the list and asking once. Your projects,
 threads, and settings under `~/.syy3code/userdata` are kept, along with `service.env`
 under syy3code home. Pass `--yes` from a script.
 
+## Use the desktop app on the same computer
+
+Only one server can use a syy3code home at a time. If the service is already
+running when you open the desktop app, choose **Turn off and open**. This turns off
+**Settings → Environments → Local environment** and leaves the service running.
+
+If your projects don't appear, run `syy3code pair` and add the link in
+**Settings → Environments**. To go back to the app's own server, run
+`syy3code service uninstall`, then turn **Local environment** back on.
+
 ## Local network access
 
 A new service answers only on this machine. Other devices reach it once you choose the local network in `syy3code up` (or run

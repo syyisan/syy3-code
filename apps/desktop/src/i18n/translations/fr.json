@@ -48,6 +48,9 @@
   "c2d01b5e4dc87bbe": "The {appName} background service is using this data folder (PID {pid}, port {port}). Stop it with `{command}` and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
   "ce2280f16dc2af42": "Another {appName} server (for example `{cli} serve`, or one started over SSH) is using this data folder (PID {pid}, port {port}, version {version}). If a {appName} app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
   "99097397d2d15e8d": "Another {appName} server (for example `{cli} serve`, or one started over SSH) is using this data folder (PID {pid}, port {port}). If a {appName} app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
+  "06873604593555f2": "Désactiver l’environnement local ?",
+  "ee662ba12a8ac7e4": "Le service en arrière-plan fonctionne déjà, donc {appName} ne peut pas démarrer son propre serveur. Le service continue de fonctionner et vous pouvez vous y connecter dans Paramètres → Environnements.",
+  "046ab57e6df20628": "Désactiver et ouvrir",
   "6574442caf8bfd15": "Configurer l’enregistrement de l’écran",
   "a8210440c691b062": "Configurer l’accessibilité",
   "0cbbbd8abd25f9d4": "Configurer l’accès complet au disque",
@@ -81,6 +84,10 @@
   "709219ff9ff49a4f": "{origin} souhaite connaître votre position",
   "8fc0b116123fb50b": "{origin} veut voir le texte et les images copiés dans le presse-papiers",
   "9f29c5c32fe4f81e": "Autorisez {appName} dans Réglages Système › Confidentialité et sécurité, puis redémarrez {appName}.",
+  "874c523f4d71a4a7": "Quitter",
+  "5d48de6a0ba779d3": "Rester",
+  "174cfbcefc587482": "Quitter cette page ?",
+  "0ebaafb5b4c8d6df": "Les modifications apportées ne seront peut-être pas enregistrées.",
   "c0f756221736393f": "Aperçu · {title}",
   "6994444f4fec4070": "Aperçu du navigateur",
   "49de6209699eb616": "Clé d’accès sans nom",
@@ -157,9 +164,5 @@
   "a728ef6faa6a1794": "Close app",
   "82ef6eeb5a867994": "Don't ask again (remember this choice)",
   "9c1b20fbc881de5d": "Configuration du bureau",
-  "1b14230874f19eb9": "Images",
-  "874c523f4d71a4a7": "Quitter",
-  "5d48de6a0ba779d3": "Rester",
-  "174cfbcefc587482": "Quitter cette page ?",
-  "0ebaafb5b4c8d6df": "Les modifications apportées ne seront peut-être pas enregistrées."
+  "1b14230874f19eb9": "Images"
 }
