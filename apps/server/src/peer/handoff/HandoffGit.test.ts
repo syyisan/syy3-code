@@ -20,12 +20,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
-import {
-  gitTemplate,
-  pointOriginAt,
-  REMOTE_URL,
-  tryWithoutGit,
-} from "../../vcs/testing/gitFixtures.ts";
+import { gitTemplate, pointOriginAt, REMOTE_URL } from "../../vcs/testing/gitFixtures.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 
 // A thread's git work moves from the laptop's checkout to the box's clone of
@@ -37,13 +32,7 @@ const layer = HandoffGit.layer.pipe(
   Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
 );
 
-const sh = (cwd: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) =>
-  Effect.gen(function* () {
-    const known = env ? null : yield* Effect.sync(() => tryWithoutGit(cwd, args));
-    return known ?? (yield* runGit(cwd, args, env));
-  });
-
-const runGit = (cwd: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) =>
+const sh = (cwd: string, args: ReadonlyArray<string>, env: NodeJS.ProcessEnv = {}) =>
   VcsProcess.VcsProcess.pipe(
     Effect.flatMap((processes) =>
       processes.run({
