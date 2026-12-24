@@ -1655,7 +1655,7 @@ function OpenCommandPaletteDialog(props: {
                 : undefined) ?? [],
             withContext: true,
           });
-          if (contextLink !== null) await copyPromptLink(contextLink);
+          await copyPromptLink(contextLink);
         },
       });
     }
