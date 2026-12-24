@@ -360,6 +360,12 @@ describe("composer attachment files", () => {
     // No route would take this one.
     expect(reason(tunnel, 3 * GIB)).toBe("'disk.img' exceeds the 50 MB attachment limit.");
 
+    // Between two connections the route is unknown, and the last offer stands.
+    const config = {
+      environment: { capabilities: { fileAttachments: { maxUploadBytes: 2 * GIB } } },
+    } as Parameters<typeof environmentFileUploadLimit>[0];
+    expect(reason(environmentFileUploadLimit(config, null), 2 * GIB)).toBeNull();
+
     // An older server offers the usual cap on any route.
     const older = limit(PROVIDER_SEND_TURN_MAX_FILE_BYTES, "http://127.0.0.1:3773/");
     expect(reason(older, GIB)).toBe("'disk.img' exceeds the 50 MB attachment limit.");

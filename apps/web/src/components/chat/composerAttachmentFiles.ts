@@ -32,20 +32,22 @@ interface FileAttachmentCapabilityState {
 
 /**
  * The largest file this client may upload to the environment now (null when its server takes
- * none), and whether the route it is on is what keeps that at the usual cap.
+ * none), and whether the route it is on is what keeps that at the usual cap. While a dropped
+ * socket reconnects, the server's offer for the last route stands, so its uploads carry on.
  */
 export function environmentFileUploadLimit(
   config: Pick<ServerConfig, "environment"> | null,
   connection: Pick<PreparedConnection, "target" | "httpBaseUrl"> | null,
 ): { readonly maxFileAttachmentBytes: number | null; readonly indirectUploadRoute: boolean } {
   const advertised = config?.environment.capabilities.fileAttachments;
-  const direct = isDirectUploadConnection(connection, advertised?.tailscalePeer);
+  const indirectUploadRoute =
+    connection !== null && !isDirectUploadConnection(connection, advertised?.tailscalePeer);
   return {
     maxFileAttachmentBytes:
       advertised === undefined
         ? null
-        : directFileAttachmentUploadBytes(advertised.maxUploadBytes, direct),
-    indirectUploadRoute: connection !== null && !direct,
+        : directFileAttachmentUploadBytes(advertised.maxUploadBytes, !indirectUploadRoute),
+    indirectUploadRoute,
   };
 }
 
