@@ -160,6 +160,12 @@ it.effect("an active run or background tasks still running keep the machine awak
 
     yield* insertRun("queued");
     expect(yield* holdsAwake).toBe(false);
+    expect(yield* usesProvider).toBe(true);
+    // A held message can sit for days, so it must not hold back provider updates.
+    yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = '{"queueHeld":true}'`;
+    expect(yield* usesProvider).toBe(false);
+    yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = '{"queueHeld":false}'`;
+    expect(yield* usesProvider).toBe(true);
     yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'running'`;
     expect(yield* holdsAwake).toBe(true);
     yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'completed'`;
