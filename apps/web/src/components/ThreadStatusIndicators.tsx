@@ -571,6 +571,7 @@ function ThreadLinkBadge({
         side="top"
         sideOffset={0}
         variant="glass"
+        interactive
         className="pointer-events-auto w-80 max-w-[calc(100vw-2rem)] text-left whitespace-normal"
         onContextMenu={(event) => event.stopPropagation()}
       >
