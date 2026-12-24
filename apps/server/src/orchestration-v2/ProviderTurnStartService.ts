@@ -2882,7 +2882,9 @@ export const layer: Layer.Layer<
           const requestText =
             turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
           const text = slashCommand ? userText : withInlineContext(context, requestText);
+          const inlinePrompt = delivery.inlineHandoffs.length > 0 || sideChatContext !== "";
           let offerRecorded = false;
+          let promptOutcomeUnknown = false;
           const onPromptOffer = Effect.suspend(() => {
             // An adapter can send the same prompt again, also after its delivery was recorded.
             if (offerRecorded) return Effect.void;
@@ -2929,7 +2931,14 @@ export const layer: Layer.Layer<
                   ...(text === userText
                     ? {}
                     : { inlineContextLength: text.length - userText.length }),
-                  ...(delivery.inlineHandoffs.length === 0 ? {} : { onPromptOffer }),
+                  ...(inlinePrompt
+                    ? {
+                        onPromptOffer,
+                        onPromptOutcomeUnknown: Effect.sync(() => {
+                          promptOutcomeUnknown = true;
+                        }),
+                      }
+                    : {}),
                 });
           yield* operation.pipe(
             // Clear pending handoff markers for refused prompts so the next turn retains the native session.
@@ -2957,6 +2966,8 @@ export const layer: Layer.Layer<
           yield* inlineDeliveryLock.withPermits(1)(
             Effect.gen(function* () {
               if (promptDroppedOnTerminal) return;
+              // A start stopped before or during the send returns normally, but delivered nothing for sure.
+              if (inlinePrompt && (!offerRecorded || promptOutcomeUnknown)) return;
               // After provider acceptance, failed delivery bookkeeping must not stop live ingestion.
               const nativeThreadId = targetThread.nativeThreadRef?.nativeId;
               yield* Effect.forEach(

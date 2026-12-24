@@ -634,6 +634,23 @@ describe("OpenCodeAdapterV2", () => {
       assert.isTrue(Exit.isFailure(yield* Fiber.join(firstSteer)));
       assert.isTrue(Exit.isFailure(yield* Fiber.join(secondSteer)));
       assert.deepEqual(calls, ["catalog", "catalog-aborted", "abort"]);
+      const received = yield* harness.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* Effect.promise(() =>
+        nativeEvents.push({
+          type: "session.status",
+          properties: { sessionID: sessionId, status: { type: "idle" } },
+        }),
+      );
+      const settled = yield* Fiber.join(received);
+      const stoppedTurn = settled.findLast((event) => event.type === "provider_turn.updated");
+      const terminal = settled.at(-1);
+      assert.equal(stoppedTurn?.providerTurn.status, "interrupted");
+      assert.isTrue(stoppedTurn?.providerTurn.promptDropped);
+      assert.isTrue(terminal?.type === "turn.terminal" && terminal.promptDropped === true);
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
   );
 
@@ -4778,6 +4795,7 @@ describe("OpenCodeAdapterV2", () => {
       const nativeEvents = asyncEventStream();
       const promptStarted = promiseGate<void>();
       const abortCalled = promiseGate<void>();
+      const sends: Array<string> = [];
       let abortCalls = 0;
       const client = {
         event: {
@@ -4901,6 +4919,8 @@ describe("OpenCodeAdapterV2", () => {
           },
           modelSelection,
           runtimePolicy: policy,
+          onPromptOffer: Effect.sync(() => void sends.push("offered")),
+          onPromptOutcomeUnknown: Effect.sync(() => void sends.push("unknown")),
         })
         .pipe(Effect.forkScoped);
 
@@ -4928,6 +4948,8 @@ describe("OpenCodeAdapterV2", () => {
       assert.equal(abortCalls, 1);
       assert.lengthOf(terminals, 1);
       assert.equal(terminals[0]?.status, "interrupted");
+      assert.deepEqual(sends, ["offered", "unknown"]);
+      assert.isUndefined(terminals[0]?.promptDropped);
       assert.isNull(terminals[0]?.failure ?? null);
       assert.isFalse(
         events.some(
