@@ -265,6 +265,27 @@ export function applyProviderInstanceMutation(
   };
 }
 
+const CODEX_DRIVER = ProviderDriverKind.make("codex");
+
+/**
+ * Removing an instance drops its approvals, but a hand-edited file or a whole new
+ * `providerInstances` can remove one too. `effective` adds what a policy defines.
+ */
+function withoutOrphanedToolApprovals(
+  settings: ServerSettings,
+  effective: Pick<ServerSettings, "providerInstances">,
+): ServerSettings {
+  const codexMcpToolApprovals = settings.codexMcpToolApprovals.filter(({ instanceId }) => {
+    const driver = effective.providerInstances[instanceId]?.driver;
+    return driver === undefined
+      ? instanceId === defaultInstanceIdForDriver(CODEX_DRIVER)
+      : driver === CODEX_DRIVER;
+  });
+  return codexMcpToolApprovals.length === settings.codexMcpToolApprovals.length
+    ? settings
+    : { ...settings, codexMcpToolApprovals };
+}
+
 const NULLABLE_MODEL_SELECTION_KEYS = [
   "defaultModelSelection",
   "fallbackModelSelection",
@@ -1040,6 +1061,8 @@ const make = Effect.gen(function* () {
     summary: managedPolicy,
   } = yield* ManagedPolicy.ManagedPolicy;
   // Locks are laid over every settings value that leaves this service, never persisted.
+  const dropOrphanedToolApprovals = (settings: ServerSettings) =>
+    withoutOrphanedToolApprovals(settings, managed.applyLocks(settings));
   const toEffective = (settings: ServerSettings) =>
     resolveTextGenerationProvider(
       managedProviders.applyLimits(managed.applyLocks(settings)),
@@ -1285,7 +1308,7 @@ const make = Effect.gen(function* () {
         : migrateLegacyProviderSettings(settings, legacyProviders, yield* readProviderHistory),
     );
     const folded = settingsFileTrusted
-      ? foldLegacyProjectSettings(loaded, legacyProjectRows)
+      ? dropOrphanedToolApprovals(foldLegacyProjectSettings(loaded, legacyProjectRows))
       : loaded;
     // Remove retired keys only after copying secrets and writing the new file; failures retry on next load.
     const legacySecretsCopied = yield* Effect.forEach(
@@ -1696,7 +1719,7 @@ const make = Effect.gen(function* () {
           current,
           withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
         );
-        const next = yield* normalizeServerSettings(persisted.settings);
+        const next = dropOrphanedToolApprovals(yield* normalizeServerSettings(persisted.settings));
         const resolved = yield* Effect.uninterruptibleMask(() =>
           Effect.gen(function* () {
             yield* bumpSecretWriteGeneration;

@@ -847,6 +847,58 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  const approvalsFor = (...instanceIds: ReadonlyArray<string>) =>
+    instanceIds.map((instanceId) => ({
+      projectId: ProjectId.make("project-a"),
+      instanceId: ProviderInstanceId.make(instanceId),
+      server: "t3-code" as const,
+      tool: "delegate_task",
+    }));
+
+  it.effect("drops tool approvals of instances a hand-edited settings file no longer has", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(
+        settingsPath,
+        encodeUnknownJson({
+          providerInstances: {
+            codex_home: { driver: "codex" },
+            // The ID went to another provider, so going back to Codex would be a new instance.
+            codex_reused: { driver: "claudeAgent" },
+          },
+          codexMcpToolApprovals: approvalsFor("codex", "codex_home", "codex_gone", "codex_reused"),
+        }),
+      );
+      const kept = approvalsFor("codex", "codex_home");
+      assert.deepEqual((yield* settings.getSettings).codexMcpToolApprovals, kept);
+      // Off disk as well, or the approval would come back with the instance.
+      const stored = yield* decodeUnknownJson(yield* fs.readFileString(settingsPath));
+      assert.deepInclude(stored, { codexMcpToolApprovals: kept });
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("drops tool approvals of instances a whole new instance map leaves out", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      const driver = ProviderDriverKind.make("codex");
+      const home = ProviderInstanceId.make("codex_home");
+      yield* settings.updateSettings({
+        providerInstances: {
+          [home]: { driver },
+          [ProviderInstanceId.make("codex_work")]: { driver },
+        },
+      });
+      for (const rememberCodexMcpToolApproval of approvalsFor("codex_home", "codex_work")) {
+        yield* settings.updateSettings({ rememberCodexMcpToolApproval });
+      }
+      assert.lengthOf((yield* settings.getSettings).codexMcpToolApprovals, 2);
+      const next = yield* settings.updateSettings({ providerInstances: { [home]: { driver } } });
+      assert.deepEqual(next.codexMcpToolApprovals, approvalsFor("codex_home"));
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("drops a removed custom instance's per-project overrides and tool approvals only", () =>
     Effect.sync(() => {
       const gone = ProviderInstanceId.make("codex_work");
