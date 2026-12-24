@@ -34,6 +34,22 @@ describe("collectThreadFindRanges", () => {
       collectThreadFindRanges(container, "first needle").map((match) => match.range.toString()),
     ).toEqual(["first\r\nneedle"]);
   });
+
+  it("finds a search snippet's phrase across the message's repeated spaces", () => {
+    const container = row('<span class="whitespace-pre-wrap">Please deploy  Café today</span>');
+    expect(
+      collectThreadFindRanges(container, "deploy Café").map((match) => match.range.toString()),
+    ).toEqual(["deploy  Café"]);
+  });
+
+  it("covers the whole match when its accents or voiced marks are stored apart", () => {
+    const text = "バグを直す café".normalize("NFD");
+    const container = row(`<p>${text}</p>`);
+    const matched = (query: string) =>
+      collectThreadFindRanges(container, query).map((match) => match.range.toString());
+    expect(matched("バグ")).toEqual(["バグ".normalize("NFD")]);
+    expect(matched("café")).toEqual(["café".normalize("NFD")]);
+  });
 });
 
 function Highlights(props: Parameters<typeof useThreadFindHighlights>[0]) {
