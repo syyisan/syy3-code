@@ -87,12 +87,15 @@ function IssueReactionBar({
   reactions,
   canReact,
   subjectId,
+  inDetail = true,
   environmentId,
   reference,
 }: {
   reactions: ReadonlyArray<IssueReaction>;
   canReact: boolean;
   subjectId?: string | undefined;
+  /** False for an older comment loaded on its own, which refreshing the detail does not update. */
+  inDetail?: boolean;
   environmentId: EnvironmentId;
   reference: IssueRef;
 }) {
@@ -101,6 +104,7 @@ function IssueReactionBar({
     <ReactionBar
       reactions={reactions}
       canReact={canReact}
+      hostRead={inDetail ? issueEnvironment.detail({ environmentId, input: reference }) : null}
       onReact={async (content, reacted) => {
         const result = await react({
           environmentId,
@@ -971,6 +975,7 @@ export function IssueDetailPanel({
                       reactions={item.comment.reactions}
                       canReact={canReact}
                       subjectId={item.comment.id}
+                      inDetail={detail.comments.some(({ id }) => id === item.comment.id)}
                       environmentId={environmentId}
                       reference={reference}
                     />

@@ -458,6 +458,7 @@ export function ReviewThreadCard({
                     reactions={comment.reactions ?? []}
                     canReact={canReact}
                     subjectId={comment.id}
+                    inActivity={thread.comments.some(({ id }) => id === comment.id)}
                     environmentId={environmentId}
                     reference={reference}
                     onRefresh={onReacted}

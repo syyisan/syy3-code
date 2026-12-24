@@ -170,6 +170,9 @@ To start a command-line server with Tailscale HTTPS:
 syy3code serve --tailscale-serve
 ```
 
+It prints the HTTPS pairing link and QR code. If Tailscale cannot publish the address,
+it prints the local one instead.
+
 For an already-running server:
 
 ```bash

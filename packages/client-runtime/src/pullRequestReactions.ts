@@ -1,5 +1,7 @@
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
+import type { AsyncResult } from "effect/reactivity";
+
 import { formatConjunctionList } from "./listFormat.ts";
 import type {
   PullRequestComment,
@@ -121,7 +123,7 @@ export function pullRequestReactionTooltip(
 /** Its identity tells a request apart from a later toggle of the same reaction. */
 interface PendingPullRequestReaction {
   readonly reacted: boolean;
-  readonly saved?: boolean;
+  readonly savedAt?: number;
 }
 
 type PendingReactions = ReadonlyMap<PullRequestReactionContent, PendingPullRequestReaction>;
@@ -140,17 +142,26 @@ export async function togglePullRequestReaction(
   setPending((current) => {
     if (current.get(content) !== entry) return current;
     const next = new Map(current);
-    if (saved) next.set(content, { ...entry, saved });
+    // @effect-diagnostics-next-line globalDate:off -- compared with a query result's timestamp.
+    if (saved) next.set(content, { ...entry, savedAt: Date.now() });
     else next.delete(content);
     return next;
   });
   return saved;
 }
 
-/** The matching host report and the save can arrive in either order. */
+/** When the host read behind the reactions settled, or 0 while one is running or has failed. */
+export const settledReadAt = (result: AsyncResult.AsyncResult<unknown, unknown>): number =>
+  result._tag === "Success" && !result.waiting ? result.timestamp : 0;
+
+/**
+ * The matching host report and the save can arrive in either order. A host read that settled after
+ * the save wins even when it disagrees: someone changed the reaction elsewhere since.
+ */
 export function retainPendingPullRequestReactions(
   reactions: ReadonlyArray<PullRequestReaction>,
   pending: PendingReactions,
+  readAt = 0,
 ): PendingReactions {
   if (pending.size === 0) return pending;
   const reacted = new Set(
@@ -158,7 +169,8 @@ export function retainPendingPullRequestReactions(
   );
   return new Map(
     [...pending].filter(
-      ([content, entry]) => !entry.saved || reacted.has(content) !== entry.reacted,
+      ([content, { savedAt, reacted: wanted }]) =>
+        savedAt === undefined || (reacted.has(content) !== wanted && readAt <= savedAt),
     ),
   );
 }
