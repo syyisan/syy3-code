@@ -142,16 +142,6 @@ describe("resolveTimelineMinimapPreview", () => {
     });
     expect(preview?.assistantText).toBe("Term One. Two.");
   });
-});
-
-it("keeps adjacent badge labels apart, linked or not", () => {
-  const preview = resolveTimelineMinimapPreview({
-    id: "turn-1",
-    rowIndex: 0,
-    userText: null,
-    assistantText:
-      "[![build](https://x/b.svg)](https://x/ci)[![coverage](https://x/c.svg)](https://x/cov)![](https://x/e.svg)![license](https://x/l.svg)",
-  });
 
   it("runs the text inside inline HTML together, as the reply shows it", () => {
     const preview = resolveTimelineMinimapPreview({
@@ -171,6 +161,16 @@ it("keeps adjacent badge labels apart, linked or not", () => {
       assistantText: "<mark>**Note**: run</mark> <u>`vp test`.</u> <small>See *docs*.</small>",
     });
     expect(preview?.assistantText).toBe("Note: run vp test. See docs.");
+  });
+});
+
+it("keeps adjacent badge labels apart, linked or not", () => {
+  const preview = resolveTimelineMinimapPreview({
+    id: "turn-1",
+    rowIndex: 0,
+    userText: null,
+    assistantText:
+      "[![build](https://x/b.svg)](https://x/ci)[![coverage](https://x/c.svg)](https://x/cov)![](https://x/e.svg)![license](https://x/l.svg)",
   });
   expect(preview?.assistantText).toBe("build coverage license");
 });
