@@ -10,7 +10,7 @@ import { useRightPanelStore } from "~/rightPanelStore";
 import { readThreadShell } from "~/state/entities";
 import { COMPOSER_CONTEXT_KINDS } from "@t3tools/contracts";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
-import { lazy, Suspense, use, type ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import {
   type ChatFileAttachment,
   type ChatImageAttachment,
@@ -50,19 +50,12 @@ import {
   skillInstructionsOpener,
   skillPopoverDescription,
 } from "./SkillInlineText";
-import { preloadChunk, trackRequiredChunkLoad } from "../../lib/chunkReloadGuard";
+import { lazyPanel } from "../../lib/lazyPanel";
+import { LoadErrorBoundary } from "../LoadErrorBoundary";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { userMessageFileLabel } from "./TimelineUserMessageRow.logic";
 
-const loadUserMessageReviewCommentCard = () => import("./UserMessageReviewCommentCard");
-
-const LazyUserMessageReviewCommentCard = lazy(() =>
-  trackRequiredChunkLoad(loadUserMessageReviewCommentCard),
-);
-
-function preloadUserMessageReviewCommentCard(): void {
-  preloadChunk(loadUserMessageReviewCommentCard);
-}
+const UserMessageReviewCommentCard = lazyPanel(() => import("./UserMessageReviewCommentCard"));
 
 function UserMessageMentionChip(props: {
   record: Extract<KnownComposerContextRecord, { kind: "mention" }>;
@@ -508,10 +501,10 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
             kind={isPullRequest ? PULL_REQUEST_CHIP_KINDS[pullRequestState] : "review-comment"}
             icon={isPullRequest ? <PullRequestGlyph.pullRequest /> : <MessageCircleIcon />}
             label={label}
-            onPreload={preloadUserMessageReviewCommentCard}
+            onPreload={UserMessageReviewCommentCard.preload}
           >
-            <Suspense fallback={null}>
-              <LazyUserMessageReviewCommentCard
+            <LoadErrorBoundary>
+              <UserMessageReviewCommentCard
                 comment={{
                   id: record.contextId,
                   sectionId: record.sectionId,
@@ -528,7 +521,7 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
                   ...(record.pullRequest !== undefined ? { pullRequest: record.pullRequest } : {}),
                 }}
               />
-            </Suspense>
+            </LoadErrorBoundary>
           </UserMessageContextPopover>
         );
       },

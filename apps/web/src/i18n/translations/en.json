@@ -13995,5 +13995,6 @@
   "35dcb68ee66168d6": "The recording was discarded because its text field was closed or became unavailable.",
   "425fa37ab9e98ee0": "Find in terminal",
   "c82287d954f7e23f": "Hide Terminal ({shortcut})",
-  "ac53234a85fe92bc": "Hide Terminal"
+  "ac53234a85fe92bc": "Hide Terminal",
+  "2e556e64ff85140b": "This part of the app could not be loaded. Reload the app to try again."
 }

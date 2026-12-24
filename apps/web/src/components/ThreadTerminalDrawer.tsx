@@ -1327,6 +1327,12 @@ function TerminalSessionViewport({
         canOperate: readEnvironmentScope(environmentId, AuthTerminalOperateScope),
         visible: visibleRef.current,
       });
+    const unregister = registerTerminalFocusTarget({
+      threadRef,
+      terminalId,
+      element: mount,
+      focus,
+    });
     // Once per viewport: a re-attached ref (a fresh callback identity) must not
     // pull focus back on every render of a chatty terminal. As a request, it
     // waits for the grant or for the viewport to show when it cannot focus yet.
@@ -1334,12 +1340,6 @@ function TerminalSessionViewport({
       autoFocusedRef.current = true;
       focusTerminal(threadRef, terminalId);
     }
-    const unregister = registerTerminalFocusTarget({
-      threadRef,
-      terminalId,
-      element: mount,
-      focus,
-    });
     return () => {
       unregister();
       containerRef.current = null;

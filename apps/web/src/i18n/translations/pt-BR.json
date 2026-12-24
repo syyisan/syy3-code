@@ -13983,5 +13983,6 @@
   "35dcb68ee66168d6": "A gravação foi descartada porque o campo de texto foi fechado ou ficou indisponível.",
   "425fa37ab9e98ee0": "Localizar no terminal",
   "c82287d954f7e23f": "Ocultar terminal ({shortcut})",
-  "ac53234a85fe92bc": "Ocultar terminal"
+  "ac53234a85fe92bc": "Ocultar terminal",
+  "2e556e64ff85140b": "Não foi possível carregar esta parte do app. Recarregue o app para tentar novamente."
 }

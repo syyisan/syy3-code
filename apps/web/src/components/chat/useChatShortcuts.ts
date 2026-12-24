@@ -12,7 +12,11 @@ import {
   preventRepeatedTerminalCloseShortcut,
   preventTerminalCloseShortcut,
 } from "../../lib/terminalCloseShortcut";
-import { getTerminalFocusOwner, type TerminalFocusOwner } from "../../lib/terminalFocus";
+import {
+  getTerminalFocusOwner,
+  isTerminalAwaitingMount,
+  type TerminalFocusOwner,
+} from "../../lib/terminalFocus";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import { isRightPanelShortcutBlockedByContextMenu } from "../../shortcuts/rightPanelShortcuts";
 import type { BranchToolbarHandle } from "../BranchToolbar";
@@ -167,7 +171,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       return cachedShortcutContext;
     };
 
-    if (!inSideChatPane && shouldTypeToFocusComposer(event)) {
+    if (!inSideChatPane && !isTerminalAwaitingMount(doc) && shouldTypeToFocusComposer(event)) {
       const shortcutContext = getShortcutContext();
       if (
         !shortcutContext.terminalFocus &&

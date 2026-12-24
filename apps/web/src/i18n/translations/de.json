@@ -13982,5 +13982,6 @@
   "35dcb68ee66168d6": "Die Aufnahme wurde verworfen, weil ihr Textfeld geschlossen wurde oder nicht mehr verfügbar ist.",
   "425fa37ab9e98ee0": "Im Terminal suchen",
   "c82287d954f7e23f": "Terminal ausblenden ({shortcut})",
-  "ac53234a85fe92bc": "Terminal ausblenden"
+  "ac53234a85fe92bc": "Terminal ausblenden",
+  "2e556e64ff85140b": "Dieser Teil der App konnte nicht geladen werden. Lade die App neu, um es erneut zu versuchen."
 }

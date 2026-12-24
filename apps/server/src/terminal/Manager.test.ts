@@ -4974,6 +4974,31 @@ it.layer(
     }),
   );
 
+  it.effect("closing a terminal whose shell exited does not wait for more output", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager();
+      yield* manager.open(openInput());
+      const exited = yield* Deferred.make<void>();
+      const unsubscribe = yield* manager.subscribe((event) =>
+        event.type === "exited"
+          ? Deferred.succeed(exited, undefined).pipe(Effect.asVoid)
+          : Effect.void,
+      );
+      const shell = ptyAdapter.processes[0]!;
+      shell.emitData("last words");
+      shell.emitExit({ exitCode: 0, signal: 0 });
+      yield* Deferred.await(exited);
+      unsubscribe();
+
+      // The test clock never moves, so waiting out the save debounce would hang here.
+      yield* manager.close({ threadId: "thread-1" });
+      const reopened = yield* manager.open(openInput());
+      const reopenedShell = ptyAdapter.processes[1]!;
+      reopenedShell.onKill = () => reopenedShell.emitExit({ exitCode: 0, signal: 0 });
+      expect(reopened.history).toContain("last words");
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("drains pending saves of evicted terminals before thread-wide history erase", () =>
     Effect.gen(function* () {
       const { manager, ptyAdapter } = yield* createManager(5, { maxRetainedInactiveSessions: 0 });

@@ -13983,5 +13983,6 @@
   "35dcb68ee66168d6": "L’enregistrement a été abandonné car son champ de texte a été fermé ou n’est plus disponible.",
   "425fa37ab9e98ee0": "Rechercher dans le terminal",
   "c82287d954f7e23f": "Masquer le terminal ({shortcut})",
-  "ac53234a85fe92bc": "Masquer le terminal"
+  "ac53234a85fe92bc": "Masquer le terminal",
+  "2e556e64ff85140b": "Cette partie de l’application n’a pas pu être chargée. Rechargez l’application pour réessayer."
 }

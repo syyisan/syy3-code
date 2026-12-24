@@ -13991,5 +13991,6 @@
   "35dcb68ee66168d6": "Inspelningen kasserades eftersom textfältet stängdes eller blev otillgängligt.",
   "425fa37ab9e98ee0": "Sök i terminalen",
   "c82287d954f7e23f": "Dölj terminal ({shortcut})",
-  "ac53234a85fe92bc": "Dölj terminal"
+  "ac53234a85fe92bc": "Dölj terminal",
+  "2e556e64ff85140b": "Den här delen av appen kunde inte läsas in. Ladda om appen och försök igen."
 }

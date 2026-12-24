@@ -13979,5 +13979,6 @@
   "35dcb68ee66168d6": "La grabación se descartó porque su campo de texto se cerró o dejó de estar disponible.",
   "425fa37ab9e98ee0": "Buscar en la terminal",
   "c82287d954f7e23f": "Ocultar terminal ({shortcut})",
-  "ac53234a85fe92bc": "Ocultar terminal"
+  "ac53234a85fe92bc": "Ocultar terminal",
+  "2e556e64ff85140b": "No se pudo cargar esta parte de la aplicación. Recárgala para volver a intentarlo."
 }
