@@ -265,6 +265,26 @@ node scripts/check-upstream-database.ts FETCH_HEAD
 2. 確かめたことを[台帳](upstream-ledger/syy3-369.md)に書く。
 3. 台帳の「テスト用の DB」の手順で、変化を含む nightly の DB に作り直す。
 
+### migration を伴わない変化
+
+スクリプトは、migration・イベント・turn item の種類が増えない変化を見つけない（例: 上流の `82b9c81219` は、migration なしで古い行を消す）。スクリプトが表示した基準のコミットから、次の 2 つも読む。
+
+```sh
+# 保存済みの行を消す・書き換える文が変わったコミット（migration とテストを除く）
+git log --oneline --no-merges -G'DELETE FROM|UPDATE [a-z_0-9]+|json_(set|remove|replace)\(' <基準>..FETCH_HEAD \
+  -- apps/server/src ':!*.test.ts' ':!apps/server/src/persistence/Migrations'
+# 保存する中身の型が変わったコミット
+git log --oneline --no-merges <基準>..FETCH_HEAD -- packages/contracts/src/orchestrationV2.ts
+```
+
+どちらも候補を並べるだけなので、差分を読み、次のどれかに当たるものを探す。
+
+- 行・ノード・イベントを、定期的に、または設定で消す。
+- 保存済みの `payload_json` を縮める、または新しい印（`outputExpired` など）を付ける。
+- 上流の読み取り側に、欠けた記録を補う処理が入った。
+
+当たったら、消した後の合成の DB を `upstreamDatabases.integration.test.ts` に足し、表示・検索・続行を確かめる。直せないものは台帳に「未対応」と書く。
+
 ## Upstream watch の基準
 
 [upstream-watch-baselines.json](../../.github/scripts/upstream-watch-baselines.json) に上流ごとの基準コミットと、その後に取り込んだ上流 SHA を記録する。基準には移行前の共通祖先を使い、その先で選択的に採用した変更は台帳、`git cherry-pick -x` の記録、著者日時と件名の照合で確認した。
