@@ -560,7 +560,7 @@ const makeAdapter = Effect.fnUntraced(function* (
             ? forkFake.spawner.spawn(command)
             : fake.spawner.spawn(command),
         );
-  if (continuationRequests !== undefined) {
+  if (continuationRequests !== undefined && driverKind === undefined) {
     return yield* PiAdapterV2Driver.create({
       instanceId: PI_INSTANCE_ID,
       displayName: undefined,
@@ -594,6 +594,7 @@ const makeAdapter = Effect.fnUntraced(function* (
     environment: {},
     ...(driverKind === undefined ? {} : { driverKind }),
     ...(subagentToolName === undefined ? {} : { subagentToolName }),
+    ...(continuationRequests === undefined ? {} : { continuationRequests }),
   }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
 });
 
@@ -5165,6 +5166,239 @@ describe("PiAdapterV2", () => {
         (event) => event.type === "background_work.updated" && !event.pending,
       );
       assert.isTrue(settledSignal.type === "background_work.updated");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  const openOmpTurn = Effect.fnUntraced(function* () {
+    const fake = yield* makeFakePi;
+    const { runtime, takeEvent } = yield* openRuntime(
+      fake,
+      "default",
+      THREAD_ID,
+      SESSION_ID,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      OMP_FLAVOR_OVERRIDE,
+    );
+    const providerThread = yield* runtime.ensureThread({
+      threadId: THREAD_ID,
+      modelSelection: modelSelection("default"),
+      runtimePolicy,
+    });
+    yield* startTurn(runtime, providerThread);
+    yield* fake.takeRequest("prompt");
+    yield* fake.emit({ type: "agent_start" });
+    const task = (phase: "update" | "end", details: Record<string, unknown>, isError = false) =>
+      fake.emit({
+        type: `tool_execution_${phase}`,
+        toolCallId: "call_omp",
+        toolName: "task",
+        ...(phase === "end" ? { isError } : {}),
+        [phase === "end" ? "result" : "partialResult"]: {
+          content: [{ type: "text", text: "task" }],
+          details,
+        },
+      });
+    const takeCard = Effect.gen(function* () {
+      const event = yield* takeEvent((candidate) => candidate.type === "subagent.updated");
+      return event.type === "subagent.updated"
+        ? event.subagent
+        : yield* Effect.die("Missing subagent card");
+    });
+    const deliver = (content: string) =>
+      fake.emit({
+        type: "message_end",
+        message: { role: "custom", customType: "async-result", display: true, content },
+      });
+    return { fake, takeEvent, task, takeCard, deliver };
+  });
+  const ompMember = (id: string, status: string) => ({
+    id,
+    agent: "sonic",
+    status,
+    task: "Complete assignment thoroughly",
+    assignment: `Write ${id}`,
+    resolvedModel: "openai/mini",
+  });
+  const ompSpawn = (...ids: ReadonlyArray<string>) => ({
+    results: [],
+    progress: ids.map((id) => ompMember(id, "pending")),
+    async: { state: "running", jobId: ids[0], type: "task" },
+  });
+
+  it.effect("settles a wake OMP ran on its own from session_settled", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const offers =
+        yield* Queue.unbounded<ProviderContinuationRequests.ProviderContinuationRequest>();
+      const { runtime, takeEvent } = yield* openRuntime(
+        fake,
+        "default",
+        THREAD_ID,
+        SESSION_ID,
+        undefined,
+        { offer: (request) => Queue.offer(offers, request).pipe(Effect.asVoid) },
+        undefined,
+        undefined,
+        OMP_FLAVOR_OVERRIDE,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* fake.emit({ type: "agent_start" });
+      yield* Queue.take(offers);
+      yield* fake.emit({ type: "agent_end", messages: [], willRetry: false });
+      yield* fake.emit({ type: "session_settled" });
+      yield* takeEvent(
+        (event) =>
+          event.type === "provider_session.updated" && event.providerSession.status === "ready",
+      );
+      yield* startTurn(
+        runtime,
+        providerThread,
+        "default",
+        [],
+        "Synthetic wake",
+        undefined,
+        1,
+        THREAD_ID,
+        true,
+      );
+      const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
+      assert.isTrue(terminal.type === "turn.terminal" && terminal.status === "completed");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("ignores OMP task updates that arrive after the call ended", () =>
+    Effect.gen(function* () {
+      const { task, takeCard, deliver } = yield* openOmpTurn();
+      yield* task("end", ompSpawn("Alpha"));
+      assert.equal((yield* takeCard).status, "running");
+      yield* task("update", {
+        results: [],
+        progress: [{ ...ompMember("Alpha", "running"), assignment: "late update" }],
+      });
+      yield* deliver(
+        '<task-result id="Alpha" agent="sonic" status="completed"><output>Done</output></task-result>',
+      );
+      const settled = yield* takeCard;
+      assert.equal(settled.status, "completed");
+      assert.equal(settled.prompt, "Write Alpha");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("closes running OMP cards when the call fails without details", () =>
+    Effect.gen(function* () {
+      const { task, takeCard } = yield* openOmpTurn();
+      yield* task("update", { results: [], progress: [ompMember("Alpha", "running")] });
+      const running = yield* takeCard;
+      yield* task("end", {}, true);
+      const ended = yield* takeCard;
+      assert.equal(ended.id, running.id);
+      assert.equal(ended.status, "failed");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps the final status OMP progress reported when the call ends", () =>
+    Effect.gen(function* () {
+      const { task, takeCard } = yield* openOmpTurn();
+      yield* task("end", {
+        results: [],
+        progress: [ompMember("Alpha", "completed"), ompMember("Beta", "failed")],
+        async: { state: "completed", jobId: "Alpha", type: "task" },
+      });
+      assert.equal((yield* takeCard).status, "completed");
+      assert.equal((yield* takeCard).status, "failed");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("shows the background member of a mixed OMP task call", () =>
+    Effect.gen(function* () {
+      const { task, takeCard } = yield* openOmpTurn();
+      yield* task("end", {
+        results: [
+          { id: "Alpha", agent: "sonic", task: "Write Alpha", exitCode: 0, output: "Done" },
+        ],
+        progress: [ompMember("Alpha", "completed"), ompMember("Beta", "running")],
+        async: { state: "running", jobId: "Beta", type: "task" },
+      });
+      assert.equal((yield* takeCard).status, "completed");
+      const background = yield* takeCard;
+      assert.equal(background.status, "running");
+      assert.equal(background.prompt, "Write Beta");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    {
+      status: "completed",
+      body: '<preview full-output="agent://Alpha">Long output</preview>',
+      expected: { status: "completed", result: "Long output" },
+    },
+    {
+      status: "merge failed",
+      body: "<output>Done</output><error>Merge conflict</error>",
+      expected: { status: "failed", result: "Merge conflict" },
+    },
+    {
+      status: "cancelled",
+      body: "<abort-reason>Stopped by the parent</abort-reason>",
+      expected: { status: "interrupted", result: "Stopped by the parent" },
+    },
+  ])("settles an OMP background card from a $status result", ({ status, body, expected }) =>
+    Effect.gen(function* () {
+      const { task, takeCard, deliver } = yield* openOmpTurn();
+      yield* task("end", ompSpawn("Alpha"));
+      yield* takeCard;
+      yield* deliver(
+        `<task-result id="Alpha" agent="sonic" status="${status}">${body}</task-result>`,
+      );
+      const settled = yield* takeCard;
+      assert.equal(settled.status, expected.status);
+      assert.equal(settled.result, expected.result);
+      assert.equal(settled.prompt, "Write Alpha");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    {
+      name: "aborted",
+      result: { exitCode: 1, aborted: true, abortReason: "Stopped", stderr: "noise" },
+      expected: { status: "interrupted", result: "Stopped" },
+    },
+    {
+      name: "unmerged",
+      result: { exitCode: 0, output: "Done", error: "Merge conflict" },
+      expected: { status: "failed", result: "Merge conflict" },
+    },
+  ])("reports an $name inline OMP result", ({ result, expected }) =>
+    Effect.gen(function* () {
+      const { task, takeCard } = yield* openOmpTurn();
+      yield* task("end", {
+        results: [{ id: "Alpha", agent: "sonic", task: "Write Alpha", ...result }],
+      });
+      const card = yield* takeCard;
+      assert.equal(card.status, expected.status);
+      assert.equal(card.result, expected.result);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("shows an OMP background command's result as a notice", () =>
+    Effect.gen(function* () {
+      const { takeEvent, deliver } = yield* openOmpTurn();
+      yield* deliver("Background job build has completed.");
+      const notice = yield* takeEvent(
+        (event) => event.type === "turn_item.updated" && event.turnItem.type === "system_notice",
+      );
+      assert.isTrue(
+        notice.type === "turn_item.updated" &&
+          notice.turnItem.type === "system_notice" &&
+          notice.turnItem.message.includes("Background job build has completed."),
+      );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
