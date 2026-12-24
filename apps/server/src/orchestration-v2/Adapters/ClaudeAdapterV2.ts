@@ -4274,12 +4274,37 @@ const decodeClaudeSubagentCacheSettings = Schema.decodeUnknownEffect(
 const ClaudeCompactSettings = Schema.Struct({
   autoCompactEnabled: Schema.optionalKey(Schema.Unknown),
   precomputeCompactionEnabled: Schema.optionalKey(Schema.Unknown),
+  disableAllHooks: Schema.optionalKey(Schema.Unknown),
   autoCompactWindow: Schema.optionalKey(Schema.Unknown),
   modelSettings: Schema.optionalKey(Schema.Unknown),
 });
 const decodeClaudeCompactSettings = Schema.decodeUnknownOption(
   Schema.fromJsonString(ClaudeCompactSettings),
 );
+// A copy runs out of sight, and a task notification it inherits can start a turn there. The hook
+// also covers calls that allow rules, launch arguments or MCP servers would let through unasked.
+const CLAUDE_COMPACTION_COPY_DENIAL = "This session only summarizes the conversation.";
+const claudeCompactionCopyPermissions = {
+  permissionMode: "default",
+  canUseTool: () => Promise.resolve({ behavior: "deny", message: CLAUDE_COMPACTION_COPY_DENIAL }),
+  hooks: {
+    PreToolUse: [
+      {
+        hooks: [
+          () =>
+            Promise.resolve({
+              hookSpecificOutput: {
+                hookEventName: "PreToolUse",
+                permissionDecision: "deny",
+                permissionDecisionReason: CLAUDE_COMPACTION_COPY_DENIAL,
+              },
+            }),
+        ],
+      },
+    ],
+  },
+} satisfies Pick<ClaudeAgentSdkQueryOptions, "permissionMode" | "canUseTool" | "hooks">;
+
 // An opt-out counts even in a file with comments or trailing commas.
 const decodeClaudeCompactOptOut = Schema.decodeUnknownOption(
   fromLenientJson(ClaudeCompactSettings),
@@ -17196,6 +17221,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             supportedDialogKinds: _supportedDialogKinds,
             onElicitation: _onElicitation,
             hooks: _hooks,
+            permissionMode: _permissionMode,
+            allowDangerouslySkipPermissions: _allowDangerouslySkipPermissions,
+            allowedTools: _allowedTools,
             effort: _effort,
             ...shared
           } = live.options;
@@ -17206,6 +17234,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               untracked: true,
               options: {
                 ...shared,
+                ...claudeCompactionCopyPermissions,
                 settings: {
                   ...(typeof shared.settings === "object" ? shared.settings : {}),
                   precomputeCompactionEnabled: false,
@@ -17313,11 +17342,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               live.settingsCwd,
               live.launchArgSettings,
             );
-            const preference = [
+            const preferences = [
               live.launchArgSettings,
               ...contents.map((raw) => Option.getOrUndefined(decodeClaudeCompactOptOut(raw))),
-            ].find((entry) => typeof entry?.precomputeCompactionEnabled === "boolean");
+            ];
+            const preference = preferences.find(
+              (entry) => typeof entry?.precomputeCompactionEnabled === "boolean",
+            );
             if (preference?.precomputeCompactionEnabled === false) return null;
+            // Without hooks an allow rule could let the copy use a tool.
+            if (preferences.some((entry) => entry?.disableAllHooks === true)) return null;
             const selection = compileClaudeModelSelection(
               prepareInput.modelSelection,
               yield* routedCatalogFor(live),

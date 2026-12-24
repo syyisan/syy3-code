@@ -794,6 +794,23 @@ describe("ClaudeAdapterV2 background compaction", () => {
         assert.notEqual(prepared.nativeThreadId, sourceSessionId);
 
         const [mainQuery, compactionQuery] = h.claude.openedInputs();
+        // The thread has full access; its copy may not run a tool even when a rule allows it.
+        assert.equal(mainQuery!.options.permissionMode, "bypassPermissions");
+        const copyOptions = compactionQuery!.options;
+        assert.equal(copyOptions.permissionMode, "default");
+        assert.isUndefined(copyOptions.allowDangerouslySkipPermissions);
+        assert.isUndefined(copyOptions.allowedTools);
+        const signal = yield* Effect.abortSignal;
+        const asked = yield* Effect.promise(() =>
+          copyOptions.canUseTool!("Bash", {}, { signal, toolUseID: "tool", requestId: "request" }),
+        );
+        assert.equal(asked?.behavior, "deny");
+        const [everyTool] = copyOptions.hooks!.PreToolUse!;
+        assert.isUndefined(everyTool!.matcher);
+        const hooked = yield* Effect.promise(() =>
+          everyTool!.hooks[0]!({} as never, "tool", { signal }),
+        );
+        assert.nestedPropertyVal(hooked, "hookSpecificOutput.permissionDecision", "deny");
         assert.equal(compactionQuery?.options.resume, prepared.nativeThreadId);
         assert.equal(compactionQuery?.options.model, mainQuery?.options.model);
         assert.deepInclude(compactionQuery?.options.settings, {
@@ -804,11 +821,9 @@ describe("ClaudeAdapterV2 background compaction", () => {
         for (const key of [
           "sessionId",
           "resumeSessionAt",
-          "canUseTool",
           "onUserDialog",
           "supportedDialogKinds",
           "onElicitation",
-          "hooks",
         ]) {
           assert.notProperty(compactionQuery?.options ?? {}, key);
         }
@@ -1087,6 +1102,8 @@ describe("ClaudeAdapterV2 background compaction", () => {
       assert.isNull(yield* prepare);
       yield* fileSystem.writeFileString(settings, '{"precomputeCompactionEnabled":true}');
       yield* fileSystem.writeFileString(localSettings, '{"precomputeCompactionEnabled":false,}');
+      assert.isNull(yield* prepare);
+      yield* fileSystem.writeFileString(localSettings, '{"disableAllHooks":true}');
       assert.isNull(yield* prepare);
       assert.lengthOf(h.claude.openedInputs(), 1);
       yield* fileSystem.writeFileString(localSettings, "{}");
