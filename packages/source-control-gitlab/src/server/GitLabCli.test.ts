@@ -540,6 +540,110 @@ layer("GitLabCli.layer", (it) => {
       }),
   );
 
+  const sentToken = (options: {
+    readonly remotes: string;
+    readonly truncated?: boolean;
+    readonly gitLabHost?: string;
+    readonly platform?: NodeJS.Platform;
+    readonly host?: string;
+  }) =>
+    Effect.gen(function* () {
+      let sent = false;
+      const glab = yield* GitLabCli.make.pipe(
+        Effect.provide(
+          TestSourceControlHost.layer({
+            process: {
+              run: (input) => {
+                if (input.command === "git") {
+                  return Effect.succeed({
+                    ...processOutput(options.remotes),
+                    stdoutTruncated: options.truncated ?? false,
+                  });
+                }
+                sent = input.env?.GITLAB_TOKEN === undefined;
+                return Effect.succeed(processOutput("{}"));
+              },
+            },
+          }),
+        ),
+        Effect.provideService(HostProcess.Platform, options.platform ?? "linux"),
+        Effect.provideService(HostProcess.Environment, {
+          GITLAB_TOKEN: "default-host-token",
+          ...(options.gitLabHost === undefined ? {} : { GITLAB_HOST: options.gitLabHost }),
+        }),
+      );
+      yield* glab.execute({ cwd: "/repo", host: options.host, args: ["api", "user"] });
+      return sent;
+    });
+  const origin = "origin\thttps://gitlab.com/group/project.git (fetch)\n";
+
+  it.effect("withholds the environment token when the list of remotes was cut off", () =>
+    Effect.gen(function* () {
+      expect(yield* sentToken({ remotes: origin })).toBe(true);
+      expect(yield* sentToken({ remotes: origin, truncated: true })).toBe(false);
+    }),
+  );
+
+  it.effect.each([
+    ["linux", "/home/me/my repo.git", true],
+    ["linux", "/home/me/a https://gitlab.example.com/group/project.git", false],
+    ["linux", "/home/me/a //gitlab.example.com/group/project.git", false],
+    ["linux", "/home/me/a git@gitlab.example.com:group/project.git", false],
+    ["linux", "C:/work/project.git", false],
+    ["win32", "C:/work/project.git", true],
+    ["win32", "C:\\work\\my project.git", true],
+    ["win32", "\\\\server\\share\\project.git", true],
+    ["linux", "\\\\server\\share\\project.git", false],
+    ["win32", "//server/share/project.git", false],
+    ["linux", "", true],
+    ["linux", "origin", true],
+  ] as const)(
+    "on %s, a remote at %j leaves the environment token usable: %s",
+    ([platform, url, usable]) =>
+      Effect.gen(function* () {
+        expect(yield* sentToken({ platform, remotes: `${origin}local\t${url} (fetch)\n` })).toBe(
+          usable,
+        );
+      }),
+  );
+
+  it.effect.each([
+    ["local\t\n", true],
+    ["a https://gitlab.example.com/group/project.git\t (fetch)\n", false],
+    ["a https://gitlab.example.com/group/project.git (fetch)\t\n", false],
+  ] as const)("reads a remote without a URL as glab does: %j", ([remotes, usable]) =>
+    Effect.gen(function* () {
+      expect(yield* sentToken({ remotes })).toBe(usable);
+    }),
+  );
+
+  it.effect.each([
+    ["gitlab.example.com:443", "https://gitlab.example.com/g/p.git", true],
+    ["https://gitlab.example.com:443", "https://gitlab.example.com:443/g/p.git", true],
+    ["http://gitlab.example.com:80", "http://gitlab.example.com/g/p.git", true],
+    ["gitlab.example.com:80", "http://gitlab.example.com/g/p.git", true],
+    ["gitlab.example.com:80", "https://gitlab.example.com/g/p.git", false],
+    ["gitlab.example.com:8443", "https://gitlab.example.com/g/p.git", false],
+  ] as const)(
+    "compares GITLAB_HOST %s with a remote at %s without default ports",
+    ([gitLabHost, url, usable]) =>
+      Effect.gen(function* () {
+        expect(yield* sentToken({ gitLabHost, remotes: `origin\t${url} (fetch)\n` })).toBe(usable);
+      }),
+  );
+
+  it.effect.each([
+    ["gitlab.example.com:443", "gitlab.example.com", true],
+    ["http://gitlab.example.com:80", "gitlab.example.com", true],
+    ["gitlab.example.com:8443", "gitlab.example.com", false],
+  ] as const)(
+    "compares GITLAB_HOST %s with the named host %s without default ports",
+    ([gitLabHost, host, usable]) =>
+      Effect.gen(function* () {
+        expect(yield* sentToken({ gitLabHost, host, remotes: "" })).toBe(usable);
+      }),
+  );
+
   it.effect.each(["not-found", "command-failed"] as const)(
     "exposes fixed repository lookup details only for not-found (%s)",
     (failureKind) =>
