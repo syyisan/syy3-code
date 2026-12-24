@@ -1096,9 +1096,17 @@ const make = Effect.gen(function* () {
           const settings = yield* readSettings("model removal");
           const definition = getSpeechModel(modelId);
           if (!definition) return yield* new SpeechModelNotFoundError({ modelId });
+          const cancelled = loadingModelId === modelId ? loading : undefined;
+          if (cancelled) {
+            // A stalled load is cancelled, not waited for. Windows locks the file until the worker
+            // exits, which settles the load; a load that ignores the cancel must not block this.
+            yield* attempt("model removal", unloadModel);
+            yield* Effect.promise(() => cancelled.catch(() => undefined)).pipe(
+              Effect.timeoutOption("3 seconds"),
+            );
+          }
           yield* attempt("model removal", async () => {
-            // A stalled load of this model is cancelled; waiting could take its whole deadline.
-            if (loading && loadingModelId === modelId) return unloadModel();
+            if (cancelled) return;
             await loading?.catch(() => undefined);
             if (loadedModelId === modelId) await disposeModel();
           });

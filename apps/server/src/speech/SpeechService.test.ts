@@ -308,13 +308,41 @@ it.effect("removing a model cancels its stalled preparation instead of waiting f
     });
     const request = yield* speech.prepareModel.pipe(Effect.forkChild);
     const signal = yield* Effect.promise(() => started.promise);
-    // Nothing advances the clock, so a removal that waits for the load never ends.
-    yield* speech.removeModel("test-model");
+    const removal = yield* speech.removeModel("test-model").pipe(Effect.forkChild);
+    // The load never settles, so only the short limit lets the removal finish.
+    yield* TestClock.adjust("3 seconds");
+    yield* Fiber.join(removal);
     expect(signal.aborted).toBe(true);
     stalled.reject(new Error("cancelled"));
     yield* Fiber.join(request);
     expect(readyModels.has("test-model")).toBe(false);
     expect(yield* speech.status).toMatchObject({ modelId: "fallback-model" });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("removing a loading model deletes its file only after the worker exits", () =>
+  Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    const started = Promise.withResolvers<void>();
+    const exited = Promise.withResolvers<void>();
+    let filePresentAtExit = false;
+    loadNative.mockImplementationOnce(async (_path, signal) => {
+      const aborted = new Promise((resolve) => signal.addEventListener("abort", resolve));
+      started.resolve();
+      await aborted;
+      await exited.promise;
+      filePresentAtExit = readyModels.has("test-model");
+      throw new Error("Speech process stopped.");
+    });
+    const request = yield* speech.prepareModel.pipe(Effect.forkChild);
+    yield* Effect.promise(() => started.promise);
+    const removal = yield* speech.removeModel("test-model").pipe(Effect.forkChild);
+    yield* TestClock.adjust("2 seconds");
+    exited.resolve();
+    yield* Fiber.join(removal);
+    expect(filePresentAtExit).toBe(true);
+    expect(readyModels.has("test-model")).toBe(false);
+    yield* Fiber.join(request);
   }).pipe(Effect.provide(layer)),
 );
 
