@@ -1829,7 +1829,16 @@ function ComposerPromptEditorTiptapInner(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- preserves native selection focus across temporarily making the editor read-only for dictation
   useEffect(() => {
     if (!editor) return;
-    if (disabled && editor.isEditable) resumeEditingFocusRef.current = editor.view.hasFocus();
+    if (disabled && editor.isEditable) {
+      const { view } = editor;
+      resumeEditingFocusRef.current = view.hasFocus();
+      if (view.composing) {
+        // ProseMirror ignores compositionend once read-only, so blur commits the input first.
+        view.dom.blur();
+        if (resumeEditingFocusRef.current) view.dom.focus({ preventScroll: true });
+        finishCompositionWait.current?.();
+      }
+    }
     editor.setEditable(!disabled);
     if (!resumeEditingFocusRef.current) return;
 
@@ -2171,7 +2180,14 @@ function ComposerPromptEditorTiptapInner(
           ? captureComposerAttachmentInsertion(editor, () => appliedDraftKeyRef.current)
           : undefined,
       waitForComposition: (signal) => {
-        if (!editor || editor.isDestroyed || !editor.view.composing || signal.aborted) return;
+        if (
+          !editor ||
+          editor.isDestroyed ||
+          !editor.isEditable ||
+          !editor.view.composing ||
+          signal.aborted
+        )
+          return;
         const { dom } = editor.view;
         return new Promise<void>((resolve) => {
           const finish = () => {
