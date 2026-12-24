@@ -7879,21 +7879,6 @@
   "3ce9741f164fb944": "Archivierte Threads konnten nicht geladen werden",
   "ad25ae072f65b934": "Keine archivierten Threads",
   "4e690f420bcbdb5d": "Verbundene Umgebungen werden geprüft.",
-  "89d08a5be3347890": "Archivierte Threads erscheinen hier.",
-  "5d3ed45f43611ff4": [
-    "Archiviert ",
-    {
-      "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
-    },
-    " · Erstellt ",
-    {
-      "i": 2,
-      "k": "_gt_time_2",
-      "v": "rt"
-    }
-  ],
   "ae85d885630b0e51": "{count, plural, one {{count} Berechtigung} other {{count} Berechtigungen}}",
   "129431563dc043bc": "{label}: {scopes} anzeigen",
   "02df8efa1f3f4ba1": "Link zur gehosteten App konnte nicht kopiert werden",
@@ -13862,21 +13847,23 @@
   "4c9831cf4c1c7b39": "Die Skill-Anweisungen werden noch in diese Nachricht eingefügt.",
   "8f9a7ffd7b224c5c": "Sende erneut, sobald sie im Entwurf erscheinen.",
   "7a3e1434021a96ad": "Besitzer",
-  "5792186af998d39a": [
+  "2338a3f6bd0c4ae9": "Threads, die du archivierst, bleiben hier und können jederzeit wiederhergestellt werden.",
+  "b08908e6722d1f69": "Einen Thread archivieren",
+  "3620df83bbb0ca02": "Über sein Menü in der Seitenleiste.",
+  "84efb81776b1ced6": "Erledigte Threads",
+  "28bd13def6edfb48": "Aus „Erledigt“ entfernt.",
+  "981275a711677086": [
     "Archiviert ",
     {
       "i": 1,
+      "k": "_gt_value_1",
       "v": "v"
     },
     " · Erstellt ",
     {
       "i": 2,
+      "k": "_gt_value_2",
       "v": "v"
     }
-  ],
-  "de02a440be900529": "Threads, die du archivierst, bleiben hier und können jederzeit wiederhergestellt werden.",
-  "478049513e5dde48": "Einen Thread archivieren",
-  "f0e943bdf993c7da": "Über sein Menü in der Seitenleiste.",
-  "96e36e0333af5535": "Erledigte Threads",
-  "ce399c8daf2eb57c": "Aus „Erledigt“ entfernt."
+  ]
 }
