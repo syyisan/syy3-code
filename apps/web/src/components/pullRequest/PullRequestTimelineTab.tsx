@@ -29,6 +29,7 @@ import { m } from "~/i18n/messages";
 import {
   useEffect,
   useEffectEvent,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -886,6 +887,7 @@ export function PullRequestTimelineTab({
   const [linked, setLinked] = useState<{ readonly anchor: string; readonly count: number } | null>(
     () => (revealAnchor === null ? null : { anchor: revealAnchor, count: 1 }),
   );
+  const mountId = useId();
   const [seenRevealUrl, setSeenRevealUrl] = useState(revealUrl);
   if (revealUrl !== seenRevealUrl) {
     setSeenRevealUrl(revealUrl);
@@ -962,17 +964,20 @@ export function PullRequestTimelineTab({
     void openExternalOrToast(url);
   };
 
+  // Names the click that linked a row. A remounted Timeline counts from one again, so the id keeps
+  // a row closed under an earlier link from staying closed under the same link clicked again.
+  const linkKey = linked ? `${mountId}${linked.count}` : "";
   const rowKey = (row: PullRequestTimelineRow) => {
     if (row.kind === "comments") {
       // A new comment joins a group at its newest end; the oldest keeps an open group mounted.
       const oldest = order === "newest" ? row.events.at(-1) : row.events[0];
-      return `comments:${oldest?.id ?? "empty"}:${row.events.some(matches) ? (linked?.count ?? "") : ""}`;
+      return `comments:${oldest?.id ?? "empty"}:${row.events.some(matches) ? linkKey : ""}`;
     }
     const event = row.event;
     // A thread's resolution or dismissal remounts it, so its disclosure starts in the new state.
     return event.thread === undefined
-      ? `${event.id}:${matches(event) ? (linked?.count ?? "") : ""}`
-      : `thread:${event.id}:${matches(event) ? (linked?.count ?? "") : ""}:${event.thread.isResolved}:${pullRequestReviewOutcome(event.reviewState) === "dismissed"}`;
+      ? `${event.id}:${matches(event) ? linkKey : ""}`
+      : `thread:${event.id}:${matches(event) ? linkKey : ""}:${event.thread.isResolved}:${pullRequestReviewOutcome(event.reviewState) === "dismissed"}`;
   };
   const disclosureKey = `${environmentId}:${detail.url}`;
   const disclosureFor = (row: PullRequestTimelineRow): Disclosure => {

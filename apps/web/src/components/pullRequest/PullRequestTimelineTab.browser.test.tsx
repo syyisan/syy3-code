@@ -296,6 +296,77 @@ it("comes back with an opened conversation still open when remounted, as after a
   await vi.waitFor(() => expect(remounted!.scrollTop).toBe(122));
 });
 
+it("opens a linked conversation the user closed before the remount, as after a thread switch", async () => {
+  const comments = ["first", "second"].map((body, index) => ({
+    id: `${index}`,
+    kind: "issue-comment" as const,
+    author: { login: "teammate", name: null, avatarUrl: null },
+    body,
+    createdAt: new Date(Date.UTC(2026, 9, 1, 0, index)).toISOString(),
+    url: `${detail.url}#issuecomment-${index}`,
+    path: null,
+    reviewState: null,
+  }));
+  const reviewThreads = [
+    {
+      id: "thread",
+      path: "a.ts",
+      line: 1,
+      isResolved: false,
+      isOutdated: false,
+      comments: [
+        {
+          id: "review",
+          kind: "review-comment" as const,
+          author: { login: "teammate", name: null, avatarUrl: null },
+          body: "Inline note",
+          createdAt: new Date(Date.UTC(2026, 9, 2)).toISOString(),
+          url: `${detail.url}#discussion_r9`,
+          path: "a.ts",
+          reviewState: null,
+        },
+      ],
+    },
+  ];
+  const view = {
+    ...detail,
+    commits: [],
+    comments,
+    commentCount: 2,
+    reviewThreads,
+  } as unknown as PullRequestDetailView;
+  const timeline = (revealUrl: string) => (
+    <div style={{ height: 600 }}>
+      <PullRequestTimelineTab
+        revealUrl={revealUrl}
+        scrollerRef={() => {}}
+        detail={view}
+        environmentId={EnvironmentId.make("linked-disclosure-environment")}
+        reference={detail}
+        order="oldest"
+        onOpenCommit={() => {}}
+        onRefresh={() => {}}
+      />
+    </div>
+  );
+  for (const { anchor, toggle } of [
+    { anchor: "issuecomment-1", toggle: /2 comments/ },
+    { anchor: "discussion_r9", toggle: /a\.ts/ },
+  ]) {
+    {
+      await using screen = await render(timeline(`${detail.url}#${anchor}`));
+      const button = screen.getByRole("button", { name: toggle }).first();
+      await expect.element(button).toHaveAttribute("aria-expanded", "true");
+      await button.click();
+      await expect.element(button).toHaveAttribute("aria-expanded", "false");
+    }
+    await using screen = await render(timeline(`${detail.url}#${anchor}`));
+    await expect
+      .element(screen.getByRole("button", { name: toggle }).first())
+      .toHaveAttribute("aria-expanded", "true");
+  }
+});
+
 it("keeps an unsaved comment edit when a new comment arrives on refresh", async () => {
   const comment = (id: string, login: string, body: string, createdAt: string) => ({
     id,
