@@ -24,7 +24,10 @@ vi.mock("@t3tools/client-runtime/state/runtime", async () => {
 vi.mock("../state/projectClones", async () => {
   const { Atom } = await import("effect/reactivity");
   clonesAtom.current = Atom.make<ReadonlyArray<ProjectCloneSnapshot>>([]);
-  return { environmentProjectClonesAtom: () => clonesAtom.current };
+  return {
+    environmentProjectClonesAtom: () => clonesAtom.current,
+    silenceProjectCloneToasts: vi.fn(),
+  };
 });
 vi.mock("../state/sourceControl", () => ({ sourceControlEnvironment: {} }));
 vi.mock("../state/projects", () => ({ projectEnvironment: {} }));

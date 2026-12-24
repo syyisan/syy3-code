@@ -30,13 +30,21 @@ function request(name: string, error?: string): ProjectScriptEditorRequest {
   };
 }
 
+const script = (id: string): ProjectScript => ({
+  id,
+  name: id,
+  command: `run-${id}`,
+  icon: "play",
+  runOnWorktreeCreate: false,
+});
+
 const open = (screen: Screen, nextRequest: ProjectScriptEditorRequest) =>
   screen.rerender(
     <StrictMode>
       <ProjectScriptEditorDialog
         environmentId={EnvironmentId.make("test")}
         request={nextRequest}
-        scripts={[]}
+        scripts={nextRequest.scriptId === null ? [] : [script(nextRequest.scriptId)]}
         onSubmit={onSubmit}
         onClose={onClose}
         onDelete={onDelete}
