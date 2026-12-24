@@ -25,7 +25,9 @@ does the same. Change these shortcuts in **Settings → Keybindings** under
 **Composer: Opposite Queue or Steer Action**, **Composer: Start in Background**,
 or **Composer: Send and Start New Thread**. In an idle thread, `mod+Enter` instead
 sends and goes to the next thread in the list (**Composer: Send and Go to Next
-Thread**); add `Shift` if your send shortcut already requires `mod+Enter`. These
+Thread**); add `Shift` if your send shortcut already requires `mod+Enter`. It
+stays in the thread for a draft you began while a turn was running, and while
+messages are queued or background work is still going. These
 bindings take priority over the send shortcut. Click the send button to use the configured follow-up behavior.
 
 When a thread has queued messages, `mod+Shift+Enter` sends the first one as a steer

@@ -258,6 +258,7 @@ describe("accepted server update recovery", () => {
       const observing = yield* Deferred.make<void>();
       const cancelFiber = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
       const oldReadyObserved = yield* Deferred.make<void>();
+      const settingsSaved = yield* Deferred.make<void>();
       const readyEvents =
         yield* Queue.unbounded<Parameters<typeof matchesServerUpdateReadyEvent>[1]>();
       const config = {
@@ -294,6 +295,8 @@ describe("accepted server update recovery", () => {
                 ),
               )
             : Stream.make(ready("0.0.30")).pipe(Stream.concat(Stream.never)),
+        [WS_METHODS.serverUpdateSettings]: () =>
+          Deferred.succeed(settingsSaved, undefined).pipe(Effect.as(CONFIG.settings)),
         [WS_METHODS.serverUpdateServer]: () => Effect.fail(trackMismatch),
         [WS_METHODS.serverUpdateServerWithProgress]: () =>
           Stream.unwrap(
@@ -372,7 +375,22 @@ describe("accepted server update recovery", () => {
         { reportFailure: false, reportDefect: false },
       );
       if (loss === "cancel") {
-        yield* Fiber.interrupt(yield* Deferred.await(cancelFiber));
+        const updating = yield* Deferred.await(cancelFiber);
+        // A settings save goes through while the update is still downloading.
+        yield* Effect.forkChild(
+          atoms.updateSettings.run(registry, {
+            environmentId: TARGET.environmentId,
+            input: { patch: { threadGroupsEnabled: true } },
+          }),
+          { startImmediately: true },
+        );
+        const saved = yield* Deferred.await(settingsSaved).pipe(
+          Effect.timeoutOption(Duration.seconds(1)),
+          Effect.forkChild,
+        );
+        yield* TestClock.adjust(Duration.seconds(1));
+        expect(Option.isSome(yield* Fiber.join(saved))).toBe(true);
+        yield* Fiber.interrupt(updating);
         const cancelled = yield* Effect.promise(() => pending);
         expect(cancelled._tag).toBe("Failure");
         if (cancelled._tag === "Failure")
