@@ -1,13 +1,17 @@
+import { useAtomValue } from "@effect/atom-react";
 import { pickModelSelection } from "@t3tools/shared/model";
 
 import { getCustomModelOptionsByInstance } from "~/modelSelection";
 import { isProviderInstancePickerReady, providerInstanceEntriesFor } from "~/providerInstances";
 import { useInCatalogOrder } from "~/state/environmentOrder";
 import { useEnvironmentProviders, useEnvironments } from "~/state/environments";
+import { localEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { EMPTY_SERVER_PROVIDERS } from "~/state/server";
+import { resolveModelPickerSelectedModel } from "../chat/ModelPickerContent";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import {
   DEFAULT_CLIENT_SETTINGS,
+  DEFAULT_SERVER_SETTINGS,
   DEFAULT_UNIFIED_SETTINGS,
   MAX_AGENT_USAGE_REFRESH_MINUTES,
   MIN_AGENT_USAGE_REFRESH_MINUTES,
@@ -16,7 +20,7 @@ import {
 import { msg, T, useGT, useMessages } from "gt-react";
 
 import { isElectron } from "~/env";
-import { updateClientSettings, useClientSettings } from "~/hooks/useSettings";
+import { updateClientSettings, useClientSettings, useMergedSettings } from "~/hooks/useSettings";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { NumberField, NumberFieldGroup, NumberFieldInput } from "../ui/number-field";
 import { ScopedSwitch } from "./ScopedSwitch";
@@ -26,6 +30,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "./settingsLayout";
+import { isConnectedWithConfig } from "./scopedSettings";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useSearchableSetting } from "./settingsSearch";
 import {
@@ -142,20 +147,46 @@ export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly deskt
   const sideChatModel = useClientSettings((settings) => settings.sideChatDefaultModelSelection);
   const environments = useInCatalogOrder(useEnvironments().environments);
   const providersByEnvironment = useEnvironmentProviders();
-  // The custom models below come from the scope's settings, so its providers must match them.
-  const environmentId =
-    useSettingsScope().target?.environmentId ??
-    environments.find((candidate) => candidate.serverConfig)?.environmentId ??
-    null;
+  const localEnvironmentId = useAtomValue(localEnvironmentIdAtom);
+  const { target } = useSettingsScope();
+  const connected = environments.filter(isConnectedWithConfig);
+  // This device's choice stays editable while the scope is offline, so another environment, in the
+  // order the scope itself prefers them, stands in.
+  const standIn =
+    connected.find((candidate) => candidate.environmentId === localEnvironmentId) ??
+    connected[0] ??
+    environments.find((candidate) => candidate.serverConfig);
+  const environmentId = target?.environmentId ?? standIn?.environmentId ?? null;
+  // Custom models come from settings, so they must be the same environment's as its providers.
+  const modelSettings = useMergedSettings(
+    target?.settings ?? standIn?.serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
+  );
   const providers =
     (environmentId && providersByEnvironment.get(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
-  const entries = providerInstanceEntriesFor(providers, serverSettings, null);
-  const options = getCustomModelOptionsByInstance(serverSettings, providers);
+  const entries = providerInstanceEntriesFor(providers, modelSettings, null);
+  const options = getCustomModelOptionsByInstance(modelSettings, providers);
   const firstEntry = entries.find(isProviderInstancePickerReady);
   const pickerInstanceId = sideChatModel?.instanceId ?? firstEntry?.instanceId;
   const setting = useSearchableSetting();
   const gt = useGT();
   const m = useMessages();
+  const activeEntry = entries.find((entry) => entry.instanceId === pickerInstanceId);
+  // The picker shows its first model for one it does not list, but a side chat here would inherit.
+  const sideChatModelMissing =
+    sideChatModel !== null &&
+    entries.length > 0 &&
+    (!activeEntry?.enabled ||
+      !activeEntry.isAvailable ||
+      !resolveModelPickerSelectedModel({
+        driverKind: activeEntry.driverKind,
+        model: sideChatModel.model,
+        options: options.get(sideChatModel.instanceId) ?? [],
+      }));
+  const sideChatTriggerLabel = !sideChatModel
+    ? gt("Inherit parent model")
+    : sideChatModelMissing
+      ? gt("{model} (Unavailable)", { model: sideChatModel.model })
+      : undefined;
 
   return (
     <SettingsPageContainer>
@@ -238,7 +269,9 @@ export function Syy3codeSettingsPanel({ desktop = isElectron }: { readonly deskt
                     lockedProvider={null}
                     instanceEntries={entries}
                     modelOptionsByInstance={options}
-                    {...(sideChatModel ? {} : { triggerLabel: gt("Inherit parent model") })}
+                    {...(sideChatTriggerLabel === undefined
+                      ? {}
+                      : { triggerLabel: sideChatTriggerLabel })}
                     onInstanceModelChange={(instanceId, model) =>
                       void updateClientSettings({
                         sideChatDefaultModelSelection: pickModelSelection(

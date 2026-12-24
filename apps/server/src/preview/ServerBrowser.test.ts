@@ -451,6 +451,7 @@ const shownDesktopTabs = new (class extends Set<string> {
     return this;
   }
 })();
+const recordedDesktopTabs = new Set<string>();
 const releasedDesktopTabs: Array<string> = [];
 const desktopLoadFailures = new Map<string, PreviewAutomationLoadError>();
 const desktopTurns = new NodeEvents.EventEmitter();
@@ -539,6 +540,7 @@ const dependencies = Layer.mergeAll(
     isAttached: (key) => Effect.sync(() => desktopRenders(key.tabId)),
     isShown: (key, ifUnknown = true) =>
       shownDesktopTabs.has(key.tabId) || (unreportedDesktopTabs.has(key.tabId) && ifUnknown),
+    isRecording: (key) => recordedDesktopTabs.has(key.tabId),
     awaitShown: (key, timeout) =>
       shownDesktopTabs.has(key.tabId)
         ? Effect.succeed(true)
@@ -558,7 +560,8 @@ const dependencies = Layer.mergeAll(
           desktopReleased.resolve();
         }),
       ),
-    pointer: () => Effect.void,
+    pointer: (_key, pointer) =>
+      Effect.sync(() => void desktopDetaches.emit("pointer", pointer.phase)),
     turn: (threadId, active) => Effect.sync(() => desktopTurns.emit("turn", threadId, active)),
   }),
   PreviewAgentActivity.layer,
@@ -633,6 +636,7 @@ beforeEach(() => {
   focusedFrame = null;
   desktopTabs.clear();
   shownDesktopTabs.clear();
+  recordedDesktopTabs.clear();
   unreportedDesktopTabs.clear();
   desktopLoadFailures.clear();
   desktopRendersNext = false;
@@ -1110,6 +1114,49 @@ it.effect("an agent's tab the reloaded desktop dropped goes back to the desktop"
 
       expect(sessions.find((session) => session.tabId === tabId)?.headless).toBeUndefined();
       expect(desktopConnections).toHaveLength(2);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  { state: "hidden", waitMs: 0 },
+  { state: "shown", waitMs: 200 },
+  { state: "recorded while hidden", waitMs: 200 },
+])("an agent's click in a $state desktop tab waits $waitMs ms for its cursor", (testCase) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* Broker.PreviewAutomationBroker;
+      yield* ServerBrowser.ServerBrowser;
+      yield* Effect.yieldNow;
+      desktopRendersNext = true;
+      const opened = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { reuseExistingTab: false, open: false },
+      });
+      const tabId = PreviewTabId.make(opened.tabId!);
+      if (testCase.state === "shown") shownDesktopTabs.add(tabId);
+      if (testCase.state === "recorded while hidden") recordedDesktopTabs.add(tabId);
+      const clicked = vi.fn(async () => {});
+      Object.assign(desktopConnections[0]!.context.page, { mouse: { click: clicked } });
+      const moved = Promise.withResolvers<string>();
+      desktopDetaches.once("pointer", moved.resolve);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+
+      const click = yield* broker
+        .invoke({ scope, tabId, operation: "click", input: { x: 20, y: 18 } })
+        .pipe(Effect.forkScoped);
+      expect(yield* Effect.promise(() => moved.promise)).toBe("move");
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(0));
+      expect(clicked).toHaveBeenCalledTimes(testCase.waitMs === 0 ? 1 : 0);
+      if (testCase.waitMs > 0) {
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(testCase.waitMs - 1));
+        expect(clicked).not.toHaveBeenCalled();
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(1));
+        expect(clicked).toHaveBeenCalledOnce();
+      }
+      yield* Fiber.join(click);
     }),
   ).pipe(Effect.provide(layer)),
 );

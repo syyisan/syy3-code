@@ -306,6 +306,7 @@ const fetchReleaseAsset = Effect.fn("cloud.pinned_runtime.fetch_release_asset")(
         return concatChunks(chunks, received);
       }),
     ),
+    // oxlint-disable-next-line t3code/no-unbounded-retry -- the while predicate counts trickle reconnects and stops at the maximum
     Effect.retry({
       while: (error) =>
         isTrickle(error) && trickleReconnects++ < PINNED_RUNTIME_DOWNLOAD_MAX_TRICKLE_RECONNECTS,

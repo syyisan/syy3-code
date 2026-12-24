@@ -1657,12 +1657,15 @@ it.effect("publishes a merge for immediate settlement only after host confirmati
     state = "merged";
     // The event carries the host's merge time, not the moment the confirmation ran.
     yield* TestClock.setTime(Date.parse(mergedAt) + 60_000);
-    yield* service.runAction({
+    const confirmed = yield* service.runAction({
       ...reference,
       repository: " ACME/WEB ",
       action: "merge",
       mergeMethod: "merge",
+      replyWithSummary: true,
     });
+    assert.equal(confirmed?.state, "merged");
+    assert.equal(confirmed?.mergedAt, mergedAt);
 
     assert.deepStrictEqual(Option.getOrThrow(yield* Fiber.join(observedMerge)), {
       ...reference,
@@ -2484,6 +2487,42 @@ it.effect("routes a hosted reference to another repository through a project on 
       }).pipe(Effect.andThen(Effect.exit(read(12))), Effect.andThen(read(13))),
     );
     assert.strictEqual(recovered.number, 7);
+  }),
+);
+
+it.effect("lookups that overlap in one sweep wait for the same project read", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    let identityReads = 0;
+    const resolved = project({
+      id: "web",
+      title: "web",
+      workspaceRoot: "/web",
+      repository: "acme/web",
+    });
+    const service = yield* makeService({
+      projects: [project({ id: "web", title: "web", workspaceRoot: "/web" })],
+      providers: [fakePullRequestProvider(SourceControlProviderKind.make("github"), {})],
+      resolveRepositoryIdentity: () =>
+        Effect.suspend(() => {
+          identityReads += 1;
+          return Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as(resolved.repositoryIdentity ?? null),
+          );
+        }),
+    });
+    const lookup = service.addressedProject("web" as ProjectId);
+    const lookups = yield* service
+      .withSharedProjectReads(Effect.all([lookup, lookup], { concurrency: "unbounded" }))
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(started);
+    yield* Deferred.succeed(release, undefined);
+
+    const found = yield* Fiber.join(lookups);
+    assert.isTrue(found.every((entry) => entry?.id === "web"));
+    assert.strictEqual(identityReads, 1);
   }),
 );
 

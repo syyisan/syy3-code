@@ -485,6 +485,35 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
     }),
   );
 
+  // Elsewhere `//tmp/x` opens `/tmp/x` while reading as a share, so a real link can stand in for one.
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "ignores a t3.json that links onto another share",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const workspaceRoot = yield* makeTempDir;
+        const outside = yield* makeTempDir;
+        yield* fileSystem.makeDirectory(path.join(workspaceRoot, "api", ".git"), {
+          recursive: true,
+        });
+        yield* fileSystem.writeFileString(
+          path.join(outside, "t3.json"),
+          JSON.stringify({ ignoreRepositories: ["api"] }),
+        );
+        yield* fileSystem.symlink(`/${outside}/t3.json`, path.join(workspaceRoot, "t3.json"));
+        const discover = WorkspaceFolders.discoverFolders(workspaceRoot).pipe(
+          Effect.map((folders) => folders.map((folder) => folder.name)),
+        );
+
+        assert.deepEqual(yield* discover, []);
+        assert.deepEqual(
+          yield* discover.pipe(Effect.provideService(HostProcess.Platform, "win32")),
+          ["api"],
+        );
+      }),
+  );
+
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "skips a FIFO t3.json or .gitmodules instead of blocking discovery",
     () =>

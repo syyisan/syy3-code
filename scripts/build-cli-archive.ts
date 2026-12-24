@@ -25,6 +25,7 @@ import {
   assertStagedPathWithinStageDir,
   createStagePatchedDependencies,
   createStageWorkspaceConfig,
+  pruneCursorSdkBuilds,
   resolveFffNativeDependencies,
   STAGE_INSTALL_ARGS,
 } from "./build-desktop-artifact.ts";
@@ -226,6 +227,7 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
           hint: cause instanceof Error ? cause.message : String(cause),
         }),
     });
+    yield* pruneCursorSdkBuilds(input.stageDir);
   }
 
   const platformKey = cliArchivePlatformKey(input.platform, input.arch);
@@ -359,6 +361,7 @@ const bundleLinuxLibatomic = Effect.fn("bundleLinuxLibatomic")(function* (input:
 
 const MacSigningConfig = Config.all({
   identity: Config.String("T3CODE_CLI_MAC_SIGN_IDENTITY").pipe(Config.option),
+  // oxlint-disable-next-line t3code/prefer-redacted-config -- not the key: notarytool's --key takes the path of the .p8 file
   appleApiKey: Config.String("APPLE_API_KEY").pipe(Config.option),
   appleApiKeyId: Config.String("APPLE_API_KEY_ID").pipe(Config.option),
   appleApiIssuer: Config.String("APPLE_API_ISSUER").pipe(Config.option),

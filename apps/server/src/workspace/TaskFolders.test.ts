@@ -647,6 +647,34 @@ it.live("treats a project folder inside a larger repository as plain", () =>
   ),
 );
 
+// Elsewhere `//tmp/x` opens `/tmp/x` while reading as a share, so a real link can stand in for one.
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "finds no layout command in a t3.json that links onto another share",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp } = yield* fixture;
+        const shop = path.join(tmp, "shop");
+        yield* fileSystem.makeDirectory(shop);
+        yield* fileSystem.writeFileString(
+          path.join(tmp, "t3.json"),
+          JSON.stringify({ worktreeLayout: { create: "true" } }),
+        );
+        yield* fileSystem.symlink(`/${tmp}/t3.json`, path.join(shop, "t3.json"));
+        state.workspaceRoot = shop;
+        const declared = (yield* TaskFolders.TaskFolders)
+          .layoutCommands(projectId)
+          .pipe(Effect.map(({ commands }) => commands.map(({ kind }) => kind)));
+
+        assert.deepEqual(yield* declared, ["create"]);
+        assert.deepEqual(
+          yield* declared.pipe(Effect.provideService(HostProcess.Platform, "win32")),
+          [],
+        );
+      }),
+    ),
+);
+
 it.live("adopts the checkouts a project's own layout command makes, and runs its teardown", () =>
   withState((state) =>
     Effect.gen(function* () {
@@ -2853,7 +2881,10 @@ it.live.each([{ keepLocalWork: false }, { keepLocalWork: true }])(
         const drive = path.join(tmp, "drive");
         const moved = path.join(drive, "moved");
         yield* fileSystem.makeDirectory(drive);
-        yield* run(api, "worktree", "move", path.join(taskFolder.root, "api"), moved);
+        // Windows refuses to move a folder while a virus scan still holds one of its new files.
+        yield* run(api, "worktree", "move", path.join(taskFolder.root, "api"), moved).pipe(
+          Effect.retry({ times: 20 }),
+        );
         yield* fileSystem.writeFileString(path.join(moved, "staged.txt"), "staged");
         yield* run(moved, "add", "staged.txt");
         yield* fileSystem.rename(drive, `${drive}-away`);

@@ -192,6 +192,7 @@ import Migration189 from "./Migrations/189_RunUpdatedEventIndex.ts";
 import Migration190 from "./Migrations/190_ScheduledTaskSendMode.ts";
 import Migration191 from "./Migrations/191_WorkflowStepMessage.ts";
 import Migration192 from "./Migrations/192_TurnItemFoldPlanningIndexes.ts";
+import Migration193 from "./Migrations/193_TimelineHistoryReadIndexes.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration001],
@@ -367,6 +368,7 @@ const migrationEntries = [
   [190, "ScheduledTaskSendMode", Migration190],
   [191, "WorkflowStepMessage", Migration191],
   [192, "TurnItemFoldPlanningIndexes", Migration192],
+  [193, "TimelineHistoryReadIndexes", Migration193],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -376,13 +378,13 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // new ones. The numbers are the fork's, which differ from upstream's past 80.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   60, 62, 64, 66, 68, 69, 72, 73, 103, 104, 107, 108, 110, 114, 116, 117, 121, 154, 156, 159, 168,
-  188, 189, 192,
+  188, 189, 192, 193,
 ]);
 
-// TurnItemFoldPlanningIndexes, the newest migration that reads every turn item. Reading ahead built
+// TimelineHistoryReadIndexes, the newest migration that reads every turn item. Reading ahead built
 // RunUpdatedEventIndex and TurnItemUserMessageRunIndex over ten times faster on a cold 2.5 GB
 // database. Move this to a newer migration that reads as much.
-const PREFETCHED_MIGRATION_ID = 192;
+const PREFETCHED_MIGRATION_ID = 193;
 
 // ThreadMessageCjkSearch, the newest migration that can outlast the fixed 30-minute deadline of older
 // service launchers on a large database. Under one, a remote update refuses a large database with it

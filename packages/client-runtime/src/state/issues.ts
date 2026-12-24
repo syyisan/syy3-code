@@ -12,6 +12,8 @@ import {
   type IssueListInput,
   type IssueRef,
   type IssueScopeRef,
+  type IssueState,
+  type ThreadIssueLink,
 } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -26,6 +28,7 @@ import {
   createEnvironmentRpcQueryAtomFamily,
   createEnvironmentQueryAtomFamily,
   isAwaitingAnswer,
+  selectEnvironmentQueryData,
 } from "./runtime.ts";
 import { createLinkedThreadRefreshesAtomFamily } from "./pullRequests.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
@@ -169,6 +172,8 @@ export function createIssueCommentPager<E>(
   };
 }
 
+const SIDEBAR_PENDING_DETAILS = 4;
+
 type IssueListRefreshMode = "manual" | "background";
 
 /**
@@ -196,6 +201,35 @@ export function createIssueEnvironmentAtoms<R, E>(
     ...(host === undefined ? {} : { host }),
     scope,
     key,
+  });
+  const sidebarStates = Atom.family((key: string) => {
+    const [environmentId, refs] = JSON.parse(key) as [EnvironmentId, IssueRef[]];
+    const queries: Array<ReturnType<typeof detail>> = [];
+    return Atom.make((get): IssueState | null => {
+      let pending = 0;
+      let missing = false;
+      let first: IssueState | undefined;
+      let incomplete: IssueState | undefined;
+      // The first open link decides the badge. Stay subscribed through it so closing
+      // it resumes the scan.
+      for (const [index, ref] of refs.entries()) {
+        queries[index] ??= detail({ environmentId, input: ref }, "sidebar");
+        const result = get(queries[index]);
+        const state = selectEnvironmentQueryData(result)?.state;
+        if (state?.category === "open") return state;
+        if (state === undefined) {
+          missing = true;
+          if (AsyncResult.isInitial(result)) {
+            pending++;
+            if (pending === SIDEBAR_PENDING_DETAILS) return null;
+          }
+        } else {
+          first ??= state;
+          if (state.closeReason && state.closeReason !== "completed") incomplete ??= state;
+        }
+      }
+      return missing ? null : (incomplete ?? first ?? null);
+    });
   });
   const refreshDetail = (
     { environmentId, input }: { readonly environmentId: EnvironmentId; readonly input: IssueRef },
@@ -276,6 +310,10 @@ export function createIssueEnvironmentAtoms<R, E>(
       },
     }),
     detail,
+    linked: (environmentId: EnvironmentId, link: ThreadIssueLink, mountScope?: string) =>
+      detail({ environmentId, input: detailRef(link) }, mountScope),
+    sidebarState: (environmentId: EnvironmentId, links: ReadonlyArray<ThreadIssueLink>) =>
+      sidebarStates(JSON.stringify([environmentId, links.map(detailRef)])),
     /** Older comments past the cursor the detail handed over; the panel prepends what arrives. */
     comments: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:issues:comments",

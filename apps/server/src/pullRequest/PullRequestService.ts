@@ -2347,10 +2347,11 @@ export const make = Effect.gen(function* () {
                           .removeAgentCreditsOnMerge,
                     ),
                     Effect.mapError(
-                      () =>
+                      (cause) =>
                         new PullRequestOperationError({
                           operation: "runAction",
                           detail: "Could not read merge settings.",
+                          cause,
                         }),
                     ),
                   )
@@ -4152,6 +4153,7 @@ export const make = Effect.gen(function* () {
           number: input.number,
           mergedAt: confirmed.mergedAt ?? DateTime.formatIso(yield* DateTime.now),
         });
+        if (input.replyWithSummary === true) return confirmed;
       }
     }
     return input.replyWithSummary === true ? summary : undefined;

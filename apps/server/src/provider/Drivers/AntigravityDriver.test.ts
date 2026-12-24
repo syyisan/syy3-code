@@ -45,6 +45,7 @@ import { HttpClient } from "effect/http";
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { RemoveEmptyDirectory } from "../acp/AntigravityHostTemp.ts";
 import { WindowsFileAttributes } from "../acp/windowsFileAttributes.ts";
 import * as AntigravityInstallation from "../AntigravityInstallation.ts";
 import {
@@ -437,6 +438,10 @@ const layerTest = ProviderHostLive.layer.pipe(
   Layer.provideMerge(ServerSecretStore.layer),
   Layer.provideMerge(layerDeps),
 );
+
+/** Sends the sweep's last deletion through `fs`, where a test watches or holds it. */
+const removeThrough = (fs: FileSystem.FileSystem) => (target: string) =>
+  fs.remove(target, { recursive: true }).pipe(Effect.as(true), Effect.orDie);
 
 it.layer(layerTest)("AntigravityDriver", (it) => {
   it.effect("starts a PATH agy from the version and commands in the saved provider status", () =>
@@ -1477,6 +1482,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         Effect.provideService(HostProcess.Platform, "win32"),
         Effect.provideService(WindowsFileAttributes, () => 0x10),
         Effect.provideService(FileSystem.FileSystem, guardedFs),
+        Effect.provideService(RemoveEmptyDirectory, removeThrough(guardedFs)),
       );
       yield* Deferred.await(retiredRemoved);
 
@@ -1570,6 +1576,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             Effect.provideService(HostProcess.Platform, "win32"),
             Effect.provideService(WindowsFileAttributes, () => 0x10),
             Effect.provideService(FileSystem.FileSystem, countingFs),
+            Effect.provideService(RemoveEmptyDirectory, removeThrough(countingFs)),
           );
 
         yield* createInstance("antigravity-host-once-a", [
@@ -1639,6 +1646,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             Effect.provideService(HostProcess.Platform, "win32"),
             Effect.provideService(WindowsFileAttributes, () => 0x10),
             Effect.provideService(FileSystem.FileSystem, instanceFs),
+            Effect.provideService(RemoveEmptyDirectory, removeThrough(instanceFs)),
           );
 
         // The first instance's delete never finishes, as if the instance closed while it ran.
@@ -1738,6 +1746,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         Effect.provideService(HostProcess.Platform, "win32"),
         Effect.provideService(WindowsFileAttributes, () => 0x10),
         Effect.provideService(FileSystem.FileSystem, instanceFs),
+        Effect.provideService(RemoveEmptyDirectory, removeThrough(instanceFs)),
       );
     return { fs, path, outer, hostTemp, hostTempReal, seedStale, createInstance };
   });

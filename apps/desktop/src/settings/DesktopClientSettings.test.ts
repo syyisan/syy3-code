@@ -8,7 +8,9 @@ import {
   DEFAULT_CLIENT_SETTINGS,
   type ClientSettings,
 } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -146,7 +148,8 @@ describe("DesktopClientSettings", () => {
     ),
   );
 
-  it.effect("removes its temporary file when replacing the settings file fails", () =>
+  // Live clock: Windows reports this rename as a lock, and the save retries for two seconds.
+  it.live("removes its temporary file when replacing the settings file fails", () =>
     withClientSettings(
       Effect.gen(function* () {
         const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -158,13 +161,10 @@ describe("DesktopClientSettings", () => {
 
         const error = yield* settings.set(clientSettings).pipe(Effect.flip);
 
-        assert.equal(error.operation, "replace-settings-file");
-        assert.deepEqual(
-          (yield* fileSystem.readDirectory(environment.stateDir)).filter((name) =>
-            name.endsWith(".tmp"),
-          ),
-          [],
-        );
+        assert.equal(error.operation, "write-file");
+        assert.deepEqual(yield* fileSystem.readDirectory(environment.stateDir), [
+          NodePath.basename(environment.clientSettingsPath),
+        ]);
       }),
     ),
   );
@@ -290,6 +290,107 @@ describe("DesktopClientSettings", () => {
           yield* fileSystem.readFileString(environment.clientSettingsPath),
           document.contents,
         );
+      }),
+    ),
+  );
+
+  it.effect("keeps the saved settings when a save stops partway through its write", () =>
+    withClientSettings(
+      Effect.gen(function* () {
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const settings = yield* DesktopClientSettings.DesktopClientSettings;
+        yield* settings.set(clientSettings);
+
+        const halfWritten = yield* Deferred.make<void>();
+        const stopping = yield* DesktopClientSettings.make.pipe(
+          Effect.provideService(
+            FileSystem.FileSystem,
+            FileSystem.FileSystem.of({
+              ...fileSystem,
+              open: (path, options) =>
+                fileSystem.open(path, options).pipe(
+                  Effect.map((file) =>
+                    Object.create(file, {
+                      writeAll: {
+                        value: (contents: Uint8Array) =>
+                          file
+                            .writeAll(contents.subarray(0, contents.length / 2))
+                            .pipe(
+                              Effect.andThen(Deferred.succeed(halfWritten, undefined)),
+                              Effect.andThen(Effect.never),
+                            ),
+                      },
+                    }),
+                  ),
+                ),
+            }),
+          ),
+        );
+        const save = yield* Effect.forkChild(
+          stopping.set({ ...clientSettings, timestampFormat: "12-hour" }),
+        );
+        yield* Deferred.await(halfWritten);
+        // What a restart would find if the machine stopped here.
+        assert.deepEqual(yield* settings.get, Option.some(clientSettings));
+
+        yield* Fiber.interrupt(save);
+        assert.deepEqual(yield* settings.get, Option.some(clientSettings));
+        assert.deepEqual(yield* fileSystem.readDirectory(environment.stateDir), [
+          NodePath.basename(environment.clientSettingsPath),
+        ]);
+      }),
+    ),
+  );
+
+  it.effect("puts the new settings on disk before they replace the saved file", () =>
+    withClientSettings(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const steps: string[] = [];
+        const settings = yield* DesktopClientSettings.make.pipe(
+          Effect.provideService(
+            FileSystem.FileSystem,
+            FileSystem.FileSystem.of({
+              ...fileSystem,
+              open: (path, options) =>
+                fileSystem.open(path, options).pipe(
+                  Effect.map((file) =>
+                    Object.create(file, {
+                      sync: {
+                        value: file.sync.pipe(
+                          Effect.tap(() => Effect.sync(() => steps.push("sync"))),
+                        ),
+                      },
+                    }),
+                  ),
+                ),
+              rename: (from, to) =>
+                fileSystem
+                  .rename(from, to)
+                  .pipe(Effect.tap(() => Effect.sync(() => steps.push("rename")))),
+            }),
+          ),
+        );
+        yield* settings.set(clientSettings);
+        assert.deepEqual(steps.slice(0, 2), ["sync", "rename"]);
+      }),
+    ),
+  );
+
+  it.effect("starts from defaults and saves again after power loss zero-fills the file", () =>
+    withClientSettings(
+      Effect.gen(function* () {
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const settings = yield* DesktopClientSettings.DesktopClientSettings;
+        yield* fileSystem.makeDirectory(environment.stateDir, { recursive: true });
+        yield* fileSystem.writeFileString(environment.clientSettingsPath, "\0".repeat(512));
+
+        assert.deepEqual(yield* settings.get, Option.none());
+
+        yield* settings.set(clientSettings);
+        assert.deepEqual(yield* settings.get, Option.some(clientSettings));
       }),
     ),
   );

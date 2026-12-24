@@ -23,6 +23,7 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Base64Url from "effect/encoding/Base64Url";
@@ -223,6 +224,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       dispatch,
     }),
     Layer.mock(PullRequestService.PullRequestService)({
+      withSharedProjectReads: (effect) => effect,
       addressedProject: () => Effect.succeed(project ?? undefined),
       ...options.pullRequests,
     }),
@@ -1108,6 +1110,34 @@ describe("source control tools", () => {
     }),
   );
 
+  it.effect("reads the project once for a pull request's detail, activity and diff", () =>
+    Effect.gen(function* () {
+      const sharedRead = Context.Reference<{ read: boolean } | null>("test/sharedProjectRead", {
+        defaultValue: () => null,
+      });
+      let projectReads = 0;
+      const readProject = Effect.map(sharedRead, (shared) => {
+        if (!shared?.read) projectReads += 1;
+        if (shared) shared.read = true;
+      });
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          withSharedProjectReads: (effect) =>
+            Effect.suspend(() => Effect.provideService(effect, sharedRead, { read: false })),
+          detail: () => Effect.as(readProject, detail),
+          activity: () => Effect.as(readProject, activity),
+          diff: () => Effect.as(readProject, { patch: "", truncated: false, nextCursor: null }),
+        },
+      });
+      yield* harness.call("pull_request_read", { include: ["diff"] });
+      expect(projectReads).toBe(1);
+      // The next call reads fresh.
+      yield* harness.call("pull_request_read", { include: ["diff"] });
+      expect(projectReads).toBe(2);
+    }),
+  );
+
   // Models read this shape; changing it needs an eval first.
   it.effect("keeps the check counts and comment fields models were evaluated with", () =>
     Effect.gen(function* () {
@@ -1490,11 +1520,19 @@ describe("source control tools", () => {
                     layer(43, "open", "ddd"),
                   ],
                 }),
-          runAction: (input) => Effect.sync(() => void actions.push(input)),
-          summary: () => Effect.succeed({ state: "merged" } as never),
+          runAction: (input) =>
+            Effect.sync(() => {
+              actions.push(input);
+              return input.replyWithSummary ? ({ state: "merged" } as never) : undefined;
+            }),
+          summary: () => Effect.die("the merge was already confirmed"),
         },
       });
-      yield* harness.call("pull_request_merge", { expectedHeadSha: "ccc", stack: true });
+      const result = yield* harness.call("pull_request_merge", {
+        expectedHeadSha: "ccc",
+        stack: true,
+      });
+      expect(result).toMatchObject({ number: 42, state: "merged" });
       expect(actions).toMatchObject([
         {
           number: 42,

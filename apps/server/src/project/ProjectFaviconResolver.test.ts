@@ -1,14 +1,25 @@
+// @effect-diagnostics nodeBuiltinImport:off - links are read through node:fs.
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, describe, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import { TestClock } from "effect/testing";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { vi } from "vite-plus/test";
 
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "./T3ProjectFileLoader.ts";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFSP>();
+  return { ...actual, lstat: vi.fn(actual.lstat), readlink: vi.fn(actual.readlink) };
+});
 
 const layerTest = Layer.empty.pipe(
   Layer.provideMerge(
@@ -426,4 +437,125 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
       }),
     );
   });
+});
+
+describe("icons on Windows", () => {
+  const share = "\\\\nas.test\\share\\project";
+  const foreign = "\\\\attacker.test\\s";
+  /** Answers from `files` and `links` only, and records every path that would be followed. */
+  const makeWindowsResolver = Effect.fnUntraced(function* (
+    files: Record<string, string>,
+    links: Record<string, string>,
+  ) {
+    const native = yield* Effect.promise(() => vi.importActual<typeof NodeFSP>("node:fs/promises"));
+    const lstat = vi.mocked(NodeFSP.lstat).mockImplementation((async (target: string) => ({
+      isSymbolicLink: () => Object.hasOwn(links, target),
+    })) as unknown as typeof NodeFSP.lstat);
+    const readlink = vi
+      .mocked(NodeFSP.readlink)
+      .mockImplementation((async (target: string) => links[target]) as typeof NodeFSP.readlink);
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        lstat.mockImplementation(native.lstat);
+        readlink.mockImplementation(native.readlink);
+      }),
+    );
+    const followed: Array<string> = [];
+    const resolvedRoots: Array<string> = [];
+    const missing = (target: string) =>
+      PlatformError.systemError({
+        _tag: "NotFound",
+        module: "FileSystem",
+        method: "stat",
+        pathOrDescriptor: target,
+      });
+    const info = (type: "File" | "Directory") => ({ type }) as FileSystem.File.Info;
+    const resolver = yield* makeResolverWithFileSystem(
+      FileSystem.makeNoop({
+        stat: (target) => {
+          followed.push(target);
+          if (/^(?:C:\\project|C:\\linked|\\\\nas\.test\\share\\project)$/.test(target)) {
+            return Effect.succeed(info("Directory"));
+          }
+          return Object.hasOwn(files, target)
+            ? Effect.succeed(info("File"))
+            : Effect.fail(missing(target));
+        },
+        readFileString: (target) => {
+          followed.push(target);
+          const contents = files[target];
+          return contents === undefined ? Effect.fail(missing(target)) : Effect.succeed(contents);
+        },
+        realPath: (target) => {
+          resolvedRoots.push(target);
+          return Effect.succeed(links[target] ?? target);
+        },
+      }),
+    );
+    return { resolver, followed, resolvedRoots };
+  });
+  const onWindows = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provide(NodePath.layerWin32),
+      Effect.provideService(HostProcess.Platform, "win32"),
+    );
+
+  it.effect.each([
+    { name: "favicon.svg", override: undefined },
+    { name: "index.html", override: undefined },
+    { name: "t3.json", override: undefined },
+    { name: "public", override: undefined },
+    { name: "brand.svg", override: "brand.svg" },
+  ])("skips $name when it links onto another share", ({ name, override }) =>
+    Effect.gen(function* () {
+      const link = `C:\\project\\${name}`;
+      const icon = "C:\\project\\static\\favicon.png";
+      const { resolver, followed } = yield* makeWindowsResolver(
+        { [icon]: "icon", [link]: "{}" },
+        { [link]: foreign },
+      );
+      expect(yield* resolver.resolvePath("C:\\project", override)).toBe(icon);
+      expect(followed.filter((target) => target.startsWith(link))).toEqual([]);
+    }).pipe(onWindows),
+  );
+
+  it.effect("resolves the project once per lookup", () =>
+    Effect.gen(function* () {
+      const { resolver, followed, resolvedRoots } = yield* makeWindowsResolver({}, {});
+      expect(yield* resolver.resolvePath("C:\\project", "brand.svg")).toBeNull();
+      expect(followed.length).toBeGreaterThan(5);
+      expect(resolvedRoots).toEqual(["C:\\project"]);
+    }).pipe(onWindows),
+  );
+
+  it.effect("looks again when a cached icon turns into a link onto another share", () =>
+    Effect.gen(function* () {
+      const icon = "C:\\project\\favicon.svg";
+      const links: Record<string, string> = {};
+      const { resolver, followed } = yield* makeWindowsResolver({ [icon]: "icon" }, links);
+      expect(yield* resolver.resolvePath("C:\\project")).toBe(icon);
+      links[icon] = foreign;
+      followed.length = 0;
+      expect(yield* resolver.resolvePath("C:\\project")).toBeNull();
+      expect(followed).not.toContain(icon);
+    }).pipe(onWindows),
+  );
+
+  it.effect.each([
+    { root: share, links: {} },
+    { root: share, links: { [`${share}\\favicon.svg`]: `${share}\\brand.svg` } },
+    { root: "C:\\linked", links: { "C:\\linked": share } },
+    {
+      root: "C:\\linked",
+      links: { "C:\\linked": share, [`${share}\\favicon.svg`]: `${share}\\brand.svg` },
+    },
+  ])("still finds the icon of a project on a share: $root $links", ({ root, links }) =>
+    Effect.gen(function* () {
+      const icon = `${root}\\favicon.svg`;
+      const { resolver } = yield* makeWindowsResolver({ [icon]: "icon" }, links);
+      expect(yield* resolver.resolvePath(root)).toBe(icon);
+      expect(yield* resolver.resolvePath(root)).toBe(icon);
+      expect(yield* resolver.resolvePath(root, icon)).toBe(icon);
+    }).pipe(onWindows),
+  );
 });

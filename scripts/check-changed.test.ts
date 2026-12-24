@@ -456,7 +456,7 @@ function launcherFixture() {
     if (process.env.NOISY_STEP === args[0]) {
       for (let i = 1; i <= 50; i += 1) console.log('✓ ok line ' + i);
       console.log('FAIL packages/example/foo.test.ts');
-      console.error('AssertionError: expected 1 to be 2');
+      console.log('AssertionError: expected 1 to be 2');
     } else {
       console.log('fixture stdout: ' + args[0]);
       console.error('fixture stderr: ' + args[0]);

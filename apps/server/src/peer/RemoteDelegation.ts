@@ -328,6 +328,7 @@ const make = Effect.gen(function* () {
         .pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; any failed read is reported as thread not found
               new OrchestratorMcpFailure({
                 code: "thread_not_found",
                 message: "The calling thread was not found.",

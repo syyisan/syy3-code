@@ -84,19 +84,25 @@ describe("DesktopEarlyElectronStartup", () => {
           ...brokenHyprland,
           readHyprctlVersionJson: hyprctlVersion(version),
         }),
-        "FontDataServiceLinux,WaylandWpColorManagerV1",
+        "FontDataServiceLinux,WebAssemblyTrapHandler,WaylandWpColorManagerV1",
       );
     });
 
-    it("disables the font data service on every Linux session, keeping the user's list", () => {
+    it("disables the font data service and WebAssembly trap handler on every Linux session, keeping the user's list", () => {
       const session = { ...brokenHyprland, env: {}, ozonePlatform: "x11" };
-      assert.equal(resolveLinuxDisableFeaturesSwitch(session), "FontDataServiceLinux");
       assert.equal(
-        resolveLinuxDisableFeaturesSwitch({ ...session, disableFeatures: "Foo" }),
-        "Foo,FontDataServiceLinux",
+        resolveLinuxDisableFeaturesSwitch(session),
+        "FontDataServiceLinux,WebAssemblyTrapHandler",
       );
       assert.equal(
-        resolveLinuxDisableFeaturesSwitch({ ...session, enableFeatures: "FontDataServiceLinux" }),
+        resolveLinuxDisableFeaturesSwitch({ ...session, disableFeatures: "Foo" }),
+        "Foo,FontDataServiceLinux,WebAssemblyTrapHandler",
+      );
+      assert.equal(
+        resolveLinuxDisableFeaturesSwitch({
+          ...session,
+          enableFeatures: "FontDataServiceLinux,WebAssemblyTrapHandler",
+        }),
         null,
       );
     });
@@ -110,7 +116,7 @@ describe("DesktopEarlyElectronStartup", () => {
     ])("detects Hyprland via $label", ({ env }) => {
       assert.equal(
         resolveLinuxDisableFeaturesSwitch({ ...brokenHyprland, env }),
-        "FontDataServiceLinux,WaylandWpColorManagerV1",
+        "FontDataServiceLinux,WebAssemblyTrapHandler,WaylandWpColorManagerV1",
       );
     });
 
@@ -129,7 +135,7 @@ describe("DesktopEarlyElectronStartup", () => {
       {
         label: "already disabled features",
         disableFeatures: "Vulkan, WaylandWpColorManagerV1",
-        expected: "Vulkan, WaylandWpColorManagerV1,FontDataServiceLinux",
+        expected: "Vulkan, WaylandWpColorManagerV1,FontDataServiceLinux,WebAssemblyTrapHandler",
       },
       { label: "an explicitly enabled feature", enableFeatures: "Vulkan,WaylandWpColorManagerV1" },
       {
@@ -138,7 +144,7 @@ describe("DesktopEarlyElectronStartup", () => {
       },
     ])(
       "skips the Hyprland probe for $label",
-      ({ expected = "FontDataServiceLinux", ...overrides }) => {
+      ({ expected = "FontDataServiceLinux,WebAssemblyTrapHandler", ...overrides }) => {
         // The probe's errors are swallowed, so a throwing stub cannot show that it ran.
         let probes = 0;
         assert.equal(

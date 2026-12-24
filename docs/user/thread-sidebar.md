@@ -495,10 +495,10 @@ side chat opens as a tab there, with its own composer. Side chats do not show in
 sidebar. Find one again under **Side chats** in thread details, where it opens
 [like a subagent does](#open-a-thread-beside-the-one-you-are-in).
 
-To ask about a passage on web and desktop, select text in an assistant message and
-choose **Ask in side chat**. A new side chat opens with the selection quoted in its
-composer. Nothing is sent until you send it, and the parent thread's draft stays as
-it is.
+To ask about a passage on web and desktop, select text in an assistant message or
+an HTML preview in the chat and choose **Ask in side chat**. A new side chat opens
+with the selection quoted in its composer. Nothing is sent until you send it, and
+the parent thread's draft stays as it is.
 
 A side chat starts in the same folder with the parent thread's permissions and
 model. On desktop, set a **Default side chat model** in **Settings → syy3code**.
