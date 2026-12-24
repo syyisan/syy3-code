@@ -28,6 +28,15 @@ describe("issueFilterLabelChoices", () => {
     expect(issueFilterLabelChoices(KNOWN_LABELS, [], "priorite")).toEqual([KNOWN_LABELS[3]]);
   });
 
+  it("lists every loaded label, not just the first few", () => {
+    const labels = Array.from({ length: 120 }, (_, index) => ({
+      name: `label-${index}`,
+      description: null,
+      color: null,
+    }));
+    expect(issueFilterLabelChoices(labels, [], "")).toHaveLength(120);
+  });
+
   it("leads with a selected label the tracker did not offer, unless the search excludes it", () => {
     const legacy = { name: "legacy", description: null, color: null };
     expect(issueFilterLabelChoices(KNOWN_LABELS, ["legacy"], "")).toEqual([
