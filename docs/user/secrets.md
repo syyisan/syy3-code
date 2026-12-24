@@ -69,8 +69,9 @@ hours.
 On web and desktop, paste one key per line, on its own or as `NAME=value`. Recognized keys appear as
 chips instead of text. Other lines stay in the draft, so check them before sending. Common key
 formats are recognized, including OpenRouter, Anthropic, OpenAI and GitHub. Unfamiliar formats and
-keys inside a sentence are not, and public variables such as `VITE_*` are skipped. Typed or dropped
-text is never checked, and older servers paste everything as text.
+keys inside a sentence are not, and public variables such as `VITE_*` are skipped. Detection can also
+miss a key in a common format, so check your message before you send it. Typed or dropped text is
+never checked, and older servers paste everything as text.
 
 - **Secure key** or **Secure all** saves each key in a private file on the server. Your message then
   carries only the name and the file's location. Agents can read the file for about 24 hours.
@@ -84,6 +85,9 @@ text is never checked, and older servers paste everything as text.
 
 If an agent is asking for a secret, pasting a single key fills the empty hidden field on its card
 instead. You still choose whether to save it.
+
+The key's name and the file's location are part of your message, so people you give a share link can
+see them. The location can include the name of the server's user account. They cannot see the value.
 
 The file is private to the account that runs the server, not to one thread: any agent on that machine
 can read it if it has the location. Agents are told not to print the key, but nothing stops a command

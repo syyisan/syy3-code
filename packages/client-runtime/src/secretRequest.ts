@@ -391,10 +391,20 @@ export interface PastedSecret {
   readonly name: string;
 }
 
-// Random bodies have both cases with two capitals in a row somewhere (and a digit, when the
-// alphabet has digits); camelCase names and Title-Case slugs almost never do.
+const READABLE_RUNS = /[A-Z]?[a-z]{3,}|[A-Z]{4,}|\d{4,}/g;
+
+// A random body passes either test: both cases and a digit with two capitals in a row, which
+// camelCase names almost never have, or two character classes with few word-like runs. Requiring
+// both would miss up to 5% of real keys, and a missed key stays in the draft as text.
 function looksRandom(body: string, alphabet: "alnum" | "letters") {
-  return /[a-z]/.test(body) && /[A-Z]{2}/.test(body) && (alphabet === "letters" || /\d/.test(body));
+  // Placeholders such as "xxxx…" repeat a few characters.
+  if (new Set(body).size < 8) return false;
+  const mixed = /[a-z]/.test(body) && /[A-Z]{2}/.test(body);
+  if (alphabet === "letters") return mixed;
+  if (mixed && /\d/.test(body)) return true;
+  const classes = [/[a-z]/, /[A-Z]/, /\d/].filter((kind) => kind.test(body)).length;
+  const readable = (body.match(READABLE_RUNS) ?? []).join("").length;
+  return classes >= 2 && readable < body.length * 0.6;
 }
 
 function matchPastedKey(value: string) {
