@@ -4571,6 +4571,60 @@ it.effect("failed session and browser launches release capacity, as does closing
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("a full server keeps an idle agent tab whose agent has just started working in it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* Broker.PreviewAutomationBroker;
+      yield* ServerBrowser.ServerBrowser;
+      yield* Effect.yieldNow;
+      const now = vi.spyOn(Date, "now").mockReturnValue(0);
+      yield* Effect.addFinalizer(() => Effect.sync(() => now.mockRestore()));
+      const open = (providerSessionId: string) => {
+        desktopRendersNext = true;
+        return broker.invoke<PreviewAutomationStatus>({
+          scope: asSession(providerSessionId),
+          operation: "open",
+          input: { reuseExistingTab: false, open: false },
+        });
+      };
+      const opened: Array<string> = [];
+      for (let index = 0; index < 32; index++) {
+        now.mockReturnValue(index);
+        opened.push((yield* open(`agent-${Math.floor(index / 8)}`)).tabId!);
+      }
+
+      now.mockReturnValue(31 * 60 * 1000);
+      const started = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<Record<string, unknown>>();
+      const session = desktopConnections[0]!.context.sessions[0]!;
+      const send = session.send.getMockImplementation()!;
+      session.send.mockImplementation(async (method, input) => {
+        if ((input as { expression?: string } | undefined)?.expression !== "longTask()")
+          return send(method, input);
+        started.resolve();
+        return finish.promise;
+      });
+      const working = yield* broker
+        .invoke({
+          scope: asSession("agent-0"),
+          tabId: PreviewTabId.make(opened[0]!),
+          operation: "evaluate",
+          input: { expression: "longTask()" },
+        })
+        .pipe(Effect.forkScoped);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => finish.resolve({ result: { value: "done" } })),
+      );
+      yield* Effect.promise(() => started.promise);
+
+      expect((yield* open("agent-new")).available).toBe(true);
+      expect(releasedDesktopTabs).toEqual([opened[1]]);
+      finish.resolve({ result: { value: "done" } });
+      expect(yield* Fiber.join(working)).toBe("done");
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("a full server takes back the slot of the longest idle agent tab nobody views", () =>
   Effect.scoped(
     Effect.gen(function* () {
