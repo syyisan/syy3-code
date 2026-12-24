@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
   EventId,
+  IssueTrackerKind,
   MessageId,
   NodeId,
   ProjectId,
@@ -10,6 +11,7 @@ import {
   ThreadId,
   TurnItemId,
   type OrchestrationV2DomainEvent,
+  type ThreadIssueLink,
   type ThreadLinkedPullRequest,
 } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -28,6 +30,7 @@ import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContex
 import { EXACT_PHRASE_GAP, PHRASE_WORD_ACCENTS } from "@t3tools/shared/paletteSearch";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import { rebuildMessageSearch } from "./messageSearchIndex.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -79,6 +82,8 @@ const thread = (
     readonly settledAt?: DateTime.Utc;
     readonly linkedPullRequest?: ThreadLinkedPullRequest;
     readonly branchPullRequest?: ThreadLinkedPullRequest;
+    readonly issues?: ReadonlyArray<ThreadIssueLink>;
+    readonly createdBy?: "user" | "agent";
   } = {},
 ): OrchestrationV2DomainEvent => ({
   id: EventId.make(`created:${threadId}`),
@@ -87,7 +92,7 @@ const thread = (
   providerInstanceId,
   occurredAt: at(0),
   payload: {
-    createdBy: "user",
+    createdBy: overrides.createdBy ?? "user",
     creationSource: "web",
     id: threadId,
     projectId,
@@ -100,6 +105,7 @@ const thread = (
     worktreePath: null,
     linkedPullRequest: overrides.linkedPullRequest ?? null,
     branchPullRequest: overrides.branchPullRequest ?? null,
+    ...(overrides.issues === undefined ? {} : { issues: overrides.issues }),
     activeProviderThreadId: null,
     lineage: overrides.subagentOf
       ? {
@@ -302,12 +308,13 @@ it.layer(layerTest)("ThreadSearch", (it) => {
           plan.some((row) => row.detail.includes("TEMP B-TREE")),
           plan.map((row) => row.detail).join("\n"),
         );
-        if (match !== null) {
+        if (match !== null || cjkMatch !== null) {
+          // Once for the hits, once for the threads of a search with few hits.
           assert.lengthOf(
             plan.filter((row) =>
               row.detail.startsWith("SEARCH messages USING INTEGER PRIMARY KEY"),
             ),
-            1,
+            2,
             plan.map((row) => row.detail).join("\n"),
           );
         }
@@ -321,6 +328,85 @@ it.layer(layerTest)("ThreadSearch", (it) => {
           plan.map((row) => row.detail).join("\n"),
         );
       }
+    }),
+  );
+
+  it.effect("reads only the scoped projects' threads through the project index", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      for (const [match, cjkMatch] of [
+        ['"needle"', null],
+        [null, '"部署"'],
+      ] as const) {
+        const plan = yield* sql<{
+          readonly detail: string;
+        }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, cjkMatch, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: '["project"]', excludedThreadIds: "[]" })}`;
+        const details = plan.map((row) => row.detail);
+        assert.isTrue(
+          details.some((detail) =>
+            detail.includes("orchestration_v2_projection_threads_project_updated_idx"),
+          ),
+          details.join("\n"),
+        );
+        // The few-hit branch must seek by thread ID even with a project filter.
+        assert.isTrue(
+          details.some(
+            (detail) => detail.startsWith("SEARCH threads ") && detail.includes("thread_id=?"),
+          ),
+          details.join("\n"),
+        );
+        assert.isFalse(
+          details.some((detail) => detail.includes("TEMP B-TREE")),
+          details.join("\n"),
+        );
+        // Hits outside the scope must leave before the run and item lookups, not after.
+        const eligibleLookup = details.findIndex((detail) => detail.startsWith("SEARCH eligible"));
+        assert.isAtLeast(eligibleLookup, 0, details.join("\n"));
+        assert.isBelow(
+          eligibleLookup,
+          details.findIndex((detail) => detail.startsWith("SEARCH runs")),
+          details.join("\n"),
+        );
+      }
+    }),
+  );
+
+  it.effect("reads unscoped eligible threads through the active shell index", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const plan = yield* sql<{
+        readonly detail: string;
+      }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match: '"needle"', cjkMatch: null, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: null, excludedThreadIds: "[]" })}`;
+      assert.isTrue(
+        plan.some((row) =>
+          row.detail.includes("orchestration_v2_projection_threads_active_shell_idx"),
+        ),
+        plan.map((row) => row.detail).join("\n"),
+      );
+
+      // Older settled title search must reject rows on indexed settled and lineage columns
+      // before SQLite reads the table row and parses payload_json.
+      const olderSettled = yield* sql<{
+        readonly opcode: string;
+        readonly p1: number;
+        readonly p3: number;
+        readonly p4: string | null;
+      }>`EXPLAIN ${ThreadSearch.olderSettledTitleCandidatesQuery(sql, { before: "2026-06-01T00:00:00.000Z", projectIds: null })}`;
+      const seekIndex = olderSettled.findIndex((row) => row.opcode === "DeferredSeek");
+      assert.isAtLeast(seekIndex, 0);
+      const seek = olderSettled[seekIndex]!;
+      const tableReadIndex = olderSettled.findIndex(
+        (row, index) => index > seekIndex && row.opcode === "Column" && row.p1 === seek.p3,
+      );
+      const indexReadsBeforeTable = olderSettled
+        .slice(seekIndex + 1, tableReadIndex)
+        .filter((row) => row.opcode === "Column" && row.p1 === seek.p1);
+      assert.isAtLeast(indexReadsBeforeTable.length, 4);
+      // The scored fields come from one multi-path extract, not one parse of payload_json each.
+      const payloadExtracts = olderSettled.filter(
+        (row) => row.opcode.includes("Function") && row.p4?.startsWith("json_extract("),
+      );
+      assert.isAtMost(payloadExtracts.length, 3);
     }),
   );
 
@@ -1191,6 +1277,56 @@ it.layer(layerTest)("ThreadSearch across scripts and without the index", (it) =>
         }
         // "res" inside "addresses" does not hide the accented word after it.
         assert.sameMembers(yield* threadIds("res"), [threadId, addresses]);
+        // Beside a two-character CJK word, an accented word still finds its plain spelling.
+        const resume = ThreadId.make("thread:resume");
+        const decomposed = ThreadId.make("thread:decomposed");
+        yield* Effect.forEach(
+          [
+            thread(resume, project),
+            message(resume, "resume", "user", "Review resume 部署"),
+            thread(decomposed, project),
+            message(decomposed, "decomposed", "user", "Review re\u0301sume\u0301 部署"),
+          ],
+          projections.apply,
+          { discard: true },
+        );
+        for (const query of ["résumé 部署", "resume 部署", "résumé"]) {
+          assert.include(yield* threadIds(query), resume, query);
+        }
+        // The scan strips separate accents as the index does.
+        assert.include(yield* threadIds("resume 部署"), decomposed);
+        // Beside a CJK word, other words fold as the scan folds them, strokes included.
+        const strokes = ThreadId.make("thread:strokes");
+        yield* Effect.forEach(
+          [thread(strokes, project), message(strokes, "strokes", "user", "Łódź điện 部署")],
+          projections.apply,
+          { discard: true },
+        );
+        for (const query of ["lodz 部署", "dien 部署"]) {
+          assert.deepEqual(yield* threadIds(query), [strokes], query);
+        }
+        // A short word's plain letter still finds that letter written as an accented capital.
+        const capitals = ThreadId.make("thread:capitals");
+        yield* Effect.forEach(
+          [thread(capitals, project), message(capitals, "capitals", "user", "Review résumé ÇÀ")],
+          projections.apply,
+          { discard: true },
+        );
+        assert.include(yield* threadIds("résumé ça"), capitals);
+        // A short accented or stroke word finds its plain spelling and sibling accents.
+        const latin = ThreadId.make("thread:latin");
+        yield* Effect.forEach(
+          [
+            thread(latin, project),
+            message(latin, "latin", "user", "Kestrel lo nè"),
+            message(latin, "ascii-latin", "user", "Falcon LO ne"),
+          ],
+          projections.apply,
+          { discard: true },
+        );
+        for (const query of ["kestrel ło", "kestrel né", "falcon ło", "falcon né"]) {
+          assert.include(yield* threadIds(query), latin, query);
+        }
         // A word beats the same letters inside a longer word, even in an older message.
         const trust = ThreadId.make("thread:trust");
         const rust = ThreadId.make("thread:rust");
@@ -1212,11 +1348,24 @@ it.layer(layerTest)("ThreadSearch across scripts and without the index", (it) =>
             [trust, true],
           ],
         );
+        const cyrillic = ThreadId.make("thread:cyrillic");
+        yield* Effect.forEach(
+          [
+            thread(cyrillic, project),
+            message(cyrillic, "cyrillic", "user", "Обновить ПОИСК ΟΔΥΣΣΕΑΣ"),
+          ],
+          projections.apply,
+          { discard: true },
+        );
         // Without the indexes (an SQLite build without those FTS5 options) search scans instead.
         yield* sql`DROP TABLE orchestration_v2_message_search`;
         yield* sql`DROP TABLE orchestration_v2_message_cjk_search`;
         assert.deepEqual(yield* threadIds("検索"), [threadId]);
         assert.deepEqual(yield* threadIds("fts"), [threadId]);
+        // lower() folds only ASCII, so a scan still matches other scripts in any case.
+        for (const query of ["обновить поиск", "οδυσσεας"]) {
+          assert.deepEqual(yield* threadIds(query), [cyrillic], query);
+        }
       }),
   );
 });
@@ -1280,6 +1429,56 @@ it.layer(layerTest)("ThreadSearch.searchOlderSettled", (it) => {
           messageThreadIds: [],
         }),
         id("note"),
+      );
+      assert.notInclude(
+        yield* search.searchOlderSettled({
+          query: "laptop unrelated",
+          before,
+          messageThreadIds: [],
+        }),
+        id("note"),
+      );
+      // A renamed thread is scored by its new title on the next search.
+      yield* projections.apply(
+        thread(id("note"), project, { title: "Kestrel feathers", settledAt: old }),
+      );
+      assert.notInclude(
+        yield* search.searchOlderSettled({ query: "unrelated", before, messageThreadIds: [] }),
+        id("note"),
+      );
+      assert.include(
+        yield* search.searchOlderSettled({ query: "feathers", before, messageThreadIds: [] }),
+        id("note"),
+      );
+      // A thread linked to the issue a query names comes before one that only mentions it.
+      yield* Effect.forEach(
+        [
+          thread(id("mentions-issue"), project, { title: "Kestrel 41 notes", settledAt: old }),
+          thread(id("linked-issue"), project, {
+            title: "Weekly notes",
+            settledAt: old,
+            issues: [
+              {
+                tracker: IssueTrackerKind.make("github"),
+                host: "github.com",
+                scope: "pingdotgg/t3code",
+                key: "41",
+                projectId: project,
+                url: "https://github.com/pingdotgg/t3code/issues/41",
+                source: "manual",
+                linkedAt: DateTime.formatIso(old),
+                displayKey: "#41",
+                title: "Crash on start",
+              },
+            ],
+          }),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+      assert.deepEqual(
+        yield* search.searchOlderSettled({ query: "#41", before, messageThreadIds: [] }),
+        [id("linked-issue"), id("mentions-issue")],
       );
     }),
   );
@@ -1347,6 +1546,96 @@ it.layer(layerTest)("ThreadSearch.searchOlderSettled", (it) => {
         });
       assert.deepEqual(yield* find("#4101"), [branch]);
       assert.deepEqual(yield* find("acme/heron#4202"), [linked]);
+    }),
+  );
+
+  it.effect("reads older settled candidates once while typing and follows every change", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const sql = yield* SqlClient.SqlClient;
+      const project = ProjectId.make("project:falcon");
+      yield* createProject(project);
+      const id = (name: string) => ThreadId.make(`thread:falcon-${name}`);
+      yield* Effect.forEach(
+        [
+          ...Array.from({ length: 12 }, (_, index) =>
+            thread(id(`fix-${index}`), project, {
+              title: `Fix auth falcon ${index % 3}`,
+              settledAt: at(10),
+              ...(index % 4 === 0 ? { createdBy: "agent" as const } : {}),
+            }),
+          ),
+          message(id("fix-1"), "falcon-1", "user", "fix it", { minute: 4 }),
+          message(id("fix-4"), "falcon-4", "user", "fix it", { minute: 2 }),
+          thread(id("other"), project, { title: "Falcon feathers", settledAt: at(10) }),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+      const before = DateTime.formatIso(at(30));
+      const traced = traceSqlRouting();
+      const run = (
+        query: string,
+        options: {
+          readonly projectIds?: ReadonlyArray<ProjectId>;
+          readonly environmentLabel?: string;
+          readonly before?: string;
+        } = {},
+      ) =>
+        Effect.gen(function* () {
+          const input = { query, before, messageThreadIds: [id("other")], ...options };
+          const warm = yield* traced.trace(search.searchOlderSettled(input));
+          const fresh = yield* (yield* ThreadSearch.make).searchOlderSettled(input);
+          assert.deepEqual(warm, fresh, `warm and fresh results differ for "${query}"`);
+          return warm;
+        });
+      // Typing in one project, then across every project: each scope reads its candidates once.
+      for (const scope of [{ projectIds: [project] }, {}]) {
+        for (const query of ["f", "fi", "fix", "fix ", "fix a", "fix auth", "falcon 1"]) {
+          yield* run(query, scope);
+        }
+      }
+      const extracts = traced.queries.filter(({ query }) =>
+        /json_extract\(\s*threads\.payload_json,\s*'\$\.title'/.test(query),
+      ).length;
+      assert.equal(extracts, 2, "re-extracted older settled candidates for an unchanged database");
+      assert.include(yield* run("fix auth", { projectIds: [project] }), id("fix-1"));
+      // Scope (an empty one too), label and cut each read their own candidates.
+      assert.deepEqual(yield* run("falcon", { projectIds: [] }), []);
+      assert.include(yield* run("laptop falcon", { environmentLabel: "Laptop" }), id("fix-0"));
+      assert.deepEqual(yield* run("falcon", { before: DateTime.formatIso(at(5)) }), []);
+      // A rename, a direct project update and an archive show on the next search.
+      yield* projections.apply(
+        thread(id("other"), project, { title: "Osprey", settledAt: at(10) }),
+      );
+      assert.include(yield* run("osprey", { projectIds: [project] }), id("other"));
+      yield* sql`UPDATE projection_projects SET title = 'Kestrel' WHERE project_id = ${project}`;
+      assert.lengthOf(yield* run("kestrel", { projectIds: [project] }), 13);
+      yield* projections.apply(
+        thread(id("other"), project, { title: "Osprey", settledAt: at(10), archivedAt: at(11) }),
+      );
+      assert.notInclude(yield* run("osprey", { projectIds: [project] }), id("other"));
+      // A search inside a transaction that rolls back leaves nothing of it for the next one.
+      let inside: ReadonlyArray<ThreadId> = [];
+      const rolledBack = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* sql`UPDATE projection_projects SET title = 'Heron' WHERE project_id = ${project}`;
+            inside = yield* search.searchOlderSettled({
+              query: "heron",
+              before,
+              projectIds: [project],
+              messageThreadIds: [],
+            });
+            return yield* Effect.fail("rollback" as const);
+          }),
+        )
+        .pipe(Effect.flip);
+      assert.equal(rolledBack, "rollback");
+      assert.lengthOf(inside, 12);
+      assert.deepEqual(yield* run("heron", { projectIds: [project] }), []);
+      assert.lengthOf(yield* run("kestrel", { projectIds: [project] }), 12);
     }),
   );
 });
@@ -1562,6 +1851,51 @@ it.layer(layerTest)("ThreadSearch.searchThreads", (it) => {
         ),
         ["Clean up auth tokens"],
       );
+
+      // Repeated searches follow renames, project titles, hidden threads and the scope.
+      const sql = yield* SqlClient.SqlClient;
+      const titleIds = (query: string, projectId?: ProjectId) =>
+        search
+          .searchThreads({ query, ...(projectId === undefined ? {} : { projectId }) })
+          .pipe(Effect.map(({ matches }) => matches.map((match) => match.threadId)));
+      yield* projections.apply(thread(midWord, project, { title: "Fix redirect loop" }));
+      assert.deepEqual(yield* titleIds("auth", project), [wordStart, messageOnly]);
+      yield* sql`UPDATE projection_projects SET title = 'Kestrel' WHERE project_id = ${project}`;
+      assert.sameMembers(yield* titleIds("kestrel", project), [wordStart, midWord, messageOnly]);
+      yield* projections.apply(thread(wordStart, project, { archivedAt: at(5) }));
+      assert.deepEqual(yield* titleIds("auth", project), [messageOnly]);
+      assert.include(yield* titleIds("auth"), elsewhere);
+    }),
+  );
+
+  it.effect("reads only the fields it scores from each candidate thread", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:wren");
+      const narrow = ThreadId.make("thread:narrow");
+      yield* createProject(project);
+      yield* Effect.forEach(
+        [
+          thread(narrow, project, { title: "Narrow reads" }),
+          thread(ThreadId.make("thread:narrow-other"), project, { title: "Other" }),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+      const traced = traceSqlRouting();
+      const { matches } = yield* traced.trace(
+        search.searchThreads({ query: "narrow", projectId: project }),
+      );
+      assert.deepEqual(
+        matches.map((match) => match.threadId),
+        [narrow],
+      );
+      // Every payload_json must sit inside a JSON function; anything else selects the whole payload.
+      const wholePayloadReads = traced.queries.filter(({ query }) =>
+        /\bpayload_json\b/.test(query.replace(/\bjson_\w+\(\s*(?:\w+\.)?payload_json\b/g, "")),
+      ).length;
+      assert.equal(wholePayloadReads, 0, "searchThreads read whole thread payloads");
     }),
   );
 
@@ -1758,6 +2092,36 @@ it.effect("starts snippets a few words before the match so one line shows it", (
       "Use bold and code here",
     );
     assert.equal(ThreadSearch.buildSearchSnippet("Call __init__ first", 0), "Call __init__ first");
+    // Stars that are not a bold pair stay: in code, around spaces, or alone in a glob.
+    assert.equal(
+      ThreadSearch.buildSearchSnippet("Lint `src/**/*.ts` and **/*.tsx files", 0),
+      "Lint src/**/*.ts and **/*.tsx files",
+    );
+    assert.equal(
+      ThreadSearch.buildSearchSnippet("Is `2**10` or 2 ** 10 slow, **really**?", 0),
+      "Is 2**10 or 2 ** 10 slow, really?",
+    );
+    assert.equal(
+      ThreadSearch.buildSearchSnippet("```py\nf(**kwargs)\n```\n\n**/a and **b**", 0),
+      "py f(**kwargs) **/a and b",
+    );
+    // An unpaired backtick is literal text; an unclosed fence opening a line still goes.
+    assert.equal(
+      ThreadSearch.buildSearchSnippet("Press ` then ``` to open the console", 0),
+      "Press ` then ``` to open the console",
+    );
+    assert.equal(ThreadSearch.buildSearchSnippet("Run:\n   ```sh\nls -la", 0), "Run: sh ls -la");
+    // A bold span reaching past either end of the excerpt still loses its marks.
+    const longBold = `**needle ${"important text ".repeat(40)}end**`;
+    assert.match(snippet(longBold, "needle"), /^needle important text /);
+    assert.equal(
+      snippet(`Remember: **always run the formatter before the needle change** ok`, "needle"),
+      "…formatter before the needle change ok",
+    );
+    assert.equal(
+      snippet(`\`f(**a, ${"x".repeat(40)} needle **b)\` ok`, "needle"),
+      "…needle **b) ok",
+    );
     // Short text still moves a late match into view.
     assert.equal(snippet(`${"word ".repeat(20)}needle`, "needle"), "…word word word word needle");
   }),

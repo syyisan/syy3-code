@@ -145,6 +145,34 @@ describe("findForMessageMatch", () => {
     });
   });
 
+  it("keeps the last word's decomposed accent in the find a phrase result opens", () => {
+    const find = findForMessageMatch({ snippet: "Le Cafe\u0301 ouvert" }, "le cafe");
+    expect(find.query).toBe("Le Cafe\u0301");
+    expect(countThreadSearchOccurrences("le cafeteria", find.query)).toBe(0);
+    const phrase = "First deploy the test build. Then deploy Café after approval.";
+    expect(findForMessageMatch({ snippet: phrase }, "deploy cafe").query).toBe("deploy Café");
+    // The snippet joins paragraphs that find searches apart, so it opens on a word instead.
+    const parted = { snippet: "The alpha bravo update", quality: 1.1 };
+    expect(findForMessageMatch(parted, "alpha bravo").query).toBe("alpha");
+  });
+
+  it("opens on the whole word, else a word start, not an earlier hit inside a word", () => {
+    for (const before of ["auto", "e\u0301"]) {
+      const find = findForMessageMatch({ snippet: `${before}resume, then Résumé` }, "resume");
+      expect(find.query).toBe("Résumé");
+    }
+    expect(
+      findForMessageMatch({ snippet: "Check autoresume before résumés" }, "resume").query,
+    ).toBe("résumé");
+  });
+
+  it("opens on the longest word the snippet shows when it ends before the longest", () => {
+    // "configuración" follows past the snippet's end, and find cannot match it unaccented.
+    const cut = "Please fix the sidebar…";
+    expect(findForMessageMatch({ snippet: cut }, "fix configuracion").query).toBe("fix");
+    expect(findForMessageMatch({ snippet: cut }, "fix sidebar").query).toBe("sidebar");
+  });
+
   it("keeps touching hits of an unquoted query apart, so find keeps the query as typed", () => {
     for (const [snippet, query, occurrences] of [
       ["errorerror, then errors.", "error", 3],
