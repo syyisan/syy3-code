@@ -8,7 +8,6 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import {
-  GitCommandError,
   SourceControlProviderError,
   SourceControlRepositoryError,
   type GitCommandFailureReason,
@@ -39,7 +38,6 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { cloneUrlForProtocol, cloneUrlProtocol } from "@t3tools/shared/cloneUrl";
 const isSourceControlRepositoryError = Schema.is(SourceControlRepositoryError);
 const isSourceControlProviderError = Schema.is(SourceControlProviderError);
-const isGitCommandError = Schema.is(GitCommandError);
 
 export class SourceControlRepositoryService extends Context.Service<
   SourceControlRepositoryService,
@@ -183,8 +181,7 @@ function httpsFallbackUrl(
 }
 
 const isSshRejection = (error: SourceControlRepositoryError) =>
-  isGitCommandError(error.cause) &&
-  (error.cause.reason === "authentication_failed" || error.cause.reason === "host_key_unverified");
+  GitVcsDriver.isSshRejection(error.cause);
 
 function selectRemoteUrl(
   urls: SourceControlRepositoryCloneUrls,

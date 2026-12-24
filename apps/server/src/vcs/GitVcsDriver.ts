@@ -261,6 +261,16 @@ export interface GitRenameBranchResult {
   branch: string;
 }
 
+const isGitCommandError = Schema.is(GitCommandError);
+
+/**
+ * SSH answered and refused this machine, so it will again, unlike a host it could not reach. Only
+ * a refusal justifies moving a remote to HTTPS for good.
+ */
+export const isSshRejection = (error: unknown) =>
+  isGitCommandError(error) &&
+  (error.reason === "authentication_failed" || error.reason === "host_key_unverified");
+
 export interface GitFetchRefInput {
   cwd: string;
   /** A ref on the primary remote, or on `remoteName`, such as a host's change request head ref. */

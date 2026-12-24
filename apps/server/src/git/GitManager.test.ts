@@ -7716,11 +7716,35 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
   // regression: a Source PR synced from a fork names its head only by Source's pull ref, and the
   // same number on a GitHub checkout's origin is an unrelated pull request
   it.effect.each([
-    { ...SOURCE_PULL_REQUEST, reach: "HTTPS", originUrl: "https://github.com/acme/web.git" },
-    { ...GITLAB_MERGE_REQUEST, reach: "SSH", originUrl: "git@github.com:acme/web.git" },
-    // No key or known host for the other forge.
-    { ...GITLAB_MERGE_REQUEST, reach: "HTTPS", originUrl: "git@github.com:acme/web.git" },
-  ])("fetches a $kind head over $reach in a checkout of $originUrl", (scenario) =>
+    {
+      ...SOURCE_PULL_REQUEST,
+      reach: "HTTPS",
+      originUrl: "https://github.com/acme/web.git",
+      sshError: null,
+      keepsSshRemote: false,
+    },
+    {
+      ...GITLAB_MERGE_REQUEST,
+      reach: "SSH",
+      originUrl: "git@github.com:acme/web.git",
+      sshError: null,
+      keepsSshRemote: true,
+    },
+    {
+      ...GITLAB_MERGE_REQUEST,
+      reach: "HTTPS",
+      originUrl: "git@github.com:acme/web.git",
+      sshError: "Host key verification failed.",
+      keepsSshRemote: false,
+    },
+    {
+      ...GITLAB_MERGE_REQUEST,
+      reach: "HTTPS",
+      originUrl: "git@github.com:acme/web.git",
+      sshError: "ssh: connect to host gitlab.com port 22: Connection timed out",
+      keepsSshRemote: true,
+    },
+  ])("fetches a $kind head over $reach in a checkout of $originUrl ($sshError)", (scenario) =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
       yield* initRepo(repoDir);
@@ -7751,12 +7775,12 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       yield* runGit(repoDir, ["push", sourceUrl, `HEAD:${scenario.ref}`]);
       yield* runGit(repoDir, ["checkout", "main"]);
       yield* runGit(repoDir, ["branch", "-D", "github-pr-42", "source-pr-42"]);
-      // Stands in for ssh: refuses like an unknown host, and notes whether it could have asked.
+      // Stands in for ssh: fails as the scenario says, and notes whether it could have asked.
       const sshLog = NodePath.join(yield* makeTempDir("t3code-fake-ssh-"), "asked");
       yield* runGit(repoDir, [
         "config",
         "core.sshCommand",
-        `echo "$SSH_ASKPASS_REQUIRE" >> '${sshLog}'; echo 'Host key verification failed.' >&2; false`,
+        `echo "$SSH_ASKPASS_REQUIRE" >> '${sshLog}'; echo '${scenario.sshError ?? "Unexpected ssh"}' >&2; false`,
       ]);
 
       const source = createFakeSourceControlProvider({
@@ -7791,7 +7815,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       ])).stdout.trim();
       expect(head).toBe(expectedHead);
       expect((yield* runGit(repoDir, ["config", "--get", "remote.fork.url"])).stdout.trim()).toBe(
-        sourceUrl,
+        scenario.keepsSshRemote ? cloneUrls.sshUrl : sourceUrl,
       );
       const asked = NodeFS.existsSync(sshLog)
         ? NodeFS.readFileSync(sshLog, "utf8").trim().split("\n")
