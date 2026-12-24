@@ -287,6 +287,16 @@ it.effect("send answers the question a thread waits on instead of queuing behind
         { label: '" blue "', value: " blue " },
       ],
     };
+    const toppings = {
+      id: "color",
+      allowCustomAnswer: false,
+      multiSelect: true,
+      options: [
+        { label: "Olives", value: "olives" },
+        { label: "Basil", value: "basil" },
+        { label: "Salt, pepper", value: "salt-pepper" },
+      ],
+    };
     for (const { question, message, answer } of [
       { question: { id: "color", options: [] }, message: " blue ", answer: " blue " },
       { question: fixed, message: "Blue", answer: "blue" },
@@ -298,6 +308,9 @@ it.effect("send answers the question a thread waits on instead of queuing behind
         message: "Blue",
         answer: ["blue"],
       },
+      { question: toppings, message: "Olives, basil", answer: ["olives", "basil"] },
+      { question: toppings, message: "Olives\nSalt, pepper\n", answer: ["olives", "salt-pepper"] },
+      { question: toppings, message: "Salt, pepper", answer: ["salt-pepper"] },
     ]) {
       questions = [question];
       yield* send(message);
@@ -322,6 +335,7 @@ it.effect("send answers the question a thread waits on instead of queuing behind
       },
       { pending: [fixed], message: "red", detail: unanswered },
       { pending: [fixed], message: "blue ", detail: unanswered },
+      { pending: [toppings], message: "Olives, ham", detail: unanswered },
     ]) {
       questions = pending;
       const error = yield* Effect.flip(send(message));

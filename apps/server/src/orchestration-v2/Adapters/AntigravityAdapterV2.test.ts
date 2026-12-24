@@ -815,6 +815,7 @@ describe("AntigravityAdapterV2 profile MCP servers", () => {
         });
         yield* runtime.start();
         yield* runtime.resumeSession("mock-session-1", { mcpServers: [t3, echoes, other] });
+        yield* runtime.newSession({ mcpServers: [t3, echoes, other] });
         const sessionNews = (yield* fileSystem.readFileString(requestLog))
           .trim()
           .split("\n")
@@ -831,6 +832,7 @@ describe("AntigravityAdapterV2 profile MCP servers", () => {
           .map((request) => request.params?.mcpServers?.map((server) => server.name));
         // agy keeps both copies of a same-named server and renames the second `echoes_<hash>`.
         assert.deepEqual(sessionNews, [
+          ["t3-code", "other"],
           ["t3-code", "other"],
           ["t3-code", "other"],
         ]);

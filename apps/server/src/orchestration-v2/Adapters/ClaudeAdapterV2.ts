@@ -908,12 +908,12 @@ export interface ClaudeAgentSdkQuerySession {
   >;
   readonly interrupt: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly close: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
+  /** User MCP servers left out after Claude never finished registering them. */
+  readonly unavailableMcpServers?: ReadonlyArray<string>;
   /**
    * Whether a server the thread's agent started, such as a dev server or a database, is listening.
    * Closing this process ends it. Scans the host's ports, so ask only before closing.
    */
-  /** User MCP servers left out after Claude never finished registering them. */
-  readonly unavailableMcpServers?: ReadonlyArray<string>;
   readonly hasListeningServer?: Effect.Effect<boolean>;
 }
 

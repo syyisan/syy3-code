@@ -22,6 +22,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import { createModelSelection } from "@t3tools/shared/model";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { expect } from "vite-plus/test";
 
 import { CodexSettings, ProviderInstanceId } from "@t3tools/contracts";
@@ -642,32 +643,34 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
     ),
   );
 
-  it.effect("passes Codex a canonical output path when the temp directory is a symlink", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const realTemp = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-codex-real-" });
-      const linkParent = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-codex-link-" });
-      const linkedTemp = path.join(linkParent, "tmp");
-      yield* fs.symlink(realTemp, linkedTemp);
-      const restoreTempDirectory = setTempDirectory(linkedTemp);
-      yield* Effect.addFinalizer(() => Effect.sync(restoreTempDirectory));
-      yield* withFakeCodexEnv(
-        {
-          output: JSON.stringify({ title: "Canonical title" }),
-          requireCanonicalOutputPath: true,
-        },
-        (textGeneration) =>
-          Effect.gen(function* () {
-            const result = yield* textGeneration.generateThreadTitle({
-              cwd: process.cwd(),
-              message: "Describe this change",
-              modelSelection: DEFAULT_TEST_MODEL_SELECTION,
-            });
-            expect(result.title).toBe("Canonical title");
-          }),
-      );
-    }),
+  it.effect.skipIf(!symlinksSupported)(
+    "passes Codex a canonical output path when the temp directory is a symlink",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const realTemp = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-codex-real-" });
+        const linkParent = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-codex-link-" });
+        const linkedTemp = path.join(linkParent, "tmp");
+        yield* fs.symlink(realTemp, linkedTemp);
+        const restoreTempDirectory = setTempDirectory(linkedTemp);
+        yield* Effect.addFinalizer(() => Effect.sync(restoreTempDirectory));
+        yield* withFakeCodexEnv(
+          {
+            output: JSON.stringify({ title: "Canonical title" }),
+            requireCanonicalOutputPath: true,
+          },
+          (textGeneration) =>
+            Effect.gen(function* () {
+              const result = yield* textGeneration.generateThreadTitle({
+                cwd: process.cwd(),
+                message: "Describe this change",
+                modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+              });
+              expect(result.title).toBe("Canonical title");
+            }),
+        );
+      }),
   );
 
   it.effect("returns the refinement signal for an unresolved subject", () =>

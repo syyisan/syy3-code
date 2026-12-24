@@ -5046,7 +5046,7 @@ it.effect.each(["a runtime whose tasks can outlive it", "server shutdown"] as co
 );
 
 // regression: #40147 a provider process exit lost settled runs' background work with no note or wake
-it.effect.each(["stream failure", "detach"] as const)(
+it.effect.each(["stream failure", "detach", "reported detach"] as const)(
   "ProviderSessionManagerV2 notes and wakes the run whose background work a %s cancels",
   (release) =>
     Effect.gen(function* () {
@@ -5109,6 +5109,15 @@ it.effect.each(["stream failure", "detach"] as const)(
         if (release === "detach") {
           yield* manager.detach({ providerSessionId, threadId, detail: "Workspace changed." });
           assert.isTrue(Option.isNone(yield* continuation));
+        } else if (release === "reported detach") {
+          yield* manager.detach({
+            providerSessionId,
+            threadId,
+            detail: "Started a fresh session.",
+            reportStoppedWork: true,
+          });
+          // A wake would take turns outside the user's new conversation.
+          assert.isTrue(Option.isNone(yield* continuation));
         } else {
           yield* Queue.end((yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!);
           yield* eventSink.stream({ threadId, afterSequence }).pipe(
@@ -5126,10 +5135,27 @@ it.effect.each(["stream failure", "detach"] as const)(
             cause: "provider_exit",
           });
         }
-        const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+        const { runs, turnItems } = yield* projectionStore.getThreadRecords(threadId, [
+          "runs",
+          "turnItems",
+        ]);
         assert.deepStrictEqual(
           runs.find((run) => run.id === runId)?.restartCancelledBackgroundWork,
           release === "detach" ? undefined : expectedWork,
+        );
+        assert.deepStrictEqual(
+          turnItems.flatMap((item) =>
+            item.type === "system_notice" ? [[item.runId, item.level, item.message]] : [],
+          ),
+          release === "reported detach"
+            ? [
+                [
+                  runId,
+                  "warning",
+                  "Starting a new conversation stopped this background work: python3 -m http.server, mcp__t3-code__t3_worktree_handoff",
+                ],
+              ]
+            : [],
         );
       });
 
