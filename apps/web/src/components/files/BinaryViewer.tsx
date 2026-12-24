@@ -1,3 +1,4 @@
+import { FilePasswordPrompt } from "./FilePasswordPrompt";
 /* oxlint-disable react/no-array-index-key -- Read-only cells retain their database row and column positions. */
 import { decodeFilePreviewText, filePreviewKind } from "@t3tools/shared/filePreview";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
@@ -116,6 +117,7 @@ export default function BinaryViewer(props: {
   const [selectedTable, setSelectedTable] = useState("");
   const [page, setPage] = useState(0);
   const [busy, setBusy] = useState(true);
+  const [incorrectPassword, setIncorrectPassword] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -173,6 +175,10 @@ export default function BinaryViewer(props: {
       if (timerRef.current) clearTimeout(timerRef.current);
       setBusy(false);
       if (result.type !== "error") handleLoad();
+      if (result.type === "password") {
+        setIncorrectPassword(result.incorrect);
+        return;
+      }
       if (result.type === "error") setError(previewFailureText(result));
       else if (result.type === "archive") setArchive(result);
       else if (result.type === "entry") setEntry(result);
@@ -347,7 +353,15 @@ export default function BinaryViewer(props: {
           </FileSurfaceNotice>
         </>
       ) : null}
-      {error ? (
+      {incorrectPassword !== null ? (
+        <FilePasswordPrompt
+          incorrect={incorrectPassword}
+          onSubmit={(password) => {
+            setIncorrectPassword(null);
+            send({ type: "unlock", password });
+          }}
+        />
+      ) : error ? (
         <FileSurfaceFailure
           message={error}
           {...(props.onRetry ? { onRetry: props.onRetry } : {})}

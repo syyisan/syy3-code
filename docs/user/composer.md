@@ -460,6 +460,12 @@ If nothing on the device can show a format, save or share it to open it elsewher
 50 MB opens as a folder list on every surface; on mobile, select a file inside it to preview,
 save, or add it to chat.
 
+When a preview asks for a file password, enter it and select **Unlock**. The password is used only
+on your device and is not saved, so you enter it again the next time you open the file. Web and
+desktop can unlock supported PDF, ZIP, EPUB, Word, Excel, PowerPoint, and OpenDocument files. Some
+newer encryption, such as the one recent LibreOffice versions use by default, is not supported;
+open those files in another app. Ebooks protected by DRM need a compatible reader.
+
 ## Images and videos in messages
 
 Select an image or video attachment or link to preview it. Playback support depends

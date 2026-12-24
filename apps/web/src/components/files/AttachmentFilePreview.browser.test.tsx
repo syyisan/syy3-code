@@ -2011,6 +2011,49 @@ it("keeps an open attachment through fresh asset objects and a dropped connectio
   }
 });
 
+it.each([
+  // An encrypted EPUB is an encrypted ZIP.
+  ["locked.zip", "application/zip", "locked.epub"],
+  ["locked.docx", "application/octet-stream", "locked.docx"],
+  ["locked.odt", "application/octet-stream", "locked.odt"],
+])(
+  "keeps a half-typed password for %s when the connection comes back",
+  async (name, mimeType, fixture) => {
+    const blob = await fetch(
+      new URL(`../../../test/fixtures/file-passwords/${fixture}`, import.meta.url),
+    ).then((response) => response.blob());
+    const urls = [URL.createObjectURL(blob), URL.createObjectURL(blob)] as const;
+    refresh.mockReset().mockResolvedValue(urls[0]);
+    const preview = () => (
+      <AttachmentFilePreview
+        name={name}
+        mimeType={mimeType}
+        sizeBytes={blob.size}
+        asset={{ environmentId: EnvironmentId.make("test"), attachmentId: name }}
+      />
+    );
+    try {
+      await using screen = await render(preview());
+      const password = screen.getByLabelText("File password");
+      await password.fill("open m");
+      refreshers = new WeakMap();
+      refresh.mockResolvedValue(urls[1]);
+      await screen.rerender(preview());
+      await expect.element(password).toHaveValue("open m");
+      expect(refresh).toHaveBeenCalledTimes(1);
+      await password.fill("open me");
+      await screen.getByRole("button", { name: "Unlock" }).click();
+      await expect.element(password).not.toBeInTheDocument();
+      if (name === "locked.zip") {
+        await screen.getByText("mimetype").click();
+        await expect.element(screen.getByText("application/epub+zip")).toBeVisible();
+      }
+    } finally {
+      for (const url of urls) URL.revokeObjectURL(url);
+    }
+  },
+);
+
 it("keeps an open HTML page while disconnected and loads it again after reconnecting", async () => {
   const [first, second] = ["first", "second"].map((text) =>
     URL.createObjectURL(new Blob([text], { type: "text/html" })),

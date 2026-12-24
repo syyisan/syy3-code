@@ -170,6 +170,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#428 Windows のパスの解決、PowerShell の端末リンク、CRLF の扱い](upstream-ledger/428.md)
 - [#429 Linux のメモリの誤警告・ランチャーの検出・GNOME・端末の貼り付け](upstream-ledger/429.md)
 - [#437 描画・キャッシュ・検索・読み取りの性能](upstream-ledger/437.md)
+- [#52 パスワード付きのファイルのプレビュー](upstream-ledger/52.md)
 - [#430 外向き通信の OS 証明書の信頼・管理ポリシー・起動時の不具合](upstream-ledger/syy3-430.md)
 - [#431 Claude Opus 5.6 と Sonnet 5.6](upstream-ledger/431.md)
 - [#433 画面共有のマスク（配信モード）](upstream-ledger/433.md)
