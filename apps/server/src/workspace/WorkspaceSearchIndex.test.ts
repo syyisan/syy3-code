@@ -1056,6 +1056,83 @@ it.live("finds Git-ignored files that a root .ignore re-includes", () =>
   }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
 
+it.live("applies Git's rules inside a re-included folder before and after the index is ready", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const vcsProcess = yield* VcsProcess.VcsProcess;
+    const repoRoot = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-reinclude-rules-" });
+    const git = (...args: ReadonlyArray<string>) =>
+      vcsProcess.run({ operation: "test.git", command: "git", args, cwd: repoRoot });
+    yield* git("init");
+    const cwd = path.join(repoRoot, "project");
+    const write = Effect.fn(function* (relativePath: string, contents: string) {
+      const absolutePath = path.join(cwd, relativePath);
+      yield* fileSystem.makeDirectory(path.dirname(absolutePath), { recursive: true });
+      yield* fileSystem.writeFileString(absolutePath, contents);
+    });
+    yield* write(".gitignore", "build/\nweird*/\n*.env\nnode_modules/\ncache/\ngen/\n");
+    yield* write(".ignore", "!build/\n!weird*/\n!src/\n!src/gen/\n!shared.env\n!build/cache/\n");
+    for (const file of [
+      "build/out.txt",
+      "build/secret.env",
+      "build/tracked.env",
+      "build/shared.env",
+      "build/only/secret.env",
+      "build/node_modules/pkg/index.js",
+      "build/cache/entry.txt",
+      "build/cache/secret.env",
+      "weird [x]/out.txt",
+      "weird [x]/secret.env",
+      "top.env",
+      "src/a.txt",
+      "src/a.env",
+      "src/gen/b.txt",
+      "src/gen/b.env",
+    ]) {
+      yield* write(file, "needle\n");
+    }
+    yield* git("add", "--force", "project/build/tracked.env");
+
+    const create = FileFinder.create.bind(FileFinder);
+    let ready = false;
+    vi.spyOn(FileFinder, "create").mockImplementationOnce((options) => {
+      const result = create(options);
+      if (!result.ok) return result;
+      const finder = result.value;
+      const progress = finder.getScanProgressAsync.bind(finder);
+      finder.getScanProgressAsync = async () => {
+        const current = await progress();
+        return current.ok && !ready
+          ? { ...current, value: { ...current.value, isWarmupComplete: false } }
+          : current;
+      };
+      return result;
+    });
+    const searchIndex = yield* WorkspaceSearchIndex.make(cwd, "content");
+    const paths = searchIndex
+      .searchContents({
+        query: "needle",
+        limit: 50,
+        caseSensitive: true,
+        wholeWord: false,
+        useRegex: false,
+      })
+      .pipe(Effect.map(({ matches }) => matches.map((match) => match.path).toSorted()));
+    const expected = [
+      "build/cache/entry.txt",
+      "build/out.txt",
+      "build/shared.env",
+      "src/a.txt",
+      "src/gen/b.txt",
+      "weird [x]/out.txt",
+    ];
+    expect(yield* paths).toEqual(expected);
+    ready = true;
+    expect(yield* paths).toEqual(expected);
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+
 // Real fff: the native whole-word pattern must return what the plain search and the JS word check did.
 it.live.each([
   { query: "needle", caseSensitive: true, expected: ["notes.md:1:0-6", "words.ts:2:0-6,8-14"] },

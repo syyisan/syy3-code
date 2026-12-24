@@ -1578,11 +1578,16 @@ function mergeSymlinkMatches(
   };
 }
 
+/** `relativePath` as an ignore pattern matching only itself. */
+const escapeGitIgnorePattern = (relativePath: string) => relativePath.replace(/[\\*?[\]]/g, "\\$&");
+
 // fff applies .gitignore files only; Git also ignores paths from .git/info/exclude and the global excludes file.
+// None when Git cannot list them.
 const listGitIgnoredPaths = Effect.fn("WorkspaceSearchIndex.listGitIgnoredPaths")(function* (
   vcsProcess: VcsProcess.VcsProcess["Service"],
   cwd: string,
   hostIsWindows: boolean,
+  extraArgs: ReadonlyArray<string> = [],
 ) {
   const result = yield* vcsProcess
     .run({
@@ -1597,6 +1602,7 @@ const listGitIgnoredPaths = Effect.fn("WorkspaceSearchIndex.listGitIgnoredPaths"
         "--exclude-standard",
         "--directory",
         "-z",
+        ...extraArgs,
       ],
       cwd,
       allowNonZeroExit: true,
@@ -1604,12 +1610,16 @@ const listGitIgnoredPaths = Effect.fn("WorkspaceSearchIndex.listGitIgnoredPaths"
       maxOutputBytes: 16 * 1024 * 1024,
     })
     .pipe(Effect.orElseSucceed(() => undefined));
-  if (!result || result.exitCode !== 0 || result.stdoutTruncated) return [];
+  if (!result || result.exitCode !== 0 || result.stdoutTruncated) {
+    return Option.none<ReadonlyArray<string>>();
+  }
   // Folders keep their trailing `/`.
-  return result.stdout
-    .split("\0")
-    .filter((entry) => entry.length > 0)
-    .map((entry) => toPosixPath(entry, hostIsWindows));
+  return Option.some<ReadonlyArray<string>>(
+    result.stdout
+      .split("\0")
+      .filter((entry) => entry.length > 0)
+      .map((entry) => toPosixPath(entry, hostIsWindows)),
+  );
 });
 
 function isOversizedForGitGrep(absolutePath: string): boolean {
@@ -1757,21 +1767,182 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     });
   };
 
-  let reincludedPaths: ReadonlyArray<string> = [];
-  const loadIgnoredPaths = Effect.fn("WorkspaceSearchIndex.loadIgnoredPaths")(function* () {
-    const decide = makeIgnoreFileDecider();
-    const ignored = new Set<string>();
-    const reincluded: string[] = [];
-    for (const entry of yield* listGitIgnoredPaths(vcsProcess, cwd, hostIsWindows)) {
-      const relativePath = trimDirectorySeparator(entry);
-      if ((yield* decide(relativePath, entry.endsWith("/"))) !== "included") {
-        ignored.add(relativePath);
-      } else {
-        reincluded.push(relativePath);
-      }
+  /** Ignore rules belong to the repository that owns a path, so each one answers for its own. */
+  const listGitIgnored = Effect.fn("WorkspaceSearchIndex.listGitIgnored")(function* (
+    repository: string,
+    entries: ReadonlyArray<ProjectEntry>,
+  ) {
+    const relativePaths = entries.map(
+      (entry) => `./${repository ? entry.path.slice(repository.length + 1) : entry.path}`,
+    );
+    const repositoryCwd = path.join(cwd, repository);
+    const result = yield* vcsProcess
+      .run({
+        operation: "WorkspaceSearchIndex.listGitIgnored",
+        command: "git",
+        // fff applies ignore rules to tracked paths too, so the index is not consulted.
+        // ./ avoids leading : pathspec magic; check-ignore rejects --literal-pathspecs.
+        args: ["-c", "core.fsmonitor=false", "check-ignore", "--no-index", "-z", "--stdin"],
+        cwd: repositoryCwd,
+        stdin: `${relativePaths.join("\0")}\0`,
+        allowNonZeroExit: true,
+        timeoutMs: 10_000,
+        maxOutputBytes: 16 * 1024 * 1024,
+      })
+      .pipe(Effect.orElseSucceed(() => undefined));
+    // Exit 1 means nothing matched.
+    if (result?.exitCode === 1) return [];
+    if (result?.exitCode !== 0 || result.stdoutTruncated) {
+      // Outside git no rules apply (git exits before reading stdin, so the cause is lost).
+      // Any other failure hides the repository's links rather than leaking ones it ignores.
+      const insideRepository = yield* vcsProcess
+        .run({
+          operation: "WorkspaceSearchIndex.listGitIgnored",
+          command: "git",
+          args: ["rev-parse", "--git-dir"],
+          cwd: repositoryCwd,
+          timeoutMs: 10_000,
+        })
+        .pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+      return insideRepository ? entries.map((entry) => entry.path) : [];
     }
-    reincludedPaths = reincluded;
-    return ignored;
+    return result.stdout
+      .split("\0")
+      .filter(Boolean)
+      .map((ignoredPath) => {
+        const relativePath = ignoredPath.replace(/^\.\//, "");
+        return repository ? `${repository}/${relativePath}` : relativePath;
+      });
+  });
+
+  /** Splits paths Git ignores by the `.ignore` rules for them and for the folders above them. */
+  const makeIgnoredEntrySplitter = () => {
+    const decide = makeIgnoreFileDecider();
+    const folderDecisions = new Map<string, IgnoreDecision | undefined>();
+    return Effect.fn("WorkspaceSearchIndex.splitIgnoredEntries")(function* (
+      entries: ReadonlyArray<string>,
+      settledFolders: ReadonlySet<string>,
+    ) {
+      const ignored: string[] = [];
+      const reincludedFiles: string[] = [];
+      const reincludedFolders = new Set<string>();
+      next: for (const entry of entries) {
+        for (let end = entry.indexOf("/"); end !== -1; end = entry.indexOf("/", end + 1)) {
+          const folder = entry.slice(0, end + 1);
+          if (settledFolders.has(folder)) continue;
+          if (!folderDecisions.has(folder)) {
+            folderDecisions.set(folder, yield* decide(trimDirectorySeparator(folder), true));
+          }
+          if (folderDecisions.get(folder) !== "included") continue;
+          reincludedFolders.add(folder);
+          continue next;
+        }
+        if (!entry.endsWith("/") && (yield* decide(entry, false)) === "included") {
+          reincludedFiles.push(entry);
+        } else {
+          ignored.push(entry);
+        }
+      }
+      return { ignored, reincludedFiles, reincludedFolders: [...reincludedFolders] };
+    });
+  };
+
+  /**
+   * What Git still ignores inside folders `.ignore` re-includes: re-including `build/` keeps a
+   * `*.env` rule for the files in it, as ripgrep and fff read it. None when Git cannot say.
+   */
+  const listIgnoredInside = Effect.fn("WorkspaceSearchIndex.listIgnoredInside")(function* (
+    folders: ReadonlyArray<string>,
+    split: ReturnType<typeof makeIgnoredEntrySplitter>,
+  ) {
+    const prefix = yield* vcsProcess
+      .run({
+        operation: "WorkspaceSearchIndex.listIgnoredInside",
+        command: "git",
+        args: ["rev-parse", "--show-prefix"],
+        cwd,
+        timeoutMs: 10_000,
+      })
+      .pipe(Effect.option);
+    if (Option.isNone(prefix)) return Option.none<ReadonlyArray<string>>();
+    // Patterns given as arguments outrank every ignore file and are read from the repository root.
+    const repositoryPrefix = prefix.value.stdout.replace(/\r?\n$/, "");
+    const reincluded = new Set<string>();
+    const ignored: string[] = [];
+    let pending = folders;
+    while (pending.length > 0) {
+      for (const folder of pending) reincluded.add(folder);
+      const args = [
+        // fff applies ignore rules to tracked files too.
+        "--cached",
+        ...Array.from(
+          reincluded,
+          (folder) => `--exclude=!/${escapeGitIgnorePattern(`${repositoryPrefix}${folder}`)}`,
+        ),
+        "--",
+        ...pending.map((folder) => `:(literal)${folder}`),
+      ];
+      if (args.join(" ").length > GIT_GREP_MAX_EXCLUDE_CHARS) {
+        return Option.none<ReadonlyArray<string>>();
+      }
+      const listing = yield* listGitIgnoredPaths(vcsProcess, cwd, hostIsWindows, args);
+      if (Option.isNone(listing)) return listing;
+      const entries = [...new Set(listing.value)].toSorted();
+      const found = yield* split(
+        // Git also names a folder holding only ignored files, ahead of those files.
+        entries.filter(
+          (entry, index) =>
+            !entry.endsWith("/") ||
+            !(reincluded.has(entry) || entries[index + 1]?.startsWith(entry)),
+        ),
+        reincluded,
+      );
+      ignored.push(...found.ignored.map(trimDirectorySeparator));
+      pending = found.reincludedFolders;
+    }
+    return Option.some<ReadonlyArray<string>>(ignored);
+  });
+
+  let reincludedPaths: ReadonlyArray<string> = [];
+  // None when what Git ignores inside `reincludedPaths` is unknown, so git grep would leak it.
+  let ignoredInReincluded: Option.Option<ReadonlyArray<string>> = Option.some([]);
+  const loadIgnoredPaths = Effect.fn("WorkspaceSearchIndex.loadIgnoredPaths")(function* () {
+    const split = makeIgnoredEntrySplitter();
+    const listing = yield* listGitIgnoredPaths(vcsProcess, cwd, hostIsWindows);
+    const entries = Option.getOrElse(listing, () => []);
+    // Folders Git does not ignore themselves: their files are already searched, ignored ones aside.
+    const settled = new Set<string>();
+    const checked = new Set<string>();
+    let found = yield* split(entries, settled);
+    while (found.reincludedFolders.some((folder) => !checked.has(folder))) {
+      const unchecked = found.reincludedFolders.filter((folder) => !checked.has(folder));
+      const gitIgnored = new Set(
+        yield* listGitIgnored(
+          "",
+          unchecked.map((folder) => ({ path: folder, kind: "directory" })),
+        ),
+      );
+      for (const folder of unchecked) {
+        checked.add(folder);
+        if (!gitIgnored.has(folder)) settled.add(folder);
+      }
+      found = yield* split(entries, settled);
+    }
+    const inside =
+      found.reincludedFolders.length === 0
+        ? Option.some<ReadonlyArray<string>>([])
+        : yield* listIgnoredInside(found.reincludedFolders, split);
+    ignoredInReincluded = inside;
+    reincludedPaths = [...found.reincludedFiles, ...found.reincludedFolders].map(
+      trimDirectorySeparator,
+    );
+    return new Set([
+      ...found.ignored.map(trimDirectorySeparator),
+      ...Option.getOrElse(inside, () => []),
+    ]);
   });
   let ignoredPaths = yield* loadIgnoredPaths();
   // Bumped by the watcher; a load counts as current only for the generation it started under,
@@ -1900,6 +2071,13 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     };
     const reincluded = reincludedPaths.map((relativePath) => `:(literal)${relativePath}`);
     if (reincluded.length === 0) return Option.some<GitGrepPasses>({ main });
+    if (Option.isNone(ignoredInReincluded)) return Option.none<GitGrepPasses>();
+    reincluded.push(
+      ...ignoredInReincluded.value.map((relativePath) => `:(exclude,literal)${relativePath}`),
+    );
+    if (reincluded.join(" ").length > GIT_GREP_MAX_EXCLUDE_CHARS) {
+      return Option.none<GitGrepPasses>();
+    }
     const reincludedExcludes = yield* listOversizedGitGrepExcludes(["--", ...reincluded]);
     if (Option.isNone(reincludedExcludes)) return Option.none<GitGrepPasses>();
     return Option.some<GitGrepPasses>({
@@ -2240,57 +2418,6 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       }
     },
   );
-
-  /** Ignore rules belong to the repository that owns a path, so each one answers for its own. */
-  const listGitIgnored = Effect.fn("WorkspaceSearchIndex.listGitIgnored")(function* (
-    repository: string,
-    entries: ReadonlyArray<ProjectEntry>,
-  ) {
-    const relativePaths = entries.map(
-      (entry) => `./${repository ? entry.path.slice(repository.length + 1) : entry.path}`,
-    );
-    const repositoryCwd = path.join(cwd, repository);
-    const result = yield* vcsProcess
-      .run({
-        operation: "WorkspaceSearchIndex.listGitIgnored",
-        command: "git",
-        // fff applies ignore rules to tracked paths too, so the index is not consulted.
-        // ./ avoids leading : pathspec magic; check-ignore rejects --literal-pathspecs.
-        args: ["-c", "core.fsmonitor=false", "check-ignore", "--no-index", "-z", "--stdin"],
-        cwd: repositoryCwd,
-        stdin: `${relativePaths.join("\0")}\0`,
-        allowNonZeroExit: true,
-        timeoutMs: 10_000,
-        maxOutputBytes: 16 * 1024 * 1024,
-      })
-      .pipe(Effect.orElseSucceed(() => undefined));
-    // Exit 1 means nothing matched.
-    if (result?.exitCode === 1) return [];
-    if (result?.exitCode !== 0 || result.stdoutTruncated) {
-      // Outside git no rules apply (git exits before reading stdin, so the cause is lost).
-      // Any other failure hides the repository's links rather than leaking ones it ignores.
-      const insideRepository = yield* vcsProcess
-        .run({
-          operation: "WorkspaceSearchIndex.listGitIgnored",
-          command: "git",
-          args: ["rev-parse", "--git-dir"],
-          cwd: repositoryCwd,
-          timeoutMs: 10_000,
-        })
-        .pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        );
-      return insideRepository ? entries.map((entry) => entry.path) : [];
-    }
-    return result.stdout
-      .split("\0")
-      .filter(Boolean)
-      .map((ignoredPath) => {
-        const relativePath = ignoredPath.replace(/^\.\//, "");
-        return repository ? `${repository}/${relativePath}` : relativePath;
-      });
-  });
 
   /**
    * Without `previous` every folder is read and stamped just before its read, so the first scan
