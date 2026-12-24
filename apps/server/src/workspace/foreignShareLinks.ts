@@ -31,8 +31,10 @@ export async function findForeignShareLink(input: {
   readonly from: string;
   readonly target: string;
   readonly trustedRoots: ReadonlyArray<string>;
+  /** A folder whose own links are trusted, and where it really is. */
+  readonly linkedRoot?: { readonly written: string; readonly real: string };
 }): Promise<string | null> {
-  const { path, platform, trustedRoots } = input;
+  const { path, platform, trustedRoots, linkedRoot } = input;
   if (platform !== "win32") return null;
   const segmentsBelow = (folder: string, child: string) =>
     path.relative(folder, child).split(path.sep).filter(Boolean);
@@ -56,7 +58,11 @@ export async function findForeignShareLink(input: {
     const linkTarget = written.replace(LOCAL_DEVICE_PREFIX_PATTERN, "");
     // Resolved lexically, this would look like a folder of whichever root it was written in.
     if (NT_PATH_PATTERN.test(linkTarget)) return written;
-    const destination = path.resolve(current, linkTarget);
+    const resolved = path.resolve(current, linkTarget);
+    const destination =
+      linkedRoot !== undefined && isWithinRoot(path, linkedRoot.written, resolved)
+        ? path.join(linkedRoot.real, path.relative(linkedRoot.written, resolved))
+        : resolved;
     const trustedRoot = trustedRoots.find((root) => isWithinRoot(path, root, destination));
     // A relative link from a folder on a share stays on that share, so the destination counts too.
     const leavesDisk =
@@ -77,6 +83,7 @@ export const leadsToForeignShare = Effect.fnUntraced(function* (input: {
   readonly from: string;
   readonly target: string;
   readonly trustedRoots: ReadonlyArray<string>;
+  readonly linkedRoot?: { readonly written: string; readonly real: string };
 }) {
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
@@ -135,6 +142,7 @@ export const workspacePathLeadsToForeignShare = Effect.fnUntraced(function* (inp
     from: input.canonicalRoot,
     target: path.join(input.canonicalRoot, relative),
     trustedRoots: [input.canonicalRoot],
+    linkedRoot: { written: input.workspaceRoot, real: input.canonicalRoot },
   });
 });
 
@@ -153,12 +161,14 @@ export type ProjectShareCheck = (file: string) => Effect.Effect<boolean>;
 const noShareCheck: ProjectShareCheck = () => Effect.succeed(false);
 
 /**
- * Checks files of a registered project, or icons its settings name elsewhere: does a link send one
- * onto a share that neither is on? Links are followed from where the project really is, since
- * Windows resolves a relative link from there. Resolves the project once, so share one check
- * between the files of a lookup.
+ * Whether a link sends a project's file, or an icon its settings name, onto a share neither is on.
+ * Links are followed from where the project really is, as Windows does; it is resolved once per
+ * check. `namedShares: "refuse"` also refuses paths naming another share, for ones a file wrote.
  */
-export const makeProjectShareCheck = Effect.fnUntraced(function* (projectRoot: string) {
+export const makeProjectShareCheck = Effect.fnUntraced(function* (
+  projectRoot: string,
+  options?: { readonly namedShares: "refuse" },
+) {
   if ((yield* HostProcess.Platform) !== "win32") return noShareCheck;
   const path = yield* Path.Path;
   const resolve = (value: string) => withoutDevicePrefix(path.resolve(value));
@@ -175,6 +185,13 @@ export const makeProjectShareCheck = Effect.fnUntraced(function* (projectRoot: s
       if (NT_PATH_PATTERN.test(file)) return true;
       const target = resolve(file);
       if (!isWithinRoot(path, workspaceRoot, target)) {
+        if (
+          options?.namedShares === "refuse" &&
+          isNetworkPath(target) &&
+          !projectShares.some((share) => isWithinRoot(path, share, target))
+        ) {
+          return true;
+        }
         return yield* leadsToForeignShare({
           from: path.parse(target).root,
           target,
@@ -214,4 +231,21 @@ export const projectFileLeadsToForeignShare = Effect.fnUntraced(function* (input
 }) {
   const leadsToShare = yield* makeProjectShareCheck(input.workspaceRoot);
   return yield* leadsToShare(input.target);
+});
+
+/**
+ * Whether `name`, directly in `folder`, is a link onto a share the folder is not on. Trusts the
+ * folder, and resolves it only when the entry is a link.
+ */
+export const entryLeadsToForeignShare = Effect.fnUntraced(function* (folder: string, name: string) {
+  if ((yield* HostProcess.Platform) !== "win32") return false;
+  const path = yield* Path.Path;
+  const target = path.join(folder, name);
+  const isLink = yield* Effect.promise(() =>
+    NodeFSP.lstat(target).then(
+      (info) => info.isSymbolicLink(),
+      (error: NodeJS.ErrnoException) => error.code !== "ENOENT" && error.code !== "ENOTDIR",
+    ),
+  );
+  return isLink && (yield* projectFileLeadsToForeignShare({ workspaceRoot: folder, target }));
 });

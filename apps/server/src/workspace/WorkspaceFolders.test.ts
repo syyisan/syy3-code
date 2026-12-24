@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -13,11 +14,17 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 import * as WorkspaceFolders from "./WorkspaceFolders.ts";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFSP>();
+  return { ...actual, lstat: vi.fn(actual.lstat) };
+});
 
 const isWithin = (path: Path.Path, root: string, target: string) => {
   const relative = path.relative(root, target);
@@ -510,6 +517,122 @@ it.layer(NodeServices.layer)("WorkspaceFolders", (it) => {
         assert.deepEqual(
           yield* discover.pipe(Effect.provideService(HostProcess.Platform, "win32")),
           ["api"],
+        );
+      }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "never follows a project's links onto another share",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const workspaceRoot = yield* makeTempDir;
+        const outside = yield* makeTempDir;
+        const at = (...segments: ReadonlyArray<string>) => path.join(workspaceRoot, ...segments);
+        yield* fs.makeDirectory(path.join(outside, "repo", ".git"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(outside, "team.code-workspace"),
+          JSON.stringify({ folders: [{ path: "listed" }] }),
+        );
+        yield* fs.writeFileString(
+          path.join(outside, ".gitmodules"),
+          '[submodule "lib"]\n\tpath = lib\n',
+        );
+        for (const folder of ["api/.git", "listed/deep", "lib/.git", "tracked"]) {
+          yield* fs.makeDirectory(at(folder), { recursive: true });
+        }
+        const links = {
+          "team.code-workspace": "team.code-workspace",
+          ".gitmodules": ".gitmodules",
+          linked: "repo",
+          "listed/nested": "repo",
+          "tracked/.git": "repo/.git",
+        };
+        for (const [name, target] of Object.entries(links)) {
+          yield* fs.symlink(`/${outside}/${target}`, at(name));
+        }
+        const followed: Array<string> = [];
+        const note = (target: string) => {
+          const name = path.relative(workspaceRoot, target);
+          if (Object.keys(links).some((link) => name === link || name.startsWith(`${link}/`)))
+            followed.push(name);
+        };
+        const recording = FileSystem.FileSystem.of({
+          ...fs,
+          stat: (target) => Effect.suspend(() => (note(target), fs.stat(target))),
+          exists: (target) => Effect.suspend(() => (note(target), fs.exists(target))),
+          realPath: (target) => Effect.suspend(() => (note(target), fs.realPath(target))),
+          readFileString: (target, encoding) =>
+            Effect.suspend(() => (note(target), fs.readFileString(target, encoding))),
+          readDirectoryEntries: (target) =>
+            Effect.suspend(() => (note(target), fs.readDirectoryEntries(target))),
+        });
+        const trackedFolders = [{ path: at("tracked"), name: "tracked" }];
+
+        yield* Effect.gen(function* () {
+          const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
+          const scanned = yield* workspaceFolders.scan({ workspaceRoot });
+          assert.isNull(scanned.codeWorkspaceFile);
+          assert.deepEqual(
+            scanned.folders.map((folder) => folder.name),
+            ["api", "lib"],
+          );
+          const { folders } = yield* workspaceFolders.list({ projectId });
+          assert.deepEqual(
+            folders.map((folder) => [folder.name, folder.state]),
+            [
+              ["api", "git"],
+              ["lib", "git"],
+              ["tracked", "plain"],
+            ],
+          );
+          assert.deepEqual(
+            yield* workspaceFolders.submodules({ projectId, worktreePath: null, folders: [] }),
+            [],
+          );
+        }).pipe(
+          Effect.provide(
+            layerFor({ workspaceRoot, trackedFolders }).pipe(
+              Layer.provide(Layer.succeed(FileSystem.FileSystem, recording)),
+            ),
+          ),
+          Effect.provideService(HostProcess.Platform, "win32"),
+        );
+        assert.deepEqual(followed, []);
+      }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "looks at nothing inside a listed folder that links onto another share",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const workspaceRoot = yield* makeTempDir;
+        const outside = yield* makeTempDir;
+        const linked = path.join(workspaceRoot, "linked");
+        yield* fs.makeDirectory(path.join(outside, ".git"));
+        yield* fs.symlink(`/${outside}`, linked);
+        yield* fs.writeFileString(
+          path.join(workspaceRoot, "team.code-workspace"),
+          JSON.stringify({ folders: [{ path: "linked" }] }),
+        );
+        const lstat = vi.mocked(NodeFSP.lstat).mockClear();
+
+        const scanned = yield* Effect.gen(function* () {
+          return yield* (yield* WorkspaceFolders.WorkspaceFolders).scan({ workspaceRoot });
+        }).pipe(
+          Effect.provide(layerFor({ workspaceRoot, trackedFolders: [] })),
+          Effect.provideService(HostProcess.Platform, "win32"),
+        );
+
+        assert.deepEqual(scanned.folders, []);
+        const looked = lstat.mock.calls.map(([target]) => String(target));
+        assert.include(looked, linked);
+        assert.deepEqual(
+          looked.filter((target) => target.startsWith(`${linked}/`)),
+          [],
         );
       }),
   );

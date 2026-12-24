@@ -734,6 +734,26 @@ it.live("refuses a snapshot another home replaced, before the conversation is re
   ),
 );
 
+it.live("says what stands in a worktree's place when a rewind refuses to restore over it", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, fileSystem, folders, write, run } = thread;
+      yield* thread.turn(1, write(path.join(folders.web, "a.txt"), "1"));
+      yield* thread.turn(2, write(path.join(folders.web, "a.txt"), "2"));
+      yield* fileSystem.rename(folders.web, `${folders.web}-away`);
+      yield* fileSystem.makeDirectory(folders.web);
+      yield* run(folders.web, "init", "-b", "main");
+
+      const refused = yield* thread.rewind(1).pipe(Effect.flip);
+
+      assert.include(
+        CheckpointRollbackService.rollbackFailureClientMessage(refused),
+        "Move it away to restore the thread's worktree.",
+      );
+    }),
+  ),
+);
+
 it.live("refuses to recreate a repository's worktree moved to a drive that is away", () =>
   withThread({ projectIsRepository: true }, (thread) =>
     Effect.gen(function* () {
