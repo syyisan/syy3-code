@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import { TestClock } from "effect/testing";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { expect, vi } from "vite-plus/test";
 import * as ServerSettings from "../serverSettings.ts";
@@ -205,5 +206,41 @@ it.effect("removing a key while a catalog read is pending prevents the upload", 
     const exit = yield* Fiber.await(job);
     expect(uploads).toEqual([]);
     expect(exit._tag).toBe("Failure");
+  }),
+);
+
+it.effect.each([
+  ["a short recording", 1, 3, "Failure"],
+  ["a ten-minute recording", 600, 11, "Success"],
+  ["a ten-minute recording that never finishes", 600, 13, "Failure"],
+] as const)("waits for %s in proportion to its length", ([, seconds, minutes, outcome]) =>
+  Effect.gen(function* () {
+    const service = yield* CloudSpeech.CloudSpeech.pipe(
+      Effect.provide(
+        CloudSpeech.layer.pipe(
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+          Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+        ),
+      ),
+    );
+    const uploading = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<Response>();
+    const upstream: typeof fetch = () => {
+      uploading.resolve();
+      return answer.promise;
+    };
+    yield* service.setKey("openai", Redacted.make("key"));
+    const job = yield* service
+      .transcribe(
+        "openai",
+        new Uint8Array(seconds * 16_000 * 4),
+        DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+      )
+      .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream), Effect.forkChild);
+    yield* Effect.promise(() => uploading.promise);
+    yield* TestClock.adjust(`${minutes} minutes`);
+    answer.resolve(Response.json({ text: "all of it" }));
+    expect((yield* Fiber.await(job))._tag).toBe(outcome);
   }),
 );
