@@ -9,7 +9,13 @@ export interface PiFlavor {
   readonly probeDirName: string;
   readonly defaultAgentDirSegments: readonly [string, ...string[]];
   readonly usageProvider: UsageProviderKind;
+  /** Tool name this CLI uses for subagent fan-out (pi-subagents: "subagent"; OMP: "task"). */
+  readonly subagentToolName?: string;
 }
+
+/** The display name with its indefinite article: "a Pi", "an OMP". */
+export const withArticle = (displayName: string) =>
+  `${/^[AEIOU]/i.test(displayName) ? "an" : "a"} ${displayName}`;
 
 export const PI_FLAVOR: PiFlavor = {
   driverKind: ProviderDriverKind.make("pi"),
@@ -20,4 +26,5 @@ export const PI_FLAVOR: PiFlavor = {
   probeDirName: "pi-status-probe",
   defaultAgentDirSegments: [".pi", "agent"],
   usageProvider: "pi",
+  subagentToolName: "subagent",
 };
