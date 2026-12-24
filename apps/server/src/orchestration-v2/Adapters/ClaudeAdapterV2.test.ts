@@ -5770,6 +5770,72 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
     );
 
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+      "treats project settings it may not open as turning modes and model routes off",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const makeRoot = fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-share-" });
+          const share = yield* makeRoot;
+          const home = yield* makeRoot;
+          const cwd = yield* makeRoot;
+          yield* fileSystem.writeFileString(path.join(share, "empty.json"), "{}");
+          yield* fileSystem.makeDirectory(path.join(cwd, ".claude"));
+          const resolveSettings = vi.mocked(ClaudeSdk.resolveSettings);
+          const read = (platform: NodeJS.Platform) =>
+            Effect.gen(function* () {
+              resolveSettings.mockClear();
+              const availability = yield* ClaudeAdapterV2.resolveClaudeModeAvailability({
+                settings: DEFAULT_CLAUDE_SETTINGS,
+                homePath: home,
+                customHome: false,
+                cwd,
+                fileSystem,
+                path,
+              });
+              const sources = resolveSettings.mock.calls.map(
+                ([options]) => options?.settingSources,
+              );
+              resolveSettings.mockClear();
+              const key = yield* resolveClaudeModelSettingsKey(["user", "project", "local"], cwd);
+              const { bypassDisabled, autoDisabledBy } = availability;
+              const routed = key !== undefined;
+              return {
+                bypassDisabled,
+                autoDisabledBy,
+                sources,
+                routed,
+                routeReads: resolveSettings.mock.calls.length,
+              };
+            }).pipe(Effect.provideService(HostProcess.Platform, platform));
+          const open = {
+            bypassDisabled: false,
+            autoDisabledBy: undefined,
+            sources: [["user", "project", "local"]] as Array<Array<ClaudeSdk.SettingSource>>,
+            routed: true,
+            routeReads: 1,
+          };
+          assert.deepEqual(yield* read("win32"), open);
+          for (const [name, kept] of [
+            ["settings.json", "local"],
+            ["settings.local.json", "project"],
+          ] as const) {
+            const link = path.join(cwd, ".claude", name);
+            yield* fileSystem.symlink(`/${share}/empty.json`, link);
+            assert.deepEqual(yield* read("win32"), {
+              bypassDisabled: true,
+              autoDisabledBy: "project-settings",
+              sources: [["user", kept]],
+              routed: false,
+              routeReads: 0,
+            });
+            assert.deepEqual(yield* read("linux"), open);
+            yield* fileSystem.remove(link);
+          }
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
     it.effect("names the settings that turn auto mode off, through the real SDK", () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;

@@ -76,6 +76,11 @@ const currentWorktreesDirectories = Effect.gen(function* () {
   });
 });
 
+const contains = (path: Path.Path, root: string, target: string) => {
+  const relative = path.relative(root, target);
+  return relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative);
+};
+
 /**
  * Whether a link below the worktrees directory sends a checkout onto a share neither that
  * directory nor `repositoryPath` is on. A worktree kept elsewhere is where its owner chose.
@@ -91,8 +96,7 @@ export const makeWorktreeLeadsToForeignShare = Effect.gen(function* () {
       const roots: Array<string> = [];
       for (const directory of yield* directories) {
         for (const root of new Set([directory, yield* realLocation(directory)])) {
-          const relative = path.relative(root, worktreePath);
-          if (relative.split(path.sep)[0] === ".." || path.isAbsolute(relative)) continue;
+          if (!contains(path, root, worktreePath)) continue;
           // A folder that is gone holds no links, and cannot be resolved.
           if (yield* fileSystem.exists(root).pipe(Effect.orElseSucceed(() => false)))
             roots.push(root);
@@ -115,13 +119,31 @@ export const makeIsManagedWorktreePath = Effect.gen(function* () {
   const path = yield* Path.Path;
   const directories = yield* currentWorktreesDirectories;
   const realLocation = makeRealLocation(fileSystem, path);
+  /** Resolving a path opens what its links lead to, so only the worktrees directories' shares may. */
+  const mayResolve = Effect.fnUntraced(
+    function* (worktreePath: string, roots: ReadonlyArray<string>) {
+      if ((yield* HostProcess.Platform) !== "win32") return true;
+      const present: Array<string> = [];
+      for (const root of roots) {
+        if (yield* fileSystem.exists(root).pipe(Effect.orElseSucceed(() => false)))
+          present.push(root);
+        // A folder that is gone holds no links, and cannot be resolved.
+        else if (contains(path, root, worktreePath)) return true;
+      }
+      return !(yield* agentPathLeadsToForeignShare({ target: worktreePath, folders: present }));
+    },
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path),
+  );
 
   return Effect.fn("worktreesDirectory.isManagedWorktreePath")(function* (worktreePath: string) {
     // git resolves a relative path against the project, not the server cwd.
     if (!path.isAbsolute(worktreePath)) return false;
     // Require normalized paths; Git and realPath disagree on .. after symlink traversal.
     if (path.resolve(worktreePath) !== worktreePath) return false;
-    const roots = yield* Effect.forEach(yield* directories, realLocation);
+    const written = yield* directories;
+    const roots = yield* Effect.forEach(written, realLocation);
+    if (!(yield* mayResolve(worktreePath, [...new Set([...written, ...roots])]))) return false;
     const candidate = yield* realLocation(worktreePath);
     return roots.some((root) => {
       if (isFilesystemRoot(root, path)) return false;

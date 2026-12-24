@@ -10,7 +10,9 @@ import {
   type TerminalWriteInput,
   ProjectId,
   ThreadId,
+  TaskFolderError,
   TerminalCwdNotFoundError,
+  TerminalCwdStatError,
   TerminalAttachStreamEvent,
   type TerminalEvent,
   type TerminalOpenInput,
@@ -716,6 +718,27 @@ it.layer(
         assert.equal(ptyAdapter.spawnInputs.length, 1);
         assert.isTrue(yield* fs.exists(cwd));
       }),
+  );
+
+  it.effect("opens no terminal in a worktree nothing may run in", () =>
+    Effect.gen(function* () {
+      const cause = new TaskFolderError({ operation: "create", detail: "Remove the link." });
+      const prepareLaunch = yield* makePrepareTerminalLaunch(() =>
+        Effect.succeed({
+          id: ThreadId.make("thread-1"),
+          projectId: ProjectId.make("project-1"),
+          worktreePath: "/worktrees/feature",
+          branch: "feature",
+        }),
+      ).pipe(
+        Effect.provide(Layer.mock(ThreadWorktreeRestore)({ refusal: () => Effect.succeed(cause) })),
+      );
+      const refused = yield* prepareLaunch(openInput({ cwd: "/worktrees/feature" })).pipe(
+        Effect.flip,
+      );
+      assert.deepEqual(refused, new TerminalCwdStatError({ cwd: "/worktrees/feature", cause }));
+      yield* prepareLaunch(openInput({ cwd: "/elsewhere" }));
+    }),
   );
 
   it.effect("opens while a Git action runs in the same checkout", () =>

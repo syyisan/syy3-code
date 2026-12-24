@@ -2025,4 +2025,75 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
           }),
       ),
   );
+
+  it.effect.skipIf(windowsHost)(
+    "reads a repository on a share its .git file names only where the user has a project",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skills-" });
+        const share = path.join(root, "share");
+        const configDir = path.join(root, "claude-home");
+        const cwd = path.join(root, "project");
+        const shared = path.join(share, "repo", ".git", "worktrees", "project");
+        const local = path.join(root, "main", ".git", "worktrees", "project");
+        const install = path.join(configDir, "plugins", "shop");
+        yield* writeSkill(path.join(install, "skills"), "review", "# Review");
+        yield* fs.makeDirectory(cwd);
+        for (const gitDir of [shared, local]) {
+          yield* fs.makeDirectory(gitDir, { recursive: true });
+          yield* fs.writeFileString(path.join(gitDir, "commondir"), "../..\n");
+        }
+        yield* fs.writeFileString(path.join(shared, "gitdir"), `${cwd}/.git\n`);
+        yield* fs.writeFileString(path.join(local, "gitdir"), `/${share}/backlink\n`);
+        yield* fs.writeFileString(
+          path.join(configDir, "settings.json"),
+          '{"enabledPlugins":{"shop@shop":true}}',
+        );
+
+        // Windows keeps the leading slashes that name a share; POSIX folds them into one.
+        const keepShare = (segments: ReadonlyArray<string>, result: string) =>
+          segments.findLast((segment) => path.isAbsolute(segment))?.startsWith("//")
+            ? `/${result}`
+            : result;
+        const windowsPath = Path.Path.of({
+          ...path,
+          join: (...segments) => keepShare(segments.slice(0, 1), path.join(...segments)),
+          resolve: (...segments) => keepShare(segments, path.resolve(...segments)),
+        });
+        const opened: Array<string> = [];
+        const note = (target: string) => {
+          if (target.replace(/^\/\//, "/").startsWith(share)) opened.push(target);
+        };
+        const recording = FileSystem.FileSystem.of({
+          ...fs,
+          exists: (target) => Effect.suspend(() => (note(target), fs.exists(target))),
+          realPath: (target) => Effect.suspend(() => (note(target), fs.realPath(target))),
+          readFileString: (target, encoding) =>
+            Effect.suspend(() => (note(target), fs.readFileString(target, encoding))),
+        });
+        const listed = Effect.fnUntraced(function* (gitDir: string, projectPath: string) {
+          opened.length = 0;
+          yield* fs.writeFileString(path.join(cwd, ".git"), `gitdir: ${gitDir}\n`);
+          yield* fs.writeFileString(
+            path.join(configDir, "plugins", "installed_plugins.json"),
+            JSON.stringify({
+              plugins: { "shop@shop": [{ scope: "project", projectPath, installPath: install }] },
+            }),
+          );
+          const skills = yield* discoverClaudeSkills({ homePath: configDir }, cwd).pipe(
+            Effect.provideService(FileSystem.FileSystem, recording),
+            Effect.provideService(Path.Path, windowsPath),
+          );
+          return skills.map((skill) => skill.name);
+        });
+
+        for (const gitDir of [`/${shared}`, local]) {
+          assert.deepEqual(yield* listed(gitDir, path.join(root, "elsewhere")), []);
+          assert.deepEqual(opened, [], gitDir);
+        }
+        assert.deepEqual(yield* listed(`/${shared}`, `/${share}/repo`), ["shop:review"]);
+      }),
+  );
 });
