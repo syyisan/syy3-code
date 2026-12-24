@@ -71,6 +71,7 @@ import { getModelSelectionStringOptionValue, modelSelectionsEqual } from "@t3too
 import { appendGeneratedImageEmbeds } from "@t3tools/shared/generatedImageMarkdown";
 import { parseSemver } from "@t3tools/shared/semver";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
+import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { mcpToolResultOutput } from "@t3tools/shared/toolOutput";
 import { oauthCallbackUrl } from "@t3tools/shared/oauthCallback";
@@ -2230,8 +2231,29 @@ const findCodexProgram = Effect.fn("CodexAdapterV2.findCodexProgram")(function* 
   return yield* fileSystem.realPath(program).pipe(Effect.orElseSucceed(() => program));
 });
 
+/** Whether a start would find Codex now; an update can remove the file before adding the new one. */
+const codexIsInstalled = (
+  binaryPath: string,
+  environment: NodeJS.ProcessEnv,
+  fileSystem: FileSystem.FileSystem,
+) =>
+  Effect.findFirst(
+    binaryPath.includes("/")
+      ? [binaryPath]
+      : (environment.PATH ?? "")
+          .split(":")
+          .filter(Boolean)
+          .map((directory) => `${directory}/${binaryPath}`),
+    (path) =>
+      fileSystem.stat(path).pipe(
+        Effect.map(({ type }) => type === "File"),
+        Effect.orElseSucceed(() => false),
+      ),
+  ).pipe(Effect.map(Option.isSome));
+
 const watchCodexProgram = Effect.fn("CodexAdapterV2.watchCodexProgram")(function* (
   pid: number,
+  installed: Effect.Effect<boolean>,
   fileSystem: FileSystem.FileSystem,
   spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
 ) {
@@ -2248,13 +2270,17 @@ const watchCodexProgram = Effect.fn("CodexAdapterV2.watchCodexProgram")(function
   const onLinux = (yield* HostProcess.Platform) === "linux";
   // Linux marks a deleted program. Asked last, or `launched` could already be the new program.
   if (onLinux && (yield* findCodexProgram(pid, fileSystem, spawner))?.endsWith(" (deleted)")) {
-    return Effect.succeed(true);
+    return installed;
   }
   // A path missing without that mark is inside a container.
-  if (launched === "gone") return Effect.succeed(!onLinux);
+  if (launched === "gone") return onLinux ? Effect.succeed(false) : installed;
   return identify.pipe(
-    Effect.map(
-      (current) => current !== undefined && launched !== undefined && current !== launched,
+    Effect.flatMap((current) =>
+      current === undefined || launched === undefined || current === launched
+        ? Effect.succeed(false)
+        : current === "gone"
+          ? installed
+          : Effect.succeed(true),
     ),
   );
 });
@@ -2348,7 +2374,12 @@ export const layerAppServerClientFactory: Layer.Layer<
           ...(yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
             Effect.provide(context),
           )),
-          watchProgram: watchCodexProgram(handle.pid, fileSystem, spawner),
+          watchProgram: watchCodexProgram(
+            handle.pid,
+            codexIsInstalled(binaryPath, environment, fileSystem),
+            fileSystem,
+            spawner,
+          ),
         };
         const jobPids = agentScope.windowsJobPids;
         if (unit === undefined || jobPids === undefined) return client;
@@ -2616,6 +2647,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         // Codex rejects a second initialize on the shared app-server.
         const initializePermit = yield* Semaphore.make(1);
         let programReplaced = Effect.succeed(false);
+        // This process can stay in use for other threads' work, so each thread hears of it once.
+        const threadsToldOfUpdate = new Set<ThreadId>();
         const ensureInitialized = initializePermit.withPermit(
           Effect.gen(function* () {
             const alreadyInitialized = yield* Ref.get(initialized);
@@ -3311,8 +3344,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ordinal,
                 type: "system_notice",
                 status: "completed",
-                title: "Codex was updated outside T3 Code",
-                message: "Send another message if a tool failed. Codex was updated.",
+                title: "Codex was updated",
+                message: CODEX_UPDATED_NOTICE,
                 level: "warning",
                 startedAt,
                 completedAt: startedAt,
@@ -8666,7 +8699,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   }),
             };
             // Codex reports a tool that lost its helper only to the model, and completes the turn.
-            if (context.subagent === null && status !== "interrupted" && (yield* programReplaced)) {
+            if (
+              context.subagent === null &&
+              status !== "interrupted" &&
+              !threadsToldOfUpdate.has(context.projectionThreadId) &&
+              (yield* programReplaced)
+            ) {
+              threadsToldOfUpdate.add(context.projectionThreadId);
               yield* emitProgramReplacedNotice(context, payload.turn.id);
             }
             if (!(yield* retryCapacityFailure(terminal))) yield* finalizeCodexTurn(terminal);

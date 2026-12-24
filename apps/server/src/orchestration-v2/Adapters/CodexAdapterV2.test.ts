@@ -47,6 +47,7 @@ import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
 import { resolveAttachmentPathById } from "../../attachmentStore.ts";
@@ -1251,12 +1252,16 @@ describe("CodexAdapterV2 process exit", () => {
             threadId: ThreadId.make("thread-codex-program"),
             providerSessionId: ProviderSessionId.make("session-codex-program"),
             runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
-            settings: DEFAULT_CODEX_SETTINGS,
+            settings: { ...DEFAULT_CODEX_SETTINGS, binaryPath: program },
             environment: {},
           });
           const client = yield* open;
           const replaced = yield* client.watchProgram!;
           assert.isFalse(yield* replaced);
+          // Mid-update there is no file to start, so the running program stays in use.
+          yield* fileSystem.remove(program);
+          assert.isFalse(yield* replaced);
+          assert.isFalse(yield* yield* client.watchProgram!);
           yield* install(update);
           yield* fileSystem.rename(update, program);
           assert.isTrue(yield* replaced);
@@ -2143,28 +2148,54 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     });
 
   it.effect.each([true, false])(
-    "tells the user when Codex was replaced while a turn ran (replaced=%s)",
+    "tells the user once when Codex was replaced while a turn ran (replaced=%s)",
     (replacedDuringTurn) =>
       Effect.gen(function* () {
         const replaced = yield* Ref.make(false);
         const nativeThreadId = "native-program-replaced-thread";
         const nativeTurnId = "native-program-replaced-turn";
+        const turnEntries = (
+          id: string,
+          requestId: number,
+        ): Array<CodexReplay.CodexAppServerReplayEntry> => {
+          const preamble = codexReplayPreamble({
+            nativeThreadId,
+            nativeTurnId: id,
+            prompt: "Run a tool.",
+          });
+          const turnStart = preamble.findIndex(
+            (entry) => entry.type !== "runtime_exit" && entry.label === "turn/start",
+          );
+          return [
+            ...preamble.slice(0, requestId === 3 ? turnStart : 0),
+            ...preamble
+              .slice(turnStart)
+              .map((entry) =>
+                entry.type !== "runtime_exit" &&
+                Predicate.isObject(entry.frame) &&
+                "id" in entry.frame
+                  ? { ...entry, frame: { ...entry.frame, id: requestId } }
+                  : entry,
+              ),
+            {
+              type: "emit_inbound",
+              afterMs: 1_000,
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id, status: "completed" }),
+                },
+              },
+            },
+          ];
+        };
         const harness = yield* makeCodexReplayHarness(
           makeCodexReplayTranscript({
             scenario: "codex-program-replaced",
             entries: [
-              ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Run a tool." }),
-              {
-                type: "emit_inbound",
-                afterMs: 1_000,
-                frame: {
-                  method: "turn/completed",
-                  params: {
-                    threadId: nativeThreadId,
-                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
-                  },
-                },
-              },
+              ...turnEntries(nativeTurnId, 3),
+              ...turnEntries("native-program-replaced-next-turn", 4),
             ],
           }),
           undefined,
@@ -2191,18 +2222,31 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         assert.equal(yield* harness.runtime.programReplaced!, replacedDuringTurn);
         yield* TestClock.adjust("1 second");
         yield* harness.awaitTerminal(1);
+        // Other threads' work can keep the replaced process in use for the next turn.
+        yield* harness.runtime.startTurn({
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-codex-program-replaced-next"),
+            text: "Run a tool.",
+          }),
+          providerTurnOrdinal: 2,
+        });
+        yield* TestClock.adjust("1 second");
+        yield* harness.awaitTerminal(2);
         assert.deepEqual(
           harness.terminalEvents().map((event) => event.status),
-          ["completed"],
+          ["completed", "completed"],
         );
         const notices = harness.events.flatMap((event) =>
           event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
-            ? [[event.turnItem.title, event.turnItem.level]]
+            ? [[event.turnItem.title, event.turnItem.message, event.turnItem.level]]
             : [],
         );
         assert.deepEqual(
           notices,
-          replacedDuringTurn ? [["Codex was updated outside T3 Code", "warning"]] : [],
+          replacedDuringTurn ? [["Codex was updated", CODEX_UPDATED_NOTICE, "warning"]] : [],
         );
       }).pipe(
         Effect.scoped,

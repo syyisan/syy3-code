@@ -19,6 +19,7 @@ import {
 } from "@t3tools/contracts";
 import { extractToolActivityPresentation } from "@t3tools/client-runtime/work-log/tool-presentation";
 import { classifyToolActivity, collectToolFilePaths } from "@t3tools/shared/toolActivity";
+import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
 import { worktreeSetAsideFolder } from "@t3tools/shared/worktreeSetAside";
 import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivityCopy";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
@@ -529,7 +530,13 @@ function projectedWorkEntry(
                     { folder: setAsideFolder },
                   ),
                 )
-              : item.message,
+              : item.message === CODEX_UPDATED_NOTICE
+                ? resolve(
+                    msg(
+                      "Codex was updated. If a tool failed, wait for your other Codex threads to finish, then send another message.",
+                    ),
+                  )
+                : item.message,
         ...(item.level === "info" ? {} : { sourceActivityKind: "runtime.warning" }),
       };
     }

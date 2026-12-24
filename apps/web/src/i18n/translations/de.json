@@ -1,5 +1,6 @@
 {
   "6f46be43ee7227b0": "Beim Zurücksetzen der Dateien wurde der Worktree dieses Threads neu erstellt. Dateien, die nicht zurückgelegt werden konnten, liegen in {folder}. Kopiere, was du noch brauchst, in den Worktree und lösche dann diesen Ordner.",
+  "34d1a65bf2a3f005": "Codex wurde aktualisiert. Wenn ein Tool fehlgeschlagen ist, warte, bis deine anderen Codex-Threads fertig sind, und sende dann eine weitere Nachricht.",
   "29987bd71cde67a7": "Dieser Worktree wurde ohne {repositories} erstellt. {reason}",
   "c73dbb940ee53e3e": "Aus dem Cache",
   "eaaa76956055b6b6": "Ab der letzten Antwort forken",

@@ -1,5 +1,6 @@
 {
   "6f46be43ee7227b0": "När filerna återställdes skapades trådens worktree på nytt. Filer som inte kunde läggas tillbaka finns kvar i {folder}. Kopiera det du fortfarande behöver till worktreen och ta sedan bort mappen.",
+  "34d1a65bf2a3f005": "Codex har uppdaterats. Om ett verktyg misslyckades väntar du tills dina andra Codex-trådar är klara och skickar sedan ett nytt meddelande.",
   "29987bd71cde67a7": "Den här worktreen skapades utan {repositories}. {reason}",
   "c73dbb940ee53e3e": "Cachad",
   "eaaa76956055b6b6": "Forka från det senaste svaret",

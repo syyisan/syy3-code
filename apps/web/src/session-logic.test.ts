@@ -25,6 +25,7 @@ import {
 import type { ThreadRuntimeSummary } from "@t3tools/client-runtime/state/shell";
 import { deriveMessagesTimelineRows } from "./components/chat/MessagesTimeline.logic";
 import * as DateTime from "effect/DateTime";
+import { CODEX_UPDATED_NOTICE } from "@t3tools/shared/codexUpdatedNotice";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -1009,6 +1010,38 @@ describe("V2 session presentation", () => {
         .filter((entry) => entry.id.startsWith("feedback-"))
         .every((entry) => entry.kind === "message" && entry.projectedItem === undefined),
     ).toBe(true);
+  });
+
+  it("translates the notice a Codex update leaves", () => {
+    const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
+    const threadId = ThreadId.make("thread-codex-updated");
+    const item = {
+      id: TurnItemId.make("item-codex-updated"),
+      threadId,
+      runId: RunId.make("run-codex-updated"),
+      nodeId: NodeId.make("node-codex-updated"),
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 0,
+      type: "system_notice" as const,
+      status: "completed" as const,
+      title: "Codex was updated",
+      message: CODEX_UPDATED_NOTICE,
+      level: "warning" as const,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    } satisfies OrchestrationV2TurnItem;
+    const [entry] = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: [
+        { position: 0, visibility: "local", sourceThreadId: threadId, sourceItemId: item.id, item },
+      ],
+      optimisticMessages: [],
+      resolve: (() => "translated") as MessageResolver,
+    });
+    expect(entry?.kind === "work" ? entry.entry.label : undefined).toBe("translated");
   });
 
   it("uses projected plan status and file contents in timeline entries", () => {
