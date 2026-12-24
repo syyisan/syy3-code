@@ -936,7 +936,7 @@ export function createPullRequestEnvironmentAtoms<R, E>(
   );
   const activity = (target: Parameters<typeof heldActivity>[0]) =>
     activityReaders(heldActivity(target));
-  const activityHostReads = Atom.family((source: ReturnType<typeof activity>) =>
+  const activityHostReads = Atom.family((source: ReturnType<typeof heldActivity>) =>
     Atom.family((answeredAt: ReturnType<typeof activityAnsweredAt>) =>
       Atom.make((get): AsyncResult.AsyncResult<null> => {
         const result = get(source);
@@ -949,10 +949,11 @@ export function createPullRequestEnvironmentAtoms<R, E>(
   );
   /**
    * When the host last answered `activity`. The query itself dates a cached value that it repeats
-   * while disconnected as new.
+   * while disconnected as new. Reads the held query, because holding the layer above it for the
+   * idle TTL would skip that layer's check on mount.
    */
   const activityHostRead = normalizePullRequestQuery((target) =>
-    activityHostReads(activity(target))(activityAnsweredAt(target)),
+    activityHostReads(heldActivity(target))(activityAnsweredAt(target)),
   );
   const detailAnswerAtoms = Atom.family((_key: string) =>
     Atom.make<{ readonly value: PullRequestDetail; readonly version: number } | null>(null).pipe(

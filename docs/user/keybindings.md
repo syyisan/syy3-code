@@ -33,7 +33,8 @@ bindings take priority over the send shortcut. Click the send button to use the 
 When a thread has queued messages, `mod+Shift+Enter` sends the first one as a steer
 while a turn is running, or as a new turn when the thread is stopped. `Ctrl+Enter`
 does the same outside the terminal and other text fields: while typing in the
-composer on macOS, or when the composer is empty on Windows and Linux. Change them
+composer on macOS, or when the composer is empty on Windows and Linux. There it also
+sends the first queued message, and keeps your draft, once the thread is stopped. Change them
 under **Queue: Send First Queued Message** in Keybindings.
 
 Use `mod+shift+m` to choose a model and `mod+shift+h` to choose a host.

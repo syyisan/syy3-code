@@ -2281,10 +2281,13 @@ it.effect("reads comments again when a view returns after the stale time", () =>
       [WS_METHODS.pullRequestsActivity]: () => Effect.sync(() => ({ comments: [...comments] })),
     } as unknown as WsRpcProtocolClient;
     const { atoms, registry } = yield* makeTestRuntime(client);
-    const query = atoms.activity({
+    const target = {
       environmentId: TARGET.environmentId,
       input: { projectId: ProjectId.make("project-1"), repository: "acme/web", number: 1 },
-    });
+    };
+    const query = atoms.activity(target);
+    // A saved reaction reads this, and it outlives the view.
+    registry.mount(atoms.activityHostRead(target));
     const close = registry.mount(query);
     expect((yield* AtomRegistry.getResult(registry, query)).comments).toEqual(["first"]);
     close();
