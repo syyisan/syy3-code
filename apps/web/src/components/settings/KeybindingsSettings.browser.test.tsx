@@ -19,6 +19,7 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
   useAtomCommand: vi.fn(() => vi.fn()) as never,
 }));
+const settingsScope = vi.hoisted(() => ({ kind: "environment" }));
 vi.mock(import("./SettingsScopeContext"), async (original) => ({
   ...(await original()),
   useSettingsScope: (() => {
@@ -34,7 +35,7 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
       },
     };
     return {
-      scope: { kind: "environment" },
+      scope: { kind: settingsScope.kind, members: [] },
       environment,
       environments: [environment],
       connectedEnvironments: [environment],
@@ -243,6 +244,44 @@ it("Esc in the keybindings search clears the query without closing Settings", as
   await expect.element(search).toHaveValue("sidebar");
   await expect.element(search).toHaveFocus();
   expect(onOpenChange).toHaveBeenCalledWith(false, expect.anything());
+});
+
+it("keeps environment-wide keybindings read-only while a project is selected", async () => {
+  settingsScope.kind = "project";
+  try {
+    await using screen = await render(<KeybindingsSettingsPanel />);
+
+    await expect.element(screen.getByRole("button", { name: "Add keybinding" })).toBeDisabled();
+    await expect
+      .element(screen.getByText("Environment-wide setting. Select an environment to change it."))
+      .toBeVisible();
+  } finally {
+    settingsScope.kind = "environment";
+  }
+});
+
+it("finds a command with no shortcut in search and assigns one", async () => {
+  const mutate = vi.fn(async () => ({ _tag: "Success", value: [] }));
+  await vi.mocked(atomCommands.useAtomCommand).withImplementation(
+    () => mutate as never,
+    async () => {
+      await using screen = await render(<KeybindingsSettingsPanel />);
+
+      await userEvent.type(
+        screen.getByRole("searchbox", { name: "Search keybindings" }),
+        "thread.stop",
+      );
+      await screen
+        .getByRole("button", { name: "Edit shortcut for Thread: Stop: Unassigned" })
+        .click();
+      await userEvent.keyboard("{Control>}{Alt>}j{/Alt}{/Control}");
+      await screen.getByRole("button", { name: "Save" }).click();
+      expect(mutate).toHaveBeenLastCalledWith({
+        environmentId: "env",
+        input: { command: "thread.stop", key: expect.any(String) },
+      });
+    },
+  );
 });
 
 it("re-enables Save when a When editor closes on an expression it could not parse", async () => {

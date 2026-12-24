@@ -194,6 +194,79 @@ describe("linkCreatedPullRequest", () => {
       ]);
     }),
   );
+
+  it("keeps a non-default port in the created pull request's host", () => {
+    expect(
+      createdPullRequestKey(
+        prResult({
+          status: "created",
+          number: 7,
+          url: "http://forge.example:3000/acme/web/pulls/7",
+        }),
+        null,
+      ),
+    ).toEqual({
+      host: "forge.example:3000",
+      repository: "acme/web",
+      number: 7,
+      url: "http://forge.example:3000/acme/web/pulls/7",
+    });
+  });
+
+  it.effect("resolves a repository identity only when the URL cannot key the pull request", () =>
+    Effect.gen(function* () {
+      const { commands, dispatch } = yield* recordingDispatch();
+      const lookups = { thread: 0, identity: 0 };
+      const link = (pr: GitRunStackedActionResult["pr"]) =>
+        linkCreatedPullRequest({
+          threadId: THREAD_ID,
+          result: prResult(pr),
+          cwd: "/work/tracked",
+          commandId,
+        }).pipe(
+          Effect.updateService(Orchestrator.OrchestratorV2, (orchestrator) => ({
+            ...orchestrator,
+            getThreadShell: (threadId) => {
+              lookups.thread += 1;
+              return orchestrator.getThreadShell(threadId);
+            },
+          })),
+          Effect.updateService(
+            RepositoryIdentityResolver.RepositoryIdentityResolver,
+            (identities) => ({
+              ...identities,
+              resolve: (cwd) => {
+                lookups.identity += 1;
+                return identities.resolve(cwd);
+              },
+            }),
+          ),
+          Effect.provide(layerDependenciesFor(dispatch)),
+        );
+
+      yield* link({ status: "skipped_not_requested" });
+      expect(lookups).toEqual({ thread: 0, identity: 0 });
+
+      yield* link({
+        status: "created",
+        number: 42,
+        url: "https://github.com/t3tools/t3code/pull/42",
+      });
+      expect(lookups).toEqual({ thread: 1, identity: 0 });
+
+      yield* link({ status: "created", number: 7, url: "https://ghe.internal/x/7" });
+      expect(lookups).toEqual({ thread: 2, identity: 1 });
+
+      expect(
+        (yield* Ref.get(commands)).map((command) =>
+          command.type === "thread.pull-request.link" ? [command.repository, command.number] : null,
+        ),
+      ).toEqual([
+        ["t3tools/t3code", 42],
+        ["platform/tracked", 7],
+      ]);
+    }),
+  );
 });
 
 it.effect(

@@ -193,6 +193,20 @@ const writeCompressedTranscript = Effect.fn("AgentSessionScanner.test.writeCompr
 const claudeSessionLine = (cwd: string) =>
   `${JSON.stringify({ type: "user", cwd, sessionId: "s1" })}\n${JSON.stringify({ type: "assistant" })}\n`;
 
+const claudeTranscript = (cwd: string, sessionId: string) =>
+  `${JSON.stringify({
+    type: "user",
+    cwd,
+    sessionId,
+    timestamp: "2026-08-23T12:00:00.000Z",
+    message: { role: "user", content: "Fix the project" },
+  })}\n${JSON.stringify({
+    type: "assistant",
+    sessionId,
+    timestamp: "2026-08-23T12:01:00.000Z",
+    message: { role: "assistant", content: [{ type: "text", text: "Done" }] },
+  })}\n`;
+
 const codexRolloutLine = (cwd: string) =>
   `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type: "session_meta", payload: { id: "r1", cwd } })}\n`;
 
@@ -1016,6 +1030,49 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
       }),
     );
 
+    it.effect.each([{ added: "Downloads" }, { added: "a symlinked home" }] as const)(
+      "imports only the added folder's own conversations from $added",
+      ({ added }) =>
+        Effect.gen(function* () {
+          if (added === "a symlinked home" && !symlinksSupported) return;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          yield* TestClock.setTime(Date.parse("2026-01-02T00:00:00.000Z"));
+          const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+          const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+          const base = yield* fileSystem.realPath(yield* makeTempDir("t3code-added-home-"));
+          const homeDir = path.join(base, "home");
+          const downloads = path.join(homeDir, "Downloads");
+          const nested = path.join(downloads, "nested");
+          yield* fileSystem.makeDirectory(nested, { recursive: true });
+          const homeAlias = path.join(base, "alias");
+          if (added === "a symlinked home") yield* fileSystem.symlink(homeDir, homeAlias);
+          for (const [index, cwd] of [homeDir, downloads, nested].entries()) {
+            yield* writeTranscript({
+              filePath: path.join(claudeHomePath, "projects", `-slug-${index}`, "session.jsonl"),
+              contents: claudeTranscript(cwd, `00000000-0000-4000-8000-00000000000${index}`),
+              mtimeMs: Date.parse("2026-01-01T00:00:00.000Z") + index,
+            });
+          }
+          const workspaceRoot = added === "Downloads" ? downloads : homeAlias;
+          const importedFrom = (importedWorkspaceRoots: ReadonlyArray<string>) =>
+            runRecentThreads({
+              claudeHomePath,
+              codexHomePath,
+              importedWorkspaceRoots,
+              workspaceRoot,
+            }).pipe(
+              Effect.provideService(HostProcess.HomeDirectory, homeDir),
+              Effect.map((threads) => threads.map((thread) => thread.providerSessionId)),
+            );
+
+          expect(yield* importedFrom([])).toEqual([]);
+          expect(yield* importedFrom([workspaceRoot])).toEqual([
+            `00000000-0000-4000-8000-00000000000${added === "Downloads" ? 1 : 0}`,
+          ]);
+        }),
+    );
+
     it.effect("drops candidates whose directory no longer exists", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
@@ -1034,7 +1091,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
       }),
     );
 
-    it.effect("excludes the home directory, temporary root, and T3 data directory", () =>
+    it.effect("excludes home, tmp, and T3 data dir until home is added as a project", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
         const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
@@ -1050,7 +1107,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         ].entries()) {
           yield* writeTranscript({
             filePath: path.join(claudeHomePath, "projects", `-slug-${index}`, "session.jsonl"),
-            contents: claudeSessionLine(cwd),
+            contents: claudeTranscript(cwd, `00000000-0000-4000-8000-00000000000${index}`),
             mtimeMs: Date.parse("2026-01-01T00:00:00.000Z") + index,
           });
         }
@@ -1058,6 +1115,50 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         const result = yield* runScan({ claudeHomePath, codexHomePath, configBaseDir });
 
         expect(result.candidates.map((candidate) => candidate.path)).toEqual([workspace]);
+
+        yield* TestClock.setTime(Date.parse("2026-01-02T00:00:00.000Z"));
+        const explicitHome = {
+          claudeHomePath,
+          codexHomePath,
+          configBaseDir,
+          importedWorkspaceRoots: [NodeOS.homedir()],
+        };
+        const explicitResult = yield* runScan(explicitHome);
+        expect(
+          explicitResult.candidates.map((candidate) => [candidate.path, candidate.alreadyImported]),
+        ).toEqual([
+          [workspace, false],
+          [NodeOS.homedir(), true],
+        ]);
+        const threads = yield* runRecentThreads({
+          ...explicitHome,
+          workspaceRoot: NodeOS.homedir(),
+        });
+        expect(threads.map((thread) => thread.providerSessionId)).toEqual([
+          "00000000-0000-4000-8000-000000000000",
+        ]);
+
+        // A scratch root takes only its own conversations, not those of a project inside it.
+        const explicitTmp = yield* runRecentThreads({
+          claudeHomePath,
+          codexHomePath,
+          configBaseDir,
+          importedWorkspaceRoots: [NodeOS.tmpdir(), configBaseDir],
+          workspaceRoot: NodeOS.tmpdir(),
+        });
+        expect(explicitTmp.map((thread) => thread.providerSessionId)).toEqual([
+          "00000000-0000-4000-8000-000000000001",
+        ]);
+        // T3 Code's own data stays out even when its directory is added as a project.
+        expect(
+          yield* runRecentThreads({
+            claudeHomePath,
+            codexHomePath,
+            configBaseDir,
+            importedWorkspaceRoots: [configBaseDir],
+            workspaceRoot: configBaseDir,
+          }),
+        ).toEqual([]);
       }),
     );
 
@@ -1740,20 +1841,6 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
         const piAgentDir = yield* makeTempDir("t3code-pi-agent-");
         const workspace = yield* makeTempDir("t3code-workspace-");
         const otherWorkspace = yield* makeTempDir("t3code-workspace-other-");
-
-        const claudeTranscript = (cwd: string, sessionId: string) =>
-          `${JSON.stringify({
-            type: "user",
-            cwd,
-            sessionId,
-            timestamp: "2026-08-23T12:00:00.000Z",
-            message: { role: "user", content: "Fix the project" },
-          })}\n${JSON.stringify({
-            type: "assistant",
-            sessionId,
-            timestamp: "2026-08-23T12:01:00.000Z",
-            message: { role: "assistant", content: [{ type: "text", text: "Done" }] },
-          })}\n`;
 
         yield* writeTranscript({
           filePath: path.join(claudeHomePath, "projects", "-selected", "claude-recent.jsonl"),
@@ -2832,8 +2919,73 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
           workspaceRoot: workspace,
         });
 
-        expect(outcomes).toEqual([{ _tag: "Skipped" }]);
+        expect(outcomes).toEqual([{ _tag: "Skipped", reason: "unreadable" }]);
       }),
+    );
+
+    it.effect.each([
+      { base: "missing", reason: "unreadable" },
+      { base: "malformed", reason: "unreadable" },
+      { base: "over the limit", reason: "limit" },
+    ] as const)(
+      "imports a rewound Codex thread only once its inherited history is readable ($base)",
+      ({ base, reason }) =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+          yield* TestClock.setTime(nowMs);
+          const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+          const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+          const workspaceRoot = yield* makeTempDir("t3code-workspace-");
+          const dir = path.join(codexHomePath, "sessions", "2026", "08", "24");
+          const threadId = "019a0000-0000-7000-8000-000000000001";
+          const rolloutId = "019a0000-0000-7000-8000-000000000002";
+          const missingId = "019a0000-0000-7000-8000-000000000003";
+          const prompt = (message: string) =>
+            encodeTranscriptRecord({
+              type: "event_msg",
+              payload: { type: "user_message", message },
+            });
+          const meta = (payload: object) =>
+            encodeTranscriptRecord({
+              type: "session_meta",
+              payload: { id: threadId, cwd: workspaceRoot, ...payload },
+            });
+          const kept = `${meta({})}\n${prompt("Kept request")}\n`;
+          const validBase = { thread_id: threadId, end_byte_offset: Buffer.byteLength(kept) };
+          const writeRewound = (historyBase: object) =>
+            writeTranscript({
+              filePath: path.join(
+                dir,
+                `rollout-2026-08-24T11-00-00-${threadId}_${rolloutId}.jsonl`,
+              ),
+              contents: `${meta({ history_base: historyBase })}\n${prompt("Ask again")}\n`,
+              mtimeMs: nowMs,
+            });
+          yield* writeTranscript({
+            filePath: path.join(dir, `rollout-2026-08-24T10-00-00-${threadId}.jsonl`),
+            contents: `${kept}${prompt("Rewound request")}\n`,
+            mtimeMs: nowMs - 60_000,
+          });
+          yield* writeRewound(
+            {
+              missing: { ...validBase, thread_id: missingId },
+              malformed: { thread_id: threadId },
+              "over the limit": { ...validBase, end_byte_offset: 5 * 1024 ** 3 },
+            }[base],
+          );
+          const input = { claudeHomePath, codexHomePath, workspaceRoot };
+
+          // The older rollout must not stand in: it still holds the rewound request.
+          expect(yield* runRecentThreadOutcomes(input)).toEqual([{ _tag: "Skipped", reason }]);
+
+          yield* writeRewound(validBase);
+          expect(
+            (yield* runRecentThreads(input)).map((thread) =>
+              thread.messages.map((message) => message.text),
+            ),
+          ).toEqual([["Kept request", "Ask again"]]);
+        }),
     );
 
     it.effect("skips excessive records without blocking an older valid transcript", () =>
@@ -3169,7 +3321,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
                     thread: { messages: [{ text: "Replacement prompt" }] },
                   });
                 } else {
-                  expect(outcomes).toEqual([{ _tag: "Skipped" }]);
+                  expect(outcomes).toEqual([{ _tag: "Skipped", reason: "outside-project" }]);
                 }
               }).pipe(Effect.provide(layerScannerTest({ claudeHomePath, codexHomePath })));
             }),
@@ -3500,7 +3652,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
 
         expect(transcriptOpenCount).toBe(2);
         expect(fullReadBytes).toBe(new TextEncoder().encode(contents).byteLength);
-        expect(outcomes).toEqual([{ _tag: "Skipped" }]);
+        expect(outcomes).toEqual([{ _tag: "Skipped", reason: "unreadable" }]);
       }),
     );
 
@@ -4490,6 +4642,125 @@ describe("parseAgentSessionTranscript", () => {
       { role: "user", text: "Also fix the lint errors" },
       { role: "assistant", text: "Tests pass and lint is fixed" },
     ]);
+  });
+
+  it("titles a Codex session started with a ! shell command after the request", () => {
+    const userText = (text: string) =>
+      encodeTranscriptRecord({
+        type: "response_item",
+        payload: { type: "message", role: "user", content: [{ type: "input_text", text }] },
+      });
+    const thread = AgentSessionScanner.parseAgentSessionTranscript({
+      contents: [
+        encodeTranscriptRecord({ type: "session_meta", payload: { id: "codex-session" } }),
+        // Codex records `!cat notes.md` as a user turn holding this envelope.
+        userText(
+          "<user_shell_command>\n<command>\ncat notes.md\n</command>\n<result>\nExit code: 0\nDuration: 0.0226 seconds\nOutput:\n</user_shell_command> ends the envelope\n</result>\n</user_shell_command>",
+        ),
+        userText("<environment_context>\n  <cwd>/tmp/project</cwd>\n</environment_context>"),
+        userText("Fix the failing login test"),
+      ].join("\n"),
+      source: "codex",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      fallbackSessionId: "fallback",
+      lastActiveAtMs: Date.parse("2026-08-25T08:00:00.000Z"),
+    });
+
+    expect(thread?.title).toBe("Fix the failing login test");
+  });
+
+  it("titles a Codex session whose first prompt carries an image after the prompt text", () => {
+    const thread = AgentSessionScanner.parseAgentSessionTranscript({
+      contents: [
+        encodeTranscriptRecord({ type: "session_meta", payload: { id: "codex-session" } }),
+        // Codex wraps each attached image in name tags ahead of the prompt text.
+        encodeTranscriptRecord({
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "user",
+            content: [
+              { type: "input_text", text: '<image name=[Image #1] path="/tmp/project/shot.png">' },
+              { type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgo=" },
+              { type: "input_text", text: "</image>" },
+              { type: "input_text", text: "Why is this button red?" },
+            ],
+          },
+        }),
+      ].join("\n"),
+      source: "codex",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      fallbackSessionId: "fallback",
+      lastActiveAtMs: Date.parse("2026-08-25T08:00:00.000Z"),
+    });
+
+    expect(thread?.title).toBe("Why is this button red?");
+  });
+
+  it("titles a Codex session opened with /review after the next request", () => {
+    const message = (role: "user" | "assistant", text: string) =>
+      encodeTranscriptRecord({
+        type: "response_item",
+        payload: {
+          type: "message",
+          role,
+          content: [{ type: role === "user" ? "input_text" : "output_text", text }],
+        },
+      });
+    const thread = AgentSessionScanner.parseAgentSessionTranscript({
+      contents: [
+        encodeTranscriptRecord({ type: "session_meta", payload: { id: "codex-session" } }),
+        // Codex records the outcome of `/review` as a user turn in this envelope.
+        message(
+          "user",
+          "<user_action>\n  <context>User initiated a review task, but was interrupted. If user asks about this, tell them to re-initiate a review with `/review` and wait for it to complete.</context>\n  <action>review</action>\n  <results>\n  None.\n  </results>\n</user_action>",
+        ),
+        message(
+          "assistant",
+          "Review was interrupted. Please re-run /review and wait for it to complete.",
+        ),
+        message("user", "Fix the failing login test"),
+      ].join("\n"),
+      source: "codex",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      fallbackSessionId: "fallback",
+      lastActiveAtMs: Date.parse("2026-08-25T08:00:00.000Z"),
+    });
+
+    expect(thread?.title).toBe("Fix the failing login test");
+  });
+
+  it("titles a Codex session whose attached image could not be read after the prompt text", () => {
+    const thread = AgentSessionScanner.parseAgentSessionTranscript({
+      contents: [
+        encodeTranscriptRecord({ type: "session_meta", payload: { id: "codex-session" } }),
+        // `codex exec -i shot.png` with a missing file records the read error in place of the image.
+        encodeTranscriptRecord({
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "user",
+            content: [
+              {
+                type: "input_text",
+                text: "Codex could not read the local image at `/tmp/project/shot.png`: No such file or directory (os error 2)",
+              },
+              { type: "input_text", text: "Why is this button red?" },
+            ],
+          },
+        }),
+        encodeTranscriptRecord({
+          type: "event_msg",
+          payload: { type: "user_message", message: "Why is this button red?" },
+        }),
+      ].join("\n"),
+      source: "codex",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      fallbackSessionId: "fallback",
+      lastActiveAtMs: Date.parse("2026-08-25T08:00:00.000Z"),
+    });
+
+    expect(thread?.title).toBe("Why is this button red?");
   });
 
   it("uses the canonical Codex event when its turn has generated response context", () => {

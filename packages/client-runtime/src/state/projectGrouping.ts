@@ -7,6 +7,7 @@ import {
   type SidebarProjectGroupingMode,
 } from "@t3tools/contracts";
 import type { ClientSettings } from "@t3tools/contracts/settings";
+import { isUncPath } from "@t3tools/shared/path";
 
 import type { EnvironmentProject } from "./models.ts";
 import { normalizeProjectPathForComparison } from "./projects.ts";
@@ -52,7 +53,13 @@ function deriveRepositoryRelativeProjectPath(
   }
 
   const normalizedProjectPath = normalizeProjectPathForComparison(project.workspaceRoot);
-  const normalizedRootPath = normalizeProjectPathForComparison(rootPath);
+  // Git for Windows reports UNC roots as `//server/share`; fold that to the backslash form only
+  // for a UNC project path, so POSIX `//` roots and incomplete `//host` roots stay as-is.
+  const normalizedRootPath = normalizeProjectPathForComparison(
+    isUncPath(normalizedProjectPath) && /^\/\/[^/\\]+\/[^/\\]+/.test(rootPath)
+      ? `\\\\${rootPath.slice(2)}`
+      : rootPath,
+  );
   if (normalizedProjectPath.length === 0 || normalizedRootPath.length === 0) {
     return null;
   }
@@ -413,12 +420,14 @@ export function buildProjectGroups<TProject extends EnvironmentProject>(
   const preferredEnvironmentId = input.preferredEnvironmentId ?? null;
   return Array.from(groupedMembers, ([key, members]) => {
     const projects = members.map((member) => member.project);
+    const pickableProjects = projects.filter(isPickableProjectMember);
+    const candidates = pickableProjects.length > 0 ? pickableProjects : projects;
     const representative =
       (preferredEnvironmentId
         ? selectGroupDefaultProject(
-            projects.filter((project) => project.environmentId === preferredEnvironmentId),
+            candidates.filter((project) => project.environmentId === preferredEnvironmentId),
           )
-        : undefined) ?? selectGroupDefaultProject(projects)!;
+        : undefined) ?? selectGroupDefaultProject(candidates)!;
     return {
       key,
       label:
@@ -435,7 +444,7 @@ export function buildProjectGroups<TProject extends EnvironmentProject>(
       members,
       memberProjectRefs: projectRefsByLogicalKey.get(key) ?? [],
       pinned: members.some((member) => member.project.pinnedAt != null),
-      archived: !members.some(({ project }) => isPickableProjectMember(project)),
+      archived: pickableProjects.length === 0,
     };
   });
 }

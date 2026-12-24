@@ -3,10 +3,11 @@ import {
   ThreadId,
   type TerminalOpenInput,
   type TerminalResizeInput,
-  type TerminalWriteInput,
   type TerminalCloseInput,
+  TerminalWriteInput,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it } from "vite-plus/test";
 
@@ -67,6 +68,7 @@ it("leaves the history a viewer was reading when operate is granted", () => {
 
 const environmentId = EnvironmentId.make("environment");
 const threadId = ThreadId.make("thread");
+const isTerminalWriteInput = Schema.is(TerminalWriteInput);
 
 type CommandInput =
   | TerminalOpenInput
@@ -312,6 +314,28 @@ it("writes the launch's initial input once, after the measured resize lands", as
     { threadId, terminalId: "term-1", data: "stty size\r" },
   ]);
   expect(calls.map((call) => call.command)).toEqual(["resize", "resize", "write", "write"]);
+});
+
+it("splits launch input longer than one write into framed writes", async () => {
+  const command = `printf '%s\\n' '${"a".repeat(70_000)}'\r`;
+  const ended = Promise.withResolvers<void>();
+  const { session, attached, emit, mount, of } = setup({
+    initialInput: command,
+    beforeCommand: async (name, input) => {
+      // The last write either ends the framed sequence or, unsplit, is the whole command.
+      if (name === "write" && (!("plainWrite" in input) || input.plainWrite === "end")) {
+        ended.resolve();
+      }
+    },
+  });
+  session.reportGridSize({ cols: 120, rows: 40 });
+  mount(attached);
+  emit({ status: "running", version: 1 });
+  await ended.promise;
+  const writes = of("write") as TerminalWriteInput[];
+  expect(writes.map((write) => write.plainWrite)).toEqual(["start", "end"]);
+  expect(writes.every(isTerminalWriteInput)).toBe(true);
+  expect(writes.map((write) => write.data).join("")).toBe(command);
 });
 
 it.each(["failed resize", "starting snapshot", "unmeasured grid"] as const)(

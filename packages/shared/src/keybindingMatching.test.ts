@@ -104,4 +104,43 @@ describe("matchesKeybindingShortcut", () => {
 
     expect(matchesKeybindingShortcut(ctrlNumpad2, ctrl2, "Linux")).toBe(true);
   });
+
+  it("rejects standalone AltGraph ASCII input for unmodified shortcuts off macOS", () => {
+    const getModifierState = (k: "AltGraph") => k === "AltGraph";
+    const bareL = shortcut("l");
+    const altGrL = event("l", { code: "KeyL", getModifierState });
+
+    expect(matchesKeybindingShortcut(altGrL, bareL, "Linux")).toBe(false);
+    expect(matchesKeybindingShortcut(altGrL, bareL, "Win32")).toBe(false);
+    expect(matchesKeybindingShortcut(event("l", { code: "KeyL" }), bareL, "Linux")).toBe(true);
+
+    const ctrlAltE = { ...shortcut("e"), ctrlKey: true, altKey: true };
+    const conflatedCtrlAltE = event("e", {
+      code: "KeyE",
+      ctrlKey: true,
+      altKey: true,
+      getModifierState,
+    });
+    expect(matchesKeybindingShortcut(conflatedCtrlAltE, ctrlAltE, "Win32")).toBe(true);
+  });
+});
+
+describe("shortcutKeyFromEvent", () => {
+  const usMacOptionShiftGlyphs = "ÅıÇÎ´Ï˝ÓˆÔ\uf8ffÒÂ˜Ø∏Œ‰Íˇ¨◊„˛Á¸";
+
+  it("records macOS US Option+Shift+letter as the letter", () => {
+    [...usMacOptionShiftGlyphs].forEach((glyph, index) => {
+      const letter = String.fromCharCode(97 + index);
+      const code = `Key${letter.toUpperCase()}`;
+      const pressed = event(glyph, { code, metaKey: true, altKey: true, shiftKey: true });
+      expect(shortcutKeyFromEvent(pressed)).toBe(letter);
+    });
+  });
+
+  it("keeps an Option+Shift glyph typed on another key or without Option", () => {
+    expect(shortcutKeyFromEvent(event("Å", { code: "KeyB", altKey: true, shiftKey: true }))).toBe(
+      "å",
+    );
+    expect(shortcutKeyFromEvent(event("Å", { code: "KeyA", shiftKey: true }))).toBe("å");
+  });
 });

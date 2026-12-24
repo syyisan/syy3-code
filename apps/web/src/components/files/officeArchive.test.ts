@@ -16,6 +16,7 @@ async function wordFile(
   parts: Partial<Record<"styles" | "numbering" | "header" | "footer" | "footnotes", string>> = {},
   section = "",
   extraRels = "",
+  extraParts: Record<string, string> = {},
 ) {
   const zip = new JSZip();
   zip.file(
@@ -35,6 +36,7 @@ async function wordFile(
       .join("")}${extraRels}</Relationships>`,
   );
   for (const [part, xml] of Object.entries(parts)) zip.file(`word/${part}.xml`, xml);
+  for (const [path, xml] of Object.entries(extraParts)) zip.file(path, xml);
   zip.file(
     "word/document.xml",
     `<w:document ${W} ${V} ${R}><w:body>${body}<w:sectPr>${section}<w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`,
@@ -162,6 +164,58 @@ describe("Word preview limits", () => {
     expect(result.truncated).toBe(false);
     expect(await result.part("word/document.xml")).toContain("Body text");
     expect(await result.part("word/_rels/document.xml.rels")).not.toContain("badLink");
+  });
+});
+
+describe("Word relationship targets", () => {
+  it.each([" https://", "\\\\my server\\share"])(
+    "drops untrimmed or UNC hyperlink relationships without failing (%s)",
+    async (target) => {
+      const result = await prepared(
+        await wordFile(
+          paragraph("Body text"),
+          {},
+          "",
+          `<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${target}"/>`,
+        ),
+      );
+      expect(result.truncated).toBe(false);
+      expect(await result.part("word/document.xml")).toContain("Body text");
+      expect(await result.part("word/_rels/document.xml.rels")).not.toContain("rId9");
+    },
+  );
+
+  it.each([
+    ["header 1.xml", "word/header 1.xml"],
+    ["/word/header 1.xml", "word/header 1.xml"],
+    ["%2E%2E/word/header 1.xml", "word/header 1.xml"],
+  ])("keeps header references whose literal ZIP path matches %s", async (target, zipPath) => {
+    const result = await prepared(
+      await wordFile(
+        paragraph("Body text"),
+        {},
+        '<w:headerReference w:type="default" r:id="hdr"/>',
+        `<Relationship Id="hdr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="${target}"/>`,
+        { [zipPath]: `<w:hdr ${W}>${paragraph("Header text")}</w:hdr>` },
+      ),
+    );
+    expect(result.truncated).toBe(false);
+    expect(await result.part("word/document.xml")).toContain("<w:headerReference");
+    expect(await result.part(zipPath)).toContain("Header text");
+  });
+
+  it("rejects %2e-encoded parent traversal aliasing word/document.xml", async () => {
+    await expect(
+      prepareOffice(
+        await wordFile(
+          paragraph("Body text"),
+          {},
+          "",
+          `<Relationship Id="hdr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="%2e%2e/word/document.xml"/>`,
+        ),
+        "docx",
+      ),
+    ).rejects.toMatchObject({ code: "word-limited-aliased-part" });
   });
 });
 

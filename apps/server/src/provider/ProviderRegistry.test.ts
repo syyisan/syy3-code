@@ -240,10 +240,15 @@ const makeWorkspaceRescanHarness = Effect.gen(function* () {
         }),
       ),
       Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-workspace-rescan-" })),
-      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      Layer.provideMerge(
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, ProviderInstallationGate.layer),
+      ),
     ),
   ).pipe(Scope.provide(scope));
   const registry = yield* ProviderRegistry.ProviderRegistry.pipe(Effect.provide(services));
+  const gate = yield* ProviderInstallationGate.ProviderInstallationGate.pipe(
+    Effect.provide(services),
+  );
   const snapshot = (name: string): ProviderWorkspaceSnapshot => ({
     ...provider,
     skills: [{ name, path: `/workspace/${name}/SKILL.md`, enabled: true }],
@@ -287,6 +292,7 @@ const makeWorkspaceRescanHarness = Effect.gen(function* () {
     instances,
     changes,
     registry,
+    gate,
     scans,
     nextScan,
     refresh,
@@ -2747,6 +2753,7 @@ it.layer(
 
           yield* first.takeMaintenanceReads;
           yield* Ref.set(updateEvents, []);
+          yield* registry.finishUpdate(first.instance.instanceId);
           yield* registry.refreshAfterUpdate(first.instance.driverKind, first.instance.instanceId);
           assert.deepStrictEqual((yield* first.takeMaintenanceReads).slice(0, 2), [
             "afterUpdate",
@@ -2759,6 +2766,7 @@ it.layer(
           // A failed hook leaves the probe to report what is running.
           yield* Ref.set(hookFails, true);
           const probesBeforeFailedHook = yield* Ref.get(first.probes);
+          yield* registry.finishUpdate(first.instance.instanceId);
           const refreshed = yield* registry.refreshAfterUpdate(
             first.instance.driverKind,
             first.instance.instanceId,
@@ -3213,6 +3221,40 @@ it.layer(
         ]);
         yield* h.drainRescans;
         assert.isString(yield* h.rescannedAtOf);
+      }),
+    );
+
+    it.effect("an installation update waits for a workspace scan and holds back the next one", () =>
+      Effect.gen(function* () {
+        const h = yield* makeWorkspaceRescanHarness;
+        const { instanceId } = h.first.instance;
+        const log: Array<string> = [];
+        const installing = yield* Deferred.make<void>();
+        const installed = yield* Deferred.make<void>();
+        const scanning = yield* h.refresh("/workspace").pipe(Effect.forkChild);
+        const complete = yield* h.nextScan("/workspace");
+        const update = yield* h.gate
+          .update(
+            [instanceId],
+            Effect.gen(function* () {
+              log.push("install");
+              yield* Deferred.succeed(installing, undefined);
+              yield* Deferred.await(installed);
+            }),
+          )
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        assert.deepStrictEqual(log, []);
+        yield* complete("first");
+        yield* Fiber.join(scanning);
+        yield* Deferred.await(installing);
+
+        const later = yield* h.refresh("/other").pipe(Effect.forkChild({ startImmediately: true }));
+        assert.strictEqual(yield* Queue.size(h.scans), 0);
+        yield* Deferred.succeed(installed, undefined);
+        yield* Fiber.join(update);
+        yield* (yield* h.nextScan("/other"))("second");
+        yield* Fiber.join(later);
+        assert.deepStrictEqual(yield* h.skillsOf("/other"), ["second"]);
       }),
     );
 

@@ -26,6 +26,7 @@ import { toolOutputIndicatesFailure } from "@t3tools/shared/toolOutput";
 
 import {
   summarizeT3ToolCalls,
+  t3ToolOutcomeLabel,
   t3ToolResultIndicatesFailure,
   type T3ToolSummaryCall,
 } from "@t3tools/client-runtime/t3ToolSummary";
@@ -61,6 +62,7 @@ type CompactionLabelItem = Pick<
 
 export function contextCompactionTokenCounts(
   item: CompactionLabelItem,
+  locale?: string,
 ): { readonly before: string; readonly after: string } | null {
   if (
     item.status === "running" ||
@@ -69,18 +71,22 @@ export function contextCompactionTokenCounts(
   ) {
     return null;
   }
-  return { before: formatTokens(item.beforeTokenCount), after: formatTokens(item.afterTokenCount) };
+  return {
+    before: formatTokens(item.beforeTokenCount, locale),
+    after: formatTokens(item.afterTokenCount, locale),
+  };
 }
 
 export function contextCompactionLabel(
   item: CompactionLabelItem,
   resolve: MFunctionType = mFallback,
+  locale?: string,
 ): string {
   if (item.status === "failed") return resolve(msg("Context compaction failed"));
   if (item.status === "cancelled" || item.status === "interrupted")
     return resolve(msg("Context compaction stopped"));
   if (isOrchestrationV2WorkActive(item.status)) return resolve(msg("Compacting context"));
-  const tokens = contextCompactionTokenCounts(item);
+  const tokens = contextCompactionTokenCounts(item, locale);
   return tokens
     ? resolve(msg("Context compacted {before} → {after} tokens", tokens))
     : resolve(msg("Context compacted"));
@@ -248,7 +254,13 @@ function resolveT3McpToolPresentation(
 }
 
 export function liveActivityToolStatus(status: string | undefined, presentTense: boolean) {
-  if (status === "failed" || status === "declined" || status === "stopped" || status === "idle") {
+  if (
+    status === "completed" ||
+    status === "failed" ||
+    status === "declined" ||
+    status === "stopped" ||
+    status === "idle"
+  ) {
     return status;
   }
   if (presentTense || status === "inProgress") return "inProgress";
@@ -321,13 +333,24 @@ export function resolveWorkEntryToolPresentation(
     workEntryToolName(entry),
     workEntryToolInput(entry),
   );
+  const output = workEntryToolOutput(entry);
+  const failed = definition !== null && t3ToolResultIndicatesFailure(output);
   const status = entry.toolLifecycleStatus ?? fallbackStatus;
-  return resolveT3McpToolPresentation(
+  const presentation = resolveT3McpToolPresentation(
     definition,
-    definition && t3ToolResultIndicatesFailure(workEntryToolOutput(entry)) ? "failed" : status,
+    failed ? "failed" : status,
     entry.toolData,
     resolve,
   );
+  if (definition === null || presentation === null || failed || status !== "completed") {
+    return presentation;
+  }
+  const outcomeLabel = t3ToolOutcomeLabel(
+    definition.summaryAction,
+    { input: workEntryToolInput(entry), output, outcome: "completed" },
+    resolve,
+  );
+  return outcomeLabel === undefined ? presentation : { ...presentation, displayName: outcomeLabel };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -475,6 +498,32 @@ export function workEntryFileLabel(
 
 export function toolGroupAction(entry: WorkLogPresentationEntry): ToolGroupAction {
   return (checksFor(entry).action ??= computeToolGroupAction(entry));
+}
+
+/**
+ * The entry a live row names: the latest running one. A provider can mark a whole batch of calls
+ * running at once, and a file read or search ends almost as soon as it starts, so one that still
+ * looks running beside another running tool is waiting for it and gives way.
+ */
+export function latestRunningWork<T>(
+  items: ReadonlyArray<T>,
+  runningEntryOf: (item: T) => WorkLogPresentationEntry | null,
+): T | undefined {
+  let latest: T | undefined;
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]!;
+    const entry = runningEntryOf(item);
+    if (entry === null) continue;
+    const action = toolGroupAction(entry);
+    const lookup = action === "read" || action === "code-search";
+    if (latest === undefined) {
+      if (!lookup) return item;
+      latest = item;
+    } else if (!lookup && action !== "update") {
+      return item;
+    }
+  }
+  return latest;
 }
 
 function computeToolGroupAction(entry: WorkLogPresentationEntry): ToolGroupAction {
@@ -916,6 +965,7 @@ export function toolGroupSummaryKind(
 const isBlank = (char: string) => char === "" || /\s/.test(char);
 const isPunctuation = (char: string) => /[\p{P}\p{S}]/u.test(char);
 const isPathSeparator = (char: string) => char === "/" || char === "\\";
+const codeSpanPattern = /(?<!`)(`+)(?!`)[^]*?(?<!`)\1(?!`)/g;
 
 // Removes the `**` pairs Markdown reads as bold and keeps code spans, exponents (`2**3`) and
 // globstars (`src/**`). A pair whose ends could both be literal is bold around one word, or around
@@ -923,9 +973,10 @@ const isPathSeparator = (char: string) => char === "/" || char === "\\";
 // `**/*.ts, **/foo/** and dist/**` is three globs.
 function stripBoldMarkers(text: string): string {
   if (!text.includes("**")) return text;
-  const codeSpans = [...text.matchAll(/(?<!`)(`+)(?!`)[^]*?(?<!`)\1(?!`)/g)].map(
+  const codeSpans = [...text.matchAll(codeSpanPattern)].map(
     (match) => [match.index, match.index + match[0].length] as const,
   );
+  let codeSpan = 0;
   const removed = new Set<number>();
   let pathPairs: number[] = [];
   let pathRuns: number[] = [];
@@ -937,7 +988,6 @@ function stripBoldMarkers(text: string): string {
     unclosed: boolean;
   }> = [];
   let scanned = 0;
-  let span = 0;
   // A thought is read while it streams, so bold that has not closed yet is still bold.
   const endParagraph = () => {
     for (const opener of openers) if (opener.unclosed) removed.add(opener.index);
@@ -951,8 +1001,8 @@ function stripBoldMarkers(text: string): string {
   for (const match of text.matchAll(/(?<!\*)\*{2,3}(?!\*)/g)) {
     const index = match.index;
     const end = index + match[0].length;
-    while (span < codeSpans.length && codeSpans[span]![1] <= index) span += 1;
-    if (span < codeSpans.length && codeSpans[span]![0] < index) continue;
+    while (codeSpan < codeSpans.length && codeSpans[codeSpan]![1] <= index) codeSpan++;
+    if (codeSpan < codeSpans.length && index > codeSpans[codeSpan]![0]) continue;
     if (/\n[ \t]*\n/.test(text.slice(scanned, index))) endParagraph();
     scanned = end;
     const prev = text[index - 1] ?? "";
@@ -996,20 +1046,93 @@ function stripBoldMarkers(text: string): string {
   return stripped + text.slice(from);
 }
 
-export function liveThoughtLine(markdown: string): string {
-  const heading = /^\s*\*\*([^*\r\n]+)\*\*[ \t]*\r?(?:\n|$)/.exec(markdown)?.[1];
-  const text = stripBoldMarkers(
-    (heading ?? markdown)
-      .replace(/!?\[([^\]]*)\]\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\)/g, "$1")
-      .replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]+/gm, ""),
-  )
+// Every `[` before the same `]` fails alike, so brackets that are no link are matched and kept whole:
+// retrying from each one is quadratic.
+const unlinkedText = (markdown: string) =>
+  markdown
+    .replace(
+      /!?\[([^\]]*)(?:$|\](\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\))?)/g,
+      (match, label: string, destination?: string) => (destination === undefined ? match : label),
+    )
+    .replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]+/gm, "");
+
+const plainText = (unlinked: string) =>
+  stripBoldMarkers(unlinked)
     .replace(/`+|~~/g, "")
     .replace(/(^|[^\w*])\*(?!\s)([^*\n]+)(?<!\s)\*(?![\w*])/g, "$1$2")
     .replace(/(^|\W)_(?![\s_])((?:[^_\n]|(?<=\w)_(?=\w))+)(?<![\s_])_(?!\w)/g, "$1$2")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (heading !== undefined) return text;
+    .replace(/\s+/g, " ");
+
+const maxThoughtPrefix = 1024;
+
+function firstSentence(text: string): string | undefined {
   // CJK sentences end in full-width marks with no space after them.
   const end = /[.?!]["'”’)]?(?=\s)|[。！？]["'”’）」』]?/.exec(text);
-  return end ? text.slice(0, end.index + end[0].length) : text;
+  return end ? text.slice(0, end.index + end[0].length) : undefined;
+}
+
+const leadingHeadingPattern = /^\s*\*\*([^*\r\n]+)\*\*[ \t]*\r?(?:\n|$)/;
+const headingLinePattern = /^ {0,3}\*\*([^*\r\n]+)\*\*[ \t]*\r?$/;
+const fenceLinePattern = /^( {0,3}(?:(?:[-+*]|\d{1,9}[.)])[ \t]{1,4})+)? {0,3}(`{3,}|~{3,})/;
+
+// Some providers concatenate every `**Heading**` section of a thought into one reasoning item;
+// track the newest completed heading outside fenced code blocks.
+function latestThoughtHeading(markdown: string): string | undefined {
+  let heading = leadingHeadingPattern.exec(markdown)?.[1];
+  if (heading === undefined) return undefined;
+  let fence: { marker: string; indent: number } | undefined;
+  let lineStart = 0;
+  let lineEnd = markdown.indexOf("\n");
+  // Skip the final unterminated line: it may still be streaming (`**Note:**` before ` more text`).
+  while (lineEnd !== -1) {
+    const line = markdown.slice(lineStart, lineEnd);
+    // A list item's fence ends when a nonblank line leaves the item.
+    if (fence?.indent && line.slice(0, fence.indent).trim()) fence = undefined;
+    const content = line.slice(fence?.indent ?? 0);
+    const match = fenceLinePattern.exec(content);
+    if (match) {
+      const marker = match[2]!;
+      const indent = match[1]?.length ?? 0;
+      const info = content.slice(match[0].length);
+      if (!fence) {
+        if (marker[0] === "~" || !info.includes("`")) fence = { marker, indent };
+      } else if (!indent && marker.startsWith(fence.marker) && info.trim() === "") {
+        fence = undefined;
+      }
+    } else if (!fence) {
+      heading = headingLinePattern.exec(line)?.[1] ?? heading;
+    }
+    lineStart = lineEnd + 1;
+    lineEnd = markdown.indexOf("\n", lineStart);
+  }
+  return heading;
+}
+
+export function liveThoughtLine(detail: string, sliceSource?: (text: string) => string): string {
+  const heading = latestThoughtHeading(detail);
+  const source = heading ?? detail;
+  const markdown = sliceSource ? sliceSource(source) : source;
+  if (heading !== undefined) return plainText(unlinkedText(markdown)).trim();
+  // Streaming thoughts grow without bound, so read prefixes ending at a blank line, doubling in
+  // length, until one shows the first sentence. Only links and code spans reach across a blank
+  // line, so a prefix with none left open reads the same as the whole text up to its end. A prefix
+  // that fails this costs a full parse on top, so prefixes stay short enough for that to be cheap.
+  const blankLine = /\n[ \t]*\n/g;
+  while (
+    blankLine.exec(markdown) &&
+    blankLine.lastIndex <= maxThoughtPrefix &&
+    blankLine.lastIndex * 2 < markdown.length
+  ) {
+    const prefix = markdown.slice(0, blankLine.lastIndex);
+    blankLine.lastIndex *= 2;
+    if (!/[.?!][^\s\p{L}\p{N}.?!]*\s|[。！？]/u.test(prefix)) continue;
+    const unlinked = unlinkedText(prefix);
+    if (unlinked.includes("[")) continue;
+    // Code spans only decide which `**` are kept, so they matter only when the prefix has some.
+    if (unlinked.includes("**") && unlinked.replace(codeSpanPattern, "").includes("`")) continue;
+    const sentence = firstSentence(plainText(unlinked).trimStart());
+    if (sentence !== undefined) return sentence;
+  }
+  const text = plainText(unlinkedText(markdown)).trim();
+  return firstSentence(text) ?? text;
 }

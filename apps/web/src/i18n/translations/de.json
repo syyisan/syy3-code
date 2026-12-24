@@ -7576,7 +7576,8 @@
   "b872b70a1387351a": "Verknüpfte Elemente nicht verfügbar",
   "ff700a2d719110d8": "Die Umgebung des Threads ist nicht verfügbar.",
   "b935e8d2dad4d8ba": "Verknüpfte Issues",
-  "e18c90152452a50e": "{openCount, plural, one {{openCount} offen} other {{openCount} offen}} · {linkCount, plural, one {{linkCount} verknüpft} other {{linkCount} verknüpft}}",
+  "95a1e3c7a0fe0870": "{count, plural, one {{count} verknüpft} other {{count} verknüpft}}",
+  "80ab154e532ca2a5": "{count, plural, one {{count} offen} other {{count} offen}}",
   "106c1bf3308a8c33": "Beobachtet: Der Agent wird geweckt, wenn Checks fertig sind, jemand kommentiert oder der Branch Konflikte hat",
   "15a560968264b0ed": "Öffnen",
   "a4e0e1e0bad3dcd8": "Keine verknüpften Pull Requests",
@@ -7879,21 +7880,6 @@
   "3ce9741f164fb944": "Archivierte Threads konnten nicht geladen werden",
   "ad25ae072f65b934": "Keine archivierten Threads",
   "4e690f420bcbdb5d": "Verbundene Umgebungen werden geprüft.",
-  "89d08a5be3347890": "Archivierte Threads erscheinen hier.",
-  "5d3ed45f43611ff4": [
-    "Archiviert ",
-    {
-      "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
-    },
-    " · Erstellt ",
-    {
-      "i": 2,
-      "k": "_gt_time_2",
-      "v": "rt"
-    }
-  ],
   "ae85d885630b0e51": "{count, plural, one {{count} Berechtigung} other {{count} Berechtigungen}}",
   "129431563dc043bc": "{label}: {scopes} anzeigen",
   "02df8efa1f3f4ba1": "Link zur gehosteten App konnte nicht kopiert werden",
@@ -13862,6 +13848,26 @@
   "4c9831cf4c1c7b39": "Die Skill-Anweisungen werden noch in diese Nachricht eingefügt.",
   "8f9a7ffd7b224c5c": "Sende erneut, sobald sie im Entwurf erscheinen.",
   "7a3e1434021a96ad": "Besitzer",
+  "7f8fa1b8224f635f": "Pull Requests {references} werden beobachtet",
+  "2338a3f6bd0c4ae9": "Threads, die du archivierst, bleiben hier und können jederzeit wiederhergestellt werden.",
+  "b08908e6722d1f69": "Einen Thread archivieren",
+  "3620df83bbb0ca02": "Über sein Menü in der Seitenleiste.",
+  "84efb81776b1ced6": "Erledigte Threads",
+  "28bd13def6edfb48": "Aus „Erledigt“ entfernt.",
+  "981275a711677086": [
+    "Archiviert ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Erstellt ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
   "caaba3154aaea948": "Issue",
   "cf3b3edcc97810fb": "Der Ordnername endet mit einem Leerzeichen oder einem anderen Leerraumzeichen. Projektpfade können diese Zeichen am Ende nicht beibehalten. Benenne den Ordner um und wähle ihn erneut aus."
 }
