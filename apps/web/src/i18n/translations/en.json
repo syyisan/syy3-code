@@ -5828,6 +5828,7 @@
   "7b59c33b71a30c4a": "{start}–{end} of {total}",
   "64f827cea3a00075": "Next rows",
   "1075d98b9f496359": "{count, plural, one {{formatted} column} other {{formatted} columns}}",
+  "80e0f2d19b37db16": "{count, plural, one {[blob: {count} byte]} other {[blob: {count} bytes]}}",
   "79321f7e39f66a3e": "… columns",
   "5bda64bd514640e3": "Archive entries",
   "9d4119a99c21a0ed": "Preview limited to the first 1 MB.",

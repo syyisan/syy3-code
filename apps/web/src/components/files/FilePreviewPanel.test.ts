@@ -296,6 +296,56 @@ Third}`;
     ]);
   });
 
+  it("separates text at Word's position tabs in rich text", () => {
+    const tabs = ["pmartabql", "pmartabqc", "pmartabqr", "pindtabql", "pindtabqc", "pindtabqr"];
+    const result = openRtf(bytes(String.raw`{\rtf1 A${tabs.map((tab) => `\\${tab} B`).join("")}}`));
+    if (result.type !== "document") throw new Error("Expected document");
+    expect(result.pages[0]!.html).toBe(`<p>A${"\tB".repeat(tabs.length)}</p>`);
+  });
+
+  it("shows the chosen entry of an RTF drop-down form field that caches no result", () => {
+    const field = (form: string, result: string) =>
+      String.raw`{\field{\*\fldinst { FORMDROPDOWN {\*\formfield{\fftype2${form}}}}}{\fldrslt ${result}}}`;
+    const html = (source: string) => {
+      const result = openRtf(bytes(String.raw`{\rtf1\ansi ${source}\par}`));
+      if (result.type !== "document") throw new Error("Expected document");
+      return result.pages[0]!.html;
+    };
+    expect(
+      html(
+        [
+          `Colour ${field(String.raw`\ffhaslistbox1\ffres1{\*\ffl Red}{\*\ffl Gr\'fcn}`, "{}")}`,
+          `size ${field(String.raw`\ffres25\ffdefres1{\*\ffl Small}{\*\ffl Large}`, "")}`,
+          `cached ${field(String.raw`\ffres0{\*\ffl Old}{\*\ffl New}`, String.raw`{\b New}`)}`,
+          `hidden {\\v${field(String.raw`\ffres0{\*\ffl secret}`, "")}}end`,
+        ].join(", "),
+      ),
+    ).toBe("<p>Colour Grün, size Large, cached <strong>New</strong>, hidden end<br></p>");
+    // A damaged length in the cached result is reported, as it is outside a drop-down field.
+    expect(() => html(field(String.raw`\ffres0{\*\ffl Red}`, String.raw`\bin-6 `))).toThrow(
+      expect.objectContaining({ code: "rtf-binary-data" }),
+    );
+  });
+
+  it("shows the characters Word saved as Symbol fields with an empty result", () => {
+    const symbol = (code: string, result: string) =>
+      String.raw`{\field{\*\fldinst SYMBOL ${code} \\s 12}{\fldrslt${result}}}`;
+    const result = openRtf(
+      bytes(
+        String.raw`{\rtf1\ansi\deff0{\fonttbl{\f0 Times New Roman;}{\f3\fcharset2 Symbol;}}` +
+          // Word wraps long lines inside the field code.
+          String.raw`TdS ${symbol(String.raw`179 \\f "Symbol"`, String.raw`\f3\fs24`)} dQ, {\b ${symbol('109 \\\\f "S\r\nymbol"', String.raw`\f3\fs17`)}}-law, ` +
+          // A result that writes its own character is not doubled, and hidden fields stay hidden.
+          symbol(String.raw`179 \\f "Symbol"`, String.raw`\uc0\u8805`) +
+          String.raw`{\v ${symbol(String.raw`98 \\f "Symbol"`, String.raw`\f3`)}} end}`,
+      ),
+    );
+    if (result.type !== "document") throw new Error("Expected document");
+    expect(result.pages[0]!.html).toBe(
+      "<p>TdS \u2265 dQ, <strong>\u03bc</strong>-law, \u2265 end</p>",
+    );
+  });
+
   it("decodes declared rich text code pages for raw bytes and escaped byte runs", () => {
     const input = new TextEncoder().encode(
       String.raw`{\rtf1\ansi\ansicpg1251 A \'c0\par\ansicpg932\'82\'a0}`,
@@ -428,6 +478,25 @@ Third}`;
                   text: ["\r 10%|#         |", "\r100%|##########|\n", "done\r\n", "🚀 ready\rX\n"],
                 },
                 { data: { "text/html": ["<b>Results</b>"], "text/plain": ["Results"] } },
+                {
+                  data: {
+                    "image/svg+xml": ['<svg xmlns="http://www.w3.org/2000/svg">', "<g/></svg>"],
+                    "text/plain": "<graphviz.graphs.Digraph>",
+                  },
+                },
+                {
+                  data: {
+                    "image/svg+xml": '<svg xmlns="http://www.w3.org/2000/svg"><g>',
+                    "text/plain": "cut-off SVG label",
+                  },
+                },
+                {
+                  data: {
+                    "image/svg+xml":
+                      '<!DOCTYPE svg [<!ENTITY e "boom">]><svg xmlns="http://www.w3.org/2000/svg">&e;</svg>',
+                    "text/plain": "SVG with entities",
+                  },
+                },
               ],
             },
           ],
@@ -449,6 +518,13 @@ Third}`;
             { kind: "text", text: "42\n" },
             { kind: "text", text: "100%|##########|\ndone\nX  ready\n" },
             { kind: "html", text: "<b>Results</b>" },
+            {
+              kind: "image",
+              text: `data:image/svg+xml;charset=utf-8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>')}`,
+              fallback: "<graphviz.graphs.Digraph>",
+            },
+            { kind: "text", text: "cut-off SVG label" },
+            { kind: "text", text: "SVG with entities" },
           ],
         },
       ],
@@ -686,6 +762,17 @@ Third}`;
     expect(result.pages.map((page) => page.html)).toEqual(["<p>Visible slide text</p>"]);
   });
 
+  it("leaves Impress slide comments out of the ODP slide", async () => {
+    // Impress saves a slide comment as officeooo:annotation and shows it only as a marker.
+    const archive = new JSZip().file(
+      "content.xml",
+      `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:officeooo="http://openoffice.org/2009/office"><office:body><office:presentation><draw:page draw:name="page1"><draw:frame><draw:text-box><text:p>Slide text</text:p></draw:text-box></draw:frame><officeooo:annotation><dc:creator>Alice</dc:creator><dc:date>2026-12-01T10:00:00</dc:date><text:p>Fix this slide</text:p></officeooo:annotation></draw:page></office:presentation></office:body></office:document-content>`,
+    );
+    const result = await openDocument(archive, "odp");
+    if (result.type !== "document") throw new Error("Expected document");
+    expect(result.pages[0]!.html).toBe("<p>Slide text</p>");
+  });
+
   it.each(["odt", "odp"] as const)("reads %s text and rejects unsupported XML", async (kind) => {
     const archive = new JSZip().file(
       "content.xml",
@@ -713,6 +800,17 @@ Third}`;
       archive.file("content.xml", source);
       await expect(openDocument(archive, kind)).rejects.toMatchObject({ code: "xml-invalid" });
     }
+  });
+
+  it("leaves the code of an ODT script field out of the preview", async () => {
+    // Writer saves Insert > Field > Script with its code inline, and shows only a field mark, not the code.
+    const archive = new JSZip().file(
+      "content.xml",
+      '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:script="urn:oasis:names:tc:opendocument:xmlns:script:1.0"><office:body><office:text><text:p>Total <text:script script:language="JavaScript">alert(1)</text:script>end.</text:p><text:p><text:script script:language="JavaScript">alert(2)</text:script></text:p><text:p>Below</text:p></office:text></office:body></office:document-content>',
+    );
+    const result = await openDocument(archive, "odt");
+    if (result.type !== "document") throw new Error("Expected document");
+    expect(result.pages[0]!.html).toBe("<p>Total end.</p><p></p><p>Below</p>");
   });
 
   it("keeps OpenDocument image descriptions in image alt text", async () => {

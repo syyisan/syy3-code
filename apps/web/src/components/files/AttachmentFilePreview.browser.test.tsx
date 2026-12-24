@@ -462,6 +462,37 @@ describe("bounded binary previews", () => {
     }
   });
 
+  it("shows the size of SQLite blobs without mistaking numbers for them", async () => {
+    const [{ default: initSqlJs }, { default: wasmUrl }] = await Promise.all([
+      import("sql.js"),
+      import("sql.js/dist/sql-wasm.wasm?url"),
+    ]);
+    const SQL = await initSqlJs({ locateFile: () => wasmUrl });
+    const database = new SQL.Database();
+    database.run(
+      "CREATE TABLE files (one BLOB, many BLOB, size INTEGER, name TEXT); INSERT INTO files VALUES (x'00', x'000102', 3, NULL)",
+    );
+    const src = URL.createObjectURL(new Blob([new Uint8Array(database.export())]));
+    database.close();
+    try {
+      await using screen = await render(
+        <BinaryViewer src={src} name="files.sqlite" kind="sqlite" />,
+      );
+      await vi.waitFor(
+        () =>
+          expect([...screen.container.querySelectorAll("td")].map((x) => x.textContent)).toEqual([
+            "[blob: 1 byte]",
+            "[blob: 3 bytes]",
+            "3",
+            "NULL",
+          ]),
+        10_000,
+      );
+    } finally {
+      URL.revokeObjectURL(src);
+    }
+  });
+
   it.each([320, 1280])(
     "shows generated SQLite columns and retains picker focus at %i px",
     async (width) => {
@@ -472,8 +503,9 @@ describe("bounded binary previews", () => {
       ]);
       const SQL = await initSqlJs({ locateFile: () => wasmUrl });
       const database = new SQL.Database();
+      // Rewrite the index collation through writable_schema because sql.js cannot register custom collations.
       database.run(
-        "CREATE TABLE sqliteData (price INTEGER, quantity INTEGER, total INTEGER GENERATED ALWAYS AS (price * quantity) STORED, doubled INTEGER GENERATED ALWAYS AS (price * 2) VIRTUAL); INSERT INTO sqliteData(price, quantity) VALUES (7, 3); CREATE TABLE zzInventory (stock INTEGER); INSERT INTO zzInventory VALUES(42)",
+        "CREATE TABLE sqliteData (price INTEGER, quantity INTEGER, total INTEGER GENERATED ALWAYS AS (price * quantity) STORED, doubled INTEGER GENERATED ALWAYS AS (price * 2) VIRTUAL); CREATE INDEX by_price ON sqliteData(price); INSERT INTO sqliteData(price, quantity) VALUES (7, 3); CREATE TABLE zzInventory (stock INTEGER); INSERT INTO zzInventory VALUES(42); PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql='CREATE INDEX by_price ON sqliteData(price COLLATE natsort)' WHERE name='by_price'; PRAGMA writable_schema=OFF;",
       );
       const src = URL.createObjectURL(new Blob([new Uint8Array(database.export())]));
       database.close();
@@ -500,6 +532,9 @@ describe("bounded binary previews", () => {
         const trigger = screen.container.querySelector<HTMLButtonElement>('[aria-label="Table"]')!;
         await act(() => trigger.focus());
         await userEvent.keyboard("{Enter}");
+        await expect
+          .element(page.getByRole("option", { name: "sqliteData (1 row)" }))
+          .toBeVisible();
         await expect
           .element(page.getByRole("option", { name: "zzInventory (1 row)" }))
           .toBeVisible();

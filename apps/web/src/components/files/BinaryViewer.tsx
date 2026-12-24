@@ -46,6 +46,8 @@ const columnsLabel = (count: number, gt: ReturnType<typeof useGT>) =>
     count,
     formatted: count.toLocaleString(),
   });
+const blobLabel = (count: number, gt: ReturnType<typeof useGT>) =>
+  gt("{count, plural, one {[blob: {count} byte]} other {[blob: {count} bytes]}}", { count });
 const entriesLabel = (count: number, gt: ReturnType<typeof useGT>) =>
   gt("{count, plural, one {{formatted} entry} other {{formatted} entries}}", {
     count,
@@ -465,7 +467,7 @@ export default function BinaryViewer(props: {
                       key={column}
                       className="max-w-80 min-w-32 border-r border-b border-border/60 px-3 py-1.5 align-top whitespace-pre-wrap break-words tabular-nums"
                     >
-                      {cell}
+                      {typeof cell === "string" ? cell : blobLabel(cell.blob, gt)}
                     </td>
                   ))}
                 </tr>

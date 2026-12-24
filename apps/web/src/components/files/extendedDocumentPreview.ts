@@ -11,6 +11,8 @@ import {
   notebookPlainText,
   notebookStreamText,
 } from "@t3tools/shared/notebookOutput";
+import { rtfSymbolField } from "@t3tools/shared/rtf";
+import { rtfDropDownChoices } from "@t3tools/shared/rtfFormField";
 
 import { type OfficeWorkerResult, type NotebookCell } from "./officePreviewProtocol";
 import { isPreviewError, PreviewError } from "./previewFailure";
@@ -137,7 +139,7 @@ function find(node: XmlNode, name: string, skip?: string): XmlNode[] {
   );
 }
 function text(node: XmlNode): string {
-  if (node.name === "office:annotation") return "";
+  if (node.name === "office:annotation" || node.name === "text:script") return "";
   if (node.name === "text:s") return " ".repeat(repeat(node.attrs["text:c"], 100));
   if (node.name === "text:tab") return "\t";
   if (node.name === "text:line-break") return "\n";
@@ -343,11 +345,14 @@ async function odfHtml(
   if (
     [
       "office:annotation",
+      // Impress saves slide comments in its own namespace and shows them only as markers.
+      "{http://openoffice.org/2009/office}annotation",
       "presentation:notes",
       "svg:title",
       "svg:desc",
       "text:tracked-changes",
       "office:scripts",
+      "text:script",
       "draw:object",
       "draw:object-ole",
       "text:table-of-content-source",
@@ -594,6 +599,27 @@ function tracebackLines(value: unknown): unknown {
     index && !frames[index - 1]!.endsWith("\n") ? `\n${frame}` : frame,
   );
 }
+// parseXml caps an SVG's elements and refuses entity definitions. Whether it can be drawn is only
+// known once the browser loads it.
+function svgFits(svg: string) {
+  if (!svg || new TextEncoder().encode(svg).length > 4 * 1024 * 1024) return false;
+  try {
+    parseXml(svg);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function notebookOutputText(output: Record<string, unknown>, data: Record<string, unknown>) {
+  const raw = notebookText(output.text ?? data["text/plain"] ?? tracebackLines(output.traceback));
+  const text = output.output_type === "stream" ? notebookStreamText(raw) : notebookPlainText(raw);
+  if (text.trim() || output.output_type !== "error") return text;
+  return [output.ename, output.evalue]
+    .filter((part) => typeof part === "string")
+    .map((part) => notebookPlainText(notebookText(part)))
+    .filter((part) => part.trim().length > 0)
+    .join(": ");
+}
 export function openNotebook(bytes: ArrayBuffer): OfficeWorkerResult {
   if (bytes.byteLength > 8 * 1024 * 1024) throw new PreviewError({ code: "notebook-too-large" });
   const notebook = record(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
@@ -627,18 +653,18 @@ export function openNotebook(bytes: ArrayBuffer): OfficeWorkerResult {
           }
           const html = notebookText(data["text/html"]);
           if (html.trim() && htmlImagesFit(html)) return { kind: "html" as const, text: html };
-          const raw = notebookText(
-            output.text ?? data["text/plain"] ?? tracebackLines(output.traceback),
-          );
-          const text =
-            output.output_type === "stream" ? notebookStreamText(raw) : notebookPlainText(raw);
-          if (text.trim() || output.output_type !== "error") return { kind: "text" as const, text };
-          const summary = [output.ename, output.evalue]
-            .filter((part) => typeof part === "string")
-            .map((part) => notebookPlainText(notebookText(part)))
-            .filter((part) => part.trim().length > 0)
-            .join(": ");
-          return { kind: "text" as const, text: summary };
+          // An <img> runs no scripts and loads no URLs, so a saved diagram can be drawn as it is.
+          const svg = notebookText(data["image/svg+xml"], Infinity)
+            .trim()
+            .replaceAll(/\p{Cs}/gu, "\ufffd");
+          const text = notebookOutputText(output, data);
+          return svgFits(svg)
+            ? {
+                kind: "image" as const,
+                text: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
+                fallback: text,
+              }
+            : { kind: "text" as const, text };
         })
         .filter((output) => output.text.trim().length > 0),
     };
@@ -652,6 +678,13 @@ const RTF_CHARACTERS = new Map([
   ["_", "\u2011"],
   ["-", "\u00ad"],
   ["tab", "\t"],
+  // Word's margin- and indent-relative position tabs.
+  ["pmartabql", "\t"],
+  ["pmartabqc", "\t"],
+  ["pmartabqr", "\t"],
+  ["pindtabql", "\t"],
+  ["pindtabqc", "\t"],
+  ["pindtabqr", "\t"],
   ["endash", "–"],
   // oxlint-disable-next-line t3code/no-em-dash-copy -- Preserve the RTF document's punctuation.
   ["emdash", "—"],
@@ -722,7 +755,9 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
   };
   let run = "";
   let fallback = 0;
-  const hidden = () => state.skip || state.deleted || state.hiddenText;
+  const hidden = (run = state) => run.skip || run.deleted || run.hiddenText;
+  const dropDownChoice = rtfDropDownChoices(source);
+  let shownEntry: number | undefined;
   const encoded = new Uint8Array(bytes.byteLength);
   let encodedLength = 0;
   const decodeBytes = () => {
@@ -853,6 +888,17 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
         } catch {
           // An unknown font code page leaves the font on its \fcharset.
         }
+      } else if (word === "fldinst") {
+        state.skip = true;
+        const field = stack.at(-1);
+        if (field && !hidden(field)) {
+          shownEntry = dropDownChoice(i);
+          const glyph = rtfSymbolField(source, i);
+          if (glyph) emit(glyph, false);
+        }
+      } else if (word === "ffl" && i === shownEntry) {
+        // A drop-down form field with no cached result shows the entry its instruction picks.
+        state.skip = false;
       } else if (
         [
           "colortbl",
@@ -860,7 +906,6 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
           "info",
           "pict",
           "object",
-          "fldinst",
           "header",
           "headerl",
           "headerr",
