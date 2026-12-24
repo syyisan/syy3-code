@@ -157,6 +157,8 @@
       // Worktree setup (scripts/setup-worktree.ts) runs this directly, and evidence
       // fixtures run under node. scripts/generate-html-render.ts bundles epubFrame.ts.
       "entry": [
+        // CI runs it behind `timeout`, which hides it from the workflow scan.
+        "scripts/verify-built-boot.ts",
         "scripts/warm-dep-cache.ts",
         "test/fixtures/**/*.mjs",
         "src/components/files/epubFrame.ts!",
