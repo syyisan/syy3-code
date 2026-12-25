@@ -3003,6 +3003,69 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 
+  // regression: upstream issue 65216
+  it.effect("ends a turn on Stop when OpenCode dropped it without an event", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed([
+        out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+        promptAccepted,
+        event("session.execution.started", { sessionID: SESSION }),
+        out("session.interrupt", { sessionID: SESSION }),
+        reply("session.interrupt", { interrupted: false }),
+        ...noneActive,
+        ...noneActive,
+        out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+        promptAccepted,
+        event("session.execution.started", { sessionID: SESSION }),
+        event("session.execution.succeeded", { sessionID: SESSION }),
+      ]);
+      const firstEnded = yield* Deferred.make<void>();
+      const ended = yield* runtime.events.pipe(
+        Stream.tap((ev) =>
+          ev.type === "turn.terminal" ? Deferred.succeed(firstEnded, undefined) : Effect.void,
+        ),
+        Stream.filter(
+          (ev): ev is Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }> =>
+            ev.type === "turn.terminal",
+        ),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(turnInput(thread));
+      yield* runtime.interruptTurn({
+        providerThread: thread,
+        providerTurnId: yield* providerTurnId,
+      });
+      yield* Deferred.await(firstEnded);
+      yield* runtime.startTurn(secondTurn(thread));
+      const [first, second] = yield* Fiber.join(ended);
+      assert.equal(first?.status, "interrupted");
+      assert.equal(second?.status, "completed");
+    }),
+  );
+
+  it.effect("keeps a turn open on Stop while its prompt has not started", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed([
+        out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+        promptAccepted,
+        out("session.interrupt", { sessionID: SESSION }),
+        reply("session.interrupt", { interrupted: false }),
+        out("session.interrupt", { sessionID: SESSION }),
+        reply("session.interrupt", { interrupted: true }),
+        event("session.execution.started", { sessionID: SESSION }),
+        event("session.execution.interrupted", { sessionID: SESSION }),
+      ]);
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn(turnInput(thread));
+      const stop = { providerThread: thread, providerTurnId: yield* providerTurnId };
+      assert.isTrue(Exit.isFailure(yield* runtime.interruptTurn(stop).pipe(Effect.exit)));
+      yield* runtime.interruptTurn(stop);
+      assert.equal((yield* Fiber.join(terminal))?.status, "interrupted");
+    }),
+  );
+
   it.effect("checks the server before prompting again after a prompt request failed", () =>
     Effect.gen(function* () {
       const { runtime, thread } = yield* resumed([
