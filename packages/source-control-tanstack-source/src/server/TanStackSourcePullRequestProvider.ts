@@ -989,8 +989,11 @@ export const make = Effect.gen(function* () {
         yield* send("setLabels", input, { method: "POST", path, body: { labels: input.labels } });
         return;
       }
+      // Removing a label that is not there fails, and would keep the others on.
+      const pull = yield* readPull("setLabels", input);
+      const carried = pull.labels && new Set(pull.labels.map((label) => label.toLowerCase()));
       yield* Effect.forEach(
-        input.labels,
+        input.labels.filter((label) => carried?.has(label.toLowerCase()) ?? true),
         (label) =>
           send("setLabels", input, {
             method: "DELETE",
