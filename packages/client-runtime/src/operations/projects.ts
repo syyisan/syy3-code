@@ -165,10 +165,11 @@ function knownProviderKind(
         Option.getOrNull(auth.host) === host || auth.accounts?.some((entry) => entry.host === host),
     )?.kind ??
     // Discovery does not report a token saved for a self-hosted server.
-    sourceControlClients.definitions.find(
-      ({ kind, credentials }) =>
-        credentials && settings && readHostCredentialSettings(settings, kind).tokens[host],
-    )?.kind ??
+    sourceControlClients.definitions.find(({ kind, credentials }) => {
+      if (!credentials || !settings) return false;
+      const { tokens } = readHostCredentialSettings(settings, kind);
+      return Object.hasOwn(tokens, host) && tokens[host];
+    })?.kind ??
     projects.find(
       ({ repositoryIdentity: identity }) =>
         identity?.provider !== undefined &&

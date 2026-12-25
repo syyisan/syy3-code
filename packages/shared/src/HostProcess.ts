@@ -53,6 +53,14 @@ export const LinuxLibc = Context.Reference<"gnu" | "musl">(
   },
 );
 
+/** Time since boot. Unlike the monotonic clock on Linux, it also advances while the machine sleeps. */
+export const UptimeMillis = Context.Reference<Effect.Effect<number>>(
+  "@t3tools/shared/HostProcess/UptimeMillis",
+  {
+    defaultValue: () => Effect.sync(() => NodeOS.uptime() * 1_000),
+  },
+);
+
 export const Hostname = Context.Reference<string>("@t3tools/shared/HostProcess/Hostname", {
   defaultValue: () => NodeOS.hostname(),
 });
