@@ -13319,11 +13319,35 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   const rootInterruptIndex = interruptSubagentCommandTranscript.entries.findIndex(
     (entry) => entry.type === "expect_outbound" && entry.label === "turn/interrupt/root",
   );
-  const rollbackWithRunningSubagentTranscript = () =>
-    makeCodexReplayTranscript({
-      scenario: "codex-rollback-running-subagent",
+  const rollbackWithRunningSubagentTranscript = (
+    command: "identified" | "unidentified" | "unlisted",
+  ) => {
+    const readId = { identified: 6, unidentified: 7, unlisted: 6 }[command];
+    return makeCodexReplayTranscript({
+      scenario: `codex-rollback-running-subagent-${command}`,
       entries: [
-        ...interruptSubagentCommandTranscript.entries.slice(0, rootInterruptIndex),
+        ...interruptSubagentCommandTranscript.entries.slice(0, rootInterruptIndex).map((entry) =>
+          command !== "identified" &&
+          entry.type === "emit_inbound" &&
+          entry.label === "item/started/child-command"
+            ? {
+                ...entry,
+                frame: {
+                  method: "item/started",
+                  params: {
+                    item: {
+                      ...interruptCommandItem("inProgress"),
+                      id: INTERRUPT_CHILD_COMMAND_ITEM,
+                      processId: null,
+                    },
+                    threadId: INTERRUPT_CHILD_NATIVE_THREAD,
+                    turnId: INTERRUPT_CHILD_NATIVE_TURN,
+                    startedAtMs: 1782622441500,
+                  },
+                },
+              }
+            : entry,
+        ),
         {
           type: "emit_inbound",
           label: "turn/completed/root",
@@ -13348,25 +13372,57 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           },
         },
         { type: "emit_inbound", label: "turn/interrupt/child", frame: { id: 4, result: {} } },
-        {
-          type: "expect_outbound",
-          label: "thread/backgroundTerminals/terminate/child",
-          frame: {
-            id: 5,
-            method: "thread/backgroundTerminals/terminate",
-            params: { threadId: INTERRUPT_CHILD_NATIVE_THREAD, processId: "57682" },
-          },
-        },
-        {
-          type: "emit_inbound",
-          label: "thread/backgroundTerminals/terminate/child",
-          frame: { id: 5, result: { terminated: true } },
-        },
+        ...(command === "identified"
+          ? []
+          : [
+              {
+                type: "expect_outbound" as const,
+                label: "thread/backgroundTerminals/list/child",
+                frame: {
+                  id: 5,
+                  method: "thread/backgroundTerminals/list",
+                  params: { threadId: INTERRUPT_CHILD_NATIVE_THREAD },
+                },
+              },
+              {
+                type: "emit_inbound" as const,
+                label: "thread/backgroundTerminals/list/child",
+                frame:
+                  command === "unlisted"
+                    ? {
+                        id: 5,
+                        error: {
+                          code: -32600,
+                          message:
+                            "Invalid request: unknown variant `thread/backgroundTerminals/list`",
+                        },
+                      }
+                    : { id: 5, result: { data: [{ processId: "57682" }], nextCursor: null } },
+              },
+            ]),
+        ...(command === "unlisted"
+          ? []
+          : [
+              {
+                type: "expect_outbound" as const,
+                label: "thread/backgroundTerminals/terminate/child",
+                frame: {
+                  id: command === "identified" ? 5 : 6,
+                  method: "thread/backgroundTerminals/terminate",
+                  params: { threadId: INTERRUPT_CHILD_NATIVE_THREAD, processId: "57682" },
+                },
+              },
+              {
+                type: "emit_inbound" as const,
+                label: "thread/backgroundTerminals/terminate/child",
+                frame: { id: command === "identified" ? 5 : 6, result: { terminated: true } },
+              },
+            ]),
         {
           type: "expect_outbound",
           label: "thread/read",
           frame: {
-            id: 6,
+            id: readId,
             method: "thread/read",
             params: { threadId: INTERRUPT_NATIVE_THREAD, includeTurns: false },
           },
@@ -13375,7 +13431,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           type: "emit_inbound",
           label: "thread/read",
           frame: {
-            id: 6,
+            id: readId,
             result: {
               thread: {
                 id: INTERRUPT_NATIVE_THREAD,
@@ -13389,7 +13445,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           type: "expect_outbound",
           label: "thread/turns/list",
           frame: {
-            id: 7,
+            id: readId + 1,
             method: "thread/turns/list",
             params: {
               threadId: INTERRUPT_NATIVE_THREAD,
@@ -13404,7 +13460,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           type: "emit_inbound",
           label: "thread/turns/list",
           frame: {
-            id: 7,
+            id: readId + 1,
             result: {
               data: [{ id: INTERRUPT_NATIVE_TURN, items: [], status: "completed", error: null }],
               nextCursor: null,
@@ -13415,7 +13471,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           type: "expect_outbound",
           label: "thread/revert",
           frame: {
-            id: 8,
+            id: readId + 2,
             method: "thread/revert",
             params: { threadId: INTERRUPT_NATIVE_THREAD, beforeTurnId: INTERRUPT_NATIVE_TURN },
           },
@@ -13424,7 +13480,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           type: "emit_inbound",
           label: "thread/revert",
           frame: {
-            id: 8,
+            id: readId + 2,
             result: codexReplayThreadResult({
               nativeThreadId: INTERRUPT_NATIVE_THREAD,
               forkedFromId: null,
@@ -13434,12 +13490,16 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         { type: "runtime_exit", status: "success" },
       ],
     });
+  };
 
-  it.effect(
-    "rolling back a thread interrupts a native subagent still running after its parent turn",
-    () =>
+  // Codex can leave a command's process id out, and an older Codex cannot list terminals.
+  it.effect.each(["identified", "unidentified", "unlisted"] as const)(
+    "rolling back a thread stops a subagent still running after its parent turn: %s command",
+    (command) =>
       Effect.gen(function* () {
-        const harness = yield* makeCodexReplayHarness(rollbackWithRunningSubagentTranscript());
+        const harness = yield* makeCodexReplayHarness(
+          rollbackWithRunningSubagentTranscript(command),
+        );
         const now = yield* DateTime.now;
 
         yield* harness.runtime.startTurn(
