@@ -638,6 +638,17 @@ const layerBase: Layer.Layer<
       };
     });
 
+    // Stop settles from a snapshot it read before the agent's goal change was stored. Only the
+    // agent knows whether its goal survives Stop, so the stored goal wins.
+    const keepStoredGoal = Effect.fnUntraced(function* (
+      event: OrchestrationV2DomainEvent,
+    ): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
+      if (event.type !== "provider-thread.updated" || event.payload.goal == null) return event;
+      const stored = yield* readStoredProviderThread(event.payload.id);
+      if (stored === undefined) return event;
+      return { ...event, payload: { ...event.payload, goal: stored.goal ?? null } };
+    });
+
     const normalizeEvents = (
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
@@ -1280,10 +1291,14 @@ const layerBase: Layer.Layer<
           }
 
           const runId = input.updateDelegatedCompletionOnlyRunId;
+          const events =
+            input.commandType === "thread.background-work.settle"
+              ? yield* Effect.forEach(input.events, keepStoredGoal)
+              : input.events;
           const normalized = yield* normalizeEvents(
             runId === undefined
-              ? input.events
-              : yield* updateDelegatedCompletionOnly(input.events, (id) => id === runId),
+              ? events
+              : yield* updateDelegatedCompletionOnly(events, (id) => id === runId),
           );
           const storedEvents = yield* eventStore.append({
             commandId: input.commandId,

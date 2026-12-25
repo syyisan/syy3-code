@@ -2360,7 +2360,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       yield* providerSessions.get(owner.providerSessionId, { touchActivity: false }),
     );
     if (
-      runtime === undefined ||
+      runtime?.backgroundTasksEndWithProcess !== true ||
       runtime.providerSession.capabilities.sessions.supportsMultipleProviderThreadsPerSession ||
       runtime.idleTimeoutMs === undefined ||
       runtime.hasRunningDetachedCommand === undefined

@@ -3509,7 +3509,7 @@ const runlessNativeSubagentNeedsRecovery = Effect.gen(function* () {
   const now = yield* DateTime.now;
   const id = NodeId.make("node:runless-native-recovery");
   assert.notInclude(yield* store.getRecoveryThreadIds("runtime"), threadId);
-  for (const status of ["pending", "running", "waiting", "completed"] as const) {
+  for (const status of ["pending", "running", "waiting", "idle", "completed"] as const) {
     yield* store.apply({
       id: EventId.make(`event:runless-native-recovery:${status}`),
       type: "subagent.updated",
@@ -3534,15 +3534,21 @@ const runlessNativeSubagentNeedsRecovery = Effect.gen(function* () {
         title: "Workflow member",
         model: null,
         status,
+        ...(status === "idle" ? { parked: true as const } : {}),
         result: null,
         startedAt: now,
         completedAt: status === "completed" ? now : null,
         updatedAt: now,
       },
     });
+    // A parked worker holds nothing open, but recovery still has to clear its Waiting.
+    assert.lengthOf(
+      (yield* store.getRuntimeRecoveryProjection(threadId)).subagents,
+      status === "completed" ? 0 : 1,
+    );
     assert.equal(
       (yield* store.getRecoveryThreadIds("runtime")).includes(threadId),
-      status !== "completed",
+      status !== "completed" && status !== "idle",
     );
   }
 });

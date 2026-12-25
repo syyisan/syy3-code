@@ -12,6 +12,7 @@ import {
   isOrchestrationV2WorkActive,
   ThreadId,
 } from "@t3tools/contracts";
+import { providerGoalEndsWithProcess } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -1051,10 +1052,44 @@ export const make = Effect.gen(function* () {
           allocateEventId,
         })),
       );
+      const continuationRun =
+        continueAfterRestart && trigger === "startup"
+          ? restartContinuationRun(
+              { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
+              now,
+            )
+          : undefined;
+      // Shutdown stores the continuation before this pass, and only its effect says it will come.
+      const goalContinues = Effect.fnUntraced(function* (providerThreadId: ProviderThreadId) {
+        if (continuationRun?.providerThreadId === providerThreadId) return true;
+        for (const run of projection.runs) {
+          if (run.status === "queued" && run.restartContinuationOfRunId !== undefined) return true;
+          if (run.providerThreadId !== providerThreadId) continue;
+          const prepared = yield* outbox.get(`effect:restart-continuation:${run.id}`);
+          if (
+            Option.isSome(prepared) &&
+            (prepared.value.status === "pending" || prepared.value.status === "running")
+          )
+            return true;
+        }
+        return false;
+      });
       for (const providerThread of projection.providerThreads ?? []) {
         const needsIdle = providerThread.status === "active";
         const needsRosterClear = providerThreadHasPendingBackgroundTasks(providerThread);
-        if (!needsIdle && !needsRosterClear) {
+        const goalEnded =
+          providerGoalEndsWithProcess(providerThread) &&
+          !(yield* goalContinues(providerThread.id).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderRuntimeRecoveryError({
+                  operation: "reconcile",
+                  threadId: projection.thread.id,
+                  cause,
+                }),
+            ),
+          ));
+        if (!needsIdle && !needsRosterClear && !goalEnded) {
           continue;
         }
         if (providerThread.ownerNodeId === null) {
@@ -1081,6 +1116,7 @@ export const make = Effect.gen(function* () {
             ...providerThread,
             status: needsIdle ? "idle" : providerThread.status,
             pendingBackgroundTasks: [],
+            ...(goalEnded ? { goal: null } : {}),
             updatedAt: now,
           },
         });
@@ -1126,13 +1162,6 @@ export const make = Effect.gen(function* () {
           },
         });
       }
-      const continuationRun =
-        continueAfterRestart && trigger === "startup"
-          ? restartContinuationRun(
-              { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
-              now,
-            )
-          : undefined;
       let processLossCount = 1;
       // Normal upgrades must not exhaust an unfinished turn's crash allowance.
       if (

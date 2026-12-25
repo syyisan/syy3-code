@@ -752,3 +752,49 @@ it.effect("applies what the provider load found and dropped to the stored roster
     );
   }).pipe(Effect.provide(layer)),
 );
+
+it.effect.each([
+  [null, null],
+  [{ objective: "Newer", status: "active" as const }, "Newer"],
+] as const)(
+  "settles stopped work without restoring a goal the agent changed (%#)",
+  ([after, kept]) =>
+    Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:goal-settle");
+      const snapshot = makeProviderThread(
+        threadId,
+        ProviderThreadId.make("provider-thread:goal-settle"),
+        now,
+        {
+          goal: { objective: "Older", status: "active" },
+          pendingBackgroundTasks: [{ taskId: "build", kind: "command", awaited: true }],
+        },
+      );
+      yield* eventSink.write({
+        events: [
+          threadCreatedEvent("event:goal-settle:thread", makeThread(threadId, now)),
+          providerThreadUpdatedEvent("event:goal-settle:set", snapshot),
+          providerThreadUpdatedEvent("event:goal-settle:changed", { ...snapshot, goal: after }),
+        ],
+      });
+      yield* eventSink.commitCommand({
+        commandId: CommandId.make("command:goal-settle"),
+        commandType: "thread.background-work.settle",
+        threadId,
+        acceptedAt: now,
+        effects: [],
+        events: [
+          providerThreadUpdatedEvent("event:goal-settle:settled", {
+            ...snapshot,
+            pendingBackgroundTasks: [],
+          }),
+        ],
+      });
+      const stored = (yield* projectionStore.getThreadProjection(threadId)).providerThreads[0];
+      assert.equal(stored?.goal?.objective ?? null, kept);
+      assert.deepEqual(stored?.pendingBackgroundTasks, []);
+    }).pipe(Effect.provide(layer)),
+);

@@ -296,6 +296,9 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [上流 12-25 午後の調査（残り）](upstream-ledger/survey-1225b.md)
 - [#962 引用へのコメントを失わない、音声で書く](upstream-ledger/962.md)
 - [#957 No project のスレッドを、フォルダーの中身ごと別の機械へ移す](upstream-ledger/syy3-957.md)
+- [#959 Antigravity の途中の指示と、再起動の後の続き](upstream-ledger/syy3-959.md)
+- [#960 Antigravity の裏のコマンドを、返信の後に切り離す](upstream-ledger/syy3-960.md)
+- [#961 待機中の swarm worker の表示と、裏の作業中の目標の同期](upstream-ledger/syy3-961.md)
 
 ## 台帳の書き方
 

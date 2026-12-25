@@ -6171,7 +6171,79 @@ const openSessionWithBackgroundCommand = (fixtureName: string) =>
         },
       ],
     });
+    // Idle workers waiting to be woken, one in each session. Only their node names the owner.
+    const parkedSubagentIds = yield* Effect.forEach(providerThreads, (owner, index) =>
+      Effect.gen(function* () {
+        const nativeItemId = `parked-agent-${index}`;
+        const id = idAllocator.derive.nodeFromProviderItem({ driver: CODEX_DRIVER, nativeItemId });
+        const parentNodeId = idAllocator.derive.rootNode({ runId: nativeSubagentRunId });
+        const scope = { threadId, driver: CODEX_DRIVER, occurredAt: now };
+        yield* eventSink.write({
+          events: [
+            {
+              ...scope,
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "node.updated",
+              nodeId: id,
+              payload: {
+                id,
+                threadId,
+                runId: nativeSubagentRunId,
+                parentNodeId,
+                rootNodeId: parentNodeId,
+                kind: "subagent",
+                status: "completed",
+                countsForRun: false,
+                providerThreadId: owner.id,
+                providerTurnId: null,
+                nativeItemRef: null,
+                runtimeRequestId: null,
+                checkpointScopeId: null,
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+            {
+              ...scope,
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "subagent.updated",
+              payload: {
+                id,
+                threadId,
+                runId: nativeSubagentRunId,
+                parentNodeId,
+                origin: "provider_native",
+                createdBy: "agent",
+                driver: CODEX_DRIVER,
+                providerInstanceId: modelSelection.instanceId,
+                providerThreadId: null,
+                childThreadId: null,
+                nativeTaskRef: { driver: CODEX_DRIVER, nativeId: nativeItemId, strength: "strong" },
+                prompt: "Wait for mentions",
+                title: "Parked worker",
+                model: null,
+                status: "idle",
+                parked: true,
+                result: "First.",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+        return id;
+      }),
+    );
     yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+    const parkedSubagents = Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const { subagents } = yield* projectionStore.getThreadProjection(threadId);
+      return parkedSubagentIds.map((id) => {
+        const subagent = subagents.find((candidate) => candidate.id === id);
+        return [subagent?.status, subagent?.parked, subagent?.result];
+      });
+    });
     const nativeSubagentStatus = Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
       const projection = yield* projectionStore.getThreadProjection(threadId);
@@ -6213,6 +6285,7 @@ const openSessionWithBackgroundCommand = (fixtureName: string) =>
       toolCalls,
       toolCallStatus,
       nativeSubagentStatus,
+      parkedSubagents,
       cutOffNodeStatus,
     };
   });
@@ -6233,6 +6306,7 @@ it.effect.each(["detach", "stream failure", "provider stop", "early close"] as c
           seededToolCalls,
           writeToolCall,
           nativeSubagentStatus,
+          parkedSubagents,
           cutOffNodeStatus,
         } = yield* openSessionWithBackgroundCommand("provider-session-manager-detach-roster");
         const runtime = Option.getOrThrow(yield* manager.get(providerSessionId));
@@ -6321,6 +6395,11 @@ it.effect.each(["detach", "stream failure", "provider stop", "early close"] as c
         assert.equal(yield* cutOffNodeStatus, "interrupted");
         // regression: #36548 a native subagent the dead process ran stayed running after its run completed
         assert.notInclude(["pending", "running", "waiting"], yield* nativeSubagentStatus);
+        // Nothing can wake a worker of the dead process; the other session's still waits.
+        assert.deepStrictEqual(yield* parkedSubagents, [
+          ["idle", undefined, "First."],
+          ["idle", true, "First."],
+        ]);
       });
 
       yield* effect.pipe(
@@ -6357,6 +6436,89 @@ it.effect.each(["a runtime whose tasks can outlive it", "server shutdown"] as co
             idleTimeoutMs: 60_000,
             ...(release === "server shutdown" ? {} : { backgroundTasksEndWithProcess: false }),
           }),
+        ),
+      );
+    }),
+);
+
+it.effect.each([
+  ["antigravity", "completed", null],
+  ["antigravity", "running", "Ship it"],
+  ["codex", "completed", "Ship it"],
+] as const)(
+  "ProviderSessionManagerV2 releases a %s session whose run is %s and leaves the goal %s",
+  ([driver, runStatus, kept]) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const effect = Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const {
+          threadId,
+          providerSessionId,
+          providerThreads,
+          writeProviderThread,
+          seededToolCalls,
+        } = yield* openSessionWithBackgroundCommand("provider-session-manager-release-goal");
+        const now = yield* DateTime.now;
+        const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "run.created",
+              threadId,
+              runId,
+              nodeId: idAllocator.derive.rootNode({ runId }),
+              driver: CODEX_DRIVER,
+              occurredAt: now,
+              payload: {
+                id: runId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId: modelSelection.instanceId,
+                modelSelection,
+                providerThreadId: providerThreads[0]!.id,
+                userMessageId: MessageId.make("message:provider-session-manager-release-goal"),
+                rootNodeId: idAllocator.derive.rootNode({ runId }),
+                activeAttemptId: null,
+                status: runStatus,
+                requestedAt: now,
+                startedAt: now,
+                completedAt: runStatus === "completed" ? now : null,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        });
+        // Nothing is listed, so only the goal says the process still worked on it.
+        yield* writeProviderThread({
+          ...providerThreads[0]!,
+          driver: ProviderDriverKind.make(driver),
+          pendingBackgroundTasks: [],
+          goal: { objective: "Ship it", status: "active" },
+        });
+        const afterSequence = yield* eventSink.latestSequence({ threadId });
+        yield* manager.detach({ providerSessionId, threadId, detail: "Workspace changed." });
+        // The release ends tool calls after it wrote the provider thread.
+        yield* eventSink.stream({ threadId, afterSequence }).pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "turn-item.updated" && event.payload.id === seededToolCalls.cutOff.id,
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        const stored = projection.providerThreads.find(({ id }) => id === providerThreads[0]!.id);
+        assert.equal(stored?.goal?.objective ?? null, kept);
+      });
+      yield* effect.pipe(
+        Effect.provide(
+          layerTest({ state, idleTimeoutMs: 60_000, capabilities: ExclusiveCapabilities }),
         ),
       );
     }),

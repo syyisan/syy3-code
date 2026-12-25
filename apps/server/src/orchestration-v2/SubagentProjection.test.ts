@@ -744,6 +744,34 @@ it.effect("ends an orphaned native subagent's node when only its record already 
   }),
 );
 
+it.effect("only stops showing a parked subagent as waiting when its process is gone", () =>
+  Effect.gen(function* () {
+    const id = NodeId.make("node:parked-native-subagent");
+    const subagent = {
+      id,
+      origin: "provider_native",
+      status: "idle",
+      runId: null,
+      result: "Done.",
+    };
+    const events = yield* endOrphanedNativeSubagent({
+      projection: {
+        subagents: [{ ...subagent, parked: true }],
+        nodes: [{ id, status: "completed", runId: null }],
+        turnItems: [],
+      } as never,
+      subagentId: id,
+      status: "cancelled",
+      now: yield* DateTime.now,
+      emitted: [],
+      allocateEventId: () => Effect.succeed(EventId.make("event:parked-native-subagent")),
+    });
+    assert.lengthOf(events, 1);
+    assert.deepInclude(events[0]!.payload, subagent as object);
+    assert.notProperty(events[0]?.payload, "parked");
+  }),
+);
+
 it.effect("ends a runless root turn's items when its node already ended", () =>
   Effect.gen(function* () {
     const root = {
