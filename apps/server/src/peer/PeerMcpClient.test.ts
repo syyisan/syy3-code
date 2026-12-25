@@ -414,6 +414,95 @@ it.effect("renews a missing peer session once and reuses its replacement", () =>
   }),
 );
 
+it.effect.each([
+  { name: "its first call", tokens: ["old", "new"], warm: false, sent: ["old", "new"] },
+  { name: "a later call", tokens: ["warm", "old", "new"], warm: true, sent: ["old", "new"] },
+  { name: "no newer token", tokens: ["old", "old"], warm: false, sent: ["old"] },
+  {
+    name: "a newer token refused too",
+    tokens: ["old", "older", "new"],
+    warm: false,
+    sent: ["old", "older"],
+  },
+])("sends a call again when linking again replaced its token: $name", ({ tokens, warm, sent }) =>
+  Effect.gen(function* () {
+    const refused = ["old", "older"];
+    const bearers: Array<string> = [];
+    const outcomes: Array<string | null> = [];
+    let calls = 0;
+    const http = HttpClient.make((request) =>
+      Effect.sync(() => {
+        const token = (request.headers.authorization ?? "").replace("Bearer ", "");
+        if (bearers.at(-1) !== token) bearers.push(token);
+        if (refused.includes(token)) {
+          return HttpClientResponse.fromWeb(request, new Response("", { status: 401 }));
+        }
+        const starts = request.headers["mcp-session-id"] === undefined;
+        const body = request.body._tag === "Uint8Array" ? request.body.body : new Uint8Array();
+        if (new TextDecoder().decode(body).includes('"tools/call"')) calls++;
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response(probeResult, { headers: starts ? { "mcp-session-id": "session" } : {} }),
+        );
+      }),
+    );
+    const box = descriptorOf("environment-box", "Box");
+    let resolved = 0;
+    const context = yield* Layer.build(
+      PeerMcpClient.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(HttpClient.HttpClient, http),
+            layerHere,
+            Layer.mock(PeerLinks.PeerLinks)({
+              resolve: () =>
+                Effect.sync(() => ({
+                  link: {
+                    environmentId: box.environmentId,
+                    label: box.label,
+                    urls: ["https://peer.example"],
+                    access: "auto" as const,
+                    linkedAt: DateTime.makeUnsafe(0),
+                    expiresAt: DateTime.makeUnsafe(1),
+                    lastReachedAt: null,
+                    lastError: null,
+                  },
+                  url: "https://peer.example",
+                  token: tokens[resolved++]!,
+                  capabilities: box.capabilities,
+                })),
+              recordOutcome: (_, outcome) => Effect.sync(() => outcomes.push(outcome.error)),
+            }),
+          ),
+        ),
+      ),
+    );
+    const call = Context.get(context, PeerMcpClient.PeerMcpClient).call({
+      environmentId: box.environmentId,
+      tool: "probe",
+      arguments: {},
+      limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+      success: Result,
+    });
+    if (warm) {
+      yield* call;
+      bearers.length = outcomes.length = calls = 0;
+    }
+    const answer = yield* call.pipe(Effect.result);
+    expect(bearers).toEqual(sent);
+    if (sent.at(-1) === "new") {
+      expect(answer).toMatchObject({ success: { modes: "approval-required/plan" } });
+      // The peer ran it once, and the link never shows as broken.
+      expect(calls).toBe(1);
+      expect(outcomes).toEqual([null]);
+    } else {
+      expect(answer).toMatchObject({ failure: { code: "capability_denied" } });
+      expect(calls).toBe(0);
+      expect(outcomes).toEqual([expect.stringContaining("no longer accepts this link")]);
+    }
+  }),
+);
+
 it.effect("bounds the session handshake, not a tool call that waits longer", () =>
   Effect.gen(function* () {
     const arrived = yield* Queue.unbounded<number>();
