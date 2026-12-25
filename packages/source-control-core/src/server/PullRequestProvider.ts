@@ -254,7 +254,11 @@ export interface ProviderBatchedChangeRequestPage {
 export interface ProviderCheckReference {
   readonly name: string;
   readonly url: string | null;
+  /** Opaque provider identity obtained from the host, not from the caller or the display URL. */
+  readonly nativeId?: string;
 }
+
+export type ProviderCheck = PullRequestCheck & ProviderCheckReference;
 
 export interface ProviderCheckLog {
   readonly name: string;
@@ -282,17 +286,18 @@ export function gitHubActionsJobId(url: string | null): string | null {
 }
 
 /** Keeps one minified or progress-bar line from filling the agent's context. */
-const LOG_TAIL_MAX_CHARS = 32_000;
+export const LOG_TAIL_MAX_CHARS = 32_000;
 
 /** The last `lines` lines of a log, where a failure usually is. */
 export function tailLogLines(
   text: string,
   lines: number,
+  maxChars = LOG_TAIL_MAX_CHARS,
 ): { readonly log: string; readonly truncated: boolean } {
   const all = text.replace(/\n$/, "").split("\n");
   const log = all.slice(-lines).join("\n");
-  return log.length > LOG_TAIL_MAX_CHARS
-    ? { log: log.slice(-LOG_TAIL_MAX_CHARS), truncated: true }
+  return log.length > maxChars
+    ? { log: log.slice(-maxChars), truncated: true }
     : { log, truncated: all.length > lines };
 }
 
@@ -313,7 +318,7 @@ export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly mergedBy?: PullRequestActor | null;
   readonly closedAt: string | null;
   readonly reviewers: ReadonlyArray<PullRequestActor>;
-  readonly checks: ReadonlyArray<PullRequestCheck>;
+  readonly checks: ReadonlyArray<ProviderCheck>;
   readonly mergeCapabilities: PullRequestMergeCapabilities;
   readonly viewerPermissions: PullRequestViewerPermissions;
   readonly baseComparison?: PullRequestBaseComparison;
@@ -496,7 +501,12 @@ export interface PullRequestProviderApi {
 
   readonly getChangeRequestChecks?: (
     input: ProviderRepositoryRef & { readonly number: number },
-  ) => Effect.Effect<Omit<PullRequestChecks, "observedAt">, PullRequestProviderError>;
+  ) => Effect.Effect<
+    Omit<PullRequestChecks, "observedAt" | "checks"> & {
+      readonly checks: ReadonlyArray<ProviderCheck>;
+    },
+    PullRequestProviderError
+  >;
 
   readonly getChangeRequest: (
     input: ProviderRepositoryRef & { readonly number: number },
