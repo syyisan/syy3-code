@@ -572,6 +572,34 @@ describe("derivePendingBackgroundWork kinds", () => {
       expect(backgroundWorkHoldsCompletion(untilMerged)).toBe(true);
     });
 
+    it.each([
+      ["held past the limit", {}, false],
+      ["asked for again", { requestedAt: "2026-10-05T07:00:00.000Z" }, true],
+      ["pushed since", { pushedAt: "2026-10-05T07:00:00.000Z" }, true],
+      ["moved since", { headMovedAt: "2026-10-05T07:00:00.000Z" }, true],
+      ["checks started since", { checksPendingSince: "2026-10-05T07:00:00.000Z" }, true],
+      ["waiting for the merge", { until: "merged" as const }, true],
+    ])("holds for a watch whose hold lapsed only when %s", (_name, extra, holds) => {
+      const tasks = derivePendingBackgroundWork({
+        latestRun: { id: "run-1" as never, ordinal: 1, status: "completed" },
+        providerThreads: [],
+        turnItems: [],
+        pullRequests: [
+          {
+            ...link(1, {}),
+            watch: {
+              ...watch,
+              checksPending: true,
+              holdLapsedAt: "2026-10-05T06:00:00.000Z",
+              ...extra,
+            },
+          },
+        ],
+      });
+      expect(tasks).toHaveLength(1);
+      expect(backgroundWorkHoldsCompletion(tasks)).toBe(holds);
+    });
+
     it("lists no watch while a run is active", () => {
       expect(
         derivePendingBackgroundWork({

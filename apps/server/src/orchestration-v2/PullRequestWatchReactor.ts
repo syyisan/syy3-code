@@ -59,6 +59,7 @@ import {
   PULL_REQUEST_WATCH_NO_CHECKS_MS,
   pullRequestWatchEndMessage,
   pullRequestWatchMessage,
+  withPullRequestWatchHoldLimit,
 } from "./pullRequestWatch.ts";
 
 /**
@@ -301,6 +302,7 @@ function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatc
     left.checksAwaitedSince === right.checksAwaitedSince &&
     left.checksPending === right.checksPending &&
     left.checksExpected === right.checksExpected &&
+    left.holdLapsedAt === right.holdLapsedAt &&
     left.until === right.until
   );
 }
@@ -687,6 +689,17 @@ export const make = Effect.gen(function* () {
     );
   };
 
+  // A pass that could not read the host learns nothing, but the thread must not wait on it forever.
+  const lapseUnreadHolds = (group: WatchGroup) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      eachTarget(group, (target) => {
+        const next = withPullRequestWatchHoldLimit(target.watch, now);
+        return next.holdLapsedAt === undefined || next.holdLapsedAt === target.watch.holdLapsedAt
+          ? Effect.void
+          : record(target, next);
+      }),
+    );
+
   const referenceOf = (group: WatchGroup) => {
     const first = group.targets[0]!;
     return { projectId: first.thread.projectId, ...identityOf(first.link) };
@@ -747,6 +760,8 @@ export const make = Effect.gen(function* () {
         return;
       }
       const reason = providerFailureReason(detailRead.cause);
+      // Other failures end the watch long before its hold can lapse.
+      if (reason === "rate-limited" || reason === "failed") yield* lapseUnreadHolds(unended);
       if (reason === "rate-limited") return;
       // Transport and host failures can outlast the failure limit; keep the watch for recovery.
       if (reason === "failed") {
@@ -1043,7 +1058,7 @@ export const make = Effect.gen(function* () {
           }),
           Effect.flatMap((fingerprint) =>
             fingerprint === "paused"
-              ? endMergedSnapshots(group).pipe(Effect.asVoid)
+              ? endMergedSnapshots(group).pipe(Effect.flatMap(lapseUnreadHolds), Effect.asVoid)
               : reads.withPermit(
                   readGroup(group, fingerprint).pipe(
                     Effect.catchCause(

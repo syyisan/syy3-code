@@ -134,6 +134,11 @@ export const ThreadPullRequestWatch = Schema.Struct({
   /** When checks last started: `checksPending` became true, or another check began running. */
   checksPendingSince: Schema.optional(IsoDateTime),
   /**
+   * When a read found that checks which never finish, or a host that cannot be read, had held the
+   * thread for too long. The watch goes on without the hold until something in it moves later.
+   */
+  holdLapsedAt: Schema.optional(IsoDateTime),
+  /**
    * Checks were running before a push, so none showing up on the new head is news on any host.
    * Unset once a check shows up or the agent is told.
    */

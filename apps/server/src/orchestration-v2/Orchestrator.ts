@@ -1197,7 +1197,8 @@ const withoutChecksAnswer = (
   watch: ThreadPullRequestWatch,
   pushedAt?: string,
 ): ThreadPullRequestWatch => {
-  const { checksPending: _answer, ...rest } = watch;
+  // Checks are about to start, so the thread waits for them even after an earlier wait lapsed.
+  const { checksPending: _answer, holdLapsedAt: _lapsed, ...rest } = watch;
   return {
     ...rest,
     ...(pullRequestWatchChecksRunning(watch) && { checksExpected: true }),
