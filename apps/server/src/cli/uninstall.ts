@@ -253,6 +253,25 @@ export const findOwnedLauncher = Effect.fn("cli.uninstall.find_launcher")(functi
   return yield* findPosixLauncher({ launchedAs: input.launchedAs, versionsDir: input.versionsDir });
 });
 
+/** Where `launcher`'s links lead, one at a time, so a missing last target still shows its path. */
+const followLinks = Effect.fn("cli.uninstall.follow_links")(function* (launcher: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const targets: Array<string> = [];
+  let current = launcher;
+  // Linux follows at most 40 links.
+  while (targets.length < 40) {
+    const link = yield* fs.readLink(current).pipe(Effect.orElseSucceed(() => undefined));
+    if (link === undefined) break;
+    const directory = path.dirname(current);
+    // A relative link starts from the real directory, which a linked parent hides.
+    const realDirectory = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => directory));
+    current = path.resolve(realDirectory, link);
+    targets.push(current);
+  }
+  return targets;
+});
+
 /** Whether `launcher` is a link, unedited `t3` script, or unedited `t3.cmd` into this home's runtime/versions. */
 const ownsLauncher = Effect.fn("cli.uninstall.owns_launcher")(function* (
   launcher: string,
@@ -277,10 +296,7 @@ const ownsLauncher = Effect.fn("cli.uninstall.owns_launcher")(function* (
     ...(platform === "win32"
       ? []
       : [
-          yield* fs.readLink(launcher).pipe(
-            Effect.map((link) => path.resolve(path.dirname(launcher), link)),
-            Effect.orElseSucceed(() => undefined),
-          ),
+          ...(yield* followLinks(launcher)),
           yield* fs.realPath(launcher).pipe(Effect.orElseSucceed(() => undefined)),
         ]),
     scriptTarget,
