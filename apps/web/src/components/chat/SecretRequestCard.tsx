@@ -401,7 +401,7 @@ function PendingSecretRequestForm(props: {
             </Button>
           </div>
         </div>
-        <UnencryptedKeyNotice environmentId={props.environmentId} />
+        {source === null ? <UnencryptedKeyNotice environmentId={props.environmentId} /> : null}
         {error !== null ? (
           <p id={errorId} role="alert" className="px-1 text-xs text-destructive">
             {error}

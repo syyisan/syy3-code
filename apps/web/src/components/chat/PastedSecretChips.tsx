@@ -63,7 +63,14 @@ export function UnencryptedKeyNotice({ environmentId }: { readonly environmentId
 }
 
 /** Names the machine a key goes to when it isn't the one this app runs with, and an open route. */
-export function SecretDestination({ environmentId }: { readonly environmentId: EnvironmentId }) {
+export function SecretDestination({
+  environmentId,
+  sendsValue,
+}: {
+  readonly environmentId: EnvironmentId;
+  /** False when only a secret provider reference is sent, which the server reads itself. */
+  readonly sendsValue: boolean;
+}) {
   const gt = useGT();
   const primary = usePrimaryEnvironmentId();
   const environment = useEnvironmentLabel(environmentId);
@@ -74,7 +81,7 @@ export function SecretDestination({ environmentId }: { readonly environmentId: E
           {gt("The key is saved on {environment}.", { environment })}
         </p>
       )}
-      <UnencryptedKeyNotice environmentId={environmentId} />
+      {sendsValue ? <UnencryptedKeyNotice environmentId={environmentId} /> : null}
     </>
   );
 }
@@ -132,7 +139,10 @@ export function PastedSecretChips(props: PastedSecretChipsProps) {
           );
         })}
       </div>
-      <SecretDestination environmentId={props.environmentId} />
+      <SecretDestination
+        environmentId={props.environmentId}
+        sendsValue={props.items.some((item) => item.reference === undefined)}
+      />
     </div>
   );
 }

@@ -244,7 +244,7 @@ export function AddSecretDialog(props: {
                 </p>
               ) : null}
             </div>
-            <SecretDestination environmentId={props.environmentId} />
+            <SecretDestination environmentId={props.environmentId} sendsValue={source === null} />
           </form>
         </DialogPanel>
         <DialogFooter>
