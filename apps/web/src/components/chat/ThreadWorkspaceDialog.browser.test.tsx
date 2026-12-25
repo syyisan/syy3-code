@@ -7,7 +7,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { openThreadWorkspaceDialog } from "../../state/threadWorkspace";
-import { ThreadWorkspaceDialogHost } from "./ThreadWorkspaceDialog";
+import { MissingWorkspaceWarning, ThreadWorkspaceDialogHost } from "./ThreadWorkspaceDialog";
 
 const environmentId = EnvironmentId.make("local");
 const mocks = vi.hoisted(() => ({ projects: [] as unknown[], move: vi.fn() }));
@@ -66,4 +66,28 @@ it("finds a project by a name typed without accents or in Japanese, and moves on
   await userEvent.keyboard("{Escape}");
   await expect.element(search).not.toBeInTheDocument();
   expect(mocks.move).not.toHaveBeenCalled();
+});
+
+it("says why a missing worktree could not be recreated beside the ways to go on", async () => {
+  const reason = `Could not recreate the worktree for branch 'feature' at /worktrees/feature. Branch 'feature' is checked out in the worktree at "/other".`;
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <MissingWorkspaceWarning
+        thread={scopeThreadRef(environmentId, ThreadId.make("thread"))}
+        path="/worktrees/feature"
+        reason={reason}
+        changeProject={false}
+        canMove
+        canLeaveProject
+        checking={false}
+        onCheck={() => undefined}
+      />
+    </AppAtomRegistryProvider>,
+  );
+  await expect.element(page.getByText(reason)).toBeVisible();
+  await expect.element(page.getByText(/send a message to try again/)).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Choose folder" })).toBeEnabled();
+  await expect
+    .element(page.getByRole("button", { name: "Continue without project" }))
+    .toBeVisible();
 });

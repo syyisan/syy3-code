@@ -265,12 +265,22 @@ export const make = Effect.gen(function* () {
 
     getIssue: Effect.fn("GitHubIssueTracker.getIssue")(function* (input) {
       const { owner, name, number } = yield* issue(input, "getIssue");
-      const page = input.brief !== true;
-      const [result, statusRead, mentions] = yield* Effect.all(
+      const variables = { owner, name, number, page: input.brief !== true };
+      const legacy = client.IssueDetail(variables).pipe(
+        graphql(input.host, "getIssue"),
+        Effect.map((result) => ({ result, statusRead: null })),
+      );
+      const detailRead = asksStatuses(input.host)
+        ? client.IssueDetailWithStatus(variables).pipe(
+            graphql(input.host, "getIssue"),
+            Effect.map((result) => ({ result, statusRead: result.repository })),
+            Effect.catchIf(statusesRefused, () => legacy),
+          )
+        : legacy;
+      const [{ result, statusRead }, mentions] = yield* Effect.all(
         [
-          client.IssueDetail({ owner, name, number, page }).pipe(graphql(input.host, "getIssue")),
-          issueStatuses(input, owner, name, number, "getIssue"),
-          page
+          detailRead,
+          variables.page
             ? Effect.succeed({})
             : client.IssueMentions({ owner, name, number }).pipe(
                 graphql(input.host, "getIssue"),

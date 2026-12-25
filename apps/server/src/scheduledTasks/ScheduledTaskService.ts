@@ -1,3 +1,4 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import {
   CommandId,
   MessageId,
@@ -46,7 +47,6 @@ import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -169,12 +169,7 @@ const WEBHOOK_FILTERED_LOG_PER_MINUTE = 10;
 const WEBHOOK_DELIVERY_LOG_BODY_LIMIT = 64 * 1024;
 const WEBHOOK_DELIVERY_LOG_PROMPT_LIMIT = 64 * 1024;
 const loggedWebhookPrompt = (prompt: string) =>
-  prompt.slice(
-    0,
-    splitsSurrogatePair(prompt, WEBHOOK_DELIVERY_LOG_PROMPT_LIMIT)
-      ? WEBHOOK_DELIVERY_LOG_PROMPT_LIMIT - 1
-      : WEBHOOK_DELIVERY_LOG_PROMPT_LIMIT,
-  );
+  graphemePrefix(prompt, WEBHOOK_DELIVERY_LOG_PROMPT_LIMIT);
 const WEBHOOK_MAX_QUEUED_PER_TASK = 20;
 // Enforce the relay's per-task/minute limit here too; tunnel hostnames are public.
 const WEBHOOK_RATE_LIMIT_PER_MINUTE = 60;
@@ -2372,6 +2367,7 @@ export const layer = Layer.effect(
                     ...(webhook === undefined ? { threadId: dispatchThreadId } : {}),
                     projectId: active.projectId,
                     title: active.title,
+                    titleRenamed: true,
                     modelSelection: active.modelSelection,
                     runtimeMode: active.runtimeMode,
                     interactionMode: active.interactionMode,

@@ -1932,13 +1932,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerTerminalContextsRef.current = composerTerminalContexts;
   }, [composerTerminalContexts, composerTerminalContextsRef]);
 
-  const resolvedHighlightedItemId = composerMenuOpen ? activeComposerMenuItemId : null;
-  const resolvedHighlightedSearchKey = composerMenuOpen ? composerMenuSearchKey : null;
-  if (composerHighlightedItemId !== resolvedHighlightedItemId) {
-    setComposerHighlightedItemId(resolvedHighlightedItemId);
-  }
-  if (composerHighlightedSearchKey !== resolvedHighlightedSearchKey) {
-    setComposerHighlightedSearchKey(resolvedHighlightedSearchKey);
+  // Never stamp the default top-row fallback into state, or stale kept results stick after a new search resolves.
+  const keepComposerHighlight =
+    composerHighlightedItemId !== null &&
+    composerHighlightedSearchKey === composerMenuSearchKey &&
+    activeComposerMenuItemId === composerHighlightedItemId;
+  if (
+    !keepComposerHighlight &&
+    (composerHighlightedItemId !== null || composerHighlightedSearchKey !== null)
+  ) {
+    setComposerHighlightedItemId(null);
+    setComposerHighlightedSearchKey(null);
   }
 
   const lastSyncedPendingInputRef = useRef<{
@@ -2501,6 +2505,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const submitAfterPreparingImages = useSubmitAfterPreparingImages(
     attachmentTargetKey,
     submissionBlocked,
+    JSON.stringify([
+      activePendingProgress?.customAnswer ?? "",
+      activePendingProgress?.selectedOptionValues ?? [],
+    ]),
+    [...composerImages, ...composerFiles].map((attachment) => attachment.id),
   );
   // The pending Submit button follows the answer's own blockers, matching submitComposer.
   const primaryActionSendDisabledReason =
@@ -2845,7 +2854,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const nudgeComposerMenuHighlight = (key: "ArrowDown" | "ArrowUp") => {
     if (composerMenuItems.length === 0) return;
     const highlightedIndex = composerMenuItems.findIndex(
-      (item) => item.id === composerHighlightedItemId,
+      (item) => item.id === activeComposerMenuItemId,
     );
     const normalizedIndex = highlightedIndex >= 0 ? highlightedIndex : key === "ArrowDown" ? -1 : 0;
     const offset = key === "ArrowDown" ? 1 : -1;
@@ -2853,6 +2862,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       (normalizedIndex + offset + composerMenuItems.length) % composerMenuItems.length;
     const nextItem = composerMenuItems[nextIndex];
     setComposerHighlightedItemId(nextItem?.id ?? null);
+    setComposerHighlightedSearchKey(composerMenuSearchKey);
   };
 
   const blurMobileComposerAfterSend = () => {
@@ -3129,7 +3139,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const handleSubmitMessage = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
     const running = phase === "running" || phase === "connecting";
-    const alternateModifier = event.metaKey || event.ctrlKey;
+    const alternateModifier = isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey;
     submitComposer(
       event,
       resolveComposerDispatchMode({
@@ -3271,6 +3281,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       keybindings,
       getShortcutContext,
       sendShortcut: settings.sendShortcut,
+      composerRichTextEnabled: settings.composerRichTextEnabled,
       routeKind,
       phase,
       canSteer,
@@ -3460,8 +3471,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const replyTo = composerDraft?.replyTo ?? null;
   const draftRunsLocally = composerRunsDraftLocally({
     text: prompt,
+    commandText: composerSendState.trimmedPrompt,
+    // A send waits for compressing images, so they count as attached.
     holdsOnlyText:
-      composerImages.length + composerFiles.length === 0 &&
+      composerImages.length + composerFiles.length + allPreparingComposerImages.length === 0 &&
       composerSendState.sendableTerminalContexts.length === 0 &&
       composerPreviewAnnotations.length === 0 &&
       composerReviewComments.length === 0 &&
@@ -3817,6 +3830,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       insertLocalFileFallbackPaths: insertLocalFileFallbackPathsStable,
     });
 
+  const addComposerAttachmentsAndFocus = (files: File[]) => {
+    if (speechInput.freezesEditor) return;
+    const draftKey = attachmentTargetKeyRef.current;
+    // Inserting a chip refocuses the editor after the draft renders. Intake can finish after a
+    // switch to another chat; leave that chat's focus alone.
+    void addComposerAttachments(files).then((inserted) => {
+      const sameDraft = composerMountedRef.current && attachmentTargetKeyRef.current === draftKey;
+      if (!inserted && sameDraft) focusComposer();
+    });
+  };
+
   const onComposerCommandKeyStable = useStableCallback(onComposerCommandKey);
   const isPathQueryActiveStable = useStableCallback(
     () => resolveActiveComposerTrigger().trigger?.kind === "path",
@@ -3847,8 +3871,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     activeThread?.id,
     activeThread?.latestRun,
     () => {
-      insertComposerTextAtEndStable("Continue");
-      focusComposer();
+      // The insert places the caret itself; focusing after it would restore the old prompt.
+      if (!insertComposerTextAtEndStable("Continue", { ensureLeadingBoundary: true }))
+        focusComposer();
     },
     () => setIsComposerModelPickerOpen(true),
   );
@@ -3902,6 +3927,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     target: FolderDropTarget,
     draftKey: string,
   ) => {
+    let insertedAny = false;
     for (const folder of folders) {
       const path = folder.path === null ? null : await resolveBackendPath(folder.path, target);
       // ChatView is reused across threads, so a slow conversion must not land in the next draft.
@@ -3926,8 +3952,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         });
         break;
       }
+      insertedAny = true;
     }
-    focusComposer();
+    // An insert focuses the editor next frame; focusing now would write the old prompt back.
+    if (!insertedAny) focusComposer();
   };
 
   const addFolderPaths = (
@@ -4268,7 +4296,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     const plainText = clipboardData.getData("text/plain");
     const paste = readClipboard(bypassAutoAttachment);
     const pastedContext = Boolean(paste.context?.records.length);
-    const canAttachFiles = !pastedContext && activeThreadId !== null && files.length > 0;
+    // A copied draft brings its pictures and files as records; the clipboard's copies would repeat them.
+    const pastedContextHasFiles = Boolean(
+      paste.context?.records.some((record) => record.kind === "image" || record.kind === "file"),
+    );
+    const canAttachFiles = !pastedContextHasFiles && activeThreadId !== null && files.length > 0;
     const htmlImageContent =
       canAttachFiles && plainText.length > 0
         ? clipboardHtmlImageContent(clipboardData.getData("text/html"))
@@ -4276,6 +4308,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (
       folders.length > 0 ||
       (canAttachFiles &&
+        !pastedContext &&
         shouldHandleComposerAttachmentPaste({
           files,
           plainText,
@@ -4305,12 +4338,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         clipboardData,
         appendAtEnd ? null : readLiveComposerSelection(),
       );
-    if (!pastedContext) {
+    if (!pastedContextHasFiles) {
       const imagesBesideText = imagesToAttachBesidePastedText({
         files,
         plainText,
         bypassAutoAttachment,
-        htmlHasImageAndText: htmlImageContent === "image-and-text",
+        // Text that resolved to chips is the message, not the URL a Copy Image puts beside its <img>.
+        htmlHasImageAndText:
+          htmlImageContent === "image-and-text" ||
+          (pastedContext && htmlImageContent === "only-image"),
       });
       if (imagesBesideText.length > 0) {
         if (appendAtEnd) composerEditorRef.current?.focusAtEnd();
@@ -4604,12 +4640,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         composerEditorRef.current?.focusAt(cursor);
       },
       acceptsNewAttachments: !speechInput.freezesEditor,
-      addDroppedFiles: (files: File[]) => {
-        if (speechInput.freezesEditor) return;
-        void addComposerAttachments(files).then((inserted) => {
-          if (!inserted) focusComposer();
-        });
-      },
+      addDroppedFiles: addComposerAttachmentsAndFocus,
       attachFilesToThread: (threadRef, files, options) => {
         if (!composerBelongsToThread(threadRef)) return null;
         const draftKey = attachmentTargetKeyRef.current;
@@ -5130,8 +5161,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       {showComposerAttachAction && !speechInput.freezesEditor ? (
         <ComposerAttachInput
           ref={composerAttachInputRef}
-          addComposerAttachments={addComposerAttachments}
-          focusComposer={focusComposer}
+          onPickFiles={addComposerAttachmentsAndFocus}
         />
       ) : null}
       <div className="relative">

@@ -2875,6 +2875,87 @@ export const layerWithOptions = (
         (effect) => effect.pipe(Effect.orElseSucceed(() => undefined)),
       );
 
+      // The projection includes native children owned by other app threads;
+      // lock each owner so an attached child stays loaded and later attaches wait.
+      const unloadUnattachedProviderThreads = Effect.fn(
+        "ProviderSessionManager.unloadUnattachedProviderThreads",
+      )(function* (input: {
+        readonly providerSessionId: ProviderSessionId;
+        readonly threadId: ThreadId;
+        readonly runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
+        readonly unloadThread: ProviderAdapter.ProviderAdapterV2SessionRuntime["unloadThread"];
+        readonly providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>;
+        /** Unloading kills background terminals, so a handoff keeps a busy child loaded. */
+        readonly keepWithPendingWork: boolean;
+        readonly stopBackgroundWork: boolean;
+      }) {
+        const { stopBackgroundWork, unloadThread } = input;
+        if (unloadThread === undefined) return;
+        const key = sessionKey(input.providerSessionId);
+        for (const providerThread of input.providerThreads) {
+          if (providerThread.nativeThreadRef === null) continue;
+          const ownerThreadId = providerThread.appThreadId ?? input.threadId;
+          yield* threadAttachment.withLock(
+            threadAttachmentKey({
+              providerSessionId: input.providerSessionId,
+              threadId: ownerThreadId,
+            }),
+            Effect.gen(function* () {
+              const entry = (yield* Ref.get(sessions)).get(key);
+              if (entry?.runtime !== input.runtime || entry.attachedThreadIds.has(ownerThreadId)) {
+                return;
+              }
+              if (
+                input.keepWithPendingWork &&
+                (providerThread.ownerNodeId !== null || ownerThreadId !== input.threadId) &&
+                entry.runtime.hasPendingBackgroundWorkForThread !== undefined &&
+                (yield* entry.runtime
+                  .hasPendingBackgroundWorkForThread(providerThread)
+                  .pipe(Effect.orElseSucceed(() => true)))
+              ) {
+                return;
+              }
+              // Detaching cancels the idle unload, so archive a delivered child here instead.
+              const archive = (yield* delegatedChildArchive(ownerThreadId)) === "ready";
+              // Every parent detach walks every child it ever had; an archived one is done.
+              if (archive && entry.runtime.isThreadArchived?.(providerThread) === true) return;
+              const unload = (archiveThread: boolean) =>
+                unloadThread({
+                  providerThread,
+                  ...(archiveThread ? { archive: true } : {}),
+                  ...(stopBackgroundWork ? { stopBackgroundWork } : {}),
+                }).pipe(
+                  Effect.timeout(
+                    stopBackgroundWork
+                      ? STOP_AND_UNLOAD_THREAD_TIMEOUT_MS
+                      : UNLOAD_THREAD_TIMEOUT_MS,
+                  ),
+                );
+              yield* unload(archive).pipe(
+                Effect.catch((cause) =>
+                  archive
+                    ? Effect.logWarning("orchestration-v2.driver-session.detach-archive-failed", {
+                        providerSessionId: input.providerSessionId,
+                        threadId: ownerThreadId,
+                        providerThreadId: providerThread.id,
+                        cause,
+                      }).pipe(Effect.andThen(unload(false)))
+                    : Effect.fail(cause),
+                ),
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("orchestration-v2.driver-session.detach-unload-failed", {
+                    providerSessionId: input.providerSessionId,
+                    threadId: ownerThreadId,
+                    providerThreadId: providerThread.id,
+                    cause,
+                  }),
+                ),
+              );
+            }),
+          );
+        }
+      });
+
       const unloadIdleThread = Effect.fn("ProviderSessionManager.unloadIdleThread")(
         function* (input: {
           readonly providerSessionId: ProviderSessionId;
@@ -3024,6 +3105,29 @@ export const layerWithOptions = (
               return "unloaded" as const;
             }),
           );
+          // Native subagent threads hold their own MCP servers until unloaded; outside the
+          // lock because each child's owner lock is taken in turn.
+          if (outcome === "unloaded" && input.archiveOnly !== true) {
+            const entry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
+            const projection = yield* Effect.option(
+              projectionStore.getThreadRecords(input.threadId, ["providerThreads"]),
+            );
+            if (entry?.supportsMultipleProviderThreads === true && Option.isSome(projection)) {
+              yield* unloadUnattachedProviderThreads({
+                providerSessionId: input.providerSessionId,
+                threadId: input.threadId,
+                runtime: entry.runtime,
+                unloadThread: entry.exposedRuntime.unloadThread,
+                providerThreads: projection.value.providerThreads.filter(
+                  (providerThread) =>
+                    providerThread.providerSessionId === input.providerSessionId &&
+                    (providerThread.appThreadId ?? input.threadId) !== input.threadId,
+                ),
+                keepWithPendingWork: true,
+                stopBackgroundWork: false,
+              });
+            }
+          }
           if (outcome === "retry") return "retry";
         },
       );
@@ -4792,82 +4896,18 @@ export const layerWithOptions = (
               });
               return;
             }
-            const unloadThread = detached.exposedRuntime.unloadThread;
-            if (detached.supportsMultipleProviderThreads && unloadThread !== undefined) {
-              // The projection includes native children owned by other app threads;
-              // lock each owner so an attached child stays loaded and later attaches wait.
-              for (const providerThread of detachedProviderThreads) {
-                if (providerThread.nativeThreadRef === null || providerThread.id === handoff?.id)
-                  continue;
-                const ownerThreadId = providerThread.appThreadId ?? input.threadId;
-                yield* threadAttachment.withLock(
-                  threadAttachmentKey({
-                    providerSessionId: input.providerSessionId,
-                    threadId: ownerThreadId,
-                  }),
-                  Effect.gen(function* () {
-                    const entry = (yield* Ref.get(sessions)).get(key);
-                    if (
-                      entry?.runtime !== detached.runtime ||
-                      entry.attachedThreadIds.has(ownerThreadId)
-                    ) {
-                      return;
-                    }
-                    if (
-                      handoff !== undefined &&
-                      (providerThread.ownerNodeId !== null || ownerThreadId !== input.threadId) &&
-                      entry.runtime.hasPendingBackgroundWorkForThread !== undefined &&
-                      (yield* entry.runtime
-                        .hasPendingBackgroundWorkForThread(providerThread)
-                        .pipe(Effect.orElseSucceed(() => true)))
-                    ) {
-                      return;
-                    }
-                    // Detaching cancels the idle unload, so archive a delivered child here instead.
-                    const archive = (yield* delegatedChildArchive(ownerThreadId)) === "ready";
-                    // Every parent detach walks every child it ever had; an archived one is done.
-                    if (archive && entry.runtime.isThreadArchived?.(providerThread) === true) {
-                      return;
-                    }
-                    const stopBackgroundWork = input.stopBackgroundWork === true;
-                    const unload = (archiveThread: boolean) =>
-                      unloadThread({
-                        providerThread,
-                        ...(archiveThread ? { archive: true } : {}),
-                        ...(stopBackgroundWork ? { stopBackgroundWork } : {}),
-                      }).pipe(
-                        Effect.timeout(
-                          stopBackgroundWork
-                            ? STOP_AND_UNLOAD_THREAD_TIMEOUT_MS
-                            : UNLOAD_THREAD_TIMEOUT_MS,
-                        ),
-                      );
-                    yield* unload(archive).pipe(
-                      Effect.catch((cause) =>
-                        archive
-                          ? Effect.logWarning(
-                              "orchestration-v2.driver-session.detach-archive-failed",
-                              {
-                                providerSessionId: input.providerSessionId,
-                                threadId: ownerThreadId,
-                                providerThreadId: providerThread.id,
-                                cause,
-                              },
-                            ).pipe(Effect.andThen(unload(false)))
-                          : Effect.fail(cause),
-                      ),
-                      Effect.catchCause((cause) =>
-                        Effect.logWarning("orchestration-v2.driver-session.detach-unload-failed", {
-                          providerSessionId: input.providerSessionId,
-                          threadId: ownerThreadId,
-                          providerThreadId: providerThread.id,
-                          cause,
-                        }),
-                      ),
-                    );
-                  }),
-                );
-              }
+            if (detached.supportsMultipleProviderThreads) {
+              yield* unloadUnattachedProviderThreads({
+                providerSessionId: input.providerSessionId,
+                threadId: input.threadId,
+                runtime: detached.runtime,
+                unloadThread: detached.exposedRuntime.unloadThread,
+                providerThreads: detachedProviderThreads.filter(
+                  (providerThread) => providerThread.id !== handoff?.id,
+                ),
+                keepWithPendingWork: handoff !== undefined,
+                stopBackgroundWork: input.stopBackgroundWork === true,
+              });
             }
             yield* scheduleIdleRelease(input.providerSessionId);
           },

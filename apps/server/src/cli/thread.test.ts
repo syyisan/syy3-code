@@ -1156,6 +1156,17 @@ it("titles from a long first line without splitting an emoji", () => {
   assert.strictEqual(title, `${"a".repeat(78)}…`);
 });
 
+it.each([
+  ["an accented letter", "e\u0301"],
+  ["a Myanmar vowel sign", "\u1000\u102b"],
+  ["a flag", "🇺🇸"],
+  ["a joined emoji", "👨‍👩‍👧"],
+])("titles from a long first line without cutting through %s", (_name, cluster) => {
+  const kept = "a".repeat(80 - cluster.length);
+  const title = titleFromMessage(`${kept}${cluster} and the rest of a long first line`);
+  assert.strictEqual(title, `${kept}…`);
+});
+
 const git = Effect.fn("test.git")(function* (cwd: string, args: ReadonlyArray<string>) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const exitCode = yield* spawner.exitCode(ChildProcess.make("git", args, { cwd }));
@@ -1219,6 +1230,11 @@ it.live("resolves a path inside a git worktree of the project's repository to th
     assert.strictEqual(ambiguous._tag, "ThreadUsageError");
     assert.include(ambiguous.message, "sample (project-sample)");
     assert.include(ambiguous.message, "feature (project-feature)");
+
+    // A moved checkout stays listed as prunable, even once its old path exists again.
+    yield* fileSystem.rename(feature, path.join(root, "moved-feature"));
+    yield* fileSystem.makeDirectory(feature);
+    assert.deepStrictEqual(yield* resolveFrom([sample, featureProject], featureWorktree), sample);
 
     // An inherited relative GIT_DIR resolves against Git's cwd, where no repository is.
     vi.stubEnv("GIT_DIR", ".git");

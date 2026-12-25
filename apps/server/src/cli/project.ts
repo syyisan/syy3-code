@@ -9,8 +9,8 @@ import {
   ProjectId,
 } from "@t3tools/contracts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { normalizeFileMetadataPath } from "@t3tools/shared/path";
 import * as Console from "effect/Console";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -568,7 +568,7 @@ const projectAddCommand = Command.make("add", {
             const name = (path.basename(resolved) || resolved).trim() || "folder";
             return {
               path: resolved,
-              name: name.slice(0, splitsSurrogatePair(name, 128) ? 127 : 128).trim(),
+              name: graphemePrefix(name, 128).trim(),
             };
           })
           .filter(

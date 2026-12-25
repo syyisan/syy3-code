@@ -9,7 +9,7 @@ interface MarkdownAstNode {
 }
 
 export const GITHUB_ALERT_MARKER_PREFIX = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i;
-export const GITHUB_ALERT_MARKER = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\r?\n|$)/i;
+export const GITHUB_ALERT_MARKER = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\r\n|\r|\n|$)/i;
 
 /** Whether the alert marker whose text starts at `offset` is written as is, not escaped. */
 export function githubAlertMarkerWrittenAt(source: string, offset: number | undefined): boolean {
@@ -42,7 +42,7 @@ function readGithubAlert(node: MarkdownAstNode, source: string | undefined): voi
 
   const remainder = text.value.slice(match[0].length);
   // An empty remainder may have next-line sibling content; preserve whether the marker ended its line.
-  const markerEndsItsLine = match[0].endsWith("\n");
+  const markerEndsItsLine = /[\r\n]$/.test(match[0]);
   const followedByBreak = !markerEndsItsLine && paragraph.children?.[1]?.type === "break";
   if (remainder.length > 0) {
     text.value = remainder;

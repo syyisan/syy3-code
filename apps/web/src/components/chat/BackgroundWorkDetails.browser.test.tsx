@@ -78,7 +78,6 @@ it("opens full command details for short labels and keeps pending tasks current"
   ) => (
     <ThreadNow
       attention={[]}
-      syncPhase={null}
       goal={null}
       work={
         backgroundWorkNowItems({
@@ -141,7 +140,6 @@ it("gives a subagent the same status as the background work line", async () => {
   await using screen = await render(
     <ThreadNow
       attention={[]}
-      syncPhase={null}
       goal={null}
       work={
         backgroundWorkNowItems({
@@ -177,7 +175,6 @@ it("offers to open a subagent running in a linked environment", async () => {
   await using screen = await render(
     <ThreadNow
       attention={[]}
-      syncPhase={null}
       goal={null}
       work={
         backgroundWorkNowItems({
@@ -268,7 +265,6 @@ it("gives work only the user can finish its own line, with one Stop in all", asy
           userAction: items.userAction,
           childInput,
         })}
-        syncPhase={null}
         goal={null}
         work={items.background}
       />
@@ -302,7 +298,6 @@ const runningCommandView = (width: number) => (
   <div style={{ width }}>
     <ThreadNow
       attention={[]}
-      syncPhase={null}
       goal={null}
       work={
         backgroundWorkNowItems({
@@ -390,7 +385,6 @@ it("keeps the ticking timer out of the alert that says a task waits on you", asy
     <ThreadNow
       work={null}
       goal={null}
-      syncPhase={null}
       attention={[
         backgroundWorkNowItems({
           environmentId: EnvironmentId.make("test"),

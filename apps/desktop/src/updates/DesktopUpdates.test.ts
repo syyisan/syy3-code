@@ -1877,6 +1877,11 @@ describe("describeUpdateErrorCause", () => {
     const parallel = Cause.combine(Cause.fail(longError), Cause.die(longError));
     assert.isAtMost(DesktopUpdates.describeUpdateErrorCause(parallel).length, 1024);
 
+    assert.equal(
+      DesktopUpdates.describeUpdateErrorCause(`${"x".repeat(510)}🇯🇵 tail`),
+      "x".repeat(510),
+    );
+
     const cyclic = new Error("retry failed");
     cyclic.cause = cyclic;
     assert.include(DesktopUpdates.describeUpdateErrorCause(cyclic), "[truncated cause]");

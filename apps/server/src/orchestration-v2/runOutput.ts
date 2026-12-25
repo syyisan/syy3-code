@@ -1,4 +1,5 @@
 import { parseGoalCommand } from "@t3tools/contracts";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as Effect from "effect/Effect";
 import * as JsonSchema from "effect/JsonSchema";
 import * as Result from "effect/Result";
@@ -127,7 +128,7 @@ export interface OutputRejection {
 /** The rejection as told to whoever wrote the value: the problem, then what in it did not fit. */
 export const rejectionText = (rejection: OutputRejection): string =>
   rejection.cause instanceof Error
-    ? `${rejection.problem}\n${rejection.cause.message.slice(0, 2000)}`
+    ? `${rejection.problem}\n${graphemePrefix(rejection.cause.message, 2000)}`
     : rejection.problem;
 
 /**

@@ -93,6 +93,9 @@ it("does not split a surrogate pair at the truncation boundary", () => {
   assert.equal(failure.message.length, MAX_PROVIDER_FAILURE_MESSAGE_LENGTH - 1);
   assert.equal(failure.message.at(-1), "…");
   assert.notMatch(failure.message.slice(0, -1), /[\uD800-\uDBFF]$/u);
+
+  const prefix = "a".repeat(MAX_PROVIDER_FAILURE_MESSAGE_LENGTH - 3);
+  assert.equal(makeProviderFailure({ message: `${prefix}🇯🇵tail` }).message, `${prefix}…`);
 });
 
 it("does not expose arbitrary cause messages and preserves explicit messages", () => {
@@ -238,6 +241,12 @@ it("keeps unrecognized reasons and provider text out of category messages", () =
       _tag: "CodexAppServerRequestError",
       method: "turn/start",
       message: "goal objective must be at most 4000 characters",
+    },
+    { _tag: "CommandExecutionError", command: "goal", message: "private-goal-output" },
+    {
+      _tag: "CommandExecutionError",
+      command: "review",
+      message: "A goal objective is limited to 4000 characters (got 4001).",
     },
   ]) {
     assert.equal(

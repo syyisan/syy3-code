@@ -1,3 +1,5 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
+
 export function formatDiagnosticsDuration(value: number): string {
   const milliseconds = Math.round(value);
   if (milliseconds < 1_000) return `${milliseconds} ms`;
@@ -24,5 +26,5 @@ export function formatShortProcessName(process: {
   readonly name?: string;
 }): string {
   const name = formatProcessName(process);
-  return name.length > 42 ? `${name.slice(0, 39)}...` : name;
+  return name.length > 42 ? `${graphemePrefix(name, 39)}...` : name;
 }

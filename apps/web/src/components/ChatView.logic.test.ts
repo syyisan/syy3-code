@@ -38,6 +38,8 @@ import {
   recallCheckoutIsRepo,
   rememberCheckoutIsRepo,
   resolveThreadErrorBanner,
+  missingWorkspaceFailure,
+  showsWorkspaceRecovery,
   threadErrorForBanner,
 } from "./ChatView.logic";
 import {
@@ -69,6 +71,8 @@ import {
   TurnItemId,
   type OrchestrationV2ProjectedTurnItem,
   type WorktreeSetupSnapshot,
+  missingWorkspaceMessage,
+  WORKSPACE_MISSING_ERROR_CODE,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -1905,7 +1909,27 @@ describe("deriveThreadPendingBackgroundTasks", () => {
   const projection = (overrides: object) =>
     ({ ...base, ...overrides }) as unknown as ReturnType<typeof makeThreadProjectionFixture>;
 
-  it.each(["queued", "preparing", "running"])(
+  it("uses the server's full background roster when older subagent rows are outside loaded history", () => {
+    const pendingBackgroundTasks = [
+      { taskId: "older-child-1", kind: "subagent" },
+      { taskId: "older-child-2", kind: "subagent" },
+      { taskId: "recent-child", kind: "subagent" },
+      { taskId: "shell-1", kind: "command", awaited: true },
+    ] as const;
+    const detail = projection({
+      runs: [run(3, "completed")],
+      turnItems: [item(3, "subagent", "recent-child", "")],
+    });
+
+    expect(
+      deriveThreadPendingBackgroundTasks(detail, { pendingBackgroundTasks, runtime: null }),
+    ).toEqual(pendingBackgroundTasks);
+    expect(
+      deriveThreadPendingBackgroundTasks(detail, { pendingBackgroundTasks: [], runtime: null }),
+    ).toEqual([]);
+  });
+
+  it.each(["queued", "preparing", "running"] as const)(
     "keeps an earlier run's background shell while a %s follow-up run has a foreground command",
     (followUpStatus) => {
       expect(
@@ -1917,6 +1941,17 @@ describe("deriveThreadPendingBackgroundTasks", () => {
               item(2, "command_execution", "shell-2", "sleep 15"),
             ],
           }),
+          {
+            pendingBackgroundTasks: [],
+            runtime: {
+              status: followUpStatus,
+              activeRunId: followUpStatus === "queued" ? null : RunId.make("run-2"),
+              providerInstanceId: base.thread.providerInstanceId,
+              providerName: null,
+              lastError: null,
+              updatedAt: now,
+            },
+          },
         ),
       ).toEqual([{ taskId: "shell-1", description: "sleep 600", kind: "command" }]);
     },
@@ -2140,6 +2175,54 @@ describe("resolveThreadErrorBanner", () => {
     },
   ])("$name", ({ input, expected }) => {
     expect(resolveThreadErrorBanner(input)).toEqual(expected);
+  });
+});
+
+describe("missingWorkspaceFailure", () => {
+  const worktree = "/worktrees/app/feature";
+  const refusal = `Could not recreate the worktree for branch 'feature' at ${worktree}. Branch 'feature' is checked out in the worktree at "/other".`;
+  const base = {
+    workspacePath: worktree,
+    worktreePath: worktree,
+    lastError: refusal,
+    lastErrorCode: WORKSPACE_MISSING_ERROR_CODE,
+  };
+
+  it("keeps why a worktree could not be recreated", () => {
+    expect(missingWorkspaceFailure(base)).toEqual({ path: worktree, reason: refusal });
+  });
+
+  it("has no reason for a folder the provider found missing", () => {
+    expect(
+      missingWorkspaceFailure({ ...base, lastError: missingWorkspaceMessage(worktree) }),
+    ).toEqual({ path: worktree, reason: null });
+  });
+
+  it.each([
+    { name: "another error", input: { ...base, lastErrorCode: null } },
+    {
+      name: "a folder the thread left",
+      input: { ...base, lastError: missingWorkspaceMessage("/worktrees/app/old") },
+    },
+    {
+      name: "a worktree the thread left for its project's folder",
+      input: { ...base, workspacePath: "/project", worktreePath: null },
+    },
+  ])("ignores $name", ({ input }) => {
+    expect(missingWorkspaceFailure(input)).toBeNull();
+  });
+
+  it("shows the card of a failed worktree only once the folder is known to be missing", () => {
+    const failed = { reason: refusal };
+    expect(showsWorkspaceRecovery(failed, { error: null, entries: undefined })).toBe(false);
+    expect(showsWorkspaceRecovery(failed, { error: null, entries: [] })).toBe(true);
+    expect(showsWorkspaceRecovery(failed, { error: null, entries: [{ kind: "directory" }] })).toBe(
+      false,
+    );
+    expect(showsWorkspaceRecovery(failed, { error: "No access", entries: undefined })).toBe(false);
+    expect(showsWorkspaceRecovery({ reason: null }, { error: null, entries: undefined })).toBe(
+      true,
+    );
   });
 });
 

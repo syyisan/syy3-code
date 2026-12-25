@@ -677,6 +677,41 @@ describe("UsageService", () => {
     }),
   );
 
+  it.effect("counts a transcript replaced by a grown copy once, also after a restart", () =>
+    Effect.gen(function* () {
+      const { home, transcript, settings } = yield* setup;
+      // No request or message ids, so a repeated line cannot be deduplicated away.
+      const line = (outputTokens: number) =>
+        encodeUnknownJsonString({
+          type: "assistant",
+          timestamp: "2026-08-01T10:00:00Z",
+          sessionId: "session-1",
+          message: {
+            model: "claude-fable-5",
+            usage: { input_tokens: 10, output_tokens: outputTokens },
+          },
+        }) + "\n";
+      yield* Effect.promise(() => NodeFSP.writeFile(transcript, line(500) + line(700)));
+      yield* Effect.gen(function* () {
+        const service = yield* UsageService.make;
+        assert.strictEqual(totalOutputTokens(yield* service.readSummary(WINDOW)), 1200);
+        yield* replaceFile(transcript, line(900) + line(700) + line(11));
+        assert.strictEqual(totalOutputTokens(yield* service.readSummary(WINDOW)), 1611);
+        yield* service.awaitPersisted;
+
+        yield* replaceFile(transcript, line(100) + line(700) + line(11) + line(13));
+        const restarted = yield* UsageService.make;
+        assert.strictEqual(totalOutputTokens(yield* restarted.readSummary(WINDOW)), 824);
+        yield* Effect.promise(() => NodeFSP.appendFile(transcript, line(17)));
+        assert.strictEqual(totalOutputTokens(yield* restarted.readSummary(WINDOW)), 841);
+        yield* restarted.awaitPersisted;
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(layerService({ prefix: "usage-replaced-transcript", home, settings })),
+      );
+    }),
+  );
+
   it.effect("keeps the first host identity across recreation and explicit override removal", () =>
     Effect.gen(function* () {
       const { transcript, settings, home } = yield* setup;
@@ -2629,6 +2664,55 @@ describe("UsageService", () => {
     }),
   );
 
+  it.effect("keeps Antigravity history from a removed instance's T3-managed profile", () =>
+    Effect.gen(function* () {
+      const { settings, home } = yield* setup;
+      const prefix = "usage-service-antigravity-removed-profile-test";
+      const stateDir = NodePath.join(home, prefix, "userdata");
+      const conversations = NodePath.join(
+        stateDir,
+        "providers",
+        "antigravity",
+        // sha256("antigravity-2"), a profile whose instance is no longer in providerInstances.
+        "97f81140feefaccf1e7435718682af520bf6d1a03bfba6ea2eed5c2cabf8be73",
+        "antigravity-acp",
+        "conversations",
+      );
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(conversations, { recursive: true });
+        const db = new NodeSqlite.DatabaseSync(NodePath.join(conversations, "profile.db"));
+        try {
+          db.exec("CREATE TABLE steps (idx INTEGER, metadata BLOB)");
+          // Step protobuf: 100 input tokens, 7 output tokens, and 2026-08-01T10:00Z.
+          const metadata = new Uint8Array([
+            0x4a,
+            4,
+            0x10,
+            100,
+            0x18,
+            7,
+            ...Buffer.from("420608a087b7d306", "hex"),
+          ]);
+          db.prepare("INSERT INTO steps VALUES (?, ?)").run(0, metadata);
+        } finally {
+          db.close();
+        }
+      });
+      yield* Effect.gen(function* () {
+        assert.notProperty(settings.providerInstances, "antigravity-2");
+        const service = yield* UsageService.make;
+        const summary = yield* service.readSummary(WINDOW);
+        const root = yield* Effect.promise(() => NodeFSP.realpath(conversations));
+        assert.strictEqual(
+          summary.buckets
+            .filter((bucket) => bucket.provider === "antigravity" && bucket.sourcePath === root)
+            .reduce((sum, bucket) => sum + bucket.totals.outputTokens, 0),
+          7,
+        );
+      }).pipe(Effect.provide(layerService({ prefix, home, settings })));
+    }),
+  );
+
   it.effect("reads configured and disabled accounts once across shared and aliased homes", () =>
     Effect.gen(function* () {
       const { transcript, settings, home } = yield* setup;
@@ -3551,7 +3635,7 @@ describe("UsageService", () => {
             60 + 20 * (version === 4 ? 1 : 2),
           );
           yield* upgraded.awaitPersisted;
-          assert.strictEqual(SCAN_CACHE_FILE_NAME, "usage-scan-cache-v17.json");
+          assert.strictEqual(SCAN_CACHE_FILE_NAME, "usage-scan-cache-v18.json");
           assert.deepStrictEqual(
             (yield* Effect.promise(() => NodeFSP.readdir(stateDir)))
               .filter((name) => name.startsWith("usage-scan-cache"))

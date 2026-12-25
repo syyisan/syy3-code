@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { scriptPunctuationAfterAscii } from "@t3tools/shared/markdownLinks";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 
@@ -36,8 +37,8 @@ export const resolveThreadTitleLinks = Effect.fn("resolveThreadTitleLinks")(func
       lookup.pipe(
         Effect.flatMap((subject) =>
           encodeSubject({
-            title: subject.title.slice(0, 300),
-            body: subject.body?.slice(0, 1_200) ?? "",
+            title: graphemePrefix(subject.title, 300),
+            body: graphemePrefix(subject.body ?? "", 1_200),
           }),
         ),
         Effect.map((summary) => `${url}\n${summary}`),

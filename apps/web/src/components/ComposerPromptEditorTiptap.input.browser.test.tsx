@@ -25,7 +25,7 @@ import {
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import type { Editor } from "@tiptap/core";
 import { closeHistory, redoDepth, undoDepth } from "@tiptap/pm/history";
-import { NodeSelection, TextSelection } from "@tiptap/pm/state";
+import { AllSelection, NodeSelection, TextSelection } from "@tiptap/pm/state";
 import { createElement, createRef, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { OwnerWindowContext } from "~/lib/ownerWindow";
@@ -606,15 +606,74 @@ it.each([false, true])(
   },
 );
 
-it("lets composition replace selected text without surrounding it", async () => {
-  await using screen = await mountEditor("word");
+it.each([
+  { richText: false, prefix: "", key: "a" },
+  { richText: true, prefix: "---\n**bold** ", key: "Process" },
+])(
+  "selects the whole draft on the first composing Cmd+A (rich text: $richText)",
+  async ({ richText, prefix, key: selectKey }) => {
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    await using screen = await mountEditor(prefix, richText);
+    const { editor } = screen;
+    const { dom } = editor.view;
+    using _timers = fakeTimers();
+    const chord = { code: "KeyA", metaKey: true, keyCode: 229, isComposing: true };
+    const compose = async (data: string, key: string, release = false) => {
+      await act(async () => {
+        editor.view.focus();
+        dom.dispatchEvent(new CompositionEvent("compositionstart"));
+        const text = document.createTextNode(data);
+        dom.querySelector("p")!.append(text);
+        window.getSelection()?.collapse(text, data.length);
+      });
+      await act(async () => {
+        const init = key === "Enter" ? { ...chord, code: "Enter", metaKey: false } : chord;
+        const press = new KeyboardEvent("keydown", { ...init, key, cancelable: true });
+        expect(dom.dispatchEvent(press)).toBe(true);
+        if (release) dom.dispatchEvent(new KeyboardEvent("keyup", { key }));
+        // Blink CommitText dispatches compositionupdate before compositionend.
+        dom.dispatchEvent(new CompositionEvent("compositionupdate", { data }));
+        dom.dispatchEvent(new CompositionEvent("compositionend", { data }));
+      });
+    };
+    await compose("가", "q"); // Cmd+Q on AZERTY
+    expect(editor.state.selection.empty).toBe(true);
+    await compose("나", selectKey, true);
+    expect(editor.state.selection.empty).toBe(true);
+    await compose("다", selectKey);
+    expect(serializeEditorDoc(editor.state.doc).value).toBe(`${prefix}가나다`);
+    expect(editor.state.selection).toBeInstanceOf(AllSelection);
+    await act(async () => {
+      vi.runOnlyPendingTimers();
+    });
+    expect(editor.state.selection).toBeInstanceOf(AllSelection);
+    await userEvent.keyboard("{Backspace}");
+    expect(serializeEditorDoc(editor.state.doc).value).toBe("");
+
+    // Committed by another key, the text stays unselected, also for keys pressed right after.
+    await compose("日本", "Enter");
+    expect(editor.state.selection.empty).toBe(true);
+    await act(async () => {
+      vi.runOnlyPendingTimers();
+    });
+    await userEvent.keyboard("{Backspace}");
+    expect(serializeEditorDoc(editor.state.doc).value).toBe("日");
+  },
+);
+
+it.each([
+  { richText: true, composing: true, text: '"', expected: '"' },
+  { richText: true, composing: false, text: "*", expected: "*word*" },
+  { richText: false, composing: false, text: "*", expected: "*" },
+])("replaces or surrounds selected text: %j", async ({ richText, composing, text, expected }) => {
+  await using screen = await mountEditor("word", richText);
   const { editor } = screen;
   await act(async () => {
     editor.commands.setTextSelection({ from: 1, to: 5 });
-    editor.view.dom.dispatchEvent(new CompositionEvent("compositionstart"));
-    typeText(editor, 1, 5, '"');
+    if (composing) editor.view.dom.dispatchEvent(new CompositionEvent("compositionstart"));
+    typeText(editor, 1, 5, text);
   });
-  expect(serializeEditorDoc(editor.state.doc).value).toBe('"');
+  await vi.waitFor(() => expect(serializeEditorDoc(editor.state.doc).value).toBe(expected));
 });
 
 // CDP drives Chrome's own IME path, which skips deleting a range bounded by an uneditable chip.
@@ -2269,4 +2328,56 @@ it("syncs the code block language picker with the composer editable state", asyn
   await screen.rerender(ui(true));
   await python.click();
   expect(editor.state.doc.firstChild?.attrs.language).toBe("ts");
+});
+
+it.each([
+  {
+    label: "inside inline code as plain text",
+    value: "`sumBy` after",
+    caret: "su".length,
+    pasted: "`suGuidemBy` after",
+  },
+  {
+    label: "as a link in italic text that also holds inline code",
+    value: "*`a` bold* after",
+    caret: "a bo".length,
+    pasted: "*`a` bo[Guide](https://example.com/guide)ld* after",
+  },
+])("pastes a linked word $label", async ({ value, caret, pasted }) => {
+  await using screen = await mountEditor(value);
+  const { editor } = screen;
+  await act(async () => {
+    editor.commands.setTextSelection(caret + 1);
+  });
+  await act(async () => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "Guide");
+    clipboardData.setData("text/html", '<a href="https://example.com/guide">Guide</a>');
+    editor.view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+  });
+  await act(async () => {
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(pasted);
+});
+
+it.each([
+  { value: "`see #4 more`", suppressed: true },
+  { value: "see #4 more", suppressed: false },
+  { value: "`see` #4 more", suppressed: false },
+])("suppresses triggers typed inside inline code in $value", async ({ value, suppressed }) => {
+  const onChange = vi.fn<ComposerPromptEditorProps["onChange"]>();
+  await using screen = await mountEditor(value, true, [], onChange);
+  const { editor } = screen;
+  await act(async () => {
+    let caret = -1;
+    editor.state.doc.descendants((node, pos) => {
+      const index = node.isText ? (node.text ?? "").indexOf("#4") : -1;
+      if (index >= 0) caret = pos + index + 2;
+    });
+    editor.commands.setTextSelection(caret);
+    typeText(editor, caret, caret, "2");
+  });
+  expect(onChange.mock.lastCall?.[0]).toBe(value.replace("#4", "#42"));
+  expect(onChange.mock.lastCall?.[3]).toBe(suppressed);
 });

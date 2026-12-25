@@ -270,6 +270,7 @@ export function createPreviewStreamClient(
     socket = ws;
     let opened = false;
     let unavailable: string | null = null;
+    let hostSetup: PreviewStreamHostSetup | null = null;
     ws.addEventListener("open", () => {
       if (socket !== ws) return;
       opened = true;
@@ -318,6 +319,8 @@ export function createPreviewStreamClient(
         frameCapSupported = true;
       } else if (type === "unavailable" && typeof reason === "string") {
         unavailable = reason;
+      } else if (type === "hostSetup") {
+        hostSetup = decodeHostSetup(event.data);
       } else if (
         type === "fileChooser" &&
         typeof id === "string" &&
@@ -402,7 +405,7 @@ export function createPreviewStreamClient(
       }
       if (event.code === PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE) {
         stopped = true;
-        events.onHostSetup?.(decodeHostSetup(event.reason));
+        events.onHostSetup?.(hostSetup ?? decodeHostSetup(event.reason));
         return;
       }
       if (event.code === PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE) {

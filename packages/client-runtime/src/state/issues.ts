@@ -1,4 +1,5 @@
 import {
+  ISSUE_SUMMARY_BATCH_LIMIT,
   IssueListResult,
   WS_METHODS,
   type EnvironmentId,
@@ -13,12 +14,16 @@ import {
   type IssueRef,
   type IssueScopeRef,
   type IssueState,
+  type IssueSummary,
   type ThreadIssueLink,
 } from "@t3tools/contracts";
+import * as Arr from "effect/Array";
 import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
+import * as Request from "effect/Request";
+import * as RequestResolver from "effect/RequestResolver";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import {
@@ -34,7 +39,21 @@ import { createLinkedThreadRefreshesAtomFamily } from "./pullRequests.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
-import { request } from "../rpc/client.ts";
+import { currentSession, request, requestInSession } from "../rpc/client.ts";
+import type { RpcSession } from "../rpc/session.ts";
+
+type IssueTarget = { readonly environmentId: EnvironmentId; readonly input: IssueRef };
+
+class IssueSummaryRequest extends Request.Class<
+  {
+    ref: IssueRef;
+    session: RpcSession;
+    supervisor: EnvironmentSupervisor.EnvironmentSupervisor["Service"];
+  },
+  IssueSummary | null,
+  | Effect.Error<RpcSession["initialConfig"]>
+  | Effect.Error<ReturnType<typeof requestInSession<typeof WS_METHODS.issuesSummaries>>>
+> {}
 
 const savedList = persistQuery(IssueListResult);
 
@@ -174,6 +193,8 @@ export function createIssueCommentPager<E>(
 
 const SIDEBAR_PENDING_DETAILS = 4;
 
+type LinkedIssueMode = "summary" | "detail";
+
 type IssueListRefreshMode = "manual" | "background";
 
 /**
@@ -190,10 +211,125 @@ export function createIssueEnvironmentAtoms<R, E>(
     mode: "serial",
     key: ({ environmentId }: { readonly environmentId: string }) => environmentId,
   } as const;
-  const detail = createEnvironmentRpcQueryAtomFamily(runtime, {
-    label: "environment-data:issues:detail",
-    tag: WS_METHODS.issuesDetail,
+  // Links in different threads can mount in separate renders. Only share a read inside
+  // one live session and project binding, even when two projects have the same issue keys.
+  const resolver = RequestResolver.makeWith<IssueSummaryRequest>({
+    batchKey: ({ request }) => request.session,
+    delay: Effect.sleep("10 millis"),
+    collectWhile: () => true,
+    runAll: Effect.fnUntraced(function* (entries) {
+      const { session, supervisor } = entries[0].request;
+      // Mounted badges can reconnect before the sidebar sees the replacement server's config.
+      const config = yield* Effect.exit(session.initialConfig);
+      if (
+        Exit.isFailure(config) ||
+        config.value.environment.capabilities.gitLabIssueSummaries !== true
+      ) {
+        const unavailable = Exit.map(config, () => null);
+        for (const entry of entries) entry.completeUnsafe(unavailable);
+        return;
+      }
+      const groups = Arr.groupBy(entries, ({ request: { ref } }) =>
+        JSON.stringify([ref.projectId, ref.tracker, ref.host, ref.scope]),
+      );
+      yield* Effect.forEach(
+        Object.values(groups).flatMap((group) => Arr.chunksOf(group, ISSUE_SUMMARY_BATCH_LIMIT)),
+        Effect.fnUntraced(function* (batch) {
+          const { key: _key, ...scope } = batch[0].request.ref;
+          const result = yield* requestInSession(session, WS_METHODS.issuesSummaries, {
+            ...scope,
+            keys: [...new Set(batch.map(({ request }) => request.ref.key))],
+          }).pipe(
+            Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+            Effect.map((items) => new Map(items.map((item) => [item.key, item]))),
+            Effect.exit,
+          );
+          for (const entry of batch) {
+            entry.completeUnsafe(
+              Exit.map(result, (items) => items.get(entry.request.ref.key) ?? null),
+            );
+          }
+        }),
+        { concurrency: 2, discard: true },
+      );
+    }),
+  });
+  const summary = createEnvironmentQueryAtomFamily(runtime, {
+    label: "environment-data:issues:summary",
     staleTimeMs: 30_000,
+    execute: Effect.fnUntraced(function* (ref: IssueRef) {
+      const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+      const session = yield* currentSession();
+      return yield* Effect.request(new IssueSummaryRequest({ ref, session, supervisor }), resolver);
+    }),
+  });
+  // Atoms owed an explicit refresh: their next read asks the server to skip what it shares.
+  const pendingRefreshes = new WeakMap<
+    AtomRegistry.AtomRegistry,
+    WeakMap<Atom.Atom<unknown>, symbol>
+  >();
+  const owe = (registry: AtomRegistry.AtomRegistry, atom: Atom.Atom<unknown>) => {
+    let pending = pendingRefreshes.get(registry);
+    if (pending === undefined) {
+      pending = new WeakMap();
+      pendingRefreshes.set(registry, pending);
+    }
+    pending.set(atom, Symbol());
+  };
+  const readOwing = Effect.fn("IssueEnvironment.readOwing")(function* <A, E, R>(
+    atom: Atom.Atom<unknown>,
+    read: (refresh: boolean) => Effect.Effect<A, E, R>,
+  ) {
+    const pending = pendingRefreshes.get(yield* AtomRegistry.AtomRegistry);
+    const intent = pending?.get(atom);
+    if (pending === undefined || intent === undefined) return yield* read(false);
+    return yield* read(true).pipe(
+      // Invalidation interrupts the read; its replacement still owes the explicit refresh.
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          if (!Exit.hasInterrupts(exit) && pending.get(atom) === intent) pending.delete(atom);
+        }),
+      ),
+    );
+  });
+  type DetailRequest = ReturnType<typeof request<typeof WS_METHODS.issuesDetail>>;
+  const detail = createEnvironmentQueryAtomFamily(runtime, {
+    label: "environment-data:issues:detail",
+    onAnswer: (target: IssueTarget, issue: IssueDetail, registry) =>
+      Effect.sync(() => {
+        if (target.input.tracker !== "gitlab") return;
+        // Refresh an existing badge when the panel sees a change. A detail read alone
+        // must not start a summary request (including on older environments).
+        const linked = summary({
+          environmentId: target.environmentId,
+          input: detailRef(target.input),
+        });
+        const cache = linked.initialValueTarget ?? linked;
+        if (!registry.getNodes().has(cache)) return;
+        const current = AsyncResult.getOrElse(registry.get(cache), () => null);
+        if (
+          current?.updatedAt !== issue.updatedAt ||
+          current.state.category !== issue.state.category ||
+          current.commentCount !== issue.commentCount
+        ) {
+          registry.refresh(linked);
+        }
+      }),
+    staleTimeMs: 30_000,
+    execute: Effect.fnUntraced(function* (
+      input: IssueRef,
+    ): Effect.fn.Return<
+      IssueDetail,
+      Effect.Error<DetailRequest>,
+      Effect.Services<DetailRequest> | AtomRegistry.AtomRegistry
+    > {
+      const {
+        target: { environmentId },
+      } = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+      return yield* readOwing(detail({ environmentId, input }), (refresh) =>
+        request(WS_METHODS.issuesDetail, refresh ? { ...input, refresh } : input),
+      );
+    }),
   });
   const detailRef = ({ projectId, tracker, host, scope, key }: IssueRef): IssueRef => ({
     projectId,
@@ -202,24 +338,32 @@ export function createIssueEnvironmentAtoms<R, E>(
     scope,
     key,
   });
+  const queryForLink = (input: IssueRef, mode: LinkedIssueMode) =>
+    mode === "summary" && input.tracker === "gitlab" ? summary : detail;
+
   const sidebarStates = Atom.family((key: string) => {
-    const [environmentId, refs] = JSON.parse(key) as [EnvironmentId, IssueRef[]];
-    const queries: Array<ReturnType<typeof detail>> = [];
+    const [environmentId, refs, mode] = JSON.parse(key) as [
+      EnvironmentId,
+      IssueRef[],
+      LinkedIssueMode,
+    ];
+    const queries: Array<ReturnType<typeof summary | typeof detail>> = [];
     return Atom.make((get): IssueState | null => {
       let pending = 0;
       let missing = false;
       let first: IssueState | undefined;
       let incomplete: IssueState | undefined;
       // The first open link decides the badge. Stay subscribed through it so closing
-      // it resumes the scan.
+      // it resumes the scan. Only full details need a window: summaries already batch.
       for (const [index, ref] of refs.entries()) {
-        queries[index] ??= detail({ environmentId, input: ref }, "sidebar");
+        const query = queryForLink(ref, mode);
+        queries[index] ??= query({ environmentId, input: ref }, "sidebar");
         const result = get(queries[index]);
         const state = selectEnvironmentQueryData(result)?.state;
         if (state?.category === "open") return state;
         if (state === undefined) {
           missing = true;
-          if (AsyncResult.isInitial(result)) {
+          if (query === detail && AsyncResult.isInitial(result)) {
             pending++;
             if (pending === SIDEBAR_PENDING_DETAILS) return null;
           }
@@ -232,14 +376,15 @@ export function createIssueEnvironmentAtoms<R, E>(
     });
   });
   const refreshDetail = (
-    { environmentId, input }: { readonly environmentId: EnvironmentId; readonly input: IssueRef },
+    { environmentId, input }: IssueTarget,
     registry: AtomRegistry.AtomRegistry,
-  ) => Effect.sync(() => registry.refresh(detail({ environmentId, input: detailRef(input) })));
+  ) =>
+    Effect.sync(() => {
+      const target = { environmentId, input: detailRef(input) };
+      registry.refresh(detail(target));
+      if (input.tracker === "gitlab") registry.refresh(summary(target));
+    });
   const linkedThreadSignals = createLinkedThreadRefreshesAtomFamily(runtime);
-  const pendingListRefreshes = new WeakMap<
-    AtomRegistry.AtomRegistry,
-    WeakMap<Atom.Atom<unknown>, symbol>
-  >();
   type ListRequest = ReturnType<typeof request<typeof WS_METHODS.issuesList>>;
   const list = createEnvironmentQueryAtomFamily(runtime, {
     label: "environment-data:issues:list",
@@ -252,22 +397,11 @@ export function createIssueEnvironmentAtoms<R, E>(
       Effect.Error<ListRequest>,
       Effect.Services<ListRequest> | AtomRegistry.AtomRegistry
     > {
-      const registry = yield* AtomRegistry.AtomRegistry;
       const {
         target: { environmentId },
       } = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-      const pending = pendingListRefreshes.get(registry);
-      if (pending === undefined) return yield* request(WS_METHODS.issuesList, input);
-      const atom = list({ environmentId, input });
-      const intent = pending.get(atom);
-      if (intent === undefined) return yield* request(WS_METHODS.issuesList, input);
-      return yield* request(WS_METHODS.issuesList, { ...input, refresh: true }).pipe(
-        // Invalidation interrupts the read; its replacement still owes the explicit refresh.
-        Effect.onExit((exit) =>
-          Effect.sync(() => {
-            if (!Exit.hasInterrupts(exit) && pending.get(atom) === intent) pending.delete(atom);
-          }),
-        ),
+      return yield* readOwing(list({ environmentId, input }), (refresh) =>
+        request(WS_METHODS.issuesList, refresh ? { ...input, refresh } : input),
       );
     }),
   });
@@ -286,14 +420,7 @@ export function createIssueEnvironmentAtoms<R, E>(
       mode: IssueListRefreshMode,
     ) {
       const atom = list(target);
-      if (mode === "manual") {
-        let pending = pendingListRefreshes.get(registry);
-        if (pending === undefined) {
-          pending = new WeakMap();
-          pendingListRefreshes.set(registry, pending);
-        }
-        pending.set(atom, Symbol());
-      }
+      if (mode === "manual") owe(registry, atom);
       registry.refresh(atom);
     },
     /**
@@ -309,11 +436,21 @@ export function createIssueEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input]),
       },
     }),
+    summary,
     detail,
-    linked: (environmentId: EnvironmentId, link: ThreadIssueLink, mountScope?: string) =>
-      detail({ environmentId, input: detailRef(link) }, mountScope),
-    sidebarState: (environmentId: EnvironmentId, links: ReadonlyArray<ThreadIssueLink>) =>
-      sidebarStates(JSON.stringify([environmentId, links.map(detailRef)])),
+    linked: (
+      environmentId: EnvironmentId,
+      link: ThreadIssueLink,
+      mode: LinkedIssueMode,
+      mountScope?: string,
+    ) => queryForLink(link, mode)({ environmentId, input: detailRef(link) }, mountScope),
+    sidebarState: (
+      environmentId: EnvironmentId,
+      links: ReadonlyArray<ThreadIssueLink>,
+      mode: LinkedIssueMode,
+    ) => sidebarStates(JSON.stringify([environmentId, links.map(detailRef), mode])),
+    /** Marks a detail atom so its next read skips the server's shared copy of the issue. */
+    oweDetailRefresh: owe,
     /** Older comments past the cursor the detail handed over; the panel prepends what arrives. */
     comments: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:issues:comments",

@@ -18,6 +18,8 @@ import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { APP_BASE_NAME } from "~/branding";
+import { toastManager } from "~/components/ui/toast";
 import "~/index.css";
 import { act, render } from "../../../test/render";
 import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
@@ -323,6 +325,32 @@ describe("EnvironmentProviderSettings routing", () => {
         instance: { driver: ProviderDriverKind.make("codex"), enabled: false, displayName: "Work" },
       },
       {},
+    );
+  });
+
+  it("says so when an older server saves an instance without a field it does not know", async () => {
+    await setup();
+    const driver = ProviderDriverKind.make("codex");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: { [customId]: { driver, displayName: "Work", inference: "local" } },
+    };
+    state.mutateProviderInstance.mockResolvedValue(
+      AsyncResult.success({
+        providerInstances: { [customId]: { driver, displayName: "Work", enabled: false } },
+      }),
+    );
+    using addToast = vi.spyOn(toastManager, "add").mockReturnValue("");
+    await using _screen = await render(panel());
+    await userEvent.click(page.getByRole("switch", { name: "Enable Work" }).first());
+
+    await vi.waitFor(() =>
+      expect(addToast).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          type: "error",
+          description: `This environment does not support this setting. Update ${APP_BASE_NAME} on it.`,
+        }),
+      ),
     );
   });
 

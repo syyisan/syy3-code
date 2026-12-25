@@ -194,6 +194,26 @@ describe("preview stream host setup", () => {
       command: "sudo ~/.syy3code/bin/syy3code browser setup",
     });
   });
+
+  it("shows the full setup command sent ahead of the bounded close reason", () => {
+    const onHostSetup = vi.fn();
+    createPreviewStreamClient(target, {
+      onFrame: vi.fn(),
+      onViewport: vi.fn(),
+      onConnectedChange: vi.fn(),
+      onUnauthorized: vi.fn(),
+      onHostSetup,
+    });
+    const command = "sudo /opt/syy3code/bin/syy3code browser setup --base-dir /srv/a-long-home/.t3";
+    FakeSocket.current.message(JSON.stringify({ type: "hostSetup", need: "libraries", command }));
+    FakeSocket.current.dispatchEvent(
+      Object.assign(new Event("close"), {
+        code: PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE,
+        reason: JSON.stringify({ need: "libraries", command: "sudo syy3code browser setup" }),
+      }),
+    );
+    expect(onHostSetup).toHaveBeenCalledExactlyOnceWith({ need: "libraries", command });
+  });
 });
 
 describe("preview stream downloads", () => {

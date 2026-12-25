@@ -17,6 +17,7 @@ import {
 import { buildFileLinkParentSuffixByPath, fileLinkLabel } from "./fileLinks.ts";
 import {
   classifyMarkdownImageSource,
+  encodeMarkdownLinkBoundaryWhitespace,
   isMarkdownFileLinkLabel,
   extractMarkdownLinkHrefs,
   extractInlineCodeSpans,
@@ -208,7 +209,7 @@ function markdownThreadFindText(
     ...resolvedPaths(
       extractMarkdownLinkHrefs(
         renderCodexInlineDirectivesAsMarkdown(markdown, { gfm: markdown.includes("[^") }),
-      ).map(decodeMarkdownLinkEscapes),
+      ).map((href) => encodeMarkdownLinkBoundaryWhitespace(decodeMarkdownLinkEscapes(href), true)),
     ),
     // Inline `C:\x` that chat keeps as code is not a chip, so it takes no part in naming.
     ...resolvedPaths(
@@ -410,7 +411,8 @@ export function searchableMessageSegments(
     });
   }
   if (message.role !== "assistant") return null;
-  const text = message.text || (message.streaming ? "" : "(empty response)");
+  const text =
+    !message.streaming && message.text.trim().length === 0 ? "(empty response)" : message.text;
   return markdownThreadFindText(blankCodexQuestionFences(text), {
     cwd,
     skills,

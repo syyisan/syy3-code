@@ -1,6 +1,6 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { T, Var, msg, useGT, useMessages } from "gt-react";
 import { textDirection } from "~/textDirection";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import ChatMarkdown from "../ChatMarkdown";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { AgentElapsed } from "./AgentElapsed";
@@ -585,12 +585,7 @@ function SubagentTimelineLink(props: {
               <span className="block truncate">
                 <ChatMarkdown
                   inline
-                  text={rawDetail.slice(
-                    0,
-                    splitsSurrogatePair(rawDetail, SUBAGENT_PREVIEW_SOURCE_LIMIT)
-                      ? SUBAGENT_PREVIEW_SOURCE_LIMIT - 1
-                      : SUBAGENT_PREVIEW_SOURCE_LIMIT,
-                  )}
+                  text={graphemePrefix(rawDetail, SUBAGENT_PREVIEW_SOURCE_LIMIT)}
                   cwd={undefined}
                   parseRawHtml={false}
                   extensions={{ preview: { fallback: detail, maxLength: 2_048, html: "text" } }}

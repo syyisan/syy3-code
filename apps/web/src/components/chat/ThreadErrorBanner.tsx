@@ -1,4 +1,4 @@
-import type { OrchestrationV2ProviderFailureClass } from "@t3tools/contracts";
+import { isWorktreePlaceTaken, type OrchestrationV2ProviderFailureClass } from "@t3tools/contracts";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_ADMIN_REQUEST,
@@ -118,7 +118,14 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
               ) : null}
             </div>
           ) : (
-            <ExpandableText text={error} collapsedText={getThreadErrorBannerMessage(error)} />
+            <>
+              <ExpandableText text={error} collapsedText={getThreadErrorBannerMessage(error)} />
+              {isWorktreePlaceTaken(error) ? (
+                <p>
+                  <T>Move the files there to another location, then send a message to try again.</T>
+                </p>
+              ) : null}
+            </>
           )}
         </AlertDescription>
         {(chatGptLimit || onDismiss) && (

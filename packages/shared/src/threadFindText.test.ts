@@ -151,6 +151,12 @@ it("searches displayed prose and file-chip labels without hidden paths", () => {
     "main.ts · L3:C2",
   ]);
   expect(assistantSegments("[label](src/main.ts#L3C2)")).toEqual(["label"]);
+  expect(
+    assistantSegments(
+      "[![a](https://example.com/a.png)](src/index.ts) [![b](https://example.com/b.png)](lib/index.ts)",
+      "/workspace/repo",
+    ),
+  ).toEqual(["index.ts · repo/src index.ts · repo/lib"]);
   for (const text of [
     "[page.tsx](/repo/app/(a)/page.tsx) and [page.tsx](/repo/app/(b)/page.tsx)",
     String.raw`[page.tsx](/repo/app/\(a\)/page.tsx) and [page.tsx](/repo/app/\(b\)/page.tsx)`,
@@ -193,6 +199,23 @@ it("searches displayed prose and file-chip labels without hidden paths", () => {
       "/repo",
     ),
   ).toEqual(["page.tsx · repo/a<b &c and page.tsx · repo/d<e &f"]);
+});
+
+// A descriptive label shows alone, so an image label brings out the chip text.
+it("indexes the folders of angle-bracket file links that end in a literal space", () => {
+  const image = "![a](https://example.com/a.png)";
+  const encoded = assistantSegments(
+    `[${image}](/tmp/one/a.ts%20) and [${image}](/tmp/two/a.ts%20) here`,
+  );
+  expect(encoded).toEqual(["a.ts  · tmp/one and a.ts  · tmp/two here"]);
+  expect(
+    assistantSegments(`[${image}](</tmp/one/a.ts >) and [${image}](</tmp/two/a.ts >) here`),
+  ).toEqual(encoded);
+  expect(
+    assistantSegments(
+      `[${image}](</tmp/one/a&percnt;.ts >) and [${image}](/tmp/two/a%25.ts%2520) here`,
+    ),
+  ).toEqual(["a%.ts  and a%.ts%20 here"]);
 });
 
 it("keeps fence paths literal and indexes file-chip labels in user messages", () => {
@@ -290,6 +313,10 @@ it("indexes insight bodies without hidden fences and keeps user and plan text li
   expect(assistantSegments(`\`\`\`text\n${text}\n\`\`\``)?.join("\n")).toContain("★ Insight");
 });
 
+it("does not index the hidden marker of an alert written with CR-only line endings", () => {
+  expect(assistantSegments("> [!NOTE]\r> hi")).toEqual(["hi"]);
+});
+
 it("keeps insight line breaks for backticked openers on their own line, not in prose", () => {
   expect(assistantSegments("`★ Insight ─────`\nfirst line\nsecond line\n`─────`")).toEqual([
     "first line",
@@ -311,6 +338,14 @@ it("indexes image destinations rendered as file chips", () => {
     ),
   ).toEqual(["notes.ts · L42–64 "]);
 });
+
+it.each(["\n", "\r\n", "\r"])(
+  "does not search across a standalone image with %j line endings",
+  (ending) => {
+    const text = ["Caption", "![pic](https://x.test/pic.png)", "After"].join(ending);
+    expect(assistantSegments(text)).toEqual(["Caption", " After"]);
+  },
+);
 
 it("projects carriage-return soft line breaks to a space outside code blocks", () => {
   expect(assistantSegments("First\rsecond")).toEqual(["First second"]);

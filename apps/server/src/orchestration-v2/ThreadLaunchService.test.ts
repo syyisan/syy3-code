@@ -33,6 +33,7 @@ import {
   TextGenerationError,
   ServerSettingsError,
   VcsProcessExitError,
+  VcsRepositoryDetectionError,
   type TaskFolder,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -93,6 +94,10 @@ import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as AcpRegistrySessions from "../provider/AcpRegistrySessions.ts";
+import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
+import * as AgentSessionImporter from "../project/AgentSessionImporter.ts";
+import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 
 const projectId = ProjectId.make("project:launch-test");
 const otherProjectId = ProjectId.make("project:launch-other");
@@ -3097,11 +3102,14 @@ it.effect("creates a strong provider-thread mapping for an imported native sessi
     const launched = yield* launches.launch(input);
 
     assert.deepInclude(launched.projection.providerThreads[0], {
-      id: IdAllocator.deriveProviderThread({
-        driver: input.importedNativeThread.ref.driver,
-        providerInstanceId: modelSelection.instanceId,
-        nativeThreadId: input.importedNativeThread.ref.nativeId,
-      }),
+      id: IdAllocator.deriveReimportedProviderThread(
+        IdAllocator.deriveProviderThread({
+          driver: input.importedNativeThread.ref.driver,
+          providerInstanceId: modelSelection.instanceId,
+          nativeThreadId: input.importedNativeThread.ref.nativeId,
+        }),
+        input.threadId,
+      ),
       driver: input.importedNativeThread.ref.driver,
       providerInstanceId: modelSelection.instanceId,
       appThreadId: input.threadId,
@@ -3114,6 +3122,62 @@ it.effect("creates a strong provider-thread mapping for an imported native sessi
       launched.projection.providerThreads[0]?.id,
     );
   }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("imports a native ACP session again after its T3 thread is deleted", () => {
+  const instanceId = ProviderInstanceId.make("acpRegistry");
+  const driver = ProviderDriverKind.make("acpRegistry");
+  const harness = makeHarness({
+    adapters: [{ ...adapter, instanceId, driver }],
+    serverSettings: { providerInstances: { [instanceId]: { driver, enabled: true } } },
+  });
+  const instance = {
+    driverKind: driver,
+    snapshot: { getSnapshot: Effect.succeed({ nativeSessions: { canLoad: true } }) },
+    acpSessionManagement: {},
+  } as unknown as ProviderInstance;
+  const importLayer = AcpRegistrySessions.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        harness.layer,
+        NodeCrypto.layer,
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          getInstance: () => Effect.succeed(instance),
+        }),
+        Layer.mock(AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator)({
+          withSessionMutation: (effect) => effect,
+        }),
+        Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({
+          enqueueCommand: (effect) => effect,
+        }),
+        Layer.mock(AgentSessionImporter.AgentSessionImporter)({
+          importNativeHistory: () => Effect.succeed(1),
+        }),
+      ),
+    ),
+  );
+
+  return Effect.gen(function* () {
+    const sessions = yield* AcpRegistrySessions.AcpRegistrySessions;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const input = { projectId, instanceId, sessionId: "native-session-kept-after-delete" };
+    const first = yield* sessions.importSession(input);
+    yield* threads.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make("command:delete-imported-session"),
+      threadId: first.threadId,
+    });
+    assert.isNull(yield* threads.getThreadShell(first.threadId));
+    assert.isNull(yield* sessions.findOwner({ driver, instanceId, sessionId: input.sessionId }));
+
+    const second = yield* sessions.importSession(input).pipe(
+      Effect.match({
+        onFailure: (error) => error.message,
+        onSuccess: (result) => result.imported,
+      }),
+    );
+    assert.strictEqual(second, true);
+  }).pipe(Effect.provide(importLayer));
 });
 
 it.effect("shared intake preserves durable attachment bytes after a lost launch result", () => {
@@ -5122,6 +5186,52 @@ it.effect.each(["origin/master", ":/initial"])(
           workspaceStrategy: { type: "existing_worktree", worktreePath: "/existing-worktree" },
         });
       }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+it.effect.each([
+  {
+    failure: new VcsRepositoryDetectionError({
+      operation: "GitVcsDriver.detectRepository",
+      cwd: project.workspaceRoot,
+      detail: 'Git\'s work tree for this repository is "/elsewhere", not this one.',
+    }),
+    reason: '"/elsewhere"',
+  },
+  {
+    failure: new VcsProcessExitError({
+      operation: "GitVcsDriver.probeWorkTree",
+      command: "git rev-parse",
+      cwd: project.workspaceRoot,
+      exitCode: 128,
+      detail: "fatal: bad config line 1",
+    }),
+    reason: "core.worktree",
+  },
+])(
+  "refuses a worktree in a project whose repository Git cannot use ($failure._tag)",
+  ({ failure, reason }) =>
+    Effect.gen(function* () {
+      const harness = makeHarness({
+        git: { repositoryRoot: () => Effect.succeed(null) },
+        isGitRepository: () => Effect.fail(failure),
+      });
+      const result = yield* ThreadLaunch.ThreadLaunchService.pipe(
+        Effect.flatMap((launches) =>
+          launches.checkWorktreeBase({
+            projectId,
+            workspaceStrategy: { type: "worktree", baseRef: "HEAD" },
+          }),
+        ),
+        Effect.result,
+        Effect.provide(harness.layer),
+      );
+      assert.isTrue(Result.isFailure(result));
+      if (Result.isFailure(result)) {
+        assert.instanceOf(result.failure, ThreadLaunch.ThreadLaunchRepositoryUnusableError);
+        assert.strictEqual(result.failure.cause, failure);
+        assert.include(result.failure.message, reason);
+      }
     }),
 );
 

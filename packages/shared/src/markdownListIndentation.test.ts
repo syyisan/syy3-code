@@ -5,7 +5,11 @@ import remarkRehype from "remark-rehype";
 import { type PluggableList, unified } from "unified";
 import { describe, expect, it } from "vite-plus/test";
 
-import { remarkNormalizeListItemIndentation } from "./markdownListIndentation.ts";
+import {
+  expandIndentedCodeTabs,
+  remarkNormalizeListItemIndentation,
+} from "./markdownListIndentation.ts";
+import { remarkEnableLeadingWhitespace } from "./markdownLeadingWhitespace.ts";
 
 const processor = unified()
   .use(remarkParse)
@@ -19,6 +23,24 @@ function renderMarkdown(markdown: string): string {
 }
 
 describe("remarkNormalizeListItemIndentation", () => {
+  it.each([
+    "-       Read [the guide][guide].\n\n[guide]: https://example.com/guide",
+    '> [guide]: https://example.com/guide\n>   "Guide"\n\n-       Read [the guide][GUIDE].',
+    ">>[my\n> > guide]: https://example.com/guide\n\n-       Read [the guide][my guide].",
+  ])("uses document reference definitions in recovered items: %j", (markdown) => {
+    expect(renderMarkdown(markdown)).toBe(renderMarkdown(markdown.replace("-       ", "- ")));
+    expect(renderMarkdown(markdown)).toContain('<a href="https://example.com/guide"');
+  });
+
+  it.each([
+    ["-     \tfoo\n          bar", '<span data-leading-whitespace="">  </span>bar'],
+    ["-        foo\n      \tbar", "\nbar"],
+  ])("keeps continuation indentation aligned to tab stops: %j", (markdown, expected) => {
+    const userProcessor = processor().use(remarkEnableLeadingWhitespace);
+    const html = toHtml(userProcessor.runSync(userProcessor.parse(markdown), markdown));
+    expect(html).toContain(expected);
+  });
+
   it("renders same-line over-indented list content as list text", () => {
     const html = renderMarkdown(`why did you do this?
 
@@ -41,6 +63,14 @@ describe("remarkNormalizeListItemIndentation", () => {
 
     expect(html).toContain("<strong>first block</strong>");
     expect(html).toContain('<a href="https://example.com">second block</a>');
+    expect(
+      renderMarkdown(
+        "-       Read [the guide][guide].\n\n        [guide]: /local\n\n[guide]: /document",
+      ),
+    ).toContain('<a href="/local">the guide</a>');
+    expect(renderMarkdown("-       first\n\n        ```\n        \tcode\n        ```")).toContain(
+      "<pre><code>\tcode\n</code></pre>",
+    );
   });
 
   it("recursively normalizes lists in recovered tail blocks", () => {
@@ -65,5 +95,15 @@ describe("remarkNormalizeListItemIndentation", () => {
       const value = 1;`);
 
     expect(html).toContain("<pre><code>const value = 1;");
+  });
+});
+
+describe("expandIndentedCodeTabs", () => {
+  it("measures tab stops from the start of the marker's own line", () => {
+    for (const source of ["ab\r -    \tfoo", "ab\n -    \tfoo", "ab\r\n -    \tfoo"]) {
+      expect(expandIndentedCodeTabs("\tfoo\n\tbar", source, source.indexOf("-"))).toBe(
+        " foo\n bar",
+      );
+    }
   });
 });

@@ -14,6 +14,8 @@ describe("sanitizeCommitSubject", () => {
     { name: "an emoji", prefixLength: 71, character: "🚀" },
     { name: "an accented character", prefixLength: 71, character: "e\u0301" },
     { name: "a joined emoji", prefixLength: 65, character: "👨‍👩‍👧‍👦" },
+    { name: "a flag", prefixLength: 70, character: "🇯🇵" },
+    { name: "a Myanmar vowel sign", prefixLength: 71, character: "\u1000\u102b" },
   ])("keeps $name intact at the subject limit", ({ prefixLength, character }) => {
     const prefix = "a".repeat(prefixLength);
 
@@ -37,6 +39,7 @@ describe("sanitizeThreadTitle", () => {
     { name: "a split surrogate pair", prefixLength: 116, character: "🚀", retained: "" },
     { name: "a complete surrogate pair", prefixLength: 115, character: "🚀", retained: "🚀" },
     { name: "a BMP character", prefixLength: 116, character: "界", retained: "界" },
+    { name: "a flag", prefixLength: 115, character: "🇯🇵", retained: "" },
   ])("truncates without splitting $name", ({ prefixLength, character, retained }) => {
     const prefix = "a".repeat(prefixLength);
     const title = `${prefix}${character} more`;

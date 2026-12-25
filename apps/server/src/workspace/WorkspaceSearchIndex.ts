@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - readdir with file types avoids an lstat per child
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
@@ -36,7 +37,6 @@ import type {
   ProjectSearchEntriesResult,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { PROJECT_FAVICON_EXTENSIONS, isProjectFaviconPath } from "@t3tools/shared/projectFavicon";
 import {
   insertRankedSearchResult,
@@ -2618,12 +2618,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         break;
       }
       const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-      const lineContent = line.slice(
-        0,
-        splitsSurrogatePair(line, CONTENT_LINE_MAX_LENGTH)
-          ? CONTENT_LINE_MAX_LENGTH - 1
-          : CONTENT_LINE_MAX_LENGTH,
-      );
+      const lineContent = graphemePrefix(line, CONTENT_LINE_MAX_LENGTH);
       const ranges = literal
         ? findWordRanges(input.wholeWord ? line : lineContent, literal, input.wholeWord)
         : // A match can take in the `\r` of a CRLF line, which `line` leaves out.

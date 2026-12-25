@@ -3399,7 +3399,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // again for it, after a message joined past the hold, must not spend the ladder or undo
         // a person's Stop.
         const rootFailure =
-          providerFailed && !worktreeMissing && !instanceDisabledForProject
+          providerFailed && !worktreeMissing && !instanceDisabled
             ? latestRootProviderFailure(failedRun, projection.turnItems)
             : null;
         const previous = projection.thread.queueHoldRetry;
@@ -5458,6 +5458,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: thread,
     });
     if (command.importedNativeThread !== undefined) {
+      // Threads that held this session before keep records under its native ids, deleted or not.
+      const providerThreadId = IdAllocator.deriveReimportedProviderThread(
+        idAllocator.derive.providerThread({
+          driver: command.importedNativeThread.ref.driver,
+          providerInstanceId: command.modelSelection.instanceId,
+          nativeThreadId: command.importedNativeThread.ref.nativeId,
+        }),
+        command.threadId,
+      );
       yield* emitEvent({
         type: "provider-thread.updated",
         threadId: command.threadId,
@@ -5465,11 +5474,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: command.modelSelection.instanceId,
         occurredAt: now,
         payload: {
-          id: idAllocator.derive.providerThread({
-            driver: command.importedNativeThread.ref.driver,
-            providerInstanceId: command.modelSelection.instanceId,
-            nativeThreadId: command.importedNativeThread.ref.nativeId,
-          }),
+          id: providerThreadId,
           driver: command.importedNativeThread.ref.driver,
           providerInstanceId: command.modelSelection.instanceId,
           providerSessionId: null,
@@ -14916,6 +14921,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (message) => message.id === target?.userMessageId,
     );
     // Unlike Send now, a scheduled task's promotion never skips, stops, reorders, parks or restarts.
+    const unattendedRefusal = new OrchestratorDispatchError({
+      commandId: command.commandId,
+      commandType: command.type,
+      cause: "The current turn can't take this message as is, so it stays queued.",
+    });
     if (
       command.unattended === true &&
       (parsedGoalCommand !== null ||
@@ -14925,11 +14935,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           hasAttachments: queuedMessage.attachments.length > 0,
         }))
     ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "The current turn can't take this message as is, so it stays queued.",
-      });
+      return yield* unattendedRefusal;
     }
     // A compacting turn cannot take steering input, so steering skips the compaction instead.
     if (
@@ -14979,7 +14985,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     // A steered command replaces the turn's task, so promoting one only moves it first.
-    if (goalCommand !== null || isSlashCommand(queuedMessage)) {
+    const isCommand = goalCommand !== null || isSlashCommand(queuedMessage);
+    // The agent would decline this steer and queue it again, so it runs next like a command.
+    const needsOwnTurn =
+      !isCommand && target !== undefined && isLiveRun(target)
+        ? yield* providerAdapters.get(target.providerInstanceId).pipe(
+            Effect.flatMap(
+              (adapter) =>
+                (target.providerThreadId === null
+                  ? undefined
+                  : adapter.needsOwnTurn?.({
+                      text: queuedMessage.text,
+                      providerThreadId: target.providerThreadId,
+                    })) ?? Effect.succeed(false),
+            ),
+            Effect.orElseSucceed(() => false),
+          )
+        : false;
+    if (isCommand || needsOwnTurn) {
+      if (command.unattended === true) return yield* unattendedRefusal;
       if (goalCommand !== null) {
         yield* ensureGoalCommandSupported(command, queuedMessage, modelSelection.instanceId);
       }
@@ -14997,11 +15021,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         queuedRunsInDeliveryOrder(projection).find(
           (run) => !isAutomaticCompletionRun(projection, run),
         )?.id === queuedRun.id;
-      if (!stops && alreadyFirst) {
+      // A parked steer still has its mark to drop, or it would be offered to the turn again.
+      const { steerWhenReadyRunId: parkedFor, ...movedRun } = queuedRun;
+      if (!stops && alreadyFirst && parkedFor === undefined) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: "Commands can't be sent into a running turn; it will run next.",
+          cause: isCommand
+            ? "Commands can't be sent into a running turn; it will run next."
+            : "Skills can't join a running turn; this message will run when the turn ends.",
         });
       }
       yield* emitEvent({
@@ -15011,7 +15039,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: queuedRootNode.id,
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: { ...queuedRun, queuePosition: 1 },
+        payload: { ...movedRun, queuePosition: 1 },
       });
       return yield* stopRunForQueuedCommand({
         command,

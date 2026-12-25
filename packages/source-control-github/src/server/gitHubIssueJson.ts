@@ -119,7 +119,7 @@ function toIssueState(
   return reason === "DUPLICATE" ? DUPLICATE : { category: "closed", name: "Closed" };
 }
 
-type IssueStatusRead = NonNullable<Issues.IssueStatuses.Result["repository"]>;
+type IssueStatusRead = NonNullable<Issues.IssueDetailWithStatus.Result["repository"]>;
 
 function toSummary(
   raw: Omit<Issues.IssueSearchSearchNodesIssue, "__typename"> & {

@@ -1,15 +1,23 @@
+import { PullRequestReviewThread } from "@t3tools/contracts";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildReviewThreads,
   decodeCommentsJson,
   decodeCommitsJson,
+  decodePipelineJson,
   decodePullRequestJson,
   decodePullRequestPageJson,
   decodeRepositoryPermissionJson,
   decodeStatusesJson,
+  decodeViewerAccountJson,
   decodeViewerJson,
 } from "./bitbucketPullRequestJson.ts";
+
+const encodeReviewThread = Schema.encodeSync(PullRequestReviewThread);
+const decodeReviewThread = Schema.decodeUnknownSync(PullRequestReviewThread);
 
 function pullRequest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -56,6 +64,7 @@ describe("decodePullRequestPageJson", () => {
       headSha: "9f3a7c2d8b1e6f045a9c3d7e2b8f1a6c0d4e5f93",
       headRepositoryNameWithOwner: "fork/web",
       baseBranch: "master",
+      baseSha: "base-commit",
       state: "open",
       isDraft: false,
       mergeability: "unknown",
@@ -150,6 +159,14 @@ describe("decodeViewerJson", () => {
 
     expect(expectSuccess(decoded)).toBe("Release Bot");
   });
+
+  it("identifies the account by account_id or UUID, never the shared nickname", () => {
+    const account = (body: object) => expectSuccess(decodeViewerAccountJson(JSON.stringify(body)));
+
+    expect(account({ nickname: "bilal", account_id: "557058:a", uuid: "{a}" })).toBe("557058:a");
+    expect(account({ nickname: "bilal", uuid: "{b}" })).toBe("{b}");
+    expect(account({ nickname: "bilal" })).toBeNull();
+  });
 });
 
 describe("decodeCommentsJson", () => {
@@ -208,6 +225,26 @@ describe("decodeCommentsJson", () => {
 
     expect(decoded.comments[0]).toMatchObject({ kind: "review-comment", path: "src/app.ts" });
   });
+
+  it("keeps a filename's leading and trailing spaces through the timeline and thread wire", () => {
+    const decoded = expectSuccess(
+      decodeCommentsJson(
+        page([
+          {
+            id: 1,
+            created_on: "2026-01-01T00:00:00Z",
+            content: { raw: "check this" },
+            inline: { path: " test.ts ", to: 2 },
+          },
+        ]),
+      ),
+    );
+    expect(decoded.comments[0]).toMatchObject({ kind: "review-comment", path: " test.ts " });
+
+    const [thread] = buildReviewThreads(decoded.entries);
+    expect(thread).toMatchObject({ path: " test.ts ", line: 2, side: "right" });
+    expect(decodeReviewThread(encodeReviewThread(thread!)).path).toBe(" test.ts ");
+  });
 });
 
 describe("decodeCommitsJson", () => {
@@ -249,6 +286,7 @@ describe("decodeStatusesJson", () => {
             state: "SUCCESSFUL",
             description: "",
             url: "https://bitbucket.org/acme/web/pipelines/results/8126",
+            commit: { hash: "9f3a7c2d8b1e6f045a9c3d7e2b8f1a6c0d4e5f93" },
           },
         ]),
       ),
@@ -261,6 +299,7 @@ describe("decodeStatusesJson", () => {
           status: "success",
           description: null,
           url: "https://bitbucket.org/acme/web/pipelines/results/8126",
+          nativeId: "9f3a7c2d8b1e6f045a9c3d7e2b8f1a6c0d4e5f93",
         },
       ],
       next: null,
@@ -291,6 +330,38 @@ describe("decodeStatusesJson", () => {
       ["deploy / Pipeline", "failure"],
       ["build / Pipeline", "success"],
     ]);
+  });
+});
+
+describe("decodePipelineJson", () => {
+  const commit = { type: "commit", hash: "9f3a7c2d8b1e6f045a9c3d7e2b8f1a6c0d4e5f93" };
+  const branch = { type: "pipeline_ref_target", ref_type: "branch", ref_name: "main", commit };
+  const custom = { type: "custom", pattern: "deploy" };
+
+  it.each([
+    {
+      run: "a branch's own pipeline by its ref and commit",
+      pipeline: { target: { ...branch, selector: { type: "branches", pattern: "main" } } },
+      target: branch,
+    },
+    {
+      run: "a custom pipeline by its name too",
+      pipeline: { target: { ...branch, selector: custom } },
+      target: { ...branch, selector: custom },
+    },
+    {
+      run: "no pipeline that ran with variables",
+      pipeline: { has_variables: true, target: branch },
+      target: null,
+    },
+  ])("re-runs $run", ({ pipeline, target }) => {
+    const { rerunBody } = expectSuccess(
+      decodePipelineJson(JSON.stringify({ uuid: "{pipe}", ...pipeline })),
+    );
+
+    expect(rerunBody === null ? null : JSON.parse(rerunBody)).toEqual(
+      target === null ? null : { target },
+    );
   });
 });
 

@@ -2802,6 +2802,67 @@ it.effect("ending a wait on or stopping a subagent does not read old records", (
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect.each(["after deletion", "concurrently"] as const)(
+  "preserves distinct provider-thread records when importing the same native session %s",
+  (scenario) =>
+    Effect.gen(function* () {
+      const original = ThreadId.make("thread:native-import-original");
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const replacement = ThreadId.make("thread:native-import-replacement");
+        const ref = {
+          driver: adapter.driver,
+          nativeId: "native-reimport",
+          strength: "strong",
+        } as const;
+        const create = (threadId: ThreadId) =>
+          orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`create:${threadId}`),
+            threadId,
+            projectId: ProjectId.make("project:native-reimport"),
+            title: "Imported session",
+            modelSelection,
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+            importedNativeThread: { ref },
+          });
+
+        let originalProviderThreadId: ProviderThreadId | undefined;
+        if (scenario === "after deletion") {
+          yield* create(original);
+          const beforeDeletion = yield* projections.getThreadRecords(original, ["providerThreads"]);
+          originalProviderThreadId = beforeDeletion.providerThreads[0]?.id;
+          yield* orchestrator.dispatch({
+            type: "thread.delete",
+            commandId: CommandId.make("delete:native-import-original"),
+            threadId: original,
+          });
+          yield* create(replacement);
+        } else {
+          yield* Effect.all([create(original), create(replacement)], { concurrency: 2 });
+        }
+
+        const retained = yield* projections.getThreadRecords(original, ["providerThreads"]);
+        const imported = yield* projections.getThreadRecords(replacement, ["providerThreads"]);
+        assert.lengthOf(retained.providerThreads, 1);
+        assert.lengthOf(imported.providerThreads, 1);
+        if (scenario === "after deletion") {
+          assert.equal(retained.providerThreads[0]?.id, originalProviderThreadId);
+        }
+        assert.equal(retained.thread.activeProviderThreadId, retained.providerThreads[0]?.id);
+        assert.notEqual(imported.providerThreads[0]?.id, retained.providerThreads[0]?.id);
+        assert.equal(imported.thread.activeProviderThreadId, imported.providerThreads[0]?.id);
+        assert.deepEqual(imported.providerThreads[0]?.nativeThreadRef, ref);
+      }).pipe(Effect.provide(layerTest));
+    }),
+);
+
 it.effect.each([false, true])("rejects thread.create for an existing id (deleted: %s)", (deleted) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

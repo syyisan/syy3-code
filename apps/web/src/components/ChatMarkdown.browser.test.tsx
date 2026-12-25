@@ -708,6 +708,40 @@ describe("ChatMarkdown details", () => {
     await expect.element(screen.getByText("Hidden one")).not.toBeInTheDocument();
     await expect.element(first).toHaveFocus();
   });
+
+  it("opens collapsed details on the first click after shifting under a resting pointer", async () => {
+    setup();
+    await using screen = await render(
+      <ChatMarkdown
+        cwd="/tmp/project"
+        text={
+          "<details open><summary>First</summary>\n\nHidden one\n\n</details>\n\n<details><summary>Second</summary>\n\nHidden two\n\n</details>"
+        }
+      />,
+    );
+    const hiddenOne = screen.getByText("Hidden one");
+    await expect.element(hiddenOne).toBeVisible();
+    await userEvent.hover(hiddenOne);
+    const { left, top, width, height } = hiddenOne.element().getBoundingClientRect();
+    const x = left + width / 2;
+    const y = top + height / 2;
+
+    await userEvent.tab();
+    await expect.element(screen.getByRole("button", { name: "First" })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(hiddenOne).not.toBeInTheDocument();
+
+    const second = screen.getByRole("button", { name: "Second" });
+    await vi.waitFor(() => {
+      expect(second.element().contains(document.elementFromPoint(x, y))).toBe(true);
+    });
+
+    await commands.pointerDown();
+    await commands.pointerUp();
+
+    await expect.element(screen.getByText("Hidden two")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Second" })).toHaveFocus();
+  });
 });
 
 describe("ChatMarkdown streaming", () => {
@@ -1591,7 +1625,7 @@ describe("ChatMarkdown copy", () => {
       markdown: String.raw`See <picture><source media="(prefers-color-scheme: dark)" srcset="dir\.t3\shot.png"><img src="fallback.png" alt="Shot"></picture> now.`,
       copy: String.raw`![Shot](dir\\.t3\\shot.png)`,
       pastedCopy: "![Shot](dir%5C.t3%5Cshot.png)",
-      target: "/tmp/project/dir/.t3/shot.png",
+      target: String.raw`/tmp/project/dir\.t3\shot.png`,
     },
   ];
 

@@ -1719,7 +1719,7 @@ export const buildMessages = (sample: Sample) => {
     sideChatContext,
     providerSwitch && providerSwitchContext(providerSwitch),
     serverFailureInterrupt && SERVER_FAILURE_INTERRUPT_NOTE,
-    precedingScheduledResponse && scheduledResponseContext(precedingScheduledResponse),
+    precedingScheduledResponse && scheduledResponseContext(precedingScheduledResponse, false),
   ]
     .filter((part) => part !== undefined && part !== "")
     .join("\n\n");

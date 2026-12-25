@@ -9,6 +9,7 @@ import {
 } from "effect/http";
 
 import { APP_NAME } from "@t3tools/shared/appIdentity";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 /** Where a text generator is reached, with its key already read from wherever settings keep it. */
 export interface TextGeneratorConnection {
   readonly baseUrl: string;
@@ -57,12 +58,18 @@ const describeStatus = (label: string, status: number, message: string | undefin
         : status === 429
           ? "is rate-limiting requests"
           : `returned HTTP ${status}`;
-  const detail = message?.trim().slice(0, 300);
+  const detail = graphemePrefix(message?.trim() ?? "", 300);
   return `${label} ${reason}${detail ? `: ${detail}` : "."}`;
 };
 
-const endpoint = (connection: TextGeneratorConnection, path: string) =>
-  `${connection.baseUrl.replace(/\/+$/, "")}${path}`;
+const endpoint = (connection: TextGeneratorConnection, path: string) => {
+  const url = new URL(connection.baseUrl);
+  // The settings schema accepts a trailing empty "?" or "#"; drop them so the path lands in the pathname.
+  url.search = "";
+  url.hash = "";
+  url.pathname = `${url.pathname.replace(/\/+$/, "")}${path}`;
+  return url.toString();
+};
 
 /** Sends a request and decodes a 2xx JSON body; anything else becomes a readable error. */
 const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema.Top>(
