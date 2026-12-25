@@ -1,8 +1,12 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Effect's symlink has no type argument, and Windows needs a junction to link without elevation.
 import * as NodeFSP from "node:fs/promises";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Synchronous digest of the copied config files.
+import * as NodeCrypto from "node:crypto";
 
 import type { AntigravityAuthMethod, ProviderInstanceId, ServerSettings } from "@t3tools/contracts";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveNodeExecutable, nodeRuntimeUnavailableMessage } from "@t3tools/shared/nodeRuntime";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -392,6 +396,23 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
 const RuleCopiesJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
 const decodeRuleCopies = Schema.decodeUnknownOption(RuleCopiesJson);
 const encodeRuleCopies = Schema.encodeSync(RuleCopiesJson);
+const copyDigest = (text: string) =>
+  `sha256:${NodeCrypto.createHash("sha256").update(text).digest("hex")}`;
+const isCopyDigest = (recorded: string) => /^sha256:[0-9a-f]{64}$/u.test(recorded);
+
+/** Whether a copy missing from the record is still one T3 wrote rather than the profile's own. */
+const isUnrecordedCopy = (
+  current: string,
+  original: string,
+  exceptMcpServers: ReadonlyArray<string> | undefined,
+): boolean => {
+  if (exceptMcpServers === undefined) return current === original;
+  const servers = Option.getOrUndefined(decodeMcpConfig(current))?.mcpServers;
+  if (servers === undefined) return current === original;
+  // It may predate a server T3 configures now, so only the names it lacks count as withheld.
+  const withheld = exceptMcpServers.filter((name) => !Object.hasOwn(servers, name));
+  return current === mcpConfigWithout(original, withheld);
+};
 
 /** Copies refresh each launch; the recorded copy keeps a file the profile owns or edited untouched. */
 const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles")(
@@ -406,10 +427,27 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
     const manifestPath = path.join(input.profileDirectory, ".t3-rule-copies.json");
     const readOptional = (file: string) =>
       fs.readFileString(file).pipe(Effect.orElseSucceed((): string | undefined => undefined));
+    // A create mode leaves existing files as they are, and an atomic write keeps their mode.
+    const makePrivate = Effect.fnUntraced(function* (target: string, mode: number) {
+      if (input.platform === "win32" || (yield* isSymlink(fs, target))) return;
+      yield* fs.chmod(target, mode).pipe(
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.void),
+        Effect.catch((error) =>
+          Effect.logWarning("Antigravity profile permissions could not be set.", {
+            target,
+            error,
+          }),
+        ),
+      );
+    });
+    yield* makePrivate(manifestPath, 0o600);
     const manifestText = yield* readOptional(manifestPath);
-    const copies: Record<string, string> = {
-      ...Option.getOrElse(decodeRuleCopies(manifestText), () => ({})),
-    };
+    // Older records hold the copied text itself.
+    const copies: Record<string, string> = Object.fromEntries(
+      Object.entries(Option.getOrElse(decodeRuleCopies(manifestText), () => ({}))).map(
+        ([key, recorded]) => [key, isCopyDigest(recorded) ? recorded : copyDigest(recorded)],
+      ),
+    );
     // The MCP config is a copy on every platform: a link would also start the servers T3's own
     // settings define, and a thread that turned one off would still get it.
     for (const segments of [
@@ -428,29 +466,36 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
           delete copies[key];
           return;
         }
+        const isMcpConfig = segments === userMcpConfigFile;
+        if (isMcpConfig) yield* makePrivate(link, 0o600);
         const current = yield* readOptional(link);
-        // The CLI writes a 0-byte mcp_config.json before any server exists.
-        if (current !== undefined && current !== "" && current !== copies[key]) {
-          delete copies[key];
-          return;
-        }
         const original = yield* readOptional(target);
+        const exceptMcpServers = isMcpConfig ? input.userMcpServersExcept : undefined;
+        // The CLI writes a 0-byte mcp_config.json before any server exists.
+        if (current !== undefined && current !== "" && copyDigest(current) !== copies[key]) {
+          // Without settings to compare with, an MCP config is left for a later launch to decide.
+          const adoptable =
+            original !== undefined && !(isMcpConfig && exceptMcpServers === undefined);
+          if (!adoptable || !isUnrecordedCopy(current, original, exceptMcpServers)) {
+            delete copies[key];
+            return;
+          }
+        }
         const source =
-          segments !== userMcpConfigFile || original === undefined
+          !isMcpConfig || original === undefined
             ? original
-            : input.userMcpServersExcept === undefined
+            : exceptMcpServers === undefined
               ? undefined
-              : mcpConfigWithout(original, input.userMcpServersExcept);
+              : mcpConfigWithout(original, exceptMcpServers);
         if (source === undefined) {
           if (current !== undefined && current !== "") yield* fs.remove(link);
           delete copies[key];
           return;
         }
-        copies[key] = source;
-        // Another session of this profile may be reading the file.
-        if (current === source) return;
-        yield* fs.makeDirectory(parentDir, { recursive: true });
-        yield* fs.writeFileString(link, source, { mode: 0o600 });
+        if (current !== source) {
+          yield* writeFileStringAtomically({ filePath: link, contents: source });
+        }
+        copies[key] = copyDigest(source);
       }).pipe(
         Effect.catch((error) =>
           Effect.logWarning("Antigravity user configuration is not copied into the profile.", {
@@ -461,17 +506,19 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
         ),
       );
     }
+    yield* makePrivate(path.join(input.profileDirectory, "config"), 0o700);
     const manifest = encodeRuleCopies(copies);
     if (manifest === (manifestText ?? encodeRuleCopies({}))) return;
-    yield* fs
-      .writeFileString(manifestPath, manifest, { mode: 0o600 })
-      .pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("Antigravity rule copy record could not be written.", { error }),
-        ),
-      );
+    yield* writeFileStringAtomically({ filePath: manifestPath, contents: manifest }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Antigravity rule copy record could not be written.", { error }),
+      ),
+    );
   },
 );
+
+// Threads of one instance share its profile and can start at once.
+const profileConfigLocks = Effect.runSync(KeyedLock.make<string>());
 
 export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(function* (input: {
   readonly profileDirectory: string;
@@ -631,13 +678,19 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
         authSupportError("The Antigravity profile settings could not be written."),
       ),
     );
-  yield* linkAntigravityUserConfig({ profileDirectory: geminiHome, userHome, platform });
-  yield* copyAntigravityUserConfigFiles({
-    profileDirectory: geminiHome,
-    userHome,
-    platform,
-    userMcpServersExcept: input.userMcpServersExcept,
-  });
+  yield* profileConfigLocks.withLock(
+    geminiHome,
+    linkAntigravityUserConfig({ profileDirectory: geminiHome, userHome, platform }).pipe(
+      Effect.andThen(
+        copyAntigravityUserConfigFiles({
+          profileDirectory: geminiHome,
+          userHome,
+          platform,
+          userMcpServersExcept: input.userMcpServersExcept,
+        }),
+      ),
+    ),
+  );
   return profile;
 });
 

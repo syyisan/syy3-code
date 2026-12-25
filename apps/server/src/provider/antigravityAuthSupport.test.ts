@@ -874,6 +874,185 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       }),
   );
 
+  describe("the copied MCP config", () => {
+    const servers = '{"mcpServers":{"hub":{"serverUrl":"x"},"docs":{"command":"y"}}}';
+    const withoutHub = { mcpServers: { docs: { command: "y" } } };
+    const makeProfile = Effect.fnUntraced(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+      const userHome = path.join(temporaryDirectory, "home");
+      const profileDirectory = path.join(temporaryDirectory, "profile");
+      const userConfig = path.join(userHome, ".gemini", "config", "mcp_config.json");
+      const profileConfig = path.join(profileDirectory, "config", "mcp_config.json");
+      yield* fs.makeDirectory(path.dirname(userConfig), { recursive: true });
+      yield* fs.writeFileString(userConfig, servers);
+      return {
+        fs,
+        temporaryDirectory,
+        userConfig,
+        profileConfig,
+        manifest: path.join(profileDirectory, ".t3-rule-copies.json"),
+        acpDirectory: path.join(profileDirectory, "antigravity-acp"),
+        prepare: (userMcpServersExcept: ReadonlyArray<string>) =>
+          prepareAntigravityProfile({
+            profileDirectory,
+            userHome,
+            platform: "linux",
+            userMcpServersExcept,
+          }),
+        read: Effect.map(fs.readFileString(profileConfig), decodeJson),
+      };
+    });
+
+    it.effect("stays T3's when two threads prepare the profile at once", () =>
+      Effect.gen(function* () {
+        const { fs, userConfig, manifest, acpDirectory, prepare, read } = yield* makeProfile();
+        yield* fs.writeFileString(userConfig, '{"mcpServers":{"old":{"command":"o"}}}');
+        yield* prepare([]);
+        yield* fs.writeFileString(userConfig, servers);
+
+        const slowHasRecord = yield* Deferred.make<void>();
+        const fastPrepared = yield* Deferred.make<void>();
+        const fastReachedConfig = yield* Deferred.make<void>();
+        const slow = yield* prepare([]).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            readFileString: (file, encoding) =>
+              fs.readFileString(file, encoding).pipe(
+                Effect.tap(() =>
+                  file === manifest
+                    ? Deferred.succeed(slowHasRecord, undefined).pipe(
+                        Effect.andThen(Deferred.await(fastReachedConfig)),
+                        // Bounded: a thread that waits its turn cannot finish before this one.
+                        Effect.andThen(Deferred.await(fastPrepared)),
+                        Effect.timeoutOption("300 millis"),
+                        TestClock.withLive,
+                      )
+                    : Effect.void,
+                ),
+              ),
+          }),
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(slowHasRecord);
+        yield* prepare([]).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            makeDirectory: (directory, options) =>
+              fs
+                .makeDirectory(directory, options)
+                .pipe(
+                  Effect.tap(() =>
+                    directory === acpDirectory
+                      ? Deferred.succeed(fastReachedConfig, undefined)
+                      : Effect.void,
+                  ),
+                ),
+          }),
+        );
+        yield* Deferred.succeed(fastPrepared, undefined);
+        yield* Fiber.join(slow);
+
+        yield* prepare(["hub"]);
+        expect(yield* read).toEqual(withoutHub);
+      }),
+    );
+
+    it.effect("stays T3's after a write that failed", () =>
+      Effect.gen(function* () {
+        const { fs, userConfig, profileConfig, prepare, read } = yield* makeProfile();
+        yield* prepare([]);
+        const added = '{"mcpServers":{"hub":{"serverUrl":"x"},"docs":{"command":"z"}}}';
+        yield* fs.writeFileString(userConfig, added);
+        const full = PlatformError.systemError({
+          _tag: "Unknown",
+          module: "FileSystem",
+          method: "write",
+          description: "ENOSPC: no space left on device",
+          pathOrDescriptor: profileConfig,
+        });
+        yield* prepare([]).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            writeFileString: (file, data, options) =>
+              file === profileConfig ? Effect.fail(full) : fs.writeFileString(file, data, options),
+            rename: (from, to) => (to === profileConfig ? Effect.fail(full) : fs.rename(from, to)),
+          }),
+        );
+        expect(yield* fs.readFileString(profileConfig)).toBe(servers);
+        yield* prepare(["hub"]);
+        expect(yield* read).toEqual({ mcpServers: { docs: { command: "z" } } });
+      }),
+    );
+
+    it.effect("is taken back when its record was lost, unlike an edited one", () =>
+      Effect.gen(function* () {
+        const { fs, profileConfig, manifest, prepare, read } = yield* makeProfile();
+        for (const recorded of [[], ["docs"]]) {
+          yield* prepare(recorded);
+          yield* fs.remove(manifest);
+          yield* prepare(["docs", "hub"]);
+          expect(yield* read).toEqual({ mcpServers: {} });
+          yield* fs.remove(profileConfig);
+        }
+        // Removed by hand: T3 withholds nothing that would explain the missing server.
+        const edited = '{"mcpServers":{"hub":{"serverUrl":"x"}}}';
+        yield* prepare([]);
+        yield* fs.writeFileString(profileConfig, edited);
+        yield* prepare(["hub"]);
+        expect(yield* fs.readFileString(profileConfig)).toBe(edited);
+      }),
+    );
+
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+      "is private, and so is its record, which no longer holds the text",
+      () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const { fs, temporaryDirectory, profileConfig, manifest, prepare, read } =
+            yield* makeProfile();
+          const configDirectory = path.dirname(profileConfig);
+          const modes = Effect.forEach([configDirectory, profileConfig, manifest], (file) =>
+            Effect.map(fs.stat(file), (info) => info.mode & 0o777),
+          );
+          const loosen = Effect.all([
+            fs.chmod(configDirectory, 0o755),
+            fs.chmod(profileConfig, 0o644),
+            fs.chmod(manifest, 0o644),
+          ]);
+          yield* prepare([]);
+          expect(yield* modes).toEqual([0o700, 0o600, 0o600]);
+          expect(yield* fs.readFileString(manifest)).not.toContain("serverUrl");
+
+          yield* loosen;
+          yield* prepare([]);
+          expect(yield* modes).toEqual([0o700, 0o600, 0o600]);
+
+          // The record of an earlier version.
+          yield* fs.writeFileString(
+            manifest,
+            encodeUnknownJson({ "config/mcp_config.json": servers }),
+          );
+          yield* loosen;
+          yield* prepare(["hub"]);
+          expect(yield* read).toEqual(withoutHub);
+          expect(yield* modes).toEqual([0o700, 0o600, 0o600]);
+          expect(yield* fs.readFileString(manifest)).not.toContain("serverUrl");
+
+          // A link of the user's own keeps its target as it is.
+          const elsewhere = path.join(temporaryDirectory, "elsewhere.json");
+          yield* fs.writeFileString(elsewhere, servers);
+          yield* fs.chmod(elsewhere, 0o644);
+          yield* fs.remove(profileConfig);
+          yield* fs.symlink(elsewhere, profileConfig);
+          yield* prepare(["hub"]);
+          expect((yield* fs.stat(elsewhere)).mode & 0o777).toBe(0o644);
+          expect(yield* fs.readFileString(elsewhere)).toBe(servers);
+        }),
+    );
+  });
+
   it("names the MCP servers T3 configures for the environment and any project, on or off", () => {
     const settings = decodeServerSettings({
       mcpServers: {
