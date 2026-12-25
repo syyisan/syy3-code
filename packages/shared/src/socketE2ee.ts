@@ -375,6 +375,9 @@ const handshakeError = (error: E2eeHandshakeError): Socket.SocketError =>
 const recordError = (error: E2eeProtocolError): Socket.SocketError =>
   new Socket.SocketError({ reason: new Socket.SocketReadError({ cause: error }) });
 
+const connectionClosed = (): Socket.SocketError =>
+  new Socket.SocketError({ reason: new Socket.SocketCloseError({ code: 1006 }) });
+
 const pullHandshakeFrame = (pull: Socket.Reader["pull"]) =>
   Effect.flatMap(pull, (batch) =>
     batch.length === 1 && typeof batch[0] !== "string"
@@ -444,13 +447,17 @@ const makeE2eeSocket = Effect.fn("socketE2ee.makeSocket")(function* (
     yield* connection.writeLock.withPermit(sendRecords(writer, connection, chunks));
   });
 
-  /** When this connection's scope closes, make later writers wait for the next handshake. */
+  /**
+   * When this connection's scope closes, a client's later writes wait for the next handshake.
+   * A server socket never gets another one, so its later writes fail.
+   */
   const retireTicket = (ticket: Deferred.Deferred<ActiveConnection, Socket.SocketError>) =>
-    Ref.modify(tickets, (current) => {
-      const next =
-        current === ticket ? Deferred.makeUnsafe<ActiveConnection, Socket.SocketError>() : current;
-      return [undefined, next] as const;
-    }).pipe(Effect.asVoid);
+    Ref.update(tickets, (current) => {
+      if (current !== ticket) return current;
+      const next = Deferred.makeUnsafe<ActiveConnection, Socket.SocketError>();
+      if (config.role === "server") Deferred.doneUnsafe(next, Effect.fail(connectionClosed()));
+      return next;
+    });
 
   const clientHandshake = Effect.fn("socketE2ee.clientHandshake")(function* (
     reader: Socket.Reader,
@@ -595,13 +602,7 @@ const makeE2eeSocket = Effect.fn("socketE2ee.makeSocket")(function* (
       const ended = yield* Deferred.make<never, Socket.SocketError>();
       yield* Deferred.succeed(ticket, { session, writeLock: Semaphore.makeUnsafe(1), ended });
       yield* Effect.addFinalizer(() =>
-        Effect.andThen(
-          retireTicket(ticket),
-          Deferred.fail(
-            ended,
-            new Socket.SocketError({ reason: new Socket.SocketCloseError({ code: 1006 }) }),
-          ),
-        ),
+        Effect.andThen(retireTicket(ticket), Deferred.fail(ended, connectionClosed())),
       );
       const direction = config.role === "client" ? DIRECTION_S2C : DIRECTION_C2S;
       const decryptChunk = (chunk: Uint8Array | string) =>

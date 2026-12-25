@@ -350,6 +350,8 @@ describe("which responses are compressed", () => {
       HttpRouter.add("GET", "/api/connect/link-state", json),
       HttpRouter.add("GET", "/api/peer-link/client-pairing", json),
       HttpRouter.add("GET", "/api/voice/cloud/keys", json),
+      HttpRouter.add("GET", "/api/m3-plugins", json),
+      HttpRouter.add("GET", "/api/m3-plugins/sdk.js", json),
       HttpRouter.add("GET", "/api/authors", json),
       HttpRouter.add(
         "GET",
@@ -382,6 +384,8 @@ describe("which responses are compressed", () => {
           "/api/connect/link-state",
           "/api/peer-link/client-pairing",
           "/api/voice/cloud/keys",
+          "/api/m3-plugins",
+          "/api/m3-plugins?echo=guess",
         ]) {
           const response = yield* rawGet(`${base}${path}`, { "accept-encoding": "zstd, br, gzip" });
           expect([path, response.status, response.headers["content-encoding"]]).toEqual([
@@ -391,9 +395,11 @@ describe("which responses are compressed", () => {
           ]);
           expect(response.body.toString()).toBe(body);
         }
-        // A path that only starts with the same letters is an ordinary one.
-        const other = yield* rawGet(`${base}/api/authors`, { "accept-encoding": "gzip" });
-        expect(other.headers["content-encoding"]).toBe("gzip");
+        // A path that only starts with the same letters is an ordinary one, as is a plugin's file.
+        for (const path of ["/api/authors", "/api/m3-plugins/sdk.js"]) {
+          const other = yield* rawGet(`${base}${path}`, { "accept-encoding": "gzip" });
+          expect([path, other.headers["content-encoding"]]).toEqual([path, "gzip"]);
+        }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
