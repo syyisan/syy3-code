@@ -6,16 +6,18 @@ import {
   ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { useState } from "react";
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
 import { AppAtomRegistryProvider, appAtomRegistry as registry } from "../../rpc/atomRegistry";
+import { toastManager } from "../ui/toast";
 
 const setup = vi.hoisted(() => ({
   update: vi.fn(async () => ({ _tag: "Success" as const })),
+  mutateProviderInstance: vi.fn(async () => AsyncResult.success({})),
 }));
 
 const providersAtom = vi.hoisted(() => ({ current: null as unknown }));
@@ -28,6 +30,7 @@ vi.mock(import("../../state/server"), async (original) => {
     serverEnvironment: {
       ...actual.serverEnvironment,
       updateSettings: setup.update as never,
+      mutateProviderInstance: setup.mutateProviderInstance as never,
     },
   };
 });
@@ -42,7 +45,15 @@ vi.mock(import("../../state/session"), async (original) => ({
 }));
 vi.mock(import("../../hooks/useSettings"), async (original) => ({
   ...(await original()),
-  useEnvironmentSettings: (() => ({ providerInstances: {} })) as never,
+  useEnvironmentSettings: (() => ({
+    providerInstances: {
+      existing: {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        displayName: "Existing Claude",
+        enabled: true,
+      },
+    },
+  })) as never,
 }));
 
 import { AddCodexAccountDialog } from "./AddCodexAccountDialog";
@@ -70,10 +81,10 @@ function codexProvider(
 }
 
 function createdInstanceId(): ProviderInstanceId {
-  const [call] = setup.update.mock.calls as unknown as [
-    [{ input: { patch: { providerInstances: Record<string, unknown> } } }],
+  const [call] = setup.mutateProviderInstance.mock.calls as unknown as [
+    [{ input: { providerInstanceMutation: { instanceId: ProviderInstanceId } } }],
   ];
-  return ProviderInstanceId.make(Object.keys(call[0].input.patch.providerInstances)[0]!);
+  return call[0].input.providerInstanceMutation.instanceId;
 }
 
 function Owner({
@@ -97,8 +108,89 @@ function Owner({
   ) : null;
 }
 
+function resetSetup() {
+  setup.update.mockClear();
+  setup.mutateProviderInstance.mockReset().mockResolvedValue(AsyncResult.success({}));
+}
+
 describe("AddCodexAccountDialog", () => {
+  it("creates the managed account via providerInstanceMutation without replacing providerInstances", async () => {
+    resetSetup();
+    const atom = Atom.make<ReadonlyArray<ServerProvider> | null>([]).pipe(Atom.keepAlive);
+    providersAtom.current = atom;
+    const onAccountCreated = vi.fn();
+
+    await using _screen = await render(
+      <AppAtomRegistryProvider>
+        <Owner onClose={vi.fn()} onAccountCreated={onAccountCreated} />
+      </AppAtomRegistryProvider>,
+    );
+
+    await userEvent.click(page.getByRole("button", { name: "Continue" }));
+
+    expect(setup.update).not.toHaveBeenCalled();
+    expect(setup.mutateProviderInstance).toHaveBeenCalledTimes(1);
+    const [request] = setup.mutateProviderInstance.mock.calls[0] as unknown as [
+      {
+        environmentId: EnvironmentId;
+        input: {
+          patch: Record<string, unknown>;
+          providerInstanceMutation: {
+            operation: string;
+            instanceId: ProviderInstanceId;
+            instance: Record<string, unknown>;
+          };
+        };
+      },
+    ];
+    expect(request.environmentId).toBe(environmentId);
+    expect(request.input.patch).toEqual({});
+    expect(request.input.providerInstanceMutation).toMatchObject({
+      operation: "create",
+      instance: {
+        driver: ProviderDriverKind.make("codex"),
+        displayName: "ChatGPT - Personal",
+        enabled: true,
+        config: { enabled: true, setupMode: "managed" },
+      },
+    });
+    expect(onAccountCreated).toHaveBeenCalledWith(
+      request.input.providerInstanceMutation.instanceId,
+      "ChatGPT - Personal",
+    );
+  });
+
+  it("reports an error toast and keeps the form open when creation fails", async () => {
+    resetSetup();
+    const atom = Atom.make<ReadonlyArray<ServerProvider> | null>([]).pipe(Atom.keepAlive);
+    providersAtom.current = atom;
+    const toastSpy = vi.spyOn(toastManager, "add");
+    using _toastSpy = { [Symbol.dispose]: () => toastSpy.mockRestore() };
+    setup.mutateProviderInstance.mockResolvedValueOnce(
+      AsyncResult.fail(new Error("instance limit reached")) as never,
+    );
+    const onAccountCreated = vi.fn();
+
+    await using _screen = await render(
+      <AppAtomRegistryProvider>
+        <Owner onClose={vi.fn()} onAccountCreated={onAccountCreated} />
+      </AppAtomRegistryProvider>,
+    );
+
+    await userEvent.click(page.getByRole("button", { name: "Continue" }));
+
+    expect(onAccountCreated).not.toHaveBeenCalled();
+    await expect.element(page.getByRole("button", { name: "Continue" })).toBeVisible();
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "error",
+        description: "instance limit reached",
+      }),
+    );
+  });
+
   it("plays its close animation before the owner unmounts it once the account connects", async () => {
+    resetSetup();
     const atom = Atom.make<ReadonlyArray<ServerProvider> | null>([]).pipe(Atom.keepAlive);
     providersAtom.current = atom;
     const onClose = vi.fn();
