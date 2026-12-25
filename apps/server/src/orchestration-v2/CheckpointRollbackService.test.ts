@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it, vi } from "@effect/vitest";
 import {
   CheckpointId,
+  CommandId,
   CheckpointRef,
   EventId,
   MessageId,
@@ -884,6 +885,7 @@ const seedRollbackHistory = Effect.gen(function* () {
   const provider = {
     duringRollback: Effect.void as Effect.Effect<void, ProjectionStore.ProjectionStoreV2Error>,
     replacementThreadId: undefined as ProviderThreadId | undefined,
+    submodulesLeft: [] as ReadonlyArray<string>,
   };
   const serviceLayer = layerCheckpointRollbackService.pipe(
     Layer.provide(
@@ -891,8 +893,9 @@ const seedRollbackHistory = Effect.gen(function* () {
         ThreadCommandExecutor.layer,
         IdAllocator.layer,
         Layer.mock(CheckpointService.CheckpointServiceV2)({
-          restore: ({ targets }) =>
+          restore: ({ targets, onSubmoduleLeft }) =>
             Effect.sync(() => {
+              provider.submodulesLeft.forEach((cwd) => onSubmoduleLeft?.(cwd));
               restored.push(
                 ...targets.map((target) => checkpointId(target.checkpoint.ordinalWithinScope)),
               );
@@ -943,7 +946,7 @@ const seedRollbackHistory = Effect.gen(function* () {
       ),
     ),
   );
-  const rollback = (ordinal: number, restoreFiles?: boolean) =>
+  const rollback = (ordinal: number, restoreFiles?: boolean, requestId?: CommandId) =>
     Effect.gen(function* () {
       const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
       yield* service.execute({
@@ -952,6 +955,7 @@ const seedRollbackHistory = Effect.gen(function* () {
         scopeId,
         checkpointId: checkpointId(ordinal),
         ...(restoreFiles === undefined ? {} : { restoreFiles }),
+        ...(requestId === undefined ? {} : { requestId }),
       });
     }).pipe(Effect.provide(serviceLayer));
 
@@ -982,6 +986,19 @@ const layerProjections = ProjectionStore.layer.pipe(
 );
 
 it.layer(layerProjections)("rollback history reads", (it) => {
+  it.effect("names the submodules a rewind could not restore", () =>
+    Effect.gen(function* () {
+      const history = yield* seedRollbackHistory;
+      const requestId = CommandId.make("command:submodule-left");
+      history.provider.submodulesLeft = [`${process.cwd()}/libs/sub`, "/elsewhere/private/linked"];
+      yield* history.rollback(2, true, requestId);
+      assert.deepEqual((yield* history.store.getThread(history.threadId)).rollbackUnrestored, {
+        requestId,
+        repositories: ["libs/sub", "linked"],
+      });
+    }),
+  );
+
   it.effect("rolls back later terminal runs despite obsolete unrelated SQLite payloads", () =>
     Effect.gen(function* () {
       const history = yield* seedRollbackHistory;

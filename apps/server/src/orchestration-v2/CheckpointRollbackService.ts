@@ -11,6 +11,7 @@ import {
   ThreadId,
   TurnItemId,
   VcsProcessExitError,
+  VcsUnsupportedOperationError,
 } from "@t3tools/contracts";
 import { worktreeSetAsideMessage } from "@t3tools/shared/worktreeSetAside";
 import * as Context from "effect/Context";
@@ -50,6 +51,7 @@ import { isSentToTurn } from "./NotificationMailbox.ts";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
 import { queuedRunCancellationEvents } from "./queuedRunCancellation.ts";
 import { BranchHeldByWorktreeError } from "../vcs/GitVcsDriver.ts";
+import { RESTORE_REFUSED_OPERATION } from "../vcs/VcsDriver.ts";
 import { retryIndexPublish } from "../vcs/GitVcsDriverCore.ts";
 import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -114,18 +116,26 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
 const isCheckpointRollbackExecutionError = Schema.is(CheckpointRollbackExecutionError);
 const isBranchHeldByWorktreeError = Schema.is(BranchHeldByWorktreeError);
 const isVcsProcessExitError = Schema.is(VcsProcessExitError);
+const isVcsUnsupportedOperationError = Schema.is(VcsUnsupportedOperationError);
 const isCheckpointReplacedError = Schema.is(CheckpointReplacedError);
 const isCheckpointRestoreError = Schema.is(CheckpointRestoreError);
 const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingError);
 
 /**
  * The message clients see when a rollback fails. Only a held Git index lock, a worktree folder in
- * use, a branch another worktree holds, a snapshot another home replaced and a folder in a
- * worktree's place get their own explanation; other reasons carry internal ids or raw Git output, so they fall back to the
+ * use, a branch another worktree holds, a snapshot another home replaced, files a restore would
+ * lose and a folder in a worktree's place get their own explanation; other reasons carry internal ids or raw Git output, so they fall back to the
  * generic message.
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
-  const message = rollbackFailureReason(error);
+  const notPutBack = isCheckpointRestoreError(error.cause) ? (error.cause.notPutBack ?? []) : [];
+  const message = [
+    rollbackFailureReason(error),
+    ...notPutBack.map(
+      ({ cwd, checkpointRef }) =>
+        `The submodule ${cwd} could not be put back as it was; Git still has its files there as ${checkpointRef}.`,
+    ),
+  ].join(" ");
   return error.setAside === undefined || error.setAside.length === 0
     ? message
     : `${message} Some of this worktree's files are still in ${error.setAside.join(", ")}.`;
@@ -139,6 +149,11 @@ function rollbackFailureReason(error: CheckpointRollbackExecutionError): string 
   if (refusal !== undefined) return refusal;
   const restoreCause = isCheckpointRestoreError(error.cause) ? error.cause.cause : undefined;
   if (isCheckpointReplacedError(restoreCause)) return restoreCause.message;
+  if (
+    isVcsUnsupportedOperationError(restoreCause) &&
+    restoreCause.operation === RESTORE_REFUSED_OPERATION
+  )
+    return restoreCause.detail;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL
     ? GIT_INDEX_LOCKED_DETAIL
     : ROLLBACK_FAILED_MESSAGE;
@@ -840,8 +855,20 @@ export const layer: Layer.Layer<
           }
         }
       }
+      const unrestored = unrestorable.map(
+        (repository) => repository.label ?? path.basename(repository.cwd),
+      );
       if (restoreFiles) {
-        yield* checkpoints.restore({ targets: restoreTargets, scopes: [scope, ...repositories] });
+        yield* checkpoints.restore({
+          targets: restoreTargets,
+          scopes: [scope, ...repositories],
+          onSubmoduleLeft: (cwd) => {
+            const relative = path.relative(scope.cwd, cwd);
+            // One in a linked repository elsewhere: its path would name folders outside this one.
+            const outside = relative === "" || /^\.\.(?:[\\/]|$)/.test(relative);
+            unrestored.push(outside || path.isAbsolute(relative) ? path.basename(cwd) : relative);
+          },
+        });
       }
       // Only now: until the restore succeeds, these hold the only copy of edits to tracked files.
       for (const aside of emptied) {
@@ -905,14 +932,12 @@ export const layer: Layer.Layer<
           // Each thread event replaces the whole row, so a later one builds on the earlier.
           let thread = freshContext.thread;
           // First, so a client that sees the runs rolled back already knows what was left.
-          if (input.requestId !== undefined && unrestorable.length > 0) {
+          if (input.requestId !== undefined && unrestored.length > 0) {
             thread = {
               ...thread,
               rollbackUnrestored: {
                 requestId: input.requestId,
-                repositories: unrestorable.map(
-                  (repository) => repository.label ?? path.basename(repository.cwd),
-                ),
+                repositories: unrestored,
               },
               updatedAt: now,
             };

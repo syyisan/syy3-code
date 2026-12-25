@@ -3746,7 +3746,7 @@
   "d226ee7c6afacac0": "Espera a que terminen de prepararse los adjuntos antes de volver atrás.",
   "164ccef2f6f8f0e0": "Haz sitio en el cuadro de mensaje para los adjuntos de este mensaje antes de volver atrás.",
   "a1a6c1ef08a738c3": "Algunos repositorios no se revirtieron",
-  "a2bc145cd8bf6c29": "{count, plural, one {{repositories} no tenía ninguna instantánea anterior a estos turnos, así que conserva los cambios. Revisa allí los cambios sin commit.} other {{repositories} no tenían ninguna instantánea anterior a estos turnos, así que conservan los cambios. Revisa allí los cambios sin commit.}}",
+  "4715a999372050e7": "{count, plural, one {{repositories} no se pudo revertir, así que conserva los cambios. Revisa allí los cambios sin commit.} other {{repositories} no se pudieron revertir, así que conservan los cambios. Revisa allí los cambios sin commit.}}",
   "52d1d17102318779": "No se pudo revertir el estado del hilo.",
   "08160f331ed1531c": "El proveedor de {model} no está disponible.",
   "59362fd6489ab5f9": "No se pudo subir el adjunto ''{name}''.",

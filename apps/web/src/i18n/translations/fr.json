@@ -3746,7 +3746,7 @@
   "d226ee7c6afacac0": "Attendez la fin de la préparation des pièces jointes avant de revenir en arrière.",
   "164ccef2f6f8f0e0": "Faites de la place dans la zone de saisie pour les pièces jointes de ce message avant de revenir en arrière.",
   "a1a6c1ef08a738c3": "Certains dépôts n’ont pas été ramenés en arrière",
-  "a2bc145cd8bf6c29": "{count, plural, one {{repositories} n’avait aucun instantané antérieur à ces tours et conserve donc les modifications. Vérifiez-y les modifications non commitées.} other {{repositories} n’avaient aucun instantané antérieur à ces tours et conservent donc les modifications. Vérifiez-y les modifications non commitées.}}",
+  "4715a999372050e7": "{count, plural, one {{repositories} n’a pas pu être ramené en arrière et conserve donc les modifications. Vérifiez-y les modifications non commitées.} other {{repositories} n’ont pas pu être ramenés en arrière et conservent donc les modifications. Vérifiez-y les modifications non commitées.}}",
   "52d1d17102318779": "Échec de la restauration de l’état du fil.",
   "08160f331ed1531c": "Le fournisseur de {model} est indisponible.",
   "59362fd6489ab5f9": "Échec de l’envoi de la pièce jointe ''{name}''.",

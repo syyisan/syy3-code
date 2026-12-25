@@ -26,6 +26,8 @@ export interface VcsCaptureCheckpointInput {
    * even when they are ignored, and the capture fails if there are too many of them.
    */
   readonly beforeRestoring?: CheckpointRef;
+  /** Called with each submodule's folder before its own capture, which may fail. */
+  readonly onSubmodule?: (cwd: string) => void;
   /** A slow first add can prepare blobs for a future snapshot without publishing a checkpoint. */
   readonly onStagingTimeout?: (prepare: Effect.Effect<void, VcsError>) => void;
 }
@@ -60,6 +62,12 @@ export interface VcsCaptureHeadCheckpointInput {
   readonly seenAt?: number;
 }
 
+export interface VcsSubmoduleLeft {
+  readonly cwd: string;
+  /** False if it may be half restored, so the snapshots are the only copy of how it was. */
+  readonly intact: boolean;
+}
+
 export interface VcsRestoreCheckpointInput {
   readonly cwd: string;
   readonly checkpointRef: CheckpointRef;
@@ -76,7 +84,15 @@ export interface VcsRestoreCheckpointInput {
    * hidden: the `.gitignore`s above them are left as they are instead of restored.
    */
   readonly keepIgnoreRulesOf?: CheckpointRef;
+  /** Called for each submodule that keeps changes the restore should have undone. */
+  readonly onSubmoduleLeft?: (left: VcsSubmoduleLeft) => void;
 }
+
+/**
+ * The operation of a `VcsUnsupportedOperationError` for a restore that would lose files. Its detail
+ * is written for the user and says what to move or rename.
+ */
+export const RESTORE_REFUSED_OPERATION = "GitVcsDriver.checkpoints.refuseRestore";
 
 export const CHECKPOINT_DIFF_MAX_OUTPUT_BYTES = 10_000_000;
 
