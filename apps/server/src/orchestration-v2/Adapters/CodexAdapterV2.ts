@@ -81,6 +81,7 @@ import { oauthCallbackUrl } from "@t3tools/shared/oauthCallback";
 import type {
   ChatAttachment,
   CodexMcpToolApproval,
+  MessageId,
   OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
   OrchestrationV2ExecutionNode,
@@ -105,6 +106,7 @@ import type {
   ProviderTurnId,
   ProviderInstanceId,
   ResolvedMcpServer,
+  RunId,
   RuntimeMode,
 } from "@t3tools/contracts";
 import type * as CodexClient from "effect-codex-app-server/client";
@@ -408,6 +410,11 @@ const CODEX_CLIENT_CAPABILITIES = {
   optOutNotificationMethods: ["turn/diff/updated"],
   extensions: { [MCP_APP_EXTENSION_ID]: { mimeTypes: [MCP_APP_MIME_TYPE] } },
 } as const;
+
+export const codexViewedIdlePolicy = (invalidated: Effect.Effect<void> = Effect.never) => ({
+  timeoutMs: 8 * 60 * 1000,
+  invalidated,
+});
 
 export const CodexProviderCapabilitiesV2 = {
   sessions: {
@@ -1776,6 +1783,30 @@ type CodexRootTerminalEvent = Extract<
   { readonly type: "turn.terminal" }
 >;
 
+interface CodexUnreadSteer {
+  /** A notice the orchestrator requeues, a person's or agent's steer, or a prompt that carries steers. */
+  readonly kind: "notice" | "steer" | "restart";
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly messageIds: ReadonlyArray<MessageId>;
+  /** Codex answered the request. The orchestrator handles a steer it refused or never answered. */
+  accepted?: boolean;
+}
+
+const codexSteerUpdate = (
+  { threadId, runId }: CodexUnreadSteer,
+  messageId: MessageId,
+  status: "pending" | "completed",
+) =>
+  ({
+    type: "steer.updated",
+    driver: CODEX_PROVIDER,
+    threadId,
+    runId,
+    messageId,
+    status,
+  }) satisfies ProviderAdapter.ProviderAdapterV2Event;
+
 interface CodexGoalHold {
   readonly context: ActiveCodexTurnContext;
   readonly event: Extract<CodexRootTerminalEvent, { readonly failure: null }>;
@@ -2640,7 +2671,7 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
     ...hooks
   }: Pick<
     CodexAdapterV2Options,
-    "onUsageLimits" | "resolveRuntime" | "compatibility" | "models"
+    "onUsageLimits" | "resolveRuntime" | "compatibility" | "models" | "viewedIdlePolicy"
   > & {
     /** The installed Codex version, which decides whether managed sessions get a model catalog. */
     readonly codexVersion?: Effect.Effect<string | undefined>;
@@ -2715,6 +2746,7 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
 });
 
 export interface CodexAdapterV2Options {
+  readonly viewedIdlePolicy?: () => ProviderAdapter.ViewedIdlePolicy;
   readonly instanceId: ProviderInstanceId;
   readonly settings: CodexSettings;
   readonly environment: NodeJS.ProcessEnv;
@@ -2763,6 +2795,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
     instanceId: adapterOptions.instanceId,
     driver: CODEX_PROVIDER,
     checksVersionAtHandshake: adapterOptions.compatibility !== undefined,
+    viewedIdlePolicy: adapterOptions.viewedIdlePolicy ?? codexViewedIdlePolicy,
     threadTools: Effect.succeed({ mcpServers: true, skills: true }),
     getCapabilities: Effect.fn("CodexAdapterV2.getCapabilities")(function () {
       return Effect.succeed(capabilities);
@@ -2812,19 +2845,40 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         });
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
-        // Steers the orchestrator requeues if unread, by the client id sent with each. Codex can drop
-        // one after acknowledging it, so only its recorded user message proves delivery. Kept per
-        // session: a capacity retry records the steer under its own native turn.
-        const unreadSteers = new Map<
-          string,
-          Extract<ProviderAdapter.ProviderAdapterV2Event, { readonly type: "steer.updated" }>
-        >();
-        const markSteerRecorded = (clientId: string | null | undefined) => {
-          const steer = clientId == null ? undefined : unreadSteers.get(clientId);
-          if (clientId == null || steer === undefined) return Effect.void;
+        // Steers and restart prompts Codex has not recorded, by the client id sent with each. Codex
+        // can drop one after acknowledging it, so only its recorded user message proves delivery.
+        // Kept per session: a capacity retry records the steer under its own native turn.
+        const unreadSteers = new Map<string, CodexUnreadSteer>();
+        const markSteerRecorded = Effect.fnUntraced(function* (
+          clientId: string | null | undefined,
+        ) {
+          const unread = clientId == null ? undefined : unreadSteers.get(clientId);
+          if (clientId == null || unread === undefined) return;
           unreadSteers.delete(clientId);
-          return emitProviderEvent(steer);
-        };
+          // A person's steer already shows as completed.
+          if (unread.kind === "steer") return;
+          for (const messageId of unread.messageIds)
+            yield* emitProviderEvent(codexSteerUpdate(unread, messageId, "completed"));
+        });
+        // An interrupted or failed turn drops what it had not read. Reported before the turn ends, so a restart
+        // or the run's end finds it.
+        const reportDroppedSteers = Effect.fnUntraced(function* (
+          runId: RunId,
+          status: OrchestrationV2ProviderTurn["status"],
+        ) {
+          for (const [clientId, unread] of unreadSteers) {
+            if (unread.runId !== runId || unread.kind === "notice") continue;
+            unreadSteers.delete(clientId);
+            if (
+              (status !== "interrupted" && status !== "failed") ||
+              unread.kind !== "steer" ||
+              !unread.accepted
+            )
+              continue;
+            for (const messageId of unread.messageIds)
+              yield* emitProviderEvent(codexSteerUpdate(unread, messageId, "pending"));
+          }
+        });
         const additionalContextByThread = yield* Ref.make(
           new Map<string, NonNullable<CodexTurnStartParams["additionalContext"]>>(),
         );
@@ -2833,6 +2887,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         let compactionKeepsAdditionalContext = false;
         let supportsCompactionThreshold = false;
         let supportsMcpToolRefresh = false;
+        let supportsRestartSteerReceipts = false;
         // Older Codex drops client developer messages during compaction but only resends additionalContext
         // when it changes. Restore after turn/completed: items injected mid-turn make the turn sample again.
         const restoreAdditionalContext = Effect.fn("CodexAdapterV2.restoreAdditionalContext")(
@@ -2928,6 +2983,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (parsedVersion) {
               compactionKeepsAdditionalContext =
                 parsedVersion.major > 0 || parsedVersion.minor >= 171;
+              supportsRestartSteerReceipts = parsedVersion.major > 0 || parsedVersion.minor >= 166;
               // The first 0.163 prereleases still take only a boolean.
               supportsCompactionThreshold =
                 parsedVersion.major > 0 ||
@@ -8790,6 +8846,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ),
                 ...(executedModel === undefined ? {} : { model: executedModel }),
               };
+              if (input.context.subagent === null && !input.continueRun && !holdsForGoal) {
+                yield* reportDroppedSteers(input.context.input.runId, input.status);
+              }
               if (!holdsForGoal) {
                 yield* emitProviderEvent({
                   type: "provider_turn.updated",
@@ -9695,9 +9754,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 );
               }
             }
+            // Retries and continuations resend no prompt, so they carry no steers to confirm.
+            const { carriedSteerMessageIds, messageId } = turnInput.message;
+            const confirmsSteers = carriedSteerMessageIds !== undefined && pendingTurn.hasPrompt;
+            if (confirmsSteers) {
+              unreadSteers.set(messageId, {
+                kind: "restart",
+                threadId: turnInput.threadId,
+                runId: turnInput.runId,
+                messageIds: carriedSteerMessageIds,
+              });
+            }
             pendingTurn.startSent = true;
             const started = yield* client
-              .request("turn/start", turnStartParams)
+              .request("turn/start", {
+                ...turnStartParams,
+                ...(confirmsSteers ? { clientUserMessageId: messageId } : {}),
+              })
               .pipe(withAppServerDeadline("turn/start"), (request) =>
                 continuation === undefined
                   ? request
@@ -10163,6 +10236,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           },
           events: Stream.fromEffectRepeat(Queue.take(events)),
           reportsSteerAcceptance: true,
+          supportsRestartSteerReceipts: () => supportsRestartSteerReceipts,
           canReuseContextUsage: canReuseCodexContextUsage,
           normalizeThreadLoadModelSelection: normalizeCodexThreadLoadModelSelection,
           // Exec sessions, background terminals and subagents all live in the app-server process.
@@ -10580,18 +10654,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 (entry) => sentContext?.[entry.key]?.value !== entry.text,
               );
               const clientUserMessageId =
-                turnInput.requeuedIfUnread === true ? turnInput.message.messageId : undefined;
+                turnInput.requeuedIfUnread === true || supportsRestartSteerReceipts
+                  ? turnInput.message.messageId
+                  : undefined;
+              const steer: CodexUnreadSteer = {
+                kind: turnInput.requeuedIfUnread === true ? "notice" : "steer",
+                threadId: turnInput.threadId,
+                runId: turnInput.runId,
+                messageIds: [turnInput.message.messageId],
+                accepted: false,
+              };
               // Register before sending: Codex can record the steer before it answers the request.
-              if (clientUserMessageId !== undefined) {
-                unreadSteers.set(clientUserMessageId, {
-                  type: "steer.updated",
-                  driver: CODEX_PROVIDER,
-                  threadId: turnInput.threadId,
-                  runId: turnInput.runId,
-                  messageId: turnInput.message.messageId,
-                  status: "completed",
-                });
-              }
+              if (clientUserMessageId !== undefined) unreadSteers.set(clientUserMessageId, steer);
               yield* client.request("turn/steer", {
                 ...(clientUserMessageId === undefined ? {} : { clientUserMessageId }),
                 expectedTurnId: activeTurn.nativeTurnId,
@@ -10604,6 +10678,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ],
                 threadId,
               });
+              steer.accepted = true;
               // A finished task's notice is not the user's input, so their prompt still drives Tab suggestions.
               if (turnInput.message.delegatedCompletion === undefined) {
                 activeTurn.lastAcceptedSteer = turnInput.message;

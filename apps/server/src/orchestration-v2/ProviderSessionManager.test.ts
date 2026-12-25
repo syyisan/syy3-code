@@ -43,6 +43,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 import { HttpServer } from "effect/http";
@@ -59,6 +60,7 @@ import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
+  codexViewedIdlePolicy,
   CodexProviderCapabilitiesV2,
   normalizeCodexThreadLoadModelSelection,
 } from "./Adapters/CodexAdapterV2.ts";
@@ -75,6 +77,7 @@ import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import * as ThreadViewers from "./ThreadViewers.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -619,6 +622,7 @@ function unimplemented(detail: string) {
 const makeProviderAdapter = Effect.fnUntraced(function* (
   state: Ref.Ref<TestProviderRuntimeState>,
   options: {
+    readonly viewedIdlePolicy?: () => ProviderAdapter.ViewedIdlePolicy;
     readonly failEventStream?: boolean;
     readonly normalizeThreadLoadModelSelection?: (selection: ModelSelection) => ModelSelection;
     readonly driver?: ProviderDriverKind;
@@ -680,6 +684,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: ProviderInstanceId.make("codex"),
     driver: options.driver ?? CODEX_DRIVER,
+    ...(options.viewedIdlePolicy ? { viewedIdlePolicy: options.viewedIdlePolicy } : {}),
     getCapabilities: () => Effect.succeed(options.capabilities ?? CodexCapabilities),
     threadTools: Effect.succeed({ mcpServers: true, skills: true }),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
@@ -840,6 +845,7 @@ function layerTest(input: {
   readonly state: Ref.Ref<TestProviderRuntimeState>;
   readonly idleTimeoutMs?: number;
   readonly maxIdlePinMs?: number;
+  readonly viewedIdlePolicy?: () => ProviderAdapter.ViewedIdlePolicy;
   readonly failEventStream?: boolean;
   readonly normalizeThreadLoadModelSelection?: (selection: ModelSelection) => ModelSelection;
   readonly capabilities?: OrchestrationV2ProviderCapabilities;
@@ -888,6 +894,7 @@ function layerTest(input: {
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
+  readonly commandOutputLayer?: Layer.Layer<CommandOutputHub.CommandOutputHub>;
   readonly toolCallSweepGate?: ToolCallSweepGate;
   readonly releaseReadGate?: ReleaseReadGate;
 }) {
@@ -913,6 +920,7 @@ function layerTest(input: {
   const layerRegistry = Layer.unwrap(
     makeProviderAdapter(input.state, {
       failEventStream: input.failEventStream ?? false,
+      viewedIdlePolicy: input.viewedIdlePolicy ?? codexViewedIdlePolicy,
       ...(input.normalizeThreadLoadModelSelection === undefined
         ? {}
         : { normalizeThreadLoadModelSelection: input.normalizeThreadLoadModelSelection }),
@@ -993,9 +1001,10 @@ function layerTest(input: {
         Layer.mergeAll(
           AgentPullRequestEnds.layer,
           layerRegistry.pipe(Layer.provideMerge(McpProviderSessions.layer)),
-          CommandOutputHub.layer.pipe(
-            Layer.provide(Layer.merge(layerConfiguredEventSink, layerTestStores)),
-          ),
+          input.commandOutputLayer ??
+            CommandOutputHub.layer.pipe(
+              Layer.provide(Layer.merge(layerConfiguredEventSink, layerTestStores)),
+            ),
           layerConfiguredEventSink,
           IdAllocator.layer,
           layerProviderEventIngestorTest,
@@ -1014,7 +1023,10 @@ function layerTest(input: {
         ),
       ),
     ),
-  ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+  ).pipe(
+    Layer.provideMerge(ThreadViewers.layer),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
 }
 
 const fakeHttpServer = HttpServer.HttpServer.of({
@@ -3447,6 +3459,281 @@ it.effect.each([
         assert.isFalse(yield* manager.isLive(providerSessionId));
       }).pipe(Effect.provide(layerTest({ state, capabilities })));
     }),
+);
+
+interface ViewedRuntime {
+  readonly manager: ProviderSessionManager.ProviderSessionManagerV2["Service"];
+  readonly providerSessionId: ProviderSessionId;
+  readonly state: Ref.Ref<TestProviderRuntimeState>;
+  readonly threadIds: ReadonlyArray<ThreadId>;
+  /** Shows the thread until the returned effect runs. */
+  readonly view: (threadId: ThreadId) => Effect.Effect<Effect.Effect<void>>;
+}
+
+/** One shared Codex process whose threads each just finished a turn. */
+const withViewedRuntime = <E>(
+  options: Omit<Parameters<typeof layerTest>[0], "state"> & { readonly threads?: number },
+  body: (runtime: ViewedRuntime) => Effect.Effect<void, E>,
+) =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const viewers = yield* ThreadViewers.ThreadViewers;
+      const now = yield* DateTime.now;
+      const providerSessionId = idAllocator.derive.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+      });
+      const threadIds: Array<ThreadId> = [];
+      for (let index = 1; index <= (options.threads ?? 1); index++) {
+        const threadId = ThreadId.make(`viewed-${index}`);
+        threadIds.push(threadId);
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const runtime = yield* Effect.scoped(
+          manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy }),
+        );
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+          nativeThreadId: `native-${index}`,
+        });
+        yield* runtime.resumeThread({ providerThread, threadId, modelSelection, runtimePolicy });
+        yield* manager.holdForTurnStart(
+          { providerSessionId, providerThreadId: providerThread.id, runOrdinal: 1 },
+          Effect.void,
+        );
+      }
+      yield* body({
+        manager,
+        providerSessionId,
+        state,
+        threadIds,
+        view: Effect.fnUntraced(function* (threadId: ThreadId) {
+          const scope = yield* Scope.make();
+          yield* viewers.view(threadId).pipe(Effect.provideService(Scope.Scope, scope));
+          return Scope.close(scope, Exit.void);
+        }),
+      });
+    }).pipe(Effect.provide(layerTest({ ...options, state })));
+  });
+
+const isLiveUntil = Effect.fnUntraced(function* (
+  { manager, providerSessionId }: ViewedRuntime,
+  minutes: number,
+) {
+  yield* TestClock.adjust(minutes * 60_000 - 1_000);
+  assert.isTrue(yield* manager.isLive(providerSessionId));
+  yield* TestClock.adjust("1 second");
+  assert.isFalse(yield* manager.isLive(providerSessionId));
+});
+
+it.effect("keeps a viewed Codex process and thread for 8 minutes, however long it is viewed", () =>
+  withViewedRuntime({}, (runtime) =>
+    Effect.gen(function* () {
+      void (yield* runtime.view(runtime.threadIds[0]!));
+      yield* TestClock.adjust("7 minutes");
+      assert.deepEqual((yield* Ref.get(runtime.state)).unloadedNativeThreadIds, []);
+      yield* isLiveUntil(runtime, 1);
+      assert.equal((yield* Ref.get(runtime.state)).closeCount, 1);
+    }),
+  ),
+);
+
+it.effect("stops a Codex process at the usual time once nobody views it", () =>
+  withViewedRuntime({}, (runtime) =>
+    Effect.gen(function* () {
+      const leave = yield* runtime.view(runtime.threadIds[0]!);
+      yield* TestClock.adjust("3 minutes");
+      yield* leave;
+      yield* isLiveUntil(runtime, 1);
+    }),
+  ),
+);
+
+it.effect("does not keep a Codex process for a thread it has not loaded", () =>
+  withViewedRuntime({}, (runtime) =>
+    Effect.gen(function* () {
+      void (yield* runtime.view(ThreadId.make("another-thread")));
+      yield* isLiveUntil(runtime, 2);
+    }),
+  ),
+);
+
+it.effect("keeps only the viewed thread of a shared Codex process loaded", () =>
+  withViewedRuntime({ threads: 5 }, (runtime) =>
+    Effect.gen(function* () {
+      // Looking through the others does not collect them either.
+      for (const threadId of runtime.threadIds.slice(0, 4)) {
+        const leave = yield* runtime.view(threadId);
+        yield* TestClock.adjust("15 seconds");
+        yield* leave;
+      }
+      void (yield* runtime.view(runtime.threadIds[4]!));
+      yield* TestClock.adjust("1 minute");
+      assert.sameMembers(
+        [...(yield* Ref.get(runtime.state)).unloadedNativeThreadIds],
+        ["native-1", "native-2", "native-3", "native-4"],
+      );
+      yield* isLiveUntil(runtime, 6);
+    }),
+  ),
+);
+
+it.effect("a changed login stops a viewed Codex process without waiting", () =>
+  Effect.gen(function* () {
+    const loginChanged = yield* Deferred.make<void>();
+    yield* withViewedRuntime(
+      { viewedIdlePolicy: () => codexViewedIdlePolicy(Deferred.await(loginChanged)) },
+      (runtime) =>
+        Effect.gen(function* () {
+          void (yield* runtime.view(runtime.threadIds[0]!));
+          yield* TestClock.adjust("3 minutes");
+          assert.isTrue(yield* runtime.manager.isLive(runtime.providerSessionId));
+          yield* Deferred.succeed(loginChanged, undefined);
+          yield* TestClock.adjust("1 second");
+          assert.isFalse(yield* runtime.manager.isLive(runtime.providerSessionId));
+        }),
+    );
+  }),
+);
+
+it.effect("an update closes a Codex process that only a viewer keeps", () =>
+  withViewedRuntime({}, (runtime) =>
+    Effect.gen(function* () {
+      void (yield* runtime.view(runtime.threadIds[0]!));
+      yield* TestClock.adjust("3 minutes");
+      assert.equal(yield* runtime.manager.releaseIdleInstances([modelSelection.instanceId]), 0);
+      assert.equal((yield* Ref.get(runtime.state)).closeCount, 1);
+    }),
+  ),
+);
+
+/** Threads that each just finished a turn in a process of their own, as Claude runs them. */
+const withOwnProcesses = <E>(
+  threads: number,
+  body: (runtime: {
+    /** The threads whose process still runs, counted from 0. */
+    readonly live: Effect.Effect<ReadonlyArray<number>>;
+    /** Shows the thread until the returned effect runs. */
+    readonly view: (index: number) => Effect.Effect<Effect.Effect<void>>;
+  }) => Effect.Effect<void, E>,
+) =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const viewers = yield* ThreadViewers.ThreadViewers;
+      const now = yield* DateTime.now;
+      const threadIdOf = (index: number) => ThreadId.make(`own-process-${index}`);
+      const sessions = yield* Effect.forEach(
+        Array.from({ length: threads }, (_, index) => index),
+        Effect.fnUntraced(function* (index) {
+          const threadId = threadIdOf(index);
+          const providerSessionId = yield* idAllocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+          });
+          yield* eventSink.write({
+            events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+          });
+          const runtime = yield* Effect.scoped(
+            manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy }),
+          );
+          const providerThread = makeProviderThread({
+            idAllocator,
+            threadId,
+            providerSessionId,
+            now,
+            nativeThreadId: `native-own-${index}`,
+          });
+          yield* runtime.resumeThread({ providerThread, threadId, modelSelection, runtimePolicy });
+          yield* manager.holdForTurnStart(
+            { providerSessionId, providerThreadId: providerThread.id, runOrdinal: 1 },
+            Effect.void,
+          );
+          return { index, providerSessionId };
+        }),
+      );
+      yield* body({
+        live: Effect.filter(sessions, (session) => manager.isLive(session.providerSessionId)).pipe(
+          Effect.map((live) => live.map((session) => session.index)),
+        ),
+        view: Effect.fnUntraced(function* (index: number) {
+          const scope = yield* Scope.make();
+          yield* viewers.view(threadIdOf(index)).pipe(Effect.provideService(Scope.Scope, scope));
+          return Scope.close(scope, Exit.void);
+        }),
+      });
+      // Waiting never starts a process again.
+      assert.equal((yield* Ref.get(state)).openCount, threads);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          capabilities: {
+            ...CodexCapabilities,
+            sessions: {
+              ...CodexCapabilities.sessions,
+              supportsMultipleProviderThreadsPerSession: false,
+            },
+          },
+        }),
+      ),
+    );
+  });
+
+it.effect("keeps a viewed thread's own process for 8 minutes, and an unviewed one for 2", () =>
+  withOwnProcesses(2, ({ live, view }) =>
+    Effect.gen(function* () {
+      void (yield* view(0));
+      yield* TestClock.adjust(2 * 60_000 - 1_000);
+      assert.deepEqual(yield* live, [0, 1]);
+      yield* TestClock.adjust("1 second");
+      assert.deepEqual(yield* live, [0]);
+      yield* TestClock.adjust(6 * 60_000 - 1_000);
+      assert.deepEqual(yield* live, [0]);
+      yield* TestClock.adjust("1 second");
+      assert.deepEqual(yield* live, []);
+    }),
+  ),
+);
+
+it.effect("stops a thread's own process once its last viewer leaves", () =>
+  withOwnProcesses(1, ({ live, view }) =>
+    Effect.gen(function* () {
+      const leaveOnPhone = yield* view(0);
+      const leaveOnDesktop = yield* view(0);
+      yield* TestClock.adjust("3 minutes");
+      yield* leaveOnPhone;
+      yield* TestClock.adjust("2 minutes");
+      assert.deepEqual(yield* live, [0]);
+      yield* leaveOnDesktop;
+      yield* TestClock.adjust("1 minute");
+      assert.deepEqual(yield* live, []);
+    }),
+  ),
+);
+
+it.effect("keeps at most 4 processes of viewed threads past the usual time", () =>
+  withOwnProcesses(6, ({ live, view }) =>
+    Effect.gen(function* () {
+      for (let index = 0; index < 6; index++) void (yield* view(index));
+      yield* TestClock.adjust(2 * 60_000 - 1_000);
+      assert.lengthOf(yield* live, 6);
+      yield* TestClock.adjust("1 second");
+      assert.lengthOf(yield* live, 4);
+      yield* TestClock.adjust("6 minutes");
+      assert.deepEqual(yield* live, []);
+    }),
+  ),
 );
 
 const idleReleaseAroundRun = (start: "compactThread" | "resumeTurn") =>
@@ -9248,4 +9535,274 @@ it.effect(
         Effect.scoped,
       );
     }),
+);
+
+it.effect("ProviderSessionManagerV2 refreshes a pinned idle session on command_output.delta", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const probes = yield* Queue.unbounded<boolean>();
+    const appended = yield* Queue.unbounded<string>();
+    const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
+    const hasPendingBackgroundWork = Queue.offer(probes, true).pipe(Effect.as(true));
+    const commandOutputLayer = Layer.succeed(CommandOutputHub.CommandOutputHub, {
+      append: ({ chunk }) => Queue.offer(appended, chunk).pipe(Effect.asVoid),
+      finish: () => Effect.void,
+      subscribe: () => Stream.empty,
+      withLiveOutput: Effect.succeed,
+    });
+
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const projectId = yield* idAllocator.allocate.project({
+        fixtureName: "provider-session-manager-delta-pin",
+      });
+      const threadId = yield* idAllocator.allocate.thread({
+        fixtureName: "provider-session-manager-delta-pin",
+        projectId,
+      });
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const itemId = idAllocator.derive.turnItemFromProviderItem({
+        driver: CODEX_DRIVER,
+        nativeItemId: "sh_long",
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      const events = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+      const emitDelta = (chunk: string) =>
+        Queue.offer(events, {
+          type: "command_output.delta",
+          driver: CODEX_DRIVER,
+          threadId,
+          itemId,
+          chunk,
+        }).pipe(Effect.andThen(Queue.take(appended)));
+      const nextIdleCheck = TestClock.adjust("1 minute").pipe(
+        Effect.andThen(
+          Effect.raceFirst(
+            Queue.take(probes).pipe(Effect.as("probed" as const)),
+            Queue.take(eventStreamsEnded).pipe(Effect.as("released" as const)),
+          ),
+        ),
+      );
+
+      // Delta output refreshes a pinned idle session so active background shells stay live past maxIdlePinMs.
+      for (const chunk of ["step 1\n", "step 2\n", "step 3\n"]) {
+        assert.equal(yield* nextIdleCheck, "probed");
+        assert.equal(yield* emitDelta(chunk), chunk);
+      }
+      assert.isTrue(yield* manager.isLive(providerSessionId));
+
+      // Once silent for maxIdlePinMs, the pin expires and releases the session.
+      assert.equal(yield* nextIdleCheck, "probed");
+      assert.equal(yield* nextIdleCheck, "probed");
+      assert.equal(yield* nextIdleCheck, "probed");
+      assert.equal(yield* Queue.take(eventStreamsEnded), providerSessionId);
+      assert.isFalse(yield* manager.isLive(providerSessionId));
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          capabilities: ExclusiveCapabilities,
+          idleTimeoutMs: 60_000,
+          maxIdlePinMs: 2 * 60_000,
+          backgroundTasksEndWithProcess: false,
+          hasPendingBackgroundWork,
+          eventStreamsEnded,
+          commandOutputLayer,
+        }),
+      ),
+      Effect.scoped,
+    );
+  }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 keeps a running command's live output when its process ends",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const { threadId, providerSessionId, seededToolCalls, writeToolCall } =
+          yield* openSessionWithBackgroundCommand("provider-session-manager-live-output");
+        const { toolName: _, type: __, ...base } = seededToolCalls.cutOff;
+        yield* writeToolCall({
+          ...base,
+          type: "command_execution",
+          input: "serve",
+          output: "starting\n",
+        });
+        const runtime = Option.getOrThrow(yield* manager.get(providerSessionId));
+        const subscription = yield* runtime.subscribeEvents!();
+        const drained = yield* subscription.events.pipe(
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        const queue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+        yield* Queue.offer(queue, {
+          type: "command_output.delta",
+          driver: CODEX_DRIVER,
+          threadId,
+          itemId: base.id,
+          chunk: "starting\nready\n",
+          replace: true,
+        });
+        // Persisted after the delta, so the delta has reached the hub.
+        yield* Queue.offer(queue, {
+          type: "provider_session.updated",
+          driver: CODEX_DRIVER,
+          providerSession: runtime.providerSession,
+        });
+        yield* Fiber.join(drained);
+
+        yield* manager.detach({ providerSessionId, threadId, detail: "Workspace changed." });
+        const { turnItems } = yield* projectionStore.getThreadProjection(threadId);
+        assert.deepInclude(
+          turnItems.find(({ id }) => id === base.id),
+          { status: "interrupted", output: "starting\nready\n" },
+        );
+      }).pipe(
+        Effect.provide(
+          layerTest({ state, idleTimeoutMs: 60_000, capabilities: ExclusiveCapabilities }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+/** A runtime like OpenCode's: its commands run on a server that outlives the session. */
+const outlivingCommandHarness = Effect.fn("outlivingCommandHarness")(function* (name: string) {
+  const state = yield* Ref.make(emptyState);
+  const layer = layerTest({
+    state,
+    idleTimeoutMs: 60 * 60_000,
+    capabilities: ExclusiveCapabilities,
+    backgroundTasksEndWithProcess: false,
+  });
+  const open = Effect.gen(function* () {
+    const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+    const { threadId, providerSessionId, seededToolCalls, writeToolCall } =
+      yield* openSessionWithBackgroundCommand(name);
+    const { toolName: _, type: __, ...base } = seededToolCalls.cutOff;
+    const row = {
+      ...base,
+      type: "command_execution" as const,
+      input: "serve",
+      output: "starting\n",
+    };
+    yield* writeToolCall(row);
+    const afterSequence = yield* eventSink.latestSequence({ threadId });
+    const runtime = Option.getOrThrow(yield* manager.get(providerSessionId));
+    const queue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+    /** Resolves once the delta has reached the live output. */
+    const stream = (chunk: string) =>
+      Effect.gen(function* () {
+        const subscription = yield* runtime.subscribeEvents!();
+        const drained = yield* subscription.events.pipe(
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* Queue.offer(queue, {
+          type: "command_output.delta",
+          driver: CODEX_DRIVER,
+          threadId,
+          itemId: row.id,
+          chunk,
+        });
+        yield* Queue.offer(queue, {
+          type: "provider_session.updated",
+          driver: CODEX_DRIVER,
+          providerSession: runtime.providerSession,
+        });
+        yield* Fiber.join(drained);
+      }).pipe(Effect.scoped);
+    const stored = projectionStore.getTurnItem({ threadId, itemId: row.id });
+    /** Outputs of the row's writes since the session opened. */
+    const saves = Effect.gen(function* () {
+      const last = yield* eventSink.latestSequence({ threadId });
+      if (last === afterSequence) return [];
+      return yield* eventSink.stream({ threadId, afterSequence }).pipe(
+        Stream.takeUntil(({ sequence }) => sequence >= last),
+        Stream.runCollect,
+        Effect.map((events) =>
+          Array.from(events).flatMap(({ event }) =>
+            event.type === "turn-item.updated" &&
+            event.payload.id === row.id &&
+            event.payload.type === "command_execution"
+              ? [event.payload.output ?? ""]
+              : [],
+          ),
+        ),
+      );
+    });
+    return { manager, threadId, providerSessionId, row, stream, stored, saves, writeToolCall };
+  });
+  return { layer, open };
+});
+
+it.effect.each(["detach", "server shutdown", "close"] as const)(
+  "ProviderSessionManagerV2 stores the live output of a command that outlives the session on %s",
+  (release) =>
+    Effect.gen(function* () {
+      const harness = yield* outlivingCommandHarness("provider-session-manager-outliving-output");
+      yield* Effect.gen(function* () {
+        const { manager, threadId, providerSessionId, stream, stored, saves } = yield* harness.open;
+        yield* stream("ready\n");
+        if (release === "detach") {
+          yield* manager.detach({ providerSessionId, threadId, detail: "Thread settled." });
+        } else if (release === "close") {
+          yield* manager.close(providerSessionId);
+        } else {
+          yield* manager.shutdown;
+        }
+        assert.deepInclude(yield* stored, { status: "running", output: "ready\n" });
+        assert.deepEqual(yield* saves, ["ready\n"]);
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+    }),
+);
+
+it.effect("ProviderSessionManagerV2 saves streaming output rarely, and only when it changed", () =>
+  Effect.gen(function* () {
+    const harness = yield* outlivingCommandHarness("provider-session-manager-periodic-output");
+    yield* Effect.gen(function* () {
+      const { stream, stored, saves, writeToolCall, row } = yield* harness.open;
+      // Ten minutes of the 2 s polls that each stored a row before.
+      for (let poll = 0; poll < 300; poll += 1) {
+        yield* stream(`${poll}\n`);
+        yield* TestClock.adjust("2 seconds");
+      }
+      const written = yield* saves;
+      assert.isAtLeast(written.length, 12);
+      assert.isAtMost(written.length, 14);
+      assert.equal(new Set(written).size, written.length);
+
+      yield* TestClock.adjust("45 seconds");
+      const settled = (yield* saves).length;
+      assert.deepInclude(yield* stored, {
+        status: "running",
+        output: Array.from({ length: 300 }, (_, poll) => `${poll}\n`).join(""),
+      });
+      yield* TestClock.adjust("10 minutes");
+      assert.lengthOf(yield* saves, settled);
+
+      // A save due after the command ended leaves its final row alone.
+      yield* stream("late\n");
+      yield* writeToolCall({ ...row, status: "completed", output: "final\n" });
+      yield* TestClock.adjust("45 seconds");
+      assert.deepInclude(yield* stored, { status: "completed", output: "final\n" });
+    }).pipe(Effect.provide(harness.layer), Effect.scoped);
+  }),
 );

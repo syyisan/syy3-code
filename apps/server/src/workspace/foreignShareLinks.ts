@@ -243,16 +243,60 @@ export const settingsPathLeadsToForeignShare = Effect.fnUntraced(function* (
  * Whether a path an agent sent names or leads onto a share none of `folders` is on. The folders
  * are the ones the session may use, and one that reaches the path without leaving is enough.
  */
-export const agentPathLeadsToForeignShare = Effect.fnUntraced(function* (input: {
+export const agentPathLeadsToForeignShare = (input: {
+  readonly target: string;
+  readonly folders: ReadonlyArray<string>;
+}) => Effect.map(agentPathReach(input), (reach) => reach !== "reached");
+
+/** `agentPathLeadsToForeignShare`, telling apart a refusal where one of `folders` could not be resolved. */
+export const agentPathReach = Effect.fnUntraced(function* (input: {
   readonly target: string;
   readonly folders: ReadonlyArray<string>;
 }) {
-  if ((yield* HostProcess.Platform) !== "win32") return false;
+  if ((yield* HostProcess.Platform) !== "win32") return "reached";
   const path = yield* Path.Path;
+  let unresolved = false;
   for (const folder of input.folders) {
     const trusted = yield* resolveTrustedFolder(folder);
     const walk = walkFromFolder(path, trusted, input.target, "refuse");
-    if (walk !== true && !(yield* leadsToForeignShare(walk))) return false;
+    if (walk !== true && !(yield* leadsToForeignShare(walk))) return "reached";
+    unresolved ||= trusted.real === null;
   }
-  return true;
+  return unresolved ? "unresolved" : "leads";
+});
+
+/** The share a path names or first leads onto, or null for a local one. Opens nothing on the share. */
+const firstShareOf = Effect.fnUntraced(function* (target: string) {
+  const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const written = resolveShown(path, target);
+  const from = path.parse(written).root;
+  if (isNetworkPath(written)) return from;
+  const link = yield* Effect.tryPromise({
+    try: () => findForeignShareLink({ path, platform, from, target: written, trustedRoots: [] }),
+    catch: (cause) => new UnreadableLinkError({ cause }),
+  });
+  return link === null ? null : path.parse(resolveShown(path, link)).root;
+});
+
+/**
+ * Those of `folders` that can tell whether `target` may be reached: the local ones, and those on the
+ * share it is on. Resolving another one would open a share that has nothing to do with it.
+ */
+export const foldersSharingWith = Effect.fnUntraced(function* (
+  target: string,
+  folders: ReadonlyArray<string>,
+) {
+  const path = yield* Path.Path;
+  const shareOf = (value: string) =>
+    firstShareOf(value).pipe(Effect.orElseSucceed(() => undefined));
+  const share = yield* shareOf(target);
+  return yield* Effect.filter(folders, (folder) =>
+    Effect.map(
+      shareOf(folder),
+      (own) =>
+        own === null ||
+        (own !== undefined && typeof share === "string" && path.relative(own, share) === ""),
+    ),
+  );
 });

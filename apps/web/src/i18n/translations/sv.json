@@ -7578,6 +7578,7 @@
   "e9b5bb104e03c539": "Visa commit {sha}",
   "47ba24d84b28d26d": "Namnlös commit",
   "082161883c5b2ac9": "{term, select, mr {Merge request} cr {Ändringsbegäran} other {Pull request}} öppnad",
+  "73897b408a55cf27": "Tidigare godkänd",
   "06aa7fbb04bee0f3": "Godkänd, före de senaste commitsen",
   "042d9dd81dd9fef3": "Ändringar begärda, före de senaste commitsen",
   "5f7a8589a5b15102": "Granskning avfärdad, före de senaste commitsen",

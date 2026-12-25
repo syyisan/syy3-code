@@ -30,6 +30,7 @@ import * as GitManager from "../../../git/GitManager.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
+import { agentPullRequestActivity } from "../../../pullRequest/agentPullRequestActivity.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import { resolveTarget, type ResolvedTarget } from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
@@ -738,13 +739,18 @@ const make = Effect.gen(function* () {
   ) {
     const wants = (section: PullRequestReadSection) => sections.includes(section);
     const diffCursor = cursor !== undefined && "diff" in cursor ? cursor.diff : undefined;
-    const { detail, activity, diff } = yield* git
+    const {
+      detail,
+      activity: hostActivity,
+      diff,
+    } = yield* git
       .pullRequestRead({
         cwd,
         reference: ref,
         diff: wants("diff") ? { cursor: diffCursor } : undefined,
       })
       .pipe(Effect.mapError(forgeFailure));
+    const activity = agentPullRequestActivity(hostActivity, detail.provider);
     const wantsThreads = wants("threads");
     const wantsComments = wants("comments");
     const page =

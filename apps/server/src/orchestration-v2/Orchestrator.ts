@@ -12,6 +12,7 @@ import {
   latestRootProviderFailure,
   orchestrationV2WorktreePending,
   runRanAfter,
+  rewoundUsageLimit,
   usageLimitBlockedRun,
   usageLimitContinuationChain,
   usageLimitRecoveryResetAt,
@@ -206,6 +207,7 @@ import {
 import {
   isBufferedProviderNotification,
   isLaunchCompletion,
+  isSentToTurn,
   isUnreadSteer,
   isUndeliveredMailboxSteer,
   unconfirmedSteerItems,
@@ -264,6 +266,7 @@ import {
 import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import { queuedRunCancellationEvents } from "./queuedRunCancellation.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
@@ -1444,6 +1447,7 @@ function queueTailModelSelection(
  * The provider's latest run stopped on its usage limit and nothing ran after it.
  * With `now` (automatic starts), a run on another provider since does not lift
  * a reported reset still in the future; an unknown reset is lifted, as transient 429s are.
+ * A rewind of the limited run holds only automatic starts, until a reported reset.
  */
 function usageLimitHoldsQueue(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems" | "providerSessions">,
@@ -1460,8 +1464,19 @@ function usageLimitHoldsQueue(
       latestSession = session;
     }
   }
+  const providerRuns = projection.runs.filter(
+    (run) => run.providerInstanceId === providerInstanceId,
+  );
+  if (now !== undefined) {
+    const rewound = rewoundUsageLimit(providerRuns, projection.turnItems);
+    if (rewound !== null) {
+      return rewound.resetAt === null
+        ? latestExecutedRun(projection.runs)?.id === rewound.run.id
+        : Date.parse(rewound.resetAt) > DateTime.toEpochMillis(now);
+    }
+  }
   const limited = usageLimitBlockedRun(
-    projection.runs.filter((run) => run.providerInstanceId === providerInstanceId),
+    providerRuns,
     projection.turnItems,
     latestSession?.lastError ?? null,
   );
@@ -1618,49 +1633,6 @@ function currentPullRequestWatchWake(
 
 function withoutSection({ section: _, ...stamp }: MonitorPullRequestStamp) {
   return stamp;
-}
-
-function queuedRunCancellationEvents(
-  projection: Pick<OrchestrationV2ThreadProjection, "nodes" | "attempts">,
-  run: OrchestrationV2Run,
-  now: DateTime.Utc,
-): ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">> {
-  const rootNode = projection.nodes.find((node) => node.id === run.rootNodeId);
-  const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
-  const events: Array<Omit<OrchestrationV2DomainEvent, "id">> = [
-    {
-      type: "run.updated",
-      threadId: run.threadId,
-      runId: run.id,
-      ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
-      providerInstanceId: run.providerInstanceId,
-      occurredAt: now,
-      payload: { ...run, status: "cancelled", queuePosition: null, completedAt: now },
-    },
-  ];
-  if (attempt !== undefined && rootNode !== undefined) {
-    events.push({
-      type: "run-attempt.updated",
-      threadId: run.threadId,
-      runId: run.id,
-      nodeId: rootNode.id,
-      providerInstanceId: run.providerInstanceId,
-      occurredAt: now,
-      payload: { ...attempt, status: "cancelled", completedAt: now },
-    });
-  }
-  if (rootNode !== undefined) {
-    events.push({
-      type: "node.updated",
-      threadId: run.threadId,
-      runId: run.id,
-      nodeId: rootNode.id,
-      providerInstanceId: run.providerInstanceId,
-      occurredAt: now,
-      payload: { ...rootNode, status: "cancelled", completedAt: now },
-    });
-  }
-  return events;
 }
 
 function latestStartedRun(runs: ReadonlyArray<OrchestrationV2Run>): OrchestrationV2Run | undefined {
@@ -4762,8 +4734,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         continue;
       }
       // Recovery can find a steer long after its turn. Sent then, it would start work out of place.
+      // A rewind discarded its run's steers along with the turn.
       if (
         threadClosed ||
+        (run.status === "rolled_back" && isSentToTurn(message)) ||
         (item.type === "user_message" &&
           ((recovery && supersededByLaterRun(run, projection.runs)) ||
             DateTime.toEpochMillis(now) -
@@ -5760,6 +5734,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: decided.success.thread,
     });
     return decided.success;
+  });
+
+  // A steer sent again keeps its guest's name. The name comes with the stored words, and only from
+  // the message of the named run, so a client cannot put either on anything else.
+  const withStoredGuestMessage = Effect.fn("Orchestrator.withStoredGuestMessage")(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+  ) {
+    const sent = withoutGuestAttribution(command);
+    if (command.steerFollowUpOfRunId === undefined) return sent;
+    const { messages } = yield* loadProjectionForCommand(command, ["messages"], {
+      messageIds: [command.messageId],
+      messageRoles: ["user"],
+    });
+    const stored = messages.find(
+      (message) =>
+        message.id === command.messageId && message.runId === command.steerFollowUpOfRunId,
+    );
+    return stored?.context?.guest === undefined
+      ? sent
+      : {
+          ...sent,
+          text: stored.text,
+          context: stored.context,
+          attachments: stored.attachments,
+          createdBy: stored.createdBy,
+          creationSource: stored.creationSource,
+        };
   });
 
   const ensureProviderCanChange = Effect.fn("Orchestrator.ensureProviderCanChange")(function* (
@@ -9516,13 +9517,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? command.senderThreadId === command.threadId && isActiveRun(run)
         : run.id === taskSourceRunId,
     );
-    const continuedTaskId = (
+    const taskOwnerRun =
       command.restartContinuationOfRunId === undefined || taskSourceRun === undefined
         ? taskSourceRun
         : yield* lostWorkOwner(taskSourceRun, projection.providerTurns).pipe(
             mapDispatchError(command),
-          )
-    )?.delegatedTaskId;
+          );
+    const continuedTaskId = taskOwnerRun?.delegatedTaskId;
 
     // Idle compaction gives the agent no turn in which to keep its thread open again.
     if (
@@ -9768,14 +9769,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A result is asked of one whole turn, so a send that declares one never joins a running turn.
     // A run that continues one cut short still owes that run's result.
     const continuedRunId =
-      command.restartContinuationOfRunId ??
-      command.usageLimitContinuationOfRunId ??
-      command.manualContinuationOfRunId;
-    const outputSchema =
-      command.outputSchema ??
-      (continuedRunId === undefined
-        ? undefined
-        : projection.runs.find((run) => run.id === continuedRunId)?.outputSchema);
+      command.usageLimitContinuationOfRunId ?? command.manualContinuationOfRunId;
+    const continuedRun =
+      command.restartContinuationOfRunId !== undefined
+        ? taskOwnerRun
+        : continuedRunId === undefined
+          ? undefined
+          : projection.runs.find((run) => run.id === continuedRunId);
+    const outputSchema = command.outputSchema ?? continuedRun?.outputSchema;
     const schemaProblem =
       command.outputSchema === undefined
         ? null
@@ -10416,6 +10417,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         status: "queued",
         ...(command.explicitQueue === true ? { explicitQueue: true as const } : {}),
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
+        ...(command.steerFollowUpOfRunId === undefined
+          ? {}
+          : { steerFollowUpOfRunId: command.steerFollowUpOfRunId }),
         // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
         ...(worktreeMissingRun !== undefined ||
         stoppedFollowUp ||
@@ -19850,7 +19854,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : yield* emitGuestMessageSent(command, command.guestMessageId, thread, events);
         const dispatched =
           guestSend === undefined
-            ? withoutGuestAttribution(command)
+            ? yield* withStoredGuestMessage(command)
             : {
                 ...command,
                 text: guestSend.text,

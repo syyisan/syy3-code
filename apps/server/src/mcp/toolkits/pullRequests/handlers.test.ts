@@ -1134,6 +1134,37 @@ describe("source control tools", () => {
     }),
   );
 
+  it.effect.each([
+    ["gitlab", ["note"]],
+    ["github", ["note", "approval"]],
+  ] as const)("shows an agent %s verdicts as before", ([provider, expected]) =>
+    Effect.gen(function* () {
+      const base = {
+        author: null,
+        createdAt: "2026-11-01T00:00:00Z",
+        url: null,
+        path: null,
+      };
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          detail: () => Effect.succeed({ ...detail, provider } as PullRequestDetail),
+          activity: () =>
+            Effect.succeed({
+              ...activity,
+              comments: [
+                { ...base, id: "note", kind: "issue-comment", body: "Hi", reviewState: null },
+                { ...base, id: "approval", kind: "review", body: "", reviewState: "APPROVED" },
+              ],
+              commentCount: 2,
+            }),
+        },
+      });
+      const result = yield* harness.call("pull_request_read", { include: ["comments"] });
+      expect(result.conversation?.comments?.map((comment) => comment.id)).toEqual(expected);
+    }),
+  );
+
   it.effect("reads the project once for a pull request's detail, activity and diff", () =>
     Effect.gen(function* () {
       const sharedRead = Context.Reference<{ read: boolean } | null>("test/sharedProjectRead", {

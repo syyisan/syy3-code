@@ -283,7 +283,9 @@ const make = Effect.gen(function* () {
     path.join(path.dirname(databasePath), "state.sqlite");
 
   const locate = Effect.fn("DatabaseMaintenance.locate")(function* (databasePath: string) {
-    if (!(yield* fs.exists(databasePath))) {
+    // A link to a missing file, such as one on an unmounted disk, is unreadable rather than new.
+    const isLink = fs.readLink(databasePath).pipe(Effect.isSuccess);
+    if (!(yield* fs.exists(databasePath)) && !(yield* isLink)) {
       return yield* new DatabaseMissingError({ path: databasePath });
     }
     const resolved = yield* fs.realPath(databasePath);

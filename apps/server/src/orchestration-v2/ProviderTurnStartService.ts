@@ -13,7 +13,6 @@ import {
   findProviderHandoffAtRewindBoundary,
   latestProviderTurnForAttempt,
   type ModelSelection,
-  withMessageSenderNote,
   type CheckpointId,
   type MessageId,
   type OrchestrationV2DomainEvent,
@@ -96,6 +95,8 @@ import {
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { isUnreadSteer } from "./NotificationMailbox.ts";
+import { restartSteerPrompt, steersCoveredByHandoff } from "./restartSteerPrompt.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -1800,24 +1801,80 @@ export const layer: Layer.Layer<
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
-      const messageText = withMessageSenderNote(
-        providerMessage,
-        projectComposerContextForProvider({
-          text: providerMessage.text,
-          records: providerMessage.context?.records ?? [],
-        }),
-      );
       const slashCommand = isSlashCommandMessage(providerMessage);
       const goalDriver =
         session.driver === "codex" ||
         session.driver === "claudeAgent" ||
         session.providerSession.capabilities.turns.supportsNativeGoals === true;
       const goalCommand = goalDriver && parseGoalCommand(providerMessage) !== null;
+      const { promptText, promptAttachments, carriedSteerMessageIds } = yield* restartSteerPrompt({
+        attempt,
+        attempts: projection.attempts,
+        providerMessage,
+        manualResume,
+        supportsReceipts: session.supportsRestartSteerReceipts?.() === true,
+      }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
+      // A switch to another provider hands over the history, unread steers included, so none of
+      // them may run again after this turn. A slash command leaves an inline history to the next
+      // turn, so its steers stay unread.
+      const coveredSteers =
+        attempt.reason === "steering_restart" &&
+        !(slashCommand && session.injectHistory === undefined)
+          ? steersCoveredByHandoff(
+              (yield* projectionStore.getThreadRecords(input.threadId, ["turnItems"], {
+                turnItemTypes: ["user_message"],
+                turnItemStatuses: ["pending"],
+                turnItemRunIds: [run.id],
+              })).turnItems,
+              handoffs,
+            )
+          : [];
+      if (coveredSteers.length > 0) {
+        const occurredAt = yield* DateTime.now;
+        yield* eventSink.write({
+          events: yield* Effect.forEach(coveredSteers, (item) =>
+            Effect.map(idAllocator.allocate.event({ threadId: input.threadId }), (id) => ({
+              id,
+              type: "turn-item.updated" as const,
+              threadId: input.threadId,
+              runId: run.id,
+              ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+              providerInstanceId: run.providerInstanceId,
+              occurredAt,
+              payload: {
+                ...item,
+                status: "completed" as const,
+                completedAt: occurredAt,
+                updatedAt: occurredAt,
+              },
+            })),
+          ),
+        });
+      }
+      // Input still waiting for its own turn. A handoff can hold it from before it went unread, and
+      // giving it to this turn too would run it twice.
+      const waitingRunIds = new Set(
+        projection.runs.filter((other) => other.status === "queued").map((other) => other.id),
+      );
+      const waitingItemIds =
+        waitingRunIds.size === 0 && attempt.reason !== "steering_restart"
+          ? []
+          : (yield* projectionStore.getThreadRecords(input.threadId, ["turnItems"], {
+              turnItemTypes: ["user_message", "notification"],
+              turnItemStatuses: ["pending"],
+            })).turnItems
+              .filter(
+                (item) =>
+                  isUnreadSteer(item) || (item.runId !== null && waitingRunIds.has(item.runId)),
+              )
+              .map((item) => item.id);
+      const skipInHandoff = (deliveredItemIds: ReadonlySet<string>) =>
+        new Set([...deliveredItemIds, ...waitingItemIds]);
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const userText =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
-          ? messageText
-          : `${messageText}\n\n${outputInstructions(run.outputSchema)}`;
+          ? promptText
+          : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(
         run,
@@ -2042,7 +2099,7 @@ export const layer: Layer.Layer<
               tokenCap,
               modelContextWindow,
               userText: restartNote === "" ? userText : `${restartNote}\n\n${userText}`,
-              attachments: providerMessage.attachments,
+              attachments: promptAttachments,
               providerThread: budgetProviderThread,
               nativeContextEstimate:
                 budgetProviderThread.contextUsage?.usedTokens === undefined
@@ -2671,7 +2728,7 @@ export const layer: Layer.Layer<
             providerThread: { ...resumed.success, id: providerThread.id },
             budget: context.budget,
             deferInline: slashCommand,
-            alreadyDeliveredItemIds: context.deliveredItemIds,
+            alreadyDeliveredItemIds: skipInHandoff(context.deliveredItemIds),
             persist: () => Effect.void,
           }).pipe(
             Effect.as(true),
@@ -2685,7 +2742,7 @@ export const layer: Layer.Layer<
             handoffs: withRecoveryHandoff(handoff),
             providerThread: freshThread,
             budget: freshContext.budget,
-            alreadyDeliveredItemIds: freshContext.deliveredItemIds,
+            alreadyDeliveredItemIds: skipInHandoff(freshContext.deliveredItemIds),
             persist: () => Effect.void,
           }).pipe(
             Effect.as(true),
@@ -3184,7 +3241,7 @@ export const layer: Layer.Layer<
             providerThread: targetThread,
             runId: run.id,
             budget: deliveryTarget.budget,
-            alreadyDeliveredItemIds: deliveryTarget.deliveredItemIds,
+            alreadyDeliveredItemIds: skipInHandoff(deliveryTarget.deliveredItemIds),
             ...(session.injectHistory === undefined
               ? {}
               : {
@@ -3559,7 +3616,8 @@ export const layer: Layer.Layer<
         message: {
           messageId: message.id,
           text: userText,
-          attachments: providerMessage.attachments,
+          attachments: promptAttachments,
+          ...(carriedSteerMessageIds.length === 0 ? {} : { carriedSteerMessageIds }),
           createdBy: message.createdBy,
           creationSource: message.creationSource,
           ...(message.scheduledTaskId === undefined

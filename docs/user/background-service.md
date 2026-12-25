@@ -237,7 +237,8 @@ the repair refuses to touch a database that is in use, and names the server
 process that holds it when it can tell. While the repair runs, a server started
 for the same data directory, for example by a desktop app connecting over SSH,
 is refused until the repair ends. Use `--base-dir` for a different data
-directory.
+directory. If no server has run with that data directory yet, there is no database: `syy3code doctor`
+says so and checks only the settings file.
 
 The repair's time grows with the size of the whole database, not only the
 space it reclaims, and can exceed an hour on a large database or a slow disk;

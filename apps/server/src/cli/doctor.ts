@@ -92,7 +92,15 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
 ) {
   const databasePath = paths.dbPath;
   const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;
-  const status = yield* maintenance.inspect(databasePath);
+  const status = yield* maintenance.inspect(databasePath).pipe(
+    Effect.catchTags({
+      DatabaseMissingError: (error) =>
+        Console.log(
+          `No database to check: the ${APP_NAME} server has not created ${error.path} yet.`,
+        ),
+    }),
+  );
+  if (!status) return;
   const incrementalVacuumEnabled = status.autoVacuum === 2;
   yield* Console.log(
     `Database: ${formatBytes(status.databaseBytes)}, ${formatBytes(status.reclaimableBytes)} reclaimable.`,

@@ -12,8 +12,10 @@ import {
   type OrchestrationV2ArchivedShellSnapshot,
   ThreadId,
   ProjectId,
+  REVIEW_FILE_GROUP_LIMIT,
   type ReviewDiffPreviewInput,
   type PreviewEvent,
+  type ServerConfig,
   type TerminalAttachInput,
   type TerminalAttachStreamEvent,
   type TerminalMetadataStreamEvent,
@@ -112,6 +114,11 @@ function queryConnectionState(
     ...overrides,
   };
 }
+
+const configWithReviewGroups = (reviewFileGroups: boolean) =>
+  Effect.succeed({
+    environment: { capabilities: reviewFileGroups ? { reviewFileGroups } : {} },
+  } as unknown as ServerConfig);
 
 const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness")(function* <A, E>(
   execute: Effect.Effect<A, E>,
@@ -353,6 +360,239 @@ it.effect("does not re-read a file patch read while its preview was revalidating
     yield* readEnvironmentQuery(registry, preview);
     yield* readEnvironmentQuery(registry, patch);
     expect(patchReads).toBe(2);
+  }),
+);
+
+const REVIEW_GROUP_PREVIEW = { cwd: "/project", metadataOnly: true };
+
+/** A server of `files`, whose reads `onRead` sees and can hold, fail or answer in part. */
+const makeReviewGroupHarness = Effect.fn("TestReviewGroups.makeHarness")(function* (
+  files: ReadonlyArray<{ path: string; previousPath?: string; lines?: number }>,
+  {
+    groups = true,
+    onRead = (paths) => Effect.succeed(paths),
+  }: {
+    readonly groups?: boolean;
+    readonly onRead?: (
+      paths: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<string>, TestQueryError>;
+  } = {},
+) {
+  const reads: Array<string> = [];
+  const source = (paths: ReadonlyArray<string>) => ({
+    id: "working-tree",
+    kind: "working-tree" as const,
+    title: "Uncommitted",
+    baseRef: "HEAD",
+    headRef: null,
+    diff: `diff-${paths[0]}`,
+    diffHash: paths.join(),
+    truncated: false,
+    files: files
+      .filter(({ path }) => paths.includes(path))
+      .map(({ path, previousPath = null, lines = 1 }) => ({
+        path,
+        previousPath,
+        additions: lines,
+        deletions: 0,
+      })),
+  });
+  const rpcSession = {
+    initialConfig: configWithReviewGroups(groups),
+    client: {
+      [WS_METHODS.reviewGetDiffPreview]: ({ cwd, file, files: group }: ReviewDiffPreviewInput) =>
+        Effect.gen(function* () {
+          const answer = { cwd, generatedAt: DateTime.makeUnsafe(0) };
+          if (!file && !group) return { ...answer, sources: [source(files.map((f) => f.path))] };
+          const paths = group ? group.map(({ path }) => path) : [file!.path];
+          reads.push(group ? `[${paths.join()}]` : paths[0]!);
+          const answered = yield* onRead(paths);
+          return { ...answer, sources: answered.map((path) => source([path])) };
+        }),
+    },
+  } as unknown as RpcSession.RpcSession;
+  const harness = yield* makeEnvironmentQueryHarness(Effect.void, { rpcSession });
+  const review = createReviewEnvironmentAtoms(harness.runtime);
+  const { environmentId } = QUERY_ENVIRONMENT;
+  const listed = review.diffPreview({ environmentId, input: REVIEW_GROUP_PREVIEW });
+  const registry = yield* mountEnvironmentQuery(listed);
+  yield* readEnvironmentQuery(registry, listed);
+  const patches = files.map(({ path, previousPath = null }) =>
+    review.diffFilePatch({
+      environmentId,
+      input: {
+        request: { cwd: "/project", file: { sourceKind: "working-tree", path, previousPath } },
+        cacheKey: "scope",
+        preview: REVIEW_GROUP_PREVIEW,
+      },
+    }),
+  );
+  return { registry, patches, reads };
+});
+
+it.effect(
+  "reads files asked for together in one request, except long ones, renames and those it leaves out",
+  () =>
+    Effect.gen(function* () {
+      const files = [
+        { path: "a.ts" },
+        { path: "huge.ts" },
+        { path: "long.ts", lines: 9_000 },
+        { path: "moved.ts", previousPath: "old.ts" },
+        { path: "y.ts" },
+        { path: "z.ts" },
+      ];
+      const { registry, patches, reads } = yield* makeReviewGroupHarness(files, {
+        // The server leaves out a file that passes the group's output limit.
+        onRead: (paths) =>
+          Effect.succeed(paths.filter((path) => paths.length === 1 || path !== "huge.ts")),
+      });
+      for (const patch of patches) registry.mount(patch);
+      const settled = yield* Effect.forEach(patches, (patch) =>
+        readEnvironmentQuery(registry, patch),
+      );
+      expect(settled.map(({ diff }) => diff)).toEqual(files.map(({ path }) => `diff-${path}`));
+      expect(reads.toSorted()).toEqual([
+        "[a.ts,huge.ts]",
+        "[y.ts,z.ts]",
+        "huge.ts",
+        "long.ts",
+        "moved.ts",
+      ]);
+    }),
+);
+
+it.effect("asks a server without file groups for each file alone", () =>
+  Effect.gen(function* () {
+    const { registry, patches, reads } = yield* makeReviewGroupHarness(
+      [{ path: "a.ts" }, { path: "b.ts" }, { path: "c.ts" }],
+      { groups: false },
+    );
+    for (const patch of patches) registry.mount(patch);
+    yield* Effect.forEach(patches, (patch) => readEnvironmentQuery(registry, patch));
+    expect(reads.toSorted()).toEqual(["a.ts", "b.ts", "c.ts"]);
+  }),
+);
+
+it.effect("sends no more files in one request than a server takes", () =>
+  Effect.gen(function* () {
+    const { registry, patches, reads } = yield* makeReviewGroupHarness(
+      Array.from({ length: REVIEW_FILE_GROUP_LIMIT + 2 }, (_, index) => ({ path: `${index}.ts` })),
+    );
+    for (const patch of patches) registry.mount(patch);
+    yield* Effect.forEach(patches, (patch) => readEnvironmentQuery(registry, patch));
+    expect(reads.map((read) => read.split(",").length)).toEqual([REVIEW_FILE_GROUP_LIMIT, 2]);
+  }),
+);
+
+it.effect("reads each file alone after its group fails, so only the broken one fails", () =>
+  Effect.gen(function* () {
+    const { registry, patches, reads } = yield* makeReviewGroupHarness(
+      [{ path: "a.ts" }, { path: "broken.ts" }, { path: "c.ts" }],
+      {
+        onRead: (paths) =>
+          paths.includes("broken.ts")
+            ? Effect.fail(new TestQueryError({ message: "broken" }))
+            : Effect.succeed(paths),
+      },
+    );
+    for (const patch of patches) registry.mount(patch);
+    const settled = yield* Effect.forEach(patches, (patch) =>
+      Effect.exit(readEnvironmentQuery(registry, patch)),
+    );
+    expect(settled.map(Exit.isSuccess)).toEqual([true, false, true]);
+    expect(reads.toSorted()).toEqual(["[a.ts,broken.ts,c.ts]", "a.ts", "broken.ts", "c.ts"]);
+  }),
+);
+
+it.effect.each([
+  { end: "a defect", group: Effect.die(new Error("broken")) },
+  { end: "an interrupt", group: Effect.interrupt },
+])("reads each file alone after its group ends with $end", ({ group }) =>
+  Effect.gen(function* () {
+    const { registry, patches, reads } = yield* makeReviewGroupHarness(
+      [{ path: "a.ts" }, { path: "b.ts" }, { path: "long.ts", lines: 9_000 }],
+      { onRead: (paths) => (paths.length > 1 ? group : Effect.succeed(paths)) },
+    );
+    for (const patch of patches) registry.mount(patch);
+    const settled = yield* Effect.forEach(patches, (patch) =>
+      Effect.exit(readEnvironmentQuery(registry, patch)),
+    );
+    expect(settled.map(Exit.isSuccess)).toEqual([true, true, true]);
+    expect(reads.toSorted()).toEqual(["[a.ts,b.ts]", "a.ts", "b.ts", "long.ts"]);
+  }),
+);
+
+it.effect("starts no reads of single files for a group that nobody waits for any more", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const stopped = yield* Deferred.make<void>();
+    let held = false;
+    const { registry, patches, reads } = yield* makeReviewGroupHarness(
+      [{ path: "a.ts" }, { path: "b.ts" }],
+      {
+        onRead: (paths) => {
+          if (held) return Effect.succeed(paths);
+          held = true;
+          return Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() => Deferred.succeed(stopped, undefined)),
+          );
+        },
+      },
+    );
+    for (const patch of patches) registry.mount(patch);
+    yield* Deferred.await(started);
+    for (const patch of patches) registry.refresh(patch);
+    yield* Deferred.await(stopped);
+    yield* Effect.forEach(patches, (patch) => readEnvironmentQuery(registry, patch));
+    expect(reads).toEqual(["[a.ts,b.ts]", "[a.ts,b.ts]"]);
+  }),
+);
+
+it.effect.each([
+  { answers: 2, groupReads: 1, singleReads: 30 },
+  { answers: 16, groupReads: 2, singleReads: 0 },
+])(
+  "reads the rest of 32 files with $groupReads group reads when one answers $answers",
+  ({ answers, groupReads, singleReads }) =>
+    Effect.gen(function* () {
+      const { registry, patches, reads } = yield* makeReviewGroupHarness(
+        Array.from({ length: 32 }, (_, index) => ({ path: `${index}.ts` })),
+        { onRead: (paths) => Effect.succeed(paths.slice(0, answers)) },
+      );
+      for (const patch of patches) registry.mount(patch);
+      yield* Effect.forEach(patches, (patch) => readEnvironmentQuery(registry, patch));
+      const groups = reads.filter((read) => read.startsWith("["));
+      expect([groups.length, reads.length - groups.length]).toEqual([groupReads, singleReads]);
+    }),
+);
+
+it.effect("stops a group once every file in it is asked for anew, and not before", () =>
+  Effect.gen(function* () {
+    const events = yield* Queue.unbounded<string>();
+    let held = 0;
+    const { registry, patches } = yield* makeReviewGroupHarness(
+      [{ path: "a.ts" }, { path: "b.ts" }],
+      {
+        onRead: (paths) =>
+          Queue.offer(events, `read ${paths.join()}`).pipe(
+            Effect.andThen(
+              held++ === 0
+                ? Effect.never.pipe(Effect.onInterrupt(() => Queue.offer(events, "stopped")))
+                : Effect.succeed(paths),
+            ),
+          ),
+      },
+    );
+    for (const patch of patches) registry.mount(patch);
+    expect(yield* Queue.take(events)).toBe("read a.ts,b.ts");
+    registry.refresh(patches[0]!);
+    yield* readEnvironmentQuery(registry, patches[0]!);
+    expect(yield* Queue.takeAll(events)).toEqual(["read a.ts"]);
+    registry.refresh(patches[1]!);
+    yield* readEnvironmentQuery(registry, patches[1]!);
+    expect((yield* Queue.takeAll(events)).toSorted()).toEqual(["read b.ts", "stopped"]);
   }),
 );
 

@@ -14,6 +14,7 @@ import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import { createLocalCliMtlsFetch } from "../auth/MtlsServer.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
+import { plainError } from "./plainError.ts";
 import { printJson } from "./thread.ts";
 
 const PROBE_TIMEOUT = Duration.seconds(5);
@@ -21,7 +22,9 @@ const PROBE_TIMEOUT = Duration.seconds(5);
 class McpUrlUnavailableError extends Schema.TaggedError<McpUrlUnavailableError>()(
   "McpUrlUnavailableError",
   { message: Schema.String, cause: Schema.optional(Schema.Defect()) },
-) {}
+) {
+  readonly [plainError] = this.cause === undefined;
+}
 
 const mcpUrlCommand = Command.make("url", {
   ...projectLocationFlags,

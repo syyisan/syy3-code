@@ -214,7 +214,11 @@ function LinkedComment({
         {outcome === null ? (
           <span className="shrink-0">commented</span>
         ) : (
-          <PullRequestReviewOutcomeBadge outcome={outcome} className="shrink-0" />
+          <PullRequestReviewOutcomeBadge
+            outcome={outcome}
+            historical={subject.approvalConfirmed === false}
+            className="shrink-0"
+          />
         )}
         <span aria-hidden>·</span>
         <span className="shrink-0">

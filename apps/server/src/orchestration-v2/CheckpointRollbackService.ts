@@ -45,7 +45,10 @@ import {
 } from "./CheckpointService.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { guestShareAfterCancelledSend } from "./GuestShareDecider.ts";
+import { isSentToTurn } from "./NotificationMailbox.ts";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
+import { queuedRunCancellationEvents } from "./queuedRunCancellation.ts";
 import { BranchHeldByWorktreeError } from "../vcs/GitVcsDriver.ts";
 import { retryIndexPublish } from "../vcs/GitVcsDriverCore.ts";
 import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
@@ -899,24 +902,27 @@ export const layer: Layer.Layer<
                 }) as Event,
             );
           const events: Array<OrchestrationV2DomainEvent> = [];
+          // Each thread event replaces the whole row, so a later one builds on the earlier.
+          let thread = freshContext.thread;
           // First, so a client that sees the runs rolled back already knows what was left.
           if (input.requestId !== undefined && unrestorable.length > 0) {
+            thread = {
+              ...thread,
+              rollbackUnrestored: {
+                requestId: input.requestId,
+                repositories: unrestorable.map(
+                  (repository) => repository.label ?? path.basename(repository.cwd),
+                ),
+              },
+              updatedAt: now,
+            };
             events.push(
               yield* makeEvent({
                 type: "thread.metadata-updated",
                 threadId: input.threadId,
-                providerInstanceId: freshContext.thread.providerInstanceId,
+                providerInstanceId: thread.providerInstanceId,
                 occurredAt: now,
-                payload: {
-                  ...freshContext.thread,
-                  rollbackUnrestored: {
-                    requestId: input.requestId,
-                    repositories: unrestorable.map(
-                      (repository) => repository.label ?? path.basename(repository.cwd),
-                    ),
-                  },
-                  updatedAt: now,
-                },
+                payload: thread,
               }),
             );
           }
@@ -1017,6 +1023,52 @@ export const layer: Layer.Layer<
                   providerInstanceId: run.providerInstanceId,
                   occurredAt: now,
                   payload: { ...rootNode, status: "rolled_back", completedAt: now },
+                }),
+              );
+            }
+          }
+          // A steer a discarded run never read waits as a run of its own. It belongs to the discarded
+          // turn, unlike messages the user queued.
+          const { runs: queuedRuns } = yield* projections.getThreadRecords(
+            input.threadId,
+            ["runs"],
+            { runStatuses: ["queued"] },
+          );
+          const followUps = queuedRuns.filter(
+            (run) =>
+              run.status === "queued" &&
+              run.steerFollowUpOfRunId !== undefined &&
+              discardedRunIds.has(run.steerFollowUpOfRunId),
+          );
+          if (followUps.length > 0) {
+            const records = yield* projections.getThreadRecords(
+              input.threadId,
+              ["messages", "nodes", "attempts"],
+              {
+                messageIds: followUps.map((run) => run.userMessageId),
+                messageRoles: ["user"],
+                nodeIds: followUps.flatMap((run) => run.rootNodeId ?? []),
+                attemptIds: followUps.flatMap((run) => run.activeAttemptId ?? []),
+              },
+            );
+            const threadBefore = thread;
+            for (const run of followUps) {
+              const message = records.messages.find(({ id }) => id === run.userMessageId);
+              if (message === undefined || !isSentToTurn(message)) continue;
+              for (const event of queuedRunCancellationEvents(records, run, now)) {
+                events.push(yield* makeEvent(event));
+              }
+              const guest = message.context?.guest;
+              if (guest !== undefined) thread = guestShareAfterCancelledSend(thread, guest, now);
+            }
+            if (thread !== threadBefore) {
+              events.push(
+                yield* makeEvent({
+                  type: "thread.guest-share-updated",
+                  threadId: input.threadId,
+                  providerInstanceId: thread.providerInstanceId,
+                  occurredAt: now,
+                  payload: thread,
                 }),
               );
             }

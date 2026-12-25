@@ -5,9 +5,10 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { AVAILABLE_CONNECTION_STATE, type SupervisorConnectionState } from "./connection/model.ts";
 import {
   createProviderWorkspaceSnapshotRefreshAtomFamily,
   dedupeSlashMenuItems,
@@ -108,6 +109,19 @@ describe("getProviderSkillsForSlashMenu", () => {
 });
 
 describe("getProviderSlashCommandsForSlashMenu", () => {
+  it("matches names that differ only in Unicode composition", () => {
+    const composed = "Pr\u00fcfung";
+    const decomposed = "Pru\u0308fung";
+    const skill = { name: composed, path: "/a/SKILL.md", enabled: true };
+    const twin = { name: decomposed, path: "/b/SKILL.md", enabled: true };
+    const command = { name: decomposed };
+    const commandItem = { type: "provider-slash-command", command };
+
+    expect(getProviderSkillsForSlashMenu([skill, twin], true)).toEqual([skill]);
+    expect(getProviderSlashCommandsForSlashMenu([command], [skill])).toEqual([]);
+    expect(dedupeSlashMenuItems([{ type: "skill", skill }, commandItem])).toEqual([commandItem]);
+  });
+
   it("prefers a matching native Antigravity command and keeps the skill as a fallback", () => {
     const driver = ProviderDriverKind.make("antigravity");
     const skill = { name: "review", path: "/review/SKILL.md", enabled: true };
@@ -222,6 +236,11 @@ describe("provider workspace snapshot refresh atom", () => {
   ];
   const noSnapshot: ReadonlyArray<ServerProvider> = [{ ...provider, workspaceSnapshots: [] }];
 
+  const connectionState = (
+    phase: SupervisorConnectionState["phase"],
+    generation: number,
+  ): SupervisorConnectionState => ({ ...AVAILABLE_CONNECTION_STATE, phase, generation });
+
   type Response = () =>
     | ReadonlyArray<ServerProvider>
     | null
@@ -246,14 +265,18 @@ describe("provider workspace snapshot refresh atom", () => {
         }),
       ),
     );
+    const connectionAtom = Atom.make(AsyncResult.success(connectionState("connected", 1)));
     const family = createProviderWorkspaceSnapshotRefreshAtomFamily({
       providers: () => providersAtom,
+      connectionState: () => connectionAtom,
       refreshProviders: { label: "refresh", run },
     });
     const registry = AtomRegistry.make();
     const atom = family({ environmentId, instanceId: provider.instanceId, cwd });
     const unmount = registry.mount(atom);
-    return { registry, atom, family, providersAtom, responses, run, unmount };
+    const connection = (phase: SupervisorConnectionState["phase"], generation: number) =>
+      registry.set(connectionAtom, AsyncResult.success(connectionState(phase, generation)));
+    return { registry, atom, family, providersAtom, responses, run, unmount, connection };
   }
 
   it("scans a missing snapshot once and skips a repeat inside the TTL", async () => {
@@ -426,6 +449,90 @@ describe("provider workspace snapshot refresh atom", () => {
     vi.setSystemTime(Date.parse("2026-01-01T00:10:00.000Z"));
     registry.refresh(atom);
     expect(run).toHaveBeenCalledTimes(4);
+    unmount();
+  });
+
+  const failThreeTimes = async ({ registry, atom, run }: ReturnType<typeof setup>) => {
+    for (let attempt = 1; attempt <= 4; attempt += 1) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      registry.refresh(atom);
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    return run.mock.calls.length;
+  };
+
+  it("loads a missing snapshot once after a reconnect, even with its attempts used up", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-01-01T00:00:00.000Z") });
+    const target = setup(noSnapshot);
+    const { registry, atom, responses, run, connection, unmount } = target;
+    connection("backoff", 1);
+    expect(await failThreeTimes(target)).toBe(3);
+
+    // Attempts to connect are not a connection.
+    connection("connecting", 2);
+    connection("backoff", 2);
+    expect(run).toHaveBeenCalledTimes(3);
+
+    responses.push(() => withSnapshot("2026-01-01T00:00:40.000Z"));
+    connection("connected", 3);
+    expect(run).toHaveBeenCalledTimes(4);
+    expect(isProviderWorkspaceSnapshotScanning(registry.get(atom))).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hasCompleteProviderWorkspaceSnapshot(registry.get(target.providersAtom)?.[0], cwd)).toBe(
+      true,
+    );
+
+    // Updates of the same connection, checks, and a later reconnect leave the loaded snapshot.
+    connection("connected", 3);
+    registry.refresh(atom);
+    connection("backoff", 3);
+    connection("connected", 4);
+    expect(run).toHaveBeenCalledTimes(4);
+    unmount();
+  });
+
+  it("does not rescan a loaded snapshot on every reconnect when the client clock is ahead", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-01-01T01:00:00.000Z") });
+    const { run, connection, unmount } = setup(noSnapshot, [
+      () => withSnapshot("2026-01-01T00:00:00.000Z"),
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    for (const generation of [2, 3, 4]) connection("connected", generation);
+    expect(run).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it("keeps the limit of three failed scans within one connection", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-01-01T00:00:00.000Z") });
+    const target = setup(noSnapshot);
+    const { run, connection, unmount } = target;
+    expect(await failThreeTimes(target)).toBe(3);
+    connection("connected", 1);
+    expect(await failThreeTimes(target)).toBe(3);
+
+    connection("backoff", 1);
+    connection("connected", 2);
+    expect(run).toHaveBeenCalledTimes(4);
+    expect(await failThreeTimes(target)).toBe(6);
+    unmount();
+  });
+
+  it("ignores the failure of a scan its dropped connection left behind", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-01-01T00:00:00.000Z") });
+    let fail = () => {};
+    const { registry, atom, responses, run, connection, unmount } = setup(noSnapshot, [
+      () => new Promise<null>((resolve) => (fail = () => resolve(null))),
+    ]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    connection("backoff", 1);
+    responses.push(() => new Promise(() => {}));
+    connection("connected", 2);
+    expect(run).toHaveBeenCalledTimes(2);
+    fail();
+    await vi.advanceTimersByTimeAsync(10_000);
+    registry.refresh(atom);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(isProviderWorkspaceSnapshotScanning(registry.get(atom))).toBe(true);
     unmount();
   });
 

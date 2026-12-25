@@ -200,7 +200,7 @@ export function UseLocalModelDialog({
     });
     const refreshed = await refreshProviders({
       environmentId,
-      input: { instanceId, refreshModels: true },
+      input: { instanceId, refreshModels: true, omitProviders: false },
     });
     const listed =
       refreshed._tag === "Success"

@@ -506,6 +506,19 @@ function parseT3McpToolName(value: string): string | null {
   return longest;
 }
 
+/**
+ * Whether a tool is one of this app's, also when the table above does not know it. Every table entry
+ * is, and so is anything else under one of the names its server goes by.
+ */
+export function isT3McpToolName(toolName: string | null | undefined): boolean {
+  if (toolName == null) return false;
+  const label = normalizeT3McpToolLabel(toolName).replace(/^@/, "");
+  return (
+    resolveT3McpToolName(label) !== null ||
+    /^(?:(?:mcp[-_]{1,2})?t3[-_ ]?code(?:__|[-_.:/ ])|t3_)/i.test(label)
+  );
+}
+
 export function resolveT3McpToolId(toolName: string | null | undefined): string | null {
   const name = toolName == null ? null : resolveT3McpToolName(toolName);
   return name !== null && Object.hasOwn(T3_MCP_TOOLS, name) ? name : null;

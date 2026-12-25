@@ -938,6 +938,15 @@ function readDirectoryStamp(absolutePath: string, settledBefore: number): string
   }
 }
 
+/** Whether an entry is a link, or could not be looked at. */
+function mayBeLink(absolutePath: string): boolean {
+  try {
+    return NodeFS.lstatSync(absolutePath, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+  } catch {
+    return true;
+  }
+}
+
 const joinEntryPath = (directory: string, name: string) =>
   directory ? `${directory}/${name}` : name;
 
@@ -1607,14 +1616,20 @@ function mergeSymlinkMatches(
  * matching is subsequence-based, so dropping them still matches "[id]" and "a{b}" paths.
  * "{" is dropped only when the query finds nothing as a glob, so "*.{ts,tsx}" keeps working.
  */
-const searchWithPlainBrackets = Effect.fnUntraced(function* <E>(
+const searchWithPlainGlobs = Effect.fnUntraced(function* <E>(
   rawQuery: string,
   search: (query: string) => Effect.Effect<ProjectSearchEntriesResult, E>,
 ) {
   const query = lowercasePlainWords(rawQuery.replaceAll("[", ""));
   const result = yield* search(query);
-  if (result.entries.length > 0 || !query.includes("{")) return result;
-  return yield* search(lowercasePlainWords(query.replaceAll("{", "")));
+  if (result.entries.length > 0) return result;
+  if (query.includes("{")) return yield* search(lowercasePlainWords(query.replaceAll("{", "")));
+  if (!query.includes("?")) return result;
+  // fff reads a word with "?" as a glob for the whole path. A "?" also ends a question
+  // ("@src/main.ts?"), so only paths that hold one count.
+  const { entries, truncated } = yield* search(lowercasePlainWords(query.replaceAll("?", "")));
+  const named = entries.filter((entry) => entry.path.includes("?"));
+  return { entries: named, truncated: truncated && named.length > 0 };
 });
 
 /** `relativePath` as an ignore pattern matching only itself. */
@@ -1859,7 +1874,7 @@ const makeForFilesystemRoot = Effect.fn("WorkspaceSearchIndex.makeForFilesystemR
         ? entry.kind === "file" && isProjectFaviconPath(entry.path)
         : kind === undefined || entry.kind === kind,
     );
-    const result = yield* searchWithPlainBrackets(
+    const result = yield* searchWithPlainGlobs(
       hostIsWindows ? rawQuery.replaceAll("\\", "/") : rawQuery,
       (query) => Effect.sync(() => rankEntries(candidates, query, limit)),
     );
@@ -2653,6 +2668,38 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     const indexComplete = !(yield* isScanning);
     const directories = ["", ...(yield* listIndexedDirectories())];
     const settledBefore = (yield* Clock.currentTimeMillis) - SYMLINK_STAMP_SETTLE_MS;
+    // Many links lead through the same folders, so one scan reads each of those once.
+    const linkCache: LinkCache = new Map();
+    const leadsToShare = hostIsWindows
+      ? (target: string, cache: LinkCache | undefined = linkCache) =>
+          workspacePathLeadsToForeignShare({
+            target,
+            workspaceRoot: cwd,
+            canonicalRoot: root,
+            cache,
+          }).pipe(Effect.provideService(Path.Path, path))
+      : undefined;
+    /**
+     * fff remembers no links, so a folder that is one now was replaced since. Each pass looks
+     * again, right before it opens the folders, and a synchronous look at an entry is cheap.
+     */
+    const makeReplacedByShareLink = () => {
+      if (leadsToShare === undefined) return undefined;
+      const seen = new Map<string, boolean>([["", false]]);
+      const passesLink = (directory: string): boolean => {
+        const known = seen.get(directory);
+        if (known !== undefined) return known;
+        const parent = directory.slice(0, Math.max(0, directory.lastIndexOf("/")));
+        const passes = passesLink(parent) || mayBeLink(path.join(cwd, directory));
+        seen.set(directory, passes);
+        return passes;
+      };
+      return (directory: string) =>
+        passesLink(directory)
+          ? leadsToShare(path.join(cwd, directory), undefined)
+          : Effect.succeed(false);
+    };
+    const replaced = makeReplacedByShareLink();
     const reused = new Map<string, ScannedDirectory>();
     const stale: Array<{ readonly directory: string; readonly stamp: string | undefined }> = [];
     if (previous === undefined) {
@@ -2665,6 +2712,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
           yield* Effect.yieldNow;
           sliceEnd = performance.now() + SYMLINK_STAMP_SLICE_MS;
         }
+        if (replaced !== undefined && (yield* replaced(directory))) continue;
         const stamp = readDirectoryStamp(path.join(cwd, directory), settledBefore);
         const cached = previous.get(directory);
         if (
@@ -2680,23 +2728,14 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         }
       }
     }
-    // Many links lead through the same folders, so one scan reads each of those once.
-    const linkCache: LinkCache = new Map();
-    const leadsToShare = hostIsWindows
-      ? (target: string) =>
-          workspacePathLeadsToForeignShare({
-            target,
-            workspaceRoot: cwd,
-            canonicalRoot: root,
-            cache: linkCache,
-          }).pipe(Effect.provideService(Path.Path, path))
-      : undefined;
     // A few workers pull folders in turn, which spares a fiber per folder.
     const reread: ScannedDirectory[] = [];
     let nextStale = 0;
+    const replacedBeforeRead = makeReplacedByShareLink();
     const readStale = Effect.gen(function* () {
       while (nextStale < stale.length) {
         const { directory, stamp } = stale[nextStale++]!;
+        if (replacedBeforeRead !== undefined && (yield* replacedBeforeRead(directory))) continue;
         reread.push(
           yield* scanDirectory(
             fileSystem,
@@ -3082,7 +3121,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     "WorkspaceSearchIndex.search",
   )(function* (rawQuery, limit, kind, imageOnly) {
     const incompleteBeforeQuery = yield* hasIncompleteInitialScan();
-    const mapped = yield* searchWithPlainBrackets(rawQuery, (query) =>
+    const mapped = yield* searchWithPlainGlobs(rawQuery, (query) =>
       searchNames(query, limit, kind, imageOnly),
     );
     return { ...mapped, truncated: incompleteBeforeQuery || mapped.truncated };

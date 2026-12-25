@@ -556,6 +556,8 @@ const makeReviewDiffFileContentsInput = (
   ...overrides,
 });
 
+const isReviewDiffPreviewInput = Schema.is(ReviewDiffPreviewInput);
+
 const git = (
   cwd: string,
   args: ReadonlyArray<string>,
@@ -6917,6 +6919,346 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           Effect.provide(layerServerConfig),
         );
       });
+
+    it.effect("answers a group's files as reads of each file alone, up to the output limit", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const fileSystem = yield* FileSystem.FileSystem;
+        yield* initRepoWithCommit(cwd);
+        // The section after a type change's two, and a line that starts like a section after its CR.
+        // The header of the second file starts with that of the first.
+        const second = "edit.txt b/edit.txt2";
+        for (const name of [
+          "edit.txt",
+          second,
+          "gone.txt",
+          "link",
+          "mine.txt",
+          "old name.txt",
+          "z.txt",
+        ]) {
+          yield* writeTextFile(cwd, name, `${name}\nsame\nsame\nsame\n`);
+        }
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "Add files"]);
+        yield* writeTextFile(cwd, "edit.txt", "edit\rdiff --git a/z.txt b/z.txt\nsame\nsame\n");
+        yield* writeTextFile(cwd, second, "second\n");
+        yield* git(cwd, ["rm", "-q", "gone.txt"]);
+        if (symlinksSupported) {
+          yield* fileSystem.remove(NodePath.join(cwd, "link"));
+          yield* fileSystem.symlink("edit.txt", NodePath.join(cwd, "link"));
+        }
+        yield* writeTextFile(cwd, "mine.txt", "mine\n");
+        yield* git(cwd, ["mv", "old name.txt", "new näme.txt"]);
+        yield* writeTextFile(cwd, "new.txt", "untracked\n");
+        yield* writeTextFile(cwd, "z.txt", "z\n");
+        yield* writeTextFile(cwd, "zz-huge.txt", "huge\n".repeat(300_000));
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const sourceKind = "working-tree" as const;
+        const comparison = { cwd };
+        const preview = yield* driver.getReviewDiffPreview({
+          ...comparison,
+          sourceKind,
+          metadataOnly: true,
+        });
+        const files = preview.sources[0]!.files!.map(({ path, previousPath, changeType }) => ({
+          path,
+          previousPath,
+          sourceKind,
+          ...(changeType ? { changeType } : {}),
+        }));
+        const alone = yield* Effect.forEach(files, (file) =>
+          driver
+            .getReviewDiffPreview({ ...comparison, file })
+            .pipe(Effect.map(({ sources }) => sources.find(({ kind }) => kind === sourceKind)!)),
+        );
+        const group = yield* driver.getReviewDiffPreview({
+          ...comparison,
+          files: [files[0]!, ...files.slice(1)],
+        });
+        assert.equal(files.at(-1)?.path, "zz-huge.txt");
+        const path = (source: (typeof alone)[number]) => source.files![0]!.path;
+        assert.deepStrictEqual(
+          group.sources.toSorted((left, right) => (path(left) < path(right) ? -1 : 1)),
+          alone.slice(0, -1),
+        );
+        // A group always answers its first file, so it never costs more than reads of each alone.
+        const cut = yield* driver.getReviewDiffPreview({ ...comparison, files: files.slice(-1) });
+        assert.isTrue(cut.sources[0]?.truncated);
+        assert.deepStrictEqual(cut.sources, alone.slice(-1));
+        const diffOf = (name: string) => alone.find((source) => path(source) === name)!.diff;
+        // The files of a group that are answered when the output limit cuts right after `before`.
+        const answeredUntil = Effect.fnUntraced(function* (before: string) {
+          const padding = "x".repeat(1024 * 1024 - before.length);
+          const firstLine = `edit\rdiff --git a/z.txt b/z.txt${padding}`;
+          yield* writeTextFile(cwd, "edit.txt", `${firstLine}\nsame\nsame\n`);
+          const { sources } = yield* driver.getReviewDiffPreview({
+            ...comparison,
+            files: files.filter((file) => /^(edit|gone|link|z)\b/.test(file.path)),
+          });
+          return sources.map(path);
+        });
+        // A cut header can be the second one of the file above, as in the type change of `link`.
+        const edited = diffOf("edit.txt");
+        assert.deepStrictEqual(yield* answeredUntil(`${edited}diff --g`), []);
+        assert.deepStrictEqual(yield* answeredUntil(`${edited}diff --git a/${second}`), []);
+        const shown = `${edited}${diffOf(second)}${diffOf("gone.txt")}`;
+        assert.deepStrictEqual(yield* answeredUntil(`${shown}diff --git a/l`), [
+          "edit.txt",
+          second,
+        ]);
+        if (symlinksSupported) {
+          const [removed] = diffOf("link").split(/(?<=\n)(?=diff --git )/);
+          assert.deepStrictEqual(yield* answeredUntil(`${shown}${removed}diff --git a/l`), [
+            "edit.txt",
+            second,
+            "gone.txt",
+          ]);
+        }
+      }),
+    );
+
+    it.effect.each(["working-tree", "branch-range", "commit"] as const)(
+      "answers unusual files of a %s group as reads of each file alone",
+      (sourceKind) =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          // Git quotes both; Windows allows no quote or tab in a name.
+          const quoted = (yield* HostProcess.Platform) === "win32" ? "täb.txt" : 'quo"ted\ttäb.txt';
+          const cwd = yield* makeTmpDir();
+          const leaf = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          yield* initRepoWithCommit(leaf);
+          yield* git(cwd, ["submodule", "add", NodeURL.pathToFileURL(leaf).href, "dep"]).pipe(
+            withGitFileProtocol,
+          );
+          yield* writeTextFile(cwd, ".gitattributes", "crlf.txt text eol=crlf\n");
+          yield* writeTextFile(cwd, "crlf.txt", "one\r\ntwo\r\n");
+          yield* writeTextFile(cwd, "to-crlf.txt", "one\ntwo\n");
+          yield* writeTextFile(cwd, "moved pure.txt", "a\nb\nc\nd\ne\n");
+          yield* writeTextFile(cwd, "moved.txt", "1\n2\n3\n4\n5\n6\n");
+          yield* writeTextFile(cwd, quoted, "quoted\n");
+          yield* fileSystem.writeFile(
+            NodePath.join(cwd, "data.bin"),
+            new Uint8Array([0, 1, 2, 3, 0]),
+          );
+          yield* git(cwd, ["add", "."]);
+          yield* git(cwd, ["commit", "-m", "Add files"]);
+          yield* git(cwd, ["checkout", "-b", "feature"]);
+          yield* writeTextFile(cwd, "crlf.txt", "one\r\nchanged\r\n");
+          yield* writeTextFile(cwd, "to-crlf.txt", "one\r\ntwo\r\n");
+          yield* writeTextFile(cwd, quoted, "quoted again\n");
+          yield* fileSystem.writeFile(NodePath.join(cwd, "data.bin"), new Uint8Array([0, 9, 0]));
+          yield* writeTextFile(cwd, "image.png", "looks like text\n");
+          yield* git(cwd, ["mv", "moved pure.txt", "renamed pure.txt"]);
+          yield* git(cwd, ["mv", "moved.txt", "renamed.txt"]);
+          yield* writeTextFile(cwd, "renamed.txt", "1\n2\n3\n4\n5\nsix\n");
+          yield* git(NodePath.join(cwd, "dep"), ["checkout", "-b", "ahead"]);
+          yield* writeTextFile(NodePath.join(cwd, "dep"), "ahead.txt", "ahead\n");
+          yield* git(NodePath.join(cwd, "dep"), ["add", "."]);
+          yield* git(NodePath.join(cwd, "dep"), [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "ahead",
+          ]);
+          if (sourceKind === "commit") {
+            yield* git(cwd, ["add", "."]);
+            yield* git(cwd, ["commit", "-m", "Change files"]);
+          }
+          const comparison = {
+            cwd,
+            ...(sourceKind === "commit"
+              ? { commitSha: yield* git(cwd, ["rev-parse", "HEAD"]) }
+              : sourceKind === "branch-range"
+                ? { baseRef: initialBranch }
+                : {}),
+          };
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const preview = yield* driver.getReviewDiffPreview({ ...comparison, metadataOnly: true });
+          const files = preview.sources
+            .find(({ kind }) => kind === sourceKind)!
+            .files!.map((stat) => ({
+              path: stat.path,
+              previousPath: stat.previousPath,
+              sourceKind,
+              ...(stat.changeType ? { changeType: stat.changeType } : {}),
+            }));
+          assert.includeMembers(
+            files.map(({ path }) => path),
+            [
+              "crlf.txt",
+              "data.bin",
+              "dep",
+              "image.png",
+              quoted,
+              "renamed pure.txt",
+              "renamed.txt",
+              "to-crlf.txt",
+            ],
+          );
+          const alone = yield* Effect.forEach(files, (file) =>
+            driver
+              .getReviewDiffPreview({ ...comparison, file })
+              .pipe(Effect.map(({ sources }) => sources.find(({ kind }) => kind === sourceKind)!)),
+          );
+          const group = yield* driver.getReviewDiffPreview({ ...comparison, files });
+          const path = (source: (typeof alone)[number]) => source.files![0]!.path;
+          const byPath = (left: (typeof alone)[number], right: (typeof alone)[number]) =>
+            path(left) < path(right) ? -1 : 1;
+          assert.deepStrictEqual(group.sources.toSorted(byPath), alone.toSorted(byPath));
+        }),
+    );
+
+    it.effect("reads a group with the Git processes of one file and stops with its caller", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const paths = Array.from({ length: 20 }, (_, index) => `file-${index}.txt`);
+        for (const path of paths) yield* writeTextFile(cwd, path, "before\n");
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "Add files"]);
+        for (const path of paths) yield* writeTextFile(cwd, path, "after\n");
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const patchStarted = yield* Deferred.make<void>();
+        const patchEnded = yield* Deferred.make<void>();
+        let holdPatch = false;
+        let processes = 0;
+        const spawner = ChildProcessSpawner.make((command) => {
+          processes += 1;
+          return holdPatch &&
+            ChildProcess.isStandardCommand(command) &&
+            command.args.includes("--patch")
+            ? Effect.addFinalizer(() => Deferred.succeed(patchEnded, undefined)).pipe(
+                Effect.andThen(Deferred.succeed(patchStarted, undefined)),
+                Effect.as(
+                  ChildProcessSpawner.makeHandle({
+                    ...makeSuccessfulHandle(""),
+                    exitCode: Effect.never,
+                  }),
+                ),
+              )
+            : delegate.spawn(command);
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provide(layerServerConfig),
+        );
+        const files = paths.map((path) => ({
+          path,
+          previousPath: null,
+          changeType: "change" as const,
+          sourceKind: "working-tree" as const,
+        }));
+        const countOf = (input: ReviewDiffPreviewInput) =>
+          Effect.suspend(() => {
+            processes = 0;
+            return driver
+              .getReviewDiffPreview(input)
+              .pipe(Effect.map(({ sources }) => ({ processes, answered: sources.length })));
+          });
+        yield* countOf({ cwd, file: files[0]! });
+        const one = yield* countOf({ cwd, files: files.slice(0, 1) });
+        const all = yield* countOf({ cwd, files });
+        assert.equal(all.answered, 20);
+        assert.equal(all.processes, one.processes);
+
+        holdPatch = true;
+        const reading = yield* driver.getReviewDiffPreview({ cwd, files }).pipe(Effect.forkChild);
+        yield* Deferred.await(patchStarted);
+        yield* Fiber.interrupt(reading);
+        yield* Deferred.await(patchEnded);
+      }),
+    );
+
+    it.effect("leaves out of a group the files that a read of it cannot answer", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        for (const name of ["kept.txt", "reverted.txt", "unstaged.txt", "zeta.txt"]) {
+          yield* writeTextFile(cwd, name, "before\n");
+        }
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "Add files"]);
+        for (const name of ["kept.txt", "reverted.txt", "unstaged.txt", "zeta.txt"]) {
+          yield* writeTextFile(cwd, name, "after\n");
+        }
+        // Still on disk, so read alone it is a change; without its index entry it looks deleted.
+        yield* git(cwd, ["rm", "-q", "--cached", "unstaged.txt"]);
+        const services = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const spawner = ChildProcessSpawner.make((command) =>
+          ChildProcess.isStandardCommand(command) && command.args.includes("--patch")
+            ? writeTextFile(cwd, "reverted.txt", "before\n").pipe(
+                Effect.provideContext(services),
+                Effect.orDie,
+                Effect.andThen(delegate.spawn(command)),
+              )
+            : delegate.spawn(command),
+        );
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provide(layerServerConfig),
+        );
+        const file = (path: string) => ({
+          path,
+          previousPath: null,
+          changeType: "change" as const,
+          sourceKind: "working-tree" as const,
+        });
+        const { sources } = yield* driver.getReviewDiffPreview({
+          cwd,
+          files: ["kept.txt", "reverted.txt", "unstaged.txt", "zeta.txt"].map(file),
+        });
+        assert.deepStrictEqual(
+          sources.map((source) => [source.files![0]!.path, source.diff.split("\n").at(-2)]),
+          [
+            ["kept.txt", "+after"],
+            ["zeta.txt", "+after"],
+          ],
+        );
+      }),
+    );
+
+    it.effect("refuses a group of two comparisons and skips one too long for a command line", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        yield* writeTextFile(cwd, "README.md", "changed\n");
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const file = (path: string, sourceKind: "working-tree" | "branch-range") => ({
+          path,
+          previousPath: null,
+          sourceKind,
+        });
+        const mixed = yield* driver
+          .getReviewDiffPreview({
+            cwd,
+            files: [file("README.md", "working-tree"), file("README.md", "branch-range")],
+          })
+          .pipe(Effect.flip);
+        assert.equal(mixed.detail, "Review source selectors must agree.");
+        const long = yield* driver.getReviewDiffPreview({
+          cwd,
+          files: [
+            file("README.md", "working-tree"),
+            ...Array.from({ length: 31 }, (_, index) =>
+              file(`${"d/".repeat(150)}${index}`, "working-tree"),
+            ),
+          ],
+        });
+        assert.isEmpty(long.sources);
+        const accepts = (count: number) =>
+          isReviewDiffPreviewInput({
+            cwd,
+            files: Array.from({ length: count }, (_, index) => file(`${index}`, "working-tree")),
+          });
+        assert.deepStrictEqual([0, 1, 32, 33].map(accepts), [false, true, true, false]);
+      }),
+    );
 
     it.effect("keeps the review working when an untracked file vanishes after it is listed", () =>
       Effect.gen(function* () {

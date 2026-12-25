@@ -1,0 +1,88 @@
+import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
+import { formatHostedThreadLink, formatThreadLink } from "@t3tools/shared/threadLinks";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import { withoutThreadLinks } from "./guestLinks.ts";
+
+const environmentId = EnvironmentId.make("0c66edae-8a8f-4ecd-965c-04e811437eaa");
+const threadId = ThreadId.make("thread:elsewhere");
+const ref = { environmentId, threadId };
+const v2 = `t3-thread://v2/${environmentId}/${threadId}`;
+const hosted = formatHostedThreadLink(ref, "Plan");
+const url = /\((.+)\)/.exec(hosted)![1]!;
+
+describe("withoutThreadLinks", () => {
+  it.each([
+    [`See ${formatThreadLink(ref, "Plan [v2]")}.`, "See Plan \\[v2\\]."],
+    [`See ${formatThreadLink({ environmentId: null, threadId }, "Plan")}`, "See Plan"],
+    [`See ${formatThreadLink(ref)} now`, "See thread now"],
+    [`See ${hosted} now`, "See Plan now"],
+    [`See ${url} now`, "See thread now"],
+    [formatHostedThreadLink(ref, "Plan", "https://my.server.test:8443"), "Plan"],
+    [`https://my.server.test/${environmentId}/${threadId}`, "thread"],
+    [`\`[Plan](${v2})\` and \`${v2}\``, "`Plan` and `thread`"],
+    [`\`\`\`md\n[Plan](${v2})\n<${v2}>\n\`\`\`\nDone`, "```md\nPlan\nthread\n```\nDone"],
+    [JSON.stringify({ link: v2 }), '{"link":"thread"}'],
+    [JSON.stringify({ link: v2, url }).replaceAll("/", "\\/"), '{"link":"thread","url":"thread"}'],
+    ...["/", ".", "/.", "-x", "/?tab=1"].map((end) => [
+      `Open https://my.server.test/${environmentId}/${environmentId}${end}`,
+      `Open thread${{ ".": ".", "/.": ".", "/?tab=1": "?tab=1" }[end] ?? ""}`,
+    ]),
+    // A reply still being written ends anywhere in a link.
+    [`See [Plan](${v2.slice(0, -4)}`, "See [Plan](thread"],
+  ])("writes %j as %j", (text, shown) => {
+    expect(withoutThreadLinks(text)).toBe(shown);
+  });
+
+  it("keeps the words of a quote and its comment", () => {
+    const quote = serializeAssistantCitation({
+      version: 1,
+      environmentId,
+      threadId,
+      messageId: MessageId.make("message:elsewhere"),
+      text: "Ship it",
+      comment: "Why",
+      start: 0,
+      end: 7,
+      prefix: "",
+      suffix: "",
+    });
+    const shown = withoutThreadLinks(`About ${quote} then`);
+    expect(shown).toContain("Ship it");
+    expect(shown).toContain("Why");
+    for (const cut of [quote, `${quote.slice(0, 90)}`]) {
+      expect(withoutThreadLinks(cut)).not.toMatch(/elsewhere|0c66edae/);
+    }
+  });
+
+  it("keeps JSON with a quote in it readable", () => {
+    const quote = serializeAssistantCitation({
+      version: 1,
+      environmentId,
+      threadId,
+      messageId: MessageId.make("message:elsewhere"),
+      text: 'Say "ship it"\nnow',
+      start: 0,
+      end: 17,
+      prefix: "",
+      suffix: "",
+    });
+    const shown = withoutThreadLinks(JSON.stringify({ count: 1, notes: [`About ${quote}`] }));
+    expect(JSON.parse(shown)).toMatchObject({
+      count: 1,
+      notes: [expect.stringContaining('> Say "ship it"\n> now')],
+    });
+    expect(shown).not.toMatch(/elsewhere|0c66edae/);
+  });
+
+  it.each([
+    "photo.png",
+    `${environmentId}.png`,
+    `${environmentId}-small.png`,
+    `${environmentId}/a`,
+  ])("leaves other links alone, such as one to %s", (path) => {
+    const text = `[Docs](https://example.test/a) https://cdn.example.test/${environmentId}/${path}`;
+    expect(withoutThreadLinks(text)).toBe(text);
+  });
+});

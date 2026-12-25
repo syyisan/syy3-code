@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   T3_MCP_TOOL_NAMES,
+  isT3McpToolName,
   resolveT3McpSummaryAction,
   resolveT3McpToolDefinition,
   resolveT3McpToolPresentation,
@@ -39,6 +40,22 @@ describe("resolveT3McpToolPresentation", () => {
     ).toBe("Delegate a child task");
     expect(resolveT3McpToolPresentation("t3-code-thread_opencode2-adapter_not_a_tool")).toBeNull();
   });
+});
+
+describe("isT3McpToolName", () => {
+  it.each(["mcp__t3-code__added_later", "@t3-code/added_later", "@mcp__t3-code__link_issue"])(
+    "knows %s by its server",
+    (name) => {
+      expect(isT3McpToolName(name)).toBe(true);
+    },
+  );
+
+  it.each(["@github/link_issue", "mcp__github__link_issue", "@t3", ""])(
+    "leaves %j to its own server",
+    (name) => {
+      expect(isT3McpToolName(name)).toBe(false);
+    },
+  );
 });
 
 describe("resolveT3McpToolDefinition", () => {

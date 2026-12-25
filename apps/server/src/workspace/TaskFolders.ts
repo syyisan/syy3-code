@@ -57,7 +57,11 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { unsetImportedCurrentDirectoryLookup } from "../process/currentDirectoryLookup.ts";
-import { commonGitDirectory } from "../project/worktreeContainer.ts";
+import {
+  commonGitDirectory,
+  gitDirectoryOnForeignShare,
+  parseGitfileTarget,
+} from "../project/worktreeContainer.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -67,6 +71,7 @@ import {
 } from "../vcs/removeEmptyDirectory.ts";
 import {
   makeWorktreeLeadsToForeignShare,
+  makeWorktreesDirectoriesHolding,
   resolveWorktreesDirectory,
 } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
@@ -331,7 +336,7 @@ const isTaskFolderError = Schema.is(TaskFolderError);
 export const taskFolderRefusal = (error: unknown) =>
   isTaskFolderError(error) && error.cause === undefined ? error.detail : undefined;
 
-const leadsToShareRefusal = (worktreePath: string) =>
+export const leadsToShareRefusal = (worktreePath: string) =>
   new TaskFolderError({
     operation: "create",
     detail: `${worktreePath} may lead onto another network share. Remove the link to restore the thread's worktree.`,
@@ -339,19 +344,62 @@ const leadsToShareRefusal = (worktreePath: string) =>
 
 /** Why a checkout below the worktrees directory may not be opened, or undefined when it may. */
 export const makeCheckoutRefusal = Effect.gen(function* () {
+  const foreignEntry = yield* makeCheckoutForeignEntry;
+  return (checkout: string, repositoryPath?: string) =>
+    Effect.map(foreignEntry(checkout, repositoryPath), (found) =>
+      found === undefined ? undefined : leadsToShareRefusal(found.entry),
+    );
+});
+
+/** The entry that makes a checkout one not to open, and the path it leads through. */
+export const makeCheckoutForeignEntry = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const leadsToShare = yield* makeWorktreeLeadsToForeignShare;
-  return Effect.fn("TaskFolders.checkoutRefusal")(function* (
-    checkout: string,
-    repositoryPath?: string,
-  ) {
-    const gitEntry = path.join(checkout, ".git");
-    // The way to `.git` passes through the checkout, so this covers both.
-    if (!(yield* leadsToShare(gitEntry, repositoryPath))) return undefined;
-    return leadsToShareRefusal(
-      (yield* leadsToShare(checkout, repositoryPath)) ? checkout : gitEntry,
-    );
+  const worktreesDirectoriesHolding = yield* makeWorktreesDirectoriesHolding;
+  const exists = (target: string) =>
+    fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false));
+  /** The Git directory of the repository a project folder is, or is a subfolder of. */
+  const gitDirectoryOf = Effect.fnUntraced(function* (repositoryPath: string) {
+    for (let folder = repositoryPath; ; folder = path.dirname(folder)) {
+      if (yield* exists(path.join(folder, ".git"))) return yield* commonGitDirectory(folder);
+      if (path.dirname(folder) === folder) return repositoryPath;
+    }
   });
+  return Effect.fn("TaskFolders.checkoutForeignEntry")(
+    function* (checkout: string, repositoryPath?: string) {
+      const checkoutEntry = path.join(checkout, ".git");
+      // The way to `.git` passes through the checkout, so this covers both.
+      if (yield* leadsToShare(checkoutEntry, repositoryPath)) {
+        const entry = (yield* leadsToShare(checkout, repositoryPath)) ? checkout : checkoutEntry;
+        return { entry, leadsTo: checkoutEntry };
+      }
+      const roots = yield* worktreesDirectoriesHolding(checkout);
+      // Git looks for `.git` from the folder up, so a subfolder uses the one above it.
+      const isRoot = (target: string) => roots.some((root) => path.relative(root, target) === "");
+      for (
+        let folder = checkout;
+        roots.length > 0 && !isRoot(folder);
+        folder = path.dirname(folder)
+      ) {
+        const gitEntry = path.join(folder, ".git");
+        if (yield* leadsToShare(gitEntry, repositoryPath)) {
+          return { entry: gitEntry, leadsTo: gitEntry };
+        }
+        if (yield* exists(gitEntry)) {
+          const folders =
+            repositoryPath === undefined
+              ? roots
+              : [...roots, repositoryPath, yield* gitDirectoryOf(repositoryPath)];
+          const leadsTo = yield* gitDirectoryOnForeignShare(folder, folders);
+          return leadsTo === undefined ? undefined : { entry: gitEntry, leadsTo };
+        }
+      }
+      return undefined;
+    },
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path),
+  );
 });
 
 /**
@@ -727,7 +775,7 @@ const make = Effect.gen(function* () {
     const pointer = yield* fileSystem
       .readFileString(path.join(folder, ".git"))
       .pipe(Effect.orElseSucceed(() => ""));
-    const gitDir = /^gitdir:\s*(.+?)\s*$/m.exec(pointer)?.[1];
+    const gitDir = parseGitfileTarget(pointer);
     return gitDir === undefined ? null : path.resolve(yield* real(folder), gitDir);
   });
   // A repository that is itself a linked worktree registers worktrees under the Git dir it shares.
@@ -744,20 +792,10 @@ const make = Effect.gen(function* () {
   /** Whether a repository's own `.git` leads onto a share neither it nor its project is on. */
   const gitDirLeavesProject = Effect.fnUntraced(
     function* (repositoryPath: string, projectRoot: string) {
-      if ((yield* HostProcess.Platform) !== "win32") return false;
-      if (yield* leadsToShare(repositoryPath, ".git")) return true;
-      const gitDir = yield* gitDirPointer(repositoryPath);
-      if (gitDir === null) return false;
-      const folders = [repositoryPath, projectRoot];
       return (
-        (yield* agentPathLeadsToForeignShare({
-          target: path.join(gitDir, "commondir"),
-          folders,
-        })) ||
-        (yield* agentPathLeadsToForeignShare({
-          target: yield* commonGitDirectory(repositoryPath),
-          folders,
-        }))
+        (yield* leadsToShare(repositoryPath, ".git")) ||
+        (yield* gitDirectoryOnForeignShare(repositoryPath, [repositoryPath, projectRoot])) !==
+          undefined
       );
     },
     Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -834,21 +872,32 @@ const make = Effect.gen(function* () {
     return row.value;
   });
 
+  const noShare = Effect.succeed(false);
   const plan: TaskFolders["Service"]["plan"] = Effect.fn("TaskFolders.plan")(function* (input) {
     const project = yield* readProject("plan", input.projectId);
     const projectRoot = path.resolve(project.workspaceRoot);
+    const explicit = explicitFolders(project);
     const classified = yield* Effect.forEach(
       yield* trackedFolders(project),
       (folder) => {
         const folderPath = path.resolve(folder.path);
         return Effect.all([isRepository(folderPath), isSubmodule(folderPath)]).pipe(
-          Effect.map(([git, submodule]) => ({
-            name: folder.name,
-            path: folderPath,
-            git,
-            submodule,
-            discovered: folder.discovered === true,
-          })),
+          Effect.flatMap(([git, submodule]) =>
+            // Only the user's own word makes a repository's `.git` one to follow onto another share.
+            (git && !explicit.has(folderPath)
+              ? gitDirLeavesProject(folderPath, projectRoot)
+              : noShare
+            ).pipe(
+              Effect.map((leavesProject) => ({
+                name: folder.name,
+                path: folderPath,
+                git: git && !leavesProject,
+                leavesProject,
+                submodule,
+                discovered: folder.discovered === true,
+              })),
+            ),
+          ),
         );
       },
       { concurrency: 8 },
@@ -881,6 +930,13 @@ const make = Effect.gen(function* () {
         const folder = classified.find((candidate) => candidate.path === requestedPath);
         // A submodule comes with its repository's worktree; clients cannot tell one apart.
         if (folder?.submodule === true) continue;
+        if (folder?.leavesProject === true) {
+          if (input.discoveredOptional === true) continue;
+          return yield* new TaskFolderError({
+            operation: "plan",
+            detail: `${path.join(folder.path, ".git")} may lead onto another network share, so "${folder.path}" cannot get a worktree.`,
+          });
+        }
         if (folder === undefined || !folder.git || folder.path === projectRoot) {
           return yield* new TaskFolderError({
             operation: "plan",

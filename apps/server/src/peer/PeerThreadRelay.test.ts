@@ -21,6 +21,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -36,7 +37,9 @@ import * as ServerHttp from "../http.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { linkedSnapshotHash } from "./linkedSnapshotHash.ts";
 import * as LinkThreadHttp from "./linkThreadHttp.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
@@ -65,11 +68,12 @@ const archived = (sequence: number): OrchestrationV2StoredEvent => ({
 
 /**
  * B, serving one thread to its links: `live` feeds the thread's live events, and `closed`
- * completes when B's stream of them is torn down.
+ * completes when B's stream of them is torn down. `viewers` hears each viewer come and go.
  */
 const serveBox = Effect.gen(function* () {
   const live = yield* Queue.unbounded<OrchestrationV2StoredEvent, Cause.Done>();
   const closed = yield* Deferred.make<void>();
+  const viewers = yield* Queue.unbounded<readonly ["came" | "left", string]>();
   const threads = Layer.mock(ThreadManagement.ThreadManagementService)({
     getThreadShell: (threadId) => Effect.succeed(threadId === boxThread ? boxShell : null),
     ensureLegacyTranscript: () => Effect.void,
@@ -83,8 +87,15 @@ const serveBox = Effect.gen(function* () {
   });
   const peer = yield* servePeer(box, Layer.empty, LinkThreadHttp.layer).pipe(
     Effect.provide(
-      Layer.merge(
+      Layer.mergeAll(
         threads,
+        Layer.succeed(ThreadViewers.ThreadViewers, {
+          view: (threadId) =>
+            Effect.acquireRelease(Queue.offer(viewers, ["came", threadId]), () =>
+              Queue.offer(viewers, ["left", threadId]),
+            ).pipe(Effect.asVoid),
+          isViewed: () => false,
+        }),
         Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
           eventLogId: "test-log",
           holdsCursor: () => true,
@@ -92,7 +103,7 @@ const serveBox = Effect.gen(function* () {
       ),
     ),
   );
-  return { ...peer, live, closed };
+  return { ...peer, live, closed, viewers };
 });
 
 /** A, holding the link and relaying B's threads to its own clients. */
@@ -142,6 +153,7 @@ it.effect("relays a linked thread's snapshot and live items, and stops when the 
         snapshotSequence: 7,
         projection: { thread: { id: boxThread, title: "On the box" } },
       });
+      expect(yield* Queue.take(b.viewers)).toEqual(["came", boxThread]);
       yield* Queue.offer(b.live, archived(8));
       expect(yield* Queue.take(received)).toMatchObject({
         kind: "event",
@@ -152,6 +164,7 @@ it.effect("relays a linked thread's snapshot and live items, and stops when the 
       // The client unsubscribing ends B's stream, not only A's relay of it.
       yield* Fiber.interrupt(subscription);
       yield* Deferred.await(b.closed);
+      expect(yield* Queue.take(b.viewers)).toEqual(["left", boxThread]);
 
       expect(yield* a.relay.historyPage({ ...input, cursor: "cursor-1" })).toMatchObject({
         hasMoreHistory: false,
@@ -175,6 +188,42 @@ it.effect("tells the client when the linked environment closes the stream", () =
       expect(yield* Fiber.join(ended)).toMatchObject({ reason: "unreachable", label: "Box" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("sends no snapshot to a link that already holds the same one", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveBox;
+      const a = yield* makeLaptop;
+      yield* linkTo(a.links, b);
+      const authorization = `Bearer ${(yield* a.links.resolve(box.environmentId)).token}`;
+      const http = yield* HttpClient.HttpClient;
+      // Reads the owner's own answer: the relay also compares hashes, which would hide a full resend.
+      const firstItem = Effect.fnUntraced(function* (ifSnapshotMatches?: string) {
+        const params = new URLSearchParams({
+          thread: boxThread,
+          ...(ifSnapshotMatches === undefined ? {} : { ifSnapshotMatches }),
+        });
+        const response = yield* http.execute(
+          HttpClientRequest.get(`${b.url}${PEER_LINK_THREAD_STREAM_ROUTE}?${params}`).pipe(
+            HttpClientRequest.setHeaders({ authorization }),
+          ),
+        );
+        const line = yield* response.stream.pipe(
+          Stream.decodeText,
+          Stream.splitLines,
+          Stream.filter((text) => text.startsWith("data: ")),
+          Stream.runHead,
+        );
+        return Option.getOrThrow(line).slice("data: ".length);
+      });
+
+      const snapshot = yield* firstItem();
+      expect(snapshot).toContain('"kind":"snapshot"');
+      expect(yield* firstItem(linkedSnapshotHash(snapshot))).toBe('{"kind":"synchronized"}');
+      expect(yield* firstItem(linkedSnapshotHash("another snapshot"))).toBe(snapshot);
+    }),
+  ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, FetchHttpClient.layer))),
 );
 
 it.effect("serves a thread only to a link's own session", () =>
@@ -429,8 +478,9 @@ it.effect(
           Layer.mergeAll(LinkThreadHttp.layer, ServerHttp.layerHttpCompression, recordUrls),
         ).pipe(
           Effect.provide(
-            Layer.merge(
+            Layer.mergeAll(
               threads,
+              ThreadViewers.layer,
               Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
                 eventLogId: "test-log",
                 holdsCursor: () => true,

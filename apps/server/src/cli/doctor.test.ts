@@ -406,6 +406,44 @@ it.effect.each([
   }).pipe(Effect.provide(Layer.merge(layerHost, TestConsole.layer))),
 );
 
+it.effect("doctor on a home no server has used says so and still checks the settings", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-doctor-new-home-" });
+    const stateDir = path.join(baseDir, "userdata");
+    const dbPath = path.join(stateDir, "statev2.sqlite");
+    const doctor = Command.runWith(doctorCommand, { version: "0.0.0" })(["--base-dir", baseDir]);
+    const missing = `No database to check: the ${APP_NAME} server has not created ${dbPath} yet.`;
+
+    yield* doctor;
+    assert.deepEqual(yield* TestConsole.logLines, [missing]);
+    assert.isFalse(yield* fs.exists(dbPath));
+
+    yield* fs.writeFileString(path.join(stateDir, "settings.json"), "{");
+    yield* doctor;
+    const lines = (yield* TestConsole.logLines).map(String);
+    assert.include(lines[1], "Settings file rejected");
+    assert.equal(lines[2], missing);
+
+    // As on an unmounted disk: the database exists somewhere, so it is not a new home.
+    yield* fs.symlink(path.join(baseDir, "unmounted", "statev2.sqlite"), dbPath);
+    assert.propertyVal(yield* Effect.flip(doctor), "_tag", "DatabaseInspectError");
+    yield* fs.remove(dbPath);
+    yield* fs.writeFileString(dbPath, "not a database".repeat(100));
+    assert.propertyVal(yield* Effect.flip(doctor), "_tag", "DatabaseInspectError");
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        layerHost,
+        NetService.layer,
+        TestConsole.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+      ),
+    ),
+  ),
+);
+
 it.effect("doctor names a settings file the server rejects, and why", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

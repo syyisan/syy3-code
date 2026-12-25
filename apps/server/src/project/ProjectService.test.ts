@@ -256,6 +256,39 @@ it.effect("preserves a concurrent override when saving project settings", () =>
   }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );
 
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "looks only at a worktree it manages before scanning in its place",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { baseDir, worktreesDir } = yield* ServerConfig.ServerConfig;
+      const share = path.join(baseDir, "share");
+      const linked = path.join(worktreesDir, "linked");
+      yield* fs.makeDirectory(share);
+      yield* fs.makeDirectory(worktreesDir, { recursive: true });
+      yield* fs.symlink(`/${share}`, linked);
+      const looked: Array<string> = [];
+      const service = yield* ProjectService.make.pipe(
+        Effect.provideService(
+          FileSystem.FileSystem,
+          FileSystem.FileSystem.of({
+            ...fs,
+            exists: (target) => Effect.suspend(() => (looked.push(target), fs.exists(target))),
+          }),
+        ),
+      );
+      const managed = path.join(worktreesDir, "project", "feature");
+      for (const cwd of [path.join(linked, "feature"), path.join(share, "app"), managed]) {
+        const scanned = yield* service
+          .workspaceScanDirectory(cwd)
+          .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+        assert.equal(scanned, cwd);
+        assert.equal(looked.includes(cwd), cwd === managed, cwd);
+      }
+    }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
 it.effect("a retry finishes saving project actions after a settings write failure", () =>
   Effect.gen(function* () {
     const settings = yield* ServerSettings.ServerSettingsService;

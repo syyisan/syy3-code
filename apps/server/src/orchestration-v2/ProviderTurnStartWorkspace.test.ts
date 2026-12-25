@@ -509,7 +509,11 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         const restore = yield* onWindows(
           WorktreeRestore.makeRestoreMissingWorktree(() => Effect.void),
         );
-        return (yield* onWindows(restore({ ...thread, projectId }))) !== undefined;
+        // A turn that may not start finishes nothing either.
+        return yield* onWindows(restore({ ...thread, projectId })).pipe(
+          Effect.map((result) => result !== undefined),
+          Effect.orElseSucceed(() => false),
+        );
       });
 
       for (const gitDir of [
@@ -649,6 +653,218 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         Effect.provideService(HostProcess.Platform, "win32"),
       );
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "runs in a worktree only where its Git directory stays on a share of its project",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, baseDir, workspaceRoot, worktreePath, git, thread } = yield* fixture;
+      yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+      const admin = yield* git(worktreePath, ["rev-parse", "--absolute-git-dir"]);
+      const share = path.join(baseDir, "share");
+      const local = path.join(baseDir, "local-git");
+      const sub = path.join(worktreePath, "sub");
+      const outside = path.join(baseDir, "outside");
+      const inProject = path.join(workspaceRoot, "packages");
+      const linked = path.join(baseDir, "linked");
+      for (const folder of [share, local, sub, outside, inProject]) yield* fs.makeDirectory(folder);
+      yield* git(workspaceRoot, ["worktree", "add", "--detach", linked]);
+      const linkedAdmin = yield* git(linked, ["rev-parse", "--absolute-git-dir"]);
+      yield* fs.writeFileString(path.join(linked, ".git"), `gitdir: /${linkedAdmin}\n`);
+      yield* fs.writeFileString(path.join(local, "commondir"), `/${share}\n`);
+      const pointAt = (checkout: string, gitDir: string) =>
+        fs.writeFileString(path.join(checkout, ".git"), `gitdir: ${gitDir}\n`);
+      yield* pointAt(outside, `/${share}`);
+
+      const run = Effect.fnUntraced(function* (
+        gitDir: string,
+        workspace: string,
+        platform: NodeJS.Platform = "win32",
+        changes: Partial<typeof thread> | { readonly branch: null } = {},
+      ) {
+        yield* pointAt(worktreePath, gitDir);
+        const projectId = yield* registerProject(workspace).pipe(
+          Effect.orElseSucceed(() => ProjectId.make(workspace)),
+        );
+        return yield* Effect.gen(function* () {
+          const service = yield* WorktreeRestore.ThreadWorktreeRestore;
+          const started = { ...thread, projectId, ...changes };
+          const turn = yield* Effect.exit(service.restore(started));
+          const below = yield* service.refusal(started, sub);
+          return [turn._tag === "Success", below === undefined];
+        }).pipe(
+          Effect.provide(
+            Layer.fresh(WorktreeRestore.layerThreadWorktreeRestore).pipe(
+              Layer.provide(Layer.succeed(Path.Path, withShareNames(path))),
+            ),
+          ),
+          Effect.provideService(HostProcess.Platform, platform),
+        );
+      });
+
+      assert.deepEqual(yield* run(admin, workspaceRoot), [true, true]);
+      for (const gitDir of [`/${share}`, local]) {
+        assert.deepEqual(yield* run(gitDir, workspaceRoot), [false, false], gitDir);
+        assert.deepEqual(yield* run(gitDir, workspaceRoot, "linux"), [true, true], gitDir);
+        assert.deepEqual(
+          yield* run(gitDir, workspaceRoot, "win32", { branch: null }),
+          [false, false],
+          gitDir,
+        );
+      }
+      // The project on a share, a subfolder of a repository there, or a worktree of one.
+      for (const workspace of [`/${workspaceRoot}`, `/${inProject}`, linked]) {
+        assert.deepEqual(yield* run(`/${admin}`, workspace), [true, true], workspace);
+      }
+      // A worktree kept outside the worktrees directory is where its owner chose.
+      assert.deepEqual(yield* run(admin, workspaceRoot, "win32", { worktreePath: outside }), [
+        true,
+        true,
+      ]);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "judges a terminal's folder by the project that holds it",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, baseDir, workspaceRoot, worktreePath, thread } = yield* fixture;
+      const share = path.join(baseDir, "share");
+      const plain = path.join(workspaceRoot, "plain");
+      const linkOut = path.join(workspaceRoot, "out");
+      const linkAdded = path.join(workspaceRoot, "added");
+      const home = path.join(baseDir, "home");
+      const elsewhere = path.join(baseDir, "elsewhere");
+      const worktreeOut = path.join(worktreePath, "out");
+      yield* fs.makeDirectory(path.join(share, "app"), { recursive: true });
+      yield* fs.makeDirectory(plain);
+      yield* fs.makeDirectory(worktreePath, { recursive: true });
+      for (const link of [linkOut, home, elsewhere, worktreeOut]) {
+        yield* fs.symlink(`/${share}`, link);
+      }
+      yield* fs.symlink(`/${baseDir}/tracked`, linkAdded);
+      yield* fs.makeDirectory(path.join(baseDir, "tracked"));
+      // A project reached through the user's own link, and one on a share.
+      yield* registerProject(path.join(home, "app"));
+      const refused = Effect.fnUntraced(function* () {
+        const { refusal } = yield* WorktreeRestore.ThreadWorktreeRestore;
+        const folders = [
+          workspaceRoot,
+          plain,
+          path.join(home, "app"),
+          `/${share}/app`,
+          elsewhere,
+          worktreePath,
+          linkOut,
+          path.join(linkOut, "app"),
+          worktreeOut,
+        ];
+        const found: Array<string> = [];
+        for (const folder of folders) {
+          for (const owner of [null, { ...thread, worktreePath: null }]) {
+            if ((yield* refusal(owner, folder)) !== undefined) {
+              found.push(`${owner === null ? "no thread" : "no worktree"}: ${folder}`);
+            }
+          }
+        }
+        return found;
+      });
+      const onShares = Layer.fresh(WorktreeRestore.layerThreadWorktreeRestore).pipe(
+        Layer.provide(Layer.succeed(Path.Path, withShareNames(path))),
+      );
+      const refusedOn = (platform: NodeJS.Platform) =>
+        refused().pipe(
+          Effect.provide(onShares),
+          Effect.provideService(HostProcess.Platform, platform),
+        );
+      assert.deepEqual(
+        yield* refusedOn("win32"),
+        [linkOut, path.join(linkOut, "app"), worktreeOut].flatMap((folder) => [
+          `no thread: ${folder}`,
+          `no worktree: ${folder}`,
+        ]),
+      );
+      assert.deepEqual(yield* refusedOn("linux"), []);
+      // A worktree its owner keeps there, whole or in part.
+      yield* Effect.gen(function* () {
+        const { refusal } = yield* WorktreeRestore.ThreadWorktreeRestore;
+        const kept = { ...thread, worktreePath: linkOut };
+        for (const folder of [linkOut, path.join(linkOut, "app")]) {
+          assert.isUndefined(yield* refusal(kept, folder), folder);
+        }
+      }).pipe(Effect.provide(onShares), Effect.provideService(HostProcess.Platform, "win32"));
+
+      // Folders added by hand bring their share; one the server found does not.
+      const added = { path: `/${baseDir}/tracked`, name: "tracked" };
+      const judge = Effect.gen(function* () {
+        const { refusal } = yield* WorktreeRestore.ThreadWorktreeRestore;
+        return (yield* refusal(null, linkAdded)) === undefined;
+      }).pipe(Effect.provide(onShares), Effect.provideService(HostProcess.Platform, "win32"));
+      yield* registerProject(path.join(baseDir, "second"), [{ ...added, discovered: true }]);
+      assert.isFalse(yield* judge);
+      yield* registerProject(path.join(baseDir, "third"), [added]);
+      assert.isTrue(yield* judge);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "asks only projects on the share a terminal's folder leads to, and says when its own is away",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, baseDir, workspaceRoot, worktreePath } = yield* fixture;
+      // The first two segments name the share, so each top folder of the test is its own.
+      const shares = yield* fs.makeTempDirectoryScoped({ directory: "/tmp", prefix: "t3-share-" });
+      const other = yield* fs.makeTempDirectoryScoped({ directory: "/tmp", prefix: "t3-other-" });
+      const gone = yield* fs.makeTempDirectoryScoped({ directory: "/tmp", prefix: "t3-gone-" });
+      const onShare = path.join(shares, "app");
+      const unrelated = path.join(other, "app");
+      const link = path.join(workspaceRoot, "out");
+      const linkUnrelated = path.join(baseDir, "linked-other");
+      yield* fs.makeDirectory(onShare);
+      yield* fs.makeDirectory(unrelated);
+      yield* fs.symlink(`/${onShare}`, link);
+      yield* fs.symlink(`/${unrelated}`, linkUnrelated);
+      yield* fs.makeDirectory(worktreePath, { recursive: true });
+      yield* fs.writeFileString(path.join(worktreePath, ".git"), `gitdir: /${onShare}\n`);
+      const away = `/${gone}/away`;
+      for (const root of [`/${unrelated}`, linkUnrelated, away]) yield* registerProject(root);
+      const opened: Array<string> = [];
+      const note = (target: string) => {
+        if (target.includes(other) || target.startsWith(linkUnrelated)) opened.push(target);
+      };
+      const watched: FileSystem.FileSystem = {
+        ...fs,
+        realPath: (target) => Effect.suspend(() => (note(target), fs.realPath(target))),
+        exists: (target) => Effect.suspend(() => (note(target), fs.exists(target))),
+        readFileString: (target, encoding) =>
+          Effect.suspend(() => (note(target), fs.readFileString(target, encoding))),
+      };
+      const judge = (folder: string) =>
+        Effect.gen(function* () {
+          return yield* (yield* WorktreeRestore.ThreadWorktreeRestore).refusal(null, folder);
+        }).pipe(
+          Effect.provide(
+            Layer.fresh(WorktreeRestore.layerThreadWorktreeRestore).pipe(
+              Layer.provide(Layer.succeed(Path.Path, withShareNames(path))),
+              Layer.provide(Layer.succeed(FileSystem.FileSystem, watched)),
+            ),
+          ),
+          Effect.provideService(HostProcess.Platform, "win32"),
+        );
+      assert.deepEqual(yield* judge(link), { entry: link, unresolved: false });
+      assert.deepEqual(yield* judge(worktreePath), {
+        entry: path.join(worktreePath, ".git"),
+        unresolved: false,
+      });
+      assert.deepEqual(yield* judge(away), { entry: away, unresolved: true });
+      assert.deepEqual(opened, []);
+
+      yield* registerProject(`/${onShare}`);
+      assert.isUndefined(yield* judge(link));
+      assert.isUndefined(yield* judge(worktreePath));
+      assert.deepEqual(opened, []);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
 it("shows no detail of a restore failure that may carry raw Git output", () => {
