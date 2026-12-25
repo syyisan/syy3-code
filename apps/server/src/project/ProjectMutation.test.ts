@@ -106,22 +106,33 @@ describe("projectMutationError", () => {
       const home = yield* HostProcess.HomeDirectory;
       const file = path.join(home, "file");
       const locked = path.join(home, "locked");
+      const isWindows = (yield* HostProcess.Platform) === "win32";
       yield* fs.writeFileString(file, "");
       yield* fs.makeDirectory(locked, { mode: 0o500 });
 
       const cases = [
-        { root: "~/missing", create: false, message: `The folder does not exist: ${home}/missing` },
+        {
+          root: "~/missing",
+          create: false,
+          message: `The folder does not exist: ${path.join(home, "missing")}`,
+        },
         { root: "~/file", create: true, message: `This is a file, not a folder: ${file}` },
         {
           root: "~/file/project",
           create: true,
-          message: `Could not open the folder ${file}/project: part of the path is a file, not a folder.`,
+          // Windows reports a missing folder here, so the create fails instead of the check.
+          message: `Could not ${isWindows ? "create" : "open"} the folder ${path.join(file, "project")}: part of the path is a file, not a folder.`,
         },
-        {
-          root: "~/locked/project",
-          create: true,
-          message: `Could not create the folder ${locked}/project: the server does not have permission.`,
-        },
+        // Windows ignores the folder's mode.
+        ...(isWindows
+          ? []
+          : [
+              {
+                root: "~/locked/project",
+                create: true,
+                message: `Could not create the folder ${path.join(locked, "project")}: the server does not have permission.`,
+              },
+            ]),
       ];
       for (const { root, create: createIfMissing, message } of cases) {
         const cause = yield* paths
