@@ -1127,6 +1127,64 @@ describe("AcpRegistryAdapterV2", () => {
       answer("session/set_model", {}),
     ];
 
+    const modelPicker = (currentValue: string, values: ReadonlyArray<string>) => ({
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue,
+      options: values.map((value) => ({ value, name: value })),
+    });
+
+    it.effect.each([
+      {
+        catalog: "config",
+        setup: { configOptions: [modelPicker("current", ["current"])] },
+        update: [configOptionUpdate([modelPicker("current", [])])],
+      },
+      {
+        catalog: "legacy",
+        setup: { models: { currentModelId: "current", availableModels: [] } },
+        update: [],
+      },
+      {
+        catalog: "withdrawn",
+        setup: {
+          models: {
+            currentModelId: "other",
+            availableModels: [{ modelId: "other", name: "Other" }],
+          },
+          configOptions: [modelPicker("current", ["current"])],
+        },
+        update: [configOptionUpdate([])],
+      },
+    ])("keeps the current model when a $catalog catalog omits it", ({ setup, update }) =>
+      openWithStoredPicks({
+        setup,
+        storedModel: "current",
+        turnModels: ["current", "current"],
+        pickFrames: [...prompt(...update), ...prompt()],
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect.each(["initial", "changed"] as const)(
+      "checks %s against the last picker model after the agent withdraws the picker",
+      (next) =>
+        openWithStoredPicks({
+          setup: { models: { currentModelId: "initial", availableModels: [] } },
+          storedModel: "initial",
+          turnModels: ["initial", next],
+          ...(next === "initial" ? { rejectedModel: next } : {}),
+          pickFrames: [
+            ...prompt(
+              configOptionUpdate([modelPicker("changed", ["auto"])]),
+              configOptionUpdate([]),
+            ),
+            ...(next === "initial" ? [] : prompt()),
+          ],
+        }).pipe(Effect.provide(layerTest)),
+    );
+
     it.effect(
       "discovers session models and switches through live model configuration changes",
       () =>
@@ -1309,13 +1367,12 @@ describe("AcpRegistryAdapterV2", () => {
       "config",
       "legacy",
       "updated-config",
-      "removed-config",
       "configuration-update",
       "unavailable-before-configuration",
     ] as const)(
       "rejects an unavailable explicit model in a %s catalog before inference",
       (catalog) => {
-        const duringTurn = catalog === "updated-config" || catalog === "removed-config";
+        const duringTurn = catalog === "updated-config";
         const duringConfiguration = catalog === "configuration-update";
         const changesOptions =
           duringConfiguration || catalog === "unavailable-before-configuration";
@@ -1326,7 +1383,7 @@ describe("AcpRegistryAdapterV2", () => {
         };
         return openWithStoredPicks({
           setup: {
-            ...(catalog === "legacy" || catalog === "removed-config"
+            ...(catalog === "legacy"
               ? {
                   models: {
                     currentModelId: "other",
@@ -1350,7 +1407,7 @@ describe("AcpRegistryAdapterV2", () => {
           ...(changesOptions ? { storedModePick: "auto" } : {}),
           rejectedModel: model,
           pickFrames: duringTurn
-            ? prompt(configOptionUpdate(catalog === "removed-config" ? [] : [restrictedOption]))
+            ? prompt(configOptionUpdate([restrictedOption]))
             : duringConfiguration
               ? [
                   outbound("session/set_config_option", {
