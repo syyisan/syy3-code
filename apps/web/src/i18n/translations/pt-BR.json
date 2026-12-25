@@ -2532,7 +2532,6 @@
   "8fffd1cf07b7fbc6": "Configuração de atalhos de teclado inválida",
   "9e4394e5b89e57a1": "Restaurando suas threads…",
   "5579a5d039c6962c": "{count, plural, one {Migrando {total} thread da versão anterior. Você pode continuar trabalhando enquanto isso termina.} other {Migrando {total} threads da versão anterior. Você pode continuar trabalhando enquanto isso termina.}}",
-  "f3f037069970a30b": "Install failed",
   "6d3cb458522ca1ff": "Plugins reloaded",
   "eea0c6c5371e3293": "Local path, git URL, or github:owner/repo",
   "94289a28173e294d": "Desativar",
@@ -14161,5 +14160,8 @@
   "fab2404af61f8349": "Os arquivos da versão {version} estão ausentes ou incompletos, então o servidor continuou na versão anterior. ({reason})",
   "f8f9aabc3bda2556": "A atualização para {version} não foi concluída, então o servidor voltou para a versão anterior. ({reason})",
   "b146bf4c43495e63": "A atualização para {version} foi interrompida porque outro servidor está usando a mesma pasta de dados. ({reason})",
-  "60721d7d37bab7b8": "Não há espaço em disco suficiente para salvar {path}. Libere espaço nessa máquina e tente novamente."
+  "60721d7d37bab7b8": "Não há espaço em disco suficiente para salvar {path}. Libere espaço nessa máquina e tente novamente.",
+  "857fb9b5ba834f05": "Este dispositivo não tem permissão para gerenciar plugins neste ambiente.",
+  "117eacdd336124ba": "Atualize o servidor deste ambiente para abrir os plugins dele.",
+  "cc5d2f5ce8ee576e": "Ambiente"
 }

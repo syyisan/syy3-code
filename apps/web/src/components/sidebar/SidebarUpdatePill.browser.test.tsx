@@ -46,9 +46,9 @@ vi.mock("../../state/environments", async (importOriginal) => ({
   useIssuesSupported: () => true,
 }));
 // The plugins button takes the last place in the row.
-vi.mock("../m3PluginManagerStore", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../m3PluginManagerStore")>()),
-  selectHasUsablePlugin: () => true,
+vi.mock("../../state/plugins", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/plugins")>()),
+  useHasUsablePlugin: () => true,
 }));
 vi.mock("./useUpdateEverything", () => ({
   useUpdateEverything: () => ({

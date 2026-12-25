@@ -2532,7 +2532,6 @@
   "8fffd1cf07b7fbc6": "Invalid keybindings configuration",
   "9e4394e5b89e57a1": "Restoring your threads…",
   "5579a5d039c6962c": "{count, plural, one {Migrating {total} thread from the previous version. You can keep working while this finishes.} other {Migrating {total} threads from the previous version. You can keep working while this finishes.}}",
-  "f3f037069970a30b": "Install failed",
   "6d3cb458522ca1ff": "Plugins reloaded",
   "eea0c6c5371e3293": "Local path, git URL, or github:owner/repo",
   "94289a28173e294d": "Disable",
@@ -14175,5 +14174,8 @@
   "fab2404af61f8349": "The files of version {version} are missing or incomplete, so the server stayed on the previous version. ({reason})",
   "f8f9aabc3bda2556": "The update to {version} did not finish, so the server went back to the previous version. ({reason})",
   "b146bf4c43495e63": "The update to {version} stopped because another server is using the same data folder. ({reason})",
-  "60721d7d37bab7b8": "Not enough disk space to save {path}. Free some space on that machine and try again."
+  "60721d7d37bab7b8": "Not enough disk space to save {path}. Free some space on that machine and try again.",
+  "857fb9b5ba834f05": "This device does not have permission to manage plugins in this environment.",
+  "117eacdd336124ba": "Update this environment's server to open its plugins.",
+  "cc5d2f5ce8ee576e": "Environment"
 }

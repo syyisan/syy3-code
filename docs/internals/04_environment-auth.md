@@ -174,3 +174,10 @@ also serves the files that page loads (styles, scripts, images, media, fonts and
 the page's own folder and the folders below it. It serves no hidden file, and no file that a link
 in that folder points to outside it. Because `filesystem:read` is checked only at mint time, an
 issued URL remains valid until it expires even if the session or grant is revoked.
+
+A plugin's frame gets the same kind of credential, limited to that plugin's own files and sidecar
+([`m3PluginRoute.ts`](../../apps/server/src/m3PluginRoute.ts)). A frame's navigation cannot send the
+client's authorization, and a plugin must never hold it: plugin code comes from any repository the
+user installs. The frame therefore has an opaque origin, set by both the `sandbox` attribute and the
+response, because in a browser its page would otherwise share the server's origin and cookies.
+Unlike an asset URL, it stops working when the session that listed the plugin ends.

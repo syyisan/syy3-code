@@ -2532,7 +2532,6 @@
   "8fffd1cf07b7fbc6": "Ogiltig konfiguration av kortkommandon",
   "9e4394e5b89e57a1": "Återställer dina trådar…",
   "5579a5d039c6962c": "{count, plural, one {Migrerar {total} tråd från den tidigare versionen. Du kan fortsätta arbeta medan det blir klart.} other {Migrerar {total} trådar från den tidigare versionen. Du kan fortsätta arbeta medan det blir klart.}}",
-  "f3f037069970a30b": "Install failed",
   "6d3cb458522ca1ff": "Plugins reloaded",
   "eea0c6c5371e3293": "Local path, git URL, or github:owner/repo",
   "94289a28173e294d": "Inaktivera",
@@ -14169,5 +14168,8 @@
   "fab2404af61f8349": "Filerna för version {version} saknas eller är ofullständiga, så servern ligger kvar på den tidigare versionen. ({reason})",
   "f8f9aabc3bda2556": "Uppdateringen till {version} slutfördes inte, så servern gick tillbaka till den tidigare versionen. ({reason})",
   "b146bf4c43495e63": "Uppdateringen till {version} avbröts eftersom en annan server använder samma datamapp. ({reason})",
-  "60721d7d37bab7b8": "Det finns inte tillräckligt med diskutrymme för att spara {path}. Frigör utrymme på den datorn och försök igen."
+  "60721d7d37bab7b8": "Det finns inte tillräckligt med diskutrymme för att spara {path}. Frigör utrymme på den datorn och försök igen.",
+  "857fb9b5ba834f05": "Den här enheten har inte behörighet att hantera plugins i den här miljön.",
+  "117eacdd336124ba": "Uppdatera den här miljöns server för att öppna dess plugins.",
+  "cc5d2f5ce8ee576e": "Miljö"
 }
