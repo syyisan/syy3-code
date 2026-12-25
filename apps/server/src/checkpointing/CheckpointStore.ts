@@ -39,6 +39,8 @@ export interface RestoreCheckpointInput {
   readonly excludePaths?: ReadonlyArray<string>;
   /** Checkpoints that can bring back what the restore removes. Untracked files none has stay. */
   readonly recoverableFrom?: ReadonlyArray<CheckpointRef>;
+  /** The checkpoint whose `.gitignore`s keep hiding the files that stay. */
+  readonly keepIgnoreRulesOf?: CheckpointRef;
 }
 
 export interface DiffCheckpointsInput {

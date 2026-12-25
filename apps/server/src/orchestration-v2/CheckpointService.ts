@@ -1163,6 +1163,7 @@ export const layer: Layer.Layer<
                 yield* checkpointStore.captureCheckpoint({
                   ...folder,
                   checkpointRef: preRewindRef,
+                  beforeRestoring: target.checkpoint.ref,
                 });
                 yield* Cache.invalidate(preparationAttempts, folder.cwd);
                 snapshots.push({
@@ -1180,6 +1181,7 @@ export const layer: Layer.Layer<
                   checkpointRef: target.checkpoint.ref,
                   fallbackToHead: false,
                   recoverableFrom: [preRewindRef],
+                  keepIgnoreRulesOf: preRewindRef,
                 });
                 if (!restored) return yield* Effect.fail("Checkpoint ref is unavailable.");
               }),

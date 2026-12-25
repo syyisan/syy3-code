@@ -21,6 +21,11 @@ export interface VcsCaptureCheckpointInput {
   readonly previousCheckpointRef?: CheckpointRef;
   /** Folders below `cwd` (relative, `/`-separated) that other checkpoints own, such as nested clones. */
   readonly excludePaths?: ReadonlyArray<string>;
+  /**
+   * A checkpoint about to be restored. Files on disk that its restore would replace are captured
+   * even when they are ignored, and the capture fails if there are too many of them.
+   */
+  readonly beforeRestoring?: CheckpointRef;
   /** A slow first add can prepare blobs for a future snapshot without publishing a checkpoint. */
   readonly onStagingTimeout?: (prepare: Effect.Effect<void, VcsError>) => void;
 }
@@ -66,6 +71,11 @@ export interface VcsRestoreCheckpointInput {
    * such as one no snapshot could read, then stays. Left out, every untracked file goes.
    */
   readonly recoverableFrom?: ReadonlyArray<CheckpointRef>;
+  /**
+   * The checkpoint of how the folder is now. Files that stay and that its `.gitignore`s hid stay
+   * hidden: the `.gitignore`s above them are left as they are instead of restored.
+   */
+  readonly keepIgnoreRulesOf?: CheckpointRef;
 }
 
 export const CHECKPOINT_DIFF_MAX_OUTPUT_BYTES = 10_000_000;
