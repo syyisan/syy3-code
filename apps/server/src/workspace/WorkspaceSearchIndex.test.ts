@@ -875,11 +875,15 @@ it.effect.each(["fails", "is cut off", "times out", "breaks inside build"] as co
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
 
-it.effect("lists ignored paths once outside a repository", () =>
+it.effect.each([
+  { where: "outside a repository", init: undefined },
+  { where: "in a bare repository", init: ["init", "--bare"] },
+])("lists ignored paths once $where", ({ init }) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const vcsProcess = yield* VcsProcess.VcsProcess;
     const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-search-no-git-" });
+    if (init) yield* vcsProcess.run({ operation: "test.gitInit", command: "git", args: init, cwd });
     fakeSymlinkFinder([], { indexed: [{ path: "notes.txt", kind: "file" }] });
     const run = vi.fn(vcsProcess.run);
     const searchIndex = yield* WorkspaceSearchIndex.make(cwd).pipe(

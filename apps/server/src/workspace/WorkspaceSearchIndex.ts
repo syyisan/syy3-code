@@ -1638,6 +1638,9 @@ const searchWithPlainGlobs = Effect.fnUntraced(function* <E>(
   return { entries: named, truncated: truncated && named.length > 0 };
 });
 
+// A bare repository, which has no files for its ignore rules to hide.
+const NO_WORK_TREE_STDERR = /must be run in a work tree|cannot use bare repository/;
+
 /** `relativePath` as an ignore pattern matching only itself. */
 const escapeGitIgnorePattern = (relativePath: string) => relativePath.replace(/[\\*?[\]]/g, "\\$&");
 
@@ -1670,7 +1673,11 @@ const listGitIgnoredPaths = Effect.fn("WorkspaceSearchIndex.listGitIgnoredPaths"
       maxOutputBytes: 16 * 1024 * 1024,
     })
     .pipe(Effect.orElseSucceed(() => undefined));
-  if (result && result.exitCode !== 0 && isNonRepositoryGitStderr(result.stderr)) {
+  if (
+    result &&
+    result.exitCode !== 0 &&
+    (isNonRepositoryGitStderr(result.stderr) || NO_WORK_TREE_STDERR.test(result.stderr))
+  ) {
     return Option.some<ReadonlyArray<string>>([]);
   }
   if (!result || result.exitCode !== 0 || result.stdoutTruncated) {
