@@ -930,6 +930,88 @@ for (const kind of ["link", "gitfile", "commondir"]) {
   );
 }
 
+for (const kind of ["gitfile", "commondir", "commondir link"]) {
+  it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    `plans no worktree for a repository it only found whose .git leads onto another share (${kind})`,
+    () =>
+      withState((state) =>
+        Effect.gen(function* () {
+          const { fileSystem, path, tmp, repository } = yield* fixture;
+          state.workspaceRoot = path.join(tmp, "shop");
+          const api = yield* repository("shop/api");
+          const web = yield* repository("shop/web");
+          const moved = path.join(tmp, "api-git");
+          const linked = path.join(tmp, "linked");
+          const local = kind === "commondir" ? path.join(api, ".git") : path.join(tmp, "local-git");
+          yield* fileSystem.rename(path.join(api, ".git"), moved);
+          yield* fileSystem.symlink(`/${moved}`, linked);
+          for (const name of ["objects", "refs"]) {
+            yield* fileSystem.makeDirectory(path.join(local, name), { recursive: true });
+          }
+          yield* fileSystem.writeFileString(path.join(local, "HEAD"), "ref: refs/heads/main\n");
+          if (kind === "commondir link") {
+            yield* fileSystem.writeFileString(path.join(tmp, "common"), `${moved}\n`);
+            yield* fileSystem.symlink(`/${tmp}/common`, path.join(local, "commondir"));
+          } else {
+            yield* fileSystem.writeFileString(path.join(local, "commondir"), `${linked}\n`);
+          }
+          if (kind !== "commondir") {
+            yield* fileSystem.writeFileString(
+              path.join(api, ".git"),
+              `gitdir: ${kind === "gitfile" ? linked : local}\n`,
+            );
+          }
+          const taskFolders = yield* TaskFolders.TaskFolders;
+          const planned = (input: {
+            readonly platform?: NodeJS.Platform;
+            readonly repositories?: ReadonlyArray<{ readonly path: string }>;
+            readonly discoveredOptional?: boolean;
+          }) =>
+            taskFolders
+              .plan({
+                projectId,
+                repositories: input.repositories,
+                discoveredOptional: input.discoveredOptional,
+              })
+              .pipe(
+                Effect.map((plan) => ({
+                  repositories: plan?.repositories.map((folder) => folder.path).toSorted(),
+                  tracked: plan?.trackedRepositories.toSorted(),
+                })),
+                Effect.provideService(HostProcess.Platform, input.platform ?? "win32"),
+              );
+          const both = { repositories: [api, web], tracked: [api, web] };
+          const without = { repositories: [web], tracked: [web] };
+          const named = [{ path: api }, { path: web }];
+
+          // Added by hand, its share is the user's choice.
+          state.trackedFolders = tracked(api, web);
+          assert.deepEqual(yield* planned({}), both);
+          state.trackedFolders = tracked(api, web).map((folder) => ({
+            ...folder,
+            discovered: true,
+          }));
+          // Elsewhere the scan reads the link, and leaves another repository's worktree out.
+          if (kind !== "commondir link") {
+            assert.deepEqual(yield* planned({ platform: "linux" }), both);
+          }
+          assert.deepEqual(yield* planned({}), without);
+          const refused = yield* Effect.flip(planned({ repositories: named }));
+          if (kind === "gitfile") {
+            // The scan of the project already leaves this one out.
+            assert.include(refused.detail, "is not a tracked folder");
+            return;
+          }
+          assert.include(refused.detail, `${path.join(api, ".git")} may lead onto another`);
+          assert.deepEqual(
+            yield* planned({ repositories: named, discoveredOptional: true }),
+            without,
+          );
+        }),
+      ),
+  );
+}
+
 it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "reads .gitmodules of a repository it cannot look into, but not through a link to a share",
   () =>

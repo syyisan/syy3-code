@@ -4,6 +4,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import * as ProcessRunner from "../processRunner.ts";
+import { agentPathLeadsToForeignShare } from "../workspace/foreignShareLinks.ts";
 import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 
 export const parseGitfileTarget = (contents: string): string | undefined => {
@@ -29,6 +30,33 @@ export const commonGitDirectory = Effect.fn("commonGitDirectory")(function* (
   if (target === undefined) return own;
   const gitDirectory = path.resolve(repositoryPath, target);
   return path.resolve(gitDirectory, (yield* read(path.join(gitDirectory, "commondir"))).trim());
+});
+
+/**
+ * Whether the Git directory a folder uses, or the one that shares, is on a share none of `folders`
+ * is on. The folder and its `.git` entry must already be known not to be.
+ */
+export const gitDirectoryLeadsToForeignShare = Effect.fnUntraced(function* (
+  folder: string,
+  folders: ReadonlyArray<string>,
+) {
+  if ((yield* HostProcess.Platform) !== "win32") return false;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const read = (file: string) =>
+    fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+  // Git resolves a relative target from where the folder really is.
+  const root = yield* fileSystem.realPath(folder).pipe(Effect.orElseSucceed(() => folder));
+  const own = path.join(root, ".git");
+  // Git follows a `commondir` in a plain `.git` directory too.
+  const gitDirectory = path.resolve(root, parseGitfileTarget(yield* read(own)) ?? own);
+  const commonFile = path.join(gitDirectory, "commondir");
+  if (yield* agentPathLeadsToForeignShare({ target: commonFile, folders })) return true;
+  const common = (yield* read(commonFile)).trim();
+  return (
+    common !== "" &&
+    (yield* agentPathLeadsToForeignShare({ target: path.resolve(gitDirectory, common), folders }))
+  );
 });
 
 const splitNul = (stdout: string) => stdout.split("\0").filter((entry) => entry !== "");

@@ -747,6 +747,33 @@ it.layer(
     }),
   );
 
+  it.effect("asks about the folder of a terminal without a worktree or a thread", () =>
+    Effect.gen(function* () {
+      const cwd = "/project/away";
+      const cause = new TaskFolderError({ operation: "create", detail: "Remove the link." });
+      const thread = {
+        id: ThreadId.make("thread-1"),
+        projectId: ProjectId.make("project-1"),
+        worktreePath: null,
+        branch: null,
+      };
+      for (const owner of [thread, null]) {
+        const prepareLaunch = yield* makePrepareTerminalLaunch(() => Effect.succeed(owner)).pipe(
+          Effect.provide(
+            Layer.mock(ThreadWorktreeRestore)({
+              refusal: (_thread, folder) =>
+                Effect.succeed(folder?.endsWith("away") ? cause : undefined),
+            }),
+          ),
+        );
+        const refused = yield* prepareLaunch(openInput({ cwd })).pipe(Effect.flip);
+        assert.deepEqual(refused.cause, cause);
+        const input = openInput({ cwd: "/project" });
+        assert.deepEqual((yield* prepareLaunch(input)).input, input);
+      }
+    }),
+  );
+
   it.effect("opens while a Git action runs in the same checkout", () =>
     Effect.gen(function* () {
       const { manager } = yield* createManager();

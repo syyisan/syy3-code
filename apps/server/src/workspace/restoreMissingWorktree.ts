@@ -7,6 +7,7 @@ import {
   type TerminalCwdNotFoundError,
   TerminalCwdStatError,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
@@ -27,6 +28,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import {
   makeIsManagedWorktreePath,
   makeWorktreeLeadsToForeignShare,
+  makeWorktreesDirectoriesHolding,
 } from "../worktreesDirectory.ts";
 import { agentPathLeadsToForeignShare, entryLeadsToForeignShare } from "./foreignShareLinks.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
@@ -151,15 +153,54 @@ export const makeFindRemovedWorktree = Effect.fn("makeFindRemovedWorktree")(func
 
 /** Why nothing may run in `folder` of a thread, its worktree by default, or undefined when it may. */
 const makeWorktreeRefusal = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const projects = yield* ProjectService.ProjectService;
   const taskFolders = yield* TaskFolders.TaskFolders;
   const checkoutRefusal = yield* TaskFolders.makeCheckoutRefusal;
+  const worktreesDirectoriesHolding = yield* makeWorktreesDirectoriesHolding;
+  const chosenFolders = projects.chosenFolders.pipe(Effect.orElseSucceed(() => []));
+  /** Judges a folder by the one people chose that holds it; one in none is itself their choice. */
+  const projectFolderRefusal = Effect.fnUntraced(
+    function* (folder: string) {
+      if ((yield* HostProcess.Platform) !== "win32") return undefined;
+      const chosen = yield* chosenFolders;
+      const holds = (root: string) => isWithinRoot(path, folder, root);
+      const holding = chosen.filter(holds);
+      if (holding.length === 0) return undefined;
+      // The first that reaches the folder spares opening the others.
+      const folders = [
+        ...holding,
+        ...(yield* worktreesDirectoriesHolding(folder)),
+        ...chosen.filter((root) => !holds(root)),
+      ];
+      return (yield* agentPathLeadsToForeignShare({ target: folder, folders }))
+        ? TaskFolders.leadsToShareRefusal(folder)
+        : undefined;
+    },
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path),
+  );
   return Effect.fn("worktreeRefusal")(function* (
-    thread: Pick<WorktreeThread, "projectId" | "worktreePath">,
-    folder = thread.worktreePath,
+    thread: Pick<WorktreeThread, "projectId" | "worktreePath"> | null,
+    folder = thread?.worktreePath ?? null,
   ) {
-    if (folder === null || (yield* checkoutRefusal(folder)) === undefined) return undefined;
+    if (folder === null) return undefined;
+    const worktreePath = thread?.worktreePath ?? null;
+    // Where the thread's own worktree is kept is its owner's choice.
+    if (worktreePath === null || !isWithinRoot(path, folder, worktreePath)) {
+      const refusal = yield* projectFolderRefusal(folder);
+      if (refusal !== undefined) return refusal;
+    }
+    const unexplained = yield* checkoutRefusal(folder);
+    if (unexplained === undefined) return undefined;
+    if (thread === null) {
+      // No thread says whose worktree this is, so any project may vouch for it.
+      for (const chosen of yield* chosenFolders) {
+        if ((yield* checkoutRefusal(folder, chosen)) === undefined) return undefined;
+      }
+      return unexplained;
+    }
     // The project's own share is one its owner chose, and so is that of a repository added to it.
     const project = yield* projects.getById(thread.projectId).pipe(
       Effect.map(Option.getOrUndefined),
@@ -376,12 +417,16 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
   return Effect.fn("restoreMissingWorktree")(function* (thread: WorktreeThread) {
     const { worktreePath, branch } = thread;
     if (worktreePath === null) return;
-    if (branch === null) return yield* recreateScratchFolder(thread, worktreePath);
     // Succeeding here would let the caller run in the folder.
     const refusal = yield* worktreeRefusal(thread);
     if (refusal !== undefined) {
-      return yield* new WorktreeRecreateError({ worktreePath, branch, cause: refusal });
+      return yield* new WorktreeRecreateError({
+        worktreePath,
+        branch: branch ?? "HEAD",
+        cause: refusal,
+      });
     }
+    if (branch === null) return yield* recreateScratchFolder(thread, worktreePath);
     // A task folder can miss one repository's worktree while the thread's own folder is there.
     const taskFolder = yield* taskFolders.find(worktreePath).pipe(Effect.orElseSucceed(() => null));
     if (taskFolder !== null) {
@@ -494,9 +539,12 @@ export class ThreadWorktreeRestore extends Context.Service<
     readonly restore: (thread: WorktreeThread) => Effect.Effect<void, RestoreError>;
     /** `restore` for a caller already holding the worktree's workspace lease. */
     readonly restoreLeased: (thread: WorktreeThread) => Effect.Effect<void, RestoreError>;
-    /** Why nothing may run in `folder`, the thread's worktree by default, or undefined when it may. */
+    /**
+     * Why nothing may run in `folder`, the thread's worktree by default, or undefined when it may.
+     * Null for a terminal no thread owns.
+     */
     readonly refusal: (
-      thread: Pick<WorktreeThread, "projectId" | "worktreePath">,
+      thread: Pick<WorktreeThread, "projectId" | "worktreePath"> | null,
       folder?: string,
     ) => Effect.Effect<TaskFolderError | undefined>;
     /** Records that a recreated checkout still needs its setup. */
@@ -652,14 +700,13 @@ export const makePrepareTerminalLaunch = Effect.fn(
       Effect.orElseSucceed(() => null),
     );
     const worktreePath = thread?.worktreePath ?? null;
-    if (thread === null || worktreePath === null) {
-      return { input, recover: TerminalCwdRecovery.defaultValue() };
-    }
+    const target = input.cwd ?? worktreePath;
+    if (target === null) return { input, recover: TerminalCwdRecovery.defaultValue() };
     // A task folder's other checkouts are beside or below the thread's own.
-    const cwd = path.resolve(input.cwd ?? worktreePath);
+    const cwd = path.resolve(target);
     const refusal = yield* worktreeRestore.refusal(thread, cwd);
     if (refusal !== undefined) return yield* new TerminalCwdStatError({ cwd, cause: refusal });
-    if (!isWithinRoot(path, cwd, worktreePath)) {
+    if (thread === null || worktreePath === null || !isWithinRoot(path, cwd, worktreePath)) {
       return { input, recover: TerminalCwdRecovery.defaultValue() };
     }
     const recover = (error: TerminalCwdNotFoundError) =>

@@ -81,6 +81,27 @@ const contains = (path: Path.Path, root: string, target: string) => {
   return relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative);
 };
 
+/** The worktrees directories a path is below, on Windows, where one may be on another share. */
+export const makeWorktreesDirectoriesHolding = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const directories = yield* currentWorktreesDirectories;
+  const realLocation = makeRealLocation(fileSystem, path);
+  return Effect.fnUntraced(function* (target: string) {
+    const roots: Array<string> = [];
+    if ((yield* HostProcess.Platform) !== "win32") return roots;
+    for (const directory of yield* directories) {
+      for (const root of new Set([directory, yield* realLocation(directory)])) {
+        if (!contains(path, root, target)) continue;
+        // A folder that is gone holds no links, and cannot be resolved.
+        if (yield* fileSystem.exists(root).pipe(Effect.orElseSucceed(() => false)))
+          roots.push(root);
+      }
+    }
+    return roots;
+  });
+});
+
 /**
  * Whether a link below the worktrees directory sends a checkout onto a share neither that
  * directory nor `repositoryPath` is on. A worktree kept elsewhere is where its owner chose.
@@ -88,20 +109,10 @@ const contains = (path: Path.Path, root: string, target: string) => {
 export const makeWorktreeLeadsToForeignShare = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const directories = yield* currentWorktreesDirectories;
-  const realLocation = makeRealLocation(fileSystem, path);
+  const directoriesHolding = yield* makeWorktreesDirectoriesHolding;
   return Effect.fnUntraced(
     function* (worktreePath: string, repositoryPath?: string) {
-      if ((yield* HostProcess.Platform) !== "win32") return false;
-      const roots: Array<string> = [];
-      for (const directory of yield* directories) {
-        for (const root of new Set([directory, yield* realLocation(directory)])) {
-          if (!contains(path, root, worktreePath)) continue;
-          // A folder that is gone holds no links, and cannot be resolved.
-          if (yield* fileSystem.exists(root).pipe(Effect.orElseSucceed(() => false)))
-            roots.push(root);
-        }
-      }
+      const roots = yield* directoriesHolding(worktreePath);
       if (roots.length === 0) return false;
       return yield* agentPathLeadsToForeignShare({
         target: worktreePath,
