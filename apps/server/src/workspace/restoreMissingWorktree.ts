@@ -397,6 +397,10 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     createWorktreeOptions: GitVcsDriver.CreateWorktreeOptions,
   ) {
     const { cwd, worktreePath, branch } = input;
+    yield* TaskFolders.makeWorktreeParent(worktreePath).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
     yield* gitWorkflow.pruneWorktrees({ cwd, path: worktreePath, branch });
     const localBranchNames = yield* gitWorkflow.listLocalBranchNames(cwd);
     if (localBranchNames.includes(branch)) {
@@ -565,7 +569,19 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
       );
     }
     const pending = interrupted?.submodules === true;
-    if ((exists && !leftover && !pending) || !(yield* isManagedWorktreePath(worktreePath))) return;
+    if (!(yield* isManagedWorktreePath(worktreePath))) return;
+    if (exists && !leftover && !pending) {
+      const isFile = yield* fileSystem.stat(worktreePath).pipe(
+        Effect.map(({ type }) => type === "File"),
+        Effect.orElseSucceed(() => false),
+      );
+      if (!isFile) return;
+      return yield* new WorktreeRecreateError({
+        worktreePath,
+        branch,
+        cause: TaskFolders.placeTakenRefusal(worktreePath),
+      });
+    }
     if (pending) {
       yield* finishInterrupted({ cwd: project.workspaceRoot, worktreePath }).pipe(
         Effect.mapError((cause) => new WorktreeRecreateError({ worktreePath, branch, cause })),

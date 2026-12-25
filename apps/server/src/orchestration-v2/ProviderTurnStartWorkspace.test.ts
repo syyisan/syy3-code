@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest";
 import {
   CheckpointId,
   EventId,
+  isWorktreePlaceTaken,
   ProjectId,
   type ProjectTrackedFolder,
   ProviderThreadId,
@@ -10,6 +11,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -370,6 +372,75 @@ it.effect.each([{ taskFolder: false }, { taskFolder: true }])(
       assert.equal(yield* fs.readFileString(path.join(worktreePath, "staged.txt")), "staged");
       assert.equal(yield* fs.readFileString(path.join(moved, "staged.txt")), "staged");
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.skipIf(!symlinksSupported)(
+  "keeps a worktree Git knows about while the drive that holds it is away",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, baseDir, workspaceRoot, worktreePath, git, restore, thread } =
+        yield* fixture;
+      const drive = path.join(baseDir, "drive");
+      yield* fs.makeDirectory(drive);
+      yield* fs.makeDirectory(path.dirname(path.dirname(worktreePath)), { recursive: true });
+      // The project's folder of worktrees sits on another drive.
+      yield* fs.symlink(drive, path.dirname(worktreePath));
+      yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+      yield* fs.writeFileString(path.join(worktreePath, "staged.txt"), "staged");
+      yield* git(worktreePath, ["add", "staged.txt"]);
+      yield* fs.rename(drive, `${drive}-away`);
+
+      const refused = yield* restore.restore(thread).pipe(Effect.flip);
+
+      assert.include(refused.message, "Check that its drive is connected");
+      yield* fs.rename(`${drive}-away`, drive);
+      yield* restore.restore(thread);
+      assert.equal(yield* git(worktreePath, ["status", "--porcelain"]), "A  staged.txt");
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("says to move a file out of a missing worktree's place", () =>
+  Effect.gen(function* () {
+    const { fs, path, worktreePath, restore, thread } = yield* fixture;
+    yield* fs.makeDirectory(path.dirname(worktreePath), { recursive: true });
+    yield* fs.writeFileString(worktreePath, "keep me");
+    const refused = yield* restore.restore(thread).pipe(Effect.flip);
+    assert.isTrue(isWorktreePlaceTaken(refused.message), refused.message);
+    assert.equal(yield* fs.readFileString(worktreePath), "keep me");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("says a repository's place in a task folder holds files, and leaves them", () =>
+  Effect.gen(function* () {
+    const { fs, path, baseDir, workspaceRoot, worktreePath, restore, thread } = yield* fixture;
+    const api = path.join(worktreePath, "api");
+    const notes = path.join(api, "notes.md");
+    yield* fs.makeDirectory(api, { recursive: true });
+    yield* fs.writeFileString(notes, "keep me");
+    yield* (yield* TaskFolderStore.TaskFolderStore).put({
+      root: worktreePath,
+      projectId: thread.projectId,
+      projectRoot: baseDir,
+      anchor: baseDir,
+      projectPath: worktreePath,
+      projectIsWorktree: false,
+      repositories: [{ repositoryPath: workspaceRoot, worktreePath: api, name: "api" }],
+    });
+    const refused = yield* restore.restore(thread).pipe(Effect.flip);
+    assert.include(refused.message, api);
+    assert.isTrue(isWorktreePlaceTaken(refused.message), refused.message);
+    assert.equal(yield* fs.readFileString(notes), "keep me");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("does not suggest moving the project's own checkout when it holds the branch", () =>
+  Effect.gen(function* () {
+    const { git, workspaceRoot, restore, thread } = yield* fixture;
+    yield* git(workspaceRoot, ["switch", "-c", thread.branch]);
+    const refused = yield* restore.restore(thread).pipe(Effect.flip);
+    assert.include(refused.message, "switch --detach");
+    assert.notInclude(refused.message, "worktree move");
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("leaves a managed non-Git directory with user files intact", () =>

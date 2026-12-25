@@ -21,6 +21,7 @@ import {
   type WorktreeLayoutCommandKind,
   T3_PROJECT_FILE_NAME,
   trimAsciiWhitespace,
+  worktreePlaceTakenMessage,
 } from "@t3tools/contracts";
 import {
   isNetworkPath,
@@ -336,6 +337,35 @@ const isTaskFolderError = Schema.is(TaskFolderError);
 /** Why a task folder operation refused, or undefined for a failure that may carry raw Git output. */
 export const taskFolderRefusal = (error: unknown) =>
   isTaskFolderError(error) && error.cause === undefined ? error.detail : undefined;
+
+/**
+ * Makes the folder a missing worktree goes in. Run it before pruning: a checkout on a drive that is
+ * away looks deleted, and Git would forget it with what it staged.
+ */
+export const makeWorktreeParent = Effect.fn("TaskFolders.makeWorktreeParent")(function* (
+  worktreePath: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  yield* fileSystem.makeDirectory(path.dirname(worktreePath), { recursive: true }).pipe(
+    Effect.tapError((cause) =>
+      Effect.logWarning("failed to create the folder of a missing worktree", {
+        worktreePath,
+        cause,
+      }),
+    ),
+    Effect.mapError(
+      () =>
+        new TaskFolderError({
+          operation: "create",
+          detail: `The folder that holds ${worktreePath} could not be created. Check that its drive is connected and that no file is in its place, then try again.`,
+        }),
+    ),
+  );
+});
+
+export const placeTakenRefusal = (worktreePath: string) =>
+  new TaskFolderError({ operation: "create", detail: worktreePlaceTakenMessage(worktreePath) });
 
 export const leadsToShareRefusal = (worktreePath: string) =>
   new TaskFolderError({
@@ -1100,20 +1130,39 @@ const make = Effect.gen(function* () {
   ) {
     const destination = path.join(source, relative);
     const segments = relative.split(path.sep);
-    for (const [index, segment] of segments.entries()) {
-      source = path.join(source, segment);
-      target = path.join(target, segment);
-      const last = index === segments.length - 1;
-      const link = yield* fileSystem.readLink(target).pipe(Effect.option);
-      if (Option.isSome(link)) {
-        if (path.resolve(path.dirname(target), link.value) !== source) return false;
-        yield* fileSystem.remove(target);
-        if (!last) yield* linkFolder(source, target, [destination]);
-      } else if (!last) {
-        yield* fileSystem.makeDirectory(target, { recursive: true });
+    // The topmost link taken away: everything opened after it lies inside.
+    let replaced: { readonly source: string; readonly target: string } | undefined;
+    const open = Effect.gen(function* () {
+      for (const [index, segment] of segments.entries()) {
+        source = path.join(source, segment);
+        target = path.join(target, segment);
+        const last = index === segments.length - 1;
+        const link = yield* fileSystem.readLink(target).pipe(Effect.option);
+        if (Option.isSome(link)) {
+          if (path.resolve(path.dirname(target), link.value) !== source) return false;
+          replaced ??= { source, target };
+          yield* fileSystem.remove(target);
+          if (!last) yield* linkFolder(source, target, [destination]);
+        } else if (!last) {
+          yield* fileSystem.makeDirectory(target, { recursive: true });
+        }
       }
-    }
-    return true;
+      return true;
+    });
+    return yield* open.pipe(
+      Effect.onError(() =>
+        replaced === undefined
+          ? Effect.void
+          : relinkFolder(replaced).pipe(Effect.ignoreCause({ log: true })),
+      ),
+    );
+  });
+
+  const relinkFolder = Effect.fnUntraced(function* (link: {
+    readonly source: string;
+    readonly target: string;
+  }) {
+    if (yield* removeLinks(link.target)) yield* fileSystem.symlink(link.source, link.target);
   });
 
   /** Unlinks links and removes the folders that leaves empty; files and checkouts stay. */
@@ -2198,6 +2247,11 @@ const make = Effect.gen(function* () {
           linkedTo !== null &&
           linkedTo ===
             (yield* fileSystem.realPath(repositoryPath).pipe(Effect.orElseSucceed(() => null)));
+        const existing = (yield* git
+          .listLocalBranchNames(repositoryPath)
+          .pipe(Effect.mapError(fail("add-repository", "Could not list branches")))).includes(
+          branch,
+        );
         const opened = insideLinkedProject
           ? yield* openLinkedPath(
               taskFolder.projectRoot,
@@ -2206,7 +2260,7 @@ const make = Effect.gen(function* () {
             ).pipe(Effect.mapError(fail("add-repository", "Could not prepare the folder")))
           : true;
         if (!opened || (yield* occupied(worktreePath)))
-          return yield* refuse(`${worktreePath} already holds files, so no worktree can go there.`);
+          return yield* refuse(worktreePlaceTakenMessage(worktreePath));
         // The link the worktree took the place of comes back when the worktree does not stay.
         const relink = wasLinked
           ? // Git may or may not have left an empty folder where the link was.
@@ -2216,11 +2270,6 @@ const make = Effect.gen(function* () {
               Effect.ignoreCause({ log: true }),
             )
           : Effect.void;
-        const existing = (yield* git
-          .listLocalBranchNames(repositoryPath)
-          .pipe(Effect.mapError(fail("add-repository", "Could not list branches")))).includes(
-          branch,
-        );
         yield* Effect.gen(function* () {
           yield* fileSystem.makeDirectory(path.dirname(worktreePath), { recursive: true });
           if (existing) {
@@ -2588,24 +2637,12 @@ const make = Effect.gen(function* () {
           detail: `${checkout.worktreePath} holds a checkout that is not a worktree of ${checkout.repositoryPath}. Move it away to restore the thread's worktree.`,
         });
       }
-      // Going on would forget a checkout on a drive that is away, as `recreate` prunes it first.
-      yield* fileSystem
-        .makeDirectory(path.dirname(checkout.worktreePath), { recursive: true })
-        .pipe(
-          Effect.tapError((cause) =>
-            Effect.logWarning("failed to create the folder of a missing worktree", {
-              worktreePath: checkout.worktreePath,
-              cause,
-            }),
-          ),
-          Effect.mapError(
-            () =>
-              new TaskFolderError({
-                operation: "create",
-                detail: `The folder that holds ${checkout.worktreePath} could not be created. Check that its drive is connected and that no file is in its place, then try again.`,
-              }),
-          ),
-        );
+      if (yield* holdsFiles(checkout.worktreePath))
+        return yield* placeTakenRefusal(checkout.worktreePath);
+      yield* makeWorktreeParent(checkout.worktreePath).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
       yield* recreate(checkout);
     });
     if (taskFolder.projectIsWorktree) {

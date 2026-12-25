@@ -465,7 +465,7 @@ export class BranchHeldByWorktreeError extends Schema.TaggedError<BranchHeldByWo
     reachable: Schema.optional(
       Schema.Struct({
         repositoryPath: Schema.String,
-        /** Where the branch is wanted; null when something is there, as Git would move into it. */
+        /** Where the branch is wanted; null when something is there, as Git would move into it, or the holder is the main checkout. */
         moveTo: Schema.NullOr(Schema.String),
       }),
     ),

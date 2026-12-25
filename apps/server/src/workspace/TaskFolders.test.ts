@@ -2323,6 +2323,38 @@ it.live(
     ),
 );
 
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "puts a link back when the folders on the way to a deep repository cannot all be opened",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository } = yield* fixture;
+        const shop = path.join(tmp, "shop");
+        const api = yield* repository("shop/api");
+        const libs = path.join(shop, "tools", "libs");
+        yield* fileSystem.makeDirectory(libs, { recursive: true });
+        yield* fileSystem.writeFileString(path.join(shop, "tools", "run.sh"), "#!/bin/sh\n");
+        state.workspaceRoot = shop;
+        state.trackedFolders = tracked(path.join(libs, "deep"));
+        const { taskFolder } = yield* create("feature", [{ path: api }]);
+        const tools = path.join(taskFolder.root, "tools");
+        state.thread = { worktreePath: taskFolder.root, branch: "feature" };
+        const deep = yield* repository("shop/tools/libs/deep");
+        const { addRepository } = yield* TaskFolders.TaskFolders;
+        const add = addRepository({ threadId, repositoryPath: deep });
+
+        // Entered but not listed, so opening stops halfway.
+        yield* fileSystem.chmod(libs, 0o311);
+        yield* add.pipe(Effect.flip, Effect.ensuring(Effect.ignore(fileSystem.chmod(libs, 0o755))));
+
+        assert.equal(yield* fileSystem.readLink(tools), path.join(shop, "tools"));
+        assert.isTrue(yield* fileSystem.exists(path.join(shop, "tools", "run.sh")));
+        yield* add;
+        assert.isTrue(yield* fileSystem.exists(path.join(tools, "libs", "deep", ".git")));
+      }),
+    ),
+);
+
 it.live("adds a repository to an existing task folder on the thread's branch", () =>
   withState((state) =>
     Effect.gen(function* () {

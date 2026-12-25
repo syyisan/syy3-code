@@ -11490,6 +11490,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (input.branch !== undefined && held) {
       const present = (file: string) =>
         fileSystem.exists(file).pipe(Effect.orElseSucceed(() => false));
+      const holdsRepository = (checkout: string) =>
+        fileSystem.stat(path.join(checkout, ".git")).pipe(
+          Effect.map(({ type }) => type === "Directory"),
+          Effect.orElseSucceed(() => false),
+        );
       return yield* new GitVcsDriver.BranchHeldByWorktreeError({
         branch: input.branch,
         worktreePath: held,
@@ -11497,7 +11502,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ? {
               reachable: {
                 repositoryPath: input.cwd,
-                moveTo: (yield* present(target)) ? null : target,
+                // Git cannot move the repository's own checkout, whose `.git` is a folder.
+                moveTo: (yield* present(target)) || (yield* holdsRepository(held)) ? null : target,
               },
             }
           : {}),

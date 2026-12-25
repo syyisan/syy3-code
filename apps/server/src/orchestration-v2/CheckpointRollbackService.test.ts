@@ -197,6 +197,7 @@ it.effect.each([
   ...(HostProcess.Platform.defaultValue() === "win32"
     ? []
     : [
+        { order: "cleanup-first", restoreFiles: true, driveAway: true },
         { order: "cleanup-first", restoreFiles: true, linkedTo: "another share" },
         { order: "cleanup-first", restoreFiles: true, linkedTo: "another share", linked: ".git" },
         { order: "cleanup-first", restoreFiles: false, linkedTo: "the project's share" },
@@ -212,6 +213,7 @@ it.effect.each([
       createFails,
       openFails,
       movedAway,
+      driveAway,
       linkedTo,
       linked,
     } = row;
@@ -395,6 +397,10 @@ it.effect.each([
             yield* fileSystem.makeDirectory(worktreePath);
             yield* fileSystem.writeFileString(path.join(worktreePath, "unsaved.txt"), "keep");
           }
+          if (driveAway) {
+            yield* fileSystem.remove(path.dirname(worktreePath));
+            yield* fileSystem.symlink(drive, path.dirname(worktreePath));
+          }
           if (linkedTo !== undefined) {
             yield* fileSystem.makeDirectory(path.join(workspaceRoot, "share"));
             if (linked !== undefined) yield* fileSystem.makeDirectory(worktreePath);
@@ -451,6 +457,15 @@ it.effect.each([
         assert.deepEqual(yield* fileSystem.readDirectory(worktreePath), ["unsaved.txt"]);
         yield* fileSystem.rename(`${drive}-away`, drive);
         assert.equal(yield* run(moved, "status", "--porcelain"), "A  staged.txt");
+        return;
+      }
+      if (driveAway) {
+        const error = yield* Fiber.join(rollback).pipe(Effect.flip);
+        assert.include(
+          CheckpointRollbackService.rollbackFailureClientMessage(error),
+          "Check that its drive is connected",
+        );
+        assert.deepEqual(calls, ["cleanup"]);
         return;
       }
       if (createFails || openFails) {
