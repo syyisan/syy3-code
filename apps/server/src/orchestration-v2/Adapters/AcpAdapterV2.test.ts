@@ -10627,6 +10627,15 @@ describe("AcpAdapterV2", () => {
       const firstPrompt = yield* Queue.take(prompts);
       assert.isDefined(reportForegroundWork);
       yield* reportForegroundWork!({ sessionId: "mock-session-1", state: "running" });
+      assert.isFalse(
+        yield* pendingWork,
+        "an open turn's own prompt is foreground work, or an in-turn worktree handoff is refused",
+      );
+      assert.isFalse(
+        yield* runtime.hasPendingBackgroundWorkForThread!(providerThread, {
+          includeSubagents: true,
+        }),
+      );
       yield* reportForegroundWork!({ sessionId: "mock-session-1", state: "idle" });
       assert.equal((yield* terminal).status, "completed");
       assert.isTrue(yield* pendingWork, "foreground idle must retain the outstanding wire call");
@@ -10638,6 +10647,7 @@ describe("AcpAdapterV2", () => {
 
       yield* runtime.startTurn(turnInput(2));
       const secondPrompt = yield* Queue.take(prompts);
+      assert.isTrue(yield* pendingWork, "an earlier turn's open wire call is background work");
       yield* Deferred.fail(
         secondPrompt,
         new EffectAcpErrors.AcpRequestError({ code: -32603, errorMessage: "Prompt rejected" }),
