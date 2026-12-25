@@ -280,6 +280,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#928 上流 12-25 の修正（区切り 1: Claude とサーバー）](upstream-ledger/syy3-928-1.md)
 - [#54 通信量の削減（1 件目: WebSocket の Ack と ping）](upstream-ledger/syy3-54-ws-ack.md)
 - [#54 通信量の削減（3 件目: 要らない購読を減らす）](upstream-ledger/syy3-54-keepalive.md)
+- [#54 HTTP の圧縮、ETag、リンク先とゲストの読み取り](upstream-ledger/syy3-54-http.md)
 
 ## 台帳の書き方
 

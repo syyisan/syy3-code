@@ -64,7 +64,7 @@ it.effect("keeps what it read while a linked environment is out of reach, and as
     let opened = 0;
     const views = yield* Queue.unbounded<LinkedThreadView>();
     const following = yield* followLinkedThread({
-      items: Stream.suspend(() => attempts[opened++]!),
+      items: () => Stream.suspend(() => attempts[opened++]!),
       historyPage: () => Effect.die("unused"),
     }).pipe(
       Stream.runForEach((view) => Queue.offer(views, view)),
@@ -104,7 +104,7 @@ it.effect("keeps the thread a view showed while its reopened stream has read not
     let opened = 0;
     const follow = () =>
       followLinkedThread({
-        items: Stream.suspend(() => attempts[opened++]!),
+        items: () => Stream.suspend(() => attempts[opened++]!),
         historyPage: () => Effect.die("unused"),
       });
     let kept: LinkedThreadView | null = null;
@@ -132,6 +132,47 @@ it.effect("keeps the thread a view showed while its reopened stream has read not
   }).pipe(Effect.scoped),
 );
 
+it.effect("names a held snapshot again only while nothing has changed it", () =>
+  Effect.gen(function* () {
+    const hash = "a".repeat(64);
+    const hashed = { ...snapshot(1), snapshotHash: hash } as OrchestrationV2ThreadStreamItem;
+    const unreachable = Stream.fail(failure("unreachable"));
+    const attempts = [
+      Stream.make(hashed).pipe(Stream.concat(unreachable)),
+      Stream.make<[OrchestrationV2ThreadStreamItem, OrchestrationV2ThreadStreamItem]>(
+        { kind: "synchronized" },
+        retitled(2, "Renamed"),
+      ).pipe(Stream.concat(unreachable)),
+      Stream.make(snapshot(3)).pipe(Stream.concat(Stream.fail(failure("expired")))),
+    ];
+    const asked: Array<string | null> = [];
+    const views = yield* Queue.unbounded<LinkedThreadView>();
+    const following = yield* followLinkedThread({
+      items: ({ ifSnapshotMatches }) => {
+        asked.push(ifSnapshotMatches);
+        return attempts[asked.length - 1]!;
+      },
+      historyPage: () => Effect.die("unused"),
+    }).pipe(
+      Stream.runForEach((view) => Queue.offer(views, view)),
+      Effect.flip,
+      Effect.forkChild,
+    );
+    const nextTitles = (count: number) =>
+      Effect.map(Queue.takeN(views, count), (next) => next.map(titleOf));
+    const title = v2Projection.thread.title;
+    expect(yield* nextTitles(2)).toEqual([title, title]);
+    yield* TestClock.adjust(LINKED_THREAD_RETRY_MS);
+    expect(yield* nextTitles(3)).toEqual([title, "Renamed", "Renamed"]);
+    yield* TestClock.adjust(LINKED_THREAD_RETRY_MS);
+    expect(yield* nextTitles(1)).toEqual([title]);
+    yield* Fiber.join(following);
+
+    // A live event moved the thread on, so the third read asks for a full snapshot.
+    expect(asked).toEqual([null, hash, null]);
+  }),
+);
+
 it.effect("loads the turns before a snapshot's window once per request", () =>
   Effect.gen(function* () {
     const asked: string[] = [];
@@ -143,7 +184,7 @@ it.effect("loads the turns before a snapshot's window once per request", () =>
     };
     const views = yield* Queue.unbounded<LinkedThreadView>();
     yield* followLinkedThread({
-      items: Stream.make(snapshot(1, "cursor-1")).pipe(Stream.concat(Stream.never)),
+      items: () => Stream.make(snapshot(1, "cursor-1")).pipe(Stream.concat(Stream.never)),
       historyPage: (cursor) =>
         Effect.sync(() => {
           asked.push(cursor);
@@ -196,7 +237,7 @@ it.effect("brings back the turns a closed view had loaded when it opens again", 
       Effect.gen(function* () {
         const views = yield* Queue.unbounded<LinkedThreadView>();
         yield* followLinkedThread({
-          items: Stream.fromIterable(items).pipe(Stream.concat(Stream.never)),
+          items: () => Stream.fromIterable(items).pipe(Stream.concat(Stream.never)),
           historyPage: (cursor) =>
             Effect.sync(() => {
               asked.push(cursor);
@@ -280,7 +321,7 @@ it.effect(
       const asked: string[] = [];
       const views = yield* Queue.unbounded<LinkedThreadView>();
       yield* followLinkedThread({
-        items: Stream.make(snapshot(1, "cursor-2")).pipe(Stream.concat(Stream.never)),
+        items: () => Stream.make(snapshot(1, "cursor-2")).pipe(Stream.concat(Stream.never)),
         historyPage: (cursor) =>
           Effect.sync((): OrchestrationV2ThreadHistoryPage => {
             asked.push(cursor);
@@ -325,7 +366,7 @@ it.effect("a linked prefetch reads one page of a turn that a click would read on
     const asked: string[] = [];
     const views = yield* Queue.unbounded<LinkedThreadView>();
     yield* followLinkedThread({
-      items: Stream.make(snapshot(1, "cursor-9")).pipe(Stream.concat(Stream.never)),
+      items: () => Stream.make(snapshot(1, "cursor-9")).pipe(Stream.concat(Stream.never)),
       historyPage: (cursor) =>
         Effect.sync((): OrchestrationV2ThreadHistoryPage => {
           asked.push(cursor);
@@ -356,7 +397,8 @@ it.effect("caps linked loadEarlier auto-continuation per click and resumes on th
     const asked: string[] = [];
     const views = yield* Queue.unbounded<LinkedThreadView>();
     yield* followLinkedThread({
-      items: Stream.make(snapshot(1, `cursor-${totalPages}`)).pipe(Stream.concat(Stream.never)),
+      items: () =>
+        Stream.make(snapshot(1, `cursor-${totalPages}`)).pipe(Stream.concat(Stream.never)),
       historyPage: (cursor) =>
         Effect.sync((): OrchestrationV2ThreadHistoryPage => {
           asked.push(cursor);
