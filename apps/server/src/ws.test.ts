@@ -201,6 +201,7 @@ import * as ServerSettings from "./serverSettings.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 
 import * as EventStore from "./orchestration-v2/EventStore.ts";
+import { encodeThreadHistoryCursor } from "./orchestration-v2/threadHistoryPaging.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
@@ -1968,6 +1969,7 @@ it.effect.each([
       const snapshot = yield* Queue.take(responses);
       assert.equal(snapshot.type, "snapshot");
       if (snapshot.type !== "snapshot") return yield* Effect.die("Missing initial snapshot");
+      assert.isTrue(snapshot.config.threadReadsOverSocket);
       assert.deepEqual(snapshot.config.availableEditors, []);
       // Only the socket's own route raises the limit the environment advertises.
       assert.deepEqual(
@@ -4713,5 +4715,121 @@ it.effect.each([
       yield* respond;
       assert.deepEqual(mayRemember, [testCase.outcome]);
     }
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+const threadReadRpcs = WsRpcGroup.omit(
+  ...[...WsRpcGroup.requests.keys()].filter(
+    (
+      tag,
+    ): tag is Exclude<
+      keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+      | typeof ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPage
+      | typeof ORCHESTRATION_V2_WS_METHODS.getThreadTranscript
+    > =>
+      tag !== ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPage &&
+      tag !== ORCHESTRATION_V2_WS_METHODS.getThreadTranscript,
+  ),
+);
+
+it.effect.each([
+  { scopes: [AuthOrchestrationReadScope], allowed: true },
+  { scopes: [AuthSettingsWriteScope], allowed: false },
+])("serves history pages and transcripts over the socket with $scopes: $allowed", (testCase) =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread");
+    const pageRequests: Array<ReadonlyArray<unknown>> = [];
+    const page = { snapshotSequence: 3, items: [], nextCursor: null, hasMoreHistory: false };
+    const transcript = {
+      threadId,
+      title: "Thread",
+      updatedAt: DateTime.makeUnsafe("2026-12-25T00:00:00.000Z"),
+      items: [],
+    };
+    let tooLarge = false;
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+      Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadHistoryPage: (...args) =>
+          Effect.sync(() => {
+            pageRequests.push(args);
+            return page;
+          }),
+        getThreadTranscript: () =>
+          Effect.suspend(() =>
+            tooLarge
+              ? Effect.fail(new ThreadManagement.ThreadTranscriptTooLargeError({ threadId }))
+              : Effect.succeed(transcript),
+          ),
+      }),
+    );
+    const client = yield* RpcTest.makeClient(threadReadRpcs).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("thread-reads-test"),
+            subject: "thread-reads-test",
+            method: "browser-session-cookie",
+            scopes: testCase.scopes,
+          },
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(testCase.scopes))),
+      ),
+    );
+    const cursor = encodeThreadHistoryCursor({
+      snapshotSequence: 3,
+      sourceThreadId: threadId,
+      sourceItemId: TurnItemId.make("item"),
+      position: 5,
+    });
+    const readPage = client[ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPage]({
+      threadId,
+      cursor,
+      throughEntryId: "entry",
+      deferWork: true,
+      compactIds: true,
+    });
+    const readTranscript = client[ORCHESTRATION_V2_WS_METHODS.getThreadTranscript]({
+      threadId,
+    }).pipe(Stream.runCollect);
+    if (!testCase.allowed) {
+      assert.equal((yield* Effect.flip(readPage))._tag, "EnvironmentAuthorizationError");
+      assert.equal((yield* Effect.flip(readTranscript))._tag, "EnvironmentAuthorizationError");
+      assert.deepEqual(pageRequests, []);
+      return;
+    }
+    assert.deepInclude(yield* readPage, page);
+    assert.deepEqual(yield* readTranscript, [transcript]);
+    yield* client[ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPage]({
+      threadId,
+      cursor,
+      view: "work",
+    });
+    assert.deepEqual(pageRequests, [
+      [threadId, cursor, "entry", false, "deferred", false],
+      [threadId, cursor, undefined, false, "work", false],
+    ]);
+    const invalid = client[ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPage]({
+      threadId,
+      cursor: "not a cursor",
+    });
+    assert.equal((yield* Effect.flip(invalid))._tag, "OrchestrationV2GetThreadProjectionError");
+    assert.equal(pageRequests.length, 2);
+    tooLarge = true;
+    assert.deepInclude(yield* Effect.flip(readTranscript), {
+      _tag: "OrchestrationV2GetThreadTranscriptError",
+      reason: "too-large",
+    });
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );

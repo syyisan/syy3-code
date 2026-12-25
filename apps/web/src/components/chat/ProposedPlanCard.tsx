@@ -1,4 +1,6 @@
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@t3tools/shared/proposedPlanText";
+import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
+import * as Schema from "effect/Schema";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { memo, useState, useId, type ComponentProps } from "react";
 import { AssistantCitationSource } from "./AssistantCitationSource";
@@ -10,6 +12,8 @@ import {
 import {
   AuthFilesystemWriteScope,
   type EnvironmentId,
+  ProjectReadFileError,
+  ProjectWriteFileError,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import {
@@ -19,7 +23,8 @@ import {
   normalizePlanMarkdownForExport,
 } from "../../proposedPlan";
 import ChatMarkdown from "../ChatMarkdown";
-import { EllipsisIcon } from "lucide-react";
+import { EllipsisIcon, TriangleAlertIcon } from "lucide-react";
+import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -38,7 +43,11 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { projectEnvironment } from "~/state/projects";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
+
+const isReadFileError = Schema.is(ProjectReadFileError);
+const isWriteFileError = Schema.is(ProjectWriteFileError);
 
 export const ProposedPlanCard = memo(function ProposedPlanCard({
   planMarkdown,
@@ -79,6 +88,15 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   const writeProjectFile = useAtomCommand(projectEnvironment.writeFile, {
     reportFailure: false,
   });
+  const readProjectFile = useAtomQueryRunner(projectEnvironment.readFile, {
+    reportFailure: false,
+    refresh: true,
+  });
+  /** The file the plan would replace, as it was when the reader was asked. */
+  const [existingFile, setExistingFile] = useState<{
+    readonly path: string;
+    readonly revision: string;
+  } | null>(null);
   const { copyToClipboard, isCopied } = useCopyToClipboard({
     target: {
       target: "plan",
@@ -130,8 +148,14 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
       );
       return;
     }
+    setExistingFile(null);
     setIsSaveDialogOpen(true);
   };
+
+  const reportSaveFailure = (description: string) =>
+    toastManager.add(
+      stackedThreadToast({ type: "error", title: gt("Could not save plan"), description }),
+    );
 
   const handleSaveToWorkspace = (savePath: string) => {
     const relativePath = savePath.trim();
@@ -149,12 +173,47 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
     setLastSavePath(savePath);
     setIsSavingToWorkspace(true);
     void (async () => {
+      const read = await readProjectFile({
+        environmentId,
+        input: { cwd: workspaceRoot, relativePath, allowMissing: true },
+      });
+      const readError = read._tag === "Failure" ? squashAtomCommandFailure(read) : null;
+      if (
+        (read._tag === "Success" && read.value.truncated) ||
+        (isReadFileError(readError) &&
+          (readError.failure === "binary_file" || readError.failure === "path_not_file"))
+      ) {
+        setIsSavingToWorkspace(false);
+        reportSaveFailure(gt("This file cannot be replaced from here. Choose another path."));
+        return;
+      }
+      if (read._tag === "Failure") {
+        setIsSavingToWorkspace(false);
+        if (!isAtomCommandInterrupted(read)) {
+          reportSaveFailure(
+            readError instanceof Error ? readError.message : gt("An error occurred while saving."),
+          );
+        }
+        return;
+      }
+      const revision =
+        read.value.exists === false ? null : fileContentRevision(read.value.contents);
+      if (
+        revision !== null &&
+        read.value.contents !== saveContents &&
+        (existingFile?.path !== relativePath || existingFile.revision !== revision)
+      ) {
+        setIsSavingToWorkspace(false);
+        setExistingFile({ path: relativePath, revision });
+        return;
+      }
       const result = await writeProjectFile({
         environmentId,
         input: {
           cwd: workspaceRoot,
           relativePath,
           contents: saveContents,
+          ...(revision === null ? {} : { ifRevisions: [revision] }),
         },
       });
       setIsSavingToWorkspace(false);
@@ -169,13 +228,9 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
       }
       if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: gt("Could not save plan"),
-            description:
-              error instanceof Error ? error.message : gt("An error occurred while saving."),
-          }),
+        if (isWriteFileError(error) && error.failure === "changed_on_disk") setExistingFile(null);
+        reportSaveFailure(
+          error instanceof Error ? error.message : gt("An error occurred while saving."),
         );
       }
     })();
@@ -283,6 +338,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
             workspaceRoot={workspaceRoot}
             canWriteFiles={canWriteFiles}
             saving={isSavingToWorkspace}
+            existingPath={existingFile?.path ?? null}
             onCancel={() => setIsSaveDialogOpen(false)}
             onSave={handleSaveToWorkspace}
           />
@@ -298,6 +354,7 @@ function SavePlanToWorkspaceForm({
   workspaceRoot,
   canWriteFiles,
   saving,
+  existingPath,
   onCancel,
   onSave,
 }: {
@@ -306,12 +363,15 @@ function SavePlanToWorkspaceForm({
   workspaceRoot: string | undefined;
   canWriteFiles: boolean;
   saving: boolean;
+  /** A path that turned out to hold another file, so saving there needs a second yes. */
+  existingPath: string | null;
   onCancel: () => void;
   onSave: (path: string) => void;
 }) {
   const gt = useGT();
   const [savePath, setSavePath] = useState(initialPath);
   const savePathInputId = useId();
+  const replaces = existingPath !== null && savePath.trim() === existingPath;
   return (
     <>
       <DialogHeader>
@@ -348,13 +408,25 @@ function SavePlanToWorkspaceForm({
             disabled={saving}
           />
         </label>
+        {replaces ? (
+          <Alert variant="warning" size="compact" className="mt-3">
+            <TriangleAlertIcon />
+            <AlertDescription>
+              <T>A file already exists at this path. Replacing it discards its current text.</T>
+            </AlertDescription>
+          </Alert>
+        ) : null}
       </DialogPanel>
       <DialogFooter>
         <Button variant="outline" size="sm" onClick={onCancel} disabled={saving}>
           <T>Cancel</T>
         </Button>
         <Button size="sm" onClick={() => onSave(savePath)} disabled={!canWriteFiles || saving}>
-          {saving ? gt("Saving...") : gt("Save")}
+          {saving
+            ? gt("Saving...")
+            : replaces
+              ? gt("Replace", { $context: "verb, overwrites a file" })
+              : gt("Save")}
         </Button>
       </DialogFooter>
     </>

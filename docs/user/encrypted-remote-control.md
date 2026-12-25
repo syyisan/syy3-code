@@ -14,8 +14,12 @@ Turn it on and off from the same switch. A connection that is already open stays
 
 ## End-to-end encryption
 
-Encrypts the session itself, so a tunnel or an untrusted network only sees opaque data. The
-client also checks the host's identity, so someone in the middle cannot pose as your host.
+Encrypts the live session, so someone who only watches the traffic cannot read your prompts, the
+agent's output, your thread list or earlier history. The app also checks that it reached your host.
+
+It does not make an untrusted tunnel or proxy safe. Signing in happens outside the encrypted
+session, so a relay that actively interferes is not kept out. Use a relay you trust, or Tailscale or
+SSH. Some requests also travel outside the session; see **Not covered** below.
 
 ### Turn it on
 
@@ -23,33 +27,64 @@ client also checks the host's identity, so someone in the middle cannot pose as 
 
 1. On the host, open **Settings → Sharing & access** and switch on **End-to-end encryption**.
    The row shows the host's fingerprint, for example `AB12-CD34-EF56-7890`.
-2. Still on the host, press **Create link** and pair each device from that link (or its QR code).
-   Links made while the setting is on carry the host's key, and the device saves it.
-3. Connect as usual. A device that saved the key encrypts the whole session and refuses a host
+2. Still on the host, press **Create link** and copy the link. Links made while the setting is on
+   carry the host's key.
+3. On each device, open the syy3code app, add an environment and paste the link there. Or open the
+   link, or its QR code, in a browser. Both save the key.
+4. Connect as usual. A device that saved the key encrypts the live session and refuses a host
    that presents a different key.
 
 ### Good to know
 
 - **Devices have to pair again.** Devices paired before you turned it on stay unencrypted.
   They keep working because the setting only asks for encryption, it does not demand it.
+- **App or browser.** A browser that opened the link encrypts the live session like the app does.
+  The page itself still arrives outside that session, so prefer the app when you go through a relay.
+- **Browsers paired earlier.** A browser that opened its link before you updated the host did not
+  save the key. Open a fresh link in it.
 - **Use Create link.** Links from `syy3code pair` and the headless startup URL do not carry the key
-  yet, so a device paired that way is not encrypted.
-- **It cannot fail open.** A device with a saved key either encrypts or does not connect. If you
-  see "identity changed", the host's key changed. Re-pair only if you expected that, for
-  example after reinstalling the host.
-- **Turning it off.** Flip the same switch. Devices that saved the key stop connecting until
-  you pair them again, and the app warns you about this.
-- **Require it.** To also refuse devices that do not encrypt, set `"e2eeMode": "require"` in the
-  host's `settings.json`. The official T3 Code mobile app cannot connect then.
+  yet, so a device paired that way is not encrypted. If a browser that saved the key opens such a
+  link, the pairing page warns you first. Press **Continue** only if you want that browser to
+  connect without encryption.
+- **It cannot fail open.** A device with a saved key either encrypts or does not connect.
+- **A different key.** If you see that the host "showed a different encryption key than the saved
+  one", its key changed or something else answered in its place. Pair again only if you expected
+  that, for example after reinstalling the host.
+- **It stopped connecting.** When a device with a saved key cannot reach the host for about a
+  minute, the message also says what to do if encryption is the reason. Settings shows it right away.
+  The host may have the setting off, have a new key, or run a version without it. Create a new link
+  on the host. Open it in the browser, or add the environment again with it in the app. If the host
+  is only restarting, wait; the device keeps retrying.
+- **Turning it off.** Flip the same switch. Devices and browsers that saved the key do not connect
+  again until you pair them again. That includes the one you are using, if it saved the key, so
+  create a new link while you are still connected and open it on each of them.
+- **Require it.** Set `"e2eeMode": "require"` in the host's `settings.json`. Devices that do not
+  encrypt can then neither open a live session nor load your threads. Connections from the host
+  itself, including SSH port forwarding, still work. The official T3 Code mobile app cannot
+  connect. Update the app on every device too: an older one
+  connects but cannot load earlier history. What is listed under **Not covered** is not refused.
+- **Proxies and Require it.** Do not combine it with a proxy on the host that does not report the
+  client's address (`X-Forwarded-For` or `Forwarded`). The host cannot tell such a proxy's visitors
+  from itself and lets them in unencrypted.
 - **New key.** Stop the host, delete the `e2ee-identity-seed-v1` secret, start it again and
   re-pair every device.
-- **Not covered.** Only the live session is encrypted. File and image uploads and downloads
-  rely on the connection itself, so use **Private transports only** with it if they matter.
+- **Keep the host up to date.** With an older host, opening earlier activity in a long thread loads
+  the rest of that thread at once, and you cannot attach one of its threads as context.
+- **Not covered.** These rely on the connection itself, so use **Private transports only** if they
+  matter:
+  - file and image uploads and downloads, including attachments and a thread you attach as context
+  - linked environments, including the threads they read from this host
+  - agents that connect to the host's `/mcp` address, including the threads they read
+  - the list of projects: names and folders
+  - pull request diffs
+  - voice input: the recording, its text and any API key you save for it
+  - browser and device previews, and plugins
+  - pairing and sign-in, including the device's access token
 
 ## Which one do I want?
 
-| Situation                                                  | Use                                                                |
-| ---------------------------------------------------------- | ------------------------------------------------------------------ |
-| Only your own devices over Tailscale or SSH                | **Private transports only** is enough.                             |
-| Reaching the host through a tunnel or an untrusted network | **End-to-end encryption**, paired from a fresh link.               |
-| Both                                                       | Turn both on. Tunnels are then refused, and the rest is encrypted. |
+| Situation                                                      | Use                                                                        |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Only your own devices over Tailscale or SSH                    | **Private transports only** is enough.                                     |
+| Reaching the host through a tunnel you trust, or over your LAN | **End-to-end encryption**, with a fresh link on each device.               |
+| Both                                                           | Turn both on. Tunnels are then refused, and the live session is encrypted. |

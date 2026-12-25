@@ -15,6 +15,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadHistoryPage,
+  type OrchestrationV2CommandOutputFrame,
   type OrchestrationV2TurnItem,
   ProjectId,
   ProviderDriverKind,
@@ -468,7 +469,7 @@ const writeItem = (
     yield* eventSink.write({
       events: [
         {
-          id: EventId.make(`event:${id}`),
+          id: EventId.make(`event:${id}:${DateTime.toEpochMillis(now)}`),
           type: "turn-item.updated",
           threadId,
           driver: ProviderDriverKind.make("codex"),
@@ -786,6 +787,64 @@ it.effect("names no other thread in a command's output", () =>
       frames.map((frame) => frame.text),
       ["See Plan\n"],
     );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("holds a link cut between two parts of a running command's output", () =>
+  Effect.gen(function* () {
+    const { guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const hub = yield* CommandOutputHub.CommandOutputHub;
+    const running = {
+      type: "command_execution",
+      status: "running",
+      input: "cat notes.md",
+    } as const;
+    const command = yield* writeItem("item:cut-link", running);
+    yield* hub.append({ threadId, itemId: command, chunk: "Notes\n" });
+    const frames = yield* Queue.unbounded<OrchestrationV2CommandOutputFrame>();
+    yield* (yield* guestShares.commandOutput(session, command)).pipe(
+      Stream.runForEach((frame) => Queue.offer(frames, frame)),
+      Effect.forkScoped,
+    );
+    const shown = [(yield* Queue.take(frames)).text];
+    for (const chunk of ["See t3-thread://v2/elsewhere/else", "where now\n"]) {
+      yield* TestClock.adjust("1 second");
+      yield* hub.append({ threadId, itemId: command, chunk });
+      shown.push((yield* Queue.take(frames)).text);
+    }
+    assert.deepEqual(shown, ["Notes\n", "See ", "thread now\n"]);
+
+    // The provider names the call only now.
+    yield* TestClock.adjust("1 second");
+    yield* writeItem("item:cut-link", { ...running, input: "acp-mcp-call t3_thread_read '{}'" });
+    yield* hub.append({ threadId, itemId: command, chunk: "elsewhere\n" });
+    assert.deepEqual(yield* Queue.take(frames), {
+      kind: "replace",
+      text: "",
+      truncated: false,
+      running: true,
+    });
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("shows nothing a command got from a T3 tool, in its row or its output", () =>
+  Effect.gen(function* () {
+    const { guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const command = yield* writeItem("item:shell-call", {
+      type: "command_execution",
+      status: "completed",
+      input: "acp-mcp-call t3_thread_read '{}' | jq .",
+      output: "elsewhere\n",
+    });
+    const frames = Array.from(
+      yield* Stream.runCollect(yield* guestShares.commandOutput(session, command)),
+    );
+    assert.deepEqual(frames, [{ kind: "replace", text: "", truncated: false, running: false }]);
+    const { item } = yield* guestShares.item(session, command);
+    assert.notInclude(JSON.stringify(item), "elsewhere");
+    assert.deepInclude(item, { input: "acp-mcp-call" });
   }).pipe(Effect.provide(layerTest)),
 );
 

@@ -43,7 +43,10 @@ import type {
   PullRequestVisibility,
   SourceControlProviderKind,
 } from "@t3tools/contracts";
-import { SourceControlProviderKind as SourceControlProviderKindSchema } from "@t3tools/contracts";
+import {
+  PostedReviewParts,
+  SourceControlProviderKind as SourceControlProviderKindSchema,
+} from "@t3tools/contracts";
 
 export class PullRequestProviderError extends Schema.TaggedError<PullRequestProviderError>()(
   "PullRequestProviderError",
@@ -67,6 +70,8 @@ export class PullRequestProviderError extends Schema.TaggedError<PullRequestProv
      * Shown beside that repository in the list; `detail` is about the failed call instead.
      */
     accessHint: Schema.optional(Schema.String),
+    /** Set when a review sent as separate requests failed after some were posted. */
+    postedReview: Schema.optional(PostedReviewParts),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -74,6 +79,39 @@ export class PullRequestProviderError extends Schema.TaggedError<PullRequestProv
     return `${this.provider} failed in ${this.operation}: ${this.detail}`;
   }
 }
+
+/**
+ * Runs a review a host takes as separate requests. `submit` reports the parts posted so far, and
+ * a failure after the first carries them.
+ */
+export const reportPostedReview = <A>(
+  submit: (
+    onPosted: (posted: PostedReviewParts) => void,
+  ) => Effect.Effect<A, PullRequestProviderError>,
+): Effect.Effect<A, PullRequestProviderError> =>
+  Effect.suspend(() => {
+    let posted: PostedReviewParts | undefined;
+    return submit((parts) => {
+      posted = parts;
+    }).pipe(
+      Effect.mapError((error) =>
+        posted === undefined
+          ? error
+          : new PullRequestProviderError({
+              provider: error.provider,
+              operation: error.operation,
+              reason: error.reason,
+              detail: error.detail,
+              ...(error.retryAt === undefined ? {} : { retryAt: error.retryAt }),
+              ...(error.rateLimitResource === undefined
+                ? {}
+                : { rateLimitResource: error.rateLimitResource }),
+              postedReview: posted,
+              cause: error.cause,
+            }),
+      ),
+    );
+  });
 
 export interface ProviderChangeRequestWatchFingerprint {
   readonly status: string;
@@ -387,6 +425,11 @@ export interface PullRequestProviderApi {
   readonly mergeMessageRewrite?: (message: string) => string;
   /** Use matching checkout keys instead of `owner/name`. */
   readonly repositoryKey?: (input: { readonly canonicalKey: string }) => string;
+  /**
+   * This provider bound to one checkout's repository, for a host whose `repository` argument does
+   * not tell two repositories apart.
+   */
+  readonly forRepositoryKey?: (canonicalKey: string) => PullRequestProviderApi;
   /**
    * Names the repository in every request and authenticates by host, so a change request on the
    * definition's `publicHost` can be read from a project with no checkout of its repository.

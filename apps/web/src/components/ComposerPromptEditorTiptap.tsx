@@ -184,7 +184,7 @@ export interface ComposerPromptEditorHandle {
   pasteAtCodeBlockEnd: (clipboardData: DataTransfer) => boolean;
   readSelectionRange: () => { start: number; end: number };
   captureAttachmentInsertion: () => ComposerAttachmentInsertion | undefined;
-  waitForComposition: (signal: AbortSignal) => Promise<void> | undefined;
+  waitForComposition: (signal?: AbortSignal) => Promise<void> | undefined;
   requestSelectionRange: (value: string, range: { start: number; end: number }) => void;
   requestCitationComment: (request: ComposerCitationCommentRequest) => void;
   readSnapshot: () => {
@@ -899,6 +899,35 @@ function replaceSkillChips(
   editor.view.dispatch(transaction);
 }
 
+/**
+ * Runs `edit` once no input method is composing. Splitting the text node that holds the composition
+ * makes the browser leave the unconverted text behind and insert the converted text after it.
+ */
+function afterComposition(editor: TiptapEditor, edit: () => void): () => void {
+  const { dom } = editor.view;
+  let cancelled = false;
+  const attempt = () => {
+    if (cancelled || editor.isDestroyed) return;
+    if (editor.view.composing) dom.addEventListener("compositionend", onEnd, { once: true });
+    else edit();
+  };
+  // ProseMirror reads the committed text in a microtask it queues before this one.
+  const onEnd = () => queueMicrotask(attempt);
+  attempt();
+  return () => {
+    cancelled = true;
+    dom.removeEventListener("compositionend", onEnd);
+  };
+}
+
+/** Commits the text being composed as it stands, for a rewrite that cannot wait. */
+function commitComposition({ view }: TiptapEditor): void {
+  if (!view.composing) return;
+  const focused = view.hasFocus();
+  view.dom.blur();
+  if (focused) view.dom.focus({ preventScroll: true });
+}
+
 export function ComposerPromptEditorTiptap(props: ComposerPromptEditorProps) {
   const restoreFocusRef = useRef(false);
   const { onChange: onPromptChange, literalText = false } = props;
@@ -1154,7 +1183,10 @@ function ComposerPromptEditorTiptapInner(
   const isApplyingControlledUpdateRef = useRef(false);
   const hasAppliedControlledSelectionRef = useRef(false);
   const requestedRangeRef = useRef<{ value: string; start: number; end: number } | null>(null);
-  const finishCompositionWait = useRef<(() => void) | null>(null);
+  const compositionWaits = useRef(new Set<() => void>());
+  const finishCompositionWaits = useStableCallback(() => {
+    for (const finish of compositionWaits.current) finish();
+  });
   const citationRequestRef = useRef<ComposerCitationCommentRequest | null>(null);
   const [openCitation, setOpenCitation] = useState<OpenCitationComment | null>(null);
   const citationDraftRef = useRef<{ key: string; comment: string } | null>(null);
@@ -1834,9 +1866,8 @@ function ComposerPromptEditorTiptapInner(
       resumeEditingFocusRef.current = view.hasFocus();
       if (view.composing) {
         // ProseMirror ignores compositionend once read-only, so blur commits the input first.
-        view.dom.blur();
-        if (resumeEditingFocusRef.current) view.dom.focus({ preventScroll: true });
-        finishCompositionWait.current?.();
+        commitComposition(editor);
+        finishCompositionWaits();
       }
     }
     editor.setEditable(!disabled);
@@ -1861,7 +1892,7 @@ function ComposerPromptEditorTiptapInner(
     ) {
       editor.view.focus();
     }
-  }, [disabled, editor]);
+  }, [disabled, editor, finishCompositionWaits]);
 
   // Push attributes before layout measurements; Tiptap updates them later in a passive effect.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes DOM attributes into the ProseMirror view before layout measurements read them
@@ -1934,7 +1965,7 @@ function ComposerPromptEditorTiptapInner(
     // when returning to a thread.
     const previousDraftKey = appliedDraftKeyRef.current;
     const draftChanged = previousDraftKey !== draftKey;
-    if (draftChanged) finishCompositionWait.current?.();
+    if (draftChanged) finishCompositionWaits();
     appliedDraftKeyRef.current = draftKey;
     const initialSelection = !hasAppliedControlledSelectionRef.current || draftChanged;
     hasAppliedControlledSelectionRef.current = true;
@@ -1966,6 +1997,8 @@ function ComposerPromptEditorTiptapInner(
     if (!initialSelection && previousSnapshot.value === value && !isFocused) return;
 
     isApplyingControlledUpdateRef.current = true;
+    // The composition must not carry on into another draft or a rewritten one.
+    if (draftChanged || previousSnapshot.value !== value) commitComposition(editor);
     const pendingCitation =
       !draftChanged && citationRequestRef.current?.value === value
         ? citationRequestRef.current
@@ -2051,6 +2084,7 @@ function ComposerPromptEditorTiptapInner(
     editor,
     editorMode,
     expandEditorCursor,
+    finishCompositionWaits,
     initialExpandedCursor,
     literalText,
     richText,
@@ -2074,12 +2108,14 @@ function ComposerPromptEditorTiptapInner(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- replaces skill and model chip nodes in the Tiptap document when the provider skill or model list loads or changes
   useEffect(() => {
     if (!editor || literalText) return;
-    const replacements = skillChipReplacements(
-      editor.state.doc,
-      (name) => composerSkillMeta(skills, name),
-      (instanceId, model) => modelKeys.has(modelMentionKey(instanceId, model)),
-    );
-    if (replacements.length > 0) replaceSkillChips(editor, replacements);
+    return afterComposition(editor, () => {
+      const replacements = skillChipReplacements(
+        editor.state.doc,
+        (name) => composerSkillMeta(skills, name),
+        (instanceId, model) => modelKeys.has(modelMentionKey(instanceId, model)),
+      );
+      if (replacements.length > 0) replaceSkillChips(editor, replacements);
+    });
   }, [editor, literalText, modelKeys, skills]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the mounted editor's visible text anchored while its DOM width changes
@@ -2098,9 +2134,9 @@ function ComposerPromptEditorTiptapInner(
     return () => {
       // Capture focus before the keyed editor's DOM is removed.
       restoreFocusRef.current = editor.view.hasFocus();
-      finishCompositionWait.current?.();
+      finishCompositionWaits();
     };
-  }, [editor, restoreFocusRef]);
+  }, [editor, finishCompositionWaits, restoreFocusRef]);
 
   const focusAt = (nextCursor: number, exactExpandedCursor?: number) => {
     if (!editor) return;
@@ -2186,21 +2222,21 @@ function ComposerPromptEditorTiptapInner(
           editor.isDestroyed ||
           !editor.isEditable ||
           !editor.view.composing ||
-          signal.aborted
+          signal?.aborted
         )
           return;
         const { dom } = editor.view;
         return new Promise<void>((resolve) => {
           const finish = () => {
             dom.removeEventListener("compositionend", finish);
-            signal.removeEventListener("abort", finish);
-            finishCompositionWait.current = null;
+            signal?.removeEventListener("abort", finish);
+            compositionWaits.current.delete(finish);
             resolve();
           };
-          finishCompositionWait.current = finish;
+          compositionWaits.current.add(finish);
           // ProseMirror queues its final DOM flush before this listener resumes the draft read.
           dom.addEventListener("compositionend", finish);
-          signal.addEventListener("abort", finish);
+          signal?.addEventListener("abort", finish);
         });
       },
       requestSelectionRange: (value, range) => {

@@ -510,7 +510,8 @@ function toPullRequestErrorWith(
   requirementOf: UnavailableRequirementOf,
 ): (operation: string) => (error: PullRequestProviderError) => PullRequestError {
   return (operation) => (error) => {
-    if (isProviderUnusable(error)) {
+    // Only an operation error can say what was already posted.
+    if (isProviderUnusable(error) && error.postedReview === undefined) {
       const requirement = unavailableRequirement(requirementOf, error);
       return new PullRequestUnavailableError({
         reason: error.reason === "missing-tool" ? "cli-missing" : "cli-unauthenticated",
@@ -523,6 +524,7 @@ function toPullRequestErrorWith(
       operation,
       detail: error.detail,
       ...(error.reason === "not-found" ? { reason: "not-found" as const } : {}),
+      ...(error.postedReview === undefined ? {} : { postedReview: error.postedReview }),
       cause: error,
     });
   };
@@ -596,6 +598,7 @@ function withRateLimitBackoff(
       ? {}
       : { unavailableRequirement: api.unavailableRequirement }),
     ...(api.repositoryKey === undefined ? {} : { repositoryKey: api.repositoryKey }),
+    ...(api.forRepositoryKey === undefined ? {} : { forRepositoryKey: api.forRepositoryKey }),
     ...(api.servesHost === undefined ? {} : { servesHost: api.servesHost }),
     ...(api.readsPublicHostWithoutCheckout === undefined
       ? {}
@@ -1078,7 +1081,11 @@ export const make = Effect.gen(function* () {
           supported.push({
             cursorKey: key,
             project,
-            api: withRateLimitBackoff(api, host, rateLimits),
+            api: withRateLimitBackoff(
+              api.forRepositoryKey?.(identity.canonicalKey) ?? api,
+              host,
+              rateLimits,
+            ),
             kind,
             repository,
             host,

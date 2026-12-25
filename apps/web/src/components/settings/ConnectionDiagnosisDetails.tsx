@@ -14,9 +14,11 @@ import { ChevronRightIcon } from "lucide-react";
 
 import { APP_VERSION } from "~/branding";
 import { environmentCatalog } from "~/connection/catalog";
+import { serverEnvironment } from "~/state/server";
 import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useDeadlinePassed } from "../../hooks/useDeadline";
+import { useEnvironmentStateHeldFor } from "../../hooks/useEnvironmentDisconnectDelay";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
@@ -56,13 +58,45 @@ export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
   return { diagnosis, state, relayOnly };
 }
 
-/** The failure headline alone, for banners outside Settings. */
+/** Longer than a host takes to restart or update, which looks the same as refusing the saved key. */
+const SAVED_KEY_HELP_DELAY_MS = 60_000;
+
+/**
+ * The diagnosis for places that speak up on their own. It holds `keyHelp` back until the host has
+ * been away for a while and no update from this app explains it. A changed key is certain at once.
+ */
+export function useUnpromptedConnectionDiagnosis(environment: EnvironmentPresentation) {
+  const { diagnosis, state } = useConnectionDiagnosis(environment);
+  const updating =
+    useAtomValue(serverEnvironment.updateStateAtom(environment.environmentId)).status === "running";
+  const away =
+    state.phase === "connecting" || state.phase === "backoff" || state.phase === "blocked";
+  const awayForLong = useEnvironmentStateHeldFor(
+    away && !updating ? environment.environmentId : null,
+    SAVED_KEY_HELP_DELAY_MS,
+  );
+  if (diagnosis === null) return null;
+  const certain = state.lastFailure?.failureCause === "server_key_mismatch";
+  return certain || awayForLong ? diagnosis : { ...diagnosis, keyHelp: null };
+}
+
+/** The failure in a sentence or two, for banners outside Settings. */
 export function ConnectionDiagnosisHeadline({
   environment,
 }: {
   readonly environment: EnvironmentPresentation;
 }) {
-  return useConnectionDiagnosis(environment).diagnosis?.headline ?? null;
+  const diagnosis = useUnpromptedConnectionDiagnosis(environment);
+  if (diagnosis === null) return null;
+  return diagnosis.keyHelp === null ? (
+    diagnosis.headline
+  ) : (
+    <>
+      {diagnosis.headline}
+      <br />
+      {diagnosis.keyHelp}
+    </>
+  );
 }
 
 const HOP_MARK = { ok: "✓", failed: "✕", unchecked: "–" } as const;
@@ -101,6 +135,7 @@ export function ConnectionDiagnosisSummary({
   return (
     <div className="text-xs">
       <p className="text-destructive">{diagnosis.headline}</p>
+      {diagnosis.keyHelp !== null ? <p>{diagnosis.keyHelp}</p> : null}
       <p className="flex flex-wrap items-center gap-1 text-muted-foreground">
         {retryAt !== null ? <RetryCountdown retryAt={retryAt} /> : null}
         {retryAt !== null && attempt > 0 ? <span aria-hidden>·</span> : null}

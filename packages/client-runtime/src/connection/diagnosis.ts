@@ -11,6 +11,7 @@ import type {
   ConnectionHop,
   SupervisorConnectionState,
 } from "./model.ts";
+import { savedKeyHelp } from "./errors.ts";
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
 import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
@@ -28,6 +29,8 @@ export interface ConnectionDiagnosis {
   readonly headline: string;
   readonly hops: ReadonlyArray<ConnectionDiagnosisHop>;
   readonly steps: ReadonlyArray<string>;
+  /** The step for a saved encryption key that can explain the failure. Also in `steps`. */
+  readonly keyHelp: string | null;
   readonly facts: ReadonlyArray<readonly [label: string, value: string]>;
   /** The troubleshooting guide section for this failure. Null for direct routes, except a pending Remote Connect sign-in. */
   readonly moreInfoUrl: string | null;
@@ -113,6 +116,8 @@ function headline(
       return resolve(msg("{host} is waiting for someone to approve this device", { host }));
     case "outdated":
       return resolve(msg("{host} runs an older {appName}", { appName: APP_NAME, host }));
+    case "server_key_mismatch":
+      return resolve(msg("{host} showed a different encryption key than the saved one", { host }));
     case "clock_skew":
       return resolve(msg("This device's clock is off"));
     case "session_expired":
@@ -247,6 +252,9 @@ function steps(
     }
     case "outdated":
       return [resolve(msg("Update {appName} on {host}.", { appName: APP_NAME, host }))];
+    // `keyHelp` is the whole answer, and retrying cannot fix it.
+    case "server_key_mismatch":
+      return [];
     case "clock_skew":
       return [
         resolve(
@@ -464,6 +472,7 @@ function helpSection(
       return "the-host-runs-an-older-m3-code";
     case "clock_skew":
       return "the-clock-is-off";
+    case "server_key_mismatch":
     case "session_pending":
     case "approval_pending":
     case "session_expired":
@@ -593,10 +602,21 @@ export function presentConnectionDiagnosis(
   add(resolve(msg("Error", { $context: "diagnostics field label" })), failure?.detail);
   add(resolve(msg("Trace ID")), failure?.traceId);
 
+  const keyHelp =
+    failure?.savedKey === undefined || located.hop === "device"
+      ? null
+      : resolve(
+          savedKeyHelp(host, failure.savedKey, failure.failureCause === "server_key_mismatch"),
+        );
+
   return {
     headline: headline(host, located, failure, resolve),
     hops,
-    steps: steps(host, located, failure, relayPath, resolve),
+    steps: [
+      ...steps(host, located, failure, relayPath, resolve),
+      ...(keyHelp === null ? [] : [keyHelp]),
+    ],
+    keyHelp,
     facts,
     moreInfoUrl:
       relayPath || located.cause === "session_pending"

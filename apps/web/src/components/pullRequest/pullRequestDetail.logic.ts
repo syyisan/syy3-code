@@ -37,6 +37,7 @@ import {
   GitCommandError,
   PullRequestDetail,
   PullRequestOperationError,
+  type PostedReviewParts,
   type PullRequestAction,
   type PullRequestActor,
   type PullRequestCheck,
@@ -1538,6 +1539,11 @@ export function buildAskAboutGuideStopHandoff(input: {
 }
 
 const isPullRequestOperationError = Schema.is(PullRequestOperationError);
+
+/** What a review that failed partway had already posted; null when nothing was. */
+export function postedReviewParts(failure: unknown): PostedReviewParts | null {
+  return (isPullRequestOperationError(failure) && failure.postedReview) || null;
+}
 
 export function isPullRequestNotFound(failure: unknown): boolean {
   return isPullRequestOperationError(failure) && failure.reason === "not-found";

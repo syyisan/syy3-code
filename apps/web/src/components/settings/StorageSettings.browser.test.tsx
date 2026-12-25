@@ -49,6 +49,7 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
             storageCleanup: true,
             storageCleanupRun: true,
             settledWorktreeCleanup: true,
+            worktreesDirectory: true,
           },
         },
       },
@@ -95,7 +96,7 @@ vi.mock(import("../ui/toast"), async (original) => {
 });
 
 import { AppRouteModal } from "../AppRouteModal";
-import { StorageCleanupSections } from "./StorageSettings";
+import { StorageCleanupSections, WorktreesDirectoryRow } from "./StorageSettings";
 
 function setup() {
   state.settings = {
@@ -184,6 +185,43 @@ it("saves a newly enabled retention rule only once its age is committed", async 
   await userEvent.keyboard("{Enter}");
   expect(saves()).toEqual([{ browserArtifactsAfterDays: 30 }]);
   await expect.element(ruleSwitch(screen)).toBeChecked();
+});
+
+it("shows the saved age again when changing it fails, but keeps a newer edit", async () => {
+  setup();
+  withSavedAge(30);
+  await using screen = await render(panel());
+  await userEvent.fill(daysInput(screen), "5");
+  await userEvent.keyboard("{Enter}");
+  expect(saves()).toEqual([{ browserArtifactsAfterDays: 5 }]);
+  await failSave(0);
+  await expect.element(daysInput(screen)).toHaveValue("30");
+
+  await userEvent.fill(daysInput(screen), "6");
+  await userEvent.keyboard("{Enter}");
+  await userEvent.fill(daysInput(screen), "7");
+  await userEvent.keyboard("{Enter}");
+  await failSave(1);
+  await expect.element(daysInput(screen)).toHaveValue("7");
+});
+
+it("shows the saved worktree location again when changing it fails", async () => {
+  setup();
+  state.settings = { ...state.settings, worktreesDirectory: "/saved" };
+  await using screen = await render(<WorktreesDirectoryRow />);
+  const input = screen.getByRole("textbox", { name: "Worktree location" });
+  await userEvent.fill(input, "/refused");
+  await userEvent.tab();
+  expect(state.update).toHaveBeenCalledExactlyOnceWith(
+    { worktreesDirectory: "/refused" },
+    expect.anything(),
+  );
+  await userEvent.fill(input, "/newer");
+  await failSave(0);
+  await expect.element(input).toHaveValue("/newer");
+  await userEvent.tab();
+  await failSave(1);
+  await expect.element(input).toHaveValue("/saved");
 });
 
 it("discards a retention draft on Escape, on leaving it untouched, or when switched back off", async () => {

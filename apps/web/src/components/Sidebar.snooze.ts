@@ -1,5 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
+import { toServerClock } from "@t3tools/client-runtime/clock";
 import { msg } from "gt-react";
 import {
   pickSnoozePreset as pickSharedSnoozePreset,
@@ -24,7 +25,11 @@ export function resolveSnoozePresets(
   environmentId: EnvironmentId,
   resolve: MessageResolver = m,
 ): ReadonlyArray<SnoozePreset> {
-  return resolveSharedSnoozePresets(now, snoozeOptions(timestampFormat, environmentId), resolve);
+  return resolveSharedSnoozePresets(
+    serverDate(environmentId, now),
+    snoozeOptions(timestampFormat, environmentId),
+    resolve,
+  );
 }
 
 /** A shown menu choice as picked; see the shared `pickSnoozePreset`. */
@@ -38,7 +43,7 @@ export function pickSnoozePreset(
   const picked = pickSharedSnoozePreset({
     shown,
     id,
-    now: new Date(),
+    now: serverDate(environmentId, new Date()),
     ...snoozeOptions(timestampFormat, environmentId),
     resolve,
   });
@@ -50,6 +55,11 @@ export function pickSnoozePreset(
     });
   }
   return picked;
+}
+
+/** The server decides when a wake time has come, so every choice counts from its clock. */
+export function serverDate(environmentId: EnvironmentId, now: Date): Date {
+  return new Date(toServerClock(environmentId, now.getTime()));
 }
 
 function snoozeOptions(timestampFormat: TimestampFormat, environmentId: EnvironmentId) {

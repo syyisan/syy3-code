@@ -551,6 +551,8 @@ export function useComposerAttachmentIntake(input: {
       rememberComposerImageSource(file, result.file);
       compressed.push({ id, file: result.file });
     }
+    // A chip inserted beside text being composed would split it, so the draft takes both afterwards.
+    if (pendingInsertion) await composerEditorRef.current?.waitForComposition();
     pendingInsertion?.dispose();
     const movedThread = preparingImages.map(movedPreparingImageThread).find(Boolean);
     const completionTargetKey = movedThread ? composerTargetKey(movedThread) : attachmentTargetKey;

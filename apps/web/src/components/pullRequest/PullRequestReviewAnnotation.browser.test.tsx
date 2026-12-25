@@ -242,3 +242,40 @@ it("offers to load more when someone replies after the last page was read", asyn
   await expect.element(loadMore).not.toBeInTheDocument();
   expect(onLoadMore.mock.calls).toEqual([["page-2"], ["page-2"]]);
 });
+
+it("still reports a comment changed on the host after a refresh remounts its open edit", async () => {
+  const card = (key: string, body: string) => (
+    <ReviewThreadCard
+      key={key}
+      thread={{
+        ...thread,
+        id: "changed-while-editing",
+        comments: thread.comments.map((comment) => ({ ...comment, body })),
+      }}
+      workspaceRoot="/workspace"
+      canReply
+      canResolve={false}
+      canReact={false}
+      environmentId={EnvironmentId.make("environment")}
+      reference={{ projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 }}
+      completionScope={null}
+      pending={false}
+      onReply={async () => true}
+      onLoadMore={async () => null}
+      canEditComment={() => true}
+      onEditComment={async () => true}
+      onToggleResolved={() => {}}
+      onReacted={() => {}}
+    />
+  );
+  await using screen = await render(card("first", "Original"));
+  await screen.getByRole("button", { name: "Edit comment", exact: true }).first().click();
+  const field = screen.getByRole("textbox", { name: "Edit comment" });
+  await field.fill("My draft");
+  await screen.rerender(card("second", "Changed on the host"));
+  await expect.element(field).toHaveValue("My draft");
+  await screen.getByRole("button", { name: "Keep my draft" }).click();
+  await screen.rerender(card("third", "Changed on the host"));
+  await expect.element(field).toHaveValue("My draft");
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+});

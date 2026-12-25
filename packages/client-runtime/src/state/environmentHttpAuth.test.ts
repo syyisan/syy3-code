@@ -40,6 +40,7 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type * as RpcSession from "../rpc/session.ts";
 import {
+  type EncryptedConnectionHttpReadError,
   executeAuthenticatedEnvironmentHttpRequest,
   executeConnectedEnvironmentHttpRequest,
 } from "./environmentHttpAuth.ts";
@@ -210,7 +211,9 @@ const LOADERS: ReadonlyArray<{
     input: HttpInput,
   ) => Effect.Effect<
     unknown,
-    RemoteEnvironmentRequestError | PullRequestDiffLoader.PullRequestDiffCredentialRejectedError,
+    | RemoteEnvironmentRequestError
+    | EncryptedConnectionHttpReadError
+    | PullRequestDiffLoader.PullRequestDiffCredentialRejectedError,
     HttpClient.HttpClient
   >;
 }> = [
@@ -282,6 +285,23 @@ describe("authenticated environment HTTP requests", () => {
       expect(result._tag).toBe("RemoteEnvironmentAuthInvalidJsonError");
       expect(harness.calls).toHaveLength(1);
     }),
+  );
+
+  it.effect.each(LOADERS.filter((loader) => loader.path.startsWith("/api/orchestration/")))(
+    "sends no $name request for an encrypted connection",
+    (loader) =>
+      Effect.gen(function* () {
+        const harness = makeHarness(() => Response.json(loader.response));
+        const error = yield* loader
+          .load({
+            ...harness.input,
+            prepared: { ...PREPARED, e2eeServerIdentityKey: "pinned-key" },
+          })
+          .pipe(Effect.provide(harness.httpLayer), Effect.asVoid, Effect.flip);
+        expect(error._tag).toBe("EncryptedConnectionHttpReadError");
+        expect(harness.calls).toEqual([]);
+        expect(harness.authorizations).toEqual([]);
+      }),
   );
 
   it.effect("keeps the status of a shell snapshot error that is not a declared error", () =>

@@ -114,6 +114,26 @@ describe("environmentToken", () => {
 });
 
 describe("GitHubRest", () => {
+  it.effect("keeps what a 404 said apart from the message readers see", () => {
+    const { layer } = harness(() => json({ message: "Label does not exist" }, { status: 404 }));
+    return Effect.gen(function* () {
+      const api = yield* GitHubRest.GitHubRest;
+      const error = yield* Effect.flip(
+        api.rest({
+          host: "github.com",
+          operation: "setLabels",
+          method: "DELETE",
+          path: "repos/acme/web/issues/7/labels/gone",
+        }),
+      );
+      expect(error).toMatchObject({
+        _tag: "GitHubApiNotFoundError",
+        restMessages: ["Label does not exist"],
+        message: "GitHub could not find the requested resource, or the credential cannot see it.",
+      });
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("acknowledges workflow approval without waiting for an unused body", () => {
     const { layer } = harness(
       () =>

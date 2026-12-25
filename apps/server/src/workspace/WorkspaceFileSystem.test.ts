@@ -5,6 +5,7 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, describe, expect } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -1337,6 +1338,113 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
 
+    it.effect.each([
+      { placed: "nothing else is there", before: null, during: null, left: null },
+      {
+        placed: "another program placed one first",
+        before: "theirs\n",
+        during: null,
+        left: "theirs\n",
+      },
+      { placed: "another program replaced it", before: null, during: "theirs\n", left: "theirs\n" },
+    ])("a new file whose write stops halfway leaves only what others wrote: $placed", (scenario) =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const file = path.join(cwd, "added.md");
+        const native = yield* Effect.promise(() =>
+          vi.importActual<typeof NodeFSP>("node:fs/promises"),
+        );
+        const open = vi.mocked(NodeFSP.open);
+        yield* Effect.addFinalizer(() => Effect.sync(() => open.mockImplementation(native.open)));
+        let missed = 0;
+        open.mockImplementation(async (target, flags, mode) => {
+          const handle = await native.open(target, flags, mode).catch(async (error: unknown) => {
+            missed += 1;
+            // The first miss is the check for a file to replace, the second the save itself.
+            if (missed === 2 && scenario.before !== null) {
+              await native.writeFile(file, scenario.before);
+            }
+            throw error;
+          });
+          if (target !== file) return handle;
+          handle.writeFile = async () => {
+            await handle.write("ha", 0);
+            if (scenario.during !== null) {
+              await native.writeFile(path.join(cwd, "theirs"), scenario.during);
+              // Windows cannot rename over an open file, only move the open one away.
+              await native.rename(file, path.join(cwd, "moved"));
+              await native.rename(path.join(cwd, "theirs"), file);
+            }
+            throw failWith("EFBIG");
+          };
+          return handle;
+        });
+
+        const error = yield* Effect.flip(
+          workspaceFileSystem.writeFile({ cwd, relativePath: "added.md", contents: "half\n" }),
+        );
+
+        expect(error).toMatchObject({ operation: "write-file", cause: { code: "EFBIG" } });
+        yield* Effect.promise(() => native.rm(path.join(cwd, "moved"), { force: true }));
+        const names = yield* Effect.promise(() => native.readdir(cwd));
+        expect(names).toEqual(scenario.left === null ? [] : ["added.md"]);
+        if (scenario.left !== null) {
+          expect(yield* Effect.promise(() => native.readFile(file, "utf8"))).toBe(scenario.left);
+        }
+      }),
+    );
+
+    it.effect("removes only its own old unfinished saves from the folder it saves in", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const uuid = "0f8fad5b-d9cb-469f-a165-70867728950";
+        const old = [
+          `.t3-save-${uuid}1.tmp`,
+          `.t3-save-${uuid}2.bak`,
+          ".t3-save-notes.tmp",
+          `.t3-save-${uuid}3.tmp/kept.md`,
+        ];
+        const now = (yield* Clock.currentTimeMillis) / 1000;
+        const twoDaysAgo = now - 2 * 24 * 60 * 60;
+        for (const name of [...old, `.t3-save-${uuid}4.tmp`]) yield* writeTextFile(cwd, name, "x");
+        for (const name of old) {
+          const top = path.join(cwd, name.split("/")[0]!);
+          yield* Effect.promise(() => NodeFSP.utimes(top, twoDaysAgo, twoDaysAgo));
+        }
+
+        const clock = yield* Clock.Clock;
+        // A clock ahead of the drive's does not make the new one look old.
+        const aheadOfDrive: Clock.Clock = Object.assign(Object.create(clock), {
+          currentTimeMillis: Effect.map(clock.currentTimeMillis, (time) => time + 172_800_000),
+        });
+        yield* workspaceFileSystem
+          .writeFile({ cwd, relativePath: "notes.md", contents: "one\n" })
+          .pipe(Effect.provideService(Clock.Clock, aheadOfDrive));
+
+        const names = yield* Effect.promise(() => NodeFSP.readdir(cwd));
+        expect(names.toSorted()).toEqual(
+          [
+            `.t3-save-${uuid}2.bak`,
+            `.t3-save-${uuid}3.tmp`,
+            `.t3-save-${uuid}4.tmp`,
+            ".t3-save-notes.tmp",
+            "notes.md",
+          ].toSorted(),
+        );
+
+        const recent = path.join(cwd, `.t3-save-${uuid}4.tmp`);
+        yield* Effect.promise(() => NodeFSP.utimes(recent, twoDaysAgo, twoDaysAgo));
+        yield* workspaceFileSystem.writeFile({ cwd, relativePath: "notes.md", contents: "two\n" });
+        expect(yield* Effect.promise(() => NodeFSP.readdir(cwd))).not.toContain(
+          path.basename(recent),
+        );
+      }),
+    );
+
     it.effect("puts a hard-linked file back when a write stops halfway", () =>
       Effect.gen(function* () {
         const { path, cwd, file, identity, names, save, read, stopWrites } = yield* linkedFile();
@@ -1701,6 +1809,42 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           expect(yield* fileSystem.readFileString(path.join(cwd, "notes.md"))).toBe("notes\n");
           expect(yield* fileSystem.readFileString(path.join(cwd, "dotdot.md"))).toBe("dotdot\n");
         }),
+    );
+
+    // Elsewhere `//tmp/x` opens `/tmp/x` while reading as a share, so a real link stands in for one.
+    it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
+      "saves in a workspace that is a link onto a share, and nowhere outside it, on Windows",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const share = yield* makeTempDir;
+          const other = yield* makeTempDir;
+          const linked = path.join(yield* makeTempDir, "linked");
+          yield* writeTextFile(share, "notes.md", "old\n");
+          yield* writeTextFile(other, "notes.md", "outside\n");
+          yield* fileSystem.symlink(`/${share}`, linked);
+          yield* fileSystem.symlink(`/${other}`, path.join(share, "other-share"));
+          yield* fileSystem.symlink(other, path.join(share, "outside"));
+          const save = (relativePath: string) =>
+            workspaceFileSystem.writeFile({ cwd: linked, relativePath, contents: "new\n" });
+
+          yield* save("notes.md");
+          yield* save("docs/added.md");
+
+          expect(yield* fileSystem.readFileString(path.join(share, "notes.md"))).toBe("new\n");
+          expect(yield* fileSystem.readFileString(path.join(share, "docs/added.md"))).toBe("new\n");
+          for (const folder of ["other-share", "outside"]) {
+            for (const name of ["notes.md", "added.md"]) {
+              expect(yield* save(`${folder}/${name}`).pipe(Effect.flip)).toBeInstanceOf(
+                WorkspaceFileSystem.WorkspaceFilePathEscapeError,
+              );
+            }
+          }
+          expect(yield* fileSystem.readDirectory(other)).toEqual(["notes.md"]);
+          expect(yield* fileSystem.readFileString(path.join(other, "notes.md"))).toBe("outside\n");
+        }).pipe(Effect.provideService(HostProcess.Platform, "win32")),
     );
 
     // On Windows `\` is a separator, so the name cannot exist there.

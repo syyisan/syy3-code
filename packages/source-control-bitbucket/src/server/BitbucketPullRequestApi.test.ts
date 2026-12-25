@@ -556,4 +556,46 @@ layer("BitbucketPullRequestApi.layer", (it) => {
       });
     }),
   );
+
+  it.effect.each([
+    { refused: "/approve", posted: { comments: 2, body: true } },
+    { refused: "second", posted: { comments: 1, body: false } },
+    { refused: "first", posted: undefined },
+  ])("a review refused at $refused says what was posted", ({ refused, posted }) =>
+    Effect.gen(function* () {
+      mockedRequest.mockImplementation((request) =>
+        request.url.endsWith(refused) || request.body?.includes(`"raw":"${refused}"`)
+          ? Effect.fail(
+              new BitbucketApi.BitbucketResponseError({
+                operation: "request",
+                status: 403,
+                responseBodyLength: 0,
+              }),
+            )
+          : Effect.succeed(response("{}")),
+      );
+      const api = yield* BitbucketPullRequestApi.BitbucketPullRequestApi;
+      const provider = yield* makeProvider.pipe(
+        Effect.provideService(BitbucketPullRequestApi.BitbucketPullRequestApi, api),
+      );
+
+      const error = yield* Effect.flip(
+        provider.submitReview({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "bitbucket.org",
+          number: 7,
+          verdict: "approve",
+          body: "Looks right.",
+          comments: ["first", "second"].map((body) => ({
+            path: "src/a.ts",
+            position: { kind: "added", newLine: 4 },
+            body,
+          })),
+        }),
+      );
+
+      expect(error.postedReview).toEqual(posted);
+    }),
+  );
 });

@@ -327,6 +327,7 @@ import {
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2CommandOutputError,
   OrchestrationV2GetThreadProjectionError,
+  OrchestrationV2GetThreadTranscriptError,
   OrchestrationV2RpcSchemas,
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadHandoff,
@@ -2511,6 +2512,25 @@ const WsOrchestrationV2GetTurnItemRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.get
   error: Schema.Union([OrchestrationV2GetThreadProjectionError, EnvironmentAuthorizationError]),
 });
 
+const WsOrchestrationV2GetThreadHistoryPageRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPage,
+  {
+    payload: OrchestrationV2RpcSchemas.getThreadHistoryPage.input,
+    success: OrchestrationV2RpcSchemas.getThreadHistoryPage.output,
+    error: Schema.Union([OrchestrationV2GetThreadProjectionError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsOrchestrationV2GetThreadTranscriptRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.getThreadTranscript,
+  {
+    payload: OrchestrationV2RpcSchemas.getThreadTranscript.input,
+    success: OrchestrationV2RpcSchemas.getThreadTranscript.output,
+    error: Schema.Union([OrchestrationV2GetThreadTranscriptError, EnvironmentAuthorizationError]),
+    stream: true,
+  },
+);
+
 const WsOrchestrationV2LaunchThreadRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.launchThread, {
   payload: OrchestrationV2RpcSchemas.launchThread.input,
   success: OrchestrationV2RpcSchemas.launchThread.output,
@@ -3015,6 +3035,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2StopWorkflowRpc,
   WsOrchestrationV2ForceStopThreadRpc,
   WsOrchestrationV2GetTurnItemRpc,
+  WsOrchestrationV2GetThreadHistoryPageRpc,
+  WsOrchestrationV2GetThreadTranscriptRpc,
   WsOrchestrationV2GetTurnDiffRpc,
   WsOrchestrationV2GetFullThreadDiffRpc,
   WsOrchestrationV2SearchThreadsRpc,

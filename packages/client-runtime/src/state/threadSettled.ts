@@ -1,7 +1,9 @@
 // @effect-diagnostics globalDate:off -- UI snooze presets use local calendar boundaries and Intl labels.
+import type { EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { DEFAULT_SNOOZE_PRESETS, type SnoozePresetSetting } from "@t3tools/contracts/settings";
 
+import { toServerClock } from "../clock.ts";
 import type { EnvironmentThreadShell, PendingSubagentRequest } from "./models.ts";
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
@@ -70,6 +72,7 @@ export function hasQueuedTurnStart(
 }
 
 export interface ThreadSnoozeShell extends QueuedThreadShell {
+  readonly environmentId?: EnvironmentId;
   readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest">;
   readonly snoozedUntil?: string | null;
   readonly snoozedAt?: string | null;
@@ -155,21 +158,27 @@ export function canSnooze(
   return true;
 }
 
-export function effectiveSnoozed(
-  shell: ThreadSnoozeShell,
-  options: { readonly now: string },
-): boolean {
+/**
+ * The time to judge a snooze at. The server decides when a thread wakes, so this device's `now` is
+ * read on the clock of the thread's environment; `serverNow` is already on it.
+ */
+export type SnoozeClock = { readonly now: string } | { readonly serverNow: string };
+
+function snoozeClockMs(shell: ThreadSnoozeShell, clock: SnoozeClock): number {
+  if ("serverNow" in clock) return Date.parse(clock.serverNow);
+  const nowMs = Date.parse(clock.now);
+  return shell.environmentId === undefined ? nowMs : toServerClock(shell.environmentId, nowMs);
+}
+
+export function effectiveSnoozed(shell: ThreadSnoozeShell, options: SnoozeClock): boolean {
   if (shell.snoozedUntil == null) return false;
   const wakeAtMs = Date.parse(shell.snoozedUntil);
   if (Number.isNaN(wakeAtMs)) return false;
-  if (wakeAtMs <= Date.parse(options.now)) return false;
+  if (wakeAtMs <= snoozeClockMs(shell, options)) return false;
   return !threadRaisedHandWhileSnoozed(shell);
 }
 
-export function threadWokeAt(
-  shell: ThreadSnoozeShell,
-  options: { readonly now: string },
-): string | null {
+export function threadWokeAt(shell: ThreadSnoozeShell, options: SnoozeClock): string | null {
   if (shell.snoozedUntil == null) return null;
   const wakeAtMs = Date.parse(shell.snoozedUntil);
   if (Number.isNaN(wakeAtMs)) return null;
@@ -194,7 +203,7 @@ export function threadWokeAt(
     const runtime = shell.runtime ?? shell.session ?? null;
     return runtime?.updatedAt ?? shell.snoozedAt ?? null;
   }
-  return wakeAtMs <= Date.parse(options.now) ? shell.snoozedUntil : null;
+  return wakeAtMs <= snoozeClockMs(shell, options) ? shell.snoozedUntil : null;
 }
 
 const HOUR_MS = 60 * 60 * 1_000;

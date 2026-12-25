@@ -452,7 +452,8 @@ it.effect("doctor names a settings file the server rejects, and why", () =>
     const stateDir = path.join(baseDir, "userdata");
     const settingsPath = path.join(stateDir, "settings.json");
     yield* fs.makeDirectory(stateDir, { recursive: true });
-    yield* fs.writeFileString(settingsPath, `{ "backgroundActivityProfile": "custom" }`);
+    const settingsFile = `{ "backgroundActivityProfile": "private-value" }`;
+    yield* fs.writeFileString(settingsPath, settingsFile);
     yield* SqlClient.SqlClient.pipe(
       Effect.flatMap((sql) => sql`CREATE TABLE fixture (id INTEGER)`),
       Effect.provide(NodeSqliteClient.layer({ filename: path.join(stateDir, "statev2.sqlite") })),
@@ -477,10 +478,8 @@ it.effect("doctor names a settings file the server rejects, and why", () =>
 
     const output = (yield* TestConsole.logLines).join("\n");
     assert.include(output, `Settings file rejected: ${settingsPath}`);
-    assert.include(output, "backgroundActivityProfile");
-    assert.equal(
-      yield* fs.readFileString(settingsPath),
-      `{ "backgroundActivityProfile": "custom" }`,
-    );
+    assert.include(output, "Invalid value at backgroundActivityProfile.");
+    assert.notInclude(output, "private-value");
+    assert.equal(yield* fs.readFileString(settingsPath), settingsFile);
   }).pipe(Effect.provide(Layer.mergeAll(layerHost, NetService.layer, TestConsole.layer))),
 );

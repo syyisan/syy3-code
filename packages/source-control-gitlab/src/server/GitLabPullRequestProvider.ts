@@ -17,6 +17,7 @@ import * as GitLabPullRequestCli from "./GitLabPullRequestCli.ts";
 import type { GitLabDiffRefs, GitLabMergeRequestListState } from "./gitLabMergeRequestJson.ts";
 import {
   PullRequestProviderError,
+  reportPostedReview,
   type PullRequestProviderFailure,
   type ProviderChangeRequestActivity,
   type ProviderChangeRequestDetail,
@@ -514,6 +515,7 @@ export const make = Effect.gen(function* () {
                 if (awards.approvers.has(login)) latestByApprover.set(login, note.id);
               }
             }
+            const commentsTruncated = notes.truncated || discussions.truncated;
             const findingIds = new Set(discussions.overviewFindingIds);
             const edited = (id: string) => {
               const editedAt = awards.editedAtByNoteId.get(id);
@@ -533,7 +535,7 @@ export const make = Effect.gen(function* () {
             });
             return {
               reactions: awards.reactions,
-              ...(sameHead && notes.truncated && awards.approvers.size > 0
+              ...(sameHead && commentsTruncated && awards.approvers.size > 0
                 ? { currentApprovers: [...awards.approvers.values()] }
                 : {}),
               comments: notes.comments.map((comment) => ({
@@ -552,7 +554,7 @@ export const make = Effect.gen(function* () {
                 reactions: awards.reactionsByNoteId.get(comment.id) ?? [],
               })),
               commentCount: notes.comments.length,
-              commentsTruncated: notes.truncated || discussions.truncated,
+              commentsTruncated,
               reviewThreads: discussions.threads.flatMap((thread) =>
                 thread.path === null
                   ? []
@@ -762,7 +764,9 @@ export const make = Effect.gen(function* () {
     ),
 
     submitReview: writing((input) =>
-      cli.submitReview(input).pipe(Effect.mapError(fail("submitReview"))),
+      reportPostedReview((onPosted) =>
+        cli.submitReview({ ...input, onPosted }).pipe(Effect.mapError(fail("submitReview"))),
+      ),
     ),
 
     replyToThread: writing((input) =>

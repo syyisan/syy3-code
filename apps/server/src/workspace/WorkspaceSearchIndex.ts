@@ -18,6 +18,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as LayerMap from "effect/LayerMap";
@@ -43,6 +44,7 @@ import {
   scoreSubsequenceMatch,
 } from "@t3tools/shared/searchRanking";
 
+import { isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { isFilesystemRoot } from "../worktreesDirectory.ts";
 import { type IgnoreDecision, type IgnoreFile, parseIgnoreFile } from "./IgnorePatterns.ts";
@@ -94,6 +96,10 @@ const IGNORE_FILE_PATH = /(^|[\\/])\.(git)?ignore$/;
 const UNWATCHED_SYMLINK_SCAN_TTL_MS = 2_000;
 // A rescan that outlasts this leaves the read on the previous scan.
 const SYMLINK_RESCAN_WAIT = "5 millis";
+// While Git keeps failing to list ignored paths, searches retry this seldom and wait this briefly.
+const IGNORED_PATHS_RETRY_BASE_MS = 5_000;
+const IGNORED_PATHS_RETRY_MAX_MS = 30_000;
+const IGNORED_PATHS_RETRY_WAIT_MS = 1_000;
 // Each page is a synchronous native call; small pages let searches run between them.
 const SYMLINK_DIRECTORY_PAGE_SIZE = 1_000;
 
@@ -1632,6 +1638,9 @@ const searchWithPlainGlobs = Effect.fnUntraced(function* <E>(
   return { entries: named, truncated: truncated && named.length > 0 };
 });
 
+// A bare repository, which has no files for its ignore rules to hide.
+const NO_WORK_TREE_STDERR = /must be run in a work tree|cannot use bare repository/;
+
 /** `relativePath` as an ignore pattern matching only itself. */
 const escapeGitIgnorePattern = (relativePath: string) => relativePath.replace(/[\\*?[\]]/g, "\\$&");
 
@@ -1664,6 +1673,13 @@ const listGitIgnoredPaths = Effect.fn("WorkspaceSearchIndex.listGitIgnoredPaths"
       maxOutputBytes: 16 * 1024 * 1024,
     })
     .pipe(Effect.orElseSucceed(() => undefined));
+  if (
+    result &&
+    result.exitCode !== 0 &&
+    (isNonRepositoryGitStderr(result.stderr) || NO_WORK_TREE_STDERR.test(result.stderr))
+  ) {
+    return Option.some<ReadonlyArray<string>>([]);
+  }
   if (!result || result.exitCode !== 0 || result.stdoutTruncated) {
     return Option.none<ReadonlyArray<string>>();
   }
@@ -1832,14 +1848,11 @@ const makeForFilesystemRoot = Effect.fn("WorkspaceSearchIndex.makeForFilesystemR
   const scanPermit = yield* Semaphore.make(1);
 
   let expiresAt = 0;
+  let ignoredPaths: ReadonlySet<string> = new Set();
   const scan = Effect.gen(function* () {
     const ignored = yield* listGitIgnoredPaths(vcsProcess, cwd, hostIsWindows);
-    const result = yield* scanFilesystemRoot(
-      cwd,
-      path,
-      new Set(Option.getOrElse(ignored, () => []).map(trimDirectorySeparator)),
-      hostIsWindows,
-    );
+    if (Option.isSome(ignored)) ignoredPaths = new Set(ignored.value.map(trimDirectorySeparator));
+    const result = yield* scanFilesystemRoot(cwd, path, ignoredPaths, hostIsWindows);
     expiresAt = (yield* Clock.currentTimeMillis) + ROOT_SCAN_TTL_MS;
     return result;
   });
@@ -2089,7 +2102,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
 
   /**
    * What Git still ignores inside folders `.ignore` re-includes: re-including `build/` keeps a
-   * `*.env` rule for the files in it, as ripgrep and fff read it. None when Git cannot say.
+   * `*.env` rule for the files in it, as ripgrep and fff read it.
    */
   const listIgnoredInside = Effect.fn("WorkspaceSearchIndex.listIgnoredInside")(function* (
     folders: ReadonlyArray<string>,
@@ -2104,7 +2117,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         timeoutMs: 10_000,
       })
       .pipe(Effect.option);
-    if (Option.isNone(prefix)) return Option.none<ReadonlyArray<string>>();
+    if (Option.isNone(prefix)) return "failed" as const;
     // Patterns given as arguments outrank every ignore file and are read from the repository root.
     const repositoryPrefix = prefix.value.stdout.replace(/\r?\n$/, "");
     const reincluded = new Set<string>();
@@ -2122,11 +2135,9 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         "--",
         ...pending.map((folder) => `:(literal)${folder}`),
       ];
-      if (args.join(" ").length > GIT_GREP_MAX_EXCLUDE_CHARS) {
-        return Option.none<ReadonlyArray<string>>();
-      }
+      if (args.join(" ").length > GIT_GREP_MAX_EXCLUDE_CHARS) return "too-long" as const;
       const listing = yield* listGitIgnoredPaths(vcsProcess, cwd, hostIsWindows, args);
-      if (Option.isNone(listing)) return listing;
+      if (Option.isNone(listing)) return "failed" as const;
       const entries = [...new Set(listing.value)].toSorted();
       const found = yield* split(
         // Git also names a folder holding only ignored files, ahead of those files.
@@ -2140,16 +2151,19 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       ignored.push(...found.ignored.map(trimDirectorySeparator));
       pending = found.reincludedFolders;
     }
-    return Option.some<ReadonlyArray<string>>(ignored);
+    return ignored;
   });
 
   let reincludedPaths: ReadonlyArray<string> = [];
   // None when what Git ignores inside `reincludedPaths` is unknown, so git grep would leak it.
   let ignoredInReincluded: Option.Option<ReadonlyArray<string>> = Option.some([]);
+  let ignoredPaths: ReadonlySet<string> = new Set();
+  /** Undefined when Git failed, and `complete` is false when it did so inside a re-included folder. */
   const loadIgnoredPaths = Effect.fn("WorkspaceSearchIndex.loadIgnoredPaths")(function* () {
     const split = makeIgnoredEntrySplitter();
     const listing = yield* listGitIgnoredPaths(vcsProcess, cwd, hostIsWindows);
-    const entries = Option.getOrElse(listing, () => []);
+    if (Option.isNone(listing)) return undefined;
+    const entries = listing.value;
     // Folders Git does not ignore themselves: their files are already searched, ignored ones aside.
     const settled = new Set<string>();
     const checked = new Set<string>();
@@ -2170,35 +2184,87 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     }
     const inside =
       found.reincludedFolders.length === 0
-        ? Option.some<ReadonlyArray<string>>([])
+        ? []
         : yield* listIgnoredInside(found.reincludedFolders, split);
-    ignoredInReincluded = inside;
-    reincludedPaths = [...found.reincludedFiles, ...found.reincludedFolders].map(
-      trimDirectorySeparator,
-    );
-    return new Set([
-      ...found.ignored.map(trimDirectorySeparator),
-      ...Option.getOrElse(inside, () => []),
-    ]);
+    const known = typeof inside === "string" ? undefined : inside;
+    return {
+      complete: inside !== "failed",
+      ignoredInReincluded: Option.fromUndefinedOr(known),
+      reincludedPaths: [...found.reincludedFiles, ...found.reincludedFolders].map(
+        trimDirectorySeparator,
+      ),
+      ignoredPaths: new Set([...found.ignored.map(trimDirectorySeparator), ...(known ?? [])]),
+    };
   });
-  let ignoredPaths = yield* loadIgnoredPaths();
   // Bumped by the watcher; a load counts as current only for the generation it started under,
   // so a change reported while a load is in flight still triggers the next one.
   let ignoreFilesGeneration = 0;
   let ignoredPathsGeneration = 0;
+  let ignoredPathsLoadsStarted = 0;
+  let ignoredPathsLoadStartedAt = 0;
+  let lastFinishedIgnoredPathsLoad = 0;
+  let hasCompleteIgnoredPaths = false;
+  let ignoredPathsFailures = 0;
+  let ignoredPathsRetryAt = 0;
+  const updateIgnoredPaths = Effect.fn("WorkspaceSearchIndex.updateIgnoredPaths")(function* () {
+    ignoredPathsLoadStartedAt = yield* Clock.currentTimeMillis;
+    const load = ++ignoredPathsLoadsStarted;
+    const generation = ignoreFilesGeneration;
+    const loaded = yield* loadIgnoredPaths();
+    lastFinishedIgnoredPathsLoad = load;
+    // An older complete list hides more than one Git could not finish.
+    if (loaded && (loaded.complete || !hasCompleteIgnoredPaths)) {
+      ({ ignoredInReincluded, reincludedPaths, ignoredPaths } = loaded);
+    }
+    if (loaded?.complete) {
+      hasCompleteIgnoredPaths = true;
+      ignoredPathsGeneration = generation;
+      ignoredPathsFailures = 0;
+      return;
+    }
+    // The next search retries a first failure at once.
+    const delay =
+      ignoredPathsFailures === 0
+        ? 0
+        : Math.min(
+            IGNORED_PATHS_RETRY_MAX_MS,
+            IGNORED_PATHS_RETRY_BASE_MS * 2 ** (ignoredPathsFailures - 1),
+          );
+    ignoredPathsFailures += 1;
+    ignoredPathsRetryAt = (yield* Clock.currentTimeMillis) + delay;
+  });
+  yield* updateIgnoredPaths();
+  const indexScope = yield* Effect.scope;
   const ignoredPathsPermit = yield* Semaphore.make(1);
   const reloadIgnoredPaths = Effect.fn("WorkspaceSearchIndex.reloadIgnoredPaths")(function* (
     onlyIfStale: boolean,
   ) {
-    if (onlyIfStale && ignoredPathsGeneration === ignoreFilesGeneration) return;
-    yield* ignoredPathsPermit.withPermit(
+    const isDue = Effect.map(Clock.currentTimeMillis, (now) =>
+      ignoredPathsFailures > 0
+        ? now >= ignoredPathsRetryAt
+        : ignoredPathsGeneration !== ignoreFilesGeneration,
+    );
+    if (onlyIfStale && !(yield* isDue)) return;
+    const loadsStarted = ignoredPathsLoadsStarted;
+    const failures = ignoredPathsFailures;
+    const reload = ignoredPathsPermit.withPermit(
       Effect.gen(function* () {
-        if (onlyIfStale && ignoredPathsGeneration === ignoreFilesGeneration) return;
-        const generation = ignoreFilesGeneration;
-        ignoredPaths = yield* loadIgnoredPaths();
-        ignoredPathsGeneration = generation;
+        // A load that started after this call covers it.
+        if (lastFinishedIgnoredPathsLoad > loadsStarted) return;
+        if (onlyIfStale && (ignoredPathsFailures > failures || !(yield* isDue))) return;
+        yield* updateIgnoredPaths();
       }),
     );
+    if (failures === 0) return yield* reload;
+    // Searches that find a retry under way share its wait, so a hanging Git delays them once.
+    const waited =
+      loadsStarted > lastFinishedIgnoredPathsLoad
+        ? (yield* Clock.currentTimeMillis) - ignoredPathsLoadStartedAt
+        : 0;
+    const wait = IGNORED_PATHS_RETRY_WAIT_MS - waited;
+    if (onlyIfStale && wait <= 0) return;
+    const retry = yield* Effect.forkIn(reload, indexScope);
+    yield* Fiber.await(retry).pipe(Effect.timeoutOption(Math.max(0, wait)));
   });
   if (variant === "paths") {
     yield* waitForIndexReady(
@@ -2871,7 +2937,6 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       }));
     return yield* Effect.promise(() => attempt);
   });
-  const indexScope = yield* Effect.scope;
   const startSymlinkScan = Effect.fn("WorkspaceSearchIndex.startSymlinkScan")(function* () {
     symlinkScanStale = false;
     const previous =

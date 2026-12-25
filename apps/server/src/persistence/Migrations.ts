@@ -388,11 +388,11 @@ const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
 // database. Move this to a newer migration that reads as much.
 const PREFETCHED_MIGRATION_ID = 193;
 
-// ThreadMessageCjkSearch, the newest migration that can outlast the fixed 30-minute deadline of older
+// TimelineHistoryReadIndexes, the newest migration that can outlast the fixed 30-minute deadline of older
 // service launchers on a large database. Under one, a remote update refuses a large database with it
 // pending. Move this to a newer migration that rebuilds indexes over every turn item, event, or message.
 // RebuildAdoptedMessageSearch does so only in a database upstream wrote, which opens here by adoption.
-export const LATEST_DEADLINE_BREAKING_MIGRATION_ID = 156;
+export const LATEST_DEADLINE_BREAKING_MIGRATION_ID = 193;
 
 // Node accounts for the process's cgroup limit. Leave room for the WAL and other allocations.
 export const migrationPrefetchBytes = (availableBytes: number) => Math.floor(availableBytes * 0.75);

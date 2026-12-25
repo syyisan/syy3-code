@@ -13,6 +13,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { pullRequestReviewKey, usePullRequestReviewStore } from "./pullRequestReviewStore";
 import { setAppearanceMode } from "../../hooks/useTheme";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
@@ -498,6 +499,7 @@ it("keeps an unfinished inline comment when a background refresh changes another
       environmentId={environmentId}
       reference={reviewable}
       detail={reviewable}
+      shownHeadSha="shown-head"
       selectedCommitOid={null}
       onSelectedCommitChange={() => {}}
       onRefresh={() => {}}
@@ -519,6 +521,16 @@ it("keeps an unfinished inline comment when a background refresh changes another
 
   await expect.element(screen.getByText("4 files", { exact: true })).toBeVisible();
   await expect.element(input()).toHaveValue("Unsent review note");
+
+  await input().click();
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  const reviewKey = pullRequestReviewKey(reviewable);
+  await vi.waitFor(() =>
+    expect(usePullRequestReviewStore.getState().drafts[reviewKey]).toEqual([
+      expect.objectContaining({ body: "Unsent review note", headSha: "shown-head" }),
+    ]),
+  );
+  usePullRequestReviewStore.getState().clear(reviewKey);
 });
 
 // regression: a source file's fold was keyed by the whole patch's hash, so any refresh dropped it

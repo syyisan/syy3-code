@@ -39,10 +39,19 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import * as ManagedRelayDpopSigner from "../relay/managedRelay.ts";
 import { yieldToHostTimer } from "../platform/hostYield.ts";
-import { currentSession, EnvironmentRpcUnavailableError, requestInSession } from "../rpc/client.ts";
+import {
+  currentSession,
+  EnvironmentRpcUnavailableError,
+  requestInSession,
+  runStreamInSession,
+} from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import type { EnvironmentShellState } from "./shell.ts";
-import { fetchEnvironmentThreadTranscript } from "./threadTranscriptHttp.ts";
+import { readsConversationOverSocketOnly } from "../connection/model.ts";
+import {
+  fetchEnvironmentThreadTranscript,
+  THREAD_TRANSCRIPT_TIMEOUT_MS,
+} from "./threadTranscriptHttp.ts";
 
 const loadThreadLinkMetadata = Effect.fn("orchestration.loadThreadLinkMetadata")(function* (
   session: RpcSession,
@@ -186,6 +195,20 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
             environmentId: supervisor.target.environmentId,
             ...translatableMessage(msg("The source environment is not connected.")),
           });
+        }
+        if (readsConversationOverSocketOnly(prepared.value)) {
+          const session = yield* currentSession();
+          const config = yield* session.initialConfig;
+          // An older server's socket leaves tool output out, which the agent would then miss.
+          if (config.threadReadsOverSocket === true) {
+            const parts = yield* runStreamInSession(
+              session,
+              ORCHESTRATION_V2_WS_METHODS.getThreadTranscript,
+              { threadId: input.threadId },
+            ).pipe(Stream.runCollect, Effect.timeout(THREAD_TRANSCRIPT_TIMEOUT_MS));
+            // The server always sends at least one part, also for a thread without rows.
+            return { ...parts[0]!, items: parts.flatMap((part) => part.items) };
+          }
         }
         return yield* fetchEnvironmentThreadTranscript({
           prepared: prepared.value,

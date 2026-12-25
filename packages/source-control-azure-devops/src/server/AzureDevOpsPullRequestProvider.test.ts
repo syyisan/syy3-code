@@ -791,3 +791,101 @@ describe("what one diff slice spends", () => {
     }),
   );
 });
+
+describe("a pull request number of another repository", () => {
+  const CHECKOUT = "dev.azure.com/contoso/acme/_git/web";
+
+  const run = (input: {
+    readonly key: string;
+    readonly location: { readonly project: string; readonly repository: string } | null;
+  }) =>
+    Effect.gen(function* () {
+      const writes: string[] = [];
+      const write = (name: string) => () => Effect.sync(() => void writes.push(name));
+      const unbound = yield* make.pipe(
+        Effect.provide(
+          Layer.mock(AzureDevOpsPullRequestCli.AzureDevOpsPullRequestCli)({
+            getPullRequest: () => Effect.succeed({ ...PULL_REQUEST, location: input.location }),
+            readPolicies: () => Effect.succeed(policies([])),
+            listLabels: () => Effect.succeed([]),
+            listThreads: () => Effect.succeed([]),
+            listIterations: () => Effect.succeed([ITERATION]),
+            listIterationChanges: () => Effect.succeed({ changes: [], truncated: false }),
+            runPullRequestAction: write("runAction"),
+            updatePullRequest: write("updateChangeRequest"),
+            setPullRequestReviewers: write("setReviewerRequest"),
+          }),
+        ),
+      );
+      const provider = unbound.forRepositoryKey!(input.key);
+      const ref = { cwd: "/w", repository: "web", host: "dev.azure.com", number: 7 };
+      const outcome = <A, E extends { readonly reason: string }>(effect: Effect.Effect<A, E>) =>
+        effect.pipe(
+          Effect.as("ok"),
+          Effect.catch((error) => Effect.succeed(error.reason)),
+        );
+      const written = yield* Effect.all([
+        ...(["close", "merge"] as const).map((action) =>
+          outcome(provider.runAction({ ...ref, action })),
+        ),
+        outcome(provider.updateChangeRequest!({ ...ref, title: "New" })),
+        outcome(
+          provider.setReviewerRequest({
+            ...ref,
+            reviewers: [{ id: "a@example.com", kind: "user" }],
+            requested: true,
+          }),
+        ),
+      ]);
+      const read = yield* Effect.all([
+        outcome(provider.getChangeRequest(ref)),
+        outcome(provider.getChangeRequestPreview!(ref)),
+        outcome(provider.getChangeRequestSummary!(ref)),
+        outcome(provider.getChangeRequestChecks!(ref)),
+        outcome(provider.getChangeRequestActivity(ref)),
+        outcome(provider.getDiff(ref)),
+      ]);
+      return { writes, written: [...new Set(written)], read: [...new Set(read)] };
+    });
+
+  it.effect.each([
+    { project: "acme", repository: "api" },
+    { project: "other", repository: "web" },
+  ])("is neither written nor read when it is in $project/$repository", (location) =>
+    Effect.gen(function* () {
+      expect(yield* run({ key: CHECKOUT, location })).toEqual({
+        writes: [],
+        written: ["not-found"],
+        read: ["not-found"],
+      });
+    }),
+  );
+
+  it.effect("is not written when Azure names no repository", () =>
+    Effect.gen(function* () {
+      expect(yield* run({ key: CHECKOUT, location: null })).toEqual({
+        writes: [],
+        written: ["not-found"],
+        read: ["ok"],
+      });
+    }),
+  );
+
+  it.effect.each([
+    { key: CHECKOUT, project: "Acme" },
+    { key: "ssh.dev.azure.com/v3/contoso/acme/web", project: "Acme" },
+    { key: "dev.azure.com/contoso/web%20apps/_git/web", project: "Web Apps" },
+    { key: "dev.azure.com/contoso/_git/web", project: "Web" },
+    { key: "contoso.visualstudio.com/acme/_git/web", project: "Acme" },
+    { key: "contoso.visualstudio.com/defaultcollection/_git/web", project: "Web" },
+    { key: "contoso.visualstudio.com/_git/web", project: "Web" },
+    { key: "tfs.example.test/tfs/collection/acme/_git/web", project: "Acme" },
+  ])("is told from its own under $key", ({ key, project }) =>
+    Effect.gen(function* () {
+      const result = yield* run({ key, location: { project, repository: "Web" } });
+      expect(result.written).toEqual(["ok"]);
+      expect(result.read).toEqual(["ok"]);
+      expect(result.writes).toHaveLength(4);
+    }),
+  );
+});

@@ -17,6 +17,7 @@ import type {
   PullRequestListState,
   PullRequestMergeMethod,
   PullRequestMergeability,
+  PostedReviewParts,
   PullRequestReviewCommentDraft,
   PullRequestReviewPosition,
   PullRequestReviewThread,
@@ -257,6 +258,8 @@ export class BitbucketPullRequestApi extends Context.Service<
       readonly verdict: PullRequestReviewVerdict;
       readonly body: string;
       readonly comments: ReadonlyArray<PullRequestReviewCommentDraft>;
+      /** Called after each part that lands, with everything posted so far. */
+      readonly onPosted?: (posted: PostedReviewParts) => void;
     }) => Effect.Effect<void, BitbucketPullRequestApiError>;
 
     readonly replyToComment: (input: {
@@ -824,18 +827,24 @@ export const make = Effect.gen(function* () {
           // A partially failed review must not leave an approval.
           yield* Effect.forEach(
             input.comments,
-            (comment) =>
-              bitbucket.request({
-                method: "POST",
-                url: `${pullRequest}/comments`,
-                body: JSON.stringify({
-                  content: { raw: comment.body },
-                  inline: {
-                    path: comment.path,
-                    ...bitbucketReviewPosition(comment.position),
-                  },
-                }),
-              }),
+            (comment, index) =>
+              bitbucket
+                .request({
+                  method: "POST",
+                  url: `${pullRequest}/comments`,
+                  body: JSON.stringify({
+                    content: { raw: comment.body },
+                    inline: {
+                      path: comment.path,
+                      ...bitbucketReviewPosition(comment.position),
+                    },
+                  }),
+                })
+                .pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => input.onPosted?.({ comments: index + 1, body: false })),
+                  ),
+                ),
             { discard: true },
           );
           if (input.body.trim().length > 0) {
@@ -845,6 +854,7 @@ export const make = Effect.gen(function* () {
               // @effect-diagnostics-next-line globalJsonInEffect:off
               body: JSON.stringify({ content: { raw: input.body } }),
             });
+            input.onPosted?.({ comments: input.comments.length, body: true });
           }
           if (input.verdict === "approve") {
             yield* bitbucket.request({ method: "POST", url: `${pullRequest}/approve` });

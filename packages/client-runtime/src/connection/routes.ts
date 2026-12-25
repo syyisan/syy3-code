@@ -51,6 +51,16 @@ export function connectionRoutes(entry: ConnectionCatalogEntry): ReadonlyArray<C
   return [{ target: entry.target, profile: entry.profile }, ...(entry.alternateRoutes ?? [])];
 }
 
+/** Whether this route only connects encrypted, because a key is saved for it. */
+export function isPinnedRoute({ target, profile }: ConnectionRoute): boolean {
+  return (
+    (target._tag === "PrimaryConnectionTarget" && target.serverIdentityKey !== undefined) ||
+    (Option.isSome(profile) &&
+      profile.value._tag === "BearerConnectionProfile" &&
+      profile.value.serverIdentityKey !== undefined)
+  );
+}
+
 export function entryWithRoutes(
   entry: ConnectionCatalogEntry,
   routes: ReadonlyArray<ConnectionRoute>,

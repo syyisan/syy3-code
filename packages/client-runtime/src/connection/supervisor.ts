@@ -23,6 +23,7 @@ import * as Tracer from "effect/Tracer";
 import type { ConnectionCatalogEntry, ConnectionRoute } from "./catalog.ts";
 import * as Connectivity from "./connectivity.ts";
 import * as ConnectionDriver from "./driver.ts";
+import { savedKeyHelp, savedKeyHolder } from "./errors.ts";
 import {
   type ConnectionAttemptError,
   type ConnectionTarget,
@@ -45,6 +46,7 @@ import {
   entryWithLabel,
   entryWithRoutes,
   insertRoute,
+  isPinnedRoute,
   usableRoutes,
   type ReportedEndpoint,
 } from "./routes.ts";
@@ -354,9 +356,19 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const setupTimeout = msg("{host} did not respond during connection setup.", {
     host: target.label,
   });
-  const setupTimeoutDetail = usesRelay
-    ? translatableDetail(setupTimeout, NETWORK_BLOCKING_HINT)
-    : translatableDetail(setupTimeout);
+  const setupTimeoutError = (latest: ConnectionCatalogEntry) => {
+    const pinned = connectionRoutes(latest).find(isPinnedRoute);
+    const savedKey = pinned && savedKeyHolder(pinned.target);
+    return new ConnectionTransientError({
+      reason: "timeout",
+      ...translatableDetail(
+        setupTimeout,
+        ...(usesRelay ? [NETWORK_BLOCKING_HINT] : []),
+        ...(savedKey ? [savedKeyHelp(target.label, savedKey, false)] : []),
+      ),
+      ...(savedKey ? { savedKey } : {}),
+    });
+  };
   yield* annotateTarget(target);
 
   const connectivity = yield* Connectivity.Connectivity;
@@ -1369,10 +1381,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         established: false,
         stable: false,
         failure: {
-          error: new ConnectionTransientError({
-            reason: "timeout",
-            ...setupTimeoutDetail,
-          }),
+          error: setupTimeoutError(yield* Ref.get(currentEntry)),
           attemptSpan: Option.none(),
         },
       } satisfies AttemptOutcome;

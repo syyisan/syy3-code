@@ -46,15 +46,12 @@ import * as Socket from "effect/socket/Socket";
 
 import { makeWsRpcProtocolClient, PING_TIMEOUT, type WsRpcProtocolClient } from "./protocol.ts";
 import { NETWORK_BLOCKING_HINT, UNRESPONSIVE_HOST_HINT } from "../errors/network.ts";
-import type {
-  ConnectionAttemptError,
-  ConnectionTransientError,
-  PreparedConnection,
-} from "../connection/model.ts";
+import type { ConnectionAttemptError, PreparedConnection } from "../connection/model.ts";
 import {
   ConnectionBlockedError,
   ConnectionTransientError as ConnectionTransientErrorClass,
 } from "../connection/model.ts";
+import { savedKeyHelp, savedKeyHolder, serverKeyMismatchError } from "../connection/errors.ts";
 import {
   applyServerConfigProjection,
   type ServerConfigProjection,
@@ -392,7 +389,7 @@ const PING_TIMEOUT_SECONDS = Duration.toSeconds(PING_TIMEOUT);
 function mapSessionRpcError(
   error: InitialConfigError | ProbeError | ServerConfigSubscriptionError | ConnectionAttemptError,
   via: "relay" | "direct",
-  socketFailure: () => ConnectionTransientError,
+  socketFailure: () => ConnectionAttemptError,
 ): ConnectionAttemptError {
   switch (error._tag) {
     case "ConnectionBlockedError":
@@ -459,20 +456,30 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     });
 
     const connected = yield* Deferred.make<void>();
-    const disconnected = yield* Deferred.make<never, ConnectionTransientError>();
+    const disconnected = yield* Deferred.make<never, ConnectionAttemptError>();
     let pingTimedOut = false;
-    const socketFailure = () =>
-      new ConnectionTransientErrorClass({
+    let serverKeyMismatch = false;
+    const savedKey =
+      connection.e2eeServerIdentityKey === undefined
+        ? undefined
+        : savedKeyHolder(connection.target);
+    const socketFailure = (): ConnectionAttemptError => {
+      if (serverKeyMismatch && savedKey !== undefined) {
+        return serverKeyMismatchError({ host: connection.label, holder: savedKey });
+      }
+      const neverOpened = !Deferred.isDoneUnsafe(connected);
+      return new ConnectionTransientErrorClass({
         reason: "transport",
         // The network hint only fits a socket that never opened. Once it
         // opened, the path worked, and a host that goes quiet is more
         // often overloaded or asleep than blocked.
-        ...(!Deferred.isDoneUnsafe(connected)
+        ...(neverOpened
           ? translatableDetail(
               msg("{host} could not establish a WebSocket connection.", {
                 host: connection.label,
               }),
               ...(via === "relay" ? [NETWORK_BLOCKING_HINT] : []),
+              ...(savedKey === undefined ? [] : [savedKeyHelp(connection.label, savedKey, false)]),
             )
           : pingTimedOut
             ? translatableDetail(
@@ -484,7 +491,9 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
               )
             : translatableDetail(msg("{host} disconnected.", { host: connection.label }))),
         ...socketFailureLocation(via),
+        ...(neverOpened && savedKey !== undefined ? { savedKey } : {}),
       });
+    };
     const mapRpcError = (error: Parameters<typeof mapSessionRpcError>[0]) =>
       mapSessionRpcError(error, via, socketFailure);
     // The descriptor can come from a server that was replaced since, and batching against one
@@ -559,6 +568,9 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
             ? yield* wrapClientSocketWithE2ee(rawSocket, {
                 environmentId: connection.environmentId,
                 expectedServerIdentityKey: e2eeServerIdentityKey,
+                onIdentityMismatch: () => {
+                  serverKeyMismatch = true;
+                },
               })
             : rawSocket;
         return withIdleOnlyClientPings(joinSocketFrameParts(socket), clock, {

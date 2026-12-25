@@ -746,7 +746,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
       }),
     ),
   ),
-  /** Repositories a completed rewind left as they were: none had a snapshot to go back to. */
+  /** Repositories and submodules a completed rewind could not restore, so they keep their changes. */
   rollbackUnrestored: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
@@ -4445,6 +4445,8 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   stopWorkflow: "orchestration.stopWorkflow",
   forceStopThread: "orchestration.forceStopThread",
   getTurnItem: "orchestration.getTurnItem",
+  getThreadHistoryPage: "orchestration.getThreadHistoryPage",
+  getThreadTranscript: "orchestration.getThreadTranscript",
   launchThread: "orchestration.launchThread",
   subscribeShell: "orchestration.subscribeShell",
   subscribeThread: "orchestration.subscribeThread",
@@ -5056,6 +5058,32 @@ export const OrchestrationV2GetTurnItemResult = Schema.Struct({
 });
 export type OrchestrationV2GetTurnItemResult = typeof OrchestrationV2GetTurnItemResult.Type;
 
+/** The fields of the HTTP history route's query, with the same meaning. */
+export const OrchestrationV2GetThreadHistoryPageInput = Schema.Struct({
+  threadId: ThreadId,
+  cursor: TrimmedNonEmptyString,
+  throughEntryId: Schema.optionalKey(TrimmedNonEmptyString),
+  throughStart: Schema.optionalKey(Schema.Literal(true)),
+  view: Schema.optionalKey(Schema.Literals(["conversation", "activity", "work"])),
+  deferWork: Schema.optionalKey(Schema.Literal(true)),
+  detach: Schema.optionalKey(Schema.Literal(true)),
+  compactIds: Schema.optionalKey(Schema.Literal(true)),
+});
+export type OrchestrationV2GetThreadHistoryPageInput =
+  typeof OrchestrationV2GetThreadHistoryPageInput.Type;
+
+export const OrchestrationV2GetThreadTranscriptInput = Schema.Struct({ threadId: ThreadId });
+
+export class OrchestrationV2GetThreadTranscriptError extends Schema.TaggedError<OrchestrationV2GetThreadTranscriptError>()(
+  "OrchestrationV2GetThreadTranscriptError",
+  {
+    threadId: ThreadId,
+    message: Schema.String,
+    reason: Schema.Literals(["too-large", "failed"]),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {}
+
 const WORKFLOW_SCRIPT_ERROR_MESSAGES = {
   "invalid-path": "Workflow scripts must be absolute .js paths.",
   "root-unavailable": "Script root unavailable.",
@@ -5222,6 +5250,15 @@ export const OrchestrationV2RpcSchemas = {
   getTurnItem: {
     input: OrchestrationV2GetTurnItemInput,
     output: OrchestrationV2GetTurnItemResult,
+  },
+  getThreadHistoryPage: {
+    input: OrchestrationV2GetThreadHistoryPageInput,
+    output: OrchestrationV2ThreadHistoryPage,
+  },
+  /** Each value holds the next rows of the thread, so other messages fit in between. */
+  getThreadTranscript: {
+    input: OrchestrationV2GetThreadTranscriptInput,
+    output: OrchestrationV2ThreadTranscript,
   },
   launchThread: {
     input: OrchestrationV2ThreadLaunchInput,

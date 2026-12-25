@@ -1333,6 +1333,8 @@ describe("environment shell cold start", () => {
       readonly threads?: ReadonlyArray<OrchestrationV2ThreadShell>;
       // Answers HTTP loads with these rows' links deferred to this effect.
       readonly loadPullRequests?: Effect.Effect<ReadonlyMap<ThreadId, ReadonlyArray<never>>>;
+      // The connection pinned the server's E2EE key at pairing.
+      readonly encrypted?: true;
     },
   ) {
     yield* TestClock.setTime(NOW);
@@ -1371,7 +1373,15 @@ describe("environment shell cold start", () => {
       early === undefined ? Option.some(session(client)) : Option.none<RpcSession.RpcSession>(),
     );
     const prepared = yield* SubscriptionRef.make(
-      Option.some(early === undefined ? PREPARED : { ...PREPARED, descriptor: FAMILY_DESCRIPTOR }),
+      Option.some<PreparedConnection>(
+        early === undefined
+          ? PREPARED
+          : {
+              ...PREPARED,
+              descriptor: FAMILY_DESCRIPTOR,
+              ...(early.encrypted === true ? { e2eeServerIdentityKey: "pinned-key" } : {}),
+            },
+      ),
     );
     const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
       target: TARGET,
@@ -1488,6 +1498,42 @@ describe("environment shell cold start", () => {
         ),
     };
   });
+
+  it.effect.each([
+    { label: "an empty cache", emptyCache: true, origin: undefined, resumes: false },
+    { label: "old rows", emptyCache: false, origin: undefined, resumes: false },
+    {
+      label: "rows it can resume",
+      emptyCache: false,
+      origin: { ...RECENT_ORIGIN, ...FAMILY_FLAGS },
+      resumes: true,
+    },
+  ])("an encrypted connection reads the list over the socket with $label", (input) =>
+    Effect.gen(function* () {
+      const h = yield* makeColdStart(input.origin, {
+        serverResumes: true,
+        encrypted: true,
+        emptyCache: input.emptyCache,
+      });
+      yield* h.connect(FAMILY_CONFIG);
+      const first = yield* Queue.take(h.subscriptions);
+      // Without `httpSnapshotFallback` the server sends the snapshot itself.
+      expect(first.input).toEqual({
+        ...FAMILY_FLAGS,
+        requestCompletionMarker: true,
+        ...(input.resumes ? { afterSequence: CACHED_SEQUENCE } : {}),
+      });
+      yield* Queue.offerAll(first.events, [
+        { kind: "snapshot", snapshot: { ...v2ShellSnapshot, snapshotSequence: 99 } },
+        { kind: "synchronized" },
+      ]);
+      yield* h.liveAt(99);
+
+      yield* h.connect(FAMILY_CONFIG);
+      yield* Queue.take(h.subscriptions);
+      expect(yield* Ref.get(h.httpLoads)).toBe(0);
+    }),
+  );
 
   it.effect.each([
     { label: "a recent matching origin", origin: RECENT_ORIGIN, resumes: true },

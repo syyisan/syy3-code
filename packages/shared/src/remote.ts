@@ -177,11 +177,22 @@ export const setPairingTokenOnUrl = (url: URL, credential: string): URL => {
 };
 
 /** The server's pinned E2EE identity key carried beside the pairing token. */
-const getPairingServerKeyFromUrl = (url: URL): string | null => {
+export const getPairingServerKeyFromUrl = (url: URL): string | null => {
   const hashKey = readHashParams(url).get(PAIRING_SERVER_KEY_PARAM)?.trim() ?? "";
   if (hashKey.length > 0) return hashKey;
   const searchKey = url.searchParams.get(PAIRING_SERVER_KEY_PARAM)?.trim() ?? "";
   return searchKey.length > 0 ? searchKey : null;
+};
+
+export const stripPairingServerKeyFromUrl = (url: URL): URL => {
+  const next = new URL(url.toString());
+  const hashParams = readHashParams(next);
+  if (hashParams.has(PAIRING_SERVER_KEY_PARAM)) {
+    hashParams.delete(PAIRING_SERVER_KEY_PARAM);
+    next.hash = hashParams.toString();
+  }
+  next.searchParams.delete(PAIRING_SERVER_KEY_PARAM);
+  return next;
 };
 
 export const setPairingServerKeyOnUrl = (url: URL, serverKey: string): URL => {

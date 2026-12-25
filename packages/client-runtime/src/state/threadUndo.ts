@@ -1,6 +1,8 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import type { AsyncResult } from "effect/reactivity";
 
+import { toServerClock } from "../clock.ts";
 import { effectiveSnoozed, type ThreadSnoozeShell } from "./threadSettled.ts";
 
 // Shared across hook instances so sidebar, header and menu actions invalidate each other.
@@ -100,9 +102,13 @@ export function planThreadUndo(
 }
 
 /** True when a snooze restore failed because its prior wake time already elapsed. */
-export function isExpiredSnoozeRestoreFailure(error: unknown, snoozedUntil: string): boolean {
+export function isExpiredSnoozeRestoreFailure(
+  error: unknown,
+  snoozedUntil: string,
+  environmentId: EnvironmentId,
+): boolean {
   // @effect-diagnostics-next-line globalDate:off
-  if (Date.parse(snoozedUntil) <= Date.now()) return true;
+  if (Date.parse(snoozedUntil) <= toServerClock(environmentId, Date.now())) return true;
   const message =
     error instanceof Error
       ? error.message
@@ -140,14 +146,15 @@ export function restoresAfterDeviceCancel(
 export async function restoreSnooze<Result extends AsyncResult.AsyncResult<unknown, unknown>>(
   plan: ThreadUndoPlan,
   step: Extract<ThreadUndoStep, { readonly action: "snooze" }>,
+  environmentId: EnvironmentId,
   send: () => Promise<Result>,
 ): Promise<Result | "wake" | "skip"> {
   const expired = step === plan[0] ? "wake" : "skip";
   // @effect-diagnostics-next-line globalDate:off
-  if (Date.parse(step.snoozedUntil) <= Date.now()) return expired;
+  if (Date.parse(step.snoozedUntil) <= toServerClock(environmentId, Date.now())) return expired;
   const result = await send();
   return result._tag === "Failure" &&
-    isExpiredSnoozeRestoreFailure(Cause.squash(result.cause), step.snoozedUntil)
+    isExpiredSnoozeRestoreFailure(Cause.squash(result.cause), step.snoozedUntil, environmentId)
     ? expired
     : result;
 }

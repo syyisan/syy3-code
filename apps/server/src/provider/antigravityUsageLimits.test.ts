@@ -327,4 +327,68 @@ describe("makeAntigravityUsageProbe", () => {
       expect(result.unavailable?.message).toContain("expired");
     }).pipe(Effect.scoped, Effect.provide(TestFsLayer)),
   );
+
+  it.effect.each([
+    {
+      name: "a managed account whose CLI directs the user to their administrator",
+      stdout: JSON.stringify({
+        status: "SUCCESS",
+        command: {
+          name: "usage",
+          data: {
+            groups: [
+              {
+                name: "Gemini Models",
+                description: "Contact your administrator for usage details.",
+                buckets: [],
+              },
+              { name: "Third-Party Models", buckets: [] },
+            ],
+          },
+        },
+      }),
+      expected: { reason: "unsupported", message: expect.stringContaining("administrator") },
+      externalUsage: {
+        label: "Antigravity quota",
+        url: "https://docs.cloud.google.com/gemini-enterprise/client/team/admin/manage-antigravity",
+      },
+    },
+    {
+      name: "an unexplained empty quota response",
+      stdout: JSON.stringify({
+        status: "SUCCESS",
+        command: { name: "usage", data: { groups: [] } },
+      }),
+      expected: { reason: "probeFailed" },
+    },
+  ])("reports $name as unavailable", ({ stdout, expected, externalUsage }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profileDirectory = yield* fs.makeTempDirectoryScoped({
+        prefix: "t3-antigravity-usage-test-",
+      });
+      const acpDir = path.join(profileDirectory, "antigravity-acp");
+      yield* fs.makeDirectory(acpDir, { recursive: true });
+      yield* fs.writeFileString(path.join(acpDir, "antigravity-oauth-token"), "{}");
+
+      const { probe } = yield* makeAntigravityUsageProbe({
+        profileDirectory,
+        authMethod: "oauth-personal",
+        resolveExecutable: Effect.succeed({
+          executablePath: "/usr/local/bin/agy",
+          version: "1.5.23",
+        }),
+      }).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          makeMockSpawner(() => ({ stdout, exitCode: 0 })),
+        ),
+      );
+      const result = yield* probe;
+      expect(result.windows).toEqual([]);
+      expect(result.unavailable).toMatchObject(expected);
+      expect(result.externalUsage).toEqual(externalUsage);
+    }).pipe(Effect.scoped, Effect.provide(TestFsLayer)),
+  );
 });

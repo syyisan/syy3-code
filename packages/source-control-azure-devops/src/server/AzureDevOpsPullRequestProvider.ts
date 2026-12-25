@@ -36,7 +36,7 @@ import type {
   AzureDevOpsPullRequest,
   AzureDevOpsRepositoryLocation,
 } from "./azureDevOpsPullRequestJson.ts";
-import { definition } from "../shared/definition.ts";
+import { azureDevOpsProjectOfKey, definition } from "../shared/definition.ts";
 
 /** A file the blob batch missed pays for two Python startups. */
 const DIFF_FILE_CONCURRENCY = 4;
@@ -136,7 +136,12 @@ function azureDevOpsProviderFailure(
   if (error._tag === "AzureDevOpsCliUnavailableError") return { reason: "missing-tool" };
   if (error._tag === "AzureDevOpsCliAuthenticationError") return { reason: "unauthenticated" };
   if (error._tag === "AzureDevOpsCliRateLimitError") return { reason: "rate-limited" };
-  if (error._tag === "AzureDevOpsPullRequestNotFoundError") return { reason: "not-found" };
+  if (
+    error._tag === "AzureDevOpsPullRequestNotFoundError" ||
+    error._tag === "AzureDevOpsPullRequestRepositoryError"
+  ) {
+    return { reason: "not-found" };
+  }
   return { reason: "failed" };
 }
 
@@ -180,9 +185,57 @@ function toSummary(pullRequest: AzureDevOpsPullRequest): ProviderChangeRequestSu
   };
 }
 
-export const make = Effect.gen(function* () {
-  const cli = yield* AzureDevOpsPullRequestCli.AzureDevOpsPullRequestCli;
-  const diffSpawns = yield* Semaphore.make(MAX_DIFF_SPAWNS);
+interface PullRequestTarget {
+  readonly cwd: string;
+  readonly number: number;
+  readonly repository: string;
+}
+
+/**
+ * `az` finds a pull request by organization and number alone, so another repository's answers too.
+ * A checkout key names the project; without one only what `repository` says can be compared.
+ */
+function isInRepository(
+  location: AzureDevOpsRepositoryLocation,
+  repository: string,
+  canonicalKey: string | null,
+): boolean {
+  const project = location.project.toLowerCase();
+  const name = location.repository.toLowerCase();
+  const named = repository.toLowerCase().split("/");
+  if (named.at(-1) !== name) return false;
+  const expected =
+    canonicalKey === null ? named.at(-2) : azureDevOpsProjectOfKey(canonicalKey, name);
+  return expected === undefined || expected === project;
+}
+
+const makeCaches = () => ({
+  // PR locations are immutable; every pull request read records one so later reads can skip it.
+  locations: new Map<string, AzureDevOpsRepositoryLocation>(),
+  // A pushed iteration never changes, so neither do its commits nor its change list.
+  knownIterations: new Map<string, ReadonlyArray<AzureDevOpsIteration>>(),
+  iterationChanges: new Map<string, AzureDevOpsPullRequestCli.AzureDevOpsIterationChanges>(),
+  // Reads still running, so a location lookup joins one instead of spawning its own az process.
+  pendingLocations: new Map<
+    string,
+    Deferred.Deferred<
+      AzureDevOpsRepositoryLocation | null,
+      AzureDevOpsPullRequestCli.AzureDevOpsPullRequestCliError
+    >
+  >(),
+});
+type ProviderCaches = ReturnType<typeof makeCaches>;
+
+function makeProvider(
+  shared: {
+    readonly cli: AzureDevOpsPullRequestCli.AzureDevOpsPullRequestCli["Service"];
+    readonly diffSpawns: Semaphore.Semaphore;
+    readonly caches: ProviderCaches;
+  },
+  canonicalKey: string | null,
+): PullRequestProviderApi {
+  const { cli, diffSpawns } = shared;
+  const { locations, knownIterations, iterationChanges, pendingLocations } = shared.caches;
   const readItemContent = (input: Parameters<typeof cli.readItemContent>[0]) =>
     diffSpawns.withPermits(1)(cli.readItemContent(input));
   const readBlobs = (input: Parameters<typeof cli.readBlobs>[0]) =>
@@ -210,22 +263,7 @@ export const make = Effect.gen(function* () {
 
   const EMPTY_DIFF_SLICE: ProviderDiffSlice = { patch: "", truncated: false, nextCursor: null };
 
-  // PR locations are immutable; every pull request read records one so later reads can skip it.
-  const locations = new Map<string, AzureDevOpsRepositoryLocation>();
-  // A pushed iteration never changes, so neither do its commits nor its change list.
-  const knownIterations = new Map<string, ReadonlyArray<AzureDevOpsIteration>>();
-  const iterationChanges = new Map<string, AzureDevOpsPullRequestCli.AzureDevOpsIterationChanges>();
-
-  // Reads still running, so a location lookup joins one instead of spawning its own az process.
-  const pendingLocations = new Map<
-    string,
-    Deferred.Deferred<
-      AzureDevOpsRepositoryLocation | null,
-      AzureDevOpsPullRequestCli.AzureDevOpsPullRequestCliError
-    >
-  >();
-
-  const readPullRequest = (input: { readonly cwd: string; readonly number: number }) =>
+  const readAnyPullRequest = (input: { readonly cwd: string; readonly number: number }) =>
     Effect.suspend(() => {
       const key = `${input.cwd} ${input.number}`;
       const pending = Deferred.makeUnsafe<
@@ -252,52 +290,12 @@ export const make = Effect.gen(function* () {
       );
     });
 
-  const locationOf = (input: { readonly cwd: string; readonly number: number }) =>
-    Effect.suspend(() => {
-      const key = `${input.cwd} ${input.number}`;
-      const held = recall(locations, key);
-      if (held !== undefined) return Effect.succeed(held);
-      const ownRead = readPullRequest(input).pipe(
-        Effect.map((pullRequest) => pullRequest.location),
-      );
-      const pending = pendingLocations.get(key);
-      // A read that failed or was interrupted under another request is retried here.
-      return pending === undefined
-        ? ownRead
-        : Deferred.await(pending).pipe(Effect.catchCause(() => ownRead));
-    });
-
   const readPolicies = (input: { readonly cwd: string }, pullRequest: AzureDevOpsPullRequest) =>
     cli.readPolicies({
       cwd: input.cwd,
       number: pullRequest.number,
       isDraft: pullRequest.isDraft,
     });
-
-  /** A later slice names its iteration, which the list it was cut from already holds. */
-  const diffScope = Effect.fn("AzureDevOpsPullRequestProvider.diffScope")(function* (input: {
-    readonly cwd: string;
-    readonly number: number;
-    readonly iterationId?: number;
-  }) {
-    const location = yield* locationOf(input);
-    if (location === null) return null;
-    const key = `${input.cwd} ${input.number}`;
-    const held = recall(knownIterations, key);
-    if (
-      input.iterationId !== undefined &&
-      held?.some((iteration) => iteration.id === input.iterationId)
-    ) {
-      return { location, iterations: held };
-    }
-    const iterations = yield* cli.listIterations({
-      cwd: input.cwd,
-      location,
-      number: input.number,
-    });
-    remember(knownIterations, LOCATION_CACHE_CAPACITY, key, iterations);
-    return { location, iterations };
-  });
 
   const changesOf = (input: {
     readonly cwd: string;
@@ -374,12 +372,87 @@ export const make = Effect.gen(function* () {
         });
   };
 
+  const isOwn = (location: AzureDevOpsRepositoryLocation, input: PullRequestTarget) =>
+    isInRepository(location, input.repository, canonicalKey);
+  const foreign = (input: PullRequestTarget) =>
+    new AzureDevOpsPullRequestCli.AzureDevOpsPullRequestRepositoryError({
+      command: "az",
+      cwd: input.cwd,
+      number: input.number,
+    });
+
+  const readPullRequest = (input: PullRequestTarget) =>
+    readAnyPullRequest(input).pipe(
+      Effect.filterOrFail(
+        ({ location }) => location === null || isOwn(location, input),
+        () => foreign(input),
+      ),
+    );
+
+  const locationOf = (input: PullRequestTarget) =>
+    Effect.suspend(() => {
+      const key = `${input.cwd} ${input.number}`;
+      const held = recall(locations, key);
+      // A mismatch is read again: the checkout may have been pointed elsewhere since.
+      if (held !== undefined && isOwn(held, input)) return Effect.succeed(held);
+      const ownRead = readPullRequest(input).pipe(
+        Effect.map((pullRequest) => pullRequest.location),
+      );
+      const pending = pendingLocations.get(key);
+      // A read that failed or was interrupted under another request is retried here.
+      return pending === undefined
+        ? ownRead
+        : Deferred.await(pending).pipe(
+            Effect.catchCause(() => ownRead),
+            Effect.filterOrFail(
+              (location) => location === null || isOwn(location, input),
+              () => foreign(input),
+            ),
+          );
+    });
+
+  /** A write needs proof: a pull request that names no repository is refused as well. */
+  const proveOwn = (input: PullRequestTarget) =>
+    locationOf(input).pipe(
+      Effect.filterOrFail(
+        (location) => location !== null,
+        () => foreign(input),
+      ),
+    );
+
+  /** A later slice names its iteration, which the list it was cut from already holds. */
+  const diffScope = Effect.fn("AzureDevOpsPullRequestProvider.diffScope")(function* (input: {
+    readonly cwd: string;
+    readonly repository: string;
+    readonly number: number;
+    readonly iterationId?: number;
+  }) {
+    const location = yield* locationOf(input);
+    if (location === null) return null;
+    const key = `${input.cwd} ${input.number}`;
+    const held = recall(knownIterations, key);
+    if (
+      input.iterationId !== undefined &&
+      held?.some((iteration) => iteration.id === input.iterationId)
+    ) {
+      return { location, iterations: held };
+    }
+    const iterations = yield* cli.listIterations({
+      cwd: input.cwd,
+      location,
+      number: input.number,
+    });
+    remember(knownIterations, LOCATION_CACHE_CAPACITY, key, iterations);
+    return { location, iterations };
+  });
+
   const provider: PullRequestProviderApi = {
     kind: SourceControlProviderKind.make("azure-devops"),
     capabilities: CAPABILITIES,
     unavailableRequirement: UNAVAILABLE_REQUIREMENT,
     // The bare repository name repeats across an organization; the project path does not.
     repositoryKey: ({ canonicalKey }) => canonicalKey,
+    forRepositoryKey: (key) => makeProvider(shared, key),
 
     getViewer: (input) =>
       cli.getViewer({ cwd: input.cwd }).pipe(Effect.mapError(fail("getViewer"))),
@@ -552,6 +625,7 @@ export const make = Effect.gen(function* () {
         const cursor = parseAzureDevOpsDiffCursor(input.cursor);
         const scope = yield* diffScope({
           cwd: input.cwd,
+          repository: input.repository,
           number: input.number,
           ...(cursor === null ? {} : { iterationId: cursor.iterationId }),
         });
@@ -731,36 +805,40 @@ export const make = Effect.gen(function* () {
     ),
 
     runAction: (input) =>
-      cli
-        .runPullRequestAction({
-          cwd: input.cwd,
-          number: input.number,
-          action: input.action,
-          ...(input.mergeMethod === undefined ? {} : { mergeMethod: input.mergeMethod }),
-        })
-        .pipe(
-          Effect.mapError(fail("runAction")),
-          Effect.map(
-            (pullRequest) =>
-              pullRequest && {
-                ...toSummary(pullRequest),
-                autoMergeEnabled: pullRequest.autoMergeEnabled,
-                ...(pullRequest.autoMergeMethod === undefined
-                  ? {}
-                  : { autoMergeMethod: pullRequest.autoMergeMethod }),
-              },
-          ),
+      proveOwn(input).pipe(
+        Effect.andThen(
+          cli.runPullRequestAction({
+            cwd: input.cwd,
+            number: input.number,
+            action: input.action,
+            ...(input.mergeMethod === undefined ? {} : { mergeMethod: input.mergeMethod }),
+          }),
         ),
+        Effect.mapError(fail("runAction")),
+        Effect.map(
+          (pullRequest) =>
+            pullRequest && {
+              ...toSummary(pullRequest),
+              autoMergeEnabled: pullRequest.autoMergeEnabled,
+              ...(pullRequest.autoMergeMethod === undefined
+                ? {}
+                : { autoMergeMethod: pullRequest.autoMergeMethod }),
+            },
+        ),
+      ),
 
     updateChangeRequest: (input) =>
-      cli
-        .updatePullRequest({
-          cwd: input.cwd,
-          number: input.number,
-          title: input.title,
-          body: input.body,
-        })
-        .pipe(Effect.mapError(fail("updateChangeRequest"))),
+      proveOwn(input).pipe(
+        Effect.andThen(
+          cli.updatePullRequest({
+            cwd: input.cwd,
+            number: input.number,
+            title: input.title,
+            body: input.body,
+          }),
+        ),
+        Effect.mapError(fail("updateChangeRequest")),
+      ),
 
     listReviewerCandidates: () =>
       Effect.fail(
@@ -773,14 +851,17 @@ export const make = Effect.gen(function* () {
       ),
 
     setReviewerRequest: (input) =>
-      cli
-        .setPullRequestReviewers({
-          cwd: input.cwd,
-          number: input.number,
-          reviewers: input.reviewers.map((reviewer) => reviewer.id),
-          requested: input.requested,
-        })
-        .pipe(Effect.mapError(fail("setReviewerRequest"))),
+      proveOwn(input).pipe(
+        Effect.andThen(
+          cli.setPullRequestReviewers({
+            cwd: input.cwd,
+            number: input.number,
+            reviewers: input.reviewers.map((reviewer) => reviewer.id),
+            requested: input.requested,
+          }),
+        ),
+        Effect.mapError(fail("setReviewerRequest")),
+      ),
 
     comment: () => unsupported("comment"),
 
@@ -794,4 +875,10 @@ export const make = Effect.gen(function* () {
   };
 
   return provider;
+}
+
+export const make = Effect.gen(function* () {
+  const cli = yield* AzureDevOpsPullRequestCli.AzureDevOpsPullRequestCli;
+  const diffSpawns = yield* Semaphore.make(MAX_DIFF_SPAWNS);
+  return makeProvider({ cli, diffSpawns, caches: makeCaches() }, null);
 });

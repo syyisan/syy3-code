@@ -15,6 +15,8 @@ export class PrimaryConnectionTarget extends Schema.TaggedClass<PrimaryConnectio
     ...ConnectionTargetBase,
     httpBaseUrl: Schema.String,
     wsBaseUrl: Schema.String,
+    /** As on a bearer profile: the pinned key that makes the socket end-to-end encrypted. */
+    serverIdentityKey: Schema.optionalKey(Schema.String),
   },
 ) {}
 
@@ -96,6 +98,7 @@ export const ConnectionFailureCause = Schema.Literals([
   "tunnel_pending",
   "tunnel_not_enabled",
   "approval_pending",
+  "server_key_mismatch",
 ]);
 export type ConnectionFailureCause = typeof ConnectionFailureCause.Type;
 
@@ -109,6 +112,11 @@ const ConnectionFailureFields = {
   via: Schema.optionalKey(Schema.Literals(["relay", "direct"])),
   failureCause: Schema.optionalKey(ConnectionFailureCause),
   httpStatus: Schema.optionalKey(Schema.Number),
+  /**
+   * Where the encryption key saved for this host lives, on a failure the key can explain. A host
+   * that turned encryption off refuses the socket in a way that looks like an outage from here.
+   */
+  savedKey: Schema.optionalKey(Schema.Literals(["browser", "app"])),
 };
 
 export class ConnectionTransientError extends Schema.TaggedError<ConnectionTransientError>()(
@@ -185,6 +193,14 @@ export interface PreparedConnection {
    */
   readonly e2eeServerIdentityKey?: string;
 }
+
+/**
+ * Only the socket is encrypted, so a pinned connection reads conversation content there and
+ * reports a failure as one instead of retrying over HTTP.
+ */
+export const readsConversationOverSocketOnly = (
+  prepared: Pick<PreparedConnection, "e2eeServerIdentityKey">,
+): boolean => prepared.e2eeServerIdentityKey !== undefined;
 
 export type SupervisorConnectionPhase =
   | "available"

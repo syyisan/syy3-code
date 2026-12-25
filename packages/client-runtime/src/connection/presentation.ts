@@ -89,6 +89,9 @@ export function connectionSecurityBadge(input: {
     return { kind: "e2ee-app" };
   }
   const target = input.connectedTarget ?? input.entry.target;
+  if (target._tag === "PrimaryConnectionTarget" && target.serverIdentityKey !== undefined) {
+    return { kind: "e2ee-app" };
+  }
   switch (target._tag) {
     case "SshConnectionTarget":
       return { kind: "e2ee-transport" };

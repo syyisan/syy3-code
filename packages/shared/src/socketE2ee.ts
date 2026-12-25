@@ -367,6 +367,7 @@ interface E2eeSocketConfig {
   readonly environmentId: string;
   readonly identitySeed?: Uint8Array | undefined;
   readonly expectedServerIdentityKey?: Uint8Array | undefined;
+  readonly onIdentityMismatch?: (() => void) | undefined;
 }
 
 const handshakeError = (error: E2eeHandshakeError): Socket.SocketError =>
@@ -594,6 +595,8 @@ const makeE2eeSocket = Effect.fn("socketE2ee.makeSocket")(function* (
           : new Socket.SocketError({
               reason: new Socket.SocketReadError({ cause: failure }),
             });
+        // Before any reader or writer fails, so whoever sees the failure first knows the reason.
+        if (isIdentityMismatchError(failure)) config.onIdentityMismatch?.();
         yield* retireTicket(ticket);
         yield* Deferred.fail(ticket, socketError);
         return yield* socketError;
@@ -649,6 +652,7 @@ export const wrapClientSocketWithE2ee = Effect.fn("socketE2ee.wrapClientSocket")
   options: {
     readonly environmentId: string;
     readonly expectedServerIdentityKey: Uint8Array;
+    readonly onIdentityMismatch?: () => void;
   },
 ) {
   return yield* makeE2eeSocket(socket, {
@@ -656,6 +660,7 @@ export const wrapClientSocketWithE2ee = Effect.fn("socketE2ee.wrapClientSocket")
     aead: yield* Aead.Aead,
     environmentId: options.environmentId,
     expectedServerIdentityKey: options.expectedServerIdentityKey,
+    onIdentityMismatch: options.onIdentityMismatch,
   });
 });
 

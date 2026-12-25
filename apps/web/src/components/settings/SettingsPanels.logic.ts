@@ -20,7 +20,6 @@ import {
   resolveServerBackgroundActivitySettings,
 } from "@t3tools/shared/backgroundActivitySettings";
 import * as Duration from "effect/Duration";
-import * as Equal from "effect/Equal";
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
@@ -196,12 +195,6 @@ export function backgroundActivitySharedPolicySettings(
     baseProfile: profile,
     overrides: normalized.profile === "custom" ? normalized.overrides : {},
   };
-}
-
-export function hasChangedBackgroundActivitySettings(settings: ServerSettings): boolean {
-  const current = normalizeServerBackgroundActivitySettings(settings);
-  const defaults = normalizeServerBackgroundActivitySettings(DEFAULT_UNIFIED_SETTINGS);
-  return !Equal.equals(current, defaults);
 }
 
 export function buildProviderInstanceUpdatePatch(input: {

@@ -31,6 +31,7 @@ import type {
   PullRequestOmittedFileStat,
   PullRequestReaction,
   PullRequestReactionContent,
+  PostedReviewParts,
   PullRequestReviewCommentDraft,
   PullRequestReviewPosition,
   PullRequestConversationThread,
@@ -685,6 +686,8 @@ export class GitLabPullRequestCli extends Context.Service<
       readonly comments: ReadonlyArray<PullRequestReviewCommentDraft>;
       /** The head the caller reviewed; an approval refuses any other. */
       readonly expectedHeadSha?: string;
+      /** Called after each part that lands, with everything posted so far. */
+      readonly onPosted?: (posted: PostedReviewParts) => void;
     }) => Effect.Effect<void, GitLabPullRequestCliError>;
 
     readonly replyToDiscussion: (input: {
@@ -3170,7 +3173,7 @@ export const make = Effect.gen(function* () {
         );
         yield* Effect.forEach(
           input.comments,
-          (comment) =>
+          (comment, index) =>
             gitLabLineRange(patch, comment).pipe(
               Effect.flatMap((lineRange) =>
                 api({
@@ -3196,6 +3199,9 @@ export const make = Effect.gen(function* () {
                   }),
                 }),
               ),
+              Effect.tap(() =>
+                Effect.sync(() => input.onPosted?.({ comments: index + 1, body: false })),
+              ),
             ),
           { discard: true },
         );
@@ -3209,6 +3215,7 @@ export const make = Effect.gen(function* () {
           // @effect-diagnostics-next-line globalJsonInEffect:off
           stdin: JSON.stringify({ body: input.body }),
         });
+        input.onPosted?.({ comments: input.comments.length, body: true });
       }
       if (input.verdict === "approve") {
         yield* api({

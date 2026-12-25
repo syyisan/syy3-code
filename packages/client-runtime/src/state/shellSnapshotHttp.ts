@@ -12,7 +12,7 @@ import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
-  executeAuthenticatedEnvironmentHttpRequest,
+  executeConversationHttpRequest,
   withOrchestrationProtocolHeader,
 } from "./environmentHttpAuth.ts";
 import {
@@ -61,7 +61,7 @@ export const fetchEnvironmentShellSnapshot = Effect.fn(
       ...(input.eventLogId === undefined ? {} : { eventLogId: input.eventLogId }),
     },
   };
-  return yield* executeAuthenticatedEnvironmentHttpRequest({
+  return yield* executeConversationHttpRequest({
     ...input,
     group: "orchestration",
     method: "GET",

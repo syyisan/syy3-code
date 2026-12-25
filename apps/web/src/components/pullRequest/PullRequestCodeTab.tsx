@@ -490,6 +490,7 @@ function PullRequestCodeTab({
   environmentId,
   reference,
   detail,
+  shownHeadSha,
   selectedCommitOid,
   onSelectedCommitChange,
   pendingFinding,
@@ -508,6 +509,8 @@ function PullRequestCodeTab({
   environmentId: EnvironmentId;
   reference: PullRequestRef;
   detail: PullRequestDetailView;
+  /** The head the reader was last shown, which can be behind `detail`. */
+  shownHeadSha?: string | undefined;
   selectedCommitOid: string | null;
   onSelectedCommitChange: (oid: string | null) => void;
   pendingFinding?: string | null;
@@ -1512,6 +1515,7 @@ function PullRequestCodeTab({
                   : { startPosition: draft.startPosition }),
                 position: draft.position,
                 body,
+                headSha: shownHeadSha,
               });
               setDraft(null);
               setSelectedLines(null);

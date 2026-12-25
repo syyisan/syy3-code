@@ -1979,9 +1979,16 @@ export function PullRequestDetailPanel({
                     disabled={isInvalidating}
                     onClick={() => {
                       // The pin moves once the host read that reloads the diff has been asked for.
-                      void refetchFromHost().then(() =>
-                        setSeenHead({ key: seenHeadKey, sha: unseenHeadSha }),
-                      );
+                      void refetchFromHost().then((asked) => {
+                        if (asked) {
+                          setSeenHead({ key: seenHeadKey, sha: unseenHeadSha });
+                          return;
+                        }
+                        toastManager.add({
+                          type: "error",
+                          title: m(msg("Could not load the new commits")),
+                        });
+                      });
                     }}
                   >
                     {gt("Load new commits")}
@@ -2290,6 +2297,7 @@ export function PullRequestDetailPanel({
                       environmentId={environmentId}
                       reference={reference}
                       detail={detail}
+                      shownHeadSha={shownHeadSha}
                       selectedCommitOid={selectedCodeCommitOid}
                       onSelectedCommitChange={selectCodeCommit}
                       pendingFinding={handoff}

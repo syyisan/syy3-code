@@ -402,6 +402,8 @@ interface LiveSessionEntry {
   readonly mcpCredentialIdByThread: ReadonlyMap<ThreadId, string>;
   readonly supportsMultipleProviderThreads: boolean;
   readonly viewedIdlePolicy: ProviderAdapter.ViewedIdlePolicy | undefined;
+  /** The adapter that opened the runtime. The registry has another one after a settings change. */
+  readonly openedBy: ProviderAdapter.ProviderAdapterV2["Service"];
   readonly runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
   readonly exposedRuntime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
   readonly eventSubscribers: Ref.Ref<ReadonlyMap<number, SessionSubscriber>>;
@@ -3077,7 +3079,19 @@ export const layerWithOptions = (
               : yield* entry.runtime.hasPendingBackgroundWork.pipe(
                   Effect.catchCause(() => Effect.succeed(true)),
                 );
-          if (hasPendingWork || (yield* hasListeningAgentServerFor(entry.attachedThreadIds)))
+          // Finished work can still owe the agent a wake, which the check above no longer counts.
+          const owesWake =
+            entry.runtime.releaseOnNetworkChange === undefined
+              ? false
+              : yield* entry.runtime.releaseOnNetworkChange.pipe(
+                  Effect.map((mayRelease) => !mayRelease),
+                  Effect.catchCause(() => Effect.succeed(true)),
+                );
+          if (
+            hasPendingWork ||
+            owesWake ||
+            (yield* hasListeningAgentServerFor(entry.attachedThreadIds))
+          )
             return;
           // Checked under the request permit so a runless request mid-persist is not cancelled.
           const hasUnfinishedRecords = Effect.forEach(entry.attachedThreadIds, (threadId) =>
@@ -3111,6 +3125,20 @@ export const layerWithOptions = (
           }).pipe(logReleaseFailure(providerSessionId));
         },
       );
+
+      /** A rebuilt provider has new settings, such as its environment, that only a new session reads. */
+      const releaseForProviderSettings = Effect.fn(
+        "ProviderSessionManager.releaseForProviderSettings",
+      )(function* (entry: LiveSessionEntry, openScope: Scope.Scope) {
+        const adapter = yield* Effect.option(registry.get(entry.runtime.instanceId));
+        // Without an adapter, a rebuild is still running or failed, and a new session cannot open.
+        if (Option.isNone(adapter) || adapter.value === entry.openedBy) return;
+        if (entry.attachesInProgress > 0 || isOpenedElsewhere(entry, openScope)) return;
+        yield* releaseIfNothingLost(
+          entry,
+          "Provider settings changed; reopening the provider session.",
+        );
+      });
 
       /** An exclusive runtime configures MCP at open, so it reopens once nothing would be lost. */
       const releaseForMcpSetup = Effect.fn("ProviderSessionManager.releaseForMcpSetup")(function* (
@@ -4094,6 +4122,10 @@ export const layerWithOptions = (
               const live = (yield* Ref.get(sessions)).get(key);
               if (live !== undefined) yield* releaseForMcpSetup(live, input.threadId);
               let existing = (yield* Ref.get(sessions)).get(key);
+              if (existing !== undefined) {
+                yield* releaseForProviderSettings(existing, openScope);
+                existing = (yield* Ref.get(sessions)).get(key);
+              }
               if (existing?.runtime.programReplaced && (yield* existing.runtime.programReplaced)) {
                 // Read again: a turn or activity can have changed the entry during the file check.
                 const latest = (yield* Ref.get(sessions)).get(key);
@@ -4312,6 +4344,7 @@ export const layerWithOptions = (
                     : new Map([[input.threadId, mcpCredentialId]]),
                 supportsMultipleProviderThreads: shared,
                 viewedIdlePolicy,
+                openedBy: adapter,
                 runtime,
                 exposedRuntime,
                 eventSubscribers,

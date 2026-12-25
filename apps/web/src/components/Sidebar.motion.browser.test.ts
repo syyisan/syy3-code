@@ -41,6 +41,19 @@ describe("sidebar list motion", () => {
     expect(above.getBoundingClientRect().top).toBe(before);
   });
 
+  it("slides only the rows that pass near the visible part of the list", async () => {
+    await using screen = await render(null);
+    const { list, rows, motion } = createList(screen.container);
+    using _motion = { [Symbol.dispose]: () => motion.dispose() };
+
+    // The last row comes to the top, so all ten move; the view shows about three.
+    list.prepend(rows[9]!);
+    motion.update(true);
+    const sliding = rows.filter((row) => row.getAnimations().length > 0);
+
+    expect(sliding).toEqual([...rows.slice(0, 7), rows[9]]);
+  });
+
   it("keeps the release scroll position after a reorder at the bottom of the list", async () => {
     await using screen = await render(null);
     const { viewport, list, motion, scroll } = createList(screen.container);

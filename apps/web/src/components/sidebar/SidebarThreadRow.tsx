@@ -492,7 +492,7 @@ function SnoozeMenuButton(props: {
         <MenuItem
           onClick={async (event) => {
             event.stopPropagation();
-            const choice = await requestCustomSnooze();
+            const choice = await requestCustomSnooze(environmentId);
             if (choice) onSnooze(choice);
           }}
         >
@@ -835,6 +835,7 @@ type SidebarThreadRowProps = {
 // Mounted only while renaming, so each rename starts uncommitted.
 function ThreadRenameInput(props: {
   title: string;
+  savedTitle: string;
   onTitleChange: (title: string) => void;
   onCommit: () => void;
   onCancel: () => void;
@@ -862,7 +863,12 @@ function ThreadRenameInput(props: {
       dir="auto"
       aria-label={gt("Thread title")}
       onChange={(event) => props.onTitleChange(event.target.value)}
-      onFocus={(event) => event.currentTarget.select()}
+      onFocus={({ currentTarget }) => {
+        // Moving to another section remounts the row mid-edit; selecting then would let the next
+        // key replace what was typed.
+        if (props.title === props.savedTitle) currentTarget.select();
+        else currentTarget.setSelectionRange(props.title.length, props.title.length);
+      }}
       onKeyDown={handleKeyDown}
       onBlur={() => {
         if (!settledRef.current) props.onCommit();
@@ -1220,6 +1226,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
   const title = isRenaming ? (
     <ThreadRenameInput
       title={renamingTitle}
+      savedTitle={thread.title}
       onTitleChange={onRenameTitleChange}
       onCommit={() => onCommitRename(threadRef, renamingTitle)}
       onCancel={onCancelRename}

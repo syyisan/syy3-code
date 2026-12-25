@@ -1014,7 +1014,7 @@ export function TransportSecurityRows({
                     type: "warning",
                     title: gt("End-to-end encryption is off"),
                     description: gt(
-                      "Devices paired while it was on will not connect until you pair them again.",
+                      "Devices and browsers paired while it was on, including this one if it was, will not connect again until you pair them again. Create a new link now and open it on each of them.",
                     ),
                   });
                 }

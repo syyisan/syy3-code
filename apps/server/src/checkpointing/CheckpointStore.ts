@@ -9,6 +9,7 @@ import type { CheckpointStoreError } from "./Errors.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import type {
   VcsCaptureCheckpointInput,
+  VcsSubmoduleLeft,
   VcsCheckpointOps,
   VcsCheckpointRange,
 } from "../vcs/VcsDriver.ts";
@@ -37,6 +38,11 @@ export interface RestoreCheckpointInput {
   readonly fallbackToHead?: boolean;
   /** Folders below `cwd` the restore leaves as they are, as in a capture. */
   readonly excludePaths?: ReadonlyArray<string>;
+  /** Checkpoints that can bring back what the restore removes. Untracked files none has stay. */
+  readonly recoverableFrom?: ReadonlyArray<CheckpointRef>;
+  /** The checkpoint whose `.gitignore`s keep hiding the files that stay. */
+  readonly keepIgnoreRulesOf?: CheckpointRef;
+  readonly onSubmoduleLeft?: (left: VcsSubmoduleLeft) => void;
 }
 
 export interface DiffCheckpointsInput {

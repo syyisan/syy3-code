@@ -9,6 +9,7 @@ import {
 } from "./catalog.ts";
 import {
   BearerConnectionTarget,
+  PrimaryConnectionTarget,
   ConnectionTransientError,
   RelayConnectionTarget,
   type SupervisorConnectionState,
@@ -231,6 +232,21 @@ describe("connectionSecurityBadge", () => {
     ).toEqual({
       kind: "local",
     });
+  });
+
+  it.each([
+    [undefined, "unencrypted"],
+    ["pinned-key", "e2ee-app"],
+  ])("marks the page's own server with key %s as %s", (serverIdentityKey, kind) => {
+    const target = new PrimaryConnectionTarget({
+      environmentId: TARGET.environmentId,
+      label: TARGET.label,
+      httpBaseUrl: "http://192.168.1.20:3773",
+      wsBaseUrl: "ws://192.168.1.20:3773",
+      ...(serverIdentityKey === undefined ? {} : { serverIdentityKey }),
+    });
+    const entry = { target, profile: Option.none(), enabled: true };
+    expect(connectionSecurityBadge({ entry, connectedTarget: target })).toEqual({ kind });
   });
 
   it("marks tailnet origins as end-to-end-encrypted transports", () => {
