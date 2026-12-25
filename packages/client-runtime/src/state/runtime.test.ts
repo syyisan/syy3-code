@@ -1638,7 +1638,8 @@ describe("environment query lifecycle", () => {
       yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
       const links = ["one", "two", "deleted"].map((id) => threadLinkMetadata(target(id)));
       const row = threadTitles(target("one"));
-      for (const atom of [...links, row]) registry.mount(atom);
+      for (const link of links) registry.mount(link);
+      registry.mount(row);
 
       expect(
         yield* Effect.forEach(links, (atom) => readEnvironmentQuery(registry, atom), {
