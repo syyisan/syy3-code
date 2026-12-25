@@ -398,10 +398,17 @@ export const make = Effect.gen(function* () {
     );
     // Windows paths can differ in letter case and still name one folder.
     const isSame = (one: string, other: string) => path.relative(one, other) === "";
-    // Compared by what a symlink points at, so an alias cannot pass for another folder.
+    const isKnown = (folderPath: string) =>
+      known.some(
+        (entry) => entry.discovered !== true && isSame(path.resolve(entry.path), folderPath),
+      );
+    // A folder being added is compared by what a symlink points at, so an alias cannot pass for
+    // another folder. Those already tracked are compared as written: refusing an old alias would
+    // block every other change to the list, its own removal included.
     const realRoot = yield* realPath(workspaceRoot);
     const normalized: Array<ProjectTrackedFolder> = [];
-    const seen: Array<string> = [];
+    const seen: Array<{ readonly path: string; readonly real: string; readonly added: boolean }> =
+      [];
     // The server finds the repositories inside the project folder itself; callers add the rest.
     for (const folder of folders.filter((entry) => entry.discovered !== true)) {
       if (!path.isAbsolute(folder.path)) {
@@ -409,17 +416,27 @@ export const make = Effect.gen(function* () {
       }
       const folderPath = path.resolve(folder.path);
       const real = yield* realPath(folderPath);
-      if (isWithinRoot(path, workspaceRoot, folderPath) || isWithinRoot(path, realRoot, real)) {
+      const added = !isKnown(folderPath);
+      if (
+        isWithinRoot(path, workspaceRoot, folderPath) ||
+        (added && isWithinRoot(path, realRoot, real))
+      ) {
         return yield* invalid(
           isSame(folderPath, workspaceRoot) || isSame(real, realRoot)
             ? "The project's own folder is always part of it; track other folders."
             : `Tracked folder '${folderPath}' contains the project's own folder.`,
         );
       }
-      if (seen.some((existing) => isSame(existing, real))) {
+      if (
+        seen.some(
+          (existing) =>
+            isSame(existing.path, folderPath) ||
+            ((added || existing.added) && isSame(existing.real, real)),
+        )
+      ) {
         return yield* invalid(`Tracked folder '${folderPath}' is listed twice.`);
       }
-      seen.push(real);
+      seen.push({ path: folderPath, real, added });
       normalized.push({ path: folderPath, name: folder.name });
     }
     if (normalized.length > PROJECT_TRACKED_FOLDERS_MAX) {

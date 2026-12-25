@@ -291,6 +291,66 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );
 
+it.effect.skipIf(!symlinksSupported)(
+  "changes a project that already tracks folders under two names each",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sql = yield* SqlClient.SqlClient;
+      const work = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const at = (name: string) => path.join(work, name);
+      const folder = (name: string) => ({ path: at(name), name });
+      for (const name of ["app/web", "api", "docs", "new", "moved"])
+        yield* fs.makeDirectory(at(name), { recursive: true });
+      yield* fs.symlink(at("api"), at("api-link"));
+      yield* fs.symlink(at("docs"), at("docs-link"));
+      // Leads to the folder that holds the project.
+      yield* fs.symlink(at("app"), at("app-link"));
+      yield* fs.symlink(at("new"), at("new-link"));
+      const service = yield* ProjectService.make;
+      const projectId = ProjectId.make("project:old-aliases");
+      yield* service.create({
+        commandId: CommandId.make("command:old-aliases"),
+        projectId,
+        title: "Aliases",
+        workspaceRoot: at("app/web"),
+      });
+      const names = ["api", "api-link", "docs", "docs-link", "app-link"];
+      // Saved before links were followed.
+      yield* sql`UPDATE projection_projects
+        SET tracked_folders_json = ${JSON.stringify(names.map(folder))}
+        WHERE project_id = ${projectId}`;
+      let updates = 0;
+      const update = (change: Partial<ProjectService.ProjectUpdateInput>) =>
+        service
+          .update({
+            commandId: CommandId.make(`command:old-aliases:${++updates}`),
+            projectId,
+            ...change,
+          })
+          .pipe(Effect.map(({ trackedFolders }) => trackedFolders?.map(({ name }) => name)));
+
+      assert.deepEqual(yield* update({ trackFolders: [folder("new")] }), [...names, "new"]);
+      for (const alias of ["api", "new"]) {
+        const refused = yield* update({
+          trackFolders: [{ path: at(`${alias}-link`), name: "again" }],
+          untrackFolders: [at(`${alias}-link`)],
+        }).pipe(Effect.result);
+        // Untracking and tracking one path again is not a new folder.
+        assert.equal(refused._tag, alias === "api" ? "Success" : "Failure");
+      }
+      yield* update({ workspaceRoot: at("moved") });
+      assert.deepEqual(yield* update({ untrackFolders: [at("docs-link")] }), [
+        "api",
+        "docs",
+        "app-link",
+        "new",
+        "again",
+      ]);
+    }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
 it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "compares a tracked folder that leads onto another share without opening it",
   () =>
