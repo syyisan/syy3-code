@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
 import * as Cause from "effect/Cause";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -22,6 +23,7 @@ import {
   wrapClientSocketWithE2ee,
   wrapServerSocketWithE2ee,
 } from "./socketE2ee.ts";
+import { joinSocketFrameParts, splitLargeSocketFrames } from "./socketFrameParts.ts";
 
 const ENVIRONMENT_ID = "env-e2ee-test";
 
@@ -593,6 +595,198 @@ describe("socketE2ee", () => {
       assert.equal(hellos.length, 2);
       assert.notDeepEqual(Array.from(hellos[0]!), Array.from(hellos[1]!));
     }).pipe(Effect.provide(layerE2eeCrypto)),
+  );
+});
+
+/** A handshaken pair. `onServerWrite` runs before each batch the server hands to its socket. */
+const connectPair = Effect.fn("test.connectPair")(function* (options?: {
+  readonly onServerWrite?: (
+    frames: ReadonlyArray<Frame>,
+  ) => Effect.Effect<void, Socket.SocketError>;
+}) {
+  const pair = yield* makeSocketPair;
+  const identity = yield* generateIdentityKeypair();
+  let connected = false;
+  const before = (frames: ReadonlyArray<Frame>) =>
+    Effect.suspend(() =>
+      connected ? (options?.onServerWrite?.(frames) ?? Effect.void) : Effect.void,
+    );
+  const server = yield* wrapServerSocketWithE2ee(
+    Socket.make({
+      reader: pair.server.reader,
+      writer: Effect.map(pair.server.writer, (writer) => ({
+        write: (chunk) => Effect.andThen(before([chunk as Frame]), writer.write(chunk)),
+        writeAll: (chunks) => Effect.andThen(before(chunks), writer.writeAll(chunks)),
+      })),
+    }),
+    { environmentId: ENVIRONMENT_ID, identitySeed: identity.seed },
+  );
+  const client = yield* wrapClientSocketWithE2ee(pair.client, {
+    environmentId: ENVIRONMENT_ID,
+    expectedServerIdentityKey: identity.publicKey,
+  });
+  const serverScope = yield* Scope.fork(yield* Effect.scope);
+  const serverReader = yield* Effect.forkScoped(Scope.provide(server.reader, serverScope), {
+    startImmediately: true,
+  });
+  const clientReader = yield* joinSocketFrameParts(client).reader;
+  const reader = yield* Fiber.join(serverReader);
+  connected = true;
+  return {
+    serverReader: reader,
+    serverScope,
+    serverWriter: yield* splitLargeSocketFrames(server).writer,
+    clientReader,
+    clientWriter: yield* client.writer,
+    clientToServer: pair.clientToServer,
+    serverToClient: pair.serverToClient,
+  };
+});
+
+type ConnectedPair = Effect.Success<ReturnType<typeof connectPair>>;
+
+/** Reads whole messages, without the stand-ins for held-back parts, until `last` arrives. */
+const messagesUntil = Effect.fn("test.messagesUntil")(function* (
+  reader: Socket.Reader,
+  last: string,
+) {
+  const messages: Array<string> = [];
+  while (messages.at(-1) !== last) {
+    for (const frame of yield* reader.pull) {
+      if (frame !== '{"_tag":"Pong"}') messages.push(String(frame));
+    }
+  }
+  return messages;
+});
+
+describe("socketE2ee writes", () => {
+  const large = (letter: string) => JSON.stringify(letter.repeat(3 * 1024 * 1024));
+
+  it.live("keeps the parts of a large message together while another write waits", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const proceed = yield* Deferred.make<void>();
+      const pair = yield* connectPair({
+        onServerWrite: () =>
+          Effect.andThen(Deferred.succeed(started, undefined), Deferred.await(proceed)),
+      });
+      const message = large("a");
+      const first = yield* Effect.forkScoped(pair.serverWriter.write(message), {
+        startImmediately: true,
+      });
+      yield* Deferred.await(started);
+      const second = yield* Effect.forkScoped(pair.serverWriter.write("small"), {
+        startImmediately: true,
+      });
+      yield* Deferred.succeed(proceed, undefined);
+      yield* Effect.andThen(Fiber.join(first), Fiber.join(second));
+      yield* pair.serverWriter.write("last");
+      const received = yield* messagesUntil(pair.clientReader, "last");
+      assert.deepEqual(
+        received.map((frame) => frame.length),
+        [message.length, 5, 4],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerE2eeCrypto)),
+  );
+
+  it.live("sends all of a message whose writer is interrupted partway", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const proceed = yield* Deferred.make<void>();
+      const pair = yield* connectPair({
+        onServerWrite: () =>
+          Effect.andThen(Deferred.succeed(started, undefined), Deferred.await(proceed)),
+      });
+      const message = large("a");
+      const write = yield* Effect.forkScoped(pair.serverWriter.write(message), {
+        startImmediately: true,
+      });
+      yield* Deferred.await(started);
+      const interrupt = yield* Effect.forkScoped(Fiber.interrupt(write), {
+        startImmediately: true,
+      });
+      yield* Deferred.succeed(proceed, undefined);
+      yield* Fiber.join(interrupt);
+      yield* pair.serverWriter.write("last");
+      const received = yield* messagesUntil(pair.clientReader, "last");
+      assert.isTrue(received.length === 2 && received[0] === message);
+    }).pipe(Effect.scoped, Effect.provide(layerE2eeCrypto)),
+  );
+
+  it.live("sends nothing for a write interrupted while another one is sending", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const proceed = yield* Deferred.make<void>();
+      const pair = yield* connectPair({
+        onServerWrite: () =>
+          Effect.andThen(Deferred.succeed(started, undefined), Deferred.await(proceed)),
+      });
+      const first = yield* Effect.forkScoped(pair.serverWriter.write("first"), {
+        startImmediately: true,
+      });
+      yield* Deferred.await(started);
+      const waiting = yield* Effect.forkScoped(pair.serverWriter.write("canceled"), {
+        startImmediately: true,
+      });
+      yield* Fiber.interrupt(waiting);
+      yield* Deferred.succeed(proceed, undefined);
+      yield* Fiber.join(first);
+      yield* pair.serverWriter.write("last");
+      assert.deepEqual(yield* messagesUntil(pair.clientReader, "last"), ["first", "last"]);
+    }).pipe(Effect.scoped, Effect.provide(layerE2eeCrypto)),
+  );
+
+  it.live("ends the connection when the socket refuses a write", () =>
+    Effect.gen(function* () {
+      const refused = new Socket.SocketError({
+        reason: new Socket.SocketWriteError({ cause: "refused" }),
+      });
+      let writes = 0;
+      const pair = yield* connectPair({
+        onServerWrite: () =>
+          Effect.suspend(() => (++writes === 1 ? Effect.fail(refused) : Effect.void)),
+      });
+      const pull = yield* Effect.forkScoped(Effect.exit(pair.serverReader.pull), {
+        startImmediately: true,
+      });
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(pair.serverWriter.write("lost"))));
+      assert.isTrue(Exit.isFailure(yield* Fiber.join(pull)));
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(pair.serverWriter.write("after"))));
+      assert.equal(writes, 1);
+      assert.deepEqual(yield* Queue.clear(pair.serverToClient), []);
+    }).pipe(Effect.scoped, Effect.provide(layerE2eeCrypto)),
+  );
+
+  const endings: ReadonlyArray<
+    readonly [string, (pair: ConnectedPair) => Effect.Effect<unknown, Socket.SocketError>]
+  > = [
+    ["its scope closes", (pair) => Scope.close(pair.serverScope, Exit.void)],
+    [
+      "its reader fails",
+      (pair) =>
+        Effect.andThen(
+          Queue.offer(pair.clientToServer, "plaintext"),
+          Effect.exit(pair.serverReader.pull),
+        ),
+    ],
+  ];
+  it.live.each(endings)("a write the socket never finishes stops when %s", ([, end]) =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const pair = yield* connectPair({
+        onServerWrite: () => Effect.andThen(Deferred.succeed(started, undefined), Effect.never),
+      });
+      const stuck = yield* Effect.forkScoped(pair.serverWriter.write("stuck"), {
+        startImmediately: true,
+      });
+      yield* Deferred.await(started);
+      const waiting = yield* Effect.forkScoped(pair.serverWriter.write("waiting"), {
+        startImmediately: true,
+      });
+      yield* end(pair);
+      assert.isTrue(Exit.isFailure(yield* Fiber.await(stuck)));
+      assert.isTrue(Exit.isFailure(yield* Fiber.await(waiting)));
+    }).pipe(Effect.scoped, Effect.provide(layerE2eeCrypto)),
   );
 });
 
