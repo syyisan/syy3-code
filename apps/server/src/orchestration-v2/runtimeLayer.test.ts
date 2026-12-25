@@ -15937,6 +15937,61 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent threads", (it) => 
     }).pipe(Effect.provide(layerWorkflowAgentThreads)),
   );
 
+  it.effect("a step whose thread was deleted was stopped, not cut short", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const agents = yield* WorkflowAgents;
+      const projectId = ProjectId.make("workflow-deleted-thread");
+      const threadId = ThreadId.make("workflow-deleted-thread");
+      yield* projects.create({
+        commandId: CommandId.make(`${threadId}:project`),
+        projectId,
+        title: "Workflow deleted thread",
+        workspaceRoot: "/tmp/workflow-deleted-thread",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:thread`),
+        threadId,
+        projectId,
+        title: "Workflow deleted thread",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const turn = yield* agents.start({
+        key: "deleted/work/0",
+        origin: { runId: "deleted", workflow: "deleted", step: "work" },
+        title: "deleted: work",
+        prompt: "Work.",
+        outputSchema: undefined,
+        model: undefined,
+        project: undefined,
+        environment: undefined,
+        thread: threadId,
+      });
+      const watched = yield* agents.result(turn).pipe(Effect.forkChild({ startImmediately: true }));
+      yield* orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make(`${threadId}:delete`),
+        threadId,
+      });
+      const gone = {
+        ending: "stopped",
+        detail: `Thread ${threadId} no longer exists.`,
+        reply: "",
+      } as const;
+      assert.equal((yield* Fiber.join(watched)).ending, "stopped");
+      // A run that resumes later asks for the turn again.
+      assert.deepEqual(yield* agents.result(turn), gone);
+    }).pipe(Effect.provide(layerWorkflowAgentThreads)),
+  );
+
   it.effect("a stop finds a turn its thread does not have already over", () =>
     Effect.gen(function* () {
       const projects = yield* ProjectService.ProjectService;

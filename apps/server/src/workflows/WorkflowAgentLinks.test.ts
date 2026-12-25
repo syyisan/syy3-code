@@ -408,6 +408,28 @@ it.effect("a turn someone stopped there is stopped, and a refused link fails at 
   }),
 );
 
+it.effect("a thread deleted there was stopped, at any point of the wait", () =>
+  Effect.gen(function* () {
+    const missing = new OrchestratorMcpFailure({ code: "thread_not_found", message: "not found" });
+    for (const answers of [
+      { t3_thread_wait: [missing] },
+      { t3_thread_wait: [{ ...waited, timedOut: false }], t3_thread_read: [missing] },
+    ]) {
+      const result = yield* Effect.provide(
+        Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+          links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b"),
+        ),
+        peer(answers).layer,
+      );
+      assert.deepStrictEqual(result, {
+        ending: "stopped",
+        detail: "Thread thread-1 no longer exists in environment env-b.",
+        reply: "",
+      });
+    }
+  }),
+);
+
 it.effect("a turn that failed there reports the turn's error, not only its status", () =>
   Effect.gen(function* () {
     const failure = {

@@ -27,6 +27,7 @@ import {
   type AgentTurn,
   isProjectPath,
   launchOnContinue,
+  threadGone,
   WorkflowAgentError,
   type WorkflowAgents,
 } from "./WorkflowAgents.ts";
@@ -84,7 +85,11 @@ export const make = Effect.gen(function* () {
     callPeer(environment, tool, success, args).pipe(
       Effect.retry(retried),
       Effect.mapError(
-        (error) => new WorkflowAgentError({ reason: refused(environment, tool, error) }),
+        (error) =>
+          new WorkflowAgentError({
+            reason: refused(environment, tool, error),
+            threadGone: error.code === "thread_not_found",
+          }),
       ),
     );
 
@@ -252,94 +257,113 @@ export const make = Effect.gen(function* () {
     return { threadId: launched.threadId, turnId: launched.runId, environment };
   });
 
-  const result = Effect.fn("WorkflowAgentLinks.result")(function* (
-    turn: AgentTurn,
-    environment: string,
-    options?: { readonly quiet?: Duration.Duration | undefined },
-  ): Effect.fn.Return<AgentResult, WorkflowAgentError> {
-    const ended = new Set(["completed", "failed", "interrupted", "cancelled", "rolled_back"]);
-    /** The result a later turn submits, or nothing once the thread has been quiet. */
-    const owed = Effect.fn("WorkflowAgentLinks.owed")(function* (
-      turnId: string,
-      quiet: Duration.Duration,
-    ) {
-      let left = Duration.toMillis(quiet);
-      // The newest turn already seen to end without the result, so quiet is not restarted by it.
-      let counted = turnId;
+  const result = Effect.fn("WorkflowAgentLinks.result")(
+    function* (
+      turn: AgentTurn,
+      environment: string,
+      options?: { readonly quiet?: Duration.Duration | undefined },
+    ): Effect.fn.Return<AgentResult, WorkflowAgentError> {
+      const ended = new Set(["completed", "failed", "interrupted", "cancelled", "rolled_back"]);
+      /** The result a later turn submits, or nothing once the thread has been quiet. */
+      const owed = Effect.fn("WorkflowAgentLinks.owed")(function* (
+        turnId: string,
+        quiet: Duration.Duration,
+      ) {
+        let left = Duration.toMillis(quiet);
+        // The newest turn already seen to end without the result, so quiet is not restarted by it.
+        let counted = turnId;
+        while (true) {
+          const piece = Math.min(left, Duration.toMillis(WAIT_PIECE));
+          const waited = yield* call(
+            environment,
+            "t3_thread_wait",
+            OrchestratorMcpThreadWaitResult,
+            {
+              threadId: turn.threadId,
+              runId: turnId,
+              untilOutput: true,
+              timeoutMs: piece,
+            },
+          );
+          if (waited.output !== undefined) return Option.some(waited.output);
+          // An environment that does not know `untilOutput` answers at once: nothing to wait on.
+          if (!waited.timedOut) return Option.none<Schema.Json>();
+          left -= piece;
+          if (left > 0) continue;
+          const read = yield* call(environment, "t3_thread_read", OrchestratorMcpThreadReadResult, {
+            threadId: turn.threadId,
+            limit: 1,
+            runLimit: 1,
+          });
+          const latest = read.recentRuns[0];
+          if (latest === undefined || latest.runId === counted) return Option.none<Schema.Json>();
+          // Quiet is counted from the thread's last turn: one under way, or one not yet counted.
+          if (ended.has(latest.status)) counted = latest.runId;
+          left = Duration.toMillis(quiet);
+        }
+      });
       while (true) {
-        const piece = Math.min(left, Duration.toMillis(WAIT_PIECE));
         const waited = yield* call(environment, "t3_thread_wait", OrchestratorMcpThreadWaitResult, {
           threadId: turn.threadId,
-          runId: turnId,
-          untilOutput: true,
-          timeoutMs: piece,
+          runId: turn.turnId,
+          timeoutMs: Duration.toMillis(WAIT_PIECE),
         });
-        if (waited.output !== undefined) return Option.some(waited.output);
-        // An environment that does not know `untilOutput` answers at once: nothing to wait on.
-        if (!waited.timedOut) return Option.none<Schema.Json>();
-        left -= piece;
-        if (left > 0) continue;
+        if (waited.timedOut) continue;
+        // The wait follows restart continuations, so the run it names may be a later one.
+        const turnId = waited.runId ?? turn.turnId;
+        // The newest activity carries a turn's error, so a failed turn needs no second read.
         const read = yield* call(environment, "t3_thread_read", OrchestratorMcpThreadReadResult, {
           threadId: turn.threadId,
-          limit: 1,
-          runLimit: 1,
+          view: "activity",
+          limit: 10,
+          runLimit: 50,
         });
-        const latest = read.recentRuns[0];
-        if (latest === undefined || latest.runId === counted) return Option.none<Schema.Json>();
-        // Quiet is counted from the thread's last turn: one under way, or one not yet counted.
-        if (ended.has(latest.status)) counted = latest.runId;
-        left = Duration.toMillis(quiet);
+        // The read lists only the newest runs; an older turn's status is the one the wait gave.
+        const status = read.recentRuns.find((run) => run.runId === turnId)?.status ?? waited.status;
+        if (status === "completed") {
+          const output =
+            waited.output !== undefined || options?.quiet === undefined
+              ? Option.fromUndefinedOr(waited.output)
+              : yield* owed(turnId, options.quiet);
+          return {
+            ending: "completed",
+            detail: "",
+            reply: yield* reply({ ...turn, turnId }, environment),
+            ...(Option.isNone(output) ? {} : { output: output.value }),
+          };
+        }
+        if (
+          status === "failed" ||
+          status === "interrupted" ||
+          status === "cancelled" ||
+          status === "rolled_back"
+        ) {
+          const error = read.items.findLast(
+            (item) => item.type === "error" && item.runId === turnId,
+          )?.text;
+          return {
+            ending: status === "failed" ? "failed" : "stopped",
+            detail: error ? `${status}: ${error}` : status,
+            reply: "",
+          };
+        }
+        // The wait answered for a turn that has not ended. Asking again at once would spin.
+        yield* Effect.sleep("5 seconds");
       }
-    });
-    while (true) {
-      const waited = yield* call(environment, "t3_thread_wait", OrchestratorMcpThreadWaitResult, {
-        threadId: turn.threadId,
-        runId: turn.turnId,
-        timeoutMs: Duration.toMillis(WAIT_PIECE),
-      });
-      if (waited.timedOut) continue;
-      // The wait follows restart continuations, so the run it names may be a later one.
-      const turnId = waited.runId ?? turn.turnId;
-      // The newest activity carries a turn's error, so a failed turn needs no second read.
-      const read = yield* call(environment, "t3_thread_read", OrchestratorMcpThreadReadResult, {
-        threadId: turn.threadId,
-        view: "activity",
-        limit: 10,
-        runLimit: 50,
-      });
-      // The read lists only the newest runs; an older turn's status is the one the wait gave.
-      const status = read.recentRuns.find((run) => run.runId === turnId)?.status ?? waited.status;
-      if (status === "completed") {
-        const output =
-          waited.output !== undefined || options?.quiet === undefined
-            ? Option.fromUndefinedOr(waited.output)
-            : yield* owed(turnId, options.quiet);
-        return {
-          ending: "completed",
-          detail: "",
-          reply: yield* reply({ ...turn, turnId }, environment),
-          ...(Option.isNone(output) ? {} : { output: output.value }),
-        };
-      }
-      if (
-        status === "failed" ||
-        status === "interrupted" ||
-        status === "cancelled" ||
-        status === "rolled_back"
-      ) {
-        const error = read.items.findLast(
-          (item) => item.type === "error" && item.runId === turnId,
-        )?.text;
-        return {
-          ending: status === "failed" ? "failed" : "stopped",
-          detail: error ? `${status}: ${error}` : status,
-          reply: "",
-        };
-      }
-      // The wait answered for a turn that has not ended. Asking again at once would spin.
-      yield* Effect.sleep("5 seconds");
-    }
-  });
+    },
+    (effect, turn, environment) =>
+      effect.pipe(
+        Effect.catch((error) =>
+          error.threadGone === true
+            ? Effect.succeed(
+                threadGone(
+                  `Thread ${turn.threadId} no longer exists in environment ${environment}.`,
+                ),
+              )
+            : Effect.fail(error),
+        ),
+      ),
+  );
 
   const interrupt = (
     threadId: string,
