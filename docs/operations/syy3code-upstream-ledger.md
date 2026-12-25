@@ -265,6 +265,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#841 PR と issue の読み取り（5 件）](upstream-ledger/syy3-841-pr-reads.md)
 - [#841 来た元のスレッドを 1 回で開く（`62957`）](upstream-ledger/syy3-841-62957.md)
 - [#841 Antigravity の裏のコマンド（案 1: 30 分を過ぎたコマンド）](upstream-ledger/syy3-841-antigravity-bg.md)
+- [#841 起動の速さ、処理の詰まり、利用枠の棒](upstream-ledger/syy3-841-startup.md)
 - [#841 入れていないもの（issue のコメントから写した分）](upstream-ledger/syy3-841-pending.md)
 - [取り込み issue の棚卸し（2026-12-25）](upstream-ledger/syy3-audit-1225.md)
 - [#852 長い会話の履歴をページで読む](upstream-ledger/syy3-852.md)

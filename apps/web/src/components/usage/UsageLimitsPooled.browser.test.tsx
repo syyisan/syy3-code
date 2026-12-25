@@ -285,3 +285,74 @@ it.each([
     second: await popoverBadge(/100% left/, "100%"),
   }).toEqual({ default: defaultBadge, second: secondBadge });
 });
+
+describe("UsageLimitsPooled pace marks", () => {
+  function textRects(root: Element) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const rects: Array<DOMRect> = [];
+    while (walker.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(walker.currentNode);
+      const rect = range.getBoundingClientRect();
+      if (rect.width > 0) rects.push(rect);
+    }
+    return rects;
+  }
+  const overlaps = (a: DOMRect, b: DOMRect) =>
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+
+  it.each(
+    (["ltr", "rtl"] as const).flatMap((dir) =>
+      [320, 900].flatMap((width) => [1, 2].map((accounts) => ({ dir, width, accounts }))),
+    ),
+  )(
+    "stay clear of the bar text ($dir, $width px, $accounts accounts)",
+    async ({ dir, width, accounts }) => {
+      const container = document.createElement("div");
+      container.dir = dir;
+      container.style.width = `${width}px`;
+      container.className = "bg-background p-3";
+      document.body.append(container);
+      const hours = (count: number) => new Date(badgeNow + count * 3_600_000).toISOString();
+
+      // Sweep the week so the mark crosses every position the text can take.
+      for (const left of [8, 40, 80, 88, 130, 160]) {
+        const providers = Array.from({ length: accounts }, (_, index) =>
+          claude(`claudeAgent${index || ""}`, 30 + index * 20, hours(left)),
+        );
+        await using screen = await render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <UsageLimitsPooled
+              now={badgeNow}
+              presentations={
+                new Map([
+                  [
+                    EnvironmentId.make("primary"),
+                    { entry: { target: { label: "Local" } }, serverConfig: { providers } },
+                  ],
+                ])
+              }
+            />
+          </RegistryContext.Provider>,
+          { container },
+        );
+        const bars = screen.getByRole("button", { name: /of the window left/ });
+        await expect.element(bars.first()).toBeVisible();
+        expect(bars.elements()).toHaveLength(accounts);
+        for (const bar of bars.elements()) {
+          const marks = Array.from(bar.querySelectorAll('[class*="forced-colors:outline"]'), (el) =>
+            el.getBoundingClientRect(),
+          ).filter((rect) => rect.width > 0);
+          expect(marks.length).toBeGreaterThan(0);
+          const texts = textRects(bar);
+          expect(texts.length).toBeGreaterThan(0);
+          for (const mark of marks) {
+            expect(texts.filter((text) => overlaps(mark, text))).toEqual([]);
+          }
+        }
+        document.body.append(container);
+      }
+      container.remove();
+    },
+  );
+});
