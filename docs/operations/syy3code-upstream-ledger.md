@@ -306,6 +306,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1050 使用量の集計と上限の表示](upstream-ledger/syy3-1050.md)
 - [#1052 アイコン探しと、テーマ・キー割り当ての監視](upstream-ledger/syy3-1052.md)
 - [#1031 多くのスレッドを消した後の片付けで、待ち行列を毎回全部読み直さない（`65508`）](upstream-ledger/1031.md)
+- [#1065 設定とショートカットの保存と表示を直す](upstream-ledger/syy3-1065.md)
 
 ## 台帳の書き方
 
