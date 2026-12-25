@@ -2527,6 +2527,7 @@ const WsOrchestrationV2GetThreadTranscriptRpc = Rpc.make(
     payload: OrchestrationV2RpcSchemas.getThreadTranscript.input,
     success: OrchestrationV2RpcSchemas.getThreadTranscript.output,
     error: Schema.Union([OrchestrationV2GetThreadTranscriptError, EnvironmentAuthorizationError]),
+    stream: true,
   },
 );
 

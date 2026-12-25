@@ -2,7 +2,11 @@ import {
   AuthAdministrativeClientScopes,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2ProjectedTurnItem,
   type ServerConfig,
+  ThreadId,
+  TurnItemId,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -22,6 +26,7 @@ import {
   splitLargeSocketFrames,
 } from "@t3tools/shared/socketFrameParts";
 import { assert, describe, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Latch from "effect/Latch";
@@ -38,6 +43,7 @@ import { PrimaryConnectionTarget } from "../../../packages/client-runtime/src/co
 import { makeWsRpcProtocolClient } from "../../../packages/client-runtime/src/rpc/protocol.ts";
 import * as RpcSession from "../../../packages/client-runtime/src/rpc/session.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
+import { streamThreadTranscript } from "./orchestration-v2/threadReads.ts";
 import { withSocketHeartbeat } from "./socketHeartbeat.ts";
 import { withOutputWindow } from "./terminal/OutputProtocol.ts";
 
@@ -82,6 +88,47 @@ const serverConfig = (wsAckWindow: number | undefined): ServerConfig => ({
   },
   settings: DEFAULT_SERVER_SETTINGS,
 });
+
+const THREAD_ID = ThreadId.make("thread-1");
+const NOW = DateTime.makeUnsafe("2026-12-25T00:00:00.000Z");
+const transcriptRow = (index: number, outputBytes: number): OrchestrationV2ProjectedTurnItem => {
+  const id = TurnItemId.make(`item-${index}`);
+  return {
+    position: index,
+    visibility: "local",
+    sourceThreadId: THREAD_ID,
+    sourceItemId: id,
+    item: {
+      id,
+      type: "command_execution",
+      threadId: THREAD_ID,
+      runId: null,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: index + 1,
+      status: "completed",
+      title: null,
+      input: "cmd",
+      output: "x".repeat(outputBytes),
+      exitCode: 0,
+      startedAt: NOW,
+      completedAt: NOW,
+      updatedAt: NOW,
+    },
+  };
+};
+// 100 rows of 64 KiB, one row larger than a part, and 40 small rows.
+const TRANSCRIPT = {
+  threadId: THREAD_ID,
+  title: "Long thread",
+  updatedAt: NOW,
+  items: Array.from({ length: 141 }, (_, index) =>
+    transcriptRow(index, index === 50 ? 512 * 1024 : index > 100 ? 1024 : 64 * 1024),
+  ),
+};
 
 type Version = "old" | "new";
 type Frame = string | Uint8Array;
@@ -136,6 +183,7 @@ const TestGroup = RpcGroup.make(
   rpc(WS_METHODS.subscribeServerConfig),
   rpc(WS_METHODS.subscribeTerminalMetadata),
   rpc(WS_METHODS.terminalObserve),
+  rpc(ORCHESTRATION_V2_WS_METHODS.getThreadTranscript),
 );
 const STREAMS = ["config", "metadata", "terminal"] as const;
 type StreamName = (typeof STREAMS)[number];
@@ -152,6 +200,7 @@ const connect = Effect.fn("socketAckWindow.connect")(function* (options: {
   const stats = {
     url: "",
     serverSilent: false,
+    transcriptParts: 0,
     produced: { config: 0, metadata: 0, terminal: 0 },
     clientFrames: new Map<string, number>(),
     clientBytes: 0,
@@ -225,6 +274,14 @@ const connect = Effect.fn("socketAckWindow.connect")(function* (options: {
           }))
         : Stream.concat(snapshot, Stream.never);
     },
+    [ORCHESTRATION_V2_WS_METHODS.getThreadTranscript]: () =>
+      streamThreadTranscript(TRANSCRIPT).pipe(
+        // Unlike `tap`, this keeps the chunks, which are the messages on the wire.
+        Stream.mapArray((parts) => {
+          stats.transcriptParts += parts.length;
+          return parts;
+        }),
+      ),
     [WS_METHODS.subscribeTerminalMetadata]: () =>
       numbered("metadata", (index) => ({
         type: "remove" as const,
@@ -365,7 +422,11 @@ const follow = (
 /** Every update takes several fibers to cross, so this runs them until no frame moves any more. */
 const settle = Effect.fnUntraced(function* ({ stats }: Connection) {
   const moved = () =>
-    [...Object.values(stats.produced), ...stats.clientFrames.values()].reduce((a, b) => a + b, 0);
+    [
+      ...Object.values(stats.produced),
+      ...stats.clientFrames.values(),
+      stats.transcriptParts,
+    ].reduce((a, b) => a + b, 0);
   for (let quiet = 0, before = moved(); quiet < 10;) {
     yield* TestClock.adjust(0);
     const now = moved();
@@ -456,6 +517,50 @@ describe("WebSocket Ack window", () => {
         yield* Fiber.join(closed);
         // RpcClient only checks on its 5 s ticks, so an old client takes up to 20 s.
         assert.isAtMost(silentFor, client === "new" ? 15 : 20);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each([false, true])(
+    "sends a long transcript in parts that other responses pass and a cancel stops: e2ee=%s",
+    (e2ee) =>
+      Effect.gen(function* () {
+        const connection = yield* connect({ server: "new", client: "new", e2ee, updates: 101 });
+        const { client, stats } = connection;
+        const read = client[ORCHESTRATION_V2_WS_METHODS.getThreadTranscript]({
+          threadId: THREAD_ID,
+        });
+        const parts = yield* Effect.forkScoped(Stream.runCollect(read));
+        yield* settle(connection);
+        const received = yield* Fiber.join(parts);
+        assert.deepEqual(
+          received.flatMap((part) => part.items),
+          TRANSCRIPT.items,
+        );
+        assert.equal(stats.transcriptParts, received.length);
+        // Two rows of 64 KiB and their other fields exceed a part, so each large row goes alone.
+        assert.equal(received.length, 101);
+        assert.equal(received.at(-1)?.items.length, 41);
+
+        // A reader that falls behind keeps most of the thread on the server.
+        stats.transcriptParts = 0;
+        const gate = yield* Latch.make(false);
+        const slow = yield* Effect.forkScoped(Stream.runForEach(read, () => gate.await));
+        yield* settle(connection);
+        const sent = stats.transcriptParts;
+        assert.isAtLeast(sent, 1);
+        assert.isBelow(sent, received.length / 2);
+
+        const updates: number[] = [];
+        yield* Effect.forkScoped(follow(connection, "metadata", updates, yield* Latch.make(true)));
+        yield* settle(connection);
+        assert.equal(updates.length, 101);
+        assert.equal(stats.transcriptParts, sent);
+
+        yield* Fiber.interrupt(slow);
+        yield* gate.open;
+        yield* settle(connection);
+        assert.equal(stats.clientFrames.get("Interrupt"), 1);
+        assert.equal(stats.transcriptParts, sent);
       }).pipe(Effect.provide(layerTest)),
   );
 });

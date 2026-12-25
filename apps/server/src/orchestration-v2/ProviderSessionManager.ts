@@ -3079,7 +3079,19 @@ export const layerWithOptions = (
               : yield* entry.runtime.hasPendingBackgroundWork.pipe(
                   Effect.catchCause(() => Effect.succeed(true)),
                 );
-          if (hasPendingWork || (yield* hasListeningAgentServerFor(entry.attachedThreadIds)))
+          // Finished work can still owe the agent a wake, which the check above no longer counts.
+          const owesWake =
+            entry.runtime.releaseOnNetworkChange === undefined
+              ? false
+              : yield* entry.runtime.releaseOnNetworkChange.pipe(
+                  Effect.map((mayRelease) => !mayRelease),
+                  Effect.catchCause(() => Effect.succeed(true)),
+                );
+          if (
+            hasPendingWork ||
+            owesWake ||
+            (yield* hasListeningAgentServerFor(entry.attachedThreadIds))
+          )
             return;
           // Checked under the request permit so a runless request mid-persist is not cancelled.
           const hasUnfinishedRecords = Effect.forEach(entry.attachedThreadIds, (threadId) =>

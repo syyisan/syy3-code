@@ -863,9 +863,10 @@ export interface ProviderAdapterV2SessionRuntime {
    */
   readonly backgroundTasksEndWithProcess?: true;
   /**
-   * Whether a network change may now end an idle session before its timeout, or unload the idle
-   * thread of a shared one. Set it only if that closes the connection to the model, the agent can
-   * resume the conversation, and T3 sees the background work and dev servers it started.
+   * Whether a network change may now end an idle session early, or unload a shared one's idle thread.
+   * Set it only if that closes the model connection, the agent can resume, and T3 sees its background
+   * work and dev servers. While false, changed settings and provider updates also keep the session;
+   * the idle timeout does not ask, so a wake that never comes cannot hold it for good.
    */
   readonly releaseOnNetworkChange?: Effect.Effect<boolean>;
   /** A steering interrupt can leave session-owned work that an explicit Stop must end. */

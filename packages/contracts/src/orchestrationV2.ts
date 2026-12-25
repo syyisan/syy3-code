@@ -5255,6 +5255,7 @@ export const OrchestrationV2RpcSchemas = {
     input: OrchestrationV2GetThreadHistoryPageInput,
     output: OrchestrationV2ThreadHistoryPage,
   },
+  /** Each value holds the next rows of the thread, so other messages fit in between. */
   getThreadTranscript: {
     input: OrchestrationV2GetThreadTranscriptInput,
     output: OrchestrationV2ThreadTranscript,
