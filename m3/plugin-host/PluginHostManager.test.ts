@@ -136,7 +136,7 @@ http.createServer((req, res) => {
       const dashboard = listed.plugins.find((p) => p.manifest.id === "dashboard");
       assert.isDefined(dashboard);
       assert.strictEqual(dashboard.status, "active");
-      assert.include(dashboard.entryUrl ?? "", "/api/m3-plugins/static/dashboard/index.html");
+      assert.include(dashboard.entryPath ?? "", "index.html?m3_plugin_id=dashboard");
 
       // Static asset resolution & path traversal defense
       const indexAsset = await manager.resolveStaticAsset("dashboard", "index.html");

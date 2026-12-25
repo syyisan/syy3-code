@@ -317,7 +317,7 @@ export class PluginHostManager {
             enabled: false,
             status: "error",
             isSymlink,
-            entryUrl: null,
+            entryPath: null,
             sidecarPort: null,
             errorMessage: validated.error,
           };
@@ -335,7 +335,7 @@ export class PluginHostManager {
             enabled: false,
             status: "disabled",
             isSymlink,
-            entryUrl: null,
+            entryPath: null,
             sidecarPort: null,
             ...(saved?.installedAt ? { installedAt: saved.installedAt } : {}),
             ...(saved?.sourceUrl ? { sourceUrl: saved.sourceUrl } : {}),
@@ -351,9 +351,7 @@ export class PluginHostManager {
             enabled: true,
             status: errorMessage ? "error" : running ? "active" : "starting",
             isSymlink,
-            entryUrl: running
-              ? `/api/m3-plugins/sidecar/${encodeURIComponent(manifest.id)}/?m3_plugin_id=${encodeURIComponent(manifest.id)}`
-              : null,
+            entryPath: running ? `?m3_plugin_id=${encodeURIComponent(manifest.id)}` : null,
             sidecarPort: running?.port ?? null,
             ...(errorMessage ? { errorMessage } : {}),
             ...(saved?.installedAt ? { installedAt: saved.installedAt } : {}),
@@ -368,7 +366,7 @@ export class PluginHostManager {
           enabled: true,
           status: "active",
           isSymlink,
-          entryUrl: `/api/m3-plugins/static/${encodeURIComponent(manifest.id)}/${cleanEntry}?m3_plugin_id=${encodeURIComponent(manifest.id)}`,
+          entryPath: `${cleanEntry.split("/").map(encodeURIComponent).join("/")}?m3_plugin_id=${encodeURIComponent(manifest.id)}`,
           sidecarPort: null,
           ...(saved?.installedAt ? { installedAt: saved.installedAt } : {}),
           ...(saved?.sourceUrl ? { sourceUrl: saved.sourceUrl } : {}),
@@ -501,12 +499,10 @@ export class PluginHostManager {
 
     const rootReal = await NodeFSP.realpath(plugin.rootDir);
     const cleaned = relativeAssetPath.replace(/^\/+/, "") || "index.html";
-    const resolved = NodePath.resolve(rootReal, cleaned);
-    if (!resolved.startsWith(`${rootReal}${NodePath.sep}`) && resolved !== rootReal) {
-      return null;
-    }
-
     try {
+      // The real path, so a link inside a plugin cannot serve the host's other files.
+      const resolved = await NodeFSP.realpath(NodePath.resolve(rootReal, cleaned));
+      if (!resolved.startsWith(`${rootReal}${NodePath.sep}`)) return null;
       const bytes = await NodeFSP.readFile(resolved);
       const ext = NodePath.extname(resolved).toLowerCase();
       return {

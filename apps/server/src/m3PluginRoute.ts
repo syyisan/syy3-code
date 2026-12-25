@@ -1,60 +1,232 @@
-import { AuthEnvironmentMaintainScope } from "@t3tools/contracts";
+import {
+  AuthEnvironmentMaintainScope,
+  type AuthSessionId,
+  EnvironmentHttpApi,
+  type EnvironmentPlugin,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
-import { handleM3PluginHttpRequest } from "../../../m3/plugin-host/server/httpHandler.ts";
+import type { M3PluginRecord } from "../../../m3/plugin-host/manifest.ts";
+import {
+  M3_PLUGIN_SDK_RESPONSE,
+  type M3PluginHttpResponse,
+  serveM3PluginFrame,
+} from "../../../m3/plugin-host/server/httpHandler.ts";
 import { PluginHostManager } from "../../../m3/plugin-host/server/PluginHostManager.ts";
-import { authenticateMediaRequest } from "./auth/http.ts";
+import {
+  annotateEnvironmentRequest,
+  failEnvironmentInternal,
+  requireEnvironmentScope,
+} from "./auth/http.ts";
+import * as SessionStore from "./auth/SessionStore.ts";
 import * as ServerConfig from "./config.ts";
+import { M3_PLUGIN_FRAME_ROUTE_PREFIX } from "./m3PluginFramePath.ts";
+
+interface PluginFrame {
+  readonly sessionId: AuthSessionId;
+  readonly pluginId: string;
+}
 
 /**
- * Thin Effect HttpRouter bridge to the standalone `m3/plugin-host` server.
- * Kept in its own file so upstream `apps/server/src/server.ts` only needs one line.
+ * The plugin host, and the credentials that let a frame load one plugin. A frame's navigation
+ * cannot send the client's authorization, and a plugin must not get the client's own.
  */
-export const routeLayer = Layer.unwrap(
+export class M3PluginHost extends Context.Service<
+  M3PluginHost,
+  {
+    readonly manager: PluginHostManager;
+    /** The same token for the same session and plugin, so listing again does not reload a frame. */
+    readonly frameToken: (frame: PluginFrame) => Effect.Effect<string>;
+    readonly resolveFrame: (token: string) => PluginFrame | undefined;
+  }
+>()("t3/m3PluginRoute/M3PluginHost") {}
+
+export const layer = Layer.effect(
+  M3PluginHost,
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
-    const manager = new PluginHostManager({ m3HomeDir: config.baseDir });
+    const random = yield* SecureRandom.SecureRandom;
+    const manager = yield* Effect.acquireRelease(
+      Effect.sync(() => new PluginHostManager({ m3HomeDir: config.baseDir })),
+      (host) => Effect.promise(() => host.shutdown()),
+    );
+    const frames = new Map<string, PluginFrame>();
+    const tokens = new Map<string, string>();
+    return M3PluginHost.of({
+      manager,
+      frameToken: Effect.fnUntraced(function* (frame) {
+        const key = `${frame.sessionId}\n${frame.pluginId}`;
+        const bytes = yield* random.randomBytes(32).pipe(Effect.orDie);
+        const existing = tokens.get(key);
+        if (existing !== undefined) return existing;
+        const token = Buffer.from(bytes).toString("base64url");
+        tokens.set(key, token);
+        frames.set(token, frame);
+        return token;
+      }),
+      resolveFrame: (token) => frames.get(token),
+    });
+  }),
+);
 
-    const handler = Effect.fn("M3PluginRoute.handle")(function* () {
-      // Plugins install from git and run sidecar processes on the host, so they need admin rights.
-      yield* authenticateMediaRequest(AuthEnvironmentMaintainScope);
+// A git message can repeat the URL it was given, with the credentials in it.
+const withoutUrlCredentials = (message: string) =>
+  message.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi, "$1");
+
+const runPluginOperation = <A>(operation: () => Promise<A>) =>
+  Effect.tryPromise({
+    try: operation,
+    catch: (cause) => withoutUrlCredentials(cause instanceof Error ? cause.message : String(cause)),
+  }).pipe(
+    Effect.catch((detail) => failEnvironmentInternal("plugin_operation_failed", undefined, detail)),
+  );
+
+export const layerHttpApi = HttpApiBuilder.group(
+  EnvironmentHttpApi,
+  "plugins",
+  Effect.fnUntraced(function* (handlers) {
+    const host = yield* M3PluginHost;
+
+    const toWire = Effect.fnUntraced(function* (sessionId: AuthSessionId, plugin: M3PluginRecord) {
+      const { manifest, enabled, status, entryPath, sidecarPort, errorMessage } = plugin;
+      const entryUrl =
+        entryPath === null
+          ? null
+          : `${M3_PLUGIN_FRAME_ROUTE_PREFIX}/${yield* host.frameToken({ sessionId, pluginId: manifest.id })}/${entryPath}`;
+      return {
+        manifest,
+        enabled,
+        status,
+        entryUrl,
+        sidecarPort,
+        errorMessage,
+      } satisfies EnvironmentPlugin;
+    });
+
+    return handlers
+      .handle(
+        "list",
+        Effect.fn("environment.plugins.list")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
+          const session = yield* requireEnvironmentScope(AuthEnvironmentMaintainScope);
+          const listed = yield* runPluginOperation(() => host.manager.list());
+          return {
+            pluginsDir: listed.pluginsDir,
+            plugins: yield* Effect.forEach(listed.plugins, (plugin) =>
+              toWire(session.sessionId, plugin),
+            ),
+          };
+        }),
+      )
+      .handle(
+        "install",
+        Effect.fn("environment.plugins.install")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
+          yield* requireEnvironmentScope(AuthEnvironmentMaintainScope);
+          const { source, id, link } = args.payload;
+          yield* runPluginOperation(() =>
+            host.manager.install({
+              source,
+              ...(id === undefined ? {} : { id }),
+              ...(link === undefined ? {} : { link }),
+            }),
+          );
+          return { ok: true };
+        }),
+      )
+      .handle(
+        "toggle",
+        Effect.fn("environment.plugins.toggle")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
+          yield* requireEnvironmentScope(AuthEnvironmentMaintainScope);
+          const { pluginId, enabled } = args.payload;
+          yield* runPluginOperation(() => host.manager.setEnabled(pluginId, enabled));
+          return { ok: true };
+        }),
+      )
+      .handle(
+        "uninstall",
+        Effect.fn("environment.plugins.uninstall")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
+          yield* requireEnvironmentScope(AuthEnvironmentMaintainScope);
+          yield* runPluginOperation(() => host.manager.uninstall(args.payload.pluginId));
+          return { ok: true };
+        }),
+      )
+      .handle(
+        "reload",
+        Effect.fn("environment.plugins.reload")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
+          yield* requireEnvironmentScope(AuthEnvironmentMaintainScope);
+          yield* runPluginOperation(() => host.manager.reload());
+          return { ok: true };
+        }),
+      );
+  }),
+);
+
+const respond = (
+  response: M3PluginHttpResponse,
+  headers: Readonly<Record<string, string>> = { "x-content-type-options": "nosniff" },
+) =>
+  HttpServerResponse.uint8Array(
+    typeof response.body === "string" ? new TextEncoder().encode(response.body) : response.body,
+    { status: response.status, headers: { ...response.headers, ...headers } },
+  );
+
+// The sandbox gives the page an opaque origin even when it is opened outside its frame, so it can
+// never read this origin's cookies or call its API as the user.
+const FRAME_RESPONSE_HEADERS = {
+  "content-security-policy": "sandbox allow-scripts allow-forms",
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
+};
+
+const frameRoute = Effect.gen(function* () {
+  const host = yield* M3PluginHost;
+  const sessions = yield* SessionStore.SessionStore;
+  return HttpRouter.add(
+    "*",
+    `${M3_PLUGIN_FRAME_ROUTE_PREFIX}/*`,
+    Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
+      const [, token = "", target = ""] =
+        /^\/([^/?]+)\/?(.*)$/s.exec(request.url.slice(M3_PLUGIN_FRAME_ROUTE_PREFIX.length)) ?? [];
+      const frame = host.resolveFrame(token);
+      const active =
+        frame !== undefined &&
+        (yield* sessions.verifyActive(frame.sessionId).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        ));
+      if (!active) return HttpServerResponse.empty({ status: 404 });
+
       const hasBody = request.method !== "GET" && request.method !== "HEAD";
-      const rawBytes = hasBody
+      const body = hasBody
         ? new Uint8Array(
             yield* request.arrayBuffer.pipe(Effect.orElseSucceed(() => new ArrayBuffer(0))),
           )
         : new Uint8Array(0);
       const response = yield* Effect.promise(() =>
-        handleM3PluginHttpRequest(manager, {
+        serveM3PluginFrame(host.manager, frame.pluginId, target, {
           method: request.method,
-          url: request.url,
           headers: request.headers,
-          readText: async () => new TextDecoder().decode(rawBytes),
-          readBytes: async () => rawBytes,
+          readBytes: async () => body,
         }),
       );
-      return typeof response.body === "string"
-        ? HttpServerResponse.text(response.body, {
-            status: response.status,
-            headers: response.headers,
-          })
-        : HttpServerResponse.uint8Array(response.body, {
-            status: response.status,
-            headers: response.headers,
-          });
-    });
+      return respond(response, FRAME_RESPONSE_HEADERS);
+    }),
+    { redactedParams: ["*"] },
+  );
+});
 
-    const shutdownLayer = Layer.effectDiscard(
-      Effect.addFinalizer(() => Effect.promise(() => manager.shutdown())),
-    );
-
-    return Layer.mergeAll(
-      HttpRouter.add("GET", "/api/m3-plugins", handler()),
-      HttpRouter.add("*", "/api/m3-plugins/*", handler()),
-      shutdownLayer,
-    );
-  }),
+export const routeLayer = Layer.merge(
+  Layer.unwrap(frameRoute),
+  // The same script for everyone, so a plugin's frame can load it without a credential.
+  HttpRouter.add("GET", "/api/m3-plugins/sdk.js", Effect.succeed(respond(M3_PLUGIN_SDK_RESPONSE))),
 );
