@@ -355,9 +355,35 @@ const make = Effect.gen(function* () {
         return landed === null;
       }),
     );
+    yield* unpinCopy(threadId, input.source);
     const runId = yield* startContinuation(threadId, input);
     return { threadId, projectId: input.projectId, created, runId };
   });
+
+  /**
+   * A thread moving back leaves the copy it once left here read-only. The pin came along with the
+   * thread, so the copy gives up its own.
+   */
+  const unpinCopy = Effect.fn("ThreadImportService.unpinCopy")(
+    function* (threadId: ThreadId, source: OrchestratorMcpThreadImportInput["source"]) {
+      const { threads: listed } = yield* threads.getShellSnapshot({ location: "active" });
+      const copy = listed.find(
+        ({ handoff, pinnedAt }) =>
+          pinnedAt != null &&
+          handoff?.state === "departed" &&
+          handoff.environmentId === source.environmentId &&
+          handoff.threadId === source.threadId,
+      );
+      if (copy === undefined) return;
+      yield* threads.dispatch({
+        type: "thread.unpin",
+        commandId: CommandId.make(`command:thread-import:${threadId}:unpin-copy`),
+        threadId: copy.id,
+      });
+    },
+    // The thread already landed; a pin left behind must not fail its move.
+    Effect.catch((cause) => Effect.logWarning("thread-import.unpin-copy-failed", { cause })),
+  );
 
   /** Sends the continuation prompt once; a retry replays the same command. */
   const startContinuation = (
