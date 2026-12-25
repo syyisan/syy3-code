@@ -1,5 +1,6 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import { SecretRequestError, TurnItemId, WS_METHODS } from "@t3tools/contracts";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { EnvironmentId, SecretRequestError, TurnItemId, WS_METHODS } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -11,11 +12,13 @@ import { AppRoot } from "~/AppRoot";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
+import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { usePromptStashStore } from "~/promptStashStore";
 import { getRouter } from "~/router";
 import {
   ENVIRONMENT_ID,
+  PROJECT_ID,
   answerRpc,
   dispatchedCommands,
   installFakeEnvironment,
@@ -452,6 +455,44 @@ it("saves a key added in another thread while the first thread's key is still be
     { threadId: first.id, value: KEY },
     { threadId: second.id, value: "another made-up value" },
   ]);
+});
+
+it("does not save a key again on the old machine when its draft moves during the save", async () => {
+  using _environment = installFakeEnvironment([], {
+    acceptCommands: true,
+    pastedSecretFiles: true,
+  });
+  const saved = Promise.withResolvers<{ file: string }>();
+  const stored: Array<{ readonly value: string }> = [];
+  using _store = answerRpc(WS_METHODS.secretsStorePasted, (input: { readonly value: string }) => {
+    stored.push(input);
+    return Effect.promise(() => saved.promise);
+  });
+  onboarded();
+  const draftId = DraftId.make("draft-moves-during-save");
+  const store = useComposerDraftStore.getState();
+  store.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId);
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  paste(editor.element(), KEY);
+  await userEvent.click(page.getByRole("button", { name: "Secure key" }));
+  await expect.poll(() => stored).toHaveLength(1);
+  const dialog = await openAddSecret();
+  await userEvent.fill(dialog.value, "another made-up value");
+  await userEvent.fill(dialog.name, "SECOND_KEY");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByRole("button", { name: "SECOND_KEY" })).toBeVisible();
+
+  store.setDraftThreadContext(draftId, {
+    projectRef: scopeProjectRef(EnvironmentId.make("environment-other"), PROJECT_ID),
+  });
+  saved.resolve({ file: FILE });
+
+  await expect.element(page.getByRole("button", { name: "SECOND_KEY" })).toBeEnabled();
+  expect(stored.map(({ value }) => value)).toEqual([KEY]);
 });
 
 it("shows a key as expired in the draft and the stash once its file is gone", async () => {

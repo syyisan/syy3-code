@@ -4132,6 +4132,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     try {
       const saved = [];
       for (const key of pending) {
+        if (!stillPending(key)) return;
         const threadId = activeThreadId ?? routeThreadRef.threadId;
         const savedAt = Date.now();
         const result = await storeKey({
@@ -4182,10 +4183,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   /** Drafts with a save running. A key added meanwhile is saved right after it, at `insertAt`. */
   type KeySave = { queued: { readonly insertAt?: Parameters<typeof saveKeys>[1] } | null };
   const runningKeySaves = useRef(new Map<string, KeySave>());
-  const secureKeys = function secure(
+  const latestSecureKeysRef = useRef<
+    (pending: typeof keys, insertAt?: Parameters<typeof saveKeys>[1]) => void
+  >(() => {});
+  const secureKeys = (
     pending: typeof keys = keys,
     insertAt?: Parameters<typeof saveKeys>[1],
-  ) {
+  ): void => {
     if (!canStorePastedSecrets || duplicateNames) return;
     const draftKey = attachmentTargetKey;
     const running = runningKeySaves.current.get(draftKey);
@@ -4207,11 +4211,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         composerMountedRef.current &&
         attachmentTargetKeyRef.current === draftKey
       ) {
-        secure(getPendingKeys(draftKey), save.queued.insertAt);
+        // The draft can have moved to another machine since, so this save must not reuse its old one.
+        latestSecureKeysRef.current(getPendingKeys(draftKey), save.queued.insertAt);
       }
     });
   };
   const secureKeysStable = useStableCallback(secureKeys);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lets a finished save start the next one with the committed draft's machine; a self-reference would opt the composer out of the React Compiler
+  useLayoutEffect(() => {
+    latestSecureKeysRef.current = secureKeysStable;
+  }, [secureKeysStable]);
   const openAddSecret = useStableCallback(() =>
     startAddingSecret(readLiveComposerSelection().start),
   );
