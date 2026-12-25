@@ -125,3 +125,33 @@ describe("results a workbook saved", () => {
     expect(sheet.show("B1", "B2", "B3")).toEqual(["10", "20", "31"]);
   });
 });
+
+describe("a workbook with more text than the preview keeps", () => {
+  it("keeps every number whole, and the totals with them", async () => {
+    const text = "あ".repeat(4_000);
+    const long = Array.from(
+      { length: 264 },
+      (_, index) => `<c r="A${index + 2}" t="inlineStr"><is><t>${text}</t></is></c>`,
+    );
+    const sheet = await openSheet(
+      rows(
+        '<c r="A1"><f>SUM(B2:B265)</f></c><c r="B1"><f>SUM(B2:B265)</f><v>324678921</v></c>',
+        ...long.map(
+          (cell, index) =>
+            `${cell}<c r="B${index + 2}"><v>1234567</v></c><c r="C${index + 2}" t="b"><v>1</v></c><c r="D${index + 2}" t="e"><v>#DIV/0!</v></c>`,
+        ),
+      ),
+    );
+    expect(sheet.truncated).toBe(true);
+    expect(sheet.show("A265", "B265", "C265", "D265")).toEqual(["", "1234567", "TRUE", "#DIV/0!"]);
+    expect(sheet.show("A1", "B1")).toEqual(["325925688", "324678921"]);
+  });
+
+  it("does not cut a sheet of numbers alone", async () => {
+    const sheet = await openSheet(
+      `<sheetData>${Array.from({ length: 60_000 }, (_, index) => `<row r="${index + 1}"><c r="A${index + 1}"><v>${1_000_000_000 + index}</v></c><c r="B${index + 1}"><v>1234567890</v></c></row>`).join("")}</sheetData>`,
+    );
+    expect(sheet.truncated).toBe(false);
+    expect(sheet.show("A60000", "B60000")).toEqual(["1000059999", "1234567890"]);
+  });
+});

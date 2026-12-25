@@ -468,6 +468,7 @@ function boundedWorksheet(
     value: string;
     reading: string;
     shared: boolean;
+    number: boolean;
     formula: { start: number; end: number; group: string } | undefined;
     saved: boolean;
   } | null = null;
@@ -585,6 +586,7 @@ function boundedWorksheet(
         value: "",
         reading: "",
         shared: type === "s",
+        number: !type || type === "n" || type === "b" || type === "e",
         formula: undefined,
         saved: false,
       };
@@ -631,12 +633,14 @@ function boundedWorksheet(
         cell.text,
         cell.value,
       ].toSorted((a, b) => b.length - a.length)[0]!;
-      let limit = Math.min(4096, budget.remaining);
+      // Part of a number is another number, and formulas would add it up, so numbers stay whole beside the text budget.
+      const number = cell.number && !cell.text && shown.length <= 64;
+      let limit = number ? shown.length : Math.min(4096, budget.remaining);
       // Many cells can share one huge string, so segment only a short stretch around the limit.
       if (shown.length > limit)
         limit = cellGraphemes.segment(shown.slice(0, limit + 256)).containing(limit)!.index;
       const kept = shown.slice(0, limit);
-      budget.remaining -= kept.length;
+      if (!number) budget.remaining -= kept.length;
       if (kept.length < shown.length) {
         truncated = true;
         const escape = (s: string) =>
