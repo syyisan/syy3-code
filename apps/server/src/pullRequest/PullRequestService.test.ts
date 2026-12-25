@@ -971,6 +971,34 @@ it.effect("reports an unusable host over a merely failing one", () =>
   }),
 );
 
+it.effect("says which host refused the credential when the provider has no sentence for it", () =>
+  Effect.gen(function* () {
+    const github = SourceControlProviderKind.make("github");
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "one", workspaceRoot: "/a", repository: "ping/one" })],
+      providers: [
+        fakePullRequestProvider(github, {
+          unavailableRequirement: { missing: "Install gh." },
+          getViewer: () =>
+            Effect.fail(
+              new PullRequestProviderError({
+                provider: github,
+                operation: "getViewer",
+                reason: "unauthenticated",
+                detail: "GitHub refused the credential for ghe.example.com.",
+              }),
+            ),
+        }),
+      ],
+    });
+
+    const error = yield* Effect.flip(service.list({ state: "open" }));
+
+    assert.strictEqual(error._tag, "PullRequestUnavailableError");
+    assert.strictEqual(error.message, "GitHub refused the credential for ghe.example.com.");
+  }),
+);
+
 it.effect("tells two hosts of one kind apart in the switcher and the filter", () =>
   Effect.gen(function* () {
     const service = yield* makeService({
