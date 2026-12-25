@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { LAUNCHER_ENTRY_FILE, parseDesktopEntry } from "@t3tools/shared/linuxDesktopFiles";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -54,7 +55,7 @@ const makeMachine = Effect.gen(function* () {
       Effect.provideService(HostProcess.Environment, env),
       Effect.provideService(HostProcess.ExecutablePath, executable),
     );
-  const entryPath = path.join(applications, DesktopLinuxLauncherEntry.LAUNCHER_ENTRY_FILE);
+  const entryPath = path.join(applications, LAUNCHER_ENTRY_FILE);
   return { fs, path, root, applications, entryPath, appImage, launch };
 });
 
@@ -75,7 +76,7 @@ it.layer(NodeServices.layer)("DesktopLinuxLauncherEntry", (it) => {
       expect(yield* launcher.state).toEqual(absent);
 
       expect(yield* launcher.add).toEqual({ ...absent, entryPath });
-      const keys = DesktopLinuxLauncherEntry.parseDesktopEntry(yield* fs.readFileString(entryPath));
+      const keys = parseDesktopEntry(yield* fs.readFileString(entryPath));
       expect(Object.fromEntries(keys)).toMatchObject({
         Name: "syy3code",
         Exec: `"${app}"`,
@@ -86,9 +87,7 @@ it.layer(NodeServices.layer)("DesktopLinuxLauncherEntry", (it) => {
       // The hidden URL handler entry stays the only one that opens links.
       expect(keys.has("MimeType")).toBe(false);
       expect(keys.has("NoDisplay")).toBe(false);
-      expect(yield* fs.readDirectory(applications)).toEqual([
-        DesktopLinuxLauncherEntry.LAUNCHER_ENTRY_FILE,
-      ]);
+      expect(yield* fs.readDirectory(applications)).toEqual([LAUNCHER_ENTRY_FILE]);
 
       expect(yield* launcher.remove).toEqual(absent);
       expect(yield* fs.readDirectory(applications)).toEqual([]);
@@ -104,7 +103,7 @@ it.layer(NodeServices.layer)("DesktopLinuxLauncherEntry", (it) => {
         configuredT3Home: Option.some("/home/al ice/$HOME 50%"),
       });
       expect(yield* launcher.add).toMatchObject({ entryPath, opensOtherApp: null });
-      const keys = DesktopLinuxLauncherEntry.parseDesktopEntry(yield* fs.readFileString(entryPath));
+      const keys = parseDesktopEntry(yield* fs.readFileString(entryPath));
       const quoted = (value: string) =>
         `"${value.replace(/[\\`$"]/gu, (char) => `\\${char}`).replaceAll("%", "%%")}"`;
       expect(keys.get("Exec")).toBe(

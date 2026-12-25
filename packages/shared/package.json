@@ -31,6 +31,10 @@
       "types": "./src/appIdentity.ts",
       "import": "./src/appIdentity.ts"
     },
+    "./linuxDesktopFiles": {
+      "types": "./src/linuxDesktopFiles.ts",
+      "import": "./src/linuxDesktopFiles.ts"
+    },
     "./appHomeWork": {
       "types": "./src/appHomeWork.ts",
       "import": "./src/appHomeWork.ts"

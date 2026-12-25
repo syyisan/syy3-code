@@ -15,6 +15,7 @@ import {
 } from "@t3tools/shared/appIdentity";
 import { findAppHomeWork } from "@t3tools/shared/appHomeWork";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { findLinkHandlerFiles, withEmptiedFolder } from "@t3tools/shared/linuxDesktopFiles";
 import { isSafeAppRemovalPath, normalizePathForGuard } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -399,6 +400,31 @@ export const make = Effect.gen(function* () {
     const launcher = yield* launcherEntry.state;
     if (launcher.entryPath !== null && launcher.opensOtherApp === null) {
       existingPaths.push(launcher.entryPath);
+    }
+
+    if (environment.platform === "linux") {
+      const realPath = (target: string) =>
+        fs.realPath(target).pipe(Effect.orElseSucceed(() => target));
+      const ownApp = yield* realPath(
+        Option.getOrElse(environment.appImagePath, () => executablePath),
+      );
+      const handlers = yield* findLinkHandlerFiles(
+        environment.linuxApplicationsDir,
+        environment.linuxDesktopEntryName,
+      ).pipe(
+        // Another copy of the app that is still there keeps its own.
+        Effect.flatMap(
+          Effect.filter(({ app }) =>
+            Effect.gen(function* () {
+              return !(yield* exists(app)) || (yield* realPath(app)) === ownApp;
+            }),
+          ),
+        ),
+        Effect.flatMap((files) => withEmptiedFolder(files.map((file) => file.path))),
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, environment.path),
+      );
+      existingPaths.push(...handlers);
     }
 
     let hasBackgroundService = false;
