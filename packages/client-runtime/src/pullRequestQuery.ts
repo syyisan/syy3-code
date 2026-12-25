@@ -1,5 +1,6 @@
 import type { PullRequestListFilters } from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import { graphemeCutIndex } from "@t3tools/shared/String";
 
 const REVIEW_VALUES: Record<string, PullRequestListFilters["review"]> = {
   approved: "approved",
@@ -37,7 +38,14 @@ const MAX_QUALIFIER_LENGTH = 200;
 const MAX_TEXT_LENGTH = 200;
 
 function boundedText(value: string, limit: number): string {
-  return value.slice(0, splitsSurrogatePair(value, limit) ? limit - 1 : limit).trim();
+  if (value.length <= limit) return value.trim();
+  const kept = Array.from(value.slice(0, splitsSurrogatePair(value, limit) ? limit - 1 : limit));
+  const next = String.fromCodePoint(value.codePointAt(kept.join("").length)!);
+  const end = graphemeCutIndex([...kept, next], kept.length);
+  return kept
+    .slice(0, end || kept.length)
+    .join("")
+    .trim();
 }
 
 function qualifierValue(raw: string): string {

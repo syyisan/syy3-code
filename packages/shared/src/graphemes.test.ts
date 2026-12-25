@@ -69,8 +69,16 @@ describe("graphemePrefixByCodePoints", () => {
 });
 
 describe("graphemeSuffix", () => {
-  it("pairs a run of flags from its start", () => {
-    expect(graphemeSuffix("🇯🇵".repeat(10), 10)).toBe("🇯🇵".repeat(2));
+  it.each([10, 50, 51])("pairs a run of %i flags from its start", (count) => {
+    for (const before of ["", "a", "é🚀"]) {
+      for (let limit = 4; limit < 16; limit++) {
+        expect(graphemeSuffix(before + "🇯🇵".repeat(count), limit)).toBe(
+          "🇯🇵".repeat(Math.floor(limit / 4)),
+        );
+      }
+    }
+    // An odd indicator ends the run, so the pairs cannot be counted from the end.
+    expect(graphemeSuffix(`${"🇯🇵".repeat(count)}🇯x`, 9)).toBe("🇯🇵🇯x".slice(0, 7));
   });
 
   it("keeps whole code points of a last cluster longer than the limit", () => {

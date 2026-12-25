@@ -1019,14 +1019,14 @@ describe("ThreadTitleRegenerationService", () => {
     }),
   );
 
-  it.effect("cuts a long failure message without splitting an emoji", () =>
+  it.effect("cuts a long failure message without splitting a flag", () =>
     Effect.gen(function* () {
       const harness = makeHarness({
         generateTitle: () =>
           Effect.fail(
             new TextGenerationError({
               operation: "generateThreadTitle",
-              detail: `${"a".repeat(298)}🚀 and the rest of the error`,
+              detail: `${"a".repeat(297)}🇯🇵 and the rest of the error`,
             }),
           ),
       });
@@ -1050,7 +1050,7 @@ describe("ThreadTitleRegenerationService", () => {
         yield* titleRegeneration.execute({ threadId, requestId, kind: { type: "regenerate" } });
 
         const projection = yield* threads.getThreadProjection(threadId);
-        assert.equal(projection.thread.lastTitleRegeneration?.message, `${"a".repeat(298)}…`);
+        assert.equal(projection.thread.lastTitleRegeneration?.message, `${"a".repeat(297)}…`);
       }).pipe(Effect.provide(harness.layer));
     }),
   );

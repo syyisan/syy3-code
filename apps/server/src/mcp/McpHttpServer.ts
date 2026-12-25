@@ -1,3 +1,4 @@
+import { graphemePrefix, graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
@@ -324,7 +325,7 @@ const withLinkLabel = (
   if (header === undefined || invocation.client?.linked !== true) return invocation;
   let label: string;
   try {
-    label = Array.from(decodeURIComponent(header).trim()).slice(0, LINK_LABEL_MAX_LENGTH).join("");
+    label = graphemePrefixByCodePoints(decodeURIComponent(header).trim(), LINK_LABEL_MAX_LENGTH);
   } catch {
     return invocation;
   }
@@ -559,12 +560,8 @@ const MAX_SNAPSHOT_IDENTIFIER_CHARS = 2_048;
 
 const encodeJsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const utf8Length = (text: string) => Buffer.byteLength(text, "utf8");
-const cutText = (text: string, max: number) => {
-  if (text.length <= max) return text;
-  // Half an emoji serializes to a lone surrogate escape, which provider JSON parsers reject.
-  const last = text.charCodeAt(max - 1);
-  return `${text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max)}…`;
-};
+const cutText = (text: string, max: number) =>
+  text.length <= max ? text : `${graphemePrefix(text, max)}…`;
 
 const cutEntryStrings = <A>(entry: A): A =>
   typeof entry === "object" && entry !== null
