@@ -3111,7 +3111,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const lastPromptedTurn = yield* Ref.make<ActiveAcpTurn | null>(null);
         // Foreground completion releases the turn while its prompt RPC can remain open.
         // A prompt the user stopped no longer holds the session, even if the agent never answers it.
-        const pendingWirePrompts = new Set<{ stopped: boolean }>();
+        const pendingWirePrompts = new Set<{ readonly turn: ActiveAcpTurn; stopped: boolean }>();
         // Keyed by the agent's steer id; an injection can arrive before its send returns.
         const steerInjections = new Map<string, Deferred.Deferred<void>>();
         const steerInjection = (steerId: string) => {
@@ -11744,7 +11744,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           };
           return Effect.acquireUseRelease(
             Effect.sync(() => {
-              const pending = { stopped: false };
+              const pending = { turn: context, stopped: false };
               pendingWirePrompts.add(pending);
               return pending;
             }),
@@ -12732,10 +12732,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           continuationRequests !== undefined &&
           (flavor.followAgentWorkState === true || Boolean(flavor.enablePostSettleContinuation));
         const sessionHasPendingBackgroundWork = Effect.gen(function* () {
-          if ([...pendingWirePrompts].some(({ stopped }) => !stopped)) return true;
-          if (!canReportBackgroundWork) return false;
           const active = yield* Ref.get(activeTurn);
           const activeForegroundTurn = active !== null && !active.finalized;
+          // An active turn's own prompt is foreground work. Counting it would block a handoff that
+          // the turn itself asks for. Prompts that outlive their turn still hold the session.
+          for (const { turn, stopped } of pendingWirePrompts) {
+            if (!stopped && (turn !== active || !activeForegroundTurn)) return true;
+          }
+          if (!canReportBackgroundWork) return false;
           // Releasing the session cancels unanswered approvals and questions.
           if (activeForegroundTurn && (yield* Ref.get(pendingRuntimeRequests)).size > 0)
             return true;
