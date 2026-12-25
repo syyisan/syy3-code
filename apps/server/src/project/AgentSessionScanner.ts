@@ -30,7 +30,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
-import { APP_HOME_DIR_NAME } from "@t3tools/shared/appIdentity";
+import { APP_HOME_DIR_NAME, UPSTREAM_HOME_DIR_NAME } from "@t3tools/shared/appIdentity";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { isBareGitConfig, parseOriginUrlFromGitConfig } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -1135,8 +1135,11 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
   const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
+  const homeDir = yield* HostProcess.HomeDirectory;
   const configuredT3Dirs = {
     baseDir: path.resolve(serverConfig.baseDir),
+    // Upstream T3 Code on the same machine keeps its own scratch folders and worktrees here.
+    upstreamHomeDir: path.resolve(homeDir, UPSTREAM_HOME_DIR_NAME),
     worktreesDir: path.resolve(serverConfig.worktreesDir),
   };
   // Resolved candidates are compared with T3's folders as resolved too, so a symlinked base still matches.
@@ -1144,13 +1147,13 @@ export const make = Effect.gen(function* () {
     fileSystem.realPath(directory).pipe(Effect.orElseSucceed(() => directory));
   const realT3Dirs = {
     baseDir: yield* realPathOf(configuredT3Dirs.baseDir),
+    upstreamHomeDir: yield* realPathOf(configuredT3Dirs.upstreamHomeDir),
     worktreesDir: yield* realPathOf(configuredT3Dirs.worktreesDir),
   };
   const platform = yield* HostProcess.Platform;
   const isWindows = platform === "win32";
   const foldWorktreeCase = isWindows;
   const hostEnvironment = yield* HostProcess.Environment;
-  const homeDir = yield* HostProcess.HomeDirectory;
   // `/private/tmp` is what macOS reports for sessions started in `/tmp`.
   const excludedProjectRoots = new Set(
     [homeDir, NodeOS.tmpdir(), "/tmp", "/private/tmp"].map((directory) =>
@@ -1170,8 +1173,10 @@ export const make = Effect.gen(function* () {
       ),
     );
   const isT3OwnedPath = (candidatePath: string, t3Dirs = configuredT3Dirs) =>
-    normalizeForWorktreeMatch(candidatePath, foldWorktreeCase).startsWith(
-      normalizeForWorktreeMatch(t3Dirs.baseDir, foldWorktreeCase),
+    [t3Dirs.baseDir, t3Dirs.upstreamHomeDir].some((directory) =>
+      normalizeForWorktreeMatch(candidatePath, foldWorktreeCase).startsWith(
+        normalizeForWorktreeMatch(directory, foldWorktreeCase),
+      ),
     ) || isT3ManagedWorktree(candidatePath, t3Dirs.worktreesDir, foldWorktreeCase);
   // Scratch roots are never discovered, but one the user added as a project imports like any other.
   const isExcludedProjectPath = (
