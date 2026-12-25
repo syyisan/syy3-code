@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - the Windows launch smoke tests use filesystem notifications to observe real PowerShell launches.
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, it, vi } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
 import * as Cause from "effect/Cause";
@@ -23,6 +23,7 @@ import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import * as ExternalLauncher from "./externalLauncher.ts";
 import * as DesktopHostChannel from "../resourceMonitor/DesktopHostChannel.ts";
 import { WindowsVerbatimSpawn } from "./windowsVerbatimSpawn.ts";
+import { notingCurrentDirectoryLookup } from "./currentDirectoryLookup.ts";
 import * as WindowsShellOpen from "./windowsShellOpen.ts";
 
 // Windows drive letters break mocked POSIX PATH splitting; these tests also require /bin/sh stubs.
@@ -326,6 +327,33 @@ it.effect.skipIf(windowsHost)(
           extendEnv: false,
         })),
       );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect.skipIf(windowsHost)(
+  "launched editors do not inherit the lookup rule an import set for this server",
+  () =>
+    Effect.gen(function* () {
+      const name = "NoDefaultCurrentDirectoryInExePath";
+      vi.stubEnv(name, undefined);
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      yield* Effect.promise(() =>
+        notingCurrentDirectoryLookup(async () => {
+          process.env[name] = "1";
+        }),
+      );
+      const env = { PATH: "/usr/bin:/bin", DISPLAY: ":0", [name]: "1" };
+      const spawned: ChildProcess.StandardCommand[] = [];
+      yield* Effect.gen(function* () {
+        yield* (yield* ExternalLauncher.ExternalLauncher).launchBrowser("https://example.com");
+      }).pipe(
+        Effect.provide(
+          layerTest({ platform: "linux", env, onSpawn: (command) => spawned.push(command) }),
+        ),
+        Effect.provideService(HostProcess.Environment, env),
+      );
+      assert.lengthOf(spawned, 1);
+      assert.isUndefined(spawned[0]?.options.env?.[name]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

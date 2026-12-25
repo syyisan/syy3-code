@@ -56,6 +56,7 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { unsetImportedCurrentDirectoryLookup } from "../process/currentDirectoryLookup.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -672,6 +673,7 @@ const make = Effect.gen(function* () {
               ...hostEnvironment,
               // A `GIT_DIR` the server inherited would point the command's Git at another repository.
               ...VcsProcess.unsetInheritedRepositoryEnv(hostEnvironment, hostPlatform),
+              ...unsetImportedCurrentDirectoryLookup(hostEnvironment),
               T3_PROJECT_ROOT: taskFolder.projectRoot,
               T3_WORKTREE_ROOT: taskFolder.root,
               T3_WORKTREE_PROJECT_PATH: taskFolder.projectPath,

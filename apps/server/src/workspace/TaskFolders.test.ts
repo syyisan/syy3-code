@@ -7,7 +7,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import type * as NodeNet from "node:net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { assert, it } from "@effect/vitest";
+import { assert, it, vi } from "@effect/vitest";
 import {
   EventId,
   type ManagedPolicyDocument,
@@ -36,6 +36,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { notingCurrentDirectoryLookup } from "../process/currentDirectoryLookup.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
@@ -903,7 +904,7 @@ it.live("adopts the checkouts a project's own layout command makes, and runs its
           worktreeLayout: {
             // A plain project's folder is no worktree, even when the command leaves a `.git` there.
             create: inSh(
-              'mkdir -p "$T3_WORKTREE_PROJECT_PATH/cache" && git init -q "$T3_WORKTREE_PROJECT_PATH" && printf %s "$T3_WORKTREE_REPOSITORIES" > "$T3_WORKTREE_PROJECT_PATH/chosen" && git -C "$T3_PROJECT_ROOT/api" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH/api" "$T3_WORKTREE_BASE"',
+              'mkdir -p "$T3_WORKTREE_PROJECT_PATH/cache" && git init -q "$T3_WORKTREE_PROJECT_PATH" && printf %s "$T3_WORKTREE_REPOSITORIES" > "$T3_WORKTREE_PROJECT_PATH/chosen" && printf %s "$NoDefaultCurrentDirectoryInExePath" > "$T3_WORKTREE_PROJECT_PATH/cache/lookup" && git -C "$T3_PROJECT_ROOT/api" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH/api" "$T3_WORKTREE_BASE"',
             ),
             // Cleanup never deletes files that exist only here, so the teardown clears its own.
             remove: inSh(
@@ -923,8 +924,19 @@ it.live("adopts the checkouts a project's own layout command makes, and runs its
       assert.isTrue(unchosen?.laysOutFolder);
       yield* TaskFolders.requireSomeRepository(unchosen);
 
+      vi.stubEnv("NoDefaultCurrentDirectoryInExePath", undefined);
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      yield* Effect.promise(() =>
+        notingCurrentDirectoryLookup(async () => {
+          process.env.NoDefaultCurrentDirectoryInExePath = "1";
+        }),
+      );
       const { taskFolder } = yield* create("feature", undefined, "main");
 
+      assert.equal(
+        yield* fileSystem.readFileString(path.join(taskFolder.root, "cache", "lookup")),
+        "",
+      );
       assert.isFalse(taskFolder.projectIsWorktree);
       assert.deepEqual(taskFolder.repositories, [
         { repositoryPath: api, worktreePath: path.join(taskFolder.root, "api"), name: "api" },
