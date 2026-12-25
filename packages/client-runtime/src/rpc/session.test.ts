@@ -1448,6 +1448,36 @@ describe("RpcSessionFactory", () => {
       }),
   );
 
+  it.effect("pings idle sockets together, leaving one that just received a frame alone", () =>
+    Effect.gen(function* () {
+      const { factory, sockets } = yield* makeFactory();
+      const open = Effect.fnUntraced(function* (index: number) {
+        const session = yield* factory.connect(PREPARED);
+        const ready = yield* Effect.forkChild(session.ready);
+        const socket = yield* awaitSocket(sockets, index);
+        socket.open();
+        yield* completeInitialConfig(socket);
+        yield* Fiber.join(ready);
+        yield* TestClock.adjust(0);
+        return socket;
+      });
+      const first = yield* open(0);
+      yield* TestClock.adjust("3 seconds");
+      const second = yield* open(1);
+      yield* TestClock.adjust("1500 millis");
+      const busy = yield* open(2);
+      const pings = () =>
+        [first, second, busy].map(
+          (socket) => socket.sent.filter((frame) => frame === '{"_tag":"Ping"}').length,
+        );
+
+      yield* TestClock.adjust("499 millis");
+      expect(pings()).toEqual([0, 0, 0]);
+      yield* TestClock.adjust("1 millis");
+      expect(pings()).toEqual([1, 1, 0]);
+    }),
+  );
+
   it.effect(
     "coalesces count-windowed stream Acks when wsAckWindow is advertised while keeping byte-windowed terminal streams 1-for-1",
     () =>
