@@ -596,6 +596,7 @@ function withRateLimitBackoff(
       ? {}
       : { unavailableRequirement: api.unavailableRequirement }),
     ...(api.repositoryKey === undefined ? {} : { repositoryKey: api.repositoryKey }),
+    ...(api.forRepositoryKey === undefined ? {} : { forRepositoryKey: api.forRepositoryKey }),
     ...(api.servesHost === undefined ? {} : { servesHost: api.servesHost }),
     ...(api.readsPublicHostWithoutCheckout === undefined
       ? {}
@@ -1078,7 +1079,11 @@ export const make = Effect.gen(function* () {
           supported.push({
             cursorKey: key,
             project,
-            api: withRateLimitBackoff(api, host, rateLimits),
+            api: withRateLimitBackoff(
+              api.forRepositoryKey?.(identity.canonicalKey) ?? api,
+              host,
+              rateLimits,
+            ),
             kind,
             repository,
             host,

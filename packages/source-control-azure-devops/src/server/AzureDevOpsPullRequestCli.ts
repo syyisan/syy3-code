@@ -105,10 +105,28 @@ export class AzureDevOpsReviewerNameError extends Schema.TaggedError<AzureDevOps
   }
 }
 
+export class AzureDevOpsPullRequestRepositoryError extends Schema.TaggedError<AzureDevOpsPullRequestRepositoryError>()(
+  "AzureDevOpsPullRequestRepositoryError",
+  {
+    command: Schema.Literal("az"),
+    cwd: Schema.String,
+    number: Schema.Int,
+  },
+) {
+  get detail(): string {
+    return `Pull request ${this.number} does not belong to this repository.`;
+  }
+
+  override get message(): string {
+    return `Azure CLI failed in getPullRequest: ${this.detail}`;
+  }
+}
+
 export type AzureDevOpsPullRequestCliError =
   | AzureDevOpsCli.AzureDevOpsCliError
   | AzureDevOpsPullRequestReadError
   | AzureDevOpsPullRequestIncompleteError
+  | AzureDevOpsPullRequestRepositoryError
   | AzureDevOpsReviewerNameError
   | AzureDevOpsViewerUnavailableError;
 
