@@ -32,6 +32,7 @@ import {
   ProjectId,
   ProviderSessionId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2TurnItem,
@@ -1735,6 +1736,127 @@ describe("AcpAdapterV2", () => {
       assert.deepEqual(promptTexts.slice(3), ["continue"], "a turn resumes only once");
       // The resume reads evidence from its whole turn, and a new turn starts over.
       assert.deepEqual(turnStarts, [undefined, watchedChecks[0], undefined, watchedChecks[2]]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live("fails a blank reply without restarting, unless the turn needs no words", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("acp-test-blank-reply");
+      const threadId = ThreadId.make("thread-acp-blank-reply");
+      const blank = {
+        class: "provider_error",
+        message: "The turn ended without an answer.",
+        code: "EMPTY_RESPONSE",
+        retryable: true,
+      } as const;
+      type Runtime = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      let sessionUpdate: Parameters<Runtime["handleSessionUpdate"]>[0] | undefined;
+      let toolStatus: "completed" | "failed" | undefined;
+      let prompts = 0;
+      let opened = 0;
+      const makeRuntime = makeMockRuntime({
+        childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+        mockAgentPath: yield* bundledMockAgentPath,
+        wrapRuntime: (runtime) => ({
+          ...runtime,
+          handleSessionUpdate: (handler) =>
+            Effect.sync(() => {
+              sessionUpdate = handler;
+            }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
+          prompt: () =>
+            Effect.gen(function* () {
+              prompts += 1;
+              if (toolStatus !== undefined) {
+                yield* sessionUpdate!({
+                  sessionId: "mock-session-1",
+                  update: {
+                    sessionUpdate: "tool_call_update",
+                    toolCallId: `t3-${toolStatus}`,
+                    title: "Run mcp_t3-code_watch_pull_request",
+                    status: toolStatus,
+                    rawInput: { ServerName: "t3-code", ToolName: "watch_pull_request" },
+                  },
+                });
+              }
+              return { stopReason: "end_turn" as const };
+            }),
+        }),
+      });
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          steersWithPrompt: () => true,
+          watchPromptOutcome: () =>
+            Effect.succeed(() =>
+              Effect.succeed({
+                failure: blank,
+                threadDisposition: "reusable" as const,
+                blankReply: true as const,
+              }),
+            ),
+          makeRuntime: (input) => {
+            opened += 1;
+            return makeRuntime(input);
+          },
+        },
+      });
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-blank-reply"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const runTurn = Effect.fnUntraced(function* (ordinal: number, scheduled = false) {
+        const input = makeTurnInput({
+          threadId,
+          providerThread,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+          ordinal,
+        });
+        yield* runtime.startTurn(
+          scheduled
+            ? {
+                ...input,
+                message: { ...input.message, scheduledTaskId: ScheduledTaskId.make("check") },
+              }
+            : input,
+        );
+        const events = yield* runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+        );
+        const terminal = Array.from(events).at(-1);
+        return terminal?.type === "turn.terminal" ? terminal : assert.fail("no terminal");
+      });
+
+      const failed = yield* runTurn(1);
+      assert.equal(failed.status, "failed");
+      assert.deepEqual(failed.status === "failed" ? failed.failure : null, blank);
+      assert.equal((yield* runTurn(2, true)).status, "completed");
+      toolStatus = "completed";
+      assert.equal((yield* runTurn(3)).status, "completed");
+      toolStatus = "failed";
+      assert.equal((yield* runTurn(4)).status, "failed");
+      toolStatus = undefined;
+      yield* runTurn(5);
+      assert.equal(prompts, 5);
+      assert.equal(opened, 1);
     }).pipe(Effect.provide(layerTest)),
   );
 
