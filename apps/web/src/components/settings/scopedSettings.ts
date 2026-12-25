@@ -667,13 +667,27 @@ function redactedMcpServers(servers: NonNullable<ServerSettingsPatch["mcpServers
   );
 }
 
+const SECRET_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022";
+
+/** Webhook URL as the response shows it: replacing a saved secret stays redacted. */
+function redactedWebhookNotifications(
+  webhookNotifications: NonNullable<ServerSettingsPatch["webhookNotifications"]>,
+) {
+  const { url } = webhookNotifications;
+  if (typeof url !== "string" || url.length === 0) return webhookNotifications;
+  return { ...webhookNotifications, url: SECRET_REDACTED };
+}
+
 /** Older servers silently drop unknown keys; report them so rows cannot stay mixed forever. */
 function droppedSettingKeys(write: ScopedServerWrite, saved: ServerSettings | undefined) {
   if (saved === undefined) return [];
-  const { mcpServers } = write.patch;
+  const { mcpServers, webhookNotifications } = write.patch;
   const patch = {
     ...write.patch,
     ...(mcpServers === undefined ? {} : { mcpServers: redactedMcpServers(mcpServers) }),
+    ...(webhookNotifications === undefined
+      ? {}
+      : { webhookNotifications: redactedWebhookNotifications(webhookNotifications) }),
   };
   return Object.entries(patch).flatMap(([key, value]) => {
     if (key === "backgroundActivity" && write.patch.backgroundActivity !== undefined) {
