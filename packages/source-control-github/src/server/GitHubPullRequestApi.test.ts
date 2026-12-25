@@ -1811,7 +1811,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
     Effect.gen(function* () {
       // This server's clock is an hour slow. `updatedAt` is compared with the date of the answers.
       yield* TestClock.setTime(Date.parse("2026-07-02T23:00:00Z"));
-      const date = "Fri, 03 Jul 2026 00:00:00 GMT";
+      let date = "Fri, 03 Jul 2026 00:00:00 GMT";
       let label = "before";
       let checks = "PENDING";
       let updatedAt = "2026-07-02T23:30:00Z";
@@ -1892,6 +1892,17 @@ layer("GitHubPullRequestApi.layer", (it) => {
       yield* TestClock.adjust("30 minutes");
       yield* read;
       expect(asked).toEqual(["WithStacks"]);
+
+      // Read ten seconds after it moved, a row may still be an older copy, so it is not kept.
+      updatedAt = "2026-07-02T23:59:50Z";
+      yield* read;
+      expect(asked).toEqual(["Moved", "WithStacks"]);
+      date = "Fri, 03 Jul 2026 00:00:30 GMT";
+      label = "settled";
+      expect((yield* read)[1]?.[0]).toBe("settled");
+      expect(asked).toEqual(["Moved", "WithStacks"]);
+      yield* read;
+      expect(asked).toEqual(["Moved"]);
     }),
   );
 

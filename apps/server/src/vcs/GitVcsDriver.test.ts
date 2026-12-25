@@ -971,6 +971,23 @@ it.live("checkpoint capture clears scratch files that were locked or left behind
     yield* fs.makeDirectory(recentObjects);
     yield* fs.writeFileString(path.join(recentObjects, "pack"), "still written");
     for (const file of [oldIndex, recentIndex]) yield* fs.writeFileString(file, "");
+    const age = (now - 2 * hour) / 1000;
+    const preparation = Effect.fnUntraced(function* (name: string, extra: ReadonlyArray<string>) {
+      const directory = path.join(cwd, ".git", `t3-checkpoint-prep-${name}`);
+      yield* fs.makeDirectory(path.join(directory, "worktree"), { recursive: true });
+      for (const file of ["index", ...extra]) {
+        yield* fs.writeFileString(path.join(directory, file), "");
+        yield* fs.utimes(path.join(directory, file), age, age);
+      }
+      yield* fs.utimes(path.join(directory, "worktree"), age, age);
+      yield* fs.utimes(directory, age, age);
+      return directory;
+    });
+    yield* preparation("killed", ["index.lock"]);
+    // Another server is still writing this one's index.
+    const livePreparation = yield* preparation("live", []);
+    yield* fs.writeFileString(path.join(livePreparation, "index"), "still written");
+    const unknownPreparation = yield* preparation("unknown", ["notes.txt"]);
     // The live store's folder looks old, but a file in it does not.
     for (const file of [oldIndex, recentIndex, oldObjects, recentObjects]) {
       yield* fs.utimes(file, (now - 2 * hour) / 1000, (now - 2 * hour) / 1000);
@@ -1000,8 +1017,13 @@ it.live("checkpoint capture clears scratch files that were locked or left behind
     const scratch = [
       ...(yield* fs.readDirectory(path.join(cwd, ".git"))),
       ...(yield* fs.readDirectory(objects)),
-    ].filter((name) => /^(?:t3-checkpoint-index-|tmp_objdir-)/.test(name));
-    assert.sameMembers(scratch, [path.basename(recentIndex), path.basename(recentObjects)]);
+    ].filter((name) => /^(?:t3-checkpoint-(?:index|prep)-|tmp_objdir-)/.test(name));
+    assert.sameMembers(
+      scratch,
+      [recentIndex, recentObjects, livePreparation, unknownPreparation].map((file) =>
+        path.basename(file),
+      ),
+    );
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
@@ -3119,6 +3141,7 @@ const captureRecordingGitCommands = Effect.fn("test.captureRecordingGitCommands"
   options?: {
     readonly echoesPathFormat?: boolean;
     readonly preparation?: "prepared" | "configured hook" | "committed" | "unborn";
+    readonly afterPreparation?: Effect.Effect<unknown, VcsError>;
   },
 ) {
   const liveProcess = yield* VcsProcess.VcsProcess;
@@ -3147,6 +3170,7 @@ const captureRecordingGitCommands = Effect.fn("test.captureRecordingGitCommands"
     yield* driver.checkpoints.prepareCheckpoint!(cwd);
     assert.deepStrictEqual([...operations], ["GitVcsDriver.checkpoints.prepareCheckpoint"]);
     assert.strictEqual(commands.includes("read-tree"), options.preparation === "prepared");
+    yield* options.afterPreparation ?? Effect.void;
     commands.length = 0;
   }
   yield* withHome(driver.checkpoints.captureCheckpoint({ cwd, checkpointRef }));
@@ -3206,6 +3230,70 @@ it.effect.each(["committed", "prepared", "configured hook", "unborn"] as const)(
         head !== "unborn" ? [(yield* git(["rev-parse", "HEAD"])).stdout.trim()] : [],
       );
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("checkpoint capture drops a prepared index once the user's index changes", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const cwd = yield* fs
+      .makeTempDirectoryScoped({ prefix: "t3-checkpoint-stale-prep-" })
+      .pipe(Effect.flatMap(fs.realPath));
+    const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    yield* fs.writeFileString(path.join(cwd, "late.txt"), "staged late\n");
+    const commands = yield* captureRecordingGitCommands(cwd, checkpointRef, {
+      preparation: "prepared",
+      afterPreparation: git(["add", "late.txt"]),
+    });
+    assert.include(commands, "read-tree");
+    assert.strictEqual((yield* git(["show", `${checkpointRef}:late.txt`])).stdout, "staged late\n");
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect("checkpoint preparation runs Git again only when the last one is out of date", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const liveProcess = yield* VcsProcess.VcsProcess;
+    const plainDriver = yield* GitVcsDriver.makeVcsDriverShape();
+    const cwd = yield* fs
+      .makeTempDirectoryScoped({ prefix: "t3-checkpoint-reprepare-" })
+      .pipe(Effect.flatMap(fs.realPath));
+    const { git } = yield* makeCheckpointFixture(plainDriver, cwd);
+    let runs = 0;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(VcsProcess.VcsProcess, {
+        run: (input) => {
+          runs++;
+          return liveProcess.run(input);
+        },
+      }),
+    );
+    const prepares = Effect.gen(function* () {
+      runs = 0;
+      yield* driver.checkpoints.prepareCheckpoint!(cwd);
+      return runs > 0;
+    });
+    assert.isTrue(yield* prepares);
+    assert.isFalse(yield* prepares);
+    const moved = (yield* git([
+      "commit-tree",
+      "HEAD^{tree}",
+      "-p",
+      "HEAD",
+      "-m",
+      "moved",
+    ])).stdout.trim();
+    for (const change of [
+      ["update-ref", "HEAD", moved],
+      ["add", "."],
+      ["config", "core.autocrlf", "true"],
+    ]) {
+      yield* git(change);
+      assert.isTrue(yield* prepares, change[0]);
+      assert.isFalse(yield* prepares, change[0]);
+    }
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
 // Git before 2.31 echoes --path-format, which takes the same fallback as a newline in the path.
