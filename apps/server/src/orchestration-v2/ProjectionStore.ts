@@ -1567,6 +1567,8 @@ const HANDOFF_HISTORY_ITEM_TYPES = [
   "user_message",
   "assistant_message",
   "command_execution",
+  "dynamic_tool",
+  "web_search",
   "error",
   "run_interrupt_result",
   "file_change",
@@ -1586,6 +1588,8 @@ export type ProviderSwitchHistoryItem =
 
 const HANDOFF_TOOL_ITEM_TYPES: ReadonlySet<string> = new Set([
   "command_execution",
+  "dynamic_tool",
+  "web_search",
   "file_change",
 ] satisfies ReadonlyArray<(typeof HANDOFF_HISTORY_ITEM_TYPES)[number]>);
 
@@ -1648,6 +1652,10 @@ function compactHandoffItem(item: OrchestrationV2TurnItem): OrchestrationV2TurnI
       const { output: _output, ...tool } = item;
       return { ...tool, input: null };
     }
+    case "web_search":
+      return item.results === undefined
+        ? item
+        : { ...item, results: item.results.map(({ url }) => (url === undefined ? {} : { url })) };
     case "reasoning":
       return { ...item, text: "" };
     case "subagent": {

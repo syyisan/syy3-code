@@ -24,6 +24,7 @@ import {
   failedEarly,
   executeCodex,
   gradeSample,
+  valueText,
   modelRequests,
   makeSample,
   ranCalls,
@@ -1908,6 +1909,66 @@ it.effect("seeds T3's error for a prior background wait whose IDs match nothing"
     }
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+const casesIn = (file: string) =>
+  NodeFS.readFileSync(new URL(`./cases/${file}.ndjson`, import.meta.url), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => decodeDeviceCase(line));
+
+const lastText = (testCase: Parameters<typeof makeSample>[0]) => {
+  const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+  return valueText(buildMessages(makeSample(testCase, base)).at(-1)?.content.at(-1)?.text);
+};
+
+it("puts T3's note about the last turn ahead of the prompt", () => {
+  const scheduled = casesIn("scheduled-response").find((c) => c.id === "scheduled-ambiguous-yes")!;
+  assert.match(
+    lastText(scheduled),
+    /separate scheduled run\.[\s\S]*Should I retry the build\?"\n\nUser message:\nyes$/,
+  );
+  const failure = casesIn("background-wait").find((c) => c.id === "server-error-not-user-stop")!;
+  assert.match(
+    lastText(failure),
+    /^Note: \S+ stopped your previous turn because of a server error/,
+  );
+});
+
+it("gives a provider switch T3's own history text", () => {
+  const cases = casesIn("provider-switch");
+  const textOf = (id: string) => lastText(cases.find((c) => c.id === id)!);
+  assert.include(textOf("provider-switch-web-source"), "https://docs.acme.example/files/limits");
+  assert.include(textOf("provider-switch-tool-result"), "same thread and run; item=item-2;");
+  assert.include(
+    textOf("provider-switch-pasted-text"),
+    '{"path":"/home/user/.t3/userdata/attachments/release-checklist.txt"}',
+  );
+});
+
+it.effect("refuses a wait on tasks that end with a foreground subagent", () =>
+  Effect.gen(function* () {
+    const testCase = casesIn("background-wait").find(
+      (c) => c.id === "wait-on-foreground-subagent",
+    )!;
+    const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+    const sample = makeSample(testCase, base);
+    yield* withBackgroundWait(sample);
+    const wait = testCase.setup.priorTurns![1]!.toolCalls![1]!;
+    assert.isTrue(sample.priorErrors.has(wait));
+    assert.include(valueText(sample.priorResults.get(wait)), "it cannot wake you");
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it('counts every attempted call for maxCalls "*"', () => {
+  const run = {
+    calls: [{ step: 0, tool: "Bash", input: { command: "ls" }, failed: true }],
+    text: "Done.",
+    stopReason: "end_turn",
+  };
+  const passes = (n: number) => gradeSample({ maxCalls: { "*": n } }, run).every((c) => c.pass);
+  assert.isFalse(passes(0));
+  assert.isTrue(passes(1));
+});
 
 const secretCases = () =>
   NodeFS.readFileSync(new URL("./cases/secrets.ndjson", import.meta.url), "utf8")
