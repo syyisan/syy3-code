@@ -4,6 +4,7 @@ import {
   type OrchestrationV2ThreadShell,
   ProviderInstanceId,
   ThreadId,
+  type PeerLink,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -171,7 +172,7 @@ it.effect("names a linked environment's id only to callers that may use the link
             get: (environmentId) =>
               Effect.succeed(
                 environmentId === linkedId
-                  ? Option.some({ environmentId } as PeerLinks.PeerLink)
+                  ? Option.some({ environmentId } as PeerLink)
                   : Option.none(),
               ),
           }),
