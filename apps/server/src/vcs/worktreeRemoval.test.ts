@@ -807,7 +807,7 @@ it.effect("ends its error with where the files it could not put back are", () =>
     });
     yield* Effect.addFinalizer(() => Effect.sync(() => write.mockRestore()));
 
-    runWorktreeContentsRemoval(worktreePath);
+    runWorktreeContentsRemoval(worktreePath, NodePath.join(root, "t3-removing"), process.pid);
 
     const aside = NodeFS.readdirSync(root).find((entry) => entry.includes(".removing-"))!;
     assert.equal(process.exitCode, 1);
