@@ -533,6 +533,87 @@ describe("AcpRegistryAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("does not wake for the late end of tools a steering restart cancelled", () =>
+    Effect.gen(function* () {
+      const gate = makeProviderReplayGate(["late", "reuse"]);
+      const update = (sessionUpdate: Record<string, unknown>) =>
+        claudeFrames.update(CLAUDE_ROOT_SESSION, sessionUpdate);
+      const started = (toolCallId: string, title: string, kind: string) =>
+        update({ sessionUpdate: "tool_call", toolCallId, title, kind, status: "in_progress" });
+      const ended = (toolCallId: string, status: string) =>
+        update({ sessionUpdate: "tool_call_update", toolCallId, status });
+      const session = yield* openClaudeReplaySession(
+        [
+          {
+            type: "expect_outbound",
+            frame: { kind: "request", method: "initialize", params: "<any>" },
+          },
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "initialize",
+              result: {
+                protocolVersion: 1,
+                agentInfo: { name: "Antigravity ACP Server", version: "1.5.9" },
+                agentCapabilities: { loadSession: true },
+                authMethods: [],
+              },
+            },
+          },
+          claudeFrames.open[2],
+          claudeFrames.open[3],
+          claudeFrames.prompt(1)[0],
+          started("sched-1", "schedule", "other"),
+          started("sched-2", "schedule", "other"),
+          started("sched-3", "sleep", "execute"),
+          claudeMarker("tools started"),
+          {
+            type: "expect_outbound",
+            frame: { kind: "notification", method: "session/cancel", params: "<any>" },
+          },
+          // agy ends a cancelled command before its prompt returns, then again after.
+          ended("sched-3", "failed"),
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "session/prompt",
+              result: { stopReason: "cancelled" },
+            },
+          },
+          { ...ended("sched-1", "cancelled"), label: "late" },
+          ended("sched-2", "completed"),
+          ended("sched-3", "failed"),
+          claudeMarker("late ends received"),
+          // A new tool reusing the same id still wakes when it completes.
+          { ...started("sched-1", "fresh tool", "other"), label: "reuse" },
+          ended("sched-1", "completed"),
+          claudeMarker("reused tool completed"),
+        ],
+        gate,
+        true,
+        { source: "local", commandPath: "/root/.local/bin/agy", commandArgs: ["acp"] },
+      );
+      yield* session.runtime.startTurn(session.turnInput(1));
+      const running = (yield* session.throughMarker("tools started")).find(
+        (event) => event.type === "provider_turn.updated",
+      );
+      if (running?.type !== "provider_turn.updated") throw new Error("Missing provider turn");
+      yield* session.runtime.interruptTurn({
+        providerThread: session.providerThread,
+        providerTurnId: running.providerTurn.id,
+      });
+      assert.equal((yield* session.terminal).status, "interrupted");
+      gate.release("late");
+      yield* session.throughMarker("late ends received");
+      assert.lengthOf(session.offers, 0, "cancelled tools must not trigger a wake");
+      gate.release("reuse");
+      yield* session.throughMarker("reused tool completed");
+      assert.lengthOf(session.offers, 1);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect.each(["approval-required", "full-access"] as const)(
     "continues an agy permission request after the prompt settles (%s)",
     (runtimeMode) =>
