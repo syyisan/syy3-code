@@ -171,7 +171,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-cwd-spaces-" });
       const resolveCwd = (cwd: string) =>
         resolveServerConfig({ ...minimalWebFlags(baseDir), cwd: Option.some(cwd) }, Option.none(), {
-          prepareDirectories: false,
+          leaveDirectories: true,
         }).pipe(
           Effect.provide(
             Layer.merge(
