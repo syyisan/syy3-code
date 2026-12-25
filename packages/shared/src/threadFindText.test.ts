@@ -151,6 +151,12 @@ it("searches displayed prose and file-chip labels without hidden paths", () => {
     "main.ts · L3:C2",
   ]);
   expect(assistantSegments("[label](src/main.ts#L3C2)")).toEqual(["label"]);
+  expect(
+    assistantSegments(
+      "[![a](https://example.com/a.png)](src/index.ts) [![b](https://example.com/b.png)](lib/index.ts)",
+      "/workspace/repo",
+    ),
+  ).toEqual(["index.ts · repo/src index.ts · repo/lib"]);
   for (const text of [
     "[page.tsx](/repo/app/(a)/page.tsx) and [page.tsx](/repo/app/(b)/page.tsx)",
     String.raw`[page.tsx](/repo/app/\(a\)/page.tsx) and [page.tsx](/repo/app/\(b\)/page.tsx)`,
@@ -193,6 +199,21 @@ it("searches displayed prose and file-chip labels without hidden paths", () => {
       "/repo",
     ),
   ).toEqual(["page.tsx · repo/a<b &c and page.tsx · repo/d<e &f"]);
+});
+
+// A descriptive label shows alone, so an image label brings out the chip text.
+it("indexes the folders of angle-bracket file links that end in a literal space", () => {
+  const image = "![a](https://example.com/a.png)";
+  const encoded = assistantSegments(
+    `[${image}](/tmp/one/a.ts%20) and [${image}](/tmp/two/a.ts%20)`,
+  );
+  expect(encoded).toEqual(["a.ts  · tmp/one and a.ts  · tmp/two"]);
+  expect(
+    assistantSegments(`[${image}](</tmp/one/a.ts >) and [${image}](</tmp/two/a.ts >)`),
+  ).toEqual(encoded);
+  expect(
+    assistantSegments(`[${image}](</tmp/one/a&percnt;.ts >) and [${image}](/tmp/two/a%25.ts%2520)`),
+  ).toEqual(["a%.ts  and a%.ts%20"]);
 });
 
 it("keeps fence paths literal and indexes file-chip labels in user messages", () => {
