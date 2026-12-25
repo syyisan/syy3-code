@@ -39,7 +39,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { CommitDialogDraftsContext, createCommitDialogDrafts } from "./commitDialogDrafts";
+import {
+  type CommitDialogDraft,
+  CommitDialogDraftsContext,
+  createCommitDialogDrafts,
+} from "./commitDialogDrafts";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { useNowSecond } from "../hooks/useNowSecond";
 import { flushSync } from "react-dom";
@@ -217,6 +221,7 @@ interface RunGitActionWithToastInput {
   statusOverride?: VcsStatusResult | null;
   featureBranch?: boolean;
   filePaths?: string[];
+  onFailed?: (createdBranch: string | undefined) => void;
 }
 
 interface InlineGitActionSuccess {
@@ -996,6 +1001,27 @@ export function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
   );
 }
 
+/** Moves a draft to the checked-out branch. Exclusions stay only on their own or the new branch. */
+function commitDraftBranchChange(
+  draft: Pick<CommitDialogDraft, "excludedFiles" | "branch" | "featureCommit">,
+  statusBranch: string | null | undefined,
+) {
+  const createdBranch = draft.featureCommit?.createdBranch;
+  if (statusBranch === undefined || draft.branch === statusBranch || createdBranch === null)
+    return null;
+  return {
+    branch: statusBranch,
+    featureCommit: null,
+    excludedFiles: createdBranch === statusBranch ? draft.excludedFiles : new Set<string>(),
+  };
+}
+
+// Outlives the control and its drafts' owner, which unmount when you open a thread in another folder.
+const failedCommits = new Map<
+  string,
+  Pick<CommitDialogDraft, "message" | "excludedFiles" | "branch" | "featureCommit">
+>();
+
 // Local state belongs to one checkout; a new key drops it when the target changes.
 export const GitActionsControl = memo(function GitActionsControl(props: GitActionsControlProps) {
   const checkoutKey = JSON.stringify([
@@ -1050,13 +1076,16 @@ function CheckoutGitActionsControl({
   const draft = useSyncExternalStore(drafts.subscribe, () => drafts.read(checkoutKey));
   const updateDraft = (change: Parameters<typeof drafts.update>[1]) =>
     drafts.update(checkoutKey, change);
-  const discardDraft = () =>
+  const failedCommitKey = JSON.stringify([activeEnvironmentId, gitCwd]);
+  const discardDraft = () => {
+    failedCommits.delete(failedCommitKey);
     updateDraft(() => ({
       open: false,
       message: "",
       excludedFiles: new Set(),
       editingFiles: false,
     }));
+  };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the drafts' owner whether a row still shows this checkout's dialog
   useLayoutEffect(() => drafts.mountRow(checkoutKey), [drafts, checkoutKey]);
   const {
@@ -1064,6 +1093,7 @@ function CheckoutGitActionsControl({
     message: dialogCommitMessage,
     excludedFiles,
     editingFiles: isEditingFiles,
+    branch,
     featureCommit,
   } = draft;
   const [isPublishDialogOpen, setIsPublishDialogOpen] = useState(false);
@@ -1139,16 +1169,11 @@ function CheckoutGitActionsControl({
   // Status can announce the checkout before the commit action reports its outcome.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the drafts' owner outlives this row, so exclusions from a branch left meanwhile are dropped there
   useLayoutEffect(() => {
-    if (statusBranch === undefined) return;
-    if (drafts.read(checkoutKey).branch === statusBranch || featureCommit?.createdBranch === null)
-      return;
-    drafts.update(checkoutKey, (current) => ({
-      branch: statusBranch,
-      featureCommit: null,
-      ...(featureCommit?.createdBranch === statusBranch
-        ? { excludedFiles: current.excludedFiles }
-        : { excludedFiles: new Set<string>() }),
-    }));
+    const change = commitDraftBranchChange(
+      { ...drafts.read(checkoutKey), featureCommit },
+      statusBranch,
+    );
+    if (change) drafts.update(checkoutKey, () => change);
   }, [drafts, checkoutKey, statusBranch, featureCommit]);
   const allFiles = gitStatusForActions?.workingTree.files ?? [];
   // Changed-file paths are repository-relative, so they must resolve against
@@ -1237,6 +1262,7 @@ function CheckoutGitActionsControl({
     statusOverride,
     featureBranch = false,
     filePaths,
+    onFailed,
   }: RunGitActionWithToastInput) {
     if (
       activeEnvironmentId === null ||
@@ -1311,6 +1337,7 @@ function CheckoutGitActionsControl({
     }
 
     if (result._tag === "Failure") {
+      onFailed?.(submittedSelection ? createdBranch : undefined);
       if (isAtomCommandInterrupted(result)) {
         if (pushStarted) {
           toastManager.add({
@@ -1353,6 +1380,7 @@ function CheckoutGitActionsControl({
 
     const actionResult = result.value;
     if (actionResult.commit.status === "created") {
+      failedCommits.delete(failedCommitKey);
       updateDraft((current) =>
         current.excludedFiles === excludedFiles ? { excludedFiles: new Set() } : {},
       );
@@ -1394,6 +1422,7 @@ function CheckoutGitActionsControl({
     if (!isCommitDialogOpen) return;
     const commitMessage = dialogCommitMessage.trim();
 
+    failedCommits.delete(failedCommitKey);
     updateDraft(() => ({ open: false, message: "", editingFiles: false }));
 
     const committed = await runGitActionWithToast({
@@ -1402,6 +1431,14 @@ function CheckoutGitActionsControl({
       ...(!allSelected ? { filePaths: selectedFiles.map((f) => f.path) } : {}),
       featureBranch,
       skipDefaultBranchPrompt: featureBranch,
+      onFailed: (createdBranch) => {
+        failedCommits.set(failedCommitKey, {
+          message: commitMessage,
+          excludedFiles,
+          branch,
+          featureCommit: createdBranch === undefined ? null : { createdBranch },
+        });
+      },
     });
     if (!committed && commitMessage) {
       // Keep a typed message for the retry unless the user already started a new one.
@@ -1479,7 +1516,14 @@ function CheckoutGitActionsControl({
       void runGitActionWithToast({ action: "create_pr" });
       return;
     }
-    updateDraft(() => ({ open: true, editingFiles: false }));
+    const saved = failedCommits.get(failedCommitKey);
+    updateDraft((current) => ({
+      ...(saved && !current.message && current.excludedFiles.size === 0
+        ? { ...saved, ...commitDraftBranchChange(saved, statusBranch) }
+        : {}),
+      open: true,
+      editingFiles: false,
+    }));
   };
 
   const openChangedFileInEditor = (filePath: string) => {
