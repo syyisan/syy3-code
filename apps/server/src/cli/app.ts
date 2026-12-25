@@ -26,6 +26,7 @@ import * as Schema from "effect/Schema";
 import { Argument, Command } from "effect/cli";
 
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
+import { plainError } from "./plainError.ts";
 import { baseDirFlag } from "./config.ts";
 import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
 
@@ -60,6 +61,7 @@ export class DesktopAppUnreachableError extends Schema.TaggedError<DesktopAppUnr
     cause: Schema.Defect(),
   },
 ) {
+  readonly [plainError] = true;
   override get message(): string {
     return `Could not reach the ${APP_NAME} desktop app. Start or update the desktop app on this machine, then run \`${APP_CLI_COMMAND} app\` again. A running ${APP_NAME} server is not enough.`;
   }
