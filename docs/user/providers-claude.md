@@ -99,7 +99,7 @@ over 200,000 tokens. Each Claude provider's settings can override it:
   expired or the server restarts before compaction runs, it falls back to
   **When you return**. Switch the chip to **Keep** to keep the full history for that message.
   A scheduled task that continues the same thread sends `/compact` right after a run when
-  its next run comes after the cache expires.
+  neither it nor another task continues the thread before the cache expires.
 - **Never** skips idle compaction and Claude's resume prompt. **Auto-compact after**
   still applies, and you can still compact by hand.
 
