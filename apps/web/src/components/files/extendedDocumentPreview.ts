@@ -27,11 +27,13 @@ import {
   escape,
   find,
   imageFits,
+  previewImageSize,
   parseXml,
   repeat,
   text,
   type XmlNode,
 } from "./documentPreviewXml";
+import { base64Bytes } from "../../lib/base64";
 import { type OfficeWorkerResult, type NotebookCell } from "./officePreviewProtocol";
 import { isPreviewError, PreviewError } from "./previewFailure";
 import { officeXmlDecoder } from "./officeArchive";
@@ -88,24 +90,29 @@ function withScriptNumbers(
   };
 }
 function base64ImageFits(base64: string) {
+  if (
+    !/^[a-z\d+/]*={0,2}$/i.test(base64) ||
+    base64.length % 4 === 1 ||
+    (base64.endsWith("=") && base64.length % 4 !== 0)
+  )
+    return false;
+  const prefix = base64.slice(0, 4 * Math.ceil(IMAGE_DIMENSIONS_HEADER_BYTES / 3));
+  const header = base64Bytes(prefix);
+  if (imageFits(header)) return true;
+  // A JPEG frame header can follow any amount of metadata, past the prefix.
   return (
-    /^[a-z\d+/]*={0,2}$/i.test(base64) &&
-    base64.length % 4 !== 1 &&
-    (!base64.endsWith("=") || base64.length % 4 === 0) &&
-    imageFits(
-      Uint8Array.from(
-        atob(base64.slice(0, 4 * Math.ceil(IMAGE_DIMENSIONS_HEADER_BYTES / 3))),
-        (char) => char.charCodeAt(0),
-      ),
-    )
+    prefix.length < base64.length &&
+    header[0] === 0xff &&
+    header[1] === 0xd8 &&
+    previewImageSize(base64Bytes(base64)) !== null
   );
 }
 function htmlImagesFit(html: string) {
   // HTML attribute entities can obscure a data URL until the client parses it.
   for (const match of decodeHTMLAttribute(html).matchAll(
-    /data:image\/(?:png|jpeg|gif|webp);base64,([a-z\d+/]*={0,2})/gi,
+    /(?<=[\t\n\f\r "'/])src[\t\n\f\r ]*=[\t\n\f\r ]*(["'])[\t\n\f\r ]*data:image\/(?:png|jpe?g|gif|webp);base64,([a-z\d+/\t\n\f\r ]*(?:=[\t\n\f\r ]*){0,2})\1|data:image\/(?:png|jpe?g|gif|webp);base64,([a-z\d+/]*={0,2})/gi,
   ))
-    if (!base64ImageFits(match[1]!)) return false;
+    if (!base64ImageFits(match[2]?.replaceAll(/[\t\n\f\r ]/g, "") ?? match[3]!)) return false;
   return true;
 }
 async function imageData(archive: JSZip, path: string | null): Promise<string> {
@@ -826,7 +833,8 @@ function record(value: unknown): Record<string, unknown> {
     ? (value as Record<string, unknown>)
     : {};
 }
-function notebookText(value: unknown, limit = 256_000): string {
+const NOTEBOOK_TEXT_LIMIT = 256_000;
+function notebookText(value: unknown, limit = NOTEBOOK_TEXT_LIMIT): string {
   const result =
     typeof value === "string"
       ? value
@@ -858,7 +866,25 @@ function svgFits(svg: string) {
   }
 }
 function notebookOutputText(output: Record<string, unknown>, data: Record<string, unknown>) {
-  const raw = notebookText(output.text ?? data["text/plain"] ?? tracebackLines(output.traceback));
+  // Jupyter writes an empty or control-only text/plain beside the Markdown it renders.
+  const plain = notebookPlainText(notebookText(data["text/plain"]));
+  const trimmedPlain = plain.trim();
+  const plainIsBlank = !trimmedPlain;
+  if (!plainIsBlank && output.text == null && output.output_type !== "stream") {
+    if (trimmedPlain === "<IPython.core.display.Markdown object>") {
+      // This Markdown is optional; when oversized, keep the label instead of failing the preview.
+      const raw = notebookText(data["text/markdown"], Infinity);
+      const markdown = raw.length > NOTEBOOK_TEXT_LIMIT ? "" : notebookPlainText(raw);
+      if (markdown.trim()) return markdown;
+    }
+    return plain;
+  }
+  const raw = notebookText(
+    output.text ??
+      (plainIsBlank ? undefined : data["text/plain"]) ??
+      data["text/markdown"] ??
+      tracebackLines(output.traceback),
+  );
   const text = output.output_type === "stream" ? notebookStreamText(raw) : notebookPlainText(raw);
   if (text.trim() || output.output_type !== "error") return text;
   return [output.ename, output.evalue]
@@ -872,9 +898,20 @@ export function openNotebook(bytes: ArrayBuffer): OfficeWorkerResult {
   const notebook = record(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
   if (notebook.nbformat !== 4 || !Array.isArray(notebook.cells) || notebook.cells.length > 500)
     throw new PreviewError({ code: "notebook-unsupported" });
-  const language = String(record(record(notebook.metadata).language_info).name ?? "text")
-    .replaceAll(/[^a-z\d+#-]/gi, "")
-    .slice(0, 40);
+  const metadata = record(notebook.metadata);
+  const kernelspec = record(metadata.kernelspec);
+  const explicitLanguage = [record(metadata.language_info).name, kernelspec.language].find(
+    (value): value is string => typeof value === "string" && value !== "",
+  );
+  const kernelName = typeof kernelspec.name === "string" ? kernelspec.name.toLowerCase() : "";
+  // ipykernel names its kernel "python3"; IJulia writes "julia-<spec>-<debug>-<major>.<minor>".
+  const language =
+    (
+      explicitLanguage ??
+      (kernelName === "python3" ? "python" : /^julia(?:-|$)/.test(kernelName) ? "julia" : "")
+    )
+      .replaceAll(/[^a-z\d+#-]/gi, "")
+      .slice(0, 40) || "text";
   const cells: NotebookCell[] = notebook.cells.map((value) => {
     const cell = record(value);
     // Count outputs as shown: consecutive stream records of one name join into one block.

@@ -72,6 +72,7 @@ export function sanitizeDocumentHtml(source: string): string {
       "colspan",
       "rowspan",
       "start",
+      "reversed",
       "value",
       "hidden",
       "data-odf-whitespace",
@@ -86,7 +87,7 @@ export function sanitizeDocumentHtml(source: string): string {
   });
   for (const image of fragment.querySelectorAll("img")) {
     if (
-      !/^data:image\/(png|jpeg|gif|webp);base64,[a-z\d+/]*={0,2}$/i.test(
+      !/^data:image\/(png|jpe?g|gif|webp);base64,[a-z\d+/\t\n\f\r ]*(?:=[\t\n\f\r ]*){0,2}$/i.test(
         image.getAttribute("src") ?? "",
       )
     )
@@ -167,13 +168,17 @@ export default function DocumentPages(props: {
         onLoad={(event) => {
           if (!props.output) return;
           stopObserving.current?.();
-          const body = event.currentTarget.contentDocument?.body;
-          if (!body) return;
+          const doc = event.currentTarget.contentDocument;
+          const view = doc?.defaultView;
+          if (!doc?.body || !view) return;
+          const { body, documentElement: root } = doc;
           const measure = () => {
-            const height = Math.ceil(body.getBoundingClientRect().height);
+            // A classic horizontal scrollbar belongs to the frame's viewport, outside the body.
+            const scrollbar = Math.max(0, view.innerHeight - root.clientHeight);
+            const height = Math.ceil(body.getBoundingClientRect().height) + scrollbar;
             if (height > 0) setOutputHeight(height);
           };
-          stopObserving.current = observeResize(body, measure);
+          stopObserving.current = observeResize([body, root], measure);
           measure();
         }}
         style={
