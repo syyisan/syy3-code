@@ -4567,6 +4567,52 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       }).pipe(Effect.provide(layerSession)),
     );
 
+    it.effect("declines a steer while the agent waits for an answer", () =>
+      Effect.gen(function* () {
+        const opened = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          { agentVersion: "1.5.11", holdsFirstPrompt: true },
+          { initialToolCalls: [], skipInitialReply: true, skipInitialUsage: true },
+        );
+        const { session, providerThread, send, startTurn, until } = opened;
+        yield* startTurn(1, false);
+        yield* send({
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "Which branch?" },
+        });
+        const started = yield* until(
+          (event) => event.type === "turn_item.updated" && event.turnItem.type === "reasoning",
+        );
+        const providerTurnId = started.flatMap((event) =>
+          event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+        )[0]!;
+        yield* opened
+          .requestPermission(
+            {
+              ...permissionRequest("interaction_1", [
+                { optionId: "main", name: "main", kind: "allow_once" },
+              ]),
+              sessionId: "mock-session-1",
+            },
+            { requestId: "permission-question", method: "session/request_permission" },
+          )
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* until((event) => event.type === "runtime_request.updated");
+        const error = yield* session
+          .steerTurn({
+            threadId: ThreadId.make("thread-antigravity-wake"),
+            runId: RunId.make("run-antigravity-wake-1"),
+            providerThread,
+            providerTurnId,
+            message: makeSteerMessage("message-antigravity-question-steer", "Also check tests"),
+          })
+          .pipe(Effect.flip);
+        assert.equal(error._tag, "ProviderAdapterSteerDeclinedError");
+        assert.lengthOf(opened.prompts, 1);
+      }).pipe(Effect.provide(layerSession)),
+    );
+
     it.effect("does not anchor on pre-tool progress narration cleared by a tool call", () =>
       Effect.gen(function* () {
         const opened = yield* openSessionWithRunningCommand(
