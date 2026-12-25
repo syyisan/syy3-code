@@ -1047,15 +1047,14 @@ export const make = Effect.gen(function* () {
             Effect.forEach(
               project.trackedFolders ?? [],
               (folder) =>
-                repositoryIdentities
-                  .resolve(folder.path)
-                  .pipe(
-                    Effect.map((repositoryIdentity) =>
-                      repositoryIdentity === null
-                        ? []
-                        : [{ ...project, workspaceRoot: folder.path, repositoryIdentity }],
-                    ),
+                repositoryIdentities.resolve(folder.path).pipe(
+                  Effect.orElseSucceed(() => null),
+                  Effect.map((repositoryIdentity) =>
+                    repositoryIdentity === null
+                      ? []
+                      : [{ ...project, workspaceRoot: folder.path, repositoryIdentity }],
                   ),
+                ),
               { concurrency: REPOSITORY_CONCURRENCY },
             ).pipe(Effect.map((folders) => [project, ...folders.flat()])),
           { concurrency: REPOSITORY_CONCURRENCY },

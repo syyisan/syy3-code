@@ -494,6 +494,7 @@ it.effect(
               { name: "web", path: "/ws/web", discovered: true },
               { name: "api", path: "/ws/api", discovered: true },
               { name: "notes", path: "/ws/notes" },
+              { name: "broken", path: "/ws/broken" },
             ],
           },
           project({ id: "p2", title: "api", workspaceRoot: "/api", repository: "acme/api" }),
@@ -522,7 +523,12 @@ it.effect(
               ),
           }),
         ],
-        resolveRepositoryIdentity: (cwd) => Effect.succeed(identities[cwd] ?? null),
+        resolveRepositoryIdentity: (cwd) =>
+          cwd === "/ws/broken"
+            ? Effect.fail(
+                new RepositoryIdentityResolver.RepositoryIdentityUnavailableError({ cwd }),
+              )
+            : Effect.succeed(identities[cwd] ?? null),
       });
       const result = yield* service.list({ state: "open", projectIds: ["p1" as ProjectId] });
       assert.deepStrictEqual(
