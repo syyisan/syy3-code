@@ -32,7 +32,7 @@ import {
   ForgejoReaction,
   ForgejoTimelineEvent,
   FORGEJO_REACTIONS,
-  forgejoAutoMergeScheduled,
+  forgejoAutoMergeSchedule,
   forgejoChangeRequest,
   forgejoActor,
   forgejoComment,
@@ -300,18 +300,28 @@ export const make = Effect.gen(function* () {
     );
     return markRequiredForgejoChecks(forgejoChecks(statuses.items, pr.html_url), policy);
   });
+  const readTimeline = (input: ProviderRepositoryRef & { readonly number: number }) =>
+    page(
+      { ...input, path: `${issuePath(input)}/timeline` },
+      // Forgejo sends null for an event it cannot render, such as a reference to a deleted issue.
+      Schema.NullOr(ForgejoTimelineEvent),
+      TIMELINE_LIMIT,
+    );
+  // A scheduled merge that Forgejo then fails is dropped without a timeline event. Once a
+  // cancellation finds none, this holds the event that keeps claiming otherwise.
+  const droppedSchedules = new Map<string, number>();
+  const pullKey = (input: ProviderRepositoryRef & { readonly number: number }) =>
+    `${input.host ?? ""}\n${pullPath(input)}`;
   /** Undefined when the timeline is too long to reach its end, or the server has none to read. */
   const readAutoMerge = Effect.fn("ForgejoPullRequestProvider.readAutoMerge")(
     function* (input: ProviderRepositoryRef & { readonly number: number }) {
-      const { items, truncated } = yield* page(
-        { ...input, path: `${issuePath(input)}/timeline` },
-        // Forgejo sends null for an event it cannot render, such as a reference to a deleted issue.
-        Schema.NullOr(ForgejoTimelineEvent),
-        TIMELINE_LIMIT,
+      const { items, truncated } = yield* readTimeline(input);
+      if (truncated) return undefined;
+      const schedule = forgejoAutoMergeSchedule(items);
+      return (
+        schedule !== null &&
+        (schedule.id === undefined || schedule.id !== droppedSchedules.get(pullKey(input)))
       );
-      return truncated
-        ? undefined
-        : forgejoAutoMergeScheduled(items.filter((item) => item !== null));
     },
     Effect.catchTags({
       PullRequestProviderError: (error) =>
@@ -320,6 +330,24 @@ export const make = Effect.gen(function* () {
         ),
     }),
   );
+  const cancelAutoMerge = Effect.fn("ForgejoPullRequestProvider.cancelAutoMerge")(function* (
+    input: ProviderRepositoryRef & { readonly number: number },
+  ) {
+    yield* write({ ...input, path: `${pullPath(input)}/merge`, method: "DELETE" }).pipe(
+      Effect.catchIf(
+        (error) => error.reason === "not-found",
+        // Nothing is scheduled, unless the pull request itself cannot be found.
+        (error) =>
+          readTimeline(input).pipe(
+            Effect.mapError(() => error),
+            Effect.map(({ items }) => {
+              const id = forgejoAutoMergeSchedule(items)?.id;
+              if (id !== undefined) droppedSchedules.set(pullKey(input), id);
+            }),
+          ),
+      ),
+    );
+  });
   /** Forgejo's merge endpoint both merges and, with `merge_when_checks_succeed`, schedules one. */
   const merge = Effect.fn("ForgejoPullRequestProvider.merge")(function* (
     input: ProviderRepositoryRef & {
@@ -648,7 +676,7 @@ export const make = Effect.gen(function* () {
         case "enable-auto-merge":
           return merge(input, true);
         case "disable-auto-merge":
-          return write({ ...input, path: `${pullPath(input)}/merge`, method: "DELETE" });
+          return cancelAutoMerge(input);
         case "close":
         case "reopen":
           return request({
