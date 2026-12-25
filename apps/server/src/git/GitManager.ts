@@ -113,6 +113,7 @@ import * as SourceControlRateLimit from "@t3tools/source-control-core/server/Sou
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import type { WithLocalChanges } from "../workspace/workspaceLease.ts";
 import type { ChangeRequest } from "@t3tools/contracts";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { entryLeadsToForeignShare } from "../workspace/foreignShareLinks.ts";
 
 export interface GitActionProgressReporter {
@@ -731,7 +732,7 @@ function truncateText(
   if (!value) return undefined;
   if (value.length <= maxLength) return value;
   if (maxLength <= 3) return "...".slice(0, maxLength);
-  return `${value.slice(0, Math.max(0, maxLength - 3)).trimEnd()}...`;
+  return `${graphemePrefix(value, maxLength - 3).trimEnd()}...`;
 }
 
 function withDescription(title: string, description: string | undefined) {
@@ -798,7 +799,8 @@ function sanitizeCommitMessage(
         (_, prefix: string, word: string) => prefix + word.toLowerCase(),
       )
     : trimmedSubject;
-  const safeSubject = subject.length > 0 ? subject.slice(0, 72).trimEnd() : "Update project files";
+  const safeSubject =
+    subject.length > 0 ? graphemePrefix(subject, 72).trimEnd() : "Update project files";
   return {
     subject: safeSubject,
     body: generated.body.trim(),
@@ -815,7 +817,7 @@ function sanitizeProgressText(value: string): string | null {
   if (trimmed.length <= MAX_PROGRESS_TEXT_LENGTH) {
     return trimmed;
   }
-  return trimmed.slice(0, MAX_PROGRESS_TEXT_LENGTH).trimEnd();
+  return graphemePrefix(trimmed, MAX_PROGRESS_TEXT_LENGTH).trimEnd();
 }
 
 interface CommitAndBranchSuggestion {

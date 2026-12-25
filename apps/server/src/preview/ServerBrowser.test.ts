@@ -2204,10 +2204,13 @@ it.effect("reports a pending dialog without evaluating the page and resolves it 
         Effect.sync(() => resolvedEvaluation.resolve({ result: { value: true } })),
       );
       yield* Effect.promise(() => started.promise);
+      // The 4,000-character cap falls between the halves of the emoji, and of the flag.
+      const message = `Delete row?${" ".repeat(3_988)}😀`;
+      const defaultValue = `Delete row?${" ".repeat(3_987)}🇺🇸`;
       const dialog = {
         type: () => "confirm",
-        message: () => "Delete row?",
-        defaultValue: () => "",
+        message: () => message,
+        defaultValue: () => defaultValue,
         accept: vi.fn(async () => {
           resolvedEvaluation.resolve({ result: { value: true } });
         }),
@@ -2221,7 +2224,11 @@ it.effect("reports a pending dialog without evaluating the page and resolves it 
         operation: "status",
         input: {},
       });
-      expect(status.dialog).toMatchObject({ type: "confirm", message: "Delete row?" });
+      expect(status.dialog).toMatchObject({
+        type: "confirm",
+        message: message.slice(0, 3_999),
+        defaultValue: defaultValue.slice(0, 3_998),
+      });
       expect(page.title).not.toHaveBeenCalled();
       expect(dialog.dismiss).not.toHaveBeenCalled();
       const reuse = yield* broker
@@ -3132,6 +3139,64 @@ it.effect("a saved download keeps its file extension so clients can open its pat
       });
       const saved = status.downloads?.find((entry) => entry.fileName === "document.pdf");
       expect(saved?.path).toMatch(/\.pdf$/);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a long title is cut without splitting an emoji or flag and watched as reported", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { tabId } = yield* ready;
+      const { page, sessions } = contexts[0]!;
+      const documentTitle = `a${"😀".repeat(254)}🇯🇵END`;
+      page.title.mockImplementation(async () => documentTitle);
+      const send = sessions[0]!.send;
+      const respond = send.getMockImplementation()!;
+      const watched = Promise.withResolvers<string>();
+      send.mockImplementation((method, input) => {
+        const evaluate = input as { contextId?: number; expression?: string } | undefined;
+        if (method === "Runtime.evaluate" && evaluate?.contextId === 11) {
+          watched.resolve(evaluate.expression!);
+        }
+        return respond(method, input);
+      });
+      const manager = yield* Manager.PreviewManager;
+      const events = yield* manager.subscribeEvents;
+      yield* Effect.promise(() => page.goto("https://example.com/emoji"));
+      let event = yield* PubSub.take(events);
+      while (
+        event.type !== "navigated" ||
+        event.tabId !== tabId ||
+        event.snapshot.navStatus._tag !== "Success"
+      ) {
+        event = yield* PubSub.take(events);
+      }
+      expect(event.snapshot.navStatus.title).toBe(`a${"😀".repeat(254)}`);
+
+      const watch = yield* Effect.promise(() => watched.promise);
+      const changed = /const changed = \(\) => (.*);\n/.exec(watch)![1]!;
+      const titleChanged = new Function("document", `return ${changed};`) as (document: {
+        title: string;
+      }) => boolean;
+      expect(titleChanged({ title: documentTitle })).toBe(false);
+      expect(titleChanged({ title: "Other" })).toBe(true);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a long paste into the streamed browser never ends in half an emoji or flag", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* ready;
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* viewer.input({ type: "takeControl" });
+      yield* viewer.input({ type: "text", text: `${"a".repeat(9_999)}😀` });
+      yield* viewer.input({ type: "text", text: `${"b".repeat(9_998)}🇺🇸` });
+      const typed = contexts[0]!.sessions
+        .flatMap((session) => session.send.mock.calls)
+        .filter(([method]) => method === "Input.insertText")
+        .map(([, input]) => (input as { text: string }).text);
+      expect(typed).toEqual(["a".repeat(9_999), "b".repeat(9_998)]);
     }),
   ).pipe(Effect.provide(layer)),
 );

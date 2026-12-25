@@ -47,6 +47,7 @@ import {
   PostedReviewParts,
   SourceControlProviderKind as SourceControlProviderKindSchema,
 } from "@t3tools/contracts";
+import { graphemeSuffix } from "@t3tools/shared/graphemes";
 
 export class PullRequestProviderError extends Schema.TaggedError<PullRequestProviderError>()(
   "PullRequestProviderError",
@@ -292,7 +293,7 @@ export function tailLogLines(
   const all = text.replace(/\n$/, "").split("\n");
   const log = all.slice(-lines).join("\n");
   return log.length > LOG_TAIL_MAX_CHARS
-    ? { log: log.slice(-LOG_TAIL_MAX_CHARS), truncated: true }
+    ? { log: graphemeSuffix(log, LOG_TAIL_MAX_CHARS), truncated: true }
     : { log, truncated: all.length > lines };
 }
 
