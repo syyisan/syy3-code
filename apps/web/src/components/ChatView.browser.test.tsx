@@ -861,6 +861,68 @@ it.each(["new", "existing"] as const)(
   },
 );
 
+it.each([
+  { switchThread: false, name: "focuses its own draft" },
+  { switchThread: true, name: "leaves the focus of the chat opened since alone" },
+])("an image picked before it finishes preparing $name", async ({ switchThread }) => {
+  const thread = threadWithHistory(`late-pick-${switchThread}`, 1);
+  const other = threadWithHistory(`late-pick-other-${switchThread}`, 1);
+  using _environment = installFakeEnvironment([thread, other]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const compressed = Promise.withResolvers<void>();
+  compression.gate = compressed.promise;
+  using _compression = { [Symbol.dispose]: () => (compression.gate = null) };
+  using _uploads = acceptAttachmentUploads();
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+
+  const input = document.querySelector<HTMLInputElement>(
+    '[data-chat-composer-form] input[type="file"]',
+  )!;
+  const picked = new DataTransfer();
+  picked.items.add(new File([PNG], "shot.png", { type: "image/png" }));
+  input.files = picked.files;
+  await act(() => {
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  if (switchThread) {
+    await router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
+    await expect.element(page.getByText(`Answer 0 for ${other.id}.`)).toBeVisible();
+  }
+  const outside = document.createElement("button");
+  document.body.append(outside);
+  using _outside = { [Symbol.dispose]: () => outside.remove() };
+  outside.focus();
+
+  compressed.resolve();
+  await vi.waitFor(() =>
+    expect(
+      useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, thread.id))
+        ?.images,
+    ).toHaveLength(1),
+  );
+  const editor = page.getByTestId("composer-editor");
+  if (switchThread) {
+    // Intake settles in the microtasks after the image joins its draft.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(outside);
+  } else {
+    await expect.element(editor).toHaveFocus();
+  }
+});
+
 it("a file picked after the phone composer collapses still attaches", async () => {
   const thread = threadWithHistory("thread-40993", 1);
   using _environment = installFakeEnvironment([thread]);
