@@ -115,6 +115,9 @@ but files such as `config.toml` and `AGENTS.md` stay separate, so set them up in
 each directory. To share those files too, turn on Developer Mode, move the shadow
 copies out of the directory, and restart the environment's server.
 
+Each account also keeps its own Windows sandbox setup, so Codex may ask for
+administrator approval again after you switch accounts.
+
 Nothing under the **CODEX_HOME path** should link into the shadow directory. If
 setting up the account would delete files such a link points to, the account does
 not start and the shadow directory is left as it is. Move the files the link needs

@@ -64,9 +64,15 @@ const SHADOW_LOCAL_ENTRY_NAMES = new Set([
   ".DS_Store",
 ]);
 // Codex's Windows sandbox setup refuses to write through a link, so each home keeps its own.
-const WINDOWS_SANDBOX_DIRECTORY = ".sandbox";
+const WINDOWS_SANDBOX_DIRECTORY_NAMES: ReadonlySet<string> = new Set([
+  ".sandbox",
+  ".sandbox-bin",
+  ".sandbox-secrets",
+]);
 const WINDOWS_SHADOW_LOCAL_ENTRY_NAMES = new Set(
-  [...SHADOW_LOCAL_ENTRY_NAMES, WINDOWS_SANDBOX_DIRECTORY].map((name) => name.toLowerCase()),
+  [...SHADOW_LOCAL_ENTRY_NAMES, ...WINDOWS_SANDBOX_DIRECTORY_NAMES].map((name) =>
+    name.toLowerCase(),
+  ),
 );
 const SQLITE_ENTRY_NAME = /\.sqlite(?:-(?:shm|wal|journal))?$/iu;
 const SQLITE_SIDECAR_SUFFIX = /-(?:shm|wal|journal)$/iu;
@@ -319,6 +325,16 @@ const removeShadowSymlink = Effect.fn("CodexHomeLayout.removeShadowSymlink")(fun
           cause,
         }),
     });
+    const sharedPath = path.join(input.sharedHomePath, input.entryName);
+    const formerTarget = path.resolve(input.effectiveHomePath, state.target);
+    if (
+      path.relative(path.toNamespacedPath(sharedPath), path.toNamespacedPath(formerTarget)) !== ""
+    ) {
+      yield* Effect.logWarning(
+        "Codex shadow home may not link this entry, so its link was removed. What it pointed to is unchanged.",
+        { entryName: input.entryName, path: linkPath, formerTarget },
+      );
+    }
   }
 });
 
@@ -850,7 +866,7 @@ const materializeShadowHome = Effect.fn("CodexHomeLayout.materialize")(function*
         entryKey !== "auth.json" &&
         (isPrivateEntryName(entryKey) ||
           entryKey === DATABASE_BACKUP_DIRECTORY ||
-          (windows && entryKey === WINDOWS_SANDBOX_DIRECTORY));
+          (windows && WINDOWS_SANDBOX_DIRECTORY_NAMES.has(entryKey)));
       return shouldUnlink
         ? removeShadowSymlink({
             fileSystem,
