@@ -187,6 +187,7 @@ import {
 import { readResizeImageAttachments } from "../../hooks/useResizeImageAttachments";
 import { prepareImageForAttachment } from "../../lib/imageCompression";
 import {
+  cancelUnfinishedAttachmentUpload,
   releaseAttachmentUpload,
   releaseDraftAttachment,
   startAttachmentUpload,
@@ -2067,6 +2068,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       retained: retainedContextPayloads,
     });
     for (const annotationId of attachmentChanges.annotationIdsToRemove) {
+      const image = composerImages.find((candidate) => candidate.id === annotationId);
+      if (image) cancelUnfinishedAttachmentUpload(image);
       removeComposerDraftPreviewAnnotation(composerDraftTarget, annotationId);
     }
     for (const restored of attachmentChanges.annotationsToRestore) {
@@ -2076,6 +2079,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       });
     }
     for (const fileId of attachmentChanges.filesToRemove) {
+      const file = composerFiles.find((candidate) => candidate.id === fileId);
+      if (file) cancelUnfinishedAttachmentUpload(file);
       removeComposerDraftFile(attachmentDraftTarget, fileId);
     }
     if (attachmentChanges.filesToRestore.length > 0) {

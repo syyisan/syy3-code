@@ -544,6 +544,23 @@ export function releaseAttachmentUpload(imageId: string): void {
   clearUploadState(imageId);
 }
 
+/**
+ * Stops an unfinished upload whose attachment left the draft but can come back with undo, which
+ * starts it again. A finished upload stays, so undo can use it.
+ */
+export function cancelUnfinishedAttachmentUpload(
+  attachment: ComposerImageAttachment | ComposerFileAttachment,
+): void {
+  if (readAttachmentUpload(attachment.id)?.status === "ready") return;
+  if (attachment.file) {
+    releaseAttachmentUpload(attachment.id);
+    return;
+  }
+  // Without its bytes, the attachment can only come back from what the server already has.
+  cancelAttachmentUpload(attachment.id);
+  clearUploadState(attachment.id);
+}
+
 export function releasePersistedAttachmentUpload(input: {
   readonly id: string;
   readonly environmentId: EnvironmentId;
