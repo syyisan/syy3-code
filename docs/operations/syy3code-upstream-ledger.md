@@ -336,6 +336,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1069 サイドバーの選択、検索、戻る操作、行の見た目](upstream-ledger/syy3-1069.md)
 - [#1061 使用量と診断の画面の表示](upstream-ledger/syy3-1061.md)
 - [#1058 ワークフローの画面の表示と操作](upstream-ledger/syy3-1058.md)
+- [#1062 閉じた後のフォーカス、Escape、ショートカット](upstream-ledger/syy3-1062.md)
 
 ## 台帳の書き方
 
