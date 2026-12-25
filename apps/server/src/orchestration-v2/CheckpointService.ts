@@ -47,6 +47,9 @@ const REPOSITORY_SCOPE_CONCURRENCY = 6;
 // They are command line arguments, which Windows caps at 32,767 characters in all.
 const CLEAR_REFS_BATCH_SIZE = 100;
 
+/** Each holds a whole snapshot of the folder, so rewinds that keep failing must not pile them up. */
+export const PRE_REWIND_REF_LIMIT = 5;
+
 export class CheckpointRootScopePrepareError extends Schema.TaggedError<CheckpointRootScopePrepareError>()(
   "CheckpointRootScopePrepareError",
   {
@@ -1096,6 +1099,32 @@ export const layer: Layer.Layer<
       }
     });
 
+    // A ref a failed or stopped rewind left can be the only copy of how the folder was, but not of
+    // how it is now. So each rewind takes a free name, and only a full set gives up its oldest.
+    // The first stays for good: it is from before anything went wrong.
+    const choosePreRewindRef = Effect.fnUntraced(function* (
+      scope: CheckpointRestoreTarget["scope"],
+    ) {
+      const { cwd } = scope;
+      const first = `${yield* checkpointRefs.scopePrefix(scope.id)}/pre-rewind`;
+      const later: Array<{ readonly checkpointRef: CheckpointRef; readonly at: number }> = [];
+      for (let slot = 1; slot <= PRE_REWIND_REF_LIMIT; slot++) {
+        const checkpointRef = CheckpointRef.make(slot === 1 ? first : `${first}-${slot}`);
+        if (!(yield* checkpointStore.hasCheckpointRef({ cwd, checkpointRef }))) {
+          return checkpointRef;
+        }
+        if (slot === 1) continue;
+        const at = yield* checkpointStore.checkpointCommittedAt({ cwd, checkpointRef });
+        later.push({ checkpointRef, at: at ?? 0 });
+      }
+      const { checkpointRef } = later.reduce((oldest, ref) => (ref.at < oldest.at ? ref : oldest));
+      yield* Effect.logWarning("Replacing the oldest snapshot that earlier rewinds left behind", {
+        cwd,
+        checkpointRef,
+      });
+      return checkpointRef;
+    });
+
     const restore: CheckpointServiceV2Shape["restore"] = Effect.fn("CheckpointService.restore")(
       function* (input) {
         yield* checkRestorable(input.targets);
@@ -1129,27 +1158,20 @@ export const layer: Layer.Layer<
                   cwd: target.scope.cwd,
                   ...(excludePaths === undefined ? {} : { excludePaths }),
                 };
-                const preRewindRef = CheckpointRef.make(
-                  `${yield* checkpointRefs.scopePrefix(target.scope.id)}/pre-rewind`,
-                );
-                // One an earlier failed rewind left is still the only copy of how the folder was.
-                const kept = yield* checkpointStore.hasCheckpointRef({
-                  cwd: target.scope.cwd,
+                const preRewindRef = yield* choosePreRewindRef(target.scope);
+                const restoreIndex = yield* checkpointStore.snapshotIndex(folder);
+                yield* checkpointStore.captureCheckpoint({
+                  ...folder,
                   checkpointRef: preRewindRef,
+                  beforeRestoring: target.checkpoint.ref,
                 });
-                // A kept snapshot predates whatever is staged now, so that is not its index.
-                const restoreIndex = kept
-                  ? Effect.void
-                  : yield* checkpointStore.snapshotIndex(folder);
-                if (!kept) {
-                  yield* checkpointStore.captureCheckpoint({
+                yield* Cache.invalidate(preparationAttempts, folder.cwd);
+                snapshots.push({
+                  folder: {
                     ...folder,
                     checkpointRef: preRewindRef,
-                  });
-                  yield* Cache.invalidate(preparationAttempts, folder.cwd);
-                }
-                snapshots.push({
-                  folder: { ...folder, checkpointRef: preRewindRef },
+                    recoverableFrom: [target.checkpoint.ref],
+                  },
                   restoreIndex,
                 });
                 // What this process knew of the folder no longer holds.
@@ -1158,6 +1180,8 @@ export const layer: Layer.Layer<
                   ...folder,
                   checkpointRef: target.checkpoint.ref,
                   fallbackToHead: false,
+                  recoverableFrom: [preRewindRef],
+                  keepIgnoreRulesOf: preRewindRef,
                 });
                 if (!restored) return yield* Effect.fail("Checkpoint ref is unavailable.");
               }),
@@ -1214,7 +1238,7 @@ export const layer: Layer.Layer<
                       cwd: snapshot.cwd,
                       checkpointRefs: [snapshot.checkpointRef],
                     }),
-                  ).pipe(Effect.ignore),
+                  ).pipe(Effect.ignore({ log: true })),
                 { discard: true },
               ),
             ),
