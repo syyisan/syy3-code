@@ -19,6 +19,7 @@ import {
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import * as Cause from "effect/Cause";
+import * as Equal from "effect/Equal";
 import { AsyncResult } from "effect/reactivity";
 import { useRef } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -54,7 +55,7 @@ export function useProjectScriptEditing(input: {
   const acknowledged = useRef<{
     environmentId: EnvironmentId;
     streamed: ServerSettings | null;
-    settings: ServerSettings;
+    saves: readonly { readonly projectId: ProjectId; readonly settings: ServerSettings }[];
   } | null>(null);
   // Each change starts from the last one's saved list, so quick imports do not overwrite each other.
   const enqueue = <A>(run: () => Promise<A>): Promise<A> => {
@@ -62,14 +63,25 @@ export function useProjectScriptEditing(input: {
     queue.current = next.catch(() => undefined);
     return next;
   };
+  // The config stream reports each save separately and can lag its RPC reply, so it may still show
+  // an earlier save. Returns the saves it has not reached; none once it shows anything else.
+  const unstreamedSaves = (streamed: ServerSettings | null) => {
+    const held = acknowledged.current;
+    if (held?.environmentId !== environmentId) return [];
+    if (held.streamed === streamed) return held.saves;
+    const reached = held.saves.findLastIndex(({ projectId, settings }) =>
+      Equal.equals(
+        streamed?.projectSettingsOverrides[projectId],
+        settings.projectSettingsOverrides[projectId],
+      ),
+    );
+    return reached === -1 ? [] : held.saves.slice(reached + 1);
+  };
   const latestSettings = () => {
     const streamed = appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId));
-    const saved = acknowledged.current;
-    // Keep the acknowledged write until the config stream catches up with the RPC reply.
-    if (saved?.environmentId === environmentId && saved.streamed === streamed) {
-      return saved.settings;
-    }
-    return streamed ?? input.settings;
+    const saves = unstreamedSaves(streamed);
+    acknowledged.current = { environmentId, streamed, saves };
+    return saves.at(-1)?.settings ?? streamed ?? input.settings;
   };
   const updateProjectScriptSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
@@ -140,10 +152,14 @@ export function useProjectScriptEditing(input: {
       },
     });
     if (settingsResult._tag === "Success") {
+      const streamed = appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId));
       acknowledged.current = {
         environmentId,
-        streamed: appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId)),
-        settings: settingsResult.value,
+        streamed,
+        saves: [
+          ...unstreamedSaves(streamed),
+          { projectId: input.projectId, settings: settingsResult.value },
+        ],
       };
     }
     const updateResult = mapAtomCommandResult(settingsResult, () => undefined);
