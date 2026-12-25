@@ -56,6 +56,8 @@ import {
   isThreadEnvironmentLocked,
   resolveDraftHeroState,
   resolveThreadErrorBanner,
+  missingWorkspaceFailure,
+  showsWorkspaceRecovery,
   threadErrorForBanner,
 } from "./ChatView.logic";
 import { useQueuedRunEdit } from "./chat/useQueuedRunEdit";
@@ -1376,29 +1378,36 @@ export default function ChatView(props: ChatViewProps) {
   const activeProject = useProject(activeProjectRef);
   const canMoveWorkspace = useAtomValue(canMoveThreadWorkspaceAtom(environmentId));
   const workspacePath = activeThread?.worktreePath ?? activeProject?.workspaceRoot;
-  const missingPath = missingWorkspacePath(serverRuntime?.lastError);
   const workspaceError =
-    missingPath !== undefined || serverRuntime?.lastErrorCode === WORKSPACE_MISSING_ERROR_CODE;
+    missingWorkspacePath(serverRuntime?.lastError) !== undefined ||
+    serverRuntime?.lastErrorCode === WORKSPACE_MISSING_ERROR_CODE;
+  const workspaceFailure = isServerThread
+    ? missingWorkspaceFailure({
+        workspacePath,
+        worktreePath: activeThread?.worktreePath ?? null,
+        lastError: serverRuntime?.lastError ?? null,
+        lastErrorCode: serverRuntime?.lastErrorCode ?? null,
+      })
+    : null;
   const workspaceRecovery = useEnvironmentQuery(
-    isServerThread && workspacePath !== undefined && missingPath === workspacePath
+    workspaceFailure !== null
       ? filesystemEnvironment.workspaceRecovery({
           environmentId,
           input: {
-            path: workspacePath,
+            path: workspaceFailure.path,
             failureKey: serverRuntime?.lastErrorSource ?? activeLatestRun?.runId ?? routeThreadKey,
           },
         })
       : null,
   );
-  const missingWorkspace =
-    isServerThread &&
-    workspacePath !== undefined &&
-    missingPath === workspacePath &&
-    // A failed check, such as on a connection without filesystem read, must not block sending.
-    workspaceRecovery.error === null &&
-    workspaceRecovery.data?.entries[0]?.kind !== "directory"
+  const workspaceRecoveryCard =
+    workspaceFailure !== null &&
+    showsWorkspaceRecovery(workspaceFailure, {
+      error: workspaceRecovery.error,
+      entries: workspaceRecovery.data?.entries,
+    })
       ? {
-          path: workspacePath,
+          ...workspaceFailure,
           canLeaveProject: activeThreadShell?.lineage.sideChat !== true,
           changeProject: !activeThread?.worktreePath && activeProject?.isScratch !== true,
           canMove:
@@ -1409,6 +1418,8 @@ export default function ChatView(props: ChatViewProps) {
             threadCanStartHandoff(activeThreadShell.handoff),
         }
       : null;
+  // Sending tries a failed worktree again, so only a folder nothing recreates holds the composer.
+  const missingWorkspace = workspaceRecoveryCard?.reason === null ? workspaceRecoveryCard : null;
   const activeProjectSettings = resolveProjectSettings(
     settings,
     activeProject?.id ?? null,
@@ -3907,7 +3918,7 @@ export default function ChatView(props: ChatViewProps) {
     threadStatusLine === null &&
     pendingGuestMessageCount === 0 &&
     !hasQueuedTurns &&
-    missingWorkspace === null ? null : (
+    workspaceRecoveryCard === null ? null : (
       <>
         {pendingHandoff === null ? null : (
           <div className="chat-content-lane">
@@ -3934,10 +3945,10 @@ export default function ChatView(props: ChatViewProps) {
           />
         ) : null}
         {hasQueuedTurns ? queuedRunsControl : null}
-        {missingWorkspace !== null && activeThreadRef !== null ? (
+        {workspaceRecoveryCard !== null && activeThreadRef !== null ? (
           <MissingWorkspaceWarning
             thread={activeThreadRef}
-            {...missingWorkspace}
+            {...workspaceRecoveryCard}
             checking={workspaceRecovery.isPending}
             onCheck={workspaceRecovery.refresh}
           />
@@ -4225,7 +4236,7 @@ export default function ChatView(props: ChatViewProps) {
                 threadError: timelineThreadError,
                 threadErrorIsServerRuntimeError,
                 workspaceError,
-                recoveryCardShown: missingWorkspace !== null && activeThreadRef !== null,
+                recoveryCardShown: workspaceRecoveryCard !== null && activeThreadRef !== null,
               })}
               threadErrorClass={
                 threadErrorIsServerRuntimeError ? (serverRuntime?.lastErrorClass ?? null) : null

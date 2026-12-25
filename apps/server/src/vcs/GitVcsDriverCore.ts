@@ -1,6 +1,7 @@
-// @effect-diagnostics nodeBuiltinImport:off - index swaps hold Git's lock and review copies need ctime, unavailable in Effect FileSystem
+// @effect-diagnostics nodeBuiltinImport:off - index swaps hold Git's lock review copies need ctime, and checkout defaults read host CPU parallelism, unavailable in Effect FileSystem
 import * as NodeBuffer from "node:buffer";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
@@ -146,6 +147,15 @@ const FETCH_REMOTE_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
 const FETCH_REMOTE_LOW_SPEED_BYTES_PER_SECOND = "1000";
 const FETCH_REMOTE_LOW_SPEED_SECONDS = "30";
 const WORKTREE_INDEX_REFRESH_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
+// On macOS, APFS serializes metadata writes in the kernel; checkout.workers=0 spawns one worker
+// per logical core and saturates the host on high-core Macs or concurrent worktree checkouts.
+const MACOS_DEFAULT_CHECKOUT_WORKERS_CAP = 6;
+export const defaultCheckoutWorkers = (
+  platform: NodeJS.Platform,
+  parallelism = NodeOS.availableParallelism(),
+) =>
+  platform === "darwin" ? String(Math.min(parallelism, MACOS_DEFAULT_CHECKOUT_WORKERS_CAP)) : "0";
+
 const DRIVE_INDEX_REFRESH_WAIT = Duration.seconds(3);
 const DRIVE_INDEX_REFRESH_RETRY_INTERVAL = Duration.minutes(15);
 const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
@@ -9234,7 +9244,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     cwd: string,
     refName: string,
   ) {
-    const result = yield* executeGit(
+    const result = yield* executeGitWithStableDiagnostics(
       "GitVcsDriver.resolveBranchName.resolveRef",
       cwd,
       [
@@ -9247,9 +9257,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       { allowNonZeroExit: true },
     );
     if (result.exitCode !== 0) {
-      const remoteName = yield* resolvePrimaryRemoteName(cwd).pipe(
-        Effect.orElseSucceed(() => null),
-      );
+      // Outside a repository there are no remotes; HEAD/@ and full refs cannot resolve via
+      // `refs/remotes/<remote>/<refName>` (and `refs/remotes/<remote>/HEAD` is a symref).
+      if (
+        isNonRepositoryGitStderr(result.stderr) ||
+        refName === "HEAD" ||
+        refName === "@" ||
+        refName.startsWith("refs/")
+      ) {
+        return null;
+      }
+      const remoteName = yield* findPrimaryRemoteName(cwd).pipe(Effect.orElseSucceed(() => null));
       return remoteName && (yield* remoteBranchExists({ cwd, remoteName, refName }))
         ? { baseRef: `refs/remotes/${remoteName}/${refName}`, branchName: refName }
         : null;
@@ -10383,7 +10401,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ],
       { concurrency: "unbounded" },
     );
-    const checkoutWorkers = configuredCheckoutWorkers ?? "0";
+    const checkoutWorkers = configuredCheckoutWorkers ?? defaultCheckoutWorkers(hostPlatform);
     // The cache clones a full checkout, so a sparse worktree uses Git's own checkout.
     const fastCheckout =
       checkoutCache !== undefined && options?.fastCheckout === true && sparsePatterns === null;
@@ -10532,7 +10550,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ).pipe(
           Effect.tap(sparseCheckout),
           Effect.tap(
-            fastCheckout ? checkoutCache.schedule(worktreePath, cacheGeneration) : Effect.void,
+            fastCheckout
+              ? checkoutCache.schedule(worktreePath, cacheGeneration, checkoutWorkers)
+              : Effect.void,
           ),
           Effect.tap(
             onWorktreeClaimed
@@ -11470,6 +11490,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (input.branch !== undefined && held) {
       const present = (file: string) =>
         fileSystem.exists(file).pipe(Effect.orElseSucceed(() => false));
+      const holdsRepository = (checkout: string) =>
+        fileSystem.stat(path.join(checkout, ".git")).pipe(
+          Effect.map(({ type }) => type === "Directory"),
+          Effect.orElseSucceed(() => false),
+        );
       return yield* new GitVcsDriver.BranchHeldByWorktreeError({
         branch: input.branch,
         worktreePath: held,
@@ -11477,7 +11502,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ? {
               reachable: {
                 repositoryPath: input.cwd,
-                moveTo: (yield* present(target)) ? null : target,
+                // Git cannot move the repository's own checkout, whose `.git` is a folder.
+                moveTo: (yield* present(target)) || (yield* holdsRepository(held)) ? null : target,
               },
             }
           : {}),

@@ -33,6 +33,7 @@ import {
   TextGenerationError,
   ServerSettingsError,
   VcsProcessExitError,
+  VcsRepositoryDetectionError,
   type TaskFolder,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -5122,6 +5123,52 @@ it.effect.each(["origin/master", ":/initial"])(
           workspaceStrategy: { type: "existing_worktree", worktreePath: "/existing-worktree" },
         });
       }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+it.effect.each([
+  {
+    failure: new VcsRepositoryDetectionError({
+      operation: "GitVcsDriver.detectRepository",
+      cwd: project.workspaceRoot,
+      detail: 'Git\'s work tree for this repository is "/elsewhere", not this one.',
+    }),
+    reason: '"/elsewhere"',
+  },
+  {
+    failure: new VcsProcessExitError({
+      operation: "GitVcsDriver.probeWorkTree",
+      command: "git rev-parse",
+      cwd: project.workspaceRoot,
+      exitCode: 128,
+      detail: "fatal: bad config line 1",
+    }),
+    reason: "core.worktree",
+  },
+])(
+  "refuses a worktree in a project whose repository Git cannot use ($failure._tag)",
+  ({ failure, reason }) =>
+    Effect.gen(function* () {
+      const harness = makeHarness({
+        git: { repositoryRoot: () => Effect.succeed(null) },
+        isGitRepository: () => Effect.fail(failure),
+      });
+      const result = yield* ThreadLaunch.ThreadLaunchService.pipe(
+        Effect.flatMap((launches) =>
+          launches.checkWorktreeBase({
+            projectId,
+            workspaceStrategy: { type: "worktree", baseRef: "HEAD" },
+          }),
+        ),
+        Effect.result,
+        Effect.provide(harness.layer),
+      );
+      assert.isTrue(Result.isFailure(result));
+      if (Result.isFailure(result)) {
+        assert.instanceOf(result.failure, ThreadLaunch.ThreadLaunchRepositoryUnusableError);
+        assert.strictEqual(result.failure.cause, failure);
+        assert.include(result.failure.message, reason);
+      }
     }),
 );
 

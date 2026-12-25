@@ -3399,7 +3399,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // again for it, after a message joined past the hold, must not spend the ladder or undo
         // a person's Stop.
         const rootFailure =
-          providerFailed && !worktreeMissing && !instanceDisabledForProject
+          providerFailed && !worktreeMissing && !instanceDisabled
             ? latestRootProviderFailure(failedRun, projection.turnItems)
             : null;
         const previous = projection.thread.queueHoldRetry;

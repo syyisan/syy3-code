@@ -46,6 +46,7 @@ import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
+import { absolutePathLeadsToForeignShare } from "../workspace/foreignShareLinks.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import {
   discoverFolders,
@@ -256,16 +257,21 @@ export const make = Effect.gen(function* () {
   const folderSyncDue = new Map<ProjectId, number>();
   // A snapshot forks one sync per project. Run them one at a time to bound filesystem work.
   const folderScans = yield* Semaphore.make(1);
+  const scanningRoots = new Set<string>();
   const syncFolders = Effect.fn("ProjectService.syncFolders")(function* (
     row: ProjectStore.ProjectRow,
   ) {
     const now = yield* Clock.currentTimeMillis;
-    if ((folderSyncDue.get(row.projectId) ?? 0) > now) return;
+    // A pending filesystem read can outlive the refresh interval and still hold a libuv worker.
+    if ((folderSyncDue.get(row.projectId) ?? 0) > now || scanningRoots.has(row.workspaceRoot))
+      return;
+    scanningRoots.add(row.workspaceRoot);
     folderSyncDue.set(row.projectId, now + FOLDER_SYNC_INTERVAL_MS);
     const discovered = yield* discoverFolders(row.workspaceRoot).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
       folderScans.withPermits(1),
+      Effect.ensuring(Effect.sync(() => scanningRoots.delete(row.workspaceRoot))),
     );
     if (sameProjectFolders(mergeProjectFolders(discovered, row.trackedFolders), row.trackedFolders))
       return;
@@ -375,39 +381,71 @@ export const make = Effect.gen(function* () {
       Effect.provideService(Path.Path, path),
     );
 
-  const normalizeTrackedFolders = (
+  const normalizeTrackedFolders = Effect.fn("ProjectService.normalizeTrackedFolders")(function* (
     projectId: ProjectId,
     workspaceRoot: string,
     folders: ReadonlyArray<ProjectTrackedFolder>,
     known: ReadonlyArray<ProjectTrackedFolder> = [],
-  ) => {
+  ) {
     const invalid = (detail: string) => Effect.fail(new ProjectInvalidError({ projectId, detail }));
+    // Resolving a path opens what its links lead to; one onto another share is compared as written.
+    const realPath = Effect.fnUntraced(
+      function* (target: string) {
+        if (yield* absolutePathLeadsToForeignShare(target, workspaceRoot)) return target;
+        return yield* fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => target));
+      },
+      Effect.provideService(Path.Path, path),
+    );
+    // Windows paths can differ in letter case and still name one folder.
+    const isSame = (one: string, other: string) => path.relative(one, other) === "";
+    const isKnown = (folderPath: string) =>
+      known.some(
+        (entry) => entry.discovered !== true && isSame(path.resolve(entry.path), folderPath),
+      );
+    // A folder being added is compared by what a symlink points at, so an alias cannot pass for
+    // another folder. Those already tracked are compared as written: refusing an old alias would
+    // block every other change to the list, its own removal included.
+    const realRoot = yield* realPath(workspaceRoot);
     const normalized: Array<ProjectTrackedFolder> = [];
+    const seen: Array<{ readonly path: string; readonly real: string; readonly added: boolean }> =
+      [];
     // The server finds the repositories inside the project folder itself; callers add the rest.
     for (const folder of folders.filter((entry) => entry.discovered !== true)) {
       if (!path.isAbsolute(folder.path)) {
-        return invalid(`Tracked folder '${folder.path}' must be an absolute path.`);
+        return yield* invalid(`Tracked folder '${folder.path}' must be an absolute path.`);
       }
       const folderPath = path.resolve(folder.path);
-      if (isWithinRoot(path, workspaceRoot, folderPath)) {
-        return invalid(
-          folderPath === workspaceRoot
+      const real = yield* realPath(folderPath);
+      const added = !isKnown(folderPath);
+      if (
+        isWithinRoot(path, workspaceRoot, folderPath) ||
+        (added && isWithinRoot(path, realRoot, real))
+      ) {
+        return yield* invalid(
+          isSame(folderPath, workspaceRoot) || isSame(real, realRoot)
             ? "The project's own folder is always part of it; track other folders."
             : `Tracked folder '${folderPath}' contains the project's own folder.`,
         );
       }
-      if (normalized.some((existing) => existing.path === folderPath)) {
-        return invalid(`Tracked folder '${folderPath}' is listed twice.`);
+      if (
+        seen.some(
+          (existing) =>
+            isSame(existing.path, folderPath) ||
+            ((added || existing.added) && isSame(existing.real, real)),
+        )
+      ) {
+        return yield* invalid(`Tracked folder '${folderPath}' is listed twice.`);
       }
+      seen.push({ path: folderPath, real, added });
       normalized.push({ path: folderPath, name: folder.name });
     }
     if (normalized.length > PROJECT_TRACKED_FOLDERS_MAX) {
-      return invalid(
+      return yield* invalid(
         `A project tracks at most ${PROJECT_TRACKED_FOLDERS_MAX} added folders; ${normalized.length} were given.`,
       );
     }
     // Only a folder being added has to be there: one already tracked may have gone missing since.
-    return Effect.forEach(
+    return yield* Effect.forEach(
       normalized.filter((folder) => !known.some((existing) => existing.path === folder.path)),
       (folder) =>
         fileSystem.stat(folder.path).pipe(
@@ -419,7 +457,7 @@ export const make = Effect.gen(function* () {
         ),
       { discard: true },
     ).pipe(Effect.andThen(withDiscovered(workspaceRoot, normalized)));
-  };
+  });
 
   // Git for Windows can't trust an index written inside the distro and rereads every file across the
   // share, so git status can hit its timeout. Checked before normalizing, which already stats the share.

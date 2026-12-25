@@ -138,19 +138,39 @@ export function matchesPullRequestQuery(entry: PullRequestListEntry, query: stri
   return normalizedQuery.split(/\s+/u).every((term) => haystack.includes(term));
 }
 
+/** Rows whose text matches loosely, up to `limit`; those that match as typed come first. */
+function narrowCompletions<A>(
+  rows: ReadonlyArray<A>,
+  typed: string,
+  limit: number,
+  matches: (row: A, fold: (text: string) => string, needle: string) => boolean,
+): A[] {
+  const asTyped = (text: string) => text.toLowerCase().normalize("NFC");
+  const exact: A[] = [];
+  const loose: A[] = [];
+  for (const row of rows) {
+    if (matches(row, asTyped, asTyped(typed))) exact.push(row);
+    else if (
+      matches(row, foldPullRequestCompletionSearch, foldPullRequestCompletionSearch(typed))
+    ) {
+      loose.push(row);
+    }
+  }
+  return [...exact, ...loose].slice(0, limit);
+}
+
 export function narrowPullRequestMentions<A extends { login: string; name: string | null }>(
   users: ReadonlyArray<A>,
   typed: string,
   limit: number,
 ): A[] {
-  const needle = foldPullRequestCompletionSearch(typed);
-  return users
-    .filter(
-      (user) =>
-        foldPullRequestCompletionSearch(user.login).includes(needle) ||
-        (user.name !== null && foldPullRequestCompletionSearch(user.name).includes(needle)),
-    )
-    .slice(0, limit);
+  return narrowCompletions(
+    users,
+    typed,
+    limit,
+    (user, fold, needle) =>
+      fold(user.login).includes(needle) || fold(user.name ?? "").includes(needle),
+  );
 }
 
 /** Candidates the typed sigil links, by number prefix or title. */
@@ -161,15 +181,14 @@ export function narrowPullRequestReferences<
   trigger: Pick<PullRequestComposerTrigger, "sigil" | "query">,
   limit: number,
 ): A[] {
-  const needle = foldPullRequestCompletionSearch(trigger.query);
-  return candidates
-    .filter(
-      (candidate) =>
-        candidate.reference.startsWith(trigger.sigil) &&
-        (String(candidate.number).startsWith(needle) ||
-          foldPullRequestCompletionSearch(candidate.title).includes(needle)),
-    )
-    .slice(0, limit);
+  return narrowCompletions(
+    candidates,
+    trigger.query,
+    limit,
+    (candidate, fold, needle) =>
+      candidate.reference.startsWith(trigger.sigil) &&
+      (String(candidate.number).startsWith(needle) || fold(candidate.title).includes(needle)),
+  );
 }
 
 export type PullRequestCompletion =
