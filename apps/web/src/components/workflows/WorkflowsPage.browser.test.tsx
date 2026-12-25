@@ -23,6 +23,7 @@ vi.mock(import("../../state/environments"), async (original) => ({
 }));
 vi.mock(import("./useWorkflowEnvironmentIds"), () => ({
   useWorkflowEnvironmentIds: () => [laptop, buildBox],
+  useWorkflowsStarting: () => false,
 }));
 vi.mock("./WorkflowDefinitionEditor", () => ({
   default: ({

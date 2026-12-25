@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { FileContents } from "@pierre/diffs";
+import { normalizeLineBreaks, type FileContents } from "@pierre/diffs";
 import { Editor, type EditorFactory, type EditorOptions, type Marker } from "@pierre/diffs/edit";
 import { EditProvider, File, Virtualizer } from "@pierre/diffs/react";
 import { type EnvironmentId, type WorkflowDefinitionProblem } from "@t3tools/contracts";
@@ -148,9 +148,21 @@ function Surface({
   const [deleting, setDeleting] = useState(false);
   // Set once the file is deleted, so leaving it does not ask about a draft of a file that is gone.
   const released = useRef(false);
+  // A delete answered after the user moved on (this editor is keyed by file) must not close what is open now.
+  const mounted = useRef(true);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a pending delete reply has to know whether this editor is still the one on screen
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [seenRevision, setSeenRevision] = useState(revision);
   const editorRef = useRef<DefinitionEditor | null>(null);
-  const dirty = edited !== null && edited !== baseline;
+  // The editor can emit uniform line endings when Undo restores text from a mixed-ending file.
+  const normalizedBaseline = normalizeLineBreaks(baseline);
+  const matchesBaseline = (text: string) => normalizeLineBreaks(text) === normalizedBaseline;
+  const dirty = edited !== null && !matchesBaseline(edited);
   const adopt = () => {
     setBaseline(source);
     setShown(fileOf(path, source, revision));
@@ -165,6 +177,7 @@ function Surface({
     // With nothing of the person's own in the editor, it follows the file.
     const change = diskChange({ source, baseline, dirty, saving: savingText });
     if (change === "stale") setStaleAt({ source });
+    else if (change === "settle") setStaleAt(null);
     else if (change === "follow") adopt();
   }
   // Why a saved file did not run is old news once the server loads it cleanly.
@@ -208,7 +221,7 @@ function Surface({
     setDeleting(true);
     const gone = await onDelete();
     setDeleting(false);
-    if (!gone) return;
+    if (!gone || !mounted.current) return;
     released.current = true;
     onClose();
   };
@@ -320,7 +333,12 @@ function Surface({
             // A draft stays editable while the permission is briefly unknown, so it is not lost.
             edit={editable && (canSave || dirty)}
             editorOptions={editorOptions}
-            onEditChange={({ file }) => setEdited(file.contents)}
+            onEditChange={({ file }) => {
+              // Undoing every edit over a change on disk leaves nothing of the person's own, so
+              // the editor takes up the file as it is now.
+              if (stale && !saving && matchesBaseline(file.contents)) adopt();
+              else setEdited(file.contents);
+            }}
             options={{
               disableFileHeader: true,
               overflow: "scroll",

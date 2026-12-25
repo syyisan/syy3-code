@@ -17,7 +17,7 @@ import {
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { markdownLinkDestinationScanner } from "@t3tools/shared/markdownLinks";
-import { formatDuration } from "@t3tools/shared/orchestrationTiming";
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { graphemeCutIndex } from "@t3tools/shared/String";
 
 export interface WorkflowQuestionView {
@@ -911,12 +911,33 @@ export function workflowStepReferences(
   return references.filter((reference) => reference.steps.includes(step));
 }
 
-/** A step's time in one shape down a column: 0.3s, 9.7s, 12s, then minutes. */
-export function workflowStepTime(ms: number): string {
-  if (ms < 10_000 && ms % 1000 !== 0) return `${(Math.max(ms, 100) / 1000).toFixed(1)}s`;
+const tenthFormats = new Map<string, Intl.NumberFormat>();
+
+/**
+ * A step's time in one shape down a column: 0.3s, 9.7s, 12s, then minutes. `locale` is the app's
+ * formatting locale.
+ */
+export function workflowStepTime(
+  ms: number,
+  resolve: MFunctionType = mFallback,
+  locale = "en-US",
+): string {
+  if (ms < 9_950 && ms % 1000 !== 0) {
+    let format = tenthFormats.get(locale);
+    if (!format) {
+      format = new Intl.NumberFormat(locale, {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+      });
+      tenthFormats.set(locale, format);
+    }
+    // Round with toFixed first: Intl rounds 1.45 up to 1.5, where the column has always read 1.4.
+    const seconds = format.format(Number((Math.max(ms, 100) / 1000).toFixed(1)));
+    return resolve(msg("{seconds}s", { seconds }));
+  }
   const seconds = Math.round(ms / 1000);
-  if (seconds < 60) return `${seconds}s`;
-  return formatDuration(ms);
+  if (seconds < 60) return resolve(msg("{seconds}s", { seconds }));
+  return formatDuration(ms, resolve);
 }
 
 function stripMarkdownLinks(text: string): string {

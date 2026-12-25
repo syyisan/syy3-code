@@ -9,9 +9,9 @@ export type WorkflowPaneTab =
   | { readonly kind: string; readonly key: string };
 
 export interface WorkflowPaneState {
-  readonly pane?: ReadonlyArray<WorkflowPaneTab>;
+  readonly pane?: ReadonlyArray<WorkflowPaneTab> | undefined;
   /** Which tab shows; the last one when it names none. */
-  readonly tab?: number;
+  readonly tab?: number | undefined;
 }
 
 // A link is typed into an address bar: what it holds is capped like the rest of the address.
@@ -25,6 +25,8 @@ function readTab(raw: unknown): WorkflowPaneTab | null {
   if (typeof raw !== "object" || raw === null) return null;
   const fields = raw as Readonly<Record<string, unknown>>;
   if (text(fields.thread)) {
+    // Blank ids cannot be made into a ThreadId or EnvironmentId, and a blank env is not this one.
+    if (!fields.thread.trim() || (text(fields.env) && !fields.env.trim())) return null;
     return text(fields.env)
       ? { thread: fields.thread, env: fields.env }
       : { thread: fields.thread };
@@ -39,18 +41,28 @@ const sameWorkflowPaneTab = (left: WorkflowPaneTab, right: WorkflowPaneTab) =>
 
 /** The pane an address names, without what it cannot read or holds twice. */
 export function readWorkflowPane(rawPane: unknown, rawTab: unknown): WorkflowPaneState {
+  const entries: ReadonlyArray<unknown> = Array.isArray(rawPane) ? rawPane : [];
   const tabs: Array<WorkflowPaneTab> = [];
-  for (const raw of Array.isArray(rawPane) ? rawPane : []) {
+  for (const raw of entries) {
     const tab = readTab(raw);
     if (tab === null || tabs.some((open) => sameWorkflowPaneTab(open, tab))) continue;
     tabs.push(tab);
     if (tabs.length === MOST_TABS) break;
   }
-  if (tabs.length === 0) return {};
-  const tab = typeof rawTab === "number" ? rawTab : Number(rawTab);
-  return Number.isInteger(tab) && tab >= 0 && tab < tabs.length - 1
-    ? { pane: tabs, tab }
-    : { pane: tabs };
+  // The router keeps any address value validateSearch leaves out, so what cannot be read is cleared, not omitted.
+  if (tabs.length === 0) return { pane: undefined, tab: undefined };
+  const tab =
+    typeof rawTab === "number"
+      ? rawTab
+      : typeof rawTab === "string" && rawTab.trim() !== ""
+        ? Number(rawTab)
+        : Number.NaN;
+  const selected = readTab(entries[tab]);
+  const at = selected === null ? -1 : tabs.findIndex((open) => sameWorkflowPaneTab(open, selected));
+  return {
+    pane: tabs,
+    tab: at >= 0 && at < tabs.length - 1 ? at : undefined,
+  };
 }
 
 /** The index of the tab that shows, or -1 when nothing is open. */
