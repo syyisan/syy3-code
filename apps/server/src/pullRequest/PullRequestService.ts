@@ -2163,6 +2163,9 @@ export const make = Effect.gen(function* () {
           .pipe(
             Effect.mapError(toPullRequestError("activity")),
             Effect.map((activity): PullRequestActivity => ({
+              ...(activity.currentApprovers === undefined
+                ? {}
+                : { currentApprovers: activity.currentApprovers }),
               ...(activity.author === undefined ? {} : { author: activity.author }),
               ...(activity.reviewers === undefined ? {} : { reviewers: activity.reviewers }),
               comments: activity.comments,

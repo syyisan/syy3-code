@@ -6073,3 +6073,45 @@ it.effect("does not reuse an expired revision when the host omits a newly viewed
     ]);
   }),
 );
+
+it.effect("passes the host's current approvers and unconfirmed approvals to clients", () =>
+  Effect.gen(function* () {
+    const provided = {
+      currentApprovers: [{ login: "ada", name: null, avatarUrl: null }],
+      comments: [
+        {
+          id: "1",
+          kind: "review" as const,
+          author: { login: "grace", name: null, avatarUrl: null },
+          body: "",
+          createdAt: "2026-07-01T00:00:00Z",
+          url: null,
+          path: null,
+          reviewState: "APPROVED",
+          approvalConfirmed: false,
+        },
+      ],
+      commentCount: 1,
+      commentsTruncated: true,
+      reviewThreads: [],
+      commits: [],
+    };
+    const service = yield* makeService({
+      projects: [
+        project({ id: "p1", title: "cloud", workspaceRoot: "/cloud", repository: "acme/web" }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequestActivity: () => Effect.succeed(provided),
+        }),
+      ],
+    });
+    expect(
+      yield* service.activity({
+        projectId: "p1" as ProjectId,
+        repository: "acme/web",
+        number: 2,
+      }),
+    ).toEqual(provided);
+  }),
+);

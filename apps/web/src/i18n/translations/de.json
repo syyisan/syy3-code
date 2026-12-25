@@ -7573,6 +7573,7 @@
   "e9b5bb104e03c539": "Commit {sha} anzeigen",
   "47ba24d84b28d26d": "Unbenannter Commit",
   "082161883c5b2ac9": "{term, select, mr {Merge Request geöffnet} cr {Änderungsanfrage geöffnet} other {Pull Request geöffnet}}",
+  "73897b408a55cf27": "Zuvor genehmigt",
   "06aa7fbb04bee0f3": "Genehmigt, vor den neuesten Commits",
   "042d9dd81dd9fef3": "Änderungen angefordert, vor den neuesten Commits",
   "5f7a8589a5b15102": "Review verworfen, vor den neuesten Commits",

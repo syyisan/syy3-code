@@ -7572,6 +7572,7 @@
   "e9b5bb104e03c539": "Ver commit {sha}",
   "47ba24d84b28d26d": "Commit sem título",
   "082161883c5b2ac9": "{term, select, mr {Merge request aberto} cr {Solicitação de alteração aberta} other {Pull request aberto}}",
+  "73897b408a55cf27": "Aprovação anterior",
   "06aa7fbb04bee0f3": "Aprovado, antes dos commits mais recentes",
   "042d9dd81dd9fef3": "Alterações solicitadas, antes dos commits mais recentes",
   "5f7a8589a5b15102": "Revisão descartada, antes dos commits mais recentes",
