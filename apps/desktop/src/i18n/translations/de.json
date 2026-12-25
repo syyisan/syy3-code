@@ -48,6 +48,9 @@
   "c2d01b5e4dc87bbe": "The {appName} background service is using this data folder (PID {pid}, port {port}). Stop it with `{command}` and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
   "ce2280f16dc2af42": "Another {appName} server (for example `{cli} serve`, or one started over SSH) is using this data folder (PID {pid}, port {port}, version {version}). If a {appName} app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
   "99097397d2d15e8d": "Another {appName} server (for example `{cli} serve`, or one started over SSH) is using this data folder (PID {pid}, port {port}). If a {appName} app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen {appName}. You can also set a separate T3CODE_HOME and pair with the running server.",
+  "06873604593555f2": "Lokale Umgebung ausschalten?",
+  "ee662ba12a8ac7e4": "Der Hintergrunddienst läuft bereits, daher kann {appName} keinen eigenen Server starten. Der Dienst läuft weiter, und du kannst dich unter Einstellungen → Umgebungen mit ihm verbinden.",
+  "046ab57e6df20628": "Ausschalten und öffnen",
   "6574442caf8bfd15": "Bildschirmaufnahme einrichten",
   "a8210440c691b062": "Bedienungshilfen einrichten",
   "0cbbbd8abd25f9d4": "Festplattenvollzugriff einrichten",
@@ -81,6 +84,10 @@
   "709219ff9ff49a4f": "{origin} möchte deinen Standort erfahren",
   "8fc0b116123fb50b": "{origin} möchte in die Zwischenablage kopierte Texte und Bilder sehen",
   "9f29c5c32fe4f81e": "Erlaube {appName} unter Systemeinstellungen › Datenschutz & Sicherheit und starte {appName} dann neu.",
+  "874c523f4d71a4a7": "Verlassen",
+  "5d48de6a0ba779d3": "Bleiben",
+  "174cfbcefc587482": "Diese Seite verlassen?",
+  "0ebaafb5b4c8d6df": "Deine Änderungen werden möglicherweise nicht gespeichert.",
   "c0f756221736393f": "Vorschau · {title}",
   "6994444f4fec4070": "Browservorschau",
   "49de6209699eb616": "Unbenannter Passkey",
@@ -157,9 +164,5 @@
   "a728ef6faa6a1794": "Close app",
   "82ef6eeb5a867994": "Don't ask again (remember this choice)",
   "9c1b20fbc881de5d": "Desktop-Konfiguration",
-  "1b14230874f19eb9": "Bilder",
-  "874c523f4d71a4a7": "Verlassen",
-  "5d48de6a0ba779d3": "Bleiben",
-  "174cfbcefc587482": "Diese Seite verlassen?",
-  "0ebaafb5b4c8d6df": "Deine Änderungen werden möglicherweise nicht gespeichert."
+  "1b14230874f19eb9": "Bilder"
 }

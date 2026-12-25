@@ -179,6 +179,10 @@ const CASES: ReadonlyArray<readonly [markdown: string, html: string]> = [
     '<p dir="ltr">Open <a href="file:///C:/work/a%2520b.md" data-bare-drive-path="">C:\\work\\a%20b.md</a> or <a href="/tmp/a%2520b.md">/tmp/a%20b.md</a></p>',
   ],
   [
+    "See file:///tmp/a%20b.md or file:///C:/work/a.md",
+    '<p dir="ltr">See <a href="file:///tmp/a%20b.md">file:///tmp/a%20b.md</a> or <a href="file:///C:/work/a.md" data-bare-drive-path="">file:///C:/work/a.md</a></p>',
+  ],
+  [
     "[done](C:\\work\\100%done.ts)",
     '<p dir="ltr"><a href="file:///C:/work/100%25done.ts">done</a></p>',
   ],

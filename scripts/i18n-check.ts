@@ -2,6 +2,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off - A one-shot CI check; synchronous Node APIs keep it small.
 // Fails when a committed GT catalog drifts from the source: `gt generate` would write a different
 // en.json, or a locale catalog's keys differ from en.json. Needs no GT credentials or network.
+// Checks every app, or only the ones named: `vp run i18n:check apps/web`.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -13,7 +14,15 @@ const GENERATE: Record<string, readonly string[]> = {
   "apps/web": ["node_modules/gt/bin/main.js", "generate"],
   "apps/desktop": ["scripts/i18n-generate.mjs"],
 };
-const APPS = Object.keys(GENERATE);
+const named = process.argv.slice(2);
+const unknown = named.filter((app) => !Object.hasOwn(GENERATE, app));
+if (unknown.length > 0) {
+  console.error(
+    `Unknown app: ${unknown.join(", ")}. Expected ${Object.keys(GENERATE).join(" or ")}.`,
+  );
+  process.exit(1);
+}
+const APPS = named.length > 0 ? [...new Set(named)] : Object.keys(GENERATE);
 
 // JSX entries (`<T>`) are arrays and objects, so values compare by their JSON text.
 type Catalog = Record<string, unknown>;
@@ -29,13 +38,31 @@ const drift = (problem: string) => {
   problems.push(problem);
 };
 
-for (const [app, args] of Object.entries(GENERATE)) {
+const generate = (args: readonly string[], cwd: string) =>
+  new Promise<{ readonly problem?: string; readonly status: number | null; output: string }>(
+    (resolve) => {
+      const child = NodeChildProcess.spawn(process.execPath, args, {
+        cwd,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let output = "";
+      child.stdout.setEncoding("utf8").on("data", (text: string) => (output += text));
+      child.stderr.setEncoding("utf8").on("data", (text: string) => (output += text));
+      child.once("error", (error) => resolve({ problem: error.message, status: null, output }));
+      child.once("close", (status, signal) =>
+        resolve({ ...(signal ? { problem: signal } : {}), status, output }),
+      );
+    },
+  );
+
+const check = async (app: string) => {
+  const args = GENERATE[app]!;
   const appDir = NodePath.join(root, app);
   if (!NodeFS.existsSync(NodePath.join(appDir, "node_modules/gt/bin/main.js"))) {
     problems.push(
       `${app}: GT CLI is missing. Install this app's dependencies before checking catalogs.`,
     );
-    continue;
+    return;
   }
   const config = readJson(NodePath.join(appDir, "gt.config.json"));
   const catalogDir = NodePath.join(appDir, NodePath.dirname(config.files.gt.output));
@@ -49,17 +76,14 @@ for (const [app, args] of Object.entries(GENERATE)) {
       tmpConfig,
       JSON.stringify({ ...config, locales: [], files: { gt: { output: `${tmp}/[locale].json` } } }),
     );
-    const gt = NodeChildProcess.spawnSync(process.execPath, [...args, "--config", tmpConfig], {
-      cwd: appDir,
-      encoding: "utf8",
-    });
-    if (gt.error || gt.signal) {
-      problems.push(`${app}: gt generate did not complete: ${gt.error?.message ?? gt.signal}`);
-      continue;
+    const gt = await generate([...args, "--config", tmpConfig], appDir);
+    if (gt.problem !== undefined) {
+      problems.push(`${app}: gt generate did not complete: ${gt.problem}`);
+      return;
     }
     if (gt.status !== 0) {
-      problems.push(`${app}: gt generate failed\n${gt.stdout}${gt.stderr}`);
-      continue;
+      problems.push(`${app}: gt generate failed\n${gt.output}`);
+      return;
     }
     const generated: Catalog = readJson(NodePath.join(tmp, `${config.defaultLocale}.json`));
     for (const [key, text] of Object.entries(generated)) {
@@ -87,7 +111,8 @@ for (const [app, args] of Object.entries(GENERATE)) {
       drift(`${app}: ${locale}.json has ${key}, which en.json lacks`);
     }
   }
-}
+};
+await Promise.all(APPS.map(check));
 
 if (problems.length > 0) {
   console.error(problems.join("\n"));
