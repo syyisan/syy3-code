@@ -293,6 +293,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#54 通信量の削減（小さい 2 件と、残りの順番）](upstream-ledger/syy3-54-small.md)
 - [#975 上流 12-25 午後の修正（その 3: サーバーとプロバイダー）](upstream-ledger/975.md)
 - [#959 Antigravity の途中の指示と、再起動の後の続き](upstream-ledger/syy3-959.md)
+- [#960 Antigravity の裏のコマンドを、返信の後に切り離す](upstream-ledger/syy3-960.md)
 
 ## 台帳の書き方
 

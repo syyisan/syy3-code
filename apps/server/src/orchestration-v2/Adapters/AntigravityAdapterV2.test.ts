@@ -9360,7 +9360,7 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
         );
         assert.deepEqual(
           threadAtTurn3End?.type === "provider_thread.updated"
-            ? threadAtTurn3End.providerThread.pendingBackgroundTasks
+            ? (threadAtTurn3End.providerThread.pendingBackgroundTasks ?? [])
             : undefined,
           [],
         );
