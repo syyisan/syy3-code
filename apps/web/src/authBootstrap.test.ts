@@ -21,6 +21,7 @@ type TestWindow = {
     replaceState: (_data: unknown, _unused: string, url?: string) => void;
   };
   desktopBridge?: DesktopBridge;
+  localStorage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
 };
 
 const LOOPBACK_AUTH = {
@@ -75,6 +76,19 @@ function installTestBrowser(url: string) {
   vi.stubGlobal("document", { title: "syy3code" });
 
   return testWindow;
+}
+
+function installTestStorage(testWindow: TestWindow, beforeSet: () => void = () => {}) {
+  const items = new Map<string, string>();
+  testWindow.localStorage = {
+    getItem: (key) => items.get(key) ?? null,
+    setItem: (key, value) => {
+      beforeSet();
+      items.set(key, value);
+    },
+    removeItem: (key) => void items.delete(key),
+  };
+  return items;
 }
 
 function sequence<A>(...values: ReadonlyArray<A>) {
@@ -356,6 +370,88 @@ describe("resolveInitialServerAuthGateState", () => {
       }
     },
   );
+
+  it.each([
+    {
+      name: "keeps the key of the opened link",
+      hash: "#token=t&pk=new-key",
+      saved: null,
+      after: "new-key",
+    },
+    {
+      name: "replaces an older key",
+      hash: "#token=t&pk=new-key",
+      saved: "old-key",
+      after: "new-key",
+    },
+    {
+      name: "drops the key for a link without one",
+      hash: "#token=t",
+      saved: "old-key",
+      after: null,
+    },
+    {
+      name: "keeps the saved key when the link is rejected",
+      hash: "#token=t&pk=new-key",
+      saved: "old-key",
+      rejected: true,
+      after: "old-key",
+    },
+    {
+      name: "keeps the saved key for a token typed by hand",
+      hash: "",
+      saved: "old-key",
+      after: "old-key",
+    },
+  ])("$name", async ({ hash, saved, rejected = false, after }) => {
+    const testApi = await installAuthApi({
+      session: () => authenticatedSession(LOOPBACK_AUTH),
+      browserSession: () =>
+        rejected
+          ? Effect.fail(
+              new EnvironmentAuthInvalidError({
+                code: "auth_invalid",
+                reason: "invalid_credential",
+                traceId: "trace-rejected-link",
+              }),
+            )
+          : Effect.succeed(browserSession(["orchestration:read"])),
+    });
+    const testWindow = installTestBrowser(`http://localhost/pair${hash}`);
+    const storage = installTestStorage(testWindow);
+    const { stripPairingTokenFromUrl, submitServerAuthCredential } =
+      await import("./environments/primary");
+    const { readPrimaryServerIdentityKey, writePrimaryServerIdentityKey } =
+      await import("./environments/primary/serverIdentityKey");
+    if (saved !== null) writePrimaryServerIdentityKey(saved);
+
+    stripPairingTokenFromUrl();
+    expect(testWindow.location.href).toBe("http://localhost/pair");
+    const submitted = submitServerAuthCredential("t");
+    if (rejected) await expect(submitted).rejects.toThrow();
+    else await submitted;
+
+    expect(testApi.calls.browserSession).toEqual([{ credential: "t" }]);
+    expect(readPrimaryServerIdentityKey()).toBe(after);
+    expect(storage.size).toBe(after === null ? 0 : 1);
+  });
+
+  it("does not use up the link when the browser cannot keep its key", async () => {
+    const testApi = await installAuthApi({
+      session: () => authenticatedSession(LOOPBACK_AUTH),
+      browserSession: () => Effect.succeed(browserSession(["orchestration:read"])),
+    });
+    const testWindow = installTestBrowser("http://localhost/pair#token=t&pk=new-key");
+    installTestStorage(testWindow, () => {
+      throw new Error("Storage is full.");
+    });
+    const { stripPairingTokenFromUrl, submitServerAuthCredential } =
+      await import("./environments/primary");
+
+    stripPairingTokenFromUrl();
+    await expect(submitServerAuthCredential("t")).rejects.toThrow("Storage is full.");
+    expect(testApi.calls.browserSession).toEqual([]);
+  });
 
   it("makes later callers wait for a URL token that arrives during bootstrap", async () => {
     let releaseExchange!: () => void;

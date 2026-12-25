@@ -15,6 +15,8 @@ export class PrimaryConnectionTarget extends Schema.TaggedClass<PrimaryConnectio
     ...ConnectionTargetBase,
     httpBaseUrl: Schema.String,
     wsBaseUrl: Schema.String,
+    /** As on a bearer profile: the pinned key that makes the socket end-to-end encrypted. */
+    serverIdentityKey: Schema.optionalKey(Schema.String),
   },
 ) {}
 

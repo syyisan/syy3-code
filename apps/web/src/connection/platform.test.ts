@@ -23,6 +23,7 @@ import {
   canRetainCachedPlatformRegistrationAfterRefreshFailure,
   canReuseCachedPlatformRegistration,
   layer,
+  loadPrimaryConnectionRegistration,
   isRejectedBootstrapCredentialError,
   isRejectedSecondaryBootstrap,
   nextRejectedSecondaryBootstrap,
@@ -452,6 +453,34 @@ describe("primary topology cache", () => {
       }),
     ).toBe(cached);
   });
+});
+
+describe("primary connection", () => {
+  it.effect.each([null, "pinned-key"])(
+    "connects with the server key %s this browser saved",
+    (key) =>
+      Effect.gen(function* () {
+        const origin = "http://192.168.1.20:3773";
+        vi.stubGlobal("window", {
+          location: { href: `${origin}/`, origin },
+          localStorage: { getItem: () => key },
+        });
+        vi.stubGlobal("fetch", async () =>
+          Response.json({
+            environmentId: "environment-1",
+            label: "Host",
+            platform: { os: "linux", arch: "x64" },
+            serverVersion: "0.0.0-test",
+            capabilities: { repositoryIdentity: true },
+          }),
+        );
+        const { target } = yield* loadPrimaryConnectionRegistration({
+          source: "window-origin",
+          target: { httpBaseUrl: `${origin}/`, wsBaseUrl: "ws://192.168.1.20:3773/" },
+        });
+        expect(target.serverIdentityKey ?? null).toBe(key);
+      }),
+  );
 });
 
 describe("connection wakeups", () => {

@@ -15,11 +15,14 @@ import * as Schema from "effect/Schema";
 import { HttpClientError } from "effect/http";
 
 import {
+  getPairingServerKeyFromUrl,
   getPairingTokenFromUrl,
+  stripPairingServerKeyFromUrl,
   stripPairingTokenFromUrl as stripPairingTokenUrl,
 } from "@t3tools/shared/remote";
 
 import { PrimaryEnvironmentHttpClient } from "./httpClient";
+import { readPrimaryServerIdentityKey, writePrimaryServerIdentityKey } from "./serverIdentityKey";
 import { runPrimaryHttp } from "../../lib/runtime";
 import { msg } from "gt-react";
 import { m } from "../../i18n/messages";
@@ -146,6 +149,9 @@ type ServerAuthGateState =
 let bootstrapPromise: Promise<ServerAuthGateState> | null = null;
 let resolvedAuthenticatedGateState: ServerAuthGateState | null = null;
 let explicitPairingRequested = false;
+// The server key of the pairing link this page opened. Undefined until it opens one, because a
+// token typed by hand says nothing about the key and must not drop a saved one.
+let linkServerKey: string | null | undefined;
 const AUTH_SESSION_ESTABLISH_TIMEOUT_MS = 2_000;
 const AUTH_SESSION_ESTABLISH_STEP_MS = 100;
 
@@ -155,7 +161,8 @@ export function peekPairingTokenFromUrl(): string | null {
 
 export function stripPairingTokenFromUrl() {
   const url = new URL(window.location.href);
-  const next = stripPairingTokenUrl(url);
+  if (getPairingTokenFromUrl(url) !== null) linkServerKey = getPairingServerKeyFromUrl(url);
+  const next = stripPairingServerKeyFromUrl(stripPairingTokenUrl(url));
   if (next.toString() === url.toString()) {
     return;
   }
@@ -250,6 +257,22 @@ async function exchangeBootstrapCredential(credential: string): Promise<AuthBrow
   });
 }
 
+/** Saves the link's key first: a browser that cannot keep it must not pair without encryption. */
+async function exchangeLinkCredential(credential: string): Promise<void> {
+  if (linkServerKey === undefined) {
+    await exchangeBootstrapCredential(credential);
+    return;
+  }
+  const previous = readPrimaryServerIdentityKey();
+  if (linkServerKey !== previous) writePrimaryServerIdentityKey(linkServerKey);
+  try {
+    await exchangeBootstrapCredential(credential);
+  } catch (error) {
+    if (linkServerKey !== previous) writePrimaryServerIdentityKey(previous);
+    throw error;
+  }
+}
+
 async function waitForAuthenticatedSessionAfterBootstrap(): Promise<AuthSessionState> {
   const startedAt = Date.now();
 
@@ -331,7 +354,9 @@ async function bootstrapServerAuth(urlCredential: string | null): Promise<Server
   }
 
   try {
-    await exchangeBootstrapCredential(bootstrapCredential);
+    await (urlCredential ? exchangeLinkCredential : exchangeBootstrapCredential)(
+      bootstrapCredential,
+    );
     await waitForAuthenticatedSessionAfterBootstrap();
     return { status: "authenticated" };
   } catch (error) {
@@ -352,7 +377,7 @@ export async function submitServerAuthCredential(credential: string): Promise<vo
   }
 
   resolvedAuthenticatedGateState = null;
-  await exchangeBootstrapCredential(trimmedCredential);
+  await exchangeLinkCredential(trimmedCredential);
   await waitForAuthenticatedSessionAfterBootstrap();
   resolvedAuthenticatedGateState = { status: "authenticated" };
   bootstrapPromise = null;
@@ -413,4 +438,5 @@ export function __resetServerAuthBootstrapForTests() {
   bootstrapPromise = null;
   resolvedAuthenticatedGateState = null;
   explicitPairingRequested = false;
+  linkServerKey = undefined;
 }
