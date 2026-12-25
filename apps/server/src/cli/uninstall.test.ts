@@ -292,6 +292,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("t3 uninstall com
           "extension.js",
         );
         const unrelatedFile = path.join(homeDir, "keep-me.txt");
+        const projectFile = path.join(baseDir, "projects", "my-app", "README.md");
+        const secondProjectFile = path.join(baseDir, "projects", "my-site", "README.md");
+        const scratchFile = path.join(baseDir, "scratch", "2026-09-25-notes-a1b2", "notes.md");
+        const worktreeFile = path.join(baseDir, "worktrees", "repo", "feature", "draft.ts");
+        const workFiles = [projectFile, secondProjectFile, scratchFile, worktreeFile];
 
         for (const file of [
           userdataFile,
@@ -305,6 +310,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("t3 uninstall com
           upstreamProfileFile,
           gnomeExtensionFile,
           unrelatedFile,
+          ...workFiles,
         ]) {
           yield* fs.makeDirectory(path.dirname(file), { recursive: true });
         }
@@ -322,6 +328,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("t3 uninstall com
         yield* fs.writeFileString(upstreamProfileFile, "{}");
         yield* fs.writeFileString(gnomeExtensionFile, "shared extension");
         yield* fs.writeFileString(unrelatedFile, "untouched");
+        for (const file of workFiles) yield* fs.writeFileString(file, "work");
 
         const uninstalls: Array<true> = [];
         vi.spyOn(BootService, "layer").mockReturnValue(
@@ -379,6 +386,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("t3 uninstall com
         assert.isTrue(yield* fs.exists(upstreamProfileFile));
         assert.isTrue(yield* fs.exists(gnomeExtensionFile));
         assert.isTrue(yield* fs.exists(unrelatedFile));
+        assert.include(output, `2 project folder(s) created in ${APP_NAME}`);
+        assert.include(output, path.join(baseDir, "projects"));
+        assert.include(output, "1 folder(s) of threads without a project");
+        assert.include(output, path.join(baseDir, "scratch"));
+        assert.include(output, "worktrees and their uncommitted changes");
+        assert.include(output, path.join(baseDir, "worktrees"));
+        assert.include(output, "This cannot be undone.");
         assert.include(output, `${APP_NAME} has been completely uninstalled.`);
       }),
   );

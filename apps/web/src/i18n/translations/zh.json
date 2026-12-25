@@ -12713,15 +12713,28 @@
     },
     " completely?"
   ],
-  "c5fdaf5161b4278f": [
-    "This permanently deletes ",
+  "fade60e0c66b7751": "{path} 中的 {count} 个项目文件夹",
+  "75a2697f2e6f7956": "{path} 中的 {count} 个无项目会话的文件夹",
+  "a317de31973cf5bd": "{path} 中的工作树及其未提交的更改",
+  "443152b02fabeaeb": [
+    "此操作会从这台电脑上永久删除 ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    " from this computer, including all local threads, databases, settings, caches, preferences, background services, and the CLI command. Your project repositories on disk are not touched."
+    "，包括所有本地会话、数据库、设置、缓存、偏好设置、后台服务和 CLI 命令。"
   ],
+  "d55de3d27c66d27d": [
+    "此操作还会删除你在 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " 中按名称创建的项目、无项目会话的文件夹，以及工作树及其未提交的更改。从其他位置添加的项目文件夹不受影响。"
+  ],
+  "97edd043d31cf463": "此操作无法撤销。请先提交并推送要保留的工作，或将其文件夹复制到其他位置。",
   "33b57eb44621e582": "Scanning installed files…",
   "520dc8db6308f930": "Items to be removed:",
   "78e23d9cf7a51701": "Running in development mode: your source checkout will not be deleted.",

@@ -12689,15 +12689,28 @@
     },
     " completely?"
   ],
-  "c5fdaf5161b4278f": [
-    "This permanently deletes ",
+  "fade60e0c66b7751": "{count, plural, one {{count} pasta de projeto} other {{count} pastas de projeto}} em {path}",
+  "75a2697f2e6f7956": "{count, plural, one {{count} pasta de uma thread sem projeto} other {{count} pastas de threads sem projeto}} em {path}",
+  "a317de31973cf5bd": "Worktrees e suas alterações sem commit em {path}",
+  "443152b02fabeaeb": [
+    "Isso exclui permanentemente ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    " from this computer, including all local threads, databases, settings, caches, preferences, background services, and the CLI command. Your project repositories on disk are not touched."
+    " deste computador, incluindo todas as threads locais, bancos de dados, configurações, caches, preferências, serviços em segundo plano e o comando da CLI."
   ],
+  "d55de3d27c66d27d": [
+    "Também exclui os projetos que você criou pelo nome em ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ", as pastas de threads sem projeto e os worktrees com suas alterações sem commit. As pastas de projeto adicionadas de outros locais não são afetadas."
+  ],
+  "97edd043d31cf463": "Isso não pode ser desfeito. Antes, faça commit e push do trabalho que quer manter ou copie a pasta para outro lugar.",
   "33b57eb44621e582": "Scanning installed files…",
   "520dc8db6308f930": "Items to be removed:",
   "78e23d9cf7a51701": "Running in development mode: your source checkout will not be deleted.",

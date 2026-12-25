@@ -44,12 +44,13 @@ below.
 
 ## Switch between Stable and Nightly
 
-On Windows builds of syy3code that use the signed update feed, **Settings → About →
-Update track** saves the track for this app. Connected machines keep their tracks.
+In the Windows app and the Linux AppImage, **Settings → About → Update track** saves the
+track for this app only. Connected machines keep their tracks.
 Stable receives final releases. Nightly also receives release candidates (rc).
 Release candidate builds use Nightly by default.
 
-On other desktop builds, change **Settings → About → Update track**. syy3code shows each
+When your organization's [managed policy](./managed-policy.md#updates) sets its own update
+feed, changing **Update track** also moves connected machines. syy3code shows each
 connected machine it will move and each one it skips, then moves them in one
 step. Remote servers install the latest release on the new track. Remote desktop
 apps reinstall on the new track. This app reinstalls last. Your threads,
@@ -198,9 +199,9 @@ from Applications again.
 
 If the desktop app's server keeps failing at startup, syy3code shows a "syy3code
 could not start" window instead of the app. If a newer version is available,
-choose **Update** to install it. If not, the window links to the last version
-that started on your computer. Download and install it to go back. Use **Copy
-details** to include the error in a bug report.
+choose **Update to** that version to install it. Use **Copy details** to include
+the error in a bug report. Installing an older version may not help: it cannot
+open a database that a newer version has already upgraded.
 
 ## Registries and proxies
 
@@ -224,8 +225,9 @@ provider at the same CLI.
 
 After a successful provider CLI update, syy3code refreshes model discovery for
 every enabled instance of that provider using its own configuration. Connected
-clients receive the refreshed catalogs automatically. Provider update checks
-must be enabled to download the latest syy3code model catalog.
+clients receive the refreshed catalogs automatically. syy3code's own model
+catalog comes with each release and is not downloaded separately. If a new model
+is missing after you update the CLI, update syy3code.
 
 Provider updates do not interrupt running chats. Before the update command runs,
 syy3code closes the provider's idle sessions, and their next message reopens
@@ -260,9 +262,7 @@ The same page lets you refresh provider status and update supported providers.
 These controls require a connected environment and permission to operate it.
 Provider update checks and restart continuation preferences are in
 **Settings → Maintenance**. If provider update checks are disabled, enable them
-there before refreshing to find newer versions. The same setting controls whether
-syy3code downloads model catalog updates, so with it off new models may not appear
-until you enable it and refresh provider status.
+there before refreshing to find newer versions.
 
 Install App Store or Google Play releases as usual. The mobile app can also
 download updates in the background and apply them when you next leave the app.

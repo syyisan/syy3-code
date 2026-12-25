@@ -12650,15 +12650,27 @@
     },
     " completely?"
   ],
-  "c5fdaf5161b4278f": [
-    "This permanently deletes ",
+  "fade60e0c66b7751": "{path}의 프로젝트 폴더 {count}개",
+  "75a2697f2e6f7956": "{path}의 프로젝트 없는 스레드 폴더 {count}개",
+  "a317de31973cf5bd": "{path}의 워크트리와 커밋하지 않은 변경 사항",
+  "443152b02fabeaeb": [
+    "이 작업은 모든 로컬 스레드, 데이터베이스, 설정, 캐시, 환경설정, 백그라운드 서비스, CLI 명령을 포함해 ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    " from this computer, including all local threads, databases, settings, caches, preferences, background services, and the CLI command. Your project repositories on disk are not touched."
+    "을(를) 이 컴퓨터에서 영구적으로 삭제합니다."
   ],
+  "d55de3d27c66d27d": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "에서 이름만으로 만든 프로젝트, 프로젝트 없는 스레드의 폴더, 워크트리와 커밋하지 않은 변경 사항도 삭제합니다. 다른 위치에서 추가한 프로젝트 폴더는 건드리지 않습니다."
+  ],
+  "97edd043d31cf463": "이 작업은 되돌릴 수 없습니다. 보관하려는 작업은 먼저 커밋하고 푸시하거나 폴더를 다른 곳에 복사하세요.",
   "33b57eb44621e582": "Scanning installed files…",
   "520dc8db6308f930": "Items to be removed:",
   "78e23d9cf7a51701": "Running in development mode: your source checkout will not be deleted.",

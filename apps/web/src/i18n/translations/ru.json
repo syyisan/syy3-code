@@ -12691,15 +12691,28 @@
     },
     " completely?"
   ],
-  "c5fdaf5161b4278f": [
-    "This permanently deletes ",
+  "fade60e0c66b7751": "{count, plural, one {{count} папка проекта} few {{count} папки проектов} many {{count} папок проектов} other {{count} папки проектов}} в {path}",
+  "75a2697f2e6f7956": "{count, plural, one {{count} папка треда без проекта} few {{count} папки тредов без проекта} many {{count} папок тредов без проекта} other {{count} папки тредов без проекта}} в {path}",
+  "a317de31973cf5bd": "Рабочие деревья и их незакоммиченные изменения в {path}",
+  "443152b02fabeaeb": [
+    "Это навсегда удалит ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    " from this computer, including all local threads, databases, settings, caches, preferences, background services, and the CLI command. Your project repositories on disk are not touched."
+    " с этого компьютера, включая все локальные треды, базы данных, настройки, кэши, предпочтения, фоновые службы и команду CLI."
   ],
+  "d55de3d27c66d27d": [
+    "Также будут удалены проекты, созданные по имени в ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ", папки тредов без проекта и рабочие деревья с незакоммиченными изменениями. Папки проектов, добавленные из других мест, не затрагиваются."
+  ],
+  "97edd043d31cf463": "Это действие нельзя отменить. Сначала закоммитьте и отправьте работу, которую хотите сохранить, или скопируйте её папку в другое место.",
   "33b57eb44621e582": "Scanning installed files…",
   "520dc8db6308f930": "Items to be removed:",
   "78e23d9cf7a51701": "Running in development mode: your source checkout will not be deleted.",

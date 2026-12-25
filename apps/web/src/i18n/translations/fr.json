@@ -12689,15 +12689,28 @@
     },
     " completely?"
   ],
-  "c5fdaf5161b4278f": [
-    "This permanently deletes ",
+  "fade60e0c66b7751": "{count, plural, one {{count} dossier de projet} other {{count} dossiers de projet}} dans {path}",
+  "75a2697f2e6f7956": "{count, plural, one {{count} dossier d’un fil sans projet} other {{count} dossiers de fils sans projet}} dans {path}",
+  "a317de31973cf5bd": "Worktrees et leurs modifications non validées dans {path}",
+  "443152b02fabeaeb": [
+    "Cette action supprime définitivement ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    " from this computer, including all local threads, databases, settings, caches, preferences, background services, and the CLI command. Your project repositories on disk are not touched."
+    " de cet ordinateur, y compris tous les fils locaux, les bases de données, les paramètres, les caches, les préférences, les services en arrière-plan et la commande CLI."
   ],
+  "d55de3d27c66d27d": [
+    "Elle supprime aussi les projets que vous avez créés par leur nom dans ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ", les dossiers des fils sans projet et les worktrees avec leurs modifications non validées. Les dossiers de projet ajoutés depuis un autre emplacement ne sont pas touchés."
+  ],
+  "97edd043d31cf463": "Cette action est irréversible. Validez et poussez d’abord le travail que vous voulez conserver, ou copiez son dossier ailleurs.",
   "33b57eb44621e582": "Scanning installed files…",
   "520dc8db6308f930": "Items to be removed:",
   "78e23d9cf7a51701": "Running in development mode: your source checkout will not be deleted.",
