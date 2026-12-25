@@ -61,6 +61,11 @@ export interface VcsRestoreCheckpointInput {
   readonly fallbackToHead?: boolean;
   /** Folders below `cwd` the restore leaves as they are, as in a capture. */
   readonly excludePaths?: ReadonlyArray<string>;
+  /**
+   * Checkpoints that can bring back what the restore removes. An untracked file none of them has,
+   * such as one no snapshot could read, then stays. Left out, every untracked file goes.
+   */
+  readonly recoverableFrom?: ReadonlyArray<CheckpointRef>;
 }
 
 export const CHECKPOINT_DIFF_MAX_OUTPUT_BYTES = 10_000_000;

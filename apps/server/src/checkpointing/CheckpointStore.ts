@@ -37,6 +37,8 @@ export interface RestoreCheckpointInput {
   readonly fallbackToHead?: boolean;
   /** Folders below `cwd` the restore leaves as they are, as in a capture. */
   readonly excludePaths?: ReadonlyArray<string>;
+  /** Checkpoints that can bring back what the restore removes. Untracked files none has stay. */
+  readonly recoverableFrom?: ReadonlyArray<CheckpointRef>;
 }
 
 export interface DiffCheckpointsInput {

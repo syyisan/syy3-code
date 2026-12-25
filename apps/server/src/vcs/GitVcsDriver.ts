@@ -3354,14 +3354,110 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           }
         }
       }
-      const clean = execute({
-        operation,
-        cwd: input.cwd,
-        args: [...longPaths, "clean", "-fd", ...keepDeviceFiles, "--", ...scope],
-        env: { LC_ALL: "C" },
-        allowNonZeroExit: true,
-        onSpawn,
+      const listQuoted = (args: ReadonlyArray<string>) =>
+        execute({
+          operation,
+          cwd: input.cwd,
+          args: ["-c", "core.quotePath=true", ...args],
+          maxOutputBytes: Number.POSITIVE_INFINITY,
+        }).pipe(Effect.map(({ stdout }) => stdout.split("\n").filter((line) => line !== "")));
+      const pathKey = (quoted: string) => (ignoreCase ? foldAsciiCase(quoted) : quoted);
+      const recoverablePaths = yield* Effect.cached(
+        Effect.forEach(input.recoverableFrom ?? [], (ref) =>
+          resolveCheckpointCommit(input.cwd, ref).pipe(
+            Effect.flatMap((commit) =>
+              commit === null
+                ? Effect.succeed([])
+                : listQuoted(["ls-tree", "-r", "--full-tree", "--name-only", commit]),
+            ),
+          ),
+        ).pipe(Effect.map((lists) => new Set(lists.flat().map(pathKey)))),
+      );
+      // Clean leaves alone what its index lists, so a copy of the index lists what must stay. That
+      // works for any name and any number of files, where -e takes patterns on the command line.
+      const cleanEnv = Effect.gen(function* () {
+        const env = { LC_ALL: "C" };
+        if (input.recoverableFrom === undefined) return env;
+        const untracked = (yield* listQuoted([
+          "ls-files",
+          "--others",
+          "--exclude-standard",
+          "--full-name",
+          "--",
+          ...scope,
+        ])).filter(
+          // Clean skips nested repositories, and Git for Windows takes no device name in an index.
+          (quoted) =>
+            !/\/"?$/.test(quoted) &&
+            !(hostPlatform === "win32" && /(?:^"?|\/)nul"?$/i.test(quoted)),
+        );
+        if (untracked.length === 0) return env;
+        const recoverable = yield* recoverablePaths;
+        const kept = untracked.filter((quoted) => !recoverable.has(pathKey(quoted)));
+        if (kept.length === 0) return env;
+        yield* Effect.logWarning("A rewind kept files its snapshot does not have", {
+          cwd: input.cwd,
+          count: kept.length,
+          paths: kept.slice(0, 20),
+        });
+        const located = yield* execute({
+          operation,
+          cwd: input.cwd,
+          args: ["rev-parse", "--git-path", "index"],
+        });
+        const copy = yield* Effect.gen(function* () {
+          const indexPath = path.resolve(
+            yield* fileSystem.realPath(input.cwd),
+            located.stdout.replace(/\r?\n$/, ""),
+          );
+          const directory = yield* fileSystem.makeTempDirectoryScoped({
+            directory: path.dirname(indexPath),
+            prefix: INDEX_COPY_PREFIX,
+          });
+          const target = path.join(directory, "index");
+          if (yield* fileSystem.exists(indexPath)) {
+            yield* fileSystem.copyFile(indexPath, target).pipe(retryIndexPublish);
+          }
+          return target;
+        }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new VcsProcessExitError({
+                operation,
+                command: "git clean",
+                cwd: input.cwd,
+                exitCode: 0,
+                detail: `Could not protect untracked files: ${cause.message}`,
+              }),
+          ),
+        );
+        yield* execute({
+          operation,
+          cwd: input.cwd,
+          args: [
+            "-c",
+            "core.splitIndex=false",
+            "-c",
+            "index.sparse=false",
+            "update-index",
+            "--index-info",
+          ],
+          env: { GIT_INDEX_FILE: copy },
+          // Only the paths matter here; the commit is an object name of the right length.
+          stdin: kept.map((quoted) => `100644 ${commitOid}\t${quoted}\n`).join(""),
+        });
+        return { ...env, GIT_INDEX_FILE: copy };
       });
+      const clean = Effect.flatMap(cleanEnv, (env) =>
+        execute({
+          operation,
+          cwd: input.cwd,
+          args: [...longPaths, "clean", "-fd", ...keepDeviceFiles, "--", ...scope],
+          env,
+          allowNonZeroExit: true,
+          onSpawn,
+        }),
+      );
       // Windows lets clean remove the emptied workspace itself, and reports that on every pass
       // because the folder is recreated. It is not a leftover.
       const removed = /^Removing (?!\.\/$)/m;
@@ -3381,7 +3477,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           operation,
           cwd: input.cwd,
           args: [...longPaths, "clean", "-dn", ...keepDeviceFiles, "--", ...scope],
-          env: { LC_ALL: "C" },
+          env: yield* cleanEnv,
         });
         if (/^Would remove (?!\.\/$)/m.test(remaining.stdout)) {
           yield* resetIndex;
@@ -3429,6 +3525,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                   cwd,
                   checkpointRef: input.checkpointRef,
                   fallbackToHead: false,
+                  ...(input.recoverableFrom === undefined
+                    ? {}
+                    : { recoverableFrom: input.recoverableFrom }),
                 })
                 .pipe(
                   Effect.catch((cause) =>
@@ -4022,8 +4121,22 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               operation: "GitVcsDriver.checkpoints.deleteCheckpointRefs",
               cwd: input.cwd,
               args: ["update-ref", "-d", checkpointRef],
-              allowNonZeroExit: true,
-            }),
+            }).pipe(
+              // Another Git command can hold a ref lock for a moment.
+              Effect.retry({
+                while: (error) => error._tag === "VcsProcessExitError",
+                times: 3,
+                schedule: Schedule.exponential("50 millis"),
+              }),
+              Effect.catchTags({
+                VcsProcessExitError: (error) =>
+                  Effect.logWarning("Could not delete a checkpoint ref", {
+                    cwd: input.cwd,
+                    checkpointRef,
+                    detail: error.detail,
+                  }),
+              }),
+            ),
           { discard: true },
         );
         if (!(yield* hasGitlinks(input.cwd))) return;
