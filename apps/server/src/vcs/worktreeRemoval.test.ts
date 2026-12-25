@@ -453,3 +453,34 @@ it.effect.each([
     assert.equal(NodeFS.readFileSync(path.join(build, "other.txt"), "utf8"), "other");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.effect("puts a worktree back without following a link that took a folder's place", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "worktree-contents-" });
+    const outside = yield* fileSystem.makeTempDirectoryScoped({ prefix: "worktree-outside-" });
+    const worktreePath = path.join(root, "worktree");
+    const build = path.join(worktreePath, "build");
+    const cache = path.join(build, "cache");
+    yield* fileSystem.makeDirectory(cache, { recursive: true });
+    yield* fileSystem.writeFileString(path.join(cache, "built"), "older");
+    yield* fileSystem.writeFileString(path.join(outside, "entry"), "outside");
+    const rmdirSync = NodeFS.rmdirSync;
+    const spy = vi
+      .spyOn(process.getBuiltinModule("node:fs"), "rmdirSync")
+      .mockImplementation((target, options) => {
+        if (target === build && !NodeFS.existsSync(cache))
+          NodeFS.symlinkSync(outside, cache, "junction");
+        return rmdirSync(target, options);
+      });
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+
+    assert.throws(() => removeWorktreeContents(worktreePath), /could not put back/);
+
+    assert.deepEqual(NodeFS.readdirSync(outside), ["entry"]);
+    assert.equal(NodeFS.readFileSync(path.join(outside, "entry"), "utf8"), "outside");
+    const aside = NodeFS.readdirSync(root).find((entry) => entry.includes(".removing-"))!;
+    assert.equal(NodeFS.readFileSync(path.join(root, aside, "build/cache/built"), "utf8"), "older");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
