@@ -12,6 +12,7 @@ import {
   latestRootProviderFailure,
   orchestrationV2WorktreePending,
   runRanAfter,
+  rewoundUsageLimit,
   usageLimitBlockedRun,
   usageLimitContinuationChain,
   usageLimitRecoveryResetAt,
@@ -1446,6 +1447,7 @@ function queueTailModelSelection(
  * The provider's latest run stopped on its usage limit and nothing ran after it.
  * With `now` (automatic starts), a run on another provider since does not lift
  * a reported reset still in the future; an unknown reset is lifted, as transient 429s are.
+ * A rewind of the limited run holds only automatic starts, until a reported reset.
  */
 function usageLimitHoldsQueue(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems" | "providerSessions">,
@@ -1462,8 +1464,19 @@ function usageLimitHoldsQueue(
       latestSession = session;
     }
   }
+  const providerRuns = projection.runs.filter(
+    (run) => run.providerInstanceId === providerInstanceId,
+  );
+  if (now !== undefined) {
+    const rewound = rewoundUsageLimit(providerRuns, projection.turnItems);
+    if (rewound !== null) {
+      return rewound.resetAt === null
+        ? latestExecutedRun(projection.runs)?.id === rewound.run.id
+        : Date.parse(rewound.resetAt) > DateTime.toEpochMillis(now);
+    }
+  }
   const limited = usageLimitBlockedRun(
-    projection.runs.filter((run) => run.providerInstanceId === providerInstanceId),
+    providerRuns,
     projection.turnItems,
     latestSession?.lastError ?? null,
   );
@@ -5721,6 +5734,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: decided.success.thread,
     });
     return decided.success;
+  });
+
+  // A steer sent again keeps its guest's name. The name comes with the stored words, and only from
+  // the message of the named run, so a client cannot put either on anything else.
+  const withStoredGuestMessage = Effect.fn("Orchestrator.withStoredGuestMessage")(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+  ) {
+    const sent = withoutGuestAttribution(command);
+    if (command.steerFollowUpOfRunId === undefined) return sent;
+    const { messages } = yield* loadProjectionForCommand(command, ["messages"], {
+      messageIds: [command.messageId],
+      messageRoles: ["user"],
+    });
+    const stored = messages.find(
+      (message) =>
+        message.id === command.messageId && message.runId === command.steerFollowUpOfRunId,
+    );
+    return stored?.context?.guest === undefined
+      ? sent
+      : {
+          ...sent,
+          text: stored.text,
+          context: stored.context,
+          attachments: stored.attachments,
+          createdBy: stored.createdBy,
+          creationSource: stored.creationSource,
+        };
   });
 
   const ensureProviderCanChange = Effect.fn("Orchestrator.ensureProviderCanChange")(function* (
@@ -19814,7 +19854,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : yield* emitGuestMessageSent(command, command.guestMessageId, thread, events);
         const dispatched =
           guestSend === undefined
-            ? withoutGuestAttribution(command)
+            ? yield* withStoredGuestMessage(command)
             : {
                 ...command,
                 text: guestSend.text,
