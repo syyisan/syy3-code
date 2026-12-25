@@ -8690,6 +8690,40 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
     );
 
+    it.effect.each(
+      (["worktree", "local"] as const).flatMap((mode) =>
+        (["other", "origin"] as const).map((upstream) => ({ mode, upstream })),
+      ),
+    )(
+      "keeps our branch that an older version marked as its own ($mode, following $upstream)",
+      ({ mode, upstream }) =>
+        Effect.gen(function* () {
+          const { repoDir, manager, ourHead, theirHead } = yield* setUp({
+            pullRequest: sameRepositoryHead,
+          });
+          yield* runGit(repoDir, ["remote", "add", "other", `${THEIRS}.git`]);
+          yield* runGit(repoDir, ["fetch", "other"]);
+          yield* runGit(repoDir, ["branch", `--set-upstream-to=${upstream}/develop`, "develop"]);
+          yield* runGit(repoDir, ["config", "branch.develop.t3-pull-request", `${THEIRS}/pull/7`]);
+          for (let opened = 0; opened < 2; opened++) {
+            const result = yield* preparePullRequestThread(manager, {
+              cwd: repoDir,
+              reference: `${THEIRS}/pull/7`,
+              mode,
+            });
+            expect(result).toMatchObject({
+              branch: "t3code/pr-7/develop",
+              isOnPullRequestHead: true,
+            });
+            expect(
+              (yield* runGit(result.worktreePath ?? repoDir, ["rev-parse", "HEAD"])).stdout.trim(),
+            ).toBe(theirHead);
+            yield* runGit(repoDir, ["checkout", "main"]);
+          }
+          expect((yield* runGit(repoDir, ["rev-parse", "develop"])).stdout.trim()).toBe(ourHead);
+        }),
+    );
+
     it.effect("reads a parent's pull request from the parent remote, not the fork's", () =>
       Effect.gen(function* () {
         const { repoDir, manager, theirHead } = yield* setUp({

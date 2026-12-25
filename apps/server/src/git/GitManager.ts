@@ -1538,6 +1538,7 @@ export const make = Effect.gen(function* () {
           cwd,
           pullRequest,
           pullRequest.isCrossRepository ? headRemote?.name : remote?.name,
+          primaryRemote,
         )));
     return {
       ...pullRequest,
@@ -1554,12 +1555,15 @@ export const make = Effect.gen(function* () {
   });
 
   // Opening a pull request adds its repository as a remote, so having the remote does not make a
-  // local branch of the head's name that repository's. What the branch follows does.
+  // local branch of the head's name that repository's. What the branch follows does, unless T3
+  // set that: older versions marked and moved the checkout's own branch of the same name.
   const hasOtherHeadBranch = Effect.fn("GitManager.hasOtherHeadBranch")(function* (
     cwd: string,
     pullRequest: ResolvedPullRequest & PullRequestHeadRemoteInfo,
     headRemoteName: string | undefined,
+    primaryRemote: string,
   ) {
+    const { headBranch } = pullRequest;
     const branches = yield* gitCore.listLocalBranchNames(cwd);
     if (!pullRequest.isCrossRepository) {
       for (const branch of branches) {
@@ -1568,13 +1572,25 @@ export const make = Effect.gen(function* () {
         if (url === pullRequest.url) return true;
       }
     }
-    return (
-      branches.includes(pullRequest.headBranch) &&
-      (yield* gitCore.readConfigValue(cwd, checkedOutPullRequestKey(pullRequest.headBranch))) !==
-        pullRequest.url &&
-      (yield* gitCore.readConfigValue(cwd, `branch.${pullRequest.headBranch}.remote`)) !==
+    const isLocal = branches.includes(headBranch);
+    if (
+      isLocal &&
+      (yield* gitCore.readConfigValue(cwd, `branch.${headBranch}.remote`)) !==
         (headRemoteName ?? null)
-    );
+    ) {
+      return true;
+    }
+    if (
+      isLocal &&
+      (yield* gitCore.readConfigValue(cwd, checkedOutPullRequestKey(headBranch))) === null
+    ) {
+      return false;
+    }
+    return yield* gitCore.remoteBranchExists({
+      cwd,
+      remoteName: primaryRemote,
+      refName: headBranch,
+    });
   });
 
   const ensurePullRequestHeadRemote = Effect.fn("GitManager.ensurePullRequestHeadRemote")(
