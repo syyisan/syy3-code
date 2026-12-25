@@ -3377,14 +3377,14 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       });
       yield* outboxes[1]!.enqueue([
         {
-          id: "effect:archived:terminal.cleanup",
+          id: "effect:z-archived:terminal.cleanup",
           commandId: CommandId.make("command:archived"),
           threadId: ThreadId.make("thread:archived"),
           request: { type: "terminal.cleanup" },
         },
       ]);
       const live = yield* outboxes[0]!.claimNext({ workerId: "live", lane: "housekeeping" });
-      assert.equal(Option.getOrThrow(live).id, "effect:archived:terminal.cleanup");
+      assert.equal(Option.getOrThrow(live).id, "effect:z-archived:terminal.cleanup");
       yield* outboxes[0]!.succeed({ effectId: Option.getOrThrow(live).id, workerId: "live" });
 
       yield* Effect.forEach(

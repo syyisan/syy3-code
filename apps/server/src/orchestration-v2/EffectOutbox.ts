@@ -212,6 +212,7 @@ const EFFECT_LANE_BY_TYPE: Record<OrchestrationEffectRequestV2["type"], EffectLa
   "thread-title.generate": "titles",
   "checkpoint.capture": "housekeeping",
   "provider-thread.rollback": "housekeeping",
+  // Only this lane claims the rows `enqueue` marks as a deleted thread's cleanup.
   "scheduled-tasks.cleanup": "housekeeping",
   "terminal.cleanup": "housekeeping",
   "preview.cleanup": "housekeeping",
