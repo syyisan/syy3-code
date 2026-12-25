@@ -225,6 +225,17 @@ describe("GitHubCredentials", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("does not take an inherited property for a token saved for that host", () => {
+    const { layer, calls } = harness();
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      const credential = yield* credentials.get("constructor");
+      expect(Redacted.value(credential.token)).toBe("active-token");
+      expect(credential.source).toBe("gh");
+      expect(calls).toHaveLength(1);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("keeps a host turned off even with a token saved in Settings", () => {
     const { layer } = harness({ "github.com": { enabled: false } }, [], {
       "github.com": "saved-token",

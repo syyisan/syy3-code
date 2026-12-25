@@ -224,16 +224,20 @@ export const make = Effect.gen(function* () {
       settings.sourceControlHosts[GitHubClient.definition.kind],
     );
 
+  // A host can be named like an inherited property, such as `constructor`.
+  const ownEntry = <T>(entries: Readonly<Record<string, T>>, host: string): T | undefined =>
+    Object.hasOwn(entries, host) ? entries[host] : undefined;
+
   const hostChoice = (host: string) =>
     sourceControlHost.settings.get.pipe(
-      Effect.map((settings) => readSettings(settings).hosts[host]),
+      Effect.map((settings) => ownEntry(readSettings(settings).hosts, host)),
       Effect.orElseSucceed(() => undefined),
     );
 
   const savedToken = (host: string) =>
     sourceControlHost.settings.getWithSecrets(GitHubClient.definition.kind).pipe(
       Effect.map((settings) => ({
-        token: readSettings(settings).tokens[host],
+        token: ownEntry(readSettings(settings).tokens, host),
         secretProviders: settings.secretProviders,
       })),
       Effect.orElseSucceed(() => ({ token: undefined, secretProviders: {} })),
