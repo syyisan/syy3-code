@@ -13,9 +13,11 @@ import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import {
   fileInstallingMarker,
+  lockDirectory,
   machineLockFile,
   makeProviderMaintenanceCommandCoordinator,
   recordInstaller,
+  sharedLockFile,
   withMachineLock,
 } from "./providerMaintenanceCommandCoordinator.ts";
 
@@ -114,4 +116,97 @@ it.live("keeps an installation updating while an installer outlives its server",
       HostProcess.Platform.defaultValue() === "win32",
     );
   }).pipe(Effect.scoped),
+);
+
+const temporaryDirectory = Effect.acquireRelease(
+  Effect.promise(() => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-update-lock-"))),
+  (path) => Effect.promise(() => NodeFSP.rm(path, { recursive: true, force: true })),
+);
+
+it.live("holds an update against another OS user's servers in the folder both replace", () =>
+  Effect.gen(function* () {
+    // Each user keeps a lock directory of their own, so only the installation is common.
+    const mine = yield* temporaryDirectory;
+    const theirs = yield* temporaryDirectory;
+    const folder = yield* temporaryDirectory;
+    const lockKey = "npm-global:/usr/local";
+    const other = withMachineLock(lockKey, Effect.succeed("ran"), theirs, folder);
+    const whileMineRuns = yield* withMachineLock(
+      lockKey,
+      other.pipe(Effect.timeoutOption("300 millis")),
+      mine,
+      folder,
+    );
+    assert.isTrue(Option.isNone(whileMineRuns));
+    assert.strictEqual(yield* other, "ran");
+    // A user who may not write there cannot replace the packages, and is not held up.
+    const missing = NodePath.join(folder, "missing");
+    assert.strictEqual(
+      yield* withMachineLock(lockKey, Effect.succeed("ran"), mine, missing),
+      "ran",
+    );
+    assert.deepStrictEqual(yield* Effect.promise(() => NodeFSP.readdir(folder)), []);
+
+    // Neither may start a session on it, or update it, while the other's installer runs on.
+    const installation = {
+      provider: "codex",
+      location: "/usr/local/bin/codex",
+      sharedFolder: folder,
+    };
+    const seenByOther = fileInstallingMarker(theirs).isInstalling(installation);
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* fileInstallingMarker(mine).hold(installation);
+        assert.isTrue(yield* seenByOther);
+      }),
+    );
+    assert.isFalse(yield* seenByOther);
+    const installer = yield* nodeProcess;
+    const outside = NodePath.join(mine, "outside");
+    yield* Effect.promise(async () => {
+      await NodeFSP.writeFile(outside, "kept");
+      if (HostProcess.Platform.defaultValue() === "win32") return;
+      await NodeFSP.symlink(outside, `${sharedLockFile(lockKey, folder)}.installer`);
+    });
+    yield* recordInstaller({
+      pid: installer.pid!,
+      lockKey,
+      installation,
+      sharedFolder: folder,
+      directory: mine,
+    });
+    assert.strictEqual(yield* Effect.promise(() => NodeFSP.readFile(outside, "utf8")), "kept");
+    assert.isTrue(yield* seenByOther);
+    assert.isTrue(Option.isNone(yield* other.pipe(Effect.timeoutOption("300 millis"))));
+  }).pipe(Effect.scoped),
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "keeps locks out of a temporary directory another OS user made",
+  () =>
+    Effect.gen(function* () {
+      const root = yield* temporaryDirectory;
+      const uid = process.getuid!();
+      const own = () => NodePath.join(root, "own");
+      const temporary = NodePath.join(root, "temporary");
+
+      // T3 Code locks in the same place, so this user's own directory there stays in use.
+      assert.strictEqual(lockDirectory(temporary, own, uid), temporary);
+      yield* Effect.promise(() => NodeFSP.chmod(temporary, 0o777));
+      assert.strictEqual(lockDirectory(temporary, own, uid), temporary);
+      assert.strictEqual(
+        (yield* Effect.promise(() => NodeFSP.stat(temporary))).mode & 0o777,
+        0o755,
+      );
+
+      assert.strictEqual(lockDirectory(temporary, own, uid + 1), own());
+      const link = NodePath.join(root, "link");
+      yield* Effect.promise(() => NodeFSP.symlink(temporary, link));
+      assert.strictEqual(lockDirectory(link, own, uid), own());
+      const dangling = NodePath.join(root, "dangling");
+      yield* Effect.promise(() => NodeFSP.symlink(NodePath.join(root, "missing"), dangling));
+      assert.strictEqual(lockDirectory(dangling, own, uid), own());
+      // Windows and macOS keep a temporary folder per user; only Windows has no user ids.
+      assert.strictEqual(lockDirectory(link, own, null), link);
+    }).pipe(Effect.scoped),
 );
