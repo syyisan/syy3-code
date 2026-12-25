@@ -2,6 +2,11 @@ import { boundedZip } from "@t3tools/client-runtime/zip/bounded-zip";
 import JSZip from "jszip";
 import { checkZipDirectory } from "@t3tools/client-runtime/zip/directory";
 import { SaxesParser } from "saxes";
+import {
+  JAPANESE_BUILT_IN_FORMATS,
+  japaneseDateFormat,
+  type JapaneseDateFormat,
+} from "./office/japanese-dates";
 import { externalUrl } from "./office/links";
 
 import {
@@ -426,6 +431,7 @@ function boundedWorksheet(
   strings: readonly string[],
   budget: { remaining: number; cells: number },
   savedResults: boolean,
+  dates: ReturnType<typeof japaneseDateStyles> | undefined,
 ) {
   xml = engineMarkup(xml, SPREADSHEET_NAMESPACES, 64);
   const parser = xmlParser();
@@ -469,6 +475,7 @@ function boundedWorksheet(
     reading: string;
     shared: boolean;
     number: boolean;
+    style: number | undefined;
     formula: { start: number; end: number; group: string } | undefined;
     saved: boolean;
   } | null = null;
@@ -586,6 +593,7 @@ function boundedWorksheet(
         value: "",
         reading: "",
         shared: type === "s",
+        style: style && (!type || type === "n") ? Number(style) : undefined,
         number: !type || type === "n" || type === "b" || type === "e",
         formula: undefined,
         saved: false,
@@ -627,6 +635,11 @@ function boundedWorksheet(
           sharedFormulas.set(formula.group, () => line.set(at, whole));
         }
       } else if (formula?.group) neededFormulas.add(formula.group);
+      if (cell.style !== undefined && cell.value && (!formula || raw !== whole)) {
+        const style = dates?.styleFor(cell.style, Number(cell.value));
+        if (style !== undefined)
+          raw = raw.replace(/^(<[^>]*?\ss\s*=\s*)(?:"[^"]*"|'[^']*')/, `$1"${style}"`);
+      }
       // Which one the engine shows depends on the type, so the longest counts.
       const shown = [
         cell.shared ? (strings[Number(cell.value)] ?? "") : "",
@@ -819,6 +832,135 @@ function engineStyles(xml: string) {
     );
 }
 
+/** Dates with an era or a weekday need a style of their own per value; past this many they show a Western year. */
+const MAX_DATE_STYLES = 4_096;
+
+/**
+ * Japanese dates in the terms the engine understands. An era's year is no part of a format, so a cell whose format asks
+ * for it gets a copy of its style with the era and weekday written into the format: the cell stays a number.
+ */
+function japaneseDateStyles(xml: string, date1904: boolean) {
+  type Range = { start: number; end: number };
+  const formats = new Map<number, Range & { name: string; code: string }>();
+  const styles: (Range & { format: number })[] = [];
+  const charsets = new Set<string>();
+  const parents: string[] = [];
+  let root = { end: 0, prefix: "" };
+  let formatsEnd = 0;
+  let stylesEnd = 0;
+  const parser = xmlParser();
+  parser.on("opentag", (tag) => {
+    const parent = parents.at(-1);
+    parents.push(tag.local);
+    const attribute = (name: string) => tag.attributes[name]?.value;
+    const range = { start: xml.lastIndexOf("<", parser.position - 1), end: parser.position };
+    if (parents.length === 1)
+      root = { end: parser.position, prefix: tag.prefix ? `${tag.prefix}:` : "" };
+    if (tag.local === "charset") charsets.add(attribute("val") ?? "");
+    if (parents.length !== 3) return;
+    const id = Number(attribute("numFmtId") ?? 0);
+    if (parent === "numFmts" && tag.local === "numFmt")
+      formats.set(id, { ...range, name: tag.name, code: attribute("formatCode") ?? "" });
+    if (parent === "cellXfs" && tag.local === "xf") styles.push({ ...range, format: id });
+  });
+  parser.on("closetag", (tag) => {
+    const start = tag.isSelfClosing ? 0 : xml.lastIndexOf("<", parser.position - 1);
+    if (parents.length === 2 && tag.local === "numFmts") formatsEnd = start;
+    if (parents.length === 2 && tag.local === "cellXfs") stylesEnd = start;
+    if (parents.length === 3 && parents[1] === "cellXfs" && tag.local === "xf")
+      styles.at(-1)!.end = parser.position;
+    parents.pop();
+  });
+  parser.write(xml).close();
+  // Fonts say which East Asian language a file is in; the same ids stand for other formats in Chinese and Korean.
+  const japanese =
+    charsets.has("128") || !["129", "134", "136"].some((charset) => charsets.has(charset));
+  let nextFormat = Math.max(163, ...formats.keys()) + 1;
+  let addedFormats = "";
+  let addedStyles = "";
+  let addedStyleCount = 0;
+  const formatIds = new Map<string, number>();
+  const addFormat = (code: string) => {
+    let id = formatIds.get(code);
+    if (id === undefined) {
+      id = nextFormat++;
+      formatIds.set(code, id);
+      addedFormats += `<${root.prefix}numFmt numFmtId="${id}" formatCode="${escapeAttribute(code)}"/>`;
+    }
+    return id;
+  };
+  const withFormat = (style: Range, id: number) =>
+    xml
+      .slice(style.start, style.end)
+      .replace(/(\snumFmtId\s*=\s*)(?:"[^"]*"|'[^']*')/, `$1"${id}"`);
+  const edits: (Range & { text: string })[] = [];
+  const dates = new Map<number, JapaneseDateFormat>();
+  for (const [id, format] of formats) {
+    const date = japaneseDateFormat(format.code, japanese);
+    if (!date) continue;
+    dates.set(id, date);
+    edits.push({
+      ...format,
+      text: xml
+        .slice(format.start, format.end)
+        .replace(
+          /(\sformatCode\s*=\s*)(?:"[^"]*"|'[^']*')/,
+          (_, name: string) => `${name}"${escapeAttribute(date.western)}"`,
+        ),
+    });
+  }
+  for (const style of styles) {
+    const code = formats.has(style.format)
+      ? undefined
+      : JAPANESE_BUILT_IN_FORMATS.get(style.format);
+    if (!code || !japanese) continue;
+    const date = japaneseDateFormat(code, true);
+    if (date) dates.set(style.format, date);
+    edits.push({
+      start: style.start,
+      end: style.end,
+      text: withFormat(style, addFormat(date?.western ?? code)),
+    });
+  }
+  const copies = new Map<string, number>();
+  return {
+    /** The style that shows this date in full, if it needs one. */
+    styleFor(index: number, value: number) {
+      const style = styles[index];
+      const code = style && dates.get(style.format)?.on(date1904 ? value + 1462 : value);
+      if (!style || code === undefined) return undefined;
+      const key = `${index}:${code}`;
+      const known = copies.get(key);
+      if (known !== undefined || addedStyleCount === MAX_DATE_STYLES) return known;
+      const copy = styles.length + addedStyleCount++;
+      copies.set(key, copy);
+      addedStyles += withFormat(style, addFormat(code));
+      return copy;
+    },
+    finish() {
+      if (addedStyles) edits.push({ start: stylesEnd, end: stylesEnd, text: addedStyles });
+      if (addedFormats)
+        edits.push(
+          formatsEnd
+            ? { start: formatsEnd, end: formatsEnd, text: addedFormats }
+            : {
+                start: root.end,
+                end: root.end,
+                // oxlint-disable-next-line t3code/no-untranslated-copy -- stylesheet XML
+                text: `<${root.prefix}numFmts>${addedFormats}</${root.prefix}numFmts>`,
+              },
+        );
+      let result = "";
+      let offset = 0;
+      for (const edit of edits.toSorted((a, b) => a.start - b.start)) {
+        result += xml.slice(offset, edit.start) + edit.text;
+        offset = edit.end;
+      }
+      return result + xml.slice(offset);
+    },
+  };
+}
+
 async function boundWorkbook(archive: JSZip) {
   const paths = new Map<string, string>();
   // Chart sheets and other non-grid sheets hold no cells to bound.
@@ -873,7 +1015,10 @@ async function boundWorkbook(archive: JSZip) {
   const workbook = xmlParser();
   // Writers that cannot calculate, such as XlsxWriter, save 0 for every formula and ask for this instead.
   let recalculates = false;
+  let date1904 = false;
   workbook.on("opentag", (tag) => {
+    if (tag.local === "workbookPr")
+      date1904 = ["1", "true"].includes(tag.attributes.date1904?.value ?? "");
     if (tag.local === "calcPr")
       recalculates = ["1", "true"].includes(tag.attributes.fullCalcOnLoad?.value ?? "");
     if (tag.local !== "sheet") return;
@@ -899,7 +1044,7 @@ async function boundWorkbook(archive: JSZip) {
     minor: typeface("minorFont", "Calibri"),
   };
   const styles = await archive.file(stylesPath)?.async("string");
-  if (styles) archive.file(stylesPath, engineStyles(styles));
+  const dates = styles ? japaneseDateStyles(engineStyles(styles), date1904) : undefined;
   const strings: string[] = [];
   const shared = await narrowed(sharedPath, SPREADSHEET_NAMESPACES);
   if (shared) {
@@ -935,10 +1080,17 @@ async function boundWorkbook(archive: JSZip) {
   for (const path of new Set(sheetPaths)) {
     const file = archive.file(path);
     if (!file) throw new PreviewError({ code: "workbook-missing-sheet" });
-    const sheet = boundedWorksheet(await file.async("string"), strings, budget, !recalculates);
+    const sheet = boundedWorksheet(
+      await file.async("string"),
+      strings,
+      budget,
+      !recalculates,
+      dates,
+    );
     archive.file(path, sheet.xml);
     bounded.set(path, sheet);
   }
+  if (dates) archive.file(stylesPath, dates.finish());
   return {
     sheets: sheetOrder.map(
       (path) => (path && bounded.get(path)) || { truncated: false, gridlines: true },
