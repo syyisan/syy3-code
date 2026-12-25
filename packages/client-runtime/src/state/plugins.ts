@@ -46,7 +46,7 @@ export function resolveEnvironmentPlugin(
   };
 }
 
-export const listEnvironmentPlugins = Effect.fn("clientRuntime.state.listEnvironmentPlugins")(
+const listEnvironmentPlugins = Effect.fn("clientRuntime.state.listEnvironmentPlugins")(
   function* () {
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
     const listed = yield* executeConnectedEnvironmentHttpRequest({
