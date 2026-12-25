@@ -8936,7 +8936,7 @@
   "03b9501ae07b5cf3": "Netzwerkzugriff aktivieren?",
   "a09aff32ef3d89c7": "Netzwerkzugriff deaktivieren?",
   "cfe3d6e808716f79": "Let your other devices connect to {appName} over the network. Pair devices to give them access. {appName} will restart.",
-  "0c1088855e4fd2ce": "Devices connected over your local network will disconnect. Existing Tailscale HTTPS tunnels keep working. {appName} will restart.",
+  "0c1088855e4fd2ce": "Über dein lokales Netzwerk verbundene Geräte werden getrennt. Bestehende Tailscale-HTTPS-Tunnel funktionieren weiter. {appName} wird neu gestartet.",
   "3e02da0c3a5d5b6c": "Neu starten und aktivieren",
   "b806f0521f52c70a": "Neu starten und deaktivieren",
   "4d47ff0966e2b0eb": "WSL deaktivieren und zu Windows zurückwechseln?",

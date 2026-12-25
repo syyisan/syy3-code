@@ -8935,7 +8935,7 @@
   "03b9501ae07b5cf3": "Ativar o acesso à rede?",
   "a09aff32ef3d89c7": "Desativar o acesso à rede?",
   "cfe3d6e808716f79": "Let your other devices connect to {appName} over the network. Pair devices to give them access. {appName} will restart.",
-  "0c1088855e4fd2ce": "Devices connected over your local network will disconnect. Existing Tailscale HTTPS tunnels keep working. {appName} will restart.",
+  "0c1088855e4fd2ce": "Os dispositivos conectados pela sua rede local serão desconectados. Os túneis HTTPS do Tailscale existentes continuarão funcionando. O {appName} será reiniciado.",
   "3e02da0c3a5d5b6c": "Reiniciar e ativar",
   "b806f0521f52c70a": "Reiniciar e desativar",
   "4d47ff0966e2b0eb": "Desativar o WSL e voltar para o Windows?",

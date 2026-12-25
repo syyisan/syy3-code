@@ -8941,7 +8941,7 @@
   "03b9501ae07b5cf3": "Aktivera nätverksåtkomst?",
   "a09aff32ef3d89c7": "Inaktivera nätverksåtkomst?",
   "cfe3d6e808716f79": "Let your other devices connect to {appName} over the network. Pair devices to give them access. {appName} will restart.",
-  "0c1088855e4fd2ce": "Devices connected over your local network will disconnect. Existing Tailscale HTTPS tunnels keep working. {appName} will restart.",
+  "0c1088855e4fd2ce": "Enheter som är anslutna via ditt lokala nätverk kopplas från. Befintliga Tailscale HTTPS-tunnlar fortsätter att fungera. {appName} startas om.",
   "3e02da0c3a5d5b6c": "Starta om och aktivera",
   "b806f0521f52c70a": "Starta om och inaktivera",
   "4d47ff0966e2b0eb": "Stänga av WSL och byta tillbaka till Windows?",

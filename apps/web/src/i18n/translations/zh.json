@@ -8952,7 +8952,7 @@
   "03b9501ae07b5cf3": "启用网络访问？",
   "a09aff32ef3d89c7": "停用网络访问？",
   "cfe3d6e808716f79": "Let your other devices connect to {appName} over the network. Pair devices to give them access. {appName} will restart.",
-  "0c1088855e4fd2ce": "Devices connected over your local network will disconnect. Existing Tailscale HTTPS tunnels keep working. {appName} will restart.",
+  "0c1088855e4fd2ce": "通过本地网络连接的设备将断开连接。现有的 Tailscale HTTPS 隧道会继续工作。{appName} 将重新启动。",
   "3e02da0c3a5d5b6c": "重启并启用",
   "b806f0521f52c70a": "重启并停用",
   "4d47ff0966e2b0eb": "关闭 WSL 并切回 Windows？",

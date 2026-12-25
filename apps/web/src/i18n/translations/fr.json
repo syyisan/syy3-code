@@ -8936,7 +8936,7 @@
   "03b9501ae07b5cf3": "Activer l’accès réseau ?",
   "a09aff32ef3d89c7": "Désactiver l’accès réseau ?",
   "cfe3d6e808716f79": "Let your other devices connect to {appName} over the network. Pair devices to give them access. {appName} will restart.",
-  "0c1088855e4fd2ce": "Devices connected over your local network will disconnect. Existing Tailscale HTTPS tunnels keep working. {appName} will restart.",
+  "0c1088855e4fd2ce": "Les appareils connectés via votre réseau local seront déconnectés. Les tunnels Tailscale HTTPS existants continueront de fonctionner. {appName} va redémarrer.",
   "3e02da0c3a5d5b6c": "Redémarrer et activer",
   "b806f0521f52c70a": "Redémarrer et désactiver",
   "4d47ff0966e2b0eb": "Désactiver WSL et revenir à Windows ?",
