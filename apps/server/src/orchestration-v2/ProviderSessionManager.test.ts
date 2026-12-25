@@ -735,6 +735,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
           if (options.hangSessionScopeClose === true) yield* hangClose;
         }
 
+        const archivedNativeThreadIds = new Set<string | null | undefined>();
         return {
           instanceId: ProviderInstanceId.make("codex"),
           driver: options.driver ?? CODEX_DRIVER,
@@ -797,6 +798,13 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
                   yield* Ref.update(options.mcpConfigs, (configs) => [...configs, mcpConfig]);
                 }),
               ),
+              Effect.tap(() =>
+                Effect.sync(() =>
+                  archivedNativeThreadIds.delete(
+                    threadInput.providerThread.nativeThreadRef?.nativeId,
+                  ),
+                ),
+              ),
               Effect.as(threadInput.providerThread),
             ),
           startTurn: () => options.startTurn ?? Effect.void,
@@ -846,11 +854,29 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
                     ),
               ),
               Effect.andThen(archive === true ? (options.archive ?? Effect.void) : Effect.void),
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  if (archive === true) {
+                    archivedNativeThreadIds.add(providerThread.nativeThreadRef?.nativeId);
+                  }
+                }),
+              ),
             ),
+          isThreadArchived: (providerThread) =>
+            archivedNativeThreadIds.has(providerThread.nativeThreadRef?.nativeId),
           respondToRuntimeRequest: () => Effect.void,
           readThreadSnapshot: () => unimplemented("readThreadSnapshot unused in test"),
           rollbackThread: () => unimplemented("rollbackThread unused in test"),
-          forkThread: () => unimplemented("forkThread unused in test"),
+          // Like Codex, forking an archived source unarchives it.
+          forkThread: ({ sourceProviderThread, targetThreadId }) =>
+            Effect.sync(() => {
+              archivedNativeThreadIds.delete(sourceProviderThread.nativeThreadRef?.nativeId);
+              return {
+                ...sourceProviderThread,
+                appThreadId: targetThreadId,
+                nativeThreadRef: null,
+              };
+            }),
         } satisfies ProviderAdapter.ProviderAdapterV2SessionRuntime;
       }),
   });
@@ -920,6 +946,7 @@ function layerTest(input: {
   readonly programReplaced?: Effect.Effect<boolean>;
   /** The adapter the registry has now. A new object stands for a rebuild, null for none. */
   readonly registeredAdapter?: Ref.Ref<RegisteredAdapter>;
+  readonly retired?: Deferred.Deferred<void>;
   readonly releaseOnNetworkChange?: Effect.Effect<boolean>;
   readonly scopeCloseReached?: Deferred.Deferred<void>;
   readonly scopeCloseGate?: Deferred.Deferred<void>;
@@ -1004,6 +1031,11 @@ function layerTest(input: {
         ? {}
         : { eventStreamsEnded: input.eventStreamsEnded }),
     }).pipe(
+      Effect.map((adapter) =>
+        input.retired === undefined
+          ? adapter
+          : { ...adapter, retired: Deferred.await(input.retired) },
+      ),
       Effect.map((adapter) =>
         input.registeredAdapter === undefined
           ? ProviderAdapterRegistry.layerSingle(adapter)
@@ -2166,6 +2198,32 @@ describe("ProviderSessionManagerV2 after the provider's settings changed", () =>
             idleTimeoutMs: 60_000,
             registeredAdapter,
             hasPendingBackgroundWork: Ref.get(pending),
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect("releases a session whose process stopped with its instance, even with work open", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const retired = yield* Deferred.make<void>();
+      const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
+      yield* Effect.gen(function* () {
+        const { manager, open, providerSessionId } = yield* setup;
+        const original = yield* open;
+        yield* Deferred.succeed(retired, undefined);
+        assert.equal(yield* Queue.take(eventStreamsEnded), providerSessionId);
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        assert.notStrictEqual(yield* open, original);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            retired,
+            eventStreamsEnded,
+            hasPendingBackgroundWork: Effect.succeed(true),
           }),
         ),
       );
@@ -10268,4 +10326,258 @@ it.effect("ProviderSessionManagerV2 saves streaming output rarely, and only when
       assert.deepInclude(yield* stored, { status: "completed", output: "final\n" });
     }).pipe(Effect.provide(harness.layer), Effect.scoped);
   }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 archives a delivered delegated child when a settle detaches it before its idle unload",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const unloads = yield* Queue.unbounded<string>();
+      const effect = Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const parentThreadId = ThreadId.make("thread-provider-session-manager-settle-parent");
+        const parentRunId = idAllocator.derive.run({ threadId: parentThreadId, ordinal: 1 });
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        const threadId = ThreadId.make("thread-provider-session-manager-settle-child");
+        const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+        const taskId = idAllocator.derive.rootNode({ runId });
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+          nativeThreadId: "native-settled",
+        });
+        const created = yield* makeThreadCreatedEvent({
+          idAllocator,
+          threadId,
+          now,
+          delegatedBy: parentThreadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: parentThreadId, now }),
+            {
+              ...created,
+              payload: { ...created.payload, forkedFrom: { type: "node", nodeId: taskId } },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: now,
+              payload: providerThread,
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId: parentThreadId }),
+              type: "subagent.updated",
+              threadId: parentThreadId,
+              nodeId: taskId,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: taskId,
+                threadId: parentThreadId,
+                runId: parentRunId,
+                parentNodeId: idAllocator.derive.rootNode({ runId: parentRunId }),
+                origin: "app_owned",
+                createdBy: "agent",
+                driver: CODEX_DRIVER,
+                providerInstanceId: modelSelection.instanceId,
+                providerThreadId: null,
+                childThreadId: threadId,
+                nativeTaskRef: null,
+                prompt: "Delegated work",
+                title: null,
+                model: null,
+                completionDelivery: { state: "delivered", observedByRunId: null },
+                status: "completed",
+                result: "Done.",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            } satisfies OrchestrationV2DomainEvent,
+          ],
+        });
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* runtime.startTurn({
+          appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+          threadId,
+          runId,
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+          rootNodeId: idAllocator.derive.rootNode({ runId }),
+          providerThread,
+          message: {
+            createdBy: "agent",
+            creationSource: "server",
+            messageId: yield* idAllocator.allocate.message({ threadId, ordinal: 1 }),
+            text: "Delegated work",
+            attachments: [],
+          },
+          modelSelection,
+          runtimePolicy,
+        });
+        const subscription = yield* runtime.subscribeEvents!();
+        yield* Queue.offer((yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!, {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThread.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: CODEX_DRIVER,
+            nativeTurnId: "native-turn-settled",
+          }),
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* subscription.events.pipe(Stream.runHead);
+
+        // Auto-settle detaches the finished child before its idle unload fires.
+        yield* manager.detach({ providerSessionId, threadId });
+        assert.equal(yield* Queue.take(unloads), "archive:native-settled");
+      });
+
+      yield* effect.pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 1000,
+            unloads,
+            hasPendingBackgroundWork: Effect.succeed(true),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 archives a delivered delegated child only once across parent detaches",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const unloads = yield* Queue.unbounded<string>();
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const parentThreadId = ThreadId.make("thread-provider-session-manager-archive-once-parent");
+        const parentRunId = idAllocator.derive.run({ threadId: parentThreadId, ordinal: 1 });
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        const childThreadId = ThreadId.make("thread-provider-session-manager-archive-once-child");
+        const childRunId = idAllocator.derive.run({ threadId: childThreadId, ordinal: 1 });
+        const taskId = idAllocator.derive.rootNode({ runId: childRunId });
+        const forkThreadId = ThreadId.make("thread-provider-session-manager-archive-once-fork");
+        const childProviderThread = makeProviderThread({
+          idAllocator,
+          threadId: childThreadId,
+          providerSessionId,
+          now,
+          nativeThreadId: "native-archive-once-child",
+        });
+        const childCreated = yield* makeThreadCreatedEvent({
+          idAllocator,
+          threadId: childThreadId,
+          now,
+          delegatedBy: parentThreadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: parentThreadId, now }),
+            {
+              ...childCreated,
+              payload: { ...childCreated.payload, forkedFrom: { type: "node", nodeId: taskId } },
+            },
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: forkThreadId, now }),
+            {
+              id: yield* idAllocator.allocate.event({ threadId: childThreadId }),
+              type: "provider-thread.updated",
+              threadId: childThreadId,
+              occurredAt: now,
+              payload: childProviderThread,
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId: parentThreadId }),
+              type: "subagent.updated",
+              threadId: parentThreadId,
+              nodeId: taskId,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: taskId,
+                threadId: parentThreadId,
+                runId: parentRunId,
+                parentNodeId: idAllocator.derive.rootNode({ runId: parentRunId }),
+                origin: "app_owned",
+                createdBy: "agent",
+                driver: CODEX_DRIVER,
+                providerInstanceId: modelSelection.instanceId,
+                providerThreadId: childProviderThread.id,
+                childThreadId,
+                nativeTaskRef: null,
+                prompt: "Delegated work",
+                title: null,
+                model: null,
+                completionDelivery: { state: "delivered", observedByRunId: null },
+                status: "completed",
+                result: "Done.",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+
+        // Each parent detach (settle, release, handoff) walks the parent's delegated children.
+        const archivesOfChild = Effect.gen(function* () {
+          yield* manager.open({
+            threadId: parentThreadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy,
+          });
+          yield* manager.detach({ providerSessionId, threadId: parentThreadId });
+          return (yield* Queue.clear(unloads)).filter(
+            (unload) => unload === "archive:native-archive-once-child",
+          ).length;
+        });
+        assert.equal(yield* archivesOfChild, 1);
+        // Codex already moved the rollout to archived_sessions; a second
+        // thread/archive fails with "no rollout found for thread id".
+        assert.equal(yield* archivesOfChild, 0);
+
+        // A native fork of the archived child unarchives it; the next detach archives it again.
+        const session = yield* manager.open({
+          threadId: forkThreadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* session.forkThread({
+          sourceProviderThread: childProviderThread,
+          targetThreadId: forkThreadId,
+        });
+        assert.equal(yield* archivesOfChild, 1);
+        assert.equal(yield* archivesOfChild, 0);
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1000, unloads })), Effect.scoped);
+    }),
 );

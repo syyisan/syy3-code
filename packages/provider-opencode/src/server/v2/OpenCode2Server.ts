@@ -4,6 +4,7 @@ import type { OpenCodeClient } from "@opencode/client/effect";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Option from "effect/Option";
@@ -43,6 +44,8 @@ export class OpenCode2Server extends Context.Service<
     readonly closeIdle: Effect.Effect<void>;
     /** Each newly verified connection; borrowing a running server publishes nothing. */
     readonly connections: Stream.Stream<OpenCode2Connection>;
+    /** Completes before an owned server closes with its instance. Absent for a configured server. */
+    readonly retired?: Effect.Effect<void>;
   }
 >()("@t3tools/provider-opencode/server/v2/OpenCode2Server") {}
 
@@ -218,6 +221,9 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
     ...(input.environmentKey === undefined ? {} : { environmentKey: input.environmentKey }),
     verify: (url) => connectTo(url, password, false).pipe(Effect.flatMap(remember)),
   });
+  const retired = yield* Deferred.make<void>();
+  // Added after the owner's finalizer, so it runs first.
+  yield* Effect.addFinalizer(() => Deferred.succeed(retired, undefined));
   const useOwned = <A, E, R>(
     server: OpenCodeRuntime.OpenCodeServerProcess,
     use: (connection: OpenCode2Connection) => Effect.Effect<A, E, R>,
@@ -246,5 +252,6 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
     isRunning: owner.isRunning,
     closeIdle: owner.closeIdle,
     connections,
+    retired: Deferred.await(retired),
   });
 });

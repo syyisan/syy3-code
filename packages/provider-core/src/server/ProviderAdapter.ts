@@ -1039,6 +1039,8 @@ export interface ProviderAdapterV2SessionRuntime {
     /** End work the unload would otherwise leave running or stay loaded for. */
     readonly stopBackgroundWork?: boolean;
   }) => Effect.Effect<void, ProviderAdapterV2Error>;
+  /** True while an archive by `unloadThread` holds, so the thread is unloaded and asking again is futile. */
+  readonly isThreadArchived?: (providerThread: OrchestrationV2ProviderThread) => boolean;
   readonly respondToRuntimeRequest: (
     input: ProviderAdapterV2RuntimeRequestResponseInput,
   ) => Effect.Effect<void, ProviderAdapterV2Error>;
@@ -1073,6 +1075,12 @@ export class ProviderAdapterV2 extends Context.Service<
      * skips its own check, which only knows the version from the last status probe.
      */
     readonly checksVersionAtHandshake?: boolean;
+    /**
+     * Completes when the provider instance stops its sessions' processes with it (settings change,
+     * disable, removal). Those sessions are dead from then on and must not be reused. Absent when a
+     * session outlives its instance.
+     */
+    readonly retired?: Effect.Effect<void>;
     /** Which of a session's `McpProviderSessionTools` this adapter applies. Absent means neither. */
     readonly threadTools?: Effect.Effect<{
       readonly mcpServers: boolean;

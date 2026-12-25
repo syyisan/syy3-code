@@ -15,6 +15,8 @@ import {
 import type { OpenCodeSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
+import * as Scope from "effect/Scope";
+import * as Exit from "effect/Exit";
 import * as Effect from "effect/Effect";
 import * as Duration from "effect/Duration";
 import * as Fiber from "effect/Fiber";
@@ -642,6 +644,44 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
       const external = yield* create({ serverUrl: "http://127.0.0.1:9" }, hang);
       assert.deepStrictEqual(yield* threadTools(external), { mcpServers: false, skills: true });
     }),
+  );
+
+  it.effect.each([
+    { name: "a managed OpenCode 2 server", config: {}, version: "2.0.18", retires: true },
+    { name: "a 1.x CLI", config: {}, version: "1.18.32", retires: false },
+    {
+      name: "a configured OpenCode 2 server",
+      config: { serverUrl: "http://127.0.0.1:4096", serverPassword: "secret" },
+      version: "2.0.18",
+      retires: false,
+    },
+  ])(
+    "retires sessions with their instance only when it stops their server: $name",
+    ({ config, version, retires }) =>
+      Effect.gen(function* () {
+        const scope = yield* Scope.make();
+        const instance = yield* create(
+          config,
+          replayOpenCodeServer(OPENCODE_2_RESPONSES, "secret"),
+        ).pipe(
+          Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
+            ...openCode2Runtime,
+            runOpenCodeCommand: () =>
+              Effect.succeed({ stdout: `opencode v${version}\n`, stderr: "", code: 0 }),
+          }),
+          Effect.provide(TestProviderHost.layer({ runBackgroundWork: false })),
+          Scope.provide(scope),
+        );
+        yield* instance.snapshot.resolveMaintenance({ fresh: true });
+        const retired = yield* (instance.orchestrationAdapter.retired ?? Effect.never).pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("1 second");
+        assert.isUndefined(retired.pollUnsafe());
+        yield* Scope.close(scope, Exit.void);
+        yield* TestClock.adjust("1 second");
+        assert.equal(retired.pollUnsafe() !== undefined, retires);
+      }),
   );
 
   it.effect("answers capability reads without waiting on an unreachable server", () =>

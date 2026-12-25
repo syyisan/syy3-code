@@ -2485,14 +2485,23 @@ export const layer: Layer.Layer<
           const sourceBusy = sourceProjection.runs.some(
             (candidate) => candidate.ordinal > sourceRun.ordinal && isActiveRun(candidate),
           );
+          const capabilities = session.providerSession.capabilities;
+          const laterRuns = sourceProjection.runs.filter(
+            (candidate) => candidate.ordinal > sourceRun.ordinal,
+          );
+          const sourceHistoryIntact =
+            // Without truncation, rolling back a later run swaps in an empty native session.
+            (capabilities.checkpointing.providerCanRollbackConversation ||
+              laterRuns.every((candidate) => candidate.status !== "rolled_back")) &&
+            // Without a turn to bound the fork, it would copy the later runs too.
+            (sourceProviderTurn !== undefined ||
+              laterRuns.every((candidate) => candidate.startedAt === null));
           let nativeForkFailure: string | undefined;
           if (
+            sourceHistoryIntact &&
             (sourceRun.status === "completed" || sourceRun.status === "waiting") &&
             (!sourceBusy ||
-              canForkBusySourceNatively(
-                session.providerSession.capabilities,
-                sourceProviderTurn?.nativeTurnRef != null,
-              ))
+              canForkBusySourceNatively(capabilities, sourceProviderTurn?.nativeTurnRef != null))
           ) {
             // Rolled-back turns are no longer in the source conversation, so they cannot bound a fork.
             const rolledBackAttemptIds = new Set(

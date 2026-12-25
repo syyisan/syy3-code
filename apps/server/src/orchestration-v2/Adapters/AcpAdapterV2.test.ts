@@ -31,10 +31,13 @@ import {
   ProviderInstanceId,
   ProjectId,
   ProviderSessionId,
+  ProviderTurnId,
+  NodeId,
   RunId,
   ScheduledTaskId,
   ThreadId,
   type OrchestrationV2ProviderThread,
+  type OrchestrationV2ProviderTurn,
   type OrchestrationV2TurnItem,
   type OrchestrationV2UserInputQuestion,
   type ProviderOptionDescriptor,
@@ -7935,6 +7938,28 @@ describe("AcpAdapterV2", () => {
         sourceProviderThread,
         targetThreadId,
       });
+      // The source ran another turn after the fork was planned: its head would leak that turn.
+      const now = yield* DateTime.now;
+      const sourceTurn = (ordinal: number): OrchestrationV2ProviderTurn => ({
+        id: ProviderTurnId.make(`provider-turn-acp-native-fork-${ordinal}`),
+        providerThreadId: sourceProviderThread.id,
+        nodeId: NodeId.make(`node-acp-native-fork-${ordinal}`),
+        runAttemptId: null,
+        nativeTurnRef: null,
+        ordinal,
+        status: "completed",
+        startedAt: now,
+        completedAt: now,
+      });
+      const refused = yield* runtime
+        .forkThread({
+          sourceProviderThread,
+          sourceProviderTurns: [sourceTurn(1), sourceTurn(2)],
+          providerTurnId: sourceTurn(1).id,
+          targetThreadId,
+        })
+        .pipe(Effect.flip);
+      assert.include(String(refused.cause), "can only fork the current session head");
       const forkRequestEvent = Option.getOrThrow(
         yield* Stream.fromQueue(protocolEvents).pipe(
           Stream.filter(

@@ -4111,6 +4111,35 @@ export const layerWithOptions = (
         );
       };
 
+      // The instance stopped this session's process, so nothing it still counts as work can end.
+      const releaseWhenRetired = Effect.fn("ProviderSessionManager.releaseWhenRetired")(function* (
+        entry: LiveSessionEntry,
+        retired: Effect.Effect<void>,
+        sessionClosed: Deferred.Deferred<void>,
+      ) {
+        const providerSessionId = entry.runtime.providerSessionId;
+        const key = sessionKey(providerSessionId);
+        yield* Effect.raceFirst(
+          retired.pipe(Effect.as(true)),
+          Deferred.await(sessionClosed).pipe(Effect.as(false)),
+        ).pipe(
+          Effect.flatMap((isRetired) =>
+            !isRetired || shutdownSignal.received
+              ? Effect.void
+              : releaseEntry({
+                  providerSessionId,
+                  reason: "manual_shutdown",
+                  detail: `Provider instance ${entry.runtime.instanceId} was reconfigured.`,
+                  // A replacement opened under the same id belongs to the new instance.
+                  keepIf: Ref.get(sessions).pipe(
+                    Effect.map((current) => current.get(key)?.runtime !== entry.runtime),
+                  ),
+                }).pipe(logReleaseFailure(providerSessionId)),
+          ),
+          Effect.forkIn(layerScope),
+        );
+      });
+
       // Shutdown must fit the launcher's 5 s deadline with up to 15 sessions.
       const sessionScopes = yield* Scope.make("parallel");
       const shutdown = Effect.gen(function* () {
@@ -4448,6 +4477,9 @@ export const layerWithOptions = (
                 ),
               );
               yield* startEventPump(entry, sessionClosed, attachedSession);
+              if (adapter.retired !== undefined) {
+                yield* releaseWhenRetired(entry, adapter.retired, sessionClosed);
+              }
               yield* scheduleIdleRelease(input.providerSessionId);
               yield* holdOpen(entry);
               if (runtime.releaseOnNetworkChange)
@@ -4791,15 +4823,38 @@ export const layerWithOptions = (
                     ) {
                       return;
                     }
+                    // Detaching cancels the idle unload, so archive a delivered child here instead.
+                    const archive = (yield* delegatedChildArchive(ownerThreadId)) === "ready";
+                    // Every parent detach walks every child it ever had; an archived one is done.
+                    if (archive && entry.runtime.isThreadArchived?.(providerThread) === true) {
+                      return;
+                    }
                     const stopBackgroundWork = input.stopBackgroundWork === true;
-                    yield* unloadThread({
-                      providerThread,
-                      ...(stopBackgroundWork ? { stopBackgroundWork } : {}),
-                    }).pipe(
-                      Effect.timeout(
-                        stopBackgroundWork
-                          ? STOP_AND_UNLOAD_THREAD_TIMEOUT_MS
-                          : UNLOAD_THREAD_TIMEOUT_MS,
+                    const unload = (archiveThread: boolean) =>
+                      unloadThread({
+                        providerThread,
+                        ...(archiveThread ? { archive: true } : {}),
+                        ...(stopBackgroundWork ? { stopBackgroundWork } : {}),
+                      }).pipe(
+                        Effect.timeout(
+                          stopBackgroundWork
+                            ? STOP_AND_UNLOAD_THREAD_TIMEOUT_MS
+                            : UNLOAD_THREAD_TIMEOUT_MS,
+                        ),
+                      );
+                    yield* unload(archive).pipe(
+                      Effect.catch((cause) =>
+                        archive
+                          ? Effect.logWarning(
+                              "orchestration-v2.driver-session.detach-archive-failed",
+                              {
+                                providerSessionId: input.providerSessionId,
+                                threadId: ownerThreadId,
+                                providerThreadId: providerThread.id,
+                                cause,
+                              },
+                            ).pipe(Effect.andThen(unload(false)))
+                          : Effect.fail(cause),
                       ),
                       Effect.catchCause((cause) =>
                         Effect.logWarning("orchestration-v2.driver-session.detach-unload-failed", {
