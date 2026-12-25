@@ -63,6 +63,10 @@
       "types": "./src/socketFrameParts.ts",
       "import": "./src/socketFrameParts.ts"
     },
+    "./remoteTransport": {
+      "types": "./src/remoteTransport.ts",
+      "import": "./src/remoteTransport.ts"
+    },
     "./socketE2ee": {
       "types": "./src/socketE2ee.ts",
       "import": "./src/socketE2ee.ts"

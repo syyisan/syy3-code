@@ -1100,6 +1100,57 @@ it.effect("terminates HTTP MCP sessions with DELETE", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("reads a call up to the body limit and answers 413 past it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const token = "providerTokenWithoutDots";
+      const layerServer = McpHttpServer.layerMcpTransport(Layer.empty).pipe(
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            resolve: () =>
+              Effect.succeed({
+                environmentId,
+                requestNamespace: "provider-session",
+                thread: {
+                  threadId: ThreadId.make("thread-provider"),
+                  providerSessionId: "provider-session",
+                  providerInstanceId: ProviderInstanceId.make("codex"),
+                },
+                client: undefined,
+                capabilities: new Set(["orchestration"]),
+                issuedAt: 1,
+              } satisfies McpInvocationContext.McpInvocationScope),
+          }),
+        ),
+      );
+      yield* HttpRouter.serve(layerServer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = (yield* HttpClient.HttpClient).pipe(
+        HttpClient.mapRequest(HttpClientRequest.bearerToken(token)),
+      );
+      const send = (bytes: number) => {
+        const [before, after] = [
+          `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"`,
+          `","version":"1.0.0"}}}`,
+        ];
+        return httpClient.post("/mcp", {
+          headers: { accept: "application/json, text/event-stream" },
+          body: HttpBody.text(
+            before + "x".repeat(bytes - before.length - after.length) + after,
+            "application/json",
+          ),
+        });
+      };
+      const largest = yield* send(McpHttpServer.MCP_MAX_BODY_BYTES);
+      expect(largest.status).toBe(200);
+      expect(yield* largest.text).toContain('"name":"syy3code"');
+      expect((yield* send(McpHttpServer.MCP_MAX_BODY_BYTES + 1)).status).toBe(413);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 // regression: #254 a local traffic filter corrupts /mcp responses that declare their length
 it.effect("sends every MCP response chunked, after compression has seen its length", () =>
   Effect.scoped(

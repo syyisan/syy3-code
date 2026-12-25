@@ -104,6 +104,7 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
   let firstTransient: ConnectionAttemptError | undefined;
   let blocked: ConnectionAttemptError | undefined;
   let relayRefused: ConnectionAttemptError | undefined;
+  let transportRefused: ConnectionAttemptError | undefined;
   const refusedRouteIds: Array<string> = [];
   // Each route gets its own scope so a half-open session closes before the next try.
   const attempt = Effect.fnUntraced(function* (route: ConnectionRoute) {
@@ -118,6 +119,9 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
         transient ??= result.failure;
         firstTransient ??= result.failure;
       }
+      // It speaks for this route only: another one may be a transport the host accepts.
+      else if (result.failure.failureCause === "transport_not_allowed")
+        transportRefused ??= result.failure;
       // A Remote Connect refusal cannot explain why a direct route failed.
       else if (result.failure.hop === "relay" || result.failure.hop === "tunnel")
         relayRefused ??= result.failure;
@@ -209,6 +213,7 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
     transient ??
     blocked ??
     firstTransient ??
+    transportRefused ??
     relayRefused ??
     new ConnectionTransientError({
       reason: "endpoint-unavailable",
@@ -316,10 +321,32 @@ export const make = Effect.gen(function* () {
         onFailure: (mapped) =>
           Effect.fail(
             mapped._tag === "ConnectionBlockedError" &&
-              (mapped.reason === "authentication" || mapped.reason === "permission")
+              (mapped.reason === "authentication" ||
+                mapped.reason === "permission" ||
+                mapped.failureCause === "transport_not_allowed")
               ? mapped
               : transportError,
           ),
+      }),
+    );
+
+  // A page's own server is dialed with its cookie, so no request before the socket can name a
+  // refused transport. The descriptor is public and refused the same way.
+  const explainPrimaryHandshakeFailure = (
+    prepared: PreparedConnection,
+    transportError: ConnectionAttemptError,
+  ) =>
+    fetchRemoteEnvironmentDescriptor({
+      httpBaseUrl: prepared.httpBaseUrl,
+      timeoutMs: ROUTE_CHECK_TIMEOUT_MS,
+      hedge: false,
+    }).pipe(
+      Effect.mapError((error) => mapRemoteEnvironmentError(error)),
+      Effect.provideService(HttpClient.HttpClient, httpClient),
+      Effect.matchEffect({
+        onSuccess: () => Effect.fail(transportError),
+        onFailure: (mapped) =>
+          Effect.fail(mapped.failureCause === "transport_not_allowed" ? mapped : transportError),
       }),
     );
 
@@ -359,6 +386,14 @@ export const make = Effect.gen(function* () {
               error.reason === "transport",
             (transportError) =>
               probeDirectBearerHandshakeFailure(prepared, directBearerToken!, transportError),
+          ),
+          Effect.catchIf(
+            (error) =>
+              prepared.target._tag === "PrimaryConnectionTarget" &&
+              prepared.httpAuthorization === null &&
+              error._tag === "ConnectionTransientError" &&
+              error.reason === "transport",
+            (transportError) => explainPrimaryHandshakeFailure(prepared, transportError),
           ),
         );
         // The server closes a socket when its session expires, unless the same key renewed it.

@@ -12,6 +12,31 @@ Refuses remote connections that do not arrive over this machine, Tailscale or SS
 (Cloudflare), public proxies and plain LAN addresses get a "not allowed" answer.
 Turn it on and off from the same switch. A connection that is already open stays open.
 
+The setting applies to everything the host serves: the app's own page, pairing, live sessions,
+uploads and downloads, previews, linked environments and the `/mcp` address. Apps and agents on the
+host itself still connect. Two setups on the same computer count as another device and are refused,
+unless they connect over Tailscale or SSH:
+
+- An app or agent in a container with its own network, such as Docker's default bridge.
+- The desktop app on Windows when the host runs inside WSL and WSL uses its default NAT network.
+  Mirrored networking lets the app use `localhost` instead.
+
+If you run a proxy or relay on the host, have it report each
+client's address (`X-Forwarded-For` or `Forwarded`). The host cannot tell the visitors of a relay
+that reports nothing from its own apps, whether it connects to `127.0.0.1` or to the one address the
+host listens on. Use Tailscale or SSH instead of such a relay.
+
+A device it refuses shows that the host does not accept this kind of connection, and stops trying.
+Connect over Tailscale or SSH, or turn the setting off on the host, then retry the connection. A linked
+environment shows the same reason in its row.
+
+Two addresses still answer on any connection:
+
+- **Webhook URLs of scheduled tasks.** Services such as GitHub call them from outside. Each URL
+  carries its own secret token.
+- **The desktop app's startup check.** The app uses it to recognize the server it just started inside
+  WSL. It answers only the secret of that one start.
+
 ## End-to-end encryption
 
 Encrypts the live session, so someone who only watches the traffic cannot read your prompts, the

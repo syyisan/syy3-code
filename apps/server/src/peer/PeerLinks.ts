@@ -43,6 +43,7 @@ import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { isRemoteTransportRefusal } from "@t3tools/shared/remoteTransport";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -230,10 +231,23 @@ const connectionCode = (cause: unknown) =>
     .map((error) => (Predicate.hasProperty(error, "code") ? error.code : undefined))
     .find(Predicate.isString);
 
+/** The peer answered, but its Private transports only setting refuses the way this machine reached it. */
+class PeerTransportRefusedError extends Schema.TaggedError<PeerTransportRefusedError>()(
+  "PeerTransportRefusedError",
+  {},
+) {}
+
+const transportRefusedMessage = (name: string) =>
+  `${name} only accepts connections over Tailscale or SSH. Link it at its Tailscale address, or turn off Private transports only in its Settings → Sharing & access.`;
+
 /** Why `origin` did not answer as syy3code, short enough for a toast. Never echoes a body. */
 const probeFailure = (
   origin: string,
-  error: HttpClientError.HttpClientError | Schema.SchemaError | Cause.TimeoutError,
+  error:
+    | HttpClientError.HttpClientError
+    | Schema.SchemaError
+    | Cause.TimeoutError
+    | PeerTransportRefusedError,
   timeout: Duration.Duration,
 ) => {
   const unreachable = (message: string) => new PeerLinkError({ reason: "unreachable", message });
@@ -249,6 +263,9 @@ const probeFailure = (
     return unreachable(
       code === undefined ? `${origin} did not answer.` : `${origin} did not answer (${code}).`,
     );
+  }
+  if (error._tag === "PeerTransportRefusedError") {
+    return unreachable(transportRefusedMessage(origin));
   }
   return new PeerLinkError({
     reason: "not_a_t3_environment",
@@ -330,29 +347,45 @@ const make = Effect.gen(function* () {
       Effect.provideService(HttpClient.HttpClient, peerHttpClient),
     );
 
-  /** The environment answering at `origin`, or why nothing there answers as syy3code. */
-  const probe = (origin: string) => {
-    const timeout = probeTimeout(origin);
-    return clientFor(origin).pipe(
+  const readDescriptor = (origin: string) =>
+    clientFor(origin).pipe(
       Effect.flatMap((client) => client.metadata.descriptor()),
+      Effect.catchTags({
+        HttpClientError: Effect.fnUntraced(function* (error) {
+          if (error.response?.status !== 403) return yield* error;
+          const body = yield* Effect.orElseSucceed(error.response.json, () => undefined);
+          return yield* isRemoteTransportRefusal(403, body)
+            ? new PeerTransportRefusedError()
+            : Effect.fail(error);
+        }),
+      }),
       // A brief network drop must not list a live peer as down; the timeout still bounds both tries.
       Effect.retry({
         times: 1,
         schedule: Schedule.spaced("1 second"),
-        while: (error) => certificateErrorCode(error) === undefined,
+        while: (error) =>
+          error._tag !== "PeerTransportRefusedError" && certificateErrorCode(error) === undefined,
       }),
-      Effect.timeout(timeout),
-      // No cause: a decode error can carry the response body to the client.
-      Effect.mapError((error) => probeFailure(origin, error, timeout)),
+      Effect.timeout(probeTimeout(origin)),
     );
-  };
+
+  /** The environment answering at `origin`, or why nothing there answers as syy3code. */
+  const probe = (origin: string) =>
+    readDescriptor(origin).pipe(
+      // No cause: a decode error can carry the response body to the client.
+      Effect.mapError((error) => probeFailure(origin, error, probeTimeout(origin))),
+    );
 
   /** Whether `url` answers as `environmentId`, counting any failure as no. */
   const answersAs = Effect.fn("PeerLinks.answersAs")(function* (
     url: string,
     environmentId: EnvironmentId,
+    onTransportRefused: () => void = () => {},
   ) {
-    const found = yield* probe(url).pipe(Effect.option);
+    const found = yield* readDescriptor(url).pipe(
+      Effect.tapErrorTag("PeerTransportRefusedError", () => Effect.sync(onTransportRefused)),
+      Effect.option,
+    );
     return Option.filter(found, (peer) => peer.environmentId === environmentId);
   });
 
@@ -744,12 +777,21 @@ const make = Effect.gen(function* () {
     if (DateTime.isLessThanOrEqualTo(link.expiresAt, now)) return { ...link, status: "expired" };
     // A race over no addresses never settles.
     if (link.urls.length === 0) return { ...link, status: "unreachable" };
+    let refused = false;
     const answered = yield* Effect.raceAll(
       link.urls.map((url) =>
-        answersAs(url, link.environmentId).pipe(Effect.flatMap(Effect.fromOption)),
+        answersAs(url, link.environmentId, () => {
+          refused = true;
+        }).pipe(Effect.flatMap(Effect.fromOption)),
       ),
     ).pipe(Effect.timeoutOption(LIST_PROBE_TIMEOUT), Effect.orElseSucceed(Option.none));
-    if (Option.isNone(answered)) return { ...link, status: "unreachable" };
+    if (Option.isNone(answered)) {
+      return {
+        ...link,
+        status: "unreachable",
+        ...(refused ? { lastError: transportRefusedMessage(link.label) } : {}),
+      };
+    }
     return { ...(yield* withLabel(link, answered.value.label)), status: "reachable" };
   });
 
@@ -909,12 +951,15 @@ const make = Effect.gen(function* () {
       // The token goes only to an address that still answers as this peer,
       // so one that now answers as another machine never receives it. The
       // addresses race, so a silent one never delays one that answers.
+      let refused = false;
       const answered =
         link.urls.length === 0
           ? Option.none()
           : yield* Effect.raceAll(
               link.urls.map((url) =>
-                answersAs(url, environmentId).pipe(
+                answersAs(url, environmentId, () => {
+                  refused = true;
+                }).pipe(
                   Effect.flatMap(Effect.fromOption),
                   Effect.map((peer) => ({ url, peer })),
                 ),
@@ -923,7 +968,9 @@ const make = Effect.gen(function* () {
       if (Option.isNone(answered)) {
         return yield* new PeerLinkError({
           reason: "unreachable",
-          message: `${link.label} did not answer at ${link.urls.join(", ")}.`,
+          message: refused
+            ? transportRefusedMessage(link.label)
+            : `${link.label} did not answer at ${link.urls.join(", ")}.`,
         });
       }
       const { url, peer } = answered.value;
