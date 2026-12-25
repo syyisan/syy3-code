@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Compares a real home byte for byte around real CLI processes.
+// @effect-diagnostics nodeBuiltinImport:off processEnvInEffect:off -- Compares a real home byte for byte around real CLI processes.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
