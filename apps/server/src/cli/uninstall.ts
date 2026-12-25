@@ -64,6 +64,8 @@ export class CliUninstallError extends Schema.TaggedError<CliUninstallError>()(
 export interface UninstallPlan {
   readonly service: boolean;
   readonly otherHomeService: string | undefined;
+  /** The unit of an installed service whose T3 home could not be read. */
+  readonly unknownHomeService: string | undefined;
   readonly versionsDir: string;
   readonly launchers: ReadonlyArray<string>;
   readonly desktopShims: ReadonlyArray<string>;
@@ -504,6 +506,10 @@ const planUninstall = Effect.fn("cli.uninstall.plan")(function* (input: {
   const plan: UninstallPlan = {
     service: servesThisHome,
     otherHomeService: servesThisHome ? undefined : installedBaseDir,
+    unknownHomeService:
+      status.supported && status.installed && installedBaseDir === undefined
+        ? status.unitPath
+        : undefined,
     versionsDir,
     launchers: [
       ...new Set([
@@ -568,7 +574,11 @@ const logLeftForOthers = Effect.fn("cli.uninstall.log_left_for_others")(function
       `Left ${plan.otherLauncherEntry.path}: it opens ${plan.otherLauncherEntry.target}. Delete it yourself if you no longer need it.`,
     );
   }
-  if (plan.otherHomeService !== undefined) {
+  if (plan.unknownHomeService !== undefined) {
+    yield* Console.log(
+      `A ${APP_NAME} service definition was found, but its data folder could not be determined, so it was not removed. Check ${plan.unknownHomeService}.`,
+    );
+  } else if (plan.otherHomeService !== undefined) {
     yield* Console.log(
       `The ${APP_NAME} service serves ${plan.otherHomeService}, so it was not removed. Pass \`${BootService.formatBootServiceBaseDirOption(plan.otherHomeService)}\` to remove it.`,
     );
