@@ -741,6 +741,9 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
   let fallback = 0;
   const hidden = (run = state) =>
     run.skip || (run.deleted ?? run.styleDeleted) || (run.hiddenText ?? run.styleHidden);
+  // A MACROBUTTON field's text follows this header; (?![ \r\n]) keeps a failed match linear.
+  const macroButtonHeader =
+    /^ *MACROBUTTON +[^\s\\{}]+ [ \r\n]*(?![ \r\n])(?=(?:[^\\{}]|\\[^])*\}\})/;
   const dropDownChoice = rtfDropDownChoices(source);
   let shownEntry: number | undefined;
   const encoded = new Uint8Array(bytes.byteLength);
@@ -927,8 +930,13 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
         if (fontDecoder) fontCodePages.set(state.font, fontDecoder);
       } else if (word === "fldinst") {
         state.skip = true;
+        // LibreOffice saves a placeholder as a MACROBUTTON field with no result; Word and LibreOffice show its text.
+        const button = macroButtonHeader.exec(source.slice(i, i + 4096));
         const field = stack.at(-1);
-        if (field && !hidden(field)) {
+        if (button && field && !hidden(field)) {
+          state.skip = false;
+          i += button[0].length;
+        } else if (field && !hidden(field)) {
           shownEntry = dropDownChoice(i);
           const glyph = rtfSymbolField(source, i);
           if (glyph) emit(glyph, false);
