@@ -366,7 +366,7 @@ export function ArchivedThreadsPanel() {
               <PageEmptyTile
                 icon={<CheckCheckIcon />}
                 title={gt("Settled threads")}
-                description={gt("Cleared from Settled.")}
+                description={gt("You can archive settled threads too.")}
               />
             </PageEmptyTiles>
           </PageEmptyState>
