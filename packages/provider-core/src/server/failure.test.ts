@@ -93,6 +93,9 @@ it("does not split a surrogate pair at the truncation boundary", () => {
   assert.equal(failure.message.length, MAX_PROVIDER_FAILURE_MESSAGE_LENGTH - 1);
   assert.equal(failure.message.at(-1), "…");
   assert.notMatch(failure.message.slice(0, -1), /[\uD800-\uDBFF]$/u);
+
+  const prefix = "a".repeat(MAX_PROVIDER_FAILURE_MESSAGE_LENGTH - 3);
+  assert.equal(makeProviderFailure({ message: `${prefix}🇯🇵tail` }).message, `${prefix}…`);
 });
 
 it("does not expose arbitrary cause messages and preserves explicit messages", () => {

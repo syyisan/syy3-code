@@ -194,6 +194,9 @@ describe("reading qualifiers out of a typed query", () => {
     const split = `${prefix}😀`;
     expect(parsePullRequestQuery(split).text).toBe(prefix);
     expect(parsePullRequestQuery(`${"x".repeat(198)}😀x`).text).toBe(`${"x".repeat(198)}😀`);
+    expect(parsePullRequestQuery(`${"x".repeat(198)}🇯🇵x`).text).toBe("x".repeat(198));
+    expect(parsePullRequestQuery(`${"x".repeat(199)}e\u0301x`).text).toBe("x".repeat(199));
+    expect(parsePullRequestQuery(`${"x".repeat(196)}🇯🇵x`).text).toBe(`${"x".repeat(196)}🇯🇵`);
     expect(parsePullRequestQuery(`label:${split} -label:${split} author:${split}`).filters).toEqual(
       {
         labels: [[prefix]],
