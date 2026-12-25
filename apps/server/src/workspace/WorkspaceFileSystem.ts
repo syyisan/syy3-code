@@ -37,7 +37,11 @@ import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import { fileHeaderMimeType } from "./fileHeaderMimeType.ts";
-import { absolutePathLeadsToForeignShare, findForeignShareLink } from "./foreignShareLinks.ts";
+import {
+  absolutePathLeadsToForeignShare,
+  findForeignShareLink,
+  workspacePathLeadsToForeignShare,
+} from "./foreignShareLinks.ts";
 import { toHostDrivePath } from "./hostDrivePath.ts";
 
 const PROJECT_READ_FILE_MAX_BYTES = 1024 * 1024;
@@ -224,6 +228,35 @@ const REPLACE_REFUSED = new Set([
   "UNKNOWN",
 ]);
 
+const STAGED_NAME = /^\.t3-save-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/;
+// Far longer than any save takes, also one made by another server on the same drive.
+const STAGED_LEFTOVER_AGE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Removes staged text that a crash kept from its rename. A `.bak` may be the only copy, so it stays.
+ * Ages count from the file just saved, since a drive's clock can differ from this computer's. False
+ * when some are too new to remove.
+ */
+async function removeStagedLeftovers(savedPath: string): Promise<boolean> {
+  const folder = NodePath.dirname(savedPath);
+  const saved = await NodeFSP.lstat(savedPath).catch(() => null);
+  if (saved === null) return false;
+  const names = await NodeFSP.readdir(folder).catch(() => []);
+  let done = true;
+  for (const name of names) {
+    if (!STAGED_NAME.test(name)) continue;
+    const leftover = NodePath.join(folder, name);
+    const stat = await NodeFSP.lstat(leftover).catch(() => null);
+    if (!stat?.isFile()) continue;
+    if (saved.mtimeMs - stat.mtimeMs > STAGED_LEFTOVER_AGE_MS) {
+      await NodeFSP.rm(leftover, { force: true }).catch(() => undefined);
+    } else {
+      done = false;
+    }
+  }
+  return done;
+}
+
 /** Changes with every write to the file and with every file put in its place. */
 async function fileVersion(filePath: string, platform: NodeJS.Platform): Promise<string | null> {
   const stat = await NodeFSP.lstat(filePath, { bigint: true }).catch(() => null);
@@ -354,6 +387,39 @@ async function overwrite(
   if (kept !== null) await discardContents(kept);
 }
 
+/** Tells whether this call made the file, since only then may a failed save remove it. */
+async function openForSave(filePath: string, mayCreate: boolean) {
+  // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
+  const flags = NodeFS.constants.O_RDWR | (NodeFS.constants.O_NOFOLLOW ?? 0);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return { handle: await NodeFSP.open(filePath, flags), created: false };
+    } catch (error) {
+      if (!mayCreate || errorCode(error) !== "ENOENT") throw error;
+    }
+    try {
+      const create = flags | NodeFS.constants.O_CREAT | NodeFS.constants.O_EXCL;
+      return { handle: await NodeFSP.open(filePath, create), created: true };
+    } catch (error) {
+      // Another program placed a file in between.
+      if (errorCode(error) !== "EEXIST" || attempt > 0) throw error;
+    }
+  }
+}
+
+/** Removes the file `handle` made, unless another one has taken its place. */
+async function removeCreated(filePath: string, handle: NodeFSP.FileHandle): Promise<void> {
+  try {
+    const own = await handle.stat({ bigint: true });
+    const found = await NodeFSP.lstat(filePath, { bigint: true });
+    // Some drives give no file numbers.
+    if (own.ino === 0n) return;
+    if (found.ino === own.ino && found.dev === own.dev) await NodeFSP.rm(filePath);
+  } catch {
+    // The save already failed, and that is the error to report.
+  }
+}
+
 /** False, with the file left alone, when it no longer has the expected version. */
 async function saveFile(
   filePath: string,
@@ -377,19 +443,14 @@ async function saveFile(
       }
       if (!(await isExpected())) return false;
     }
-    let handle: NodeFSP.FileHandle;
+    let opened: Awaited<ReturnType<typeof openForSave>>;
     try {
-      // A symlink swapped in after the check is not followed. Windows lacks O_NOFOLLOW.
-      handle = await NodeFSP.open(
-        filePath,
-        NodeFS.constants.O_RDWR |
-          (expectedVersion === null ? NodeFS.constants.O_CREAT : 0) |
-          (NodeFS.constants.O_NOFOLLOW ?? 0),
-      );
+      opened = await openForSave(filePath, expectedVersion === null);
     } catch (error) {
       if (expectedVersion !== null && errorCode(error) === "ENOENT") return false;
       throw error;
     }
+    const { handle, created } = opened;
     try {
       const stat = await handle.stat();
       const kept = stat.isFile() && stat.size > 0 ? await keepContents(filePath, handle) : null;
@@ -398,6 +459,9 @@ async function saveFile(
         return false;
       }
       await overwrite(handle, contents, kept);
+    } catch (error) {
+      if (created) await removeCreated(filePath, handle);
+      throw error;
     } finally {
       await handle.close();
     }
@@ -846,18 +910,8 @@ export const make = Effect.gen(function* () {
       relativePath: input.relativePath,
     });
     const workspaceRoot = path.resolve(input.cwd);
-    const workspaceIsOnShare = isNetworkPath(workspaceRoot);
-    // Check lexical registration before resolving a UNC workspace or walking its links.
-    if (workspaceIsOnShare) yield* knownWorkspaces.assertContains(input.cwd);
-    if (yield* absolutePathTouchesForeignShare(target.absolutePath, workspaceRoot)) {
-      return yield* new WorkspaceFilePathEscapeError({
-        workspaceRoot: input.cwd,
-        relativePath: input.relativePath,
-        resolvedWorkspaceRoot: workspaceRoot,
-        resolvedPath: target.absolutePath,
-      });
-    }
-    if (!workspaceIsOnShare) yield* knownWorkspaces.assertContains(input.cwd);
+    // Registration comes before resolving the workspace or walking its links.
+    yield* knownWorkspaces.assertContains(input.cwd);
 
     const realWorkspaceRoot = yield* Effect.tryPromise({
       // Resolve `..` in cwd the way the relative path was resolved, before following links.
@@ -872,6 +926,21 @@ export const make = Effect.gen(function* () {
           cause,
         }),
     });
+
+    // The links down to the workspace are the user's own; one below it may not lead onto a share.
+    const leadsToShare = yield* workspacePathLeadsToForeignShare({
+      target: target.absolutePath,
+      workspaceRoot,
+      canonicalRoot: realWorkspaceRoot,
+    }).pipe(Effect.provideService(Path.Path, path));
+    if (leadsToShare) {
+      return yield* new WorkspaceFilePathEscapeError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedWorkspaceRoot: realWorkspaceRoot,
+        resolvedPath: target.absolutePath,
+      });
+    }
 
     // Split the host path, not the display relativePath: on POSIX `\` is a file name character.
     const segments = path.relative(input.cwd, target.absolutePath).split(path.sep);
@@ -933,6 +1002,7 @@ export const make = Effect.gen(function* () {
     return { relativePath: target.relativePath, realTargetPath };
   });
 
+  const sweptFolders = new Set<string>();
   const writeTarget = Effect.fn("WorkspaceFileSystem.writeTarget")(function* (
     input: ProjectWriteFileInput,
     target: { readonly relativePath: string; readonly realTargetPath: string },
@@ -1007,6 +1077,13 @@ export const make = Effect.gen(function* () {
       // An interrupted write goes on in the OS, so the lock is kept until it is done.
     }).pipe(Effect.uninterruptible);
     if (!saved) return yield* changedError;
+    const folder = path.dirname(realTargetPath);
+    // Once per folder and run, since autosave comes here every few keystrokes.
+    if (!sweptFolders.has(folder)) {
+      if (yield* Effect.promise(() => removeStagedLeftovers(realTargetPath))) {
+        sweptFolders.add(folder);
+      }
+    }
     // Editor autosave overwrites existing files, which leaves the indexed paths unchanged, and
     // fff's watcher applies the new contents on its own. A forced rescan re-walks the whole
     // workspace, and the save would wait for it.
