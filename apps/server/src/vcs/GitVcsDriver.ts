@@ -3449,10 +3449,94 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           maxOutputBytes: Number.POSITIVE_INFINITY,
         }).pipe(Effect.map(({ stdout }) => stdout.split("\n").filter((line) => line !== "")));
       const pathKey = (quoted: string) => (ignoreCase ? foldAsciiCase(quoted) : quoted);
+      const now =
+        input.keepIgnoreRulesOf === undefined
+          ? null
+          : yield* resolveCheckpointCommit(input.cwd, input.keepIgnoreRulesOf);
+      // Checkpoints record files only, so what is staged now is kept where the restore leaves the
+      // file as it is, or where the checkpoint's own version is what is staged. Anything else may
+      // be the work being undone.
+      const keepIndex = yield* Effect.gen(function* () {
+        if (now === null) return Effect.void;
+        const rawDiff = (args: ReadonlyArray<string>) =>
+          listQuoted([
+            "-c",
+            "diff.relative=false",
+            "diff",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            ...args,
+            "--",
+            ...scope,
+          ]).pipe(
+            Effect.map((lines) =>
+              lines.flatMap((line) => {
+                const [, mode, oid, status, quoted] =
+                  /^:[0-7]{6} ([0-7]{6}) [0-9a-f]+ ([0-9a-f]+) ([A-Z])\t(.*)$/.exec(line) ?? [];
+                return oid === undefined || quoted === undefined || status === "U"
+                  ? []
+                  : [{ entry: `${mode} ${oid}`, quoted }];
+              }),
+            ),
+          );
+        const staged = yield* rawDiff(["--cached", "--ita-invisible-in-index"]);
+        // Relative to the folder, as update-index reads the paths it flags.
+        const flagged = (yield* listQuoted(["ls-files", "-v", "--", ...scope])).filter((line) =>
+          sparseCheckout ? /^[a-z]/.test(line) : /^[a-zS]/.test(line),
+        );
+        if (staged.length === 0 && flagged.length === 0) return Effect.void;
+        const changed = staged.length === 0 ? [] : yield* rawDiff([now, commitOid]);
+        const changedKeys = new Set(changed.map(({ quoted }) => pathKey(quoted)));
+        const restored = new Map(changed.map(({ entry, quoted }) => [quoted, entry]));
+        const kept = staged.filter(
+          ({ entry, quoted }) =>
+            !changedKeys.has(pathKey(quoted)) || restored.get(quoted) === entry,
+        );
+        // Mode 0 removes a path. Removals go first, so a file can take a folder's place.
+        const removals = kept.filter(({ entry }) => entry.startsWith("000000 "));
+        const additions = kept.filter(({ entry }) => !entry.startsWith("000000 "));
+        const updateIndex = (args: ReadonlyArray<string>, lines: ReadonlyArray<string>) =>
+          lines.length === 0
+            ? Effect.void
+            : execute({
+                operation,
+                cwd: input.cwd,
+                args: ["update-index", ...args],
+                stdin: lines.map((line) => `${line}\n`).join(""),
+              });
+        return Effect.gen(function* () {
+          yield* updateIndex(
+            ["--index-info"],
+            [...removals, ...additions].map(({ entry, quoted }) => `${entry}\t${quoted}`),
+          );
+          if (flagged.length === 0) return;
+          const indexed = new Set(yield* listQuoted(["ls-files", "--cached", "--", ...scope]));
+          const paths = (flag: RegExp) =>
+            flagged.flatMap((line) => {
+              const quoted = line.slice(2);
+              return flag.test(line) && indexed.has(quoted) ? [quoted] : [];
+            });
+          yield* updateIndex(["--assume-unchanged", "--stdin"], paths(/^[a-z]/));
+          if (!sparseCheckout) {
+            yield* updateIndex(["--skip-worktree", "--stdin"], paths(/^s/i));
+          }
+        }).pipe(
+          // The files are already back, which is what the rewind promised.
+          Effect.catch((cause) =>
+            Effect.logWarning("A rewind left a folder's changes unstaged", {
+              cwd: input.cwd,
+              cause,
+            }),
+          ),
+        );
+      });
       // Read before anything changes: which .gitignores the restore changes, and what shows now.
       const ignoreRules = yield* Effect.gen(function* () {
-        if (input.keepIgnoreRulesOf === undefined) return null;
-        const now = yield* resolveCheckpointCommit(input.cwd, input.keepIgnoreRulesOf);
         if (now === null) return null;
         const changed = yield* listQuoted([
           "-c",
@@ -3857,6 +3941,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         }
       }
       yield* resetIndex;
+      yield* keepIndex;
       if (!(yield* hasGitlinks(input.cwd))) return true;
 
       // A submodule without this ref was not captured, and restoring it to HEAD would lose edits.
