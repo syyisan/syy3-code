@@ -3032,7 +3032,7 @@ it("a tool call's start and finish reach the timeline without rendering the chat
   expect(renders, "ChatView rendered for a tool status change").not.toHaveBeenCalled();
 });
 
-// regression: #65493
+// regression: upstream issue `65493`
 it("opening the sidebar sheet with its shortcut closes the composer model picker", async () => {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
   await using _viewport = {
@@ -3041,7 +3041,16 @@ it("opening the sidebar sheet with its shortcut closes the composer model picker
   const thread = threadWithHistory("thread-65493", 1);
   using _environment = installFakeEnvironment([thread]);
   await page.viewport(700, 800);
-  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  // AppRoot brings its own router.
+  await using _app = await render(<AppRoot router={router} />, { router: false });
   await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
   const trigger = document.querySelector<HTMLElement>("[data-chat-provider-model-picker]");
   if (!trigger) throw new Error("composer model picker trigger missing");

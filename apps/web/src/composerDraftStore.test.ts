@@ -819,7 +819,7 @@ describe("composerDraftStore context persistence", () => {
     }
   });
 
-  // regression: #65349 a desktop crash brought back an older draft Chromium had already committed
+  // regression: upstream issue `65349` a desktop crash brought back an older draft Chromium had already committed
   it("asks the desktop app to commit a draft once it is saved", async () => {
     const storage = createMemoryStorage();
     const committed: unknown[] = [];
@@ -1007,7 +1007,7 @@ describe("composerDraftStore context persistence", () => {
       expect(savedDraft()).toMatchObject({ prompt: "uploader draft", attachments: [image] });
     });
 
-    // regression: #65246 every pause in typing wrote the pictures of all unsent drafts again
+    // regression: upstream issue `65246` every pause in typing wrote the pictures of all unsent drafts again
     it("moves pictures out of an older save once, then writes only text", async () => {
       const key = scopedThreadKey(threadRef);
       const otherRef = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("no-picture"));
