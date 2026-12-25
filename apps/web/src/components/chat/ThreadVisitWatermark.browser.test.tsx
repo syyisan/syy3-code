@@ -1,7 +1,14 @@
 import { claimThreadOpen } from "@t3tools/client-runtime/state/thread-search";
-import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  type AuthSessionState,
+  EnvironmentId,
+  type ScopedThreadRef,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, render } from "../../../test/render";
@@ -28,10 +35,25 @@ vi.mock(import("../../state/threads"), async (original) => {
   };
 });
 
+vi.mock(import("../../state/session"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    environmentSession: { ...actual.environmentSession, sessionStateAtom: () => sessionAtom },
+  };
+});
+
 import { ThreadVisitWatermark } from "./ThreadVisitWatermark";
 
 // Kept alive so a shell set before its tracker mounts is still there when it does.
 const shellAtom = Atom.family((_key: string) => Atom.make<unknown>(null).pipe(Atom.keepAlive));
+
+type SessionResult = AsyncResult.AsyncResult<AuthSessionState, never>;
+const sessionWith = (scope: string): SessionResult =>
+  AsyncResult.success({ authenticated: true, scopes: [scope] } as unknown as AuthSessionState);
+const sessionAtom = Atom.make<SessionResult>(sessionWith(AuthOrchestrationOperateScope)).pipe(
+  Atom.keepAlive,
+);
 
 const NOW = Date.parse("2026-01-04T00:00:00.000Z");
 const ENVIRONMENT = EnvironmentId.make("environment-visit-watermark");
@@ -128,4 +150,34 @@ it("does not mark a run that finishes in a background window as seen", async () 
   window.dispatchEvent(new Event("focus"));
 
   expect(visitedThreadIds()).toEqual(["c", "c"]);
+});
+
+it.each([
+  { scope: AuthOrchestrationReadScope, sent: [] },
+  { scope: AuthOrchestrationOperateScope, sent: ["d"] },
+])("sends a visit only once the session allows it: $scope", async ({ scope, sent }) => {
+  mocks.visitRun.mockReset();
+  mocks.visitRun.mockReturnValue(Effect.void);
+  const threadD: ScopedThreadRef = {
+    environmentId: EnvironmentId.make(`environment-${scope}`),
+    threadId: ThreadId.make("d"),
+  };
+  setShell(threadD, "2026-01-02T00:00:00.000Z");
+  appAtomRegistry.set(sessionAtom, AsyncResult.initial(true));
+  using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  using _timers = fakeTimers();
+  vi.setSystemTime(NOW);
+
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <ThreadVisitWatermark threadRef={threadD} />
+    </AppAtomRegistryProvider>,
+  );
+  expect(visitedThreadIds()).toEqual([]);
+
+  appAtomRegistry.set(sessionAtom, sessionWith(scope));
+  await vi.advanceTimersByTimeAsync(0);
+  setShell(threadD, "2026-01-03T00:00:00.000Z");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(visitedThreadIds()).toEqual(sent);
 });
