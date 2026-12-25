@@ -4177,13 +4177,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           Effect.timeout("10 seconds"),
         );
 
-        /**
-         * Codex can end a turn without item/completed for a command whose shell already
-         * exited (openai/codex#53488). Only a live background terminal keeps a command
-         * running past its turn; the rest settle as cancelled since their result is unknown.
-         */
-        const settleExitedCommandItems = Effect.fn("CodexAdapterV2.settleExitedCommandItems")(
-          function* (nativeThreadId: string, nativeTurnId: string) {
+        const listBackgroundTerminals = Effect.fn("CodexAdapterV2.listBackgroundTerminals")(
+          function* (nativeThreadId: string) {
             const liveProcessIds = new Set<string>();
             let cursor: string | null = null;
             while (true) {
@@ -4200,6 +4195,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               if (page.nextCursor === null) break;
               cursor = page.nextCursor;
             }
+            return liveProcessIds;
+          },
+        );
+
+        /**
+         * Codex can end a turn without item/completed for a command whose shell already
+         * exited (openai/codex#53488). Only a live background terminal keeps a command
+         * running past its turn; the rest settle as cancelled since their result is unknown.
+         */
+        const settleExitedCommandItems = Effect.fn("CodexAdapterV2.settleExitedCommandItems")(
+          function* (nativeThreadId: string, nativeTurnId: string) {
+            const liveProcessIds = yield* listBackgroundTerminals(nativeThreadId);
             yield* turnTerminalizationPermit.withPermits(1)(
               Effect.gen(function* () {
                 const context = (yield* Ref.get(settledTurns)).get(nativeTurnId);
@@ -11099,6 +11106,55 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     ),
                 );
               });
+              // A command whose process id Codex never sent may own any terminal no tracked
+              // command of its thread claims.
+              const stopUnidentifiedCommands = Effect.fn("CodexAdapterV2.stopUnidentifiedCommands")(
+                function* () {
+                  const isUnidentified = (item: TrackedRunningCommandItem) =>
+                    item.processId === undefined;
+                  const targetedTurnIds = new Set(
+                    interruptTargets.map((target) => target.context.nativeTurnId),
+                  );
+                  const before = yield* Ref.get(runningCommandItemsByTurn);
+                  const threadIds = new Set<string>();
+                  for (const { context } of interruptTargets) {
+                    if (
+                      [...(before.get(context.nativeTurnId)?.values() ?? [])].some(isUnidentified)
+                    )
+                      threadIds.add(yield* getNativeThreadId(context.providerThread));
+                  }
+                  for (const threadId of threadIds) {
+                    const live = yield* listBackgroundTerminals(threadId).pipe(
+                      Effect.catchIf(isCodexThreadNotFoundError, () =>
+                        Effect.succeed(new Set<string>()),
+                      ),
+                      Effect.timeout("10 seconds"),
+                    );
+                    const contexts = new Map([
+                      ...(yield* Ref.get(settledTurns)),
+                      ...(yield* Ref.get(activeTurns)),
+                    ]);
+                    let sharedWithOtherTurn = false;
+                    for (const [turnId, items] of yield* Ref.get(runningCommandItemsByTurn)) {
+                      const owner = contexts.get(turnId)?.providerThread.nativeThreadRef?.nativeId;
+                      if (owner !== undefined && owner !== threadId) continue;
+                      for (const item of items.values()) {
+                        if (item.processId !== undefined) live.delete(item.processId);
+                        else if (!targetedTurnIds.has(turnId)) sharedWithOtherTurn = true;
+                      }
+                    }
+                    if (live.size === 0) continue;
+                    if (sharedWithOtherTurn) {
+                      return yield* toProtocolError(
+                        "Codex did not say which background terminal belongs to the stopped command, and newer work may own it. The command may still be running.",
+                      );
+                    }
+                    for (const processId of live) {
+                      yield* terminateBackgroundTerminal(threadId, processId);
+                    }
+                  }
+                },
+              );
               const settleInterruptedLineage = Effect.gen(function* () {
                 yield* interruptLateDescendants;
                 yield* finalizeRemainingInterruptLineage;
@@ -11107,6 +11163,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 const failedTermination = terminationResults.find((result) => !result.success);
                 if (failedTermination !== undefined && !failedTermination.success) {
                   return yield* failedTermination.error;
+                }
+                if (requestedInput.requestRuntimeRestart === true) {
+                  yield* stopUnidentifiedCommands();
                 }
                 yield* turnTerminalizationPermit.withPermits(1)(
                   Effect.gen(function* () {
