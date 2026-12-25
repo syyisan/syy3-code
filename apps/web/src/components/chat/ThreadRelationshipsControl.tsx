@@ -11,7 +11,10 @@ import {
   deriveWorkflowGroups,
   projectedSubagentsToRuntime,
 } from "@t3tools/client-runtime/state/subagentRuntime";
-import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
+import {
+  formatSubagentDisplayTitle,
+  remoteSubagentExecution,
+} from "@t3tools/client-runtime/state/subagent-display";
 import { deriveProviderSubagentStatus } from "@t3tools/client-runtime/state/thread-execution";
 import {
   deriveThreadRelationshipGraph,
@@ -313,7 +316,8 @@ function RemoteSubagentRow(props: {
   readonly agent: RemoteSubagent;
   /** The thread that delegated the task; its environment holds the link and its panel shows the read. */
   readonly parentRef: ScopedThreadRef;
-  readonly provider: ServerProvider | undefined;
+  /** The providers of the environment it runs in, when this client has them. */
+  readonly providers: ReadonlyArray<ServerProvider> | undefined;
   readonly anyInstanceBadge: boolean;
 }) {
   const gt = useGT();
@@ -330,6 +334,10 @@ function RemoteSubagentRow(props: {
         })
       : null,
   );
+  const provider = props.providers?.find(
+    (entry) => entry.instanceId === props.agent.providerInstanceId,
+  );
+  const execution = remoteSubagentExecution(props.agent, provider);
   const status = props.agent.status;
   const failed = status === "failed";
   const timing = {
@@ -364,8 +372,8 @@ function RemoteSubagentRow(props: {
         >
           <ThreadRelationshipIcon
             // The task's own driver here is only a "remote" label.
-            driver={props.provider?.driver}
-            provider={props.provider}
+            driver={provider?.driver}
+            provider={provider}
             anyInstanceBadge={props.anyInstanceBadge}
             fallbackIcon={BotIcon}
             status={status}
@@ -396,16 +404,29 @@ function RemoteSubagentRow(props: {
             </span>
           </span>
         </TooltipTrigger>
-        <TooltipPopup side="left">
-          <LineageTooltipContent
+        <ThreadHoverCardPopup side="left">
+          <SubagentTooltipContent
             title={title}
+            model={execution.model}
+            providerInstanceId={props.agent.providerInstanceId}
+            origin={props.agent.origin}
+            modelSelection={execution.modelSelection}
+            provider={provider}
+            providers={props.providers}
+            driver={provider?.driver}
+            elapsed={
+              deriveSubagentElapsedMs(timing, 0) !== null ? <AgentElapsed agent={timing} /> : null
+            }
+            status={status}
+            result={props.agent.result}
+            progress={props.agent.progress}
             hint={
               opener?.mode === "linked"
                 ? gt("Read the thread on {label}", { label: remoteChild.label })
                 : gt("Open on {label}", { label: remoteChild.label })
             }
           />
-        </TooltipPopup>
+        </ThreadHoverCardPopup>
       </Tooltip>
     </li>
   );
@@ -1289,9 +1310,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
                       agent={row.remote}
                       parentRef={ref}
                       // Its provider instance belongs to the environment it runs in.
-                      provider={providersByEnvironment
-                        .get(row.remote.remoteChild.environmentId)
-                        ?.find((entry) => entry.instanceId === row.remote.providerInstanceId)}
+                      providers={providersByEnvironment.get(row.remote.remoteChild.environmentId)}
                       anyInstanceBadge={hasInstanceBadge(providerEntries)}
                     />
                   ) : (

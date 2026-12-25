@@ -268,15 +268,16 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
     },
     setItem: (name, text) => {
       try {
+        let changed = true;
         if (composerDraftPendingWrite?.text !== text) {
           composerDraftBaseStorage.setItem(name, text);
         } else {
-          composerDraftImages.write(name, text, composerDraftPendingWrite.images);
+          changed = composerDraftImages.write(name, text, composerDraftPendingWrite.images);
           composerDraftLastWrite = composerDraftPendingWrite;
           for (const key of composerDraftPendingWrite.cleared) composerDraftClearedKeys.delete(key);
           confirmWrittenAttachments(composerDraftLastWrite.merged);
         }
-        if (typeof window !== "undefined") {
+        if (changed && typeof window !== "undefined") {
           void window.desktopBridge?.flushLocalStorage?.().catch(() => undefined);
         }
       } catch {
@@ -308,7 +309,7 @@ const composerPersistStorage: PersistStorage<ComposerPersistState> = {
     const parsed = JSON.parse(raw) as StorageValue<PersistedComposerDraftStoreState>;
     composerDraftImages.restore(parsed);
     try {
-      composerDraftImages.removeUnused();
+      composerDraftImages.markUnused();
     } catch {
       // Unused pictures only take space; the next load tries again.
     }

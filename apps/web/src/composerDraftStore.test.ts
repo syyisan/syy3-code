@@ -839,6 +839,19 @@ describe("composerDraftStore context persistence", () => {
       store.getState().setPrompt(threadRef, "the new text");
       await vi.advanceTimersByTimeAsync(300);
       expect(committed.at(-1)).toContain("the new text");
+
+      // Saving what storage already holds writes and commits nothing.
+      const commits = committed.length;
+      const write = vi.spyOn(storage, "setItem");
+      store.getState().setPrompt(threadRef, "changed");
+      store.getState().setPrompt(threadRef, "the new text");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(write).not.toHaveBeenCalled();
+      expect(committed).toHaveLength(commits);
+
+      store.getState().setPrompt(threadRef, "newer text");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(committed.at(-1)).toContain("newer text");
     } finally {
       vi.useRealTimers();
       vi.unstubAllGlobals();

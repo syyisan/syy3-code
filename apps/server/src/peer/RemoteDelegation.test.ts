@@ -142,6 +142,8 @@ interface BoxThread {
   readonly restart: Ref.Ref<{ readonly of: RunId; readonly reply: string } | null>;
   /** The model the provider there reported running the task's run. */
   readonly executedModel: Ref.Ref<string | null>;
+  /** The effort that run was sent with, as the provider there recorded it. */
+  readonly executedEffort: Ref.Ref<string | null>;
   /** The run each wait asked for, in order. */
   readonly waitedFor: Ref.Ref<ReadonlyArray<RunId | undefined>>;
   /** The thread's run ends with a task of its own still running, whose result wakes it again. */
@@ -200,6 +202,7 @@ const makeBoxThread = Effect.gen(function* () {
     nestedRunId: yield* Ref.make(boxWakeRunId),
     restart: yield* Ref.make<{ readonly of: RunId; readonly reply: string } | null>(null),
     executedModel: yield* Ref.make<string | null>(null),
+    executedEffort: yield* Ref.make<string | null>(null),
     waitedFor: yield* Ref.make<ReadonlyArray<RunId | undefined>>([]),
     nested: yield* Ref.make(false),
     nestedWaiting: yield* Deferred.make<void>(),
@@ -315,6 +318,7 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
       const status = yield* Ref.get(thread.status);
       const runless = yield* Ref.get(thread.runless);
       const model = yield* Ref.get(thread.executedModel);
+      const effort = yield* Ref.get(thread.executedEffort);
       const sent = yield* Ref.get(thread.sent);
       const laterEnded = yield* Deferred.isDone(thread.laterFinished);
       return shell === null
@@ -335,9 +339,18 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
                         },
                       ]),
                 ],
-            providerTurns: (model === null
+            providerTurns: (model === null && effort === null
               ? []
-              : [{ runAttemptId: "attempt:box", ordinal: 1, model }]) as never,
+              : [
+                  {
+                    runAttemptId: "attempt:box",
+                    ordinal: 1,
+                    ...(model === null ? {} : { model }),
+                    ...(effort === null
+                      ? {}
+                      : { effort: { id: "reasoningEffort", value: effort } }),
+                  },
+                ]) as never,
           };
     });
   // One record per command id, as its receipt replays a repeat.
@@ -1885,6 +1898,36 @@ it.effect("a task whose thread there waits on its own task ends with the answer 
         status: "completed",
         executedModel: null,
       });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([
+  { name: "records the effort the run there used", effort: "high" },
+  { name: "records no effort when the environment there reports none", effort: null },
+])("a task delegated without an effort $name", ({ effort }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      const { taskId } = yield* delegateToBox(a);
+
+      yield* Ref.set(thread.executedEffort, effort);
+      yield* Ref.set(thread.reply, "Done.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      const task = yield* taskResult(a, taskId);
+      expect(task).toMatchObject({ status: "completed", result: "Done." });
+      expect(task?.executedEffort).toEqual(
+        effort === null ? undefined : { id: "reasoningEffort", value: effort },
+      );
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

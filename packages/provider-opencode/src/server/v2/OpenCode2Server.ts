@@ -164,22 +164,21 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
     const version = yield* verifyServer(api.client, input.environment);
     return { ...api, url, version, external } satisfies OpenCode2Connection;
   });
-  let latest: OpenCode2Connection | undefined;
   const verified = yield* Effect.acquireRelease(
     PubSub.unbounded<OpenCode2Connection>(),
     PubSub.shutdown,
   );
   const connections = Stream.fromPubSub(verified);
-  const remember = (connection: OpenCode2Connection) =>
-    Effect.suspend(() => {
-      latest = connection;
-      return PubSub.publish(verified, connection);
-    }).pipe(Effect.as(connection.version));
+  const announce = (connection: OpenCode2Connection) => PubSub.publish(verified, connection);
 
   const serverUrl = input.serverUrl.trim();
   if (serverUrl.length > 0) {
+    let latest: OpenCode2Connection | undefined;
     const connect = connectTo(serverUrl, Redacted.make(input.serverPassword), true).pipe(
-      Effect.tap(remember),
+      Effect.tap((connection) => {
+        latest = connection;
+        return announce(connection);
+      }),
     );
     return OpenCode2Server.of({
       withConnection: Effect.fn("OpenCode2Server.withConnection")(function (use) {
@@ -197,6 +196,16 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
   }
 
   const password = yield* generatePassword;
+  // By URL: a replaced server stays borrowed while the next one starts.
+  const owned = new Map<string, OpenCode2Connection>();
+  const remember = (connection: OpenCode2Connection) =>
+    Effect.acquireRelease(
+      Effect.sync(() => owned.set(connection.url, connection)),
+      () =>
+        Effect.sync(() => {
+          if (owned.get(connection.url) === connection) owned.delete(connection.url);
+        }),
+    ).pipe(Effect.andThen(announce(connection)), Effect.as(connection.version));
   const owner = yield* OpenCodeServerOwner.make({
     binaryPath: input.binaryPath,
     directory: input.directory,
@@ -209,17 +218,29 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
     ...(input.environmentKey === undefined ? {} : { environmentKey: input.environmentKey }),
     verify: (url) => connectTo(url, password, false).pipe(Effect.flatMap(remember)),
   });
+  const useOwned = <A, E, R>(
+    server: OpenCodeRuntime.OpenCodeServerProcess,
+    use: (connection: OpenCode2Connection) => Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E | OpenCodeRuntime.OpenCodeRuntimeError, R> => {
+    const connection = owned.get(server.url);
+    // Every lent server was verified, so only one that has ended since is missing here.
+    if (connection === undefined) {
+      return Effect.fail(
+        new OpenCodeRuntime.OpenCodeRuntimeError({
+          operation: "withConnection",
+          detail: "The OpenCode server stopped before it could be used.",
+        }),
+      );
+    }
+    return use({
+      ...connection,
+      processExit: server.exitCode.pipe(Effect.asVoid),
+      retire: owner.retire(server),
+    });
+  };
   return OpenCode2Server.of({
     withConnection: Effect.fn("OpenCode2Server.withConnection")(function (use) {
-      return owner.withServer((server) =>
-        latest?.url === server.url
-          ? use({
-              ...latest,
-              processExit: server.exitCode.pipe(Effect.asVoid),
-              retire: owner.retire(server),
-            })
-          : Effect.die(new Error("OpenCode 2 server was lent before verification.")),
-      );
+      return owner.withServer((server) => useOwned(server, use));
     }),
     forget: Effect.void,
     isRunning: owner.isRunning,

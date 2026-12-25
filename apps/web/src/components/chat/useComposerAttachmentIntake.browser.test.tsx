@@ -993,6 +993,27 @@ it("adds a file past the usual cap by its path, and uploads it when the path can
   expect(draftFiles()).toEqual([disk]);
   expect(insertAttachmentReferences).toHaveBeenCalledOnce();
 
+  // regression: issue #1027 a file added while the path was tried went ahead of the earlier one
+  for (const draftLeft of [false, true]) {
+    reset();
+    const later = new File(["later"], "later.txt", { type: "text/plain" });
+    const tryingPath = deferred<void>();
+    const pathFailed = deferred<void>();
+    insertPaths.mockImplementation(async (entries) => {
+      tryingPath.resolve();
+      await pathFailed.promise;
+      return { insertedCount: 0, failedEntries: entries, draftLeft };
+    });
+    await act(async () => {
+      const adding = intake.addComposerAttachments([disk]);
+      await tryingPath.promise;
+      await intake.addComposerAttachments([later]);
+      pathFailed.resolve();
+      await adding;
+    });
+    expect(draftFiles().map((file) => file?.name)).toEqual([disk.name, later.name]);
+  }
+
   // The editor moved on, so the file joins its own draft and no chip goes into the open one.
   reset();
   insertPaths.mockImplementation(async (entries) => ({

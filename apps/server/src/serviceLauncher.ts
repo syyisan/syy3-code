@@ -1060,22 +1060,48 @@ function isOutOfSpace(error: unknown): boolean {
   );
 }
 
-// Each retry would otherwise fill the disk before failing. Allocated sizes are a lower bound, so
-// this does not refuse a copy that fits on a filesystem that compresses.
+// Allocated sizes are a lower bound, so this does not refuse a copy that fits on a filesystem
+// that compresses.
+async function restoreShortage(
+  mainBackup: string,
+  mainTarget: string,
+  reclaimed: number,
+): Promise<{ readonly needed: number; readonly free: number } | undefined> {
+  const files = await statDatabaseFiles(mainBackup);
+  const needed = files.reduce((total, file) => total + allocatedBytes(file), 0) - reclaimed;
+  const free = await filesystemBackupSpaceProbe.readFreeBytes(NodePath.dirname(mainTarget));
+  return free >= needed ? undefined : { needed, free };
+}
+
+/**
+ * Whether a restore that lacked room still does, without locking the database or writing. Assumes
+ * the restore can reuse the old file's space, so it never holds back a restore that would fit.
+ */
+async function restoreStillLacksRoom(
+  baseDir: string,
+  pending: PendingServiceUpdate,
+): Promise<boolean> {
+  const mainBackup = databaseBackupFile(databaseBackupDir(baseDir, pending.id), "");
+  const mainTarget = await restoreTarget(pending.dbPath);
+  const replaced = await NodeFSP.stat(mainTarget).catch(() => undefined);
+  const reclaimed = replaced === undefined ? 0 : allocatedBytes(replaced);
+  return (await restoreShortage(mainBackup, mainTarget, reclaimed)) !== undefined;
+}
+
+// Each retry would otherwise fill the disk before failing.
 async function assertRoomToRestore(
   mainBackup: string,
   mainTarget: string,
   reclaimed = 0,
 ): Promise<void> {
-  const { canClone, readFreeBytes } = filesystemBackupSpaceProbe;
+  const shortage = await restoreShortage(mainBackup, mainTarget, reclaimed);
+  if (shortage === undefined) return;
   const directory = NodePath.dirname(mainTarget);
-  const files = await statDatabaseFiles(mainBackup);
-  const needed = files.reduce((total, file) => total + allocatedBytes(file), 0) - reclaimed;
-  const free = await readFreeBytes(directory);
-  if (free >= needed || (await canClone(mainBackup, directory).catch(() => true))) return;
-  throw Object.assign(new Error(`${needed} bytes needed, ${free} bytes available`), {
-    code: "ENOSPC",
-  });
+  if (await filesystemBackupSpaceProbe.canClone(mainBackup, directory).catch(() => true)) return;
+  throw Object.assign(
+    new Error(`${shortage.needed} bytes needed, ${shortage.free} bytes available`),
+    { code: "ENOSPC", restoreShortage: true },
+  );
 }
 
 // Copying over files another process holds lets it write stale pages into the restore. Under
@@ -1606,6 +1632,8 @@ export class Launcher {
   readonly #environment: Readonly<NodeJS.ProcessEnv>;
   readonly #stateDirOwnerPollMs: number;
   #stateDirFreeProbes = 0;
+  /** What the last logged wait for disk space was for, until a server starts. */
+  #loggedSpaceWait: "start" | "restore" | undefined;
   readonly #output: number | undefined;
   readonly #writeLog: ((line: string) => void) | undefined;
   readonly #lockPath: string | undefined;
@@ -1789,21 +1817,32 @@ export class Launcher {
   async #deferForDiskSpace(retry: () => Promise<void>): Promise<boolean> {
     const reason = await this.#serviceStartDiskSpaceBlocker();
     if (reason === undefined) return false;
-    this.#waitForDiskSpace(reason, retry);
+    this.#waitForDiskSpace("start", reason, retry);
     return true;
   }
 
-  #waitForDiskSpace(reason: string, retry: () => Promise<void>): void {
+  #waitForDiskSpace(
+    waitingTo: "start" | "restore",
+    reason: string,
+    retry: () => Promise<void>,
+    stillLacksRoom: () => Promise<boolean> = async () => false,
+  ): void {
     // A stop during the probe or the restore must not arm a retry that outlives it.
     if (this.#stopRequested) return;
     this.#clearTimer();
     this.#releaseServing();
-    this.#log(`[service-launcher] ${reason} Waiting for free space before retrying.\n`);
+    if (this.#loggedSpaceWait !== waitingTo) {
+      this.#loggedSpaceWait = waitingTo;
+      this.#log(`[service-launcher] ${reason} Waiting for free space before retrying.\n`);
+    }
     this.#timer = setInterval(
       () =>
         this.#enqueue(async () => {
           if (this.#child !== null || this.#stopping) return;
           if ((await this.#serviceStartDiskSpaceBlocker()) !== undefined) return;
+          // A check that fails cannot tell, so the retry decides.
+          if (await stillLacksRoom().catch(() => false)) return;
+          if (this.#stopRequested) return;
           this.#clearTimer();
           await this.#claimServing();
           await retry();
@@ -1985,6 +2024,7 @@ export class Launcher {
       process: child,
     };
     this.#child = managed;
+    this.#loggedSpaceWait = undefined;
     child.on("message", (value) => {
       const message = decodeServiceLauncherChildMessage(value);
       if (message === undefined) return;
@@ -2347,8 +2387,13 @@ export class Launcher {
     } catch (error) {
       if (!isOutOfSpace(error)) explainBlockedRestore(error, pending.dbPath);
       this.#waitForDiskSpace(
+        "restore",
         `No room to restore the database after a failed update: ${error instanceof Error ? error.message : String(error)}.`,
         retry,
+        // Any other full disk (a quota, a clone without metadata room) shows only in a new attempt.
+        (error as { readonly restoreShortage?: boolean }).restoreShortage === true
+          ? () => restoreStillLacksRoom(this.#baseDir, pending)
+          : undefined,
       );
       return;
     }

@@ -19,10 +19,56 @@ type ImagesByKey = ReadonlyMap<string, string>;
 export function createComposerDraftImageStorage(storage: StateStorage) {
   /** The pictures named by the drafts text last read from or written to storage. */
   let saved: ImagesByKey = new Map();
+  /** Pictures in `saved` whose entry a failed write removed and could not put back. */
+  const lost = new Set<string>();
+  /** Entries to remove once the drafts text in storage does not name them. */
+  const unused = new Set<string>();
 
   const put = (key: string, value: string | null) => {
     if (value === null) storage.removeItem(key);
     else storage.setItem(key, value);
+  };
+
+  type Change = readonly [key: string, previous: string | null, next: string | null];
+  /** Applies every change, or undoes those it made and throws. */
+  const apply = (changes: ReadonlyArray<Change>) => {
+    let applied = 0;
+    try {
+      for (const [key, , next] of changes) {
+        put(key, next);
+        applied += 1;
+      }
+    } catch (cause) {
+      for (const [key, previous] of changes.slice(0, applied).reverse()) {
+        try {
+          put(key, previous);
+          lost.delete(key);
+        } catch {
+          if (saved.has(key)) lost.add(key);
+        }
+      }
+      throw cause;
+    }
+  };
+
+  /** Returns whether storage changed. What cannot be removed now is tried again by the next write. */
+  const removeUnused = (name: string): boolean => {
+    if (unused.size === 0) return false;
+    let removedAny = false;
+    try {
+      // Another tab can have saved text since that names one of them.
+      const text = storage.getItem(name);
+      for (const key of unused) {
+        if (typeof text !== "string" || !text.includes(key)) {
+          storage.removeItem(key);
+          removedAny = true;
+        }
+        unused.delete(key);
+      }
+    } catch {
+      // A leftover picture only takes space.
+    }
+    return removedAny;
   };
 
   return {
@@ -68,40 +114,64 @@ export function createComposerDraftImageStorage(storage: StateStorage) {
       );
       return { state: { ...state, draftsByThreadKey }, images };
     },
-    /** Saves the drafts text and the pictures it names, or throws and leaves storage as it was. */
-    write: (name: string, text: string, images: ImagesByKey): void => {
-      const previousText = storage.getItem(name);
-      // What shrinks goes first: moving pictures out of an old, nearly full value must fit.
-      const changes: Array<readonly [key: string, previous: string | null, next: string | null]> = [
-        ...[...saved].flatMap(([key, dataUrl]) =>
-          images.has(key) ? [] : [[key, dataUrl, null] as const],
-        ),
-        [name, typeof previousText === "string" ? previousText : null, text],
-        ...[...images].flatMap(([key, dataUrl]) =>
-          saved.has(key) ? [] : [[key, null, dataUrl] as const],
-        ),
-      ];
-      let applied = 0;
-      try {
-        for (const [key, , next] of changes) {
-          put(key, next);
-          applied += 1;
+    /**
+     * Saves the drafts text and the pictures it names, or throws and leaves storage as it was.
+     * Returns false when storage already held all of it.
+     */
+    write: (name: string, text: string, images: ImagesByKey): boolean => {
+      const stored = storage.getItem(name);
+      const previousText = typeof stored === "string" ? stored : null;
+      const added = [...images].flatMap(([key, dataUrl]) =>
+        saved.has(key) &&
+        !lost.has(key) &&
+        // Another tab can have dropped the picture since these drafts were read.
+        (previousText?.includes(key) || storage.getItem(key) !== null)
+          ? []
+          : [[key, null, dataUrl] as const],
+      );
+      const removed = [...saved].flatMap(([key, dataUrl]) =>
+        images.has(key) ? [] : [[key, dataUrl, null] as const],
+      );
+      const textChange = [name, previousText, text] as const;
+      const changed = added.length > 0 || previousText !== text;
+      if (changed) {
+        const attempts = [
+          // A crash or another tab's read in between must never find text naming a missing picture.
+          [...added, textChange],
+          // Without room for both, what is no longer needed goes first.
+          ...(removed.length > 0 ? [[...removed, ...added, textChange]] : []),
+          // Moving pictures out of an old, nearly full value only fits once that value has shrunk.
+          ...(added.length > 0 && previousText !== null && text.length < previousText.length
+            ? [[...removed, textChange, ...added]]
+            : []),
+        ];
+        for (const [index, changes] of attempts.entries()) {
+          try {
+            apply(changes);
+            break;
+          } catch (cause) {
+            if (index === attempts.length - 1) throw cause;
+          }
         }
-      } catch (cause) {
-        for (const [key, previous] of changes.slice(0, applied).reverse()) put(key, previous);
-        throw cause;
       }
       saved = images;
+      lost.clear();
+      for (const [key] of removed) unused.add(key);
+      return removeUnused(name) || changed;
     },
-    /** Drops entries the drafts just read do not name, such as those an older version left behind. */
-    removeUnused: (): void => {
+    /**
+     * Marks entries the drafts just read do not name, such as those an older version left behind.
+     * The next write removes them: until then, another tab may be about to save text naming one.
+     */
+    markUnused: (): void => {
       for (const key of Object.keys(storage)) {
-        if (key.startsWith(IMAGE_KEY_PREFIX) && !saved.has(key)) storage.removeItem(key);
+        if (key.startsWith(IMAGE_KEY_PREFIX) && !saved.has(key)) unused.add(key);
       }
     },
     clear: (): void => {
       for (const key of saved.keys()) storage.removeItem(key);
       saved = new Map();
+      lost.clear();
     },
   };
 }

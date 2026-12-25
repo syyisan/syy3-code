@@ -210,6 +210,8 @@ export interface ComposerPromptEditorHandle {
 
 export interface ComposerPromptEditorProps {
   draftKey?: string;
+  /** The value is a question answer that temporarily replaces the draft. */
+  answeringQuestion?: boolean;
   value: string;
   cursor: number;
   richTextEnabled?: boolean;
@@ -1333,14 +1335,17 @@ function ComposerPromptEditorTiptapInner(
   const citationDraftRef = useRef<{ key: string; comment: string } | null>(null);
   const [isEmpty, setIsEmpty] = useState(value.length === 0);
   const draftKey = props.draftKey ?? "";
-  const [renderedDraftKey, setRenderedDraftKey] = useState(draftKey);
-  if (renderedDraftKey !== draftKey) {
-    setRenderedDraftKey(draftKey);
+  const answeringQuestion = props.answeringQuestion ?? false;
+  // A question answer borrows the draft's editor, so the two count as separate documents.
+  const documentKey = answeringQuestion ? `${draftKey}\u0000answer` : draftKey;
+  const [renderedDocumentKey, setRenderedDocumentKey] = useState(documentKey);
+  if (renderedDocumentKey !== documentKey) {
+    setRenderedDocumentKey(documentKey);
     setOpenCitation(null);
     setIsEmpty(value.length === 0);
   }
   const hiddenThread = use(HiddenThreadContext);
-  const appliedDraftKeyRef = useRef(draftKey);
+  const appliedDraftRef = useRef({ draftKey, answeringQuestion, documentKey });
 
   const citationCommentActions = {
     draftKey,
@@ -2137,10 +2142,10 @@ function ComposerPromptEditorTiptapInner(
     // Switching threads swaps the draft in this same editor, which is far cheaper than rebuilding
     // it. Caching each draft's EditorState keeps undo isolated per thread while preserving it
     // when returning to a thread.
-    const previousDraftKey = appliedDraftKeyRef.current;
-    const draftChanged = previousDraftKey !== draftKey;
+    const previousDraft = appliedDraftRef.current;
+    const draftChanged = previousDraft.documentKey !== documentKey;
     if (draftChanged) finishCompositionWaits();
-    appliedDraftKeyRef.current = draftKey;
+    appliedDraftRef.current = { draftKey, answeringQuestion, documentKey };
     const initialSelection = !hasAppliedControlledSelectionRef.current || draftChanged;
     hasAppliedControlledSelectionRef.current = true;
     const previousSnapshot = snapshotRef.current;
@@ -2182,23 +2187,28 @@ function ComposerPromptEditorTiptapInner(
       const outgoingState = saveCitationDraft(
         editor,
         previousSnapshot.value,
-        previousDraftKey,
-        literalText ? "none" : "state",
+        previousDraft.draftKey,
+        literalText || previousDraft.answeringQuestion ? "none" : "state",
       );
-      if (!literalText) saveComposerDraftEditorState(previousDraftKey, outgoingState, editorMode);
+      if (!literalText && !previousDraft.answeringQuestion) {
+        saveComposerDraftEditorState(previousDraft.draftKey, outgoingState, editorMode, {
+          keepEntry: previousDraft.draftKey === draftKey,
+        });
+      }
     }
     if (initialSelection) {
-      // A question answer borrows the draft's key, so the draft's own history waits for it to end.
-      const restoredState = literalText
-        ? null
-        : restoreComposerDraftEditorState({
-            draftKey,
-            mode: editorMode,
-            expectedValue: value,
-            serialize: (state) => serializeEditorDoc(state.doc).value,
-            targetSchema: editor.schema,
-            targetPlugins: editor.state.plugins,
-          });
+      // The draft's history waits for a question answer to end, and an answer never keeps its own.
+      const restoredState =
+        literalText || answeringQuestion
+          ? null
+          : restoreComposerDraftEditorState({
+              draftKey,
+              mode: editorMode,
+              expectedValue: value,
+              serialize: (state) => serializeEditorDoc(state.doc).value,
+              targetSchema: editor.schema,
+              targetPlugins: editor.state.plugins,
+            });
       if (restoredState) {
         editor.view.updateState(restoredState);
         // Edits from another draft were grouped last, so the next edit starts its own step.
@@ -2260,7 +2270,9 @@ function ComposerPromptEditorTiptapInner(
       isApplyingControlledUpdateRef.current = false;
     });
   }, [
+    answeringQuestion,
     cursor,
+    documentKey,
     draftKey,
     editor,
     editorMode,
@@ -2280,7 +2292,7 @@ function ComposerPromptEditorTiptapInner(
     // An over-limit comment cannot be saved, so it stays open rather than lose the user's text.
     const draft = citationDraftRef.current;
     if (draft && draft.comment.length > ASSISTANT_CITATION_MAX_COMMENT_LENGTH) return;
-    saveCitationDraft(current, snapshotRef.current.value, appliedDraftKeyRef.current, "view");
+    saveCitationDraft(current, snapshotRef.current.value, appliedDraftRef.current.draftKey, "view");
     setOpenCitation(null);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- saves and closes an open citation comment when its thread moves to the background
@@ -2289,14 +2301,15 @@ function ComposerPromptEditorTiptapInner(
   }, [editor, hiddenThread]);
 
   const saveOutgoingDraftOnUnmount = useEffectEvent((current: TiptapEditor) => {
-    const outgoingKey = appliedDraftKeyRef.current;
+    const { draftKey: outgoingKey, answeringQuestion: outgoingAnswer } = appliedDraftRef.current;
+    const keepsHistory = !literalText && !outgoingAnswer;
     const outgoingState = saveCitationDraft(
       current,
       snapshotRef.current.value,
       outgoingKey,
-      literalText ? "none" : "state",
+      keepsHistory ? "state" : "none",
     );
-    if (!literalText) saveComposerDraftEditorState(outgoingKey, outgoingState, editorMode);
+    if (keepsHistory) saveComposerDraftEditorState(outgoingKey, outgoingState, editorMode);
   });
   // Moving between a new-thread draft and a thread remounts the composer, so an open citation
   // comment and the outgoing draft's undo history are saved before this editor goes.
@@ -2417,7 +2430,7 @@ function ComposerPromptEditorTiptapInner(
       },
       captureAttachmentInsertion: () =>
         editor
-          ? captureComposerAttachmentInsertion(editor, () => appliedDraftKeyRef.current)
+          ? captureComposerAttachmentInsertion(editor, () => appliedDraftRef.current.documentKey)
           : undefined,
       waitForComposition: (signal) => {
         if (

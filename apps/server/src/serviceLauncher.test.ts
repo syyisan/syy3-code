@@ -3303,6 +3303,149 @@ process.send("ready");
       }),
   );
 
+  it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+    "only checks free space while a rollback lacks room, then rolls back",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-restore-short-" });
+        const statePath = path.join(root, "runtime", "service-state.json");
+        const dbPath = path.join(root, "userdata", "statev2.sqlite");
+        const databaseDirectory = path.dirname(dbPath);
+        yield* fs.makeDirectory(databaseDirectory, { recursive: true });
+        const database = new NodeSqlite.DatabaseSync(dbPath);
+        database.exec("CREATE TABLE events (payload TEXT)");
+        database.close();
+
+        // No reflinks, so the restore needs the backup's whole size.
+        const bin = path.join(root, "bin");
+        yield* fs.makeDirectory(bin, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(bin, "cp"),
+          '#!/bin/sh\ncase "$*" in *--reflink=always*) exit 1 ;; esac\nexec /bin/cp "$@"\n',
+        );
+        yield* fs.chmod(path.join(bin, "cp"), 0o755);
+        vi.stubEnv("PATH", `${bin}:${(yield* HostProcess.Environment).PATH ?? ""}`);
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+
+        for (const version of ["1.0.0", "1.1.0"]) {
+          yield* writeFakeRuntime(
+            fs,
+            path,
+            path.join(root, "runtime", "versions", version),
+            `
+const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
+if (context.update?.status === "pending") process.exit(1);
+process.on("message", () => {});
+process.send("ready");
+`,
+          );
+        }
+        const pending = {
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          activeVersion: "1.0.0",
+          update: {
+            id: "update-1",
+            fromVersion: "1.0.0",
+            targetVersion: "1.1.0",
+            dbPath,
+            status: "pending",
+          },
+        } as const;
+        yield* Effect.promise(() => writeServiceState(statePath, pending));
+
+        const MiB = 1024 ** 2;
+        let free = 100 * MiB;
+        let spaceChecks = 0;
+        let awaited: { readonly count: number; readonly resolve: () => void } | undefined;
+        let writeProbes = 0;
+        const waits: Array<string> = [];
+        const waiting = Promise.withResolvers<"waiting">();
+        const ready = Promise.withResolvers<"ready">();
+        const actual = { statfs: NodeFSP.statfs, stat: NodeFSP.stat, writeFile: NodeFSP.writeFile };
+        const stats = yield* Effect.promise(() => actual.statfs(root));
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+            const spies = [
+              vi.spyOn(NodeFSP, "statfs").mockImplementation(async (directory) => {
+                if (directory === databaseDirectory) {
+                  spaceChecks++;
+                  if (spaceChecks === awaited?.count) awaited.resolve();
+                }
+                return { ...stats, bavail: free, bsize: 1 };
+              }),
+              // The backup takes 200 MiB, over the 64 MiB every start needs.
+              vi.spyOn(NodeFSP, "stat").mockImplementation(async (file) => {
+                const stat = await actual.stat(file);
+                return String(file).includes("update-1") && stat.isFile()
+                  ? Object.assign(stat, { size: 200 * MiB, blocks: (200 * MiB) / 512 })
+                  : stat;
+              }),
+              vi.spyOn(NodeFSP, "writeFile").mockImplementation(async (file, ...rest) => {
+                if (String(file).includes(".clone-probe-")) writeProbes++;
+                return actual.writeFile(file, ...rest);
+              }),
+            ];
+            spawnHook.current = (child) => {
+              child.on("message", (message) => {
+                if (message === "ready") ready.resolve("ready");
+              });
+            };
+            return spies;
+          }),
+          (spies) =>
+            Effect.sync(() => {
+              for (const spy of spies) spy.mockRestore();
+              spawnHook.current = undefined;
+              vi.useRealTimers();
+            }),
+        );
+        const launcher = new Launcher(root, pending, {
+          backupSpaceProbe: { canClone: async () => false },
+          writeLog: (line) => {
+            if (!line.includes("Waiting for free space")) return;
+            waits.push(line);
+            waiting.resolve("waiting");
+          },
+        });
+        const ended = launcher.run().then(
+          () => "launcher ended",
+          (error: unknown) => `launcher ended: ${String(error)}`,
+        );
+        yield* Effect.addFinalizer(() =>
+          Effect.promise(async () => {
+            await launcher.stop("SIGTERM");
+            await ended;
+          }),
+        );
+        assert.equal(
+          yield* Effect.promise(() => Promise.race([waiting.promise, ended])),
+          "waiting",
+        );
+        assert.include(waits[0] ?? "", "No room to restore the database");
+        const probesBefore = writeProbes;
+        assert.isAbove(probesBefore, 0);
+
+        for (let poll = 0; poll < 3; poll++) {
+          // Each poll reads the database's free space for the start floor, then for the restore.
+          const checked = Promise.withResolvers<void>();
+          awaited = { count: spaceChecks + 2, resolve: checked.resolve };
+          yield* Effect.promise(() => vi.advanceTimersByTimeAsync(30_000));
+          yield* Effect.promise(() => Promise.race([checked.promise, ended]));
+        }
+        free = 1024 * MiB;
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(30_000));
+        assert.equal(yield* Effect.promise(() => Promise.race([ready.promise, ended])), "ready");
+        assert.equal(writeProbes, probesBefore);
+        assert.lengthOf(waits, 1);
+        const state = yield* Effect.promise(() => readServiceState(statePath));
+        assert.equal(state.activeVersion, "1.0.0");
+        assert.equal(state.update?.status, "rolled-back");
+      }),
+  );
+
   it.effect("logs why the pre-update database backup failed", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

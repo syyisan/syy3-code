@@ -2677,7 +2677,8 @@ export const layer = Layer.effect(
       const nowMs = yield* Clock.currentTimeMillis;
       const now = DateTime.setZone(DateTime.makeUnsafe(nowMs), DateTime.zoneMakeLocal());
       const zone = DateTime.zoneToString(now.zone);
-      const clock = slotCorrections.observe(nowMs);
+      const uptimeMs = yield* yield* HostProcess.UptimeMillis;
+      const clock = slotCorrections.observe(nowMs, uptimeMs);
       const previousZone = yield* Ref.get(slotsZone);
       // Until the time catches up, a run started while the clock was ahead can still save its
       // slot. That write ends the idle hint, so quiet polls skip the read.

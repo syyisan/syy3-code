@@ -1372,7 +1372,7 @@ it.effect(
       );
       const projection = yield* preparationSettled(launched.threadId);
       assert.equal(projection.runs[0]?.status, "starting");
-      assert.match(projection.thread.branch!, /^t3\/[0-9a-f]{8}$/);
+      assert.match(projection.thread.branch!, /^syy3\/[0-9a-f]{8}$/);
       assert.equal(harness.createWorktree.mock.calls[0]?.[0]?.newRefName, projection.thread.branch);
       assert.equal(harness.runSetup.mock.calls.length, 1);
       assert.equal(harness.renameBranch.mock.calls.length, 0);
@@ -1451,7 +1451,7 @@ it.effect("a chosen thread or task title names the branch without asking a model
       return yield* preparationSettled(launched.threadId);
     });
     const parent = yield* launch("first", "Expired sessions");
-    assert.equal(parent.thread.branch, "t3/expired-sessions");
+    assert.equal(parent.thread.branch, "syy3/expired-sessions");
     assert.equal(harness.generateBranchName.mock.calls.length, 0);
 
     const delegate = Effect.fnUntraced(function* (name: string, title?: string) {
@@ -1478,7 +1478,7 @@ it.effect("a chosen thread or task title names the branch without asking a model
       yield* launches.prepareRun({ commandId, threadId: child.threadId, runId: child.id });
       return (yield* preparationSettled(child.threadId)).thread.branch;
     });
-    assert.equal(yield* delegate("titled", "Session length"), "t3/session-length");
+    assert.equal(yield* delegate("titled", "Session length"), "syy3/session-length");
     assert.equal(harness.generateBranchName.mock.calls.length, 0);
     assert.equal(yield* delegate("untitled"), "generated-branch");
     // The start of the prompt was not chosen, so the model still names it.
