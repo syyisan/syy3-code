@@ -505,6 +505,69 @@ it.effect("reads each file alone after its group fails, so only the broken one f
   }),
 );
 
+it.effect.each([
+  { end: "a defect", group: Effect.die(new Error("broken")) },
+  { end: "an interrupt", group: Effect.interrupt },
+])("reads each file alone after its group ends with $end", ({ group }) =>
+  Effect.gen(function* () {
+    const { registry, patches, reads } = yield* makeReviewGroupHarness(
+      [{ path: "a.ts" }, { path: "b.ts" }, { path: "long.ts", lines: 9_000 }],
+      { onRead: (paths) => (paths.length > 1 ? group : Effect.succeed(paths)) },
+    );
+    for (const patch of patches) registry.mount(patch);
+    const settled = yield* Effect.forEach(patches, (patch) =>
+      Effect.exit(readEnvironmentQuery(registry, patch)),
+    );
+    expect(settled.map(Exit.isSuccess)).toEqual([true, true, true]);
+    expect(reads.toSorted()).toEqual(["[a.ts,b.ts]", "a.ts", "b.ts", "long.ts"]);
+  }),
+);
+
+it.effect("starts no reads of single files for a group that nobody waits for any more", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const stopped = yield* Deferred.make<void>();
+    let held = false;
+    const { registry, patches, reads } = yield* makeReviewGroupHarness(
+      [{ path: "a.ts" }, { path: "b.ts" }],
+      {
+        onRead: (paths) => {
+          if (held) return Effect.succeed(paths);
+          held = true;
+          return Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() => Deferred.succeed(stopped, undefined)),
+          );
+        },
+      },
+    );
+    for (const patch of patches) registry.mount(patch);
+    yield* Deferred.await(started);
+    for (const patch of patches) registry.refresh(patch);
+    yield* Deferred.await(stopped);
+    yield* Effect.forEach(patches, (patch) => readEnvironmentQuery(registry, patch));
+    expect(reads).toEqual(["[a.ts,b.ts]", "[a.ts,b.ts]"]);
+  }),
+);
+
+it.effect.each([
+  { answers: 2, groupReads: 1, singleReads: 30 },
+  { answers: 16, groupReads: 2, singleReads: 0 },
+])(
+  "reads the rest of 32 files with $groupReads group reads when one answers $answers",
+  ({ answers, groupReads, singleReads }) =>
+    Effect.gen(function* () {
+      const { registry, patches, reads } = yield* makeReviewGroupHarness(
+        Array.from({ length: 32 }, (_, index) => ({ path: `${index}.ts` })),
+        { onRead: (paths) => Effect.succeed(paths.slice(0, answers)) },
+      );
+      for (const patch of patches) registry.mount(patch);
+      yield* Effect.forEach(patches, (patch) => readEnvironmentQuery(registry, patch));
+      const groups = reads.filter((read) => read.startsWith("["));
+      expect([groups.length, reads.length - groups.length]).toEqual([groupReads, singleReads]);
+    }),
+);
+
 it.effect("stops a group once every file in it is asked for anew, and not before", () =>
   Effect.gen(function* () {
     const events = yield* Queue.unbounded<string>();

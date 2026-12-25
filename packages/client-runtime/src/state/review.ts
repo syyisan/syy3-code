@@ -190,7 +190,8 @@ export function createReviewEnvironmentAtoms<R, E>(
   const untilAbandoned = (entries: ReadonlyArray<{ readonly request: FilePatchRequest }>) =>
     Effect.forEach(entries, ({ request }) => Deferred.await(request.abandoned), { discard: true });
   // The server reads a group with about the Git processes of one file, so files asked for together
-  // share a read. What an answer leaves out goes into the next one, or alone once a read gives none.
+  // share a read. What an answer leaves out goes into the next one. After an answer with less than
+  // half of its files, such as large ones that fill the output limit, the rest are read alone at once.
   const patchResolver = RequestResolver.makeWith<FilePatchRequest>({
     batchKey: ({ request }) => request.session,
     delay: Effect.yieldNow,
@@ -219,7 +220,9 @@ export function createReviewEnvironmentAtoms<R, E>(
             const sources = yield* readPatches(group[0].request, {
               files: rest.map(({ request }) => request.file),
             }).pipe(
-              Effect.orElseSucceed(() => []),
+              // Also a defect or an interrupted read, which would end the reads of every other file.
+              Effect.exit,
+              Effect.map((read) => (Exit.isSuccess(read) ? read.value : [])),
               Effect.raceFirst(untilAbandoned(rest).pipe(Effect.as([]))),
             );
             const left: Array<(typeof group)[number]> = [];
@@ -228,9 +231,9 @@ export function createReviewEnvironmentAtoms<R, E>(
               if (source) entry.completeUnsafe(Exit.succeed(source));
               else left.push(entry);
             }
-            const stuck = left.length === rest.length;
+            const answeredFew = left.length * 2 > rest.length;
             rest = left.filter(wanted);
-            if (stuck) break;
+            if (answeredFew) break;
           }
           yield* Effect.forEach(
             rest,
