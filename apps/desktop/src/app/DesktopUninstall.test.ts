@@ -330,6 +330,7 @@ it.layer(NodeServices.layer)("DesktopUninstall path resolution", (it) => {
       { handlers: "that open this AppImage", app: "this.AppImage", removed: true },
       { handlers: "whose AppImage is gone", app: "gone.AppImage", removed: true },
       { handlers: "that open another AppImage", app: "other.AppImage", removed: false },
+      { handlers: "whose AppImage it may not look for", app: "locked/x.AppImage", removed: false },
     ])("plans to remove the link handlers $handlers", ({ app, removed }) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -340,6 +341,12 @@ it.layer(NodeServices.layer)("DesktopUninstall path resolution", (it) => {
         for (const name of ["this.AppImage", "other.AppImage"]) {
           yield* fs.writeFileString(path.join(home, name), "app");
         }
+        const locked = path.join(home, "locked");
+        yield* fs.makeDirectory(locked);
+        yield* fs.writeFileString(path.join(locked, "x.AppImage"), "app");
+        yield* Effect.acquireRelease(fs.chmod(locked, 0), () =>
+          fs.chmod(locked, 0o700).pipe(Effect.orDie),
+        );
         const data = path.join(home, ".local", "share");
         const applications = path.join(data, "applications");
         const handlers = path.join(data, APP_ID);

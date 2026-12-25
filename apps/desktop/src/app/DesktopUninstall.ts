@@ -412,11 +412,12 @@ export const make = Effect.gen(function* () {
         environment.linuxApplicationsDir,
         environment.linuxDesktopEntryName,
       ).pipe(
-        // Another copy of the app that is still there keeps its own.
+        // Another copy of the app keeps its own, also when it cannot be told whether it is there.
         Effect.flatMap(
           Effect.filter(({ app }) =>
             Effect.gen(function* () {
-              return !(yield* exists(app)) || (yield* realPath(app)) === ownApp;
+              const isThere = yield* fs.exists(app).pipe(Effect.orElseSucceed(() => true));
+              return !isThere || (yield* realPath(app)) === ownApp;
             }),
           ),
         ),

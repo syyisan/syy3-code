@@ -19,7 +19,7 @@ import * as ServerConfig from "../config.ts";
 import { makeFakeWslHost } from "../testUtils/fakeWsl.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import { CopyAccessRightsReference } from "./fileAccessRights.ts";
+import { FileAccessRights } from "./fileAccessRights.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspaceFileSystem from "./WorkspaceFileSystem.ts";
@@ -1374,7 +1374,10 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           const { ino } = yield* Effect.promise(() => NodeFSP.stat(file, { bigint: true }));
           const service = yield* WorkspaceFileSystem.make.pipe(
             Effect.provide(layerKnownWorkspacesTest),
-            Effect.provideService(CopyAccessRightsReference, async () => null),
+            Effect.provideService(FileAccessRights, {
+              copy: async () => null,
+              restrictToOwner: async () => false,
+            }),
           );
 
           yield* service
@@ -1596,6 +1599,78 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         }
         expect(yield* identity).toEqual(before);
       }),
+    );
+
+    it.effect.each([
+      { rights: "the file's own", copies: true, restricts: true, tried: ["copy"], beside: true },
+      {
+        rights: "its owner's only",
+        copies: false,
+        restricts: true,
+        tried: ["copy", "restrict"],
+        beside: true,
+      },
+      {
+        rights: "the temporary folder's",
+        copies: false,
+        restricts: false,
+        tried: ["copy", "restrict", "restrict"],
+        beside: false,
+      },
+    ])("on Windows, keeps the previous text under $rights rights", (scenario) =>
+      Effect.gen(function* () {
+        const { path, cwd, native, read, stopWrites } = yield* linkedFile();
+        const tried: Array<{ step: string; path: string; held: string }> = [];
+        const attempt = async (step: string, target: string) => {
+          tried.push({ step, path: target, held: await native.readFile(target, "utf8") });
+        };
+        const service = yield* WorkspaceFileSystem.make.pipe(
+          Effect.provide(layerKnownWorkspacesTest),
+          Effect.provideService(FileAccessRights, {
+            copy: async (_from, to) => {
+              await attempt("copy", to);
+              return scenario.copies ? async () => undefined : null;
+            },
+            restrictToOwner: async (target) => {
+              await attempt("restrict", target);
+              return scenario.restricts;
+            },
+          }),
+        );
+        stopWrites({ restores: false });
+
+        const error = yield* service
+          .writeFile({ cwd, relativePath: "notes.md", contents: "two\n" })
+          .pipe(Effect.provideService(HostProcess.Platform, "win32"), Effect.flip);
+
+        const keptPath = tried.at(-1)!.path;
+        yield* Effect.addFinalizer(() => Effect.promise(() => native.rm(keptPath)));
+        expect(error).toMatchObject({ keptPath });
+        expect(yield* read(keptPath)).toBe(original);
+        expect(tried.map(({ step }) => step)).toEqual(scenario.tried);
+        expect(tried.every(({ held }) => held === "")).toBe(true);
+        expect(new Set(tried.map((entry) => entry.path)).size).toBe(tried.length);
+        expect(path.dirname(keptPath) === cwd).toBe(scenario.beside);
+      }),
+    );
+
+    it.effect.runIf(HostProcess.Platform.defaultValue() === "win32")(
+      "lets nobody read the kept text who cannot read the file",
+      () =>
+        Effect.gen(function* () {
+          const { file, cwd, save, stopWrites } = yield* linkedFile();
+          const icacls = (...args: ReadonlyArray<string>) =>
+            NodeChildProcess.execFileSync("icacls", args, { encoding: "utf8" });
+          icacls(cwd, "/grant", "*S-1-1-0:(OI)(CI)(R)");
+          icacls(file, "/inheritance:d", "/remove", "*S-1-1-0");
+          stopWrites({ restores: false });
+
+          const error = yield* Effect.flip(save("two\n"));
+
+          const keptPath = "keptPath" in error ? String(error.keptPath) : "";
+          const list = (target: string) => icacls(target).replace(target, "");
+          expect(list(keptPath)).toBe(list(file));
+        }),
     );
 
     it.effect("does not touch a hard-linked file whose text it has no room to keep", () =>

@@ -37,11 +37,7 @@ import { windowsDeviceName } from "../windowsReservedNames.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
-import {
-  CopyAccessRightsReference,
-  type CopyAccessRights,
-  type RestoreAccessRights,
-} from "./fileAccessRights.ts";
+import { FileAccessRights, type RestoreAccessRights } from "./fileAccessRights.ts";
 import { fileHeaderMimeType } from "./fileHeaderMimeType.ts";
 import {
   absolutePathLeadsToForeignShare,
@@ -295,8 +291,9 @@ interface StagedReplacement {
 async function discardStaged({ path, restoreRights }: StagedReplacement): Promise<void> {
   const remove = () => NodeFSP.rm(path, { force: true });
   // On Windows the copied rights can forbid deleting even the copy.
+  // Emptied first, since the folder's own rights may let more people read it.
   await remove()
-    .catch(() => restoreRights().then(remove))
+    .catch(() => NodeFSP.truncate(path).then(restoreRights).then(remove))
     .catch(() => undefined);
 }
 
@@ -309,7 +306,7 @@ async function stageReplacement(
   filePath: string,
   contents: string,
   platform: NodeJS.Platform,
-  copyRights: CopyAccessRights,
+  rights: FileAccessRights,
 ): Promise<StagedReplacement | null> {
   let stat: NodeFS.Stats;
   try {
@@ -332,13 +329,14 @@ async function stageReplacement(
     if (platform === "win32") {
       // Empty until it has the rights, since the folder's own may let more people read it.
       await (await NodeFSP.open(path, "wx")).close();
-      const restoreRights = await copyRights(filePath, path);
+      const restoreRights = await rights.copy(filePath, path);
       if (restoreRights === null) {
         await discardStaged(staged);
         return null;
       }
       staged = { path, restoreRights };
-      // Windows copies the attributes and the alternate streams along, and keeps the rights.
+      // Windows copies the alternate streams and attributes such as hidden along, and keeps the
+      // rights. Compression and sparseness stay as the folder gives them to a new file.
       await NodeFSP.copyFile(filePath, path);
       // Only "r+" keeps them: creating the file anew drops the streams, and fails on a hidden one.
       await NodeFSP.truncate(path);
@@ -347,7 +345,7 @@ async function stageReplacement(
     }
     await NodeFSP.writeFile(path, contents, { flag: "wx", mode: 0o600, flush: true });
     const { uid, gid } = await NodeFSP.lstat(path);
-    if (uid === stat.uid && gid === stat.gid && (await copyRights(filePath, path)) !== null) {
+    if (uid === stat.uid && gid === stat.gid && (await rights.copy(filePath, path)) !== null) {
       await NodeFSP.chmod(path, stat.mode & 0o777);
       return staged;
     }
@@ -388,32 +386,71 @@ async function flush(handle: NodeFSP.FileHandle): Promise<void> {
 interface KeptContents {
   readonly path: string;
   readonly handle: NodeFSP.FileHandle;
+  readonly restoreRights: RestoreAccessRights;
 }
 
+// Nobody may read the copy, which can outlive a crash, who cannot read the file. Windows has no mode
+// for that, so rights come first and text second. Where none can be set, the copy goes to the
+// temporary folder in the user's own profile: refusing would end all saving on such a drive.
 /** Copies what the file holds beside it, or to the temporary folder when its own takes no files. */
-async function keepContents(filePath: string, file: NodeFSP.FileHandle): Promise<KeptContents> {
-  const name = `.t3-save-${NodeCrypto.randomUUID()}.bak`;
-  const keepIn = async (folder: string): Promise<KeptContents> => {
-    const path = NodePath.join(folder, name);
+async function keepContents(
+  filePath: string,
+  file: NodeFSP.FileHandle,
+  platform: NodeJS.Platform,
+  rights: FileAccessRights,
+): Promise<KeptContents> {
+  const unchanged: RestoreAccessRights = async () => undefined;
+  // A new file each time: a call that was given up on may still change the rights of the last one.
+  const keepIn = async (
+    folder: string,
+    protect: (path: string) => Promise<RestoreAccessRights | null>,
+  ): Promise<KeptContents | null> => {
+    const path = NodePath.join(folder, `.t3-save-${NodeCrypto.randomUUID()}.bak`);
     const handle = await NodeFSP.open(path, "wx+", 0o600);
+    let kept: KeptContents = { path, handle, restoreRights: unchanged };
     try {
+      const restoreRights = await protect(path);
+      if (restoreRights === null) {
+        await discardContents(kept);
+        return null;
+      }
+      kept = { path, handle, restoreRights };
       await copyContents(file, handle);
-      return { path, handle };
+      return kept;
     } catch (error) {
-      await discardContents({ path, handle });
+      await discardContents(kept);
       throw error;
     }
   };
-  return keepIn(NodePath.dirname(filePath)).catch((error) => {
+  const restrict = async (path: string) =>
+    (await rights.restrictToOwner(path)) ? unchanged : null;
+  const folder = NodePath.dirname(filePath);
+  try {
+    const kept =
+      platform === "win32"
+        ? ((await keepIn(folder, (path) => rights.copy(filePath, path))) ??
+          (await keepIn(folder, restrict)))
+        : await keepIn(folder, async () => unchanged);
+    if (kept !== null) return kept;
+  } catch (error) {
     const code = errorCode(error);
     if (!REPLACE_REFUSED.has(code) && code !== "EROFS") throw error;
-    return keepIn(NodeOS.tmpdir());
+  }
+  const kept = await keepIn(NodeOS.tmpdir(), async (path) => {
+    if (platform === "win32") await restrict(path);
+    return unchanged;
   });
+  return kept!;
 }
 
-async function discardContents({ path, handle }: KeptContents): Promise<void> {
+async function discardContents({ path, handle, restoreRights }: KeptContents): Promise<void> {
+  // Emptied first, as the rights may have to be widened to delete it.
+  await handle.truncate().catch(() => undefined);
   await handle.close().catch(() => undefined);
-  await NodeFSP.rm(path, { force: true }).catch(() => undefined);
+  const remove = () => NodeFSP.rm(path, { force: true });
+  await remove()
+    .catch(() => restoreRights().then(remove))
+    .catch(() => undefined);
 }
 
 /** Writes into the file itself, which keeps its links and owner, and puts it back on a failure. */
@@ -482,11 +519,11 @@ async function saveFile(
   contents: string,
   expectedVersion: string | null,
   platform: NodeJS.Platform,
-  copyRights: CopyAccessRights,
+  rights: FileAccessRights,
 ): Promise<boolean> {
   const isExpected = async () =>
     expectedVersion === null || (await fileVersion(filePath, platform)) === expectedVersion;
-  const staged = await stageReplacement(filePath, contents, platform, copyRights);
+  const staged = await stageReplacement(filePath, contents, platform, rights);
   try {
     if (!(await isExpected())) return false;
     if (staged !== null) {
@@ -510,7 +547,10 @@ async function saveFile(
     const { handle, created } = opened;
     try {
       const stat = await handle.stat();
-      const kept = stat.isFile() && stat.size > 0 ? await keepContents(filePath, handle) : null;
+      const kept =
+        stat.isFile() && stat.size > 0
+          ? await keepContents(filePath, handle, platform, rights)
+          : null;
       if (!(await isExpected())) {
         if (kept !== null) await discardContents(kept);
         return false;
@@ -1080,7 +1120,7 @@ export const make = Effect.gen(function* () {
     return { relativePath: target.relativePath, realTargetPath };
   });
 
-  const copyRights = yield* CopyAccessRightsReference;
+  const accessRights = yield* FileAccessRights;
   const sweptFolders = new Set<string>();
   const writeTarget = Effect.fn("WorkspaceFileSystem.writeTarget")(function* (
     input: ProjectWriteFileInput,
@@ -1142,7 +1182,7 @@ export const make = Effect.gen(function* () {
       ),
     );
     const saved = yield* Effect.tryPromise({
-      try: () => saveFile(realTargetPath, contents, expectedVersion, platform, copyRights),
+      try: () => saveFile(realTargetPath, contents, expectedVersion, platform, accessRights),
       catch: (cause) =>
         new WorkspaceFileSystemOperationError({
           workspaceRoot: input.cwd,
