@@ -718,3 +718,37 @@ it.each([
   expect(state.toast).toHaveBeenCalledTimes(alerts);
   expect(TestNotification.sent).toHaveLength(0);
 });
+
+it.each(["macOS notification", "toast"])(
+  "closes a side chat's %s when its parent opens with it in the panel",
+  async (surface) => {
+    await using app = setup();
+    using _bridge = stubGlobal("desktopBridge", {
+      getClientPlatform: () => "darwin",
+      onNotificationBadgeClear: () => () => {},
+      revealWindow: async () => {},
+    });
+    const parentRef = {
+      environmentId: EnvironmentId.make("one"),
+      threadId: ThreadId.make("parent"),
+    };
+    useRightPanelStore.getState().openThread(parentRef, ThreadId.make("side-chat"));
+    await using cleanup = new AsyncDisposableStack();
+    cleanup.defer(() => useRightPanelStore.getState().removeThread(parentRef));
+    state.inApp = true;
+    focused = surface === "toast";
+    state.toast.mockReturnValue("side-chat-toast");
+    state.shells.set("one", sideChatShell());
+    app.start();
+    app.openThread("one", "elsewhere");
+    state.shells.set("one", sideChatShell(finishedTurn("turn", "2026-09-13T07:00:01.000Z")));
+    const sent = () => (surface === "toast" ? state.toast.mock.calls : TestNotification.sent);
+    await vi.waitFor(() => expect(sent()).toHaveLength(1));
+
+    focused = true;
+    window.dispatchEvent(new Event("focus"));
+    app.openThread("one", "parent");
+    if (surface === "toast") expect(state.closeToast).toHaveBeenCalledWith("side-chat-toast");
+    else expect(TestNotification.sent[0]!.close).toHaveBeenCalledOnce();
+  },
+);
