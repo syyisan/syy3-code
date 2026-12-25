@@ -3302,7 +3302,10 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         `EXPLAIN QUERY PLAN ${query}`,
         params,
       );
-      assert.notInclude(plan.map((row) => row.detail).join("\n"), "TEMP B-TREE");
+      const details = plan.map((row) => row.detail).join("\n");
+      assert.notInclude(details, "TEMP B-TREE");
+      // Without this index every claim reads the whole backlog of a large deletion.
+      assert.include(details, "orchestration_v2_effect_outbox_claim_live_idx");
     }).pipe(Effect.provide(Layer.fresh(layerEffectOutboxProvided))),
   );
 
