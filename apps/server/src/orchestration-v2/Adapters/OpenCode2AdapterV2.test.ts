@@ -11925,6 +11925,58 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("forks natively from the turn before a bare /goal", () =>
+    Effect.gen(function* () {
+      const FORK = "ses_f1484db83ffeLGtrRCFimo1H0e";
+      const { runtime, thread } = yield* resumed(
+        [
+          ...promptSeq(),
+          event("session.execution.started", { sessionID: SESSION }),
+          execOk(),
+          ...req("rpc.call", "<any>", { output: null }),
+          ...reqData("session.fork", { sessionID: SESSION }, sessionInfo({ id: FORK })),
+          ...req("session.update", "<any>"),
+        ],
+        { version: "2.2.5" },
+      );
+      const turns = new Map<string, OrchestrationV2ProviderTurn>();
+      const run = Effect.fnUntraced(function* (ordinal: number, text: string) {
+        const ended = yield* runtime.events.pipe(
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.type === "provider_turn.updated")
+                turns.set(event.providerTurn.id, event.providerTurn);
+            }),
+          ),
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runLast,
+          Effect.forkScoped,
+        );
+        const input = turnInput(thread);
+        yield* runtime.startTurn({
+          ...input,
+          runId: RunId.make(`run:opencode2-adapter:${ordinal}`),
+          runOrdinal: ordinal,
+          providerTurnOrdinal: ordinal,
+          attemptId: RunAttemptId.make(`attempt:opencode2-adapter:${ordinal}`),
+          message: { ...input.message, text },
+        });
+        const last = Option.getOrThrow(yield* Fiber.join(ended));
+        assert.deepInclude(last, { type: "turn.terminal", status: "completed" });
+      });
+      yield* run(1, "hi");
+      yield* run(2, "/goal");
+      const sourceProviderTurns = [...turns.values()];
+      const forked = yield* runtime.forkThread({
+        sourceProviderThread: thread,
+        targetThreadId: ThreadId.make("thread:opencode2-adapter:fork"),
+        providerTurnId: sourceProviderTurns[0]!.id,
+        sourceProviderTurns,
+      });
+      assert.equal(forked.nativeThreadRef?.nativeId, FORK);
+    }),
+  );
+
   it.effect("reads an existing OpenCode 2.2.5 goal when resuming a session", () =>
     Effect.gen(function* () {
       const runtime = yield* openCode2ReplayRuntime(
