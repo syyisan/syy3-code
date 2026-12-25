@@ -503,9 +503,7 @@ it("gives screen readers a usage row's pace, reset time and account in its name"
               id: "bound",
               label: "Work plan",
               providerInstanceId: instanceId,
-              windows: [
-                { id: "5h", label: "5h", usedPercent: 40, windowDurationMins: 300, resetsAt },
-              ],
+              windows: [{ id: "5h", kind: "session", label: "5h", usedPercent: 40, resetsAt }],
             },
           ],
         },

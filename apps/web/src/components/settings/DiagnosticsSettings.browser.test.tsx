@@ -7,7 +7,7 @@ import { initializeI18n } from "../../i18n/initializeI18n";
 import { StatBlock } from "./DiagnosticsSettings";
 
 it("names diagnostics stat details buttons in the selected language", async () => {
-  initializeI18n();
+  initializeI18n(() => {});
   const translations = await getTranslationsSnapshot("de");
   await using _screen = await render(
     <GTProvider locale="de" translations={translations}>
