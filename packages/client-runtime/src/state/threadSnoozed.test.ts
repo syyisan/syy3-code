@@ -1,11 +1,13 @@
 // @effect-diagnostics globalDate:off -- Tests exercise local calendar snooze boundaries.
 import * as DateTime from "effect/DateTime";
-import { RunId, RuntimeRequestId } from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import { EnvironmentId, RunId, RuntimeRequestId } from "@t3tools/contracts";
 import { ThreadId } from "@t3tools/contracts";
 import { TurnId } from "@t3tools/contracts";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { recordServerClock } from "../clock.ts";
 import {
   canSnooze,
   effectiveSnoozed,
@@ -23,6 +25,7 @@ import {
 } from "./threadSettled.ts";
 import { isExpiredSnoozeRestoreFailure, planThreadUndo, restoreSnooze } from "./threadUndo.ts";
 
+const LOCAL = EnvironmentId.make("local");
 const NOW = "2026-04-10T12:00:00.000Z";
 const SNOOZED_AT = "2026-04-10T09:00:00.000Z";
 const FUTURE_WAKE = "2026-04-11T09:00:00.000Z";
@@ -634,19 +637,74 @@ describe("planThreadUndo snooze restoration", () => {
       isExpiredSnoozeRestoreFailure(
         new Error("Thread t-1 snooze wake time 2099-01-01T00:00:00.000Z is not in the future."),
         "2099-01-01T00:00:00.000Z",
+        LOCAL,
       ),
     ).toBe(true);
     expect(
-      isExpiredSnoozeRestoreFailure(new Error("Network error"), "2099-01-01T00:00:00.000Z"),
+      isExpiredSnoozeRestoreFailure(new Error("Network error"), "2099-01-01T00:00:00.000Z", LOCAL),
     ).toBe(false);
-    expect(isExpiredSnoozeRestoreFailure(new Error("Network error"), PAST_WAKE)).toBe(true);
+    expect(isExpiredSnoozeRestoreFailure(new Error("Network error"), PAST_WAKE, LOCAL)).toBe(true);
   });
 
   it("wakes after an undone snooze and skips after other undos when the wake time has passed", async () => {
     const step = { action: "snooze", snoozedUntil: PAST_WAKE } as const;
     const send = vi.fn();
-    expect(await restoreSnooze([step], step, send)).toBe("wake");
-    expect(await restoreSnooze([{ action: "pin" }, step], step, send)).toBe("skip");
+    expect(await restoreSnooze([step], step, LOCAL, send)).toBe("wake");
+    expect(await restoreSnooze([{ action: "pin" }, step], step, LOCAL, send)).toBe("skip");
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("a snooze on a machine whose clock differs from this device's", () => {
+  const MINUTE = 60_000;
+  const nowMs = Date.parse(NOW);
+  const iso = (offsetMinutes: number) => new Date(nowMs + offsetMinutes * MINUTE).toISOString();
+  /** An environment whose clock runs `minutes` ahead of this device's. */
+  const environmentAhead = (minutes: number) => {
+    const environmentId = EnvironmentId.make(`ahead-${minutes}`);
+    recordServerClock(environmentId, {
+      serverTimeMs: nowMs + minutes * MINUTE,
+      requestedAtMs: nowMs,
+      receivedAtMs: nowMs,
+    });
+    return environmentId;
+  };
+
+  it("wakes at the time of the thread's own machine", () => {
+    const wake = iso(5);
+    const on = (minutes: number) => ({
+      ...makeShell({ snoozedUntil: wake }),
+      environmentId: environmentAhead(minutes),
+    });
+    // The same wake time and the same device clock, judged for each machine.
+    expect(effectiveSnoozed(on(10), { now: NOW })).toBe(false);
+    expect(threadWokeAt(on(10), { now: NOW })).toBe(wake);
+    expect(effectiveSnoozed(on(0), { now: NOW })).toBe(true);
+    expect(effectiveSnoozed(on(-10), { now: iso(14) })).toBe(true);
+    expect(threadWokeAt(on(-10), { now: iso(14) })).toBeNull();
+    expect(threadWokeAt(on(-10), { now: iso(15) })).toBe(wake);
+  });
+
+  it("does not shift a time the machine stamped itself", () => {
+    const shell = {
+      ...makeShell({ snoozedUntil: iso(5) }),
+      environmentId: environmentAhead(10),
+    };
+    expect(effectiveSnoozed(shell, { serverNow: iso(4) })).toBe(true);
+    expect(effectiveSnoozed(shell, { serverNow: iso(5) })).toBe(false);
+  });
+
+  it("restores a snooze that is still ahead on the machine, though this device is past it", async () => {
+    vi.useFakeTimers({ now: nowMs });
+    try {
+      const step = { action: "snooze", snoozedUntil: iso(-5) } as const;
+      const restored = AsyncResult.success(undefined);
+      const send = vi.fn().mockResolvedValue(restored);
+      expect(await restoreSnooze([step], step, environmentAhead(-10), send)).toBe(restored);
+      expect(await restoreSnooze([step], step, environmentAhead(0), send)).toBe("wake");
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

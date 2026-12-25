@@ -33,6 +33,7 @@ import {
   ProviderInteractionMode,
   RuntimeMode,
 } from "@t3tools/contracts";
+import { fromServerClock } from "@t3tools/client-runtime/clock";
 import { effectiveSnoozed, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import {
   BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
@@ -245,7 +246,14 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   // A clock read in render would stay frozen in the compiler's cache, so the
   // snooze checks read a snapshot that moves when the wake time changes or passes.
   const snoozeClock = new Date(
-    useNowAfter(Date.parse(activeThreadShell?.snoozedUntil ?? "") || null),
+    useNowAfter(
+      activeThreadShell?.snoozedUntil
+        ? fromServerClock(
+            activeThreadShell.environmentId,
+            Date.parse(activeThreadShell.snoozedUntil),
+          )
+        : null,
+    ),
   ).toISOString();
   const activeThreadSnoozed =
     activeThreadShell !== null &&
@@ -734,6 +742,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const threadStatusLine = activeThreadSnoozed ? (
     limitRecoveryHoldsSnooze ? null : (
       <SnoozedThreadStatusLine
+        environmentId={environmentId}
         snoozedUntil={snoozedUntil}
         isUnsnoozing={isUnsnoozing}
         actionDisabled={!canTriageThread || isUnsnoozing}

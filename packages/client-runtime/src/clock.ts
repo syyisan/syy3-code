@@ -11,8 +11,9 @@ export interface ClockStore<A> {
   readonly getSnapshot: () => A;
 }
 
-// setTimeout fires immediately for delays beyond a signed 32-bit int.
-const MAX_TIMEOUT_MS = 2_147_483_647;
+// Timers stop while the machine sleeps, so a deadline checks the wall clock at least this often.
+// This also stays below the signed 32-bit delay beyond which setTimeout fires immediately.
+const DEADLINE_CHECK_MS = 60_000;
 
 function makeTickStore<A>(read: () => A, periodMs: number): ClockStore<A> {
   let value = read();
@@ -160,6 +161,16 @@ export function toServerClock(environmentId: EnvironmentId, clientMs: number): n
   return clientMs + (serverClockOffsets.get(environmentId) ?? 0);
 }
 
+/** Converts epoch milliseconds on the environment's clock to this client's, e.g. for a timer. */
+export function fromServerClock(environmentId: EnvironmentId, serverMs: number): number {
+  return serverMs - (serverClockOffsets.get(environmentId) ?? 0);
+}
+
+/** `toServerClock` for ISO timestamps. */
+export function toServerClockIso(environmentId: EnvironmentId, clientIso: string): string {
+  return new Date(toServerClock(environmentId, Date.parse(clientIso))).toISOString();
+}
+
 export interface DeadlineStore extends ClockStore<boolean> {
   /**
    * Re-checks `Date.now()` and notifies if the deadline has passed. For callers
@@ -199,7 +210,10 @@ function armDeadline(entry: DeadlineEntry, deadlineMs: number) {
     passDeadline(entry);
     return;
   }
-  entry.timer = setTimeout(() => armDeadline(entry, deadlineMs), Math.min(delay, MAX_TIMEOUT_MS));
+  entry.timer = setTimeout(
+    () => armDeadline(entry, deadlineMs),
+    Math.min(delay, DEADLINE_CHECK_MS),
+  );
 }
 
 /** The epoch-ms deadline `delayMs` from now, for `deadlineStore`. */

@@ -1,3 +1,5 @@
+import { toServerClockIso } from "@t3tools/client-runtime/clock";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { isIndefiniteSnooze, snoozeWakeLabel } from "@t3tools/client-runtime/state/thread-settled";
 import { useGT, useMessages } from "gt-react";
 import { AlarmClockIcon, CheckCircle2Icon } from "lucide-react";
@@ -32,6 +34,7 @@ export function ThreadStatusLine(props: {
 }
 
 export function SnoozedThreadStatusLine(props: {
+  readonly environmentId: EnvironmentId;
   readonly snoozedUntil: string | null;
   readonly isUnsnoozing: boolean;
   readonly actionDisabled: boolean;
@@ -41,7 +44,7 @@ export function SnoozedThreadStatusLine(props: {
   const messages = useMessages();
   const nowMinute = useNowMinute();
   // Same rounding as the sidebar's snoozed shelf, so both read the same hour.
-  const snoozeNow = `${nowMinute}:00.000Z`;
+  const snoozeNow = toServerClockIso(props.environmentId, `${nowMinute}:00.000Z`);
   const snoozeWake =
     props.snoozedUntil &&
     !isIndefiniteSnooze(props.snoozedUntil) &&

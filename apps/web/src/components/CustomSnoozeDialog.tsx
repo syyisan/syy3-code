@@ -1,3 +1,5 @@
+import type { EnvironmentId } from "@t3tools/contracts";
+import { serverDate } from "./Sidebar.snooze";
 import { useEffect, useId, useRef, useState } from "react";
 import { T, useGT } from "gt-react";
 import { useNavigate } from "@tanstack/react-router";
@@ -37,12 +39,15 @@ import {
 } from "./ui/dialog";
 
 type SnoozeChoice = { readonly snoozedUntil: string };
-type Request = { readonly resolve: (choice: SnoozeChoice | null) => void };
+type Request = {
+  readonly environmentId: EnvironmentId;
+  readonly resolve: (choice: SnoozeChoice | null) => void;
+};
 const useRequest = create<{ request: Request | null }>(() => ({ request: null }));
 
-export function requestCustomSnooze(): Promise<SnoozeChoice | null> {
+export function requestCustomSnooze(environmentId: EnvironmentId): Promise<SnoozeChoice | null> {
   useRequest.getState().request?.resolve(null);
-  return new Promise((resolve) => useRequest.setState({ request: { resolve } }));
+  return new Promise((resolve) => useRequest.setState({ request: { environmentId, resolve } }));
 }
 
 function finish(choice: SnoozeChoice | null) {
@@ -61,15 +66,15 @@ export function CustomSnoozeDialogHost() {
   const request = useRequest((state) => state.request);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resolves any pending snooze request promise with null when the dialog host unmounts
   useEffect(() => () => finish(null), []);
-  return request ? <CustomSnoozeDialog /> : null;
+  return request ? <CustomSnoozeDialog environmentId={request.environmentId} /> : null;
 }
 
-function CustomSnoozeDialog() {
+function CustomSnoozeDialog({ environmentId }: { environmentId: EnvironmentId }) {
   const gt = useGT();
   const locale = useFormattingLocale();
   const id = useId();
   const navigate = useNavigate();
-  const [initial] = useState(() => new Date(Date.now() + 3_600_000));
+  const [initial] = useState(() => serverDate(environmentId, new Date(Date.now() + 3_600_000)));
   const nowMinute = useNowMinute();
   // Follows the clock so a dialog left open past midnight stops offering yesterday.
   const today = startOfLocalDay(Date.parse(`${nowMinute}Z`));
@@ -100,7 +105,9 @@ function CustomSnoozeDialog() {
             const unparsed = unparsedAmounts.current.has(amountInputRef.current?.value ?? "");
             // Base UI redisplays the stored amount after blur, so drop it or a second submit reuses it.
             if (unparsed) setAmount("");
-            const snoozedUntil = unparsed ? null : resolveCustomSnooze(input, new Date());
+            const snoozedUntil = unparsed
+              ? null
+              : resolveCustomSnooze(input, serverDate(environmentId, new Date()));
             if (!snoozedUntil) {
               setError(
                 mode === "date"

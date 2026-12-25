@@ -1269,7 +1269,7 @@ export function useThreadActions() {
           case "reorderActive":
             return reorderActiveThread(target, step.orderKey);
           case "snooze": {
-            const result = await ThreadUndo.restoreSnooze(plan, step, () =>
+            const result = await ThreadUndo.restoreSnooze(plan, step, target.environmentId, () =>
               snoozeThreadMutation({
                 environmentId: target.environmentId,
                 input: { threadId: target.threadId, snoozedUntil: step.snoozedUntil },

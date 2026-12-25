@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import { Atom } from "effect/reactivity";
 
+import { toServerClock } from "../clock.ts";
 import { isBranchPullRequestLinkedElsewhere } from "../threadPullRequests.ts";
 import type { AtomCommand } from "./runtime.ts";
 
@@ -99,7 +100,10 @@ export function createOptimisticThreadLifecycle(
       label: command.label,
       run: (registry, target) =>
         Effect.suspend(() => {
-          const now = DateTime.nowUnsafe();
+          // The server stamps these fields and judges a wake time, so read its clock.
+          const now = DateTime.makeUnsafe(
+            toServerClock(target.environmentId, DateTime.toEpochMillis(DateTime.nowUnsafe())),
+          );
           const pending = pendingAtom(target.environmentId);
           const source = sourceSnapshotAtom(target.environmentId);
           const update: PendingThreadUpdate = {

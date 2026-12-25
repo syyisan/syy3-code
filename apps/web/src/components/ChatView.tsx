@@ -1,4 +1,5 @@
 import { getCustomModelOptionsByInstance } from "../modelSelection";
+import { fromServerClock, toServerClock } from "@t3tools/client-runtime/clock";
 import { registerSideChatAction, useSideChatAction } from "./chat/sideChatAction";
 import { registerTimelineTurnAction } from "./chat/timelineTurnAction";
 import { m } from "../i18n/messages";
@@ -1254,13 +1255,16 @@ export default function ChatView(props: ChatViewProps) {
       ? (activeThreadShell?.latestRun ?? null)
       : null;
   const snoozedUntilMs = activeThreadShell?.snoozedUntil
-    ? Date.parse(activeThreadShell.snoozedUntil)
+    ? fromServerClock(activeThreadShell.environmentId, Date.parse(activeThreadShell.snoozedUntil))
     : null;
   const limitRecoveryNowMs = useNowAfter(snoozedUntilMs);
   const limitRecoveryResetAt =
     limitRecoveryRun === null || activeThreadShell === null
       ? null
-      : threadLimitNoticeResetAt(activeThreadShell, limitRecoveryNowMs);
+      : threadLimitNoticeResetAt(
+          activeThreadShell,
+          toServerClock(activeThreadShell.environmentId, limitRecoveryNowMs),
+        );
   // The recovery banner offers Wake now for a snooze it set.
   const limitRecoveryHoldsSnooze = limitRecoveryOwnsSnooze({
     runId: limitRecoveryRun?.runId,
