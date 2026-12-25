@@ -356,10 +356,10 @@ describe("document preview contents", () => {
   });
 
   it("puts RTF line breaks in the cell or paragraph they end up in, also around text boxes", () => {
-    // \pard and \intbl can follow the lines they format, even past hidden text.
+    // \pard and \intbl can follow the lines they format, even past a hidden footnote.
     const lateTableProperties = openRtf(
       bytes(
-        String.raw`{\rtf1\trowd\cellx2000\pard A\'0aB\line C{\v hidden}\intbl\par D\u10?E\cell\row F\'0a{\b G}\line H\pard\par}`,
+        String.raw`{\rtf1\trowd\cellx2000\pard A\'0aB\line C{\v\footnote hidden}\intbl\par D\u10?E\cell\row F\'0a{\b G}\line H\pard\par}`,
       ),
     );
     if (lateTableProperties.type !== "document") throw new Error("Expected document");
@@ -680,6 +680,10 @@ Third}`;
     ["section breaks", String.raw`word\sect `],
     ["column breaks", String.raw`word\column `],
     ["nested rows", String.raw`\nestrow a\cell\row `],
+    [
+      "footnotes",
+      String.raw`word\line{\super\chftn}{\footnote\chftn note\page more\line}\sect\pard\pagebb0 `,
+    ],
     ["equations", String.raw`word{\field{\*\fldinst { EQ \\f(1,2)}}{\fldrslt }}\par `],
   ])("does not read the RTF page again for its %s", (_name, unit) => {
     const count = 50;
@@ -707,6 +711,138 @@ Third}`;
     if (result.type !== "document") throw new Error("Expected document");
     expect(result.pages[0]!.html.length).toBeGreaterThan(count * 5);
     expect(Math.max(0, ...read)).toBeLessThan(count * 2);
+  });
+
+  describe("rich text paragraphs, notes and raised text", () => {
+    const html = (source: string) => {
+      const result = openRtf(bytes(source));
+      if (result.type !== "document") throw new Error("Expected document");
+      return result.pages.map((page) =>
+        page.html.replaceAll("<p data-rtf-whitespace>", "<p>").replace(/^<p>(.*?)<\/p>/s, "$1"),
+      );
+    };
+
+    it.each([
+      [
+        "strikethrough, superscript and subscript",
+        String.raw`{\strike old} \strike on\strike0  off \striked1 dbl\striked0  plain x\super 2\nosupersub+H\sub 2\super+\nosupersub O {\sub scoped} \strike\super both\plain  reset`,
+        "<s>old</s> <s>on</s> off <s>dbl</s> plain x<sup>2</sup>+H<sub>2</sub><sup>+</sup>O <sub>scoped</sub> <sup><s>both</s></sup> reset",
+      ],
+      [
+        "text LibreOffice raises and lowers",
+        String.raw`{\pard x}{{\*\updnprop8000}\up8 2}{ and H}{{\*\updnprop8000}\dn2 2}{O, then {\up0 level} again.}\par`,
+        "x<sup>2</sup> and H<sub>2</sub>O, then level again.<br>",
+      ],
+      ["a zero-width no-break", String.raw`kit 42-\zwnbo A`, "kit 42-\u2060A"],
+    ])("shows %s", (_name, source, expected) => {
+      expect(html(String.raw`{\rtf1\ansi ` + source + "}")).toEqual([expected]);
+    });
+
+    it.each([
+      [
+        // LibreOffice marks the footnote destination with \\*; Word does not.
+        "LibreOffice",
+        String.raw`{\pard Body}{{\super \chftn{\*${"\r\n".repeat(40)}\footnote \chftn\pard\plain \s24\fi-340{` +
+          "\n" +
+          String.raw`\tab Note.}}}}{ goes on.}\par`,
+        ["Body<sup>1</sup> goes on.<br><hr><p><sup>1</sup>\tNote.</p>"],
+      ],
+      [
+        "Word",
+        String.raw`Body{\cs16\super \chftn }{\footnote \pard\plain {\cs16\super \chftn } One.} and{\chftn}{\footnote\pard {\chftn} Two.}\par`,
+        [
+          "Body<sup>1</sup> and<sup>2</sup><br><hr><p><sup>1</sup> One.</p><p><sup>2</sup> Two.</p>",
+        ],
+      ],
+      [
+        "a page break in the note",
+        String.raw`Body{\footnote First\par\page Second\par\pard\pagebb Third}`,
+        ["Body<hr><p>First<br>Second<br>Third</p>"],
+      ],
+      [
+        "a note in a table",
+        String.raw`\trowd\cellx2000\intbl Body{\footnote First\par Second}\line On\cell\row`,
+        ["Body On\t<br><hr><p>First<br>Second</p>"],
+      ],
+      [
+        "lines around a note, before their paragraph is known to be in a table",
+        String.raw`\pard A\line B{\footnote N\line M}\intbl C\cell\row`,
+        ["A BC\t<br><hr><p>N<br>M</p>"],
+      ],
+      [
+        "a last page with only a note",
+        String.raw`Body\page{\footnote First}`,
+        ["Body", "<hr><p>First</p>"],
+      ],
+      [
+        "a hidden note and a note in a note",
+        String.raw`A{\v\footnote hidden}{\footnote B{\footnote C}D}E`,
+        ["AE<hr><p>BD</p>"],
+      ],
+      [
+        "a break before and after the note",
+        String.raw`A\par{\footnote N\par}\sect B`,
+        ["A<br>B<hr><p>N<br></p>"],
+      ],
+    ])("keeps footnotes after the page text: %s", (_name, source, expected) => {
+      const pages = html(String.raw`{\rtf1\ansi ` + source + "}");
+      expect(pages.map((page) => page.replace("</p><hr>", "<hr>"))).toEqual(expected);
+    });
+
+    it("counts footnotes and the text around them against the preview size limit", () => {
+      const text = "a".repeat(1000);
+      const part = `${text}{\\footnote ${text}}`;
+      expect(() => openRtf(bytes(`{\\rtf1 ${part.repeat(4000)}}`))).not.toThrow();
+      // Quotes take six characters of markup, so this stays under the file size limit.
+      const quotes = '"'.repeat(700_000);
+      expect(() => openRtf(bytes(`{\\rtf1 ${quotes}{\\footnote ${quotes}}}`))).toThrow(
+        expect.objectContaining({ code: "rtf-too-much-content" }),
+      );
+    });
+
+    it.each([
+      [
+        String.raw`\pard\plain\pagebb First\par\pard\plain Same\par\pard\plain\pagebb Second\par`,
+        ["First<br>Same<br>", "Second<br>"],
+      ],
+      // The property lasts until \\pard, so later paragraphs also start new pages.
+      [
+        String.raw`\pard\pagebb One\par Two\par{\b Three}\par\pard Close`,
+        ["One<br>", "Two<br>", "<strong>Three</strong><br>Close"],
+      ],
+      [String.raw`\pard\pagebb A\par\line B\par\par\pard C`, ["A<br>", "<br>B<br>", "<br>C"]],
+      [String.raw`\pard\pagebb A\par\chftn B`, ["A<br>", "<sup>1</sup>B"]],
+      [String.raw`\pard\pagebb A\par\pagebb0 B`, ["A<br>B"]],
+      // A group scopes the property.
+      [String.raw`\pard A\par{\pagebb B\par}C`, ["A<br>", "B<br>C"]],
+      [String.raw`\pard\pagebb A\par{\pard B\par}C`, ["A<br>B<br>", "C"]],
+      [String.raw`\pard\pagebb A\par{\pard}B`, ["A<br>", "B"]],
+      [String.raw`\pard A\par{\pagebb}B\par C`, ["A<br>B<br>C"]],
+      [String.raw`\pard X\par\pard\pagebb A{\pagebb}B`, ["X<br>", "AB"]],
+      // A row, section or column break has no \\par, so its next paragraph still breaks.
+      [String.raw`\pard A\sect\sectd\pard\pagebb B`, ["A<br>", "B"]],
+      [String.raw`\pard A\column\pard\pagebb B`, ["A<br>", "B"]],
+      [String.raw`\pard\intbl A\cell\row\pard\pagebb B`, ["A\t<br>", "B"]],
+      // The paragraphs of a cell stay in their row.
+      [String.raw`\pard X\par\pard\intbl\pagebb A\par B\cell\row`, ["X<br>", "A B\t<br>"]],
+      // A text box is part of the paragraph that holds it.
+      [
+        String.raw`\pard X\par\pagebb{\shptxt\pard\pagebb In\par box\par}Tail`,
+        ["X<br>", "In<br>box<br>Tail"],
+      ],
+      [
+        String.raw`\pard X\par\pagebb{\field{\*\fldinst EQ \\o\\ad(\\s\\up 9(b),a)}{\fldrslt }}`,
+        ["X<br>", "<ruby>a<rt>b</rt></ruby>"],
+      ],
+    ])("starts RTF pages at paragraphs with a page break before: %s", (source, expected) => {
+      expect(html(String.raw`{\rtf1` + source + "}")).toEqual(expected);
+    });
+
+    it("opens an RTF file with more page-break paragraphs than the page limit", () => {
+      const pages = html(String.raw`{\rtf1\pagebb ` + String.raw`A\par `.repeat(600) + "}");
+      expect(pages).toHaveLength(500);
+      expect(pages.at(-1)).toBe("A<br>".repeat(101));
+    });
   });
 
   it("separates text at Word's position tabs in rich text", () => {

@@ -944,6 +944,7 @@ const RTF_CHARACTERS = new Map([
   ["emspace", "\u2003"],
   ["qmspace", "\u2005"],
   ["zwbo", "\u200b"],
+  ["zwnbo", "\u2060"],
   ["zwnj", "\u200c"],
   ["zwj", "\u200d"],
   ["ltrmark", "\u200e"],
@@ -992,9 +993,14 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
     lineStart: 0,
     // A text box in a cell stays in that cell after its own \pard.
     storyInTable: false,
+    // Paragraphs of a footnote or text box start no page of their own.
+    inBodyText: true,
+    pageBreakBefore: false,
     bold: false,
     italic: false,
     underline: false,
+    strike: false,
+    script: null as "sup" | "sub" | null,
     uc: 1,
     font: 0,
     fontTable: false,
@@ -1066,6 +1072,12 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
   // The html up to the last nested row, and the tabs flushed after it. Reading the end of html
   // instead would copy the whole page for every row.
   let nestedRow: { html: string; tabs: number } | undefined;
+  // Footnotes follow the page text, as in ODT previews. An open one keeps the body text it interrupts.
+  let notes = "";
+  let noteCount = 0;
+  let openNote:
+    | { depth: number; html: string; breakEnd: number; nestedRow: typeof nestedRow }
+    | undefined;
   const finishPage = () => {
     // A page break consumes pending lines from every enclosing text box.
     if (state.lineStart) {
@@ -1074,11 +1086,39 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
     }
     resolveLines();
     if (pages.length >= 500) throw new PreviewError({ code: "rtf-too-many-pages" });
-    pages.push({ title: undefined, html: `<p data-rtf-whitespace>${html}</p>` });
+    pages.push({
+      title: undefined,
+      html: `<p data-rtf-whitespace>${html}</p>${notes && `<hr>${notes}`}`,
+    });
     completedLength += html.length;
-    html = "";
+    html = notes = "";
     breakEnd = -1;
     nestedRow = undefined;
+  };
+  // \pagebb lasts until \pard or the end of its group, so a paragraph that still has it when its
+  // first output arrives starts a page. Past the page limit it stays on the last page instead of
+  // refusing the file.
+  let paragraphStarted = false;
+  const startParagraph = () => {
+    if (paragraphStarted || !state.inBodyText) return;
+    paragraphStarted = true;
+    if ((html || notes) && state.pageBreakBefore && pages.length < 499) finishPage();
+  };
+  const endParagraph = () => {
+    if (state.inBodyText) paragraphStarted = false;
+  };
+  // The paragraphs of a table row stay together, so only the row can start a page.
+  const endTextParagraph = () => {
+    if (!isRtfTableParagraph(state.paragraph)) endParagraph();
+  };
+  const closeNote = () => {
+    if (openNote?.depth !== stack.length) return;
+    resolveLines();
+    const note = `<p data-rtf-whitespace>${html}</p>`;
+    notes += note;
+    completedLength += note.length - openNote.html.length;
+    ({ html, breakEnd, nestedRow } = openNote);
+    openNote = undefined;
   };
   let run = "";
   let fallback = 0;
@@ -1106,6 +1146,8 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
     if (state.bold) span = `<strong>${span}</strong>`;
     if (state.italic) span = `<em>${span}</em>`;
     if (state.underline) span = `<u>${span}</u>`;
+    if (state.strike) span = `<s>${span}</s>`;
+    if (state.script) span = `<${state.script}>${span}</${state.script}>`;
     html += span;
     if (nestedRow && /^\t+$/.test(span)) nestedRow.tabs += span.length;
     run = "";
@@ -1116,6 +1158,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
       return;
     }
     if (skip) return;
+    startParagraph();
     if (value === "\n" || value === "\r") {
       flush();
       holdLine(value);
@@ -1138,11 +1181,14 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
     if (bullet) emit(bullet);
     else if (value === 10 || value === 13) emit(String.fromCharCode(value));
     else if (fallback > 0) fallback--;
-    else if (!hidden()) encoded[encodedLength++] = value;
+    else if (!hidden()) {
+      startParagraph();
+      encoded[encodedLength++] = value;
+    }
   };
   const nestedTablePropertiesHeader = /[\r\n]*\\\*[\r\n]*\\nesttableprops(?![A-Za-z])/y;
   // OpenOffice and StarWriter star the character style of a text run: {\*\cs7 text}.
-  const keptOptionalDestination = /\*[\r\n]*\\(?:shpinst(?![A-Za-z])|cs-?\d)/y;
+  const keptOptionalDestination = /\*[\r\n]*\\(?:(?:shpinst|footnote)(?![A-Za-z])|cs-?\d)/y;
   // \upr pairs an ANSI group with a {\*\ud} Unicode group; find where the Unicode text starts.
   const rtfToken = /[{}]|\\(?:bin(\d+) ?|[^])/g;
   const unicodeHeader = /[\r\n]*\{[\r\n]*\\\*[\r\n]*\\ud(?![A-Za-z]|-?\d) ?/y;
@@ -1178,6 +1224,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
     } else if (char === "}") {
       flush();
       fallback = 0;
+      closeNote();
       const parent = stack.pop();
       if (!parent) throw new PreviewError({ code: "rtf-damaged" });
       if (state.paragraph.textBox) resolveLines();
@@ -1221,8 +1268,10 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
         else if (next === "\n" || next === "\r") {
           if (fallback > 0) fallback--;
           else if (!hidden()) {
+            startParagraph();
             breakLine();
             resolveLines();
+            endTextParagraph();
           }
         }
         i++;
@@ -1285,6 +1334,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
           const glyph = rtfSymbolField(source, i);
           if (glyph) emit(glyph, false);
           else if (RTF_EMPTY_EQ_FIELD.test(source.slice(i, i + 4096))) {
+            startParagraph();
             state.beforeEquation = html;
             html = "";
             state.skip = false;
@@ -1339,12 +1389,23 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
       else if (word === "i") state.italic = arg !== 0;
       else if (RTF_UNDERLINE_WORD.test(word!)) state.underline = arg !== 0;
       else if (word === "ulnone") state.underline = false;
+      else if (word === "strike" || word === "striked") state.strike = arg !== 0;
+      else if (word === "super") state.script = "sup";
+      else if (word === "sub") state.script = "sub";
+      else if (word === "nosupersub") state.script = null;
+      // \up and \dn raise or lower by half-points; LibreOffice writes them for x² and H₂O.
+      else if (word === "up" || word === "dn")
+        state.script = arg === 0 ? null : word === "up" ? "sup" : "sub";
       else if (word === "deleted") (state.definedStyle ?? state).deleted = arg !== 0;
       else if (word === "v") (state.definedStyle ?? state).hiddenText = arg !== 0;
       // \intbl is a paragraph property, so it lasts until \pard resets the paragraph.
-      else if (word === "intbl" || word === "pard")
+      else if (word === "intbl" || word === "pard") {
         state.paragraph.inTable = word === "intbl" || state.storyInTable;
+        if (word === "pard") state.pageBreakBefore = false;
+      } else if (word === "pagebb") state.pageBreakBefore = arg !== 0;
       else if (word === "shptxt") {
+        if (!hidden()) startParagraph();
+        state.inBodyText = false;
         // The nested row is in the outer lines, which stay held while the box is open.
         if (heldLines.length > state.lineStart) nestedRow = undefined;
         // Paragraph breaks inside the box must leave the outer paragraph pending.
@@ -1364,6 +1425,8 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
           bold: false,
           italic: false,
           underline: false,
+          strike: false,
+          script: null,
           font: defaultFont,
         };
       } else if (word === "uc") state.uc = Math.max(0, arg);
@@ -1381,14 +1444,36 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
           );
         else if (!hidden()) {
           flush();
+          startParagraph();
           if (code === 0x2028) holdLine();
           else {
             breakLine();
             resolveLines();
+            endTextParagraph();
           }
         }
         fallback = state.uc;
-      } else if (!hidden() && word === "page") finishPage();
+      } else if (word === "footnote") {
+        if (hidden() || openNote) state.skip = true;
+        else {
+          startParagraph();
+          openNote = { depth: stack.length, html, breakEnd, nestedRow };
+          completedLength += html.length;
+          html = "";
+          breakEnd = -1;
+          nestedRow = undefined;
+          // As in a text box, the lines of the paragraph around the note stay pending.
+          state.lineStart = heldLines.length;
+          state.paragraph = { inTable: false };
+          state.storyInTable = false;
+          state.inBodyText = false;
+        }
+      } else if (word === "chftn") {
+        if (!hidden()) {
+          startParagraph();
+          html += `<sup>${openNote ? noteCount : ++noteCount}</sup>`;
+        }
+      } else if (!hidden() && word === "page" && !openNote) finishPage();
       else if (word === "cell" || word === "nestcell") emit("\t", state.skip);
       else if (word === "nestrow" && (!state.skip || state.nestedTableProperties)) {
         addBreak();
@@ -1400,14 +1485,21 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
           breakEnd = html.length;
         } else addBreak();
         nestedRow = undefined;
-      } else if (!hidden() && word === "line") holdLine();
-      else if (!hidden() && word === "par") {
+        endParagraph();
+      } else if (!hidden() && word === "line") {
+        startParagraph();
+        holdLine();
+      } else if (!hidden() && word === "par") {
+        startParagraph();
         breakLine();
         resolveLines();
+        endTextParagraph();
       }
       // Writers usually end the paragraph before these breaks; a second break would add a blank line.
-      else if (!hidden() && (word === "sect" || word === "column")) {
+      // A footnote has no page of its own, so its \page is one of these breaks.
+      else if (!hidden() && (word === "sect" || word === "column" || word === "page")) {
         if (html && html.length !== breakEnd) addBreak();
+        endParagraph();
       } else {
         const character = RTF_CHARACTERS.get(word!);
         if (character) emit(character);
@@ -1420,6 +1512,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
       textRun.lastIndex = i;
       textRun.test(source);
       if (!hidden()) {
+        startParagraph();
         encoded.set(input.subarray(i - 1, textRun.lastIndex), encodedLength);
         encodedLength += textRun.lastIndex - i + 1;
       }
@@ -1429,6 +1522,6 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
   if (stack.length) throw new PreviewError({ code: "rtf-damaged" });
   flush();
   resolveLines();
-  if (html || !pages.length) finishPage();
+  if (html || notes || !pages.length) finishPage();
   return { type: "document", navigation: "page", pages };
 }
