@@ -23,6 +23,7 @@ import {
   threadRelationshipRowStatus,
   orderWebThreadLineageRows,
   resolveMergeBackTargetThreadId,
+  selectLatestSubagentsByChildThread,
   type ThreadRelationshipEdge,
   type ThreadRelationshipWalkRow,
 } from "@t3tools/client-runtime/state/thread-relationships";
@@ -646,24 +647,22 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
   const runtimeSubagents = projectedSubagentsToRuntime(projected);
   const byId = new Map(runtimeSubagents.map((agent) => [agent.id, agent]));
   const subagentsByThreadId = new Map(
-    projected
-      .filter((subagent) => subagent.childThreadId !== null)
-      .map((subagent) => [
-        subagent.childThreadId,
-        {
-          ...byId.get(subagent.id)!,
-          id: subagent.id,
-          threadId: subagent.threadId,
-          runId: subagent.runId,
-          nativeTaskRef: subagent.nativeTaskRef,
-          nativeStatus: subagent.status,
-          parked: subagent.status === "idle" && subagent.parked === true,
-          driver: subagent.driver,
-          providerInstanceId: subagent.providerInstanceId,
-          origin: subagent.origin,
-          modelSelection: subagent.modelSelection,
-        },
-      ]),
+    [...selectLatestSubagentsByChildThread(projected)].map(([childThreadId, subagent]) => [
+      childThreadId,
+      {
+        ...byId.get(subagent.id)!,
+        id: subagent.id,
+        threadId: subagent.threadId,
+        runId: subagent.runId,
+        nativeTaskRef: subagent.nativeTaskRef,
+        nativeStatus: subagent.status,
+        parked: subagent.status === "idle" && subagent.parked === true,
+        driver: subagent.driver,
+        providerInstanceId: subagent.providerInstanceId,
+        origin: subagent.origin,
+        modelSelection: subagent.modelSelection,
+      },
+    ]),
   );
   const workflowGroupsById = new Map(
     deriveWorkflowGroups(runtimeSubagents, m).map((group) => [group.workflow.id, group]),
