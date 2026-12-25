@@ -127,7 +127,10 @@ function createSourceHome() {
   );
   write(
     NodePath.join(state, "desktop-settings.json"),
-    JSON.stringify({ tailscaleServeEnabled: true }),
+    JSON.stringify({
+      tailscaleServeEnabled: true,
+      customFrontend: { directory: "/source/checkout/apps/web/dist" },
+    }),
   );
   write(NodePath.join(state, "keybindings.json"), "[]");
   write(NodePath.join(state, "environment-id"), "environment");

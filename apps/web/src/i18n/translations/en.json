@@ -3386,6 +3386,7 @@
   ],
   "a76e3ae104cb075e": "Go home",
   "32f0bf2767460473": "Reload app",
+  "636ff2633ab8e813": "Use bundled frontend",
   "e1ee7933d7e81c9e": "Error report",
   "247e01cc01583645": "Preview is desktop-only",
   "772bf7639f1503df": "Open {appName} in the desktop app to use the in-app preview.",
@@ -14303,5 +14304,8 @@
   "b40630508868a5a7": "Key expired",
   "104cd34ee14e94f9": "This key was deleted after 24 hours. Remove it and add the key again.",
   "870a9b66c28a3668": "{name} (expired)",
-  "7de40e4d22dc9db4": "This connection is not encrypted. Others on the network could read the key while it is sent."
+  "7de40e4d22dc9db4": "This connection is not encrypted. Others on the network could read the key while it is sent.",
+  "049eb3c9ceeb1888": "Custom frontend",
+  "6c7afc4f4fea3f33": "Configure…",
+  "a018308159b9f941": "Restore bundled frontend"
 }

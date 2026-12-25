@@ -64,6 +64,7 @@ import {
 } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
+  AppWindowIcon,
   ArrowLeftIcon,
   BotIcon,
   BugIcon,
@@ -361,6 +362,13 @@ function openIntentView(
 }
 
 const NEW_THREAD_NO_PROJECT_VALUE = "new-thread-in:no-project";
+
+// A sync IPC read, so it runs once: switching frontends always reloads the window.
+let runningCustomFrontend: boolean | undefined;
+function isRunningCustomFrontend(): boolean {
+  runningCustomFrontend ??= window.desktopBridge?.isCustomFrontend?.() === true;
+  return runningCustomFrontend;
+}
 
 export function CommandPalette({ children }: { children: ReactNode }) {
   useCommandPaletteMount();
@@ -1650,6 +1658,44 @@ function OpenCommandPaletteDialog(props: {
     shortcutCommand: "thread.recent.next",
     run: async () => switchToRecentThread(),
   });
+
+  const desktopBridge = window.desktopBridge;
+  if (desktopBridge?.chooseCustomFrontend && desktopBridge.restoreBundledFrontend) {
+    const { chooseCustomFrontend, restoreBundledFrontend } = desktopBridge;
+    actionItems.push({
+      kind: "submenu",
+      value: "action:custom-frontend",
+      searchTerms: ["custom frontend", "development server", "build folder", "fork", "bundled"],
+      title: gt("Custom frontend"),
+      icon: <AppWindowIcon className={ITEM_ICON_CLASS} />,
+      addonIcon: <AppWindowIcon className={ADDON_ICON_CLASS} />,
+      groups: [
+        {
+          value: "custom-frontend",
+          label: gt("Custom frontend"),
+          items: [
+            {
+              kind: "action",
+              value: "action:use-custom-frontend",
+              searchTerms: ["configure", "use", "choose", "development server", "build folder"],
+              title: gt("Configure…"),
+              icon: <AppWindowIcon className={ITEM_ICON_CLASS} />,
+              run: () => chooseCustomFrontend(),
+            },
+            {
+              kind: "action",
+              value: "action:restore-bundled-frontend",
+              searchTerms: ["restore", "bundled", "default", "reset"],
+              title: gt("Restore bundled frontend"),
+              disabled: !isRunningCustomFrontend(),
+              icon: <RotateCcwIcon className={ITEM_ICON_CLASS} />,
+              run: () => restoreBundledFrontend(),
+            },
+          ],
+        },
+      ],
+    });
+  }
 
   if (activeThreadKey !== null && supportsThreadFind) {
     actionItems.push({

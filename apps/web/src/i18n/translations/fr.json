@@ -3386,6 +3386,7 @@
   ],
   "a76e3ae104cb075e": "Revenir à l’accueil",
   "32f0bf2767460473": "Recharger l’app",
+  "636ff2633ab8e813": "Utiliser le frontend intégré",
   "e1ee7933d7e81c9e": "Rapport d’erreur",
   "247e01cc01583645": "L’aperçu est réservé à l’app desktop",
   "772bf7639f1503df": "Open {appName} in the desktop app to use the in-app preview.",
@@ -14290,5 +14291,8 @@
   "b40630508868a5a7": "Clé expirée",
   "104cd34ee14e94f9": "Cette clé a été supprimée après 24 heures. Retirez-la et ajoutez la clé à nouveau.",
   "870a9b66c28a3668": "{name} (expirée)",
-  "7de40e4d22dc9db4": "Cette connexion n’est pas chiffrée. D’autres personnes sur le réseau pourraient lire la clé pendant son envoi."
+  "7de40e4d22dc9db4": "Cette connexion n’est pas chiffrée. D’autres personnes sur le réseau pourraient lire la clé pendant son envoi.",
+  "049eb3c9ceeb1888": "Frontend personnalisé",
+  "6c7afc4f4fea3f33": "Configurer…",
+  "a018308159b9f941": "Restaurer le frontend intégré"
 }

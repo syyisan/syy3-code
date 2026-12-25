@@ -3386,6 +3386,7 @@
   ],
   "a76e3ae104cb075e": "Ir al inicio",
   "32f0bf2767460473": "Recargar app",
+  "636ff2633ab8e813": "Usar el frontend incluido",
   "e1ee7933d7e81c9e": "Informe de error",
   "247e01cc01583645": "La vista previa solo está en el escritorio",
   "772bf7639f1503df": "Open {appName} in the desktop app to use the in-app preview.",
@@ -14286,5 +14287,8 @@
   "b40630508868a5a7": "Clave caducada",
   "104cd34ee14e94f9": "Esta clave se eliminó tras 24 horas. Quítala y vuelve a añadir la clave.",
   "870a9b66c28a3668": "{name} (caducada)",
-  "7de40e4d22dc9db4": "Esta conexión no está cifrada. Otras personas en la red podrían leer la clave mientras se envía."
+  "7de40e4d22dc9db4": "Esta conexión no está cifrada. Otras personas en la red podrían leer la clave mientras se envía.",
+  "049eb3c9ceeb1888": "Frontend personalizado",
+  "6c7afc4f4fea3f33": "Configurar…",
+  "a018308159b9f941": "Restaurar el frontend incluido"
 }
