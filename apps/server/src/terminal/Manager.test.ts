@@ -666,6 +666,8 @@ it.layer(
                 ServerSettings.layerTest(),
                 Layer.mock(ProjectService.ProjectService)({
                   getById: () => Effect.succeedSome({ workspaceRoot: baseDir } as never),
+                  // Read on Windows only.
+                  chosenFolders: Effect.succeed([]),
                 }),
                 layerNoTaskFolders,
                 Layer.mock(GitWorkflowService.GitWorkflowService)({
