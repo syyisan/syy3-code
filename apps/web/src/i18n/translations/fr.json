@@ -5419,7 +5419,7 @@
   "5cd298c5f5124a04": "Vérification des ressources des machines",
   "7578705bfbac4a0e": "Les vérifications des ressources sont en cours. Vous pouvez choisir une machine dans la zone de saisie.",
   "077c955c10737a41": "Choisissez une machine pour continuer",
-  "48c031224e6f62f6": "Aucune machine ne peut lire tous les fils joints. Choisissez une machine dans la zone de saisie ou retirez les fils.",
+  "48c031224e6f62f6": "Aucune machine ne peut lire tous les fils joints. Choisissez une machine dans la zone de saisie ou retirez les fils joints du message.",
   "7fd84a48d65f05b5": "Aucune machine éligible n’a de ressources disponibles. Choisissez une machine dans la zone de saisie pour passer outre.",
   "f2512b12472eec9c": "Approbation refusée. Votre message a changé, il n’a donc pas été envoyé.",
   "815ffddea40766e1": "Votre message a changé, il n’a donc pas été envoyé.",

@@ -5418,7 +5418,7 @@
   "5cd298c5f5124a04": "Verificando os recursos das máquinas",
   "7578705bfbac4a0e": "As verificações de recursos ainda estão em andamento. Você pode escolher uma máquina no editor de mensagens.",
   "077c955c10737a41": "Escolha uma máquina para continuar",
-  "48c031224e6f62f6": "Nenhuma máquina consegue ler todas as threads anexadas. Escolha uma máquina no editor de mensagens ou remova as threads.",
+  "48c031224e6f62f6": "Nenhuma máquina consegue ler todas as threads anexadas. Escolha uma máquina no editor de mensagens ou retire as threads anexadas da mensagem.",
   "7fd84a48d65f05b5": "Nenhuma máquina elegível tem recursos disponíveis. Escolha uma máquina no editor de mensagens para forçar.",
   "f2512b12472eec9c": "Aprovação recusada. Sua mensagem mudou, então não foi enviada.",
   "815ffddea40766e1": "Sua mensagem mudou, então não foi enviada.",
