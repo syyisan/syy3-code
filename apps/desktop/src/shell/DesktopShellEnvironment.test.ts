@@ -810,6 +810,58 @@ describe("DesktopShellEnvironment", () => {
     }),
   );
 
+  it.effect(
+    "hydrates proxy variables unless either spelling is inherited, also from the cache",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const stateDir = yield* fs.makeTempDirectoryScoped();
+        const shellProxies = {
+          HTTP_PROXY: "http://shell:1",
+          http_proxy: "http://shell:2",
+          HTTPS_PROXY: "http://user:pass@shell:3",
+          https_proxy: "http://user:pass@shell:4",
+          ALL_PROXY: "socks5://shell:5",
+          all_proxy: "socks5://shell:6",
+          NO_PROXY: "shell.example",
+          no_proxy: "lower.example",
+        };
+        const base = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
+        const proxies = (env: NodeJS.ProcessEnv) =>
+          Object.fromEntries(Object.entries(env).filter(([name]) => /_proxy$/iu.test(name)));
+
+        const missing: NodeJS.ProcessEnv = { ...base };
+        yield* runShellEnvironment({
+          env: missing,
+          stateDir,
+          platform: "darwin",
+          handler: () => envOutput({ PATH: "/usr/bin", ...shellProxies }),
+        });
+        assert.deepEqual(proxies(missing), shellProxies);
+
+        const inherited = { https_proxy: "http://inherited:9", HTTP_PROXY: "" };
+        const { ALL_PROXY, all_proxy, NO_PROXY, no_proxy } = shellProxies;
+        const expected = { ...inherited, ALL_PROXY, all_proxy, NO_PROXY, no_proxy };
+        const explicit: NodeJS.ProcessEnv = { ...base, ...inherited };
+        yield* runShellEnvironment({
+          env: explicit,
+          stateDir,
+          platform: "darwin",
+          handler: () => envOutput({ PATH: "/usr/bin", ...shellProxies }),
+          use: (service) =>
+            Effect.gen(function* () {
+              yield* service.installIntoProcess;
+              const restored = Option.getOrThrow(yield* Stream.runHead(service.updates));
+              assert.equal(restored.environment.HTTPS_PROXY, null);
+              assert.equal(restored.environment.https_proxy, inherited.https_proxy);
+              assert.equal(restored.environment.ALL_PROXY, ALL_PROXY);
+              return yield* service.awaitDiscovery;
+            }),
+        });
+        assert.deepEqual(proxies(explicit), expected);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("hydrates a missing Azure CLI config directory from the login shell", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", PATH: "/usr/bin" };

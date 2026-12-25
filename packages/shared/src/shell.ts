@@ -15,7 +15,7 @@ import * as Path from "effect/Path";
 import type { ShellEnvironmentPatch } from "@t3tools/contracts";
 import * as HostProcess from "./HostProcess.ts";
 import * as Context from "effect/Context";
-const SHELL_ENV_NAME_PATTERN = /^[A-Z0-9_]+$/;
+const SHELL_ENV_NAME_PATTERN = /^[A-Za-z0-9_]+$/;
 const WINDOWS_PATH_DELIMITER = ";";
 const POSIX_PATH_DELIMITER = ":";
 const WINDOWS_SHELL_CANDIDATES = ["pwsh.exe", "powershell.exe"] as const;
@@ -1634,6 +1634,38 @@ export const resolveWindowsEnvironment = Effect.fn("shell.resolveWindowsEnvironm
     ? { ...baselinePatch, ...profiledPatch }
     : baselinePatch;
 });
+
+/** Values can hold a user name and password: never log them. */
+export const PROXY_ENV_NAMES = [
+  "HTTP_PROXY",
+  "http_proxy",
+  "HTTPS_PROXY",
+  "https_proxy",
+  "ALL_PROXY",
+  "all_proxy",
+  "NO_PROXY",
+  "no_proxy",
+] as const;
+
+/**
+ * Whether `env` already sets `name` in either letter case. Tools disagree on which spelling wins,
+ * so filling in the other one could replace a proxy that was set, or turned off, on purpose.
+ */
+export const hasProxyVariable = (
+  env: NodeJS.ProcessEnv,
+  name: (typeof PROXY_ENV_NAMES)[number],
+): boolean => env[name.toUpperCase()] !== undefined || env[name.toLowerCase()] !== undefined;
+
+export function fillProxyEnvironment(
+  env: NodeJS.ProcessEnv,
+  shellEnvironment: Partial<Record<string, string>>,
+): void {
+  const missing = PROXY_ENV_NAMES.filter((name) => !hasProxyVariable(env, name));
+  for (const name of missing) {
+    const value = shellEnvironment[name];
+    if (value) env[name] = value;
+  }
+}
 
 export function applyShellEnvironment(
   env: NodeJS.ProcessEnv,

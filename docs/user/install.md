@@ -59,6 +59,14 @@ the other app from using it. T3 Code reads the same `T3CODE_HOME` variable, so o
 Code applies to syy3code too. Unset it for syy3code, or give syy3code a folder of its own. A `~/.t3`
 that syy3code has already been running on keeps working.
 
+### Behind a proxy
+
+On macOS and Linux, syy3code reads `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY`, in upper
+or lower case, from your shell's startup files and passes them to the agent CLIs it installs, signs
+in, and runs. A variable already set where syy3code starts wins. Restart syy3code after changing them.
+The desktop app remembers the values in `~/.syy3code/userdata/shell-environment-cache.json`, which
+only your account can read, including any password in a proxy address.
+
 ### The `syy3code` command
 
 The desktop app includes the `syy3code` command-line tool. A new install sets it

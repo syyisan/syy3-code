@@ -341,6 +341,52 @@ effectIt.effect(
     ),
 );
 
+effectIt.effect(
+  "hydrates proxy variables from the login shell unless either spelling is set, without logging them",
+  () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const shellProxies = {
+          HTTPS_PROXY: "http://user:s3cret@shell:1",
+          https_proxy: "http://user:s3cret@shell:2",
+          NO_PROXY: "shell.example",
+        };
+        const output = Object.entries({ PATH: "/usr/bin", ...shellProxies }).flatMap(
+          ([name, value]) => [`__T3CODE_ENV_${name}_START__`, value, `__T3CODE_ENV_${name}_END__`],
+        );
+        return {
+          shellProxies,
+          probe: vi.spyOn(NodeChildProcess, "execFileSync").mockReturnValue(output.join("\n")),
+          stderr: vi.spyOn(process.stderr, "write").mockReturnValue(true),
+        };
+      }),
+      ({ shellProxies, stderr }) =>
+        Effect.gen(function* () {
+          const base = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
+          const missing: NodeJS.ProcessEnv = { ...base };
+          const explicit: NodeJS.ProcessEnv = { ...base, https_proxy: "" };
+          for (const env of [missing, explicit]) {
+            yield* fixPath().pipe(
+              Effect.provideService(HostProcess.Platform, "darwin"),
+              Effect.provideService(HostProcess.Environment, env),
+              Effect.provide(NodeServices.layer),
+            );
+          }
+
+          assert.deepEqual(missing, { ...base, HOME: missing.HOME, ...shellProxies });
+          assert.isUndefined(explicit.HTTPS_PROXY);
+          assert.equal(explicit.https_proxy, "");
+          assert.equal(explicit.NO_PROXY, "shell.example");
+          assert.notInclude(JSON.stringify(stderr.mock.calls), "s3cret");
+        }),
+      ({ probe, stderr }) =>
+        Effect.sync(() => {
+          probe.mockRestore();
+          stderr.mockRestore();
+        }),
+    ),
+);
+
 // Like a profile running `eval "$(fnm env)"`: each login shell gets a new multishell folder.
 const fnmLoginShell = (dir: string) => {
   const shell = NodePath.join(dir, "bash");

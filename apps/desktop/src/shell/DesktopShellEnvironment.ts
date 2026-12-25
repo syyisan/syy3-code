@@ -2,9 +2,12 @@ import { DesktopShellEnvironmentSnapshot, ShellEnvironmentPatch } from "@t3tools
 import {
   applyShellEnvironment,
   buildEnvironmentCaptureCommand,
+  fillProxyEnvironment,
+  hasProxyVariable,
   listExistingPosixCliDirs,
   listLoginShellCandidates,
   mergePathValues,
+  PROXY_ENV_NAMES,
   readUserLoginShell,
   readWindowsRegistryPath,
   setWindowsPath,
@@ -133,6 +136,7 @@ const LOGIN_SHELL_ENV_NAMES = [
   "AZURE_CONFIG_DIR",
   "GH_CONFIG_DIR",
   "GLAB_CONFIG_DIR",
+  ...PROXY_ENV_NAMES,
 ] as const;
 const WINDOWS_PROFILE_ENV_NAMES = ["PATH", "FNM_DIR", "FNM_MULTISHELL_PATH"] as const;
 const LOCALE_ENV_NAMES = ["LANG", "LC_ALL", "LC_CTYPE"] as const;
@@ -612,6 +616,8 @@ const installPosixEnvironment = Effect.fn("desktop.shellEnvironment.installPosix
       }
     }
 
+    fillProxyEnvironment(config.env, shellEnvironment);
+
     // The device host picks the Android SDK from ANDROID_HOME before ANDROID_SDK_ROOT,
     // so a profile-only ANDROID_HOME must not shadow an inherited ANDROID_SDK_ROOT.
     if (ANDROID_SDK_ENV_NAMES.every((name) => Option.isNone(trimNonEmpty(config.env[name])))) {
@@ -712,7 +718,10 @@ const CACHED_ENV_NAMES = [
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
   "NODE_EXTRA_CA_CERTS",
+  // Drivers copy the environment when built, before discovery ends; only the cache reaches them.
+  ...PROXY_ENV_NAMES,
 ] as const;
+const isProxyEnvName = Schema.is(Schema.Literals(PROXY_ENV_NAMES));
 
 // A fallback's PATH replaces an untrusted cached PATH together with the mise metadata describing it.
 const PATH_ENV_NAMES: ReadonlyArray<string> = ["PATH", "__MISE_DIFF"];
@@ -879,6 +888,7 @@ export const make = Effect.gen(function* () {
             // mise's metadata must describe the cached PATH entries restored alongside it.
             if (name !== "PATH" && name !== "__MISE_DIFF" && inherited[name] !== undefined)
               return [];
+            if (isProxyEnvName(name) && hasProxyVariable(inherited, name)) return [];
             return typeof value === "string" ? [[name, value]] : [];
           }),
         );
