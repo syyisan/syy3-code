@@ -8290,7 +8290,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             operation: "detail",
             detail: "The host did not answer.",
             cause: new PullRequestProviderError({
-              provider: "github",
+              provider: SourceControlProviderKind.make("github"),
               operation: "detail",
               reason,
               detail: "The host did not answer.",
