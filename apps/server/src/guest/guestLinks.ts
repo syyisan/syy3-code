@@ -49,6 +49,70 @@ export function withoutThreadLinks(text: string): string {
     .replace(CITATION, "quote");
 }
 
+const LINK_CHARACTER = String.raw`[^\s<>()"'\`\]]`;
+const LINK_START = new RegExp(String.raw`(?:https?|t3-thread|t3-citation):${SLASH}${SLASH}`, "i");
+const LINK_STARTS = ["http", "https", "t3-thread", "t3-citation"].flatMap((scheme) => [
+  `${scheme}://`,
+  `${scheme}:\\/\\/`,
+]);
+const LONGEST_LINK_START = Math.max(...LINK_STARTS.map((start) => start.length));
+const LABEL_BEFORE = /\[(?:\\.|[^[\]\\\n]){0,512}\]\(<?$/;
+const LINK_REST = new RegExp(`^${LINK_CHARACTER}+`);
+
+/** Where a link that more text could go on with starts, or the text's length. */
+function unfinishedLink(text: string): number {
+  const isLinkCharacter = new RegExp(LINK_CHARACTER);
+  let run = text.length;
+  while (run > 0 && isLinkCharacter.test(text[run - 1]!)) run -= 1;
+  const last = text.slice(run);
+  const found = last.search(LINK_START);
+  let start = found === -1 ? text.length : run + found;
+  if (found === -1) {
+    for (let length = Math.min(last.length, LONGEST_LINK_START); length > 0; length -= 1) {
+      const end = last.slice(-length).toLowerCase();
+      if (!LINK_STARTS.some((linkStart) => linkStart.startsWith(end))) continue;
+      start = text.length - length;
+      break;
+    }
+  }
+  if (start === text.length) return start;
+  const label = LABEL_BEFORE.exec(text.slice(Math.max(0, start - 1100), start));
+  return label === null ? start : start - label[0].length;
+}
+
+/** The longest unfinished link kept back. The rest of a longer one is dropped until it ends. */
+const MAX_HELD_LINK = 4096;
+
+/** `withoutThreadLinks` for text that arrives in parts, which can end anywhere in a link. */
+export function threadLinkFilter() {
+  let held = "";
+  let dropping = false;
+  return {
+    /** A part's text, or everything still held too when `last`. `restart` forgets what came before. */
+    next(part: string, { restart, last }: { restart: boolean; last: boolean }): string {
+      if (restart) {
+        held = "";
+        dropping = false;
+      }
+      let text = held + part;
+      held = "";
+      if (dropping) {
+        text = text.replace(LINK_REST, "");
+        if (text === "") return "";
+        dropping = false;
+      }
+      if (last) return withoutThreadLinks(text);
+      const start = unfinishedLink(text);
+      if (text.length - start > MAX_HELD_LINK) {
+        dropping = true;
+        return withoutThreadLinks(text);
+      }
+      held = text.slice(start);
+      return withoutThreadLinks(text.slice(0, start));
+    },
+  };
+}
+
 /** `value` with `replace` applied to every string in it, sharing whatever did not change. */
 export function mapStrings<T>(value: T, replace: (text: string) => string): T {
   if (typeof value === "string") return replace(value) as T;

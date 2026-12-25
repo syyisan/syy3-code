@@ -65,8 +65,8 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { absolutePathLeadsToForeignShare } from "../workspace/foreignShareLinks.ts";
-import { withoutThreadLinks } from "./guestLinks.ts";
-import { makeGuestProjection, withCursorThread } from "./guestProjection.ts";
+import { threadLinkFilter } from "./guestLinks.ts";
+import { callsT3FromShell, makeGuestProjection, withCursorThread } from "./guestProjection.ts";
 import { guestShareView, guestThreadModel } from "./guestView.ts";
 import {
   classifyGuestUploads,
@@ -760,12 +760,26 @@ const make = Effect.gen(function* () {
   ) {
     const { item } = yield* threadItem(session, itemId);
     if (item.type !== "command_execution") return yield* unavailable;
-    return commandOutputs.subscribe({ threadId: item.threadId, itemId: item.id }).pipe(
-      Stream.map((frame) => ({
-        ...frame,
-        text: withoutThreadLinks(frame.text),
-        ...(frame.savedOutputPath ? { savedOutputPath: null } : {}),
-      })),
+    const links = threadLinkFilter();
+    const target = { threadId: item.threadId, itemId: item.id };
+    return commandOutputs.subscribe(target).pipe(
+      Stream.mapEffect((frame) =>
+        // A provider can name the command only after the row has started.
+        orchestrator.getTurnItem(target).pipe(
+          Effect.map((current): OrchestrationV2CommandOutputFrame => {
+            const { savedOutputPath, ...shown } = frame;
+            if (current?.type !== "command_execution" || callsT3FromShell(current)) {
+              return { ...shown, kind: "replace", text: "", truncated: false };
+            }
+            const text = links.next(frame.text, {
+              restart: frame.kind === "replace",
+              last: !frame.running,
+            });
+            return { ...shown, text, ...(savedOutputPath ? { savedOutputPath: null } : {}) };
+          }),
+        ),
+      ),
+      Stream.filter((frame) => frame.kind === "replace" || frame.text !== ""),
       // A lost hub stream ends the output; the row reloads it when reopened.
       Stream.catchCause(() => Stream.empty),
       Stream.interruptWhen(untilRevoked(session)),
