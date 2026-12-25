@@ -190,7 +190,7 @@ export interface CreateWorktreeProgress {
    * Runs uninterruptibly once the worktree exists; from then on the caller owns its cleanup.
    * For new-branch calls on Git supporting add --reason, cancellation before the claim removes what it made.
    */
-  readonly onWorktreeClaimed?: (path: string) => Effect.Effect<void, never>;
+  readonly onWorktreeClaimed?: (path: string, branch: string) => Effect.Effect<void, never>;
   /** Runs uninterruptibly once this call has made the new branch, before the checkout starts. */
   readonly onBranchCreated?: () => Effect.Effect<void, never>;
   readonly onCheckoutProgress?: (input: {
@@ -218,6 +218,21 @@ export interface CreateWorktreeOptions {
   readonly fastCheckout?: boolean;
   /** From `prepareWorktreeCheckout`; its scope must stay open until the worktree exists. */
   readonly preparedCheckout?: PreparedCheckout | undefined;
+  /**
+   * For a caller that may ask again after its server was killed. When the new branch is taken by
+   * what this owner's earlier creation left, that stays untouched and the worktree gets the next
+   * free branch name, which the result carries.
+   */
+  readonly retryableBy?: {
+    readonly id: string;
+    readonly onLeftover: (leftover: InterruptedWorktree) => Effect.Effect<void>;
+  };
+}
+
+/** What a killed server left of a worktree creation. */
+export interface InterruptedWorktree {
+  readonly branch: string;
+  readonly worktreePath: string;
 }
 
 export interface GitCommitProgress {

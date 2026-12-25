@@ -3002,7 +3002,7 @@ effectIt.effect.each([
       });
       // Stopped once the checkout exists: in its post-checkout hook, or while Git still
       // initializes its submodules.
-      harness.createWorktree.mockImplementationOnce((_input, options) =>
+      harness.createWorktree.mockImplementationOnce((input, options) =>
         Effect.gen(function* () {
           yield* fileSystem.makeDirectory(adminDir, { recursive: true });
           yield* fileSystem.makeDirectory(worktreePath, { recursive: true });
@@ -3010,7 +3010,11 @@ effectIt.effect.each([
             path.join(worktreePath, ".git"),
             `gitdir: ${adminDir}\n`,
           );
-          if (claimed) yield* options?.progress?.onWorktreeClaimed?.(worktreePath) ?? Effect.void;
+          if (claimed)
+            yield* (
+              options?.progress?.onWorktreeClaimed?.(worktreePath, input.newRefName ?? "") ??
+              Effect.void
+            );
           return yield* Effect.interrupt;
         }).pipe(Effect.orDie),
       );
