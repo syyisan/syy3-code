@@ -274,17 +274,23 @@ const probeEndpoint = { ANTHROPIC_BASE_URL: "http://127.0.0.1:1" };
 
 it.effect.each([
   {
-    behavior: "passes plugins enabled by a launch --settings file",
+    behavior: "passes plugins and skill overrides from a launch --settings file",
     inFile: true,
-    launchSettings: { enabledPlugins: { "work@shop": true } },
-    expected: { disableAllHooks: true, enabledPlugins: { "work@shop": true } },
+    launchSettings: { enabledPlugins: { "work@shop": true }, skillOverrides: { deploy: "off" } },
+    expected: {
+      disableAllHooks: true,
+      enabledPlugins: { "work@shop": true },
+      skillOverrides: { deploy: "off" },
+    },
   },
   {
-    behavior: "drops plugins that would make Claude Code ignore the hook switch",
+    behavior:
+      "drops plugins and skill overrides that would make Claude Code ignore the hook switch",
     inFile: false,
     launchSettings: {
       env: probeEndpoint,
       enabledPlugins: { "work@shop": true, "other@shop": { version: "1.0.0" } },
+      skillOverrides: { deploy: "off", review: false },
     },
     expected: { disableAllHooks: true, env: probeEndpoint },
   },
