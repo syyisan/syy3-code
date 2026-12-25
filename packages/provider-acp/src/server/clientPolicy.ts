@@ -1,5 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import type { RuntimeMode } from "@t3tools/contracts";
+import {
+  pathLeavesTrustedFolders,
+  resolveShown,
+  type TrustedFolder,
+} from "@t3tools/shared/foreignShareLinks";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -39,7 +45,12 @@ function acpPathIsWithinRoot(path: string, root: string): boolean {
 }
 
 // Canonicalize existing ancestors for symlink-aware checks of new paths; fail closed on errors.
-function acpCanonicalPathForContainment(path: string): string | undefined {
+// `trusted` is given for a path the agent sent: one that leaves those folders for another share is
+// not opened, since Windows signs in to a share it opens.
+function acpCanonicalPathForContainment(
+  path: string,
+  trusted?: ReadonlyArray<TrustedFolder>,
+): string | undefined {
   let candidate = path;
   if (NodePath.sep === "\\") {
     // On Windows, realpath collapses parent segments before following directory links.
@@ -49,16 +60,27 @@ function acpCanonicalPathForContainment(path: string): string | undefined {
       const parent = findParent.exec(candidate.slice(rootLength));
       if (parent === null) break;
       const offset = rootLength + parent.index;
-      const resolved = acpCanonicalPathForContainment(candidate.slice(0, offset));
+      const resolved = acpCanonicalPathForContainment(candidate.slice(0, offset), trusted);
       if (resolved === undefined) return undefined;
       candidate = NodePath.dirname(resolved) + candidate.slice(offset + parent[0].length);
     }
     if (candidate !== path) {
       // The agent may normalize the path before opening it. Both forms must name the same file.
-      const physical = acpCanonicalPathForContainment(candidate);
-      const lexical = acpCanonicalPathForContainment(NodePath.resolve(path));
+      const physical = acpCanonicalPathForContainment(candidate, trusted);
+      const lexical = acpCanonicalPathForContainment(NodePath.resolve(path), trusted);
       return physical === lexical ? physical : undefined;
     }
+  }
+  if (
+    trusted !== undefined &&
+    pathLeavesTrustedFolders({
+      path: NodePath,
+      platform: HostProcess.Platform.defaultValue(),
+      target: candidate,
+      folders: trusted,
+    })
+  ) {
+    return undefined;
   }
   const missingSuffix: Array<string> = [];
 
@@ -241,10 +263,17 @@ function acpMutationStaysInWorkspace(
       ? (resolveAcpPermissionPath(runtimePolicy.cwd, process.cwd()) ?? null)
       : null;
   const roots: Array<string> = [];
-  if (cwd !== null) {
-    const canonicalCwd = acpCanonicalPathForContainment(cwd);
-    if (canonicalCwd !== undefined) roots.push(canonicalCwd);
-  }
+  const trusted: Array<TrustedFolder> = [];
+  const addRoot = (folder: string) => {
+    const canonical = acpCanonicalPathForContainment(folder);
+    if (canonical === undefined) return;
+    roots.push(canonical);
+    trusted.push({
+      written: resolveShown(NodePath, folder),
+      real: resolveShown(NodePath, canonical),
+    });
+  };
+  if (cwd !== null) addRoot(cwd);
   const writableRoots = [
     ...(Array.isArray(sandboxPolicy.writableRoots) ? sandboxPolicy.writableRoots : []),
     ...(runtimePolicy.workspace?.extraRoots ?? []),
@@ -252,16 +281,14 @@ function acpMutationStaysInWorkspace(
   for (const writableRoot of writableRoots) {
     if (typeof writableRoot !== "string") continue;
     const resolved = resolveAcpPermissionPath(writableRoot, cwd);
-    if (resolved === undefined) continue;
-    const canonicalRoot = acpCanonicalPathForContainment(resolved);
-    if (canonicalRoot !== undefined) roots.push(canonicalRoot);
+    if (resolved !== undefined) addRoot(resolved);
   }
   if (roots.length === 0) return false;
 
   for (const changedPath of changedPaths) {
     const resolved = resolveAcpPermissionPath(changedPath, cwd);
     const canonicalPath =
-      resolved === undefined ? undefined : acpCanonicalPathForContainment(resolved);
+      resolved === undefined ? undefined : acpCanonicalPathForContainment(resolved, trusted);
     if (
       canonicalPath === undefined ||
       !roots.some((root) => acpPathIsWithinRoot(canonicalPath, root))

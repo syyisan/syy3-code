@@ -2663,6 +2663,9 @@ const layerThreadWorktreeRestoreNoop = Layer.succeed(ThreadWorktreeRestore, {
   restoreLeased: Effect.fn("ThreadWorktreeRestore.restoreLeased")(function () {
     return Effect.void;
   }),
+  refusal: Effect.fn("ThreadWorktreeRestore.refusal")(function () {
+    return Effect.undefined;
+  }),
   markSetupPending: Effect.fn("ThreadWorktreeRestore.markSetupPending")(function () {
     return Effect.void;
   }),

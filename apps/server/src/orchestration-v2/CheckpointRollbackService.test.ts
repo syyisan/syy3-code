@@ -19,6 +19,7 @@ import {
   ProviderThreadId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -49,6 +50,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
+import { withShareNames } from "../workspace/foreignShareLinks.testkit.ts";
 import { layerNoTaskFolders } from "./ProviderTurnStartService.testkit.ts";
 
 const unrelatedProject = Option.some({
@@ -190,6 +192,12 @@ it.effect.each([
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, createFails: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, openFails: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, movedAway: true },
+  ...(HostProcess.Platform.defaultValue() === "win32"
+    ? []
+    : [
+        { order: "cleanup-first", restoreFiles: true, linkedTo: "another share" },
+        { order: "cleanup-first", restoreFiles: false, linkedTo: "the project's share" },
+      ]),
 ])("locks rollback with %s", (row) =>
   Effect.gen(function* () {
     const {
@@ -201,6 +209,7 @@ it.effect.each([
       createFails,
       openFails,
       movedAway,
+      linkedTo,
     } = row;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -271,13 +280,17 @@ it.effect.each([
         Layer.mergeAll(
           ThreadCommandExecutor.layer,
           NodeServices.layer,
+          linkedTo === undefined ? Layer.empty : Layer.succeed(Path.Path, withShareNames(path)),
           layerNoTaskFolders,
           Layer.mock(ServerConfig.ServerConfig)({ worktreesDir } as never),
           ServerSettings.layerTest(),
           Layer.mock(ProjectStore.ProjectStoreV2)({
             get: (id) => {
               assert.equal(id, projectId);
-              return Effect.succeedSome({ workspaceRoot } as never);
+              return Effect.succeedSome({
+                workspaceRoot:
+                  linkedTo === "the project's share" ? `/${workspaceRoot}` : workspaceRoot,
+              } as never);
             },
           }),
           Layer.mock(GitWorkflow.GitWorkflowService)({
@@ -377,6 +390,10 @@ it.effect.each([
             yield* fileSystem.makeDirectory(worktreePath);
             yield* fileSystem.writeFileString(path.join(worktreePath, "unsaved.txt"), "keep");
           }
+          if (linkedTo !== undefined) {
+            yield* fileSystem.makeDirectory(path.join(workspaceRoot, "share"));
+            yield* fileSystem.symlink(`/${workspaceRoot}/share`, worktreePath);
+          }
           calls.push("cleanup");
         }),
       );
@@ -404,6 +421,15 @@ it.effect.each([
           assert.equal(error.reason, "shared-workspace");
           assert.isTrue(yield* fileSystem.exists(path.join(worktreePath, "unsaved.txt")));
         }
+        return;
+      }
+      if (linkedTo === "another share") {
+        const error = yield* Fiber.join(rollback).pipe(Effect.flip);
+        assert.include(
+          CheckpointRollbackService.rollbackFailureClientMessage(error),
+          "may lead onto another network share",
+        );
+        assert.deepEqual(calls, ["cleanup"]);
         return;
       }
       if (movedAway) {
@@ -437,13 +463,23 @@ it.effect.each([
       assert.deepEqual(
         calls,
         order === "cleanup-first"
-          ? ["cleanup", ...(recreates ? ["prune", "create"] : []), ...rollbackCalls]
+          ? [
+              "cleanup",
+              ...(recreates && linkedTo === undefined ? ["prune", "create"] : []),
+              ...rollbackCalls,
+            ]
           : [...rollbackCalls, "cleanup"],
       );
-      if (!recreates) {
+      if (!recreates && linkedTo === undefined) {
         assert.isTrue(yield* fileSystem.exists(path.join(worktreePath, "unsaved.txt")));
       }
-    }).pipe(Effect.provide(testLayer));
+    }).pipe(
+      Effect.provide(testLayer),
+      Effect.provideService(
+        HostProcess.Platform,
+        linkedTo === undefined ? yield* HostProcess.Platform : "win32",
+      ),
+    );
   }).pipe(Effect.scoped, Effect.provide(layerRollbackGit)),
 );
 

@@ -27,7 +27,10 @@ import * as Schema from "effect/Schema";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ServerConfig from "../config.ts";
 import type * as ServerSettings from "../serverSettings.ts";
-import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
+import {
+  makeIsManagedWorktreePath,
+  makeWorktreeLeadsToForeignShare,
+} from "../worktreesDirectory.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
   withCheckpointRestoreReservation,
@@ -194,6 +197,7 @@ export const layer: Layer.Layer<
     const taskFolders = yield* TaskFolders.TaskFolders;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+    const worktreeLeadsToShare = yield* makeWorktreeLeadsToForeignShare;
 
     // Removes a set-aside folder that holds nothing of the user's; false if it holds anything else.
     const removeEmptied = Effect.fnUntraced(function* (aside: string) {
@@ -601,6 +605,11 @@ export const layer: Layer.Layer<
               ),
         });
       } else if (worktreePath != null && branch != null) {
+        const project = yield* projects.get(context.thread.projectId);
+        const repository = Option.getOrUndefined(project)?.workspaceRoot;
+        if (yield* worktreeLeadsToShare(worktreePath, repository)) {
+          return yield* TaskFolders.leadsToShareRefusal(worktreePath);
+        }
         if (restoreFiles) {
           for (const { aside, rerun } of yield* stoppedRewinds(worktreePath, request)) {
             setAside.add(aside);
@@ -617,7 +626,6 @@ export const layer: Layer.Layer<
           (leftover || !(yield* fileSystem.exists(worktreePath))) &&
           (yield* isManagedWorktreePath(worktreePath))
         ) {
-          const project = yield* projects.get(context.thread.projectId);
           if (Option.isSome(project)) {
             const recreate = gitWorkflow
               .pruneWorktrees({ cwd: project.value.workspaceRoot, path: worktreePath, branch })
