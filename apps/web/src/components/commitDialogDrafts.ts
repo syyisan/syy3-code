@@ -9,7 +9,14 @@ export interface CommitDialogDraft {
   readonly branch: string | null | undefined;
   /** A commit to a new branch with some files left out; null until the branch is known. */
   readonly featureCommit: { readonly createdBranch: string | null } | null;
+  /** The failed commit this was filled from. Another thread on the folder can finish or cancel it. */
+  readonly failedCommit: FailedCommit | null;
 }
+
+export type FailedCommit = Pick<
+  CommitDialogDraft,
+  "message" | "excludedFiles" | "branch" | "featureCommit"
+>;
 
 const EMPTY_DRAFT: CommitDialogDraft = {
   open: false,
@@ -18,6 +25,7 @@ const EMPTY_DRAFT: CommitDialogDraft = {
   editingFiles: false,
   branch: undefined,
   featureCommit: null,
+  failedCommit: null,
 };
 
 /**
