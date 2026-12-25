@@ -1125,6 +1125,8 @@ it.effect("does not act on a removal that a folder outside the repository names"
     yield* fs.makeDirectory(forged, { recursive: true });
     yield* fs.writeFileString(path.join(forged, "gitdir"), path.join(worktreePath, ".git"));
     yield* fs.writeFileString(path.join(forged, "t3-removing"), aside);
+    // Git hides this file on Windows, which refuses to overwrite a hidden one.
+    yield* fs.remove(path.join(worktreePath, ".git"));
     yield* fs.writeFileString(path.join(worktreePath, ".git"), `gitdir: ${forged}\n`);
 
     yield* restore.restore(thread);

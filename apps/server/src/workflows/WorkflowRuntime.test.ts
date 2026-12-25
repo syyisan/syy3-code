@@ -91,6 +91,16 @@ const setup = Effect.fn("setup")(function* (
   return { fileSystem, at, directory, made, runtime: Layer.effectContext(made) };
 });
 
+/**
+ * A folder watch that reports what `changed` holds. It says when it is ready, as the real one does:
+ * Windows can drop the names of a busy parent folder's changes, and the runtime then opens the watch
+ * again and relies on that to rescan for an event the closed one took.
+ */
+const watchOf =
+  (changed: Queue.Dequeue<FileSystem.WatchEvent>): FileSystem.FileSystem["watch"] =>
+  (_, options) =>
+    Stream.fromQueue(changed).pipe(Stream.onStart(Effect.sync(() => options?.onReady?.())));
+
 it.effect(
   "every file in the folder defines workflows, and a saved file is verified before it runs",
   () =>
@@ -98,7 +108,7 @@ it.effect(
       const changed = yield* Queue.unbounded<FileSystem.WatchEvent>();
       const { fileSystem, at, runtime } = yield* setup((fileSystem) => ({
         ...fileSystem,
-        watch: () => Stream.fromQueue(changed),
+        watch: watchOf(changed),
       }));
       const writeOutside = (name: string, contents: string) =>
         fileSystem
@@ -696,7 +706,7 @@ it.effect("a change held back by a run goes in once that run ends, with no furth
     const changed = yield* Queue.unbounded<FileSystem.WatchEvent>();
     const { fileSystem, at, runtime } = yield* setup((fileSystem) => ({
       ...fileSystem,
-      watch: () => Stream.fromQueue(changed),
+      watch: watchOf(changed),
     }));
     yield* Effect.gen(function* () {
       const workflows = yield* Workflows.Workflows;
@@ -797,7 +807,7 @@ it.effect("with no engine up, a change still keeps a version a waiting run needs
       ),
     );
     const { fileSystem, at, runtime } = yield* setup(
-      (fileSystem) => ({ ...fileSystem, watch: () => Stream.fromQueue(changed) }),
+      (fileSystem) => ({ ...fileSystem, watch: watchOf(changed) }),
       undefined,
       undefined,
       store,
@@ -1159,10 +1169,11 @@ it.effect("loads a workflow edited on disk after the folder watch recovers", () 
       const before = (yield* definitions.read).revision;
       yield* Deferred.await(lost);
       yield* fileSystem.writeFileString(at("greet.ts"), greet("hello"));
-      yield* TestClock.adjust("2 minutes");
       yield* workflows.watch.pipe(
         Stream.filter((snapshot) => (snapshot.definition?.revision ?? 0) > before),
         Stream.runHead,
+        // The watch looks at the real folder between seconds, so one long step can pass it by.
+        Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
       );
       const loaded = (yield* definitions.read).files.find((file) => file.name === "greet.ts");
       assert.deepStrictEqual(loaded?.workflows, ["greet@1"]);
