@@ -1413,7 +1413,15 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           yield* Effect.promise(() => NodeFSP.utimes(top, twoDaysAgo, twoDaysAgo));
         }
 
-        yield* workspaceFileSystem.writeFile({ cwd, relativePath: "notes.md", contents: "one\n" });
+        const clock = yield* Clock.Clock;
+        // A clock ahead of the drive's does not make the new one look old.
+        const aheadOfDrive = {
+          ...clock,
+          currentTimeMillis: Effect.map(clock.currentTimeMillis, (time) => time + 172_800_000),
+        };
+        yield* workspaceFileSystem
+          .writeFile({ cwd, relativePath: "notes.md", contents: "one\n" })
+          .pipe(Effect.provideService(Clock.Clock, aheadOfDrive));
 
         const names = yield* Effect.promise(() => NodeFSP.readdir(cwd));
         expect(names.toSorted()).toEqual(
@@ -1424,6 +1432,13 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
             ".t3-save-notes.tmp",
             "notes.md",
           ].toSorted(),
+        );
+
+        const recent = path.join(cwd, `.t3-save-${uuid}4.tmp`);
+        yield* Effect.promise(() => NodeFSP.utimes(recent, twoDaysAgo, twoDaysAgo));
+        yield* workspaceFileSystem.writeFile({ cwd, relativePath: "notes.md", contents: "two\n" });
+        expect(yield* Effect.promise(() => NodeFSP.readdir(cwd))).not.toContain(
+          path.basename(recent),
         );
       }),
     );
