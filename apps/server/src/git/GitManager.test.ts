@@ -8949,6 +8949,61 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "leaves a worktree alone when its folder may be on another share",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(repoDir, ["branch", "feature/pr-away"]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "feature/pr-away"]);
+        const root = yield* makeTempDir("t3code-git-manager-");
+        const folder = NodePath.join(root, "worktrees", "repo");
+        const share = NodePath.join(root, "share");
+        yield* runGit(repoDir, [
+          "worktree",
+          "add",
+          NodePath.join(folder, "worktree"),
+          "feature/pr-away",
+        ]);
+        NodeFS.renameSync(folder, `${folder}-away`);
+        NodeFS.mkdirSync(share);
+        NodeFS.symlinkSync(`/${share}`, folder);
+        const { manager } = yield* makeManager({
+          serverSettings: { worktreesDirectory: NodePath.join(root, "worktrees") },
+          providerScenario: {
+            pullRequest: {
+              number: 91,
+              title: "Away worktree PR",
+              headSha: (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim(),
+              url: "https://github.com/pingdotgg/codething-mvp/pull/91",
+              baseRefName: "main",
+              headRefName: "feature/pr-away",
+              state: "open",
+              isCrossRepository: false,
+              headRepositoryNameWithOwner: "pingdotgg/codething-mvp",
+              headRepositoryOwnerLogin: "pingdotgg",
+            },
+            repositoryCloneUrls: {
+              "pingdotgg/codething-mvp": { url: remoteDir, sshUrl: remoteDir },
+            },
+          },
+        });
+        const failsOn = (platform: NodeJS.Platform) =>
+          preparePullRequestThread(manager, {
+            cwd: repoDir,
+            reference: "91",
+            mode: "worktree",
+          }).pipe(Effect.flip, Effect.provideService(HostProcess.Platform, platform));
+
+        // Whether the folder is gone is not looked up, so Git's own refusal stands.
+        expect((yield* failsOn("win32")).message).not.toContain("reconnect the drive");
+        expect((yield* failsOn("linux")).message).toContain("reconnect the drive");
+      }),
+  );
+
   it.effect.each(["adds", "removes"] as const)(
     "checks out the submodules of the head an existing PR branch moves onto (head %s one)",
     (headChange) =>

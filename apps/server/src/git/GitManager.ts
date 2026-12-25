@@ -97,7 +97,10 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
 import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
+import {
+  makeIsManagedWorktreePath,
+  makeWorktreeLeadsToForeignShare,
+} from "../worktreesDirectory.ts";
 import { GitManagerServiceError } from "@t3tools/contracts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isAliasOfUpstreamHead, isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
@@ -1146,6 +1149,7 @@ export const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => ({ worktreesDirectory: "", fastCheckout: false })),
   );
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+  const worktreeLeadsToShare = yield* makeWorktreeLeadsToForeignShare;
   // Staged files, an unfinished rebase or merge, a lock and submodule repositories live in the
   // worktree's Git folder and go with it, so anything but these entries counts as work.
   const holdsOnlyCleanCheckout = Effect.fn("GitManager.holdsOnlyCleanCheckout")(function* (
@@ -4821,6 +4825,7 @@ export const make = Effect.gen(function* () {
         const reservedPath = reported === "" ? "" : path.resolve(reported);
         if (
           reservedPath === "" ||
+          (yield* worktreeLeadsToShare(reservedPath, input.cwd)) ||
           (yield* fileSystem.exists(reservedPath).pipe(Effect.orElseSucceed(() => true)))
         ) {
           return false;
