@@ -19,7 +19,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
-import { removeRebuildableFolders, removeWorktreeContents } from "./worktreeContentsWorker.ts";
+import { removeWorktreeContents } from "./worktreeContentsWorker.ts";
 import { removeLinkedWorktree, worktreeIdentity } from "./worktreeRemoval.ts";
 
 const layerTest = GitVcsDriver.layer.pipe(
@@ -482,46 +482,5 @@ it.effect("puts a worktree back without following a link that took a folder's pl
     assert.equal(NodeFS.readFileSync(path.join(outside, "entry"), "utf8"), "outside");
     const aside = NodeFS.readdirSync(root).find((entry) => entry.includes(".removing-"))!;
     assert.equal(NodeFS.readFileSync(path.join(root, aside, "build/cache/built"), "utf8"), "older");
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it.effect("deletes installed packages without touching what their links lead to", () =>
-  Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const root = yield* fileSystem.realPath(
-      yield* fileSystem.makeTempDirectoryScoped({ prefix: "rebuildable-" }),
-    );
-    const outside = yield* fileSystem.realPath(
-      yield* fileSystem.makeTempDirectoryScoped({ prefix: "rebuildable-outside-" }),
-    );
-    yield* fileSystem.writeFileString(path.join(outside, "entry"), "outside");
-    const install = (folder: string) =>
-      Effect.gen(function* () {
-        const packages = path.join(root, folder);
-        yield* fileSystem.makeDirectory(path.join(packages, "dep"), { recursive: true });
-        yield* fileSystem.writeFileString(path.join(packages, "dep", "index.js"), "dep");
-        yield* Effect.sync(() => {
-          NodeFS.symlinkSync(outside, path.join(packages, "linked"), "junction");
-          NodeFS.symlinkSync(outside, path.join(packages, "dep", "linked"), "junction");
-        });
-        return packages;
-      });
-    const first = yield* install("node_modules");
-    const second = yield* install("app/node_modules");
-    const shared = path.join(root, "shared");
-    yield* Effect.sync(() => NodeFS.symlinkSync(outside, shared, "junction"));
-
-    // One became a link to somewhere else after it was measured, so none is deleted.
-    assert.throws(() => removeRebuildableFolders([first, second, shared]), /not a folder in this/);
-    for (const packages of [first, second])
-      assert.deepEqual(NodeFS.readdirSync(packages).sort(), ["dep", "linked"]);
-    assert.equal(NodeFS.readFileSync(path.join(first, "dep", "index.js"), "utf8"), "dep");
-    assert.deepEqual(NodeFS.readdirSync(outside), ["entry"]);
-
-    removeRebuildableFolders([first, second]);
-    assert.deepEqual(NodeFS.readdirSync(root).sort(), ["app", "shared"]);
-    assert.deepEqual(NodeFS.readdirSync(path.join(root, "app")), []);
-    assert.equal(NodeFS.readFileSync(path.join(outside, "entry"), "utf8"), "outside");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

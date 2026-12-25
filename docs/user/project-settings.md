@@ -283,16 +283,6 @@ to **Uncommitted changes**, which protects tracked edits and untracked files but
 files such as `.env` and build output. **Any local files** also protects ignored files other than
 `node_modules`. **Edited tracked files** protects only tracked edits and allows untracked and
 ignored files to be deleted. Branches and thread history stay; starting another turn recreates the checkout.
-
-When a worktree is due but stays for its local changes, cleanup still deletes what can be
-reinstalled or rebuilt: Git-ignored `node_modules` folders, and Git-ignored folders that the tool
-that made them tagged as a cache with `CACHEDIR.TAG`, such as Cargo's `target`. Every other file
-stays, including `.env`. With **Any local files**, only `node_modules` goes. An ignore rule must
-name the folder itself: a rule for its contents, such as `node_modules/*`, does not count. Folders
-that contain a Git repository or a mounted folder stay, and so do installs that would free under
-50 MB, such as pnpm packages that share disk space with the pnpm store. The thread shows a notice.
-Your setup script does not run again, so reinstall before you continue.
-
 Merge cleanup requires a merged pull request whose commits are included in the remote default
 branch. A squash or rebase merge on GitHub also counts when the pull request targeted the default
 branch and the worktree is still at the pull request's last commit.

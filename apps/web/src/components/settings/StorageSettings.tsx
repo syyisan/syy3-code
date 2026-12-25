@@ -386,8 +386,7 @@ function CleanupResults({
             }
             control={
               (entry.outcome === "removed" ||
-                (entry.outcome === "kept" &&
-                  (entry.bytes !== null || entry.bytesFreed !== undefined))) && (
+                (entry.outcome === "kept" && entry.bytes !== null)) && (
                 <span className="text-xs text-muted-foreground">
                   {[
                     entry.kind !== "worktree" && entry.files !== null
@@ -397,9 +396,6 @@ function CleanupResults({
                         })
                       : null,
                     entry.bytes !== null ? formatBytes(entry.bytes) : null,
-                    entry.bytesFreed !== undefined
-                      ? gt("{size} freed", { size: formatBytes(entry.bytesFreed) })
-                      : null,
                   ]
                     .filter(Boolean)
                     .join(" · ")}
@@ -863,15 +859,11 @@ export function WorktreeCleanupSection() {
                   managedPaths={lockablePath("worktreeKeepWhen")}
                   description={
                     settings.worktreeKeepWhen === "any-local-files"
-                      ? gt(
-                          "Includes ignored files, except node_modules. Kept worktrees lose only node_modules.",
-                        )
+                      ? gt("Includes ignored files, except node_modules.")
                       : settings.worktreeKeepWhen === "tracked-changes"
-                        ? gt(
-                            "Deletes untracked and ignored files, including .env. Kept worktrees lose only installed packages and build caches.",
-                          )
+                        ? gt("Deletes untracked and ignored files, including .env.")
                         : gt(
-                            "Keeps edits and untracked files. Deletes ignored files, including .env. Kept worktrees lose only installed packages and build caches.",
+                            "Keeps edits and untracked files. Deletes ignored files, including .env.",
                           )
                   }
                   serverScoped={!isProjectScope}
