@@ -839,8 +839,9 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           const imports = yield* ThreadImportService.ThreadImportService;
           const handoffs = yield* HandoffImport.HandoffImport;
           const uploadOwner = McpInvocationContext.pendingUploadOwner(scope);
+          const fenced = linkOrigin !== undefined && linkOriginIsFenced(linkOrigin);
           const { projectId, workspace: scratch } = yield* handoffs
-            .destination(input, uploadOwner)
+            .destination(input, { uploadOwner, fenced })
             .pipe(
               Effect.catch((error) =>
                 imports
@@ -907,7 +908,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             modelSelection: input.modelSelection,
             supportedRuntimeModes: provider?.supportedRuntimeModes,
           });
-          const fenced = linkOrigin !== undefined && linkOriginIsFenced(linkOrigin);
           const bundle = input.bundle;
           const workspace =
             refusedBranches !== undefined

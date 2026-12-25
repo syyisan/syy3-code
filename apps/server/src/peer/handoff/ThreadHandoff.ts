@@ -47,6 +47,7 @@ import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityRes
 import { forkParked } from "../../serverActivation.ts";
 import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import { projectFolders } from "../../workspace/WorkspaceFolders.ts";
+import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
 import * as HandoffGit from "./HandoffGit.ts";
@@ -169,7 +170,11 @@ const staysBehind = (extra: HandoffGit.HandoffExtra): HandoffGit.HandoffExtra =>
 // What an older peer answers a bundle with Git LFS pointers.
 const LFS_TOO_NEW = "Thread moves do not support repositories with Git LFS files.";
 
-/** How often one move sends its No project folder again, so a peer that keeps losing it ends that. */
+/**
+ * How often one move sends its No project folder again. After that the move stays "departing" and
+ * its retries only ask about the last upload: an earlier import may still land there, so only the
+ * user can end the wait, with "Keep it here".
+ */
 const MAX_SCRATCH_REPLACEMENTS = 3;
 
 // Older peers returned invalid_request for conflicts that prove the thread already landed.
@@ -240,6 +245,7 @@ const make = Effect.gen(function* () {
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
   const git = yield* HandoffGit.HandoffGit;
+  const processes = yield* VcsProcess.VcsProcess;
   const taskFolders = yield* TaskFolders.TaskFolders;
   const httpClient = yield* HttpClient.HttpClient;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -743,6 +749,7 @@ const make = Effect.gen(function* () {
         ).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
+          Effect.provideService(VcsProcess.VcsProcess, processes),
         );
         return yield* upload(scope, handoff.environmentId, archive);
       });

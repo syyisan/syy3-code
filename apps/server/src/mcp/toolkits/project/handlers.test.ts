@@ -1750,6 +1750,7 @@ it.effect.each([
         ),
       );
       const imported: Array<unknown> = [];
+      const fenced: Array<boolean> = [];
       yield* toolkit
         .handle("t3_thread_import", {
           source: {
@@ -1783,11 +1784,17 @@ it.effect.each([
                   });
                 },
               }),
-              Layer.mock(HandoffImport.HandoffImport)({ destination: toNamedProject }),
+              Layer.mock(HandoffImport.HandoffImport)({
+                destination: (input, sender) => {
+                  fenced.push(sender.fenced);
+                  return toNamedProject(input, sender);
+                },
+              }),
             ),
           ),
         );
       expect(imported).toEqual([kept]);
+      expect(fenced).toEqual([ceiling !== "full-access"]);
     }),
 );
 

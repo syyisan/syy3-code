@@ -1,15 +1,21 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { VcsProcessSpawnError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Tar from "tar";
 
+import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import { MAX_HANDOFF_BUNDLE_BYTES } from "./HandoffGit.ts";
 import * as HandoffScratch from "./HandoffScratch.ts";
+
+const trusted = { fenced: false };
+const layer = VcsProcess.layer.pipe(Layer.provideMerge(NodeServices.layer));
 
 const makeRoot = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -54,12 +60,12 @@ const craft = (entries: ReadonlyArray<Crafted>, start: Crafted = { path: "./" })
   return Buffer.concat([...blocks, Buffer.alloc(1024)]);
 };
 
-const unpackCrafted = Effect.fnUntraced(function* (archive: Uint8Array) {
+const unpackCrafted = Effect.fnUntraced(function* (archive: Uint8Array, options = trusted) {
   const { fs, path, root, landing } = yield* makeRoot;
   const file = path.join(root, "upload.tar");
   yield* fs.writeFile(file, archive);
   const before = (yield* fs.readDirectory(root, { recursive: true })).toSorted();
-  const result = yield* Effect.result(HandoffScratch.unpack(file, landing));
+  const result = yield* Effect.result(HandoffScratch.unpack(file, landing, options));
   const after = (yield* fs.readDirectory(root, { recursive: true })).toSorted();
   return { result, wrote: after.filter((name) => !before.includes(name)) };
 });
@@ -84,7 +90,7 @@ describe("HandoffScratch", () => {
       yield* fs.makeDirectory(path.join(folder, "node_modules", "x"), { recursive: true });
 
       const packed = yield* HandoffScratch.pack(scratch, folder, root);
-      yield* HandoffScratch.unpack(packed.bundlePath, landing);
+      yield* HandoffScratch.unpack(packed.bundlePath, landing, trusted);
       expect((yield* fs.readDirectory(landing, { recursive: true })).toSorted()).toEqual(
         [
           ".gitignore",
@@ -108,16 +114,16 @@ describe("HandoffScratch", () => {
       // The source keeps everything.
       expect(yield* fs.readFileString(path.join(folder, ".env"))).toBe(".env");
       expect(yield* fs.exists(path.join(folder, "a", "local.txt"))).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
   it.live("an empty folder moves", () =>
     Effect.gen(function* () {
       const { fs, scratch, folder, landing, root } = yield* makeRoot;
       const packed = yield* HandoffScratch.pack(scratch, folder, root);
-      yield* HandoffScratch.unpack(packed.bundlePath, landing);
+      yield* HandoffScratch.unpack(packed.bundlePath, landing, trusted);
       expect(yield* fs.readDirectory(landing)).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
   const link = { path: "link", type: "SymbolicLink" } as const;
@@ -172,7 +178,7 @@ describe("HandoffScratch", () => {
         failure: { message: "The No project folder could not be unpacked safely." },
       });
       expect(wrote).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
   it.live("an archive over the size or entry limit is refused and writes nothing", () =>
@@ -187,7 +193,7 @@ describe("HandoffScratch", () => {
         expect(result._tag).toBe("Failure");
         expect(wrote).toEqual([]);
       }
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
   it.live.each(["CON", "nul.txt", "a/", "end.", "end ", "what?.md", "GIT~1", "com1.log"])(
@@ -209,7 +215,7 @@ describe("HandoffScratch", () => {
           Effect.provideService(HostProcess.Platform, "linux"),
         );
         expect(kept.result._tag).toBe("Success");
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
   it.live.each([
@@ -234,7 +240,7 @@ describe("HandoffScratch", () => {
       expect(result).toMatchObject({
         failure: { message: expect.stringContaining("differ only by case") },
       });
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
   it.live("a full disk says so", () =>
@@ -243,7 +249,7 @@ describe("HandoffScratch", () => {
       const { root, landing, path } = yield* makeRoot;
       const file = path.join(root, "upload.tar");
       yield* fs.writeFile(file, craft([{ path: "a", body: "x" }]));
-      const failure = yield* HandoffScratch.unpack(file, landing).pipe(
+      const failure = yield* HandoffScratch.unpack(file, landing, trusted).pipe(
         Effect.provideService(FileSystem.FileSystem, {
           ...fs,
           writeFile: (target) =>
@@ -260,7 +266,7 @@ describe("HandoffScratch", () => {
         Effect.flip,
       );
       expect(failure.message).toContain("enough free space");
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
   it.live("packs only a thread's own folder, without links or Git repositories", () =>
@@ -293,7 +299,7 @@ describe("HandoffScratch", () => {
       yield* fs.remove(item);
       yield* fs.makeDirectory(path.join(folder, "clone", ".git"), { recursive: true });
       yield* refuses(folder, "exclude Git repositories");
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
   it.live("packs nothing over the size or entry limit", () =>
@@ -315,6 +321,174 @@ describe("HandoffScratch", () => {
       );
       expect(yield* refusal).toContain("50 MiB or 10,000 entries");
       expect(yield* fs.exists(path.join(root, "scratch.tar"))).toBe(false);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.live.each([
+    ".claude/settings.json",
+    ".CLAUDE/Settings.json",
+    "a/b/.claude/skills/x/SKILL.md",
+    ".agent\u017f/skills.json",
+    ".cl\u200daude/settings.json",
+    ".claude-plugin/plugin.json",
+    ".codex/config.toml",
+    ".cursor/mcp.json",
+    ".gemini/settings.json",
+    ".grok/config.toml",
+    ".kiro/agents/x.json",
+    ".fx/mcp.json",
+    ".omp/config.yml",
+    ".opencode/plugin/x.ts",
+    ".pi/extensions/x.ts",
+    ".mcp.json",
+    ".vscode/mcp.json",
+    "a/opencode.jsonc",
+  ])("work from a link below full access cannot bring %s", (file) =>
+    Effect.gen(function* () {
+      const segments = file.split("/");
+      const archive = craft([
+        { path: "notes.md", body: "x" },
+        ...segments.slice(1).map((_, index) => ({
+          path: `${segments.slice(0, index + 1).join("/")}/`,
+        })),
+        { path: file, body: "x" },
+      ]);
+      const { result, wrote } = yield* unpackCrafted(archive, { fenced: true });
+      expect(result).toMatchObject({
+        failure: { code: "invalid_request", message: expect.stringContaining("full access") },
+      });
+      expect(wrote).toEqual([]);
+      expect((yield* unpackCrafted(archive)).result._tag).toBe("Success");
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.live.each([
+    ["HEAD", "config", "objects/", "refs/"],
+    ["a/", "a/head", "a/config", "a/Objects/", "a/refs/"],
+    ["HEAD", "commondir", "b/", "b/config"],
+  ])("work from a link below full access cannot bring a bare repository", (names) =>
+    Effect.gen(function* () {
+      const archive = craft(names.map((path) => ({ path })));
+      const { result, wrote } = yield* unpackCrafted(archive, { fenced: true });
+      expect(result).toMatchObject({
+        failure: { message: expect.stringContaining("Git repository") },
+      });
+      expect(wrote).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.live("work from a link below full access brings ordinary files", () =>
+    Effect.gen(function* () {
+      const archive = craft([
+        { path: "AGENTS.md", body: "x" },
+        { path: ".gitignore", body: "x" },
+        { path: ".cursorignore", body: "x" },
+        { path: "claude/" },
+        { path: "claude/settings.json", body: "{}" },
+        { path: "HEAD", body: "x" },
+      ]);
+      expect((yield* unpackCrafted(archive, { fenced: true })).result._tag).toBe("Success");
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.live("extended headers have their own limits", () =>
+    Effect.gen(function* () {
+      const comment = (size: number): Crafted => ({
+        path: "PaxHeader",
+        type: "ExtendedHeader",
+        body: `${size} comment=`.padEnd(size - 1, "x") + "\n",
+      });
+      const small = craft([comment(1_000), { path: "a", body: "x" }]);
+      expect((yield* unpackCrafted(small)).result._tag).toBe("Success");
+      const many = Array.from({ length: 200 }, () => comment(60_000));
+      for (const headers of [[comment(500_000)], many]) {
+        const { result, wrote } = yield* unpackCrafted(
+          craft([...headers, { path: "a", body: "x" }]),
+        );
+        expect(result._tag).toBe("Failure");
+        expect(wrote).toEqual([]);
+      }
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.live("unpacks one archive at a time", () =>
+    Effect.gen(function* () {
+      const { fs, path, root } = yield* makeRoot;
+      const file = path.join(root, "upload.tar");
+      yield* fs.writeFile(file, craft([{ path: "a", body: "x" }]));
+      let active = 0;
+      let most = 0;
+      const watched = FileSystem.make({
+        ...fs,
+        readFile: (name) =>
+          Effect.gen(function* () {
+            most = Math.max(most, ++active);
+            for (let turn = 0; turn < 20; turn++) yield* Effect.yieldNow;
+            return yield* fs.readFile(name);
+          }).pipe(Effect.ensuring(Effect.sync(() => active--))),
+      });
+      const landings = ["one", "two", "three"].map((name) => path.join(root, name));
+      yield* Effect.forEach(
+        landings,
+        (landing) =>
+          fs
+            .makeDirectory(landing)
+            .pipe(Effect.andThen(HandoffScratch.unpack(file, landing, trusted))),
+        { concurrency: "unbounded", discard: true },
+      ).pipe(Effect.provideService(FileSystem.FileSystem, watched));
+      expect(most).toBe(1);
+      for (const landing of landings) expect(yield* fs.readDirectory(landing)).toEqual(["a"]);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.live("leaves out environment files in any case, and what Git ignores", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, scratch, folder, landing } = yield* makeRoot;
+      const write = (name: string, text = "x") =>
+        fs
+          .makeDirectory(path.dirname(path.join(folder, name)), { recursive: true })
+          .pipe(Effect.andThen(fs.writeFileString(path.join(folder, name), text)));
+      yield* write(".gitignore", "a**/secret.txt\n/build/\n*.key\n");
+      yield* write("sub/.gitignore", "!public.key\nlocal\n");
+      const left = [".ENV", ".Env.Local", "sub/.eNv", "Node_Modules/x.js"];
+      const ignored = ["ab/secret.txt", "build/x", "own.key", "sub/local", "sub/deep/local/x"];
+      const kept = ["sub/build/x", "sub/public.key", ":(top)x".replaceAll(":", "_"), "*.txt"];
+      for (const name of [...left, ...ignored, ...kept]) yield* write(name);
+      const packed = yield* HandoffScratch.pack(scratch, folder, root);
+      yield* HandoffScratch.unpack(packed.bundlePath, landing, trusted);
+      const landed = yield* fs.readDirectory(landing, { recursive: true });
+      for (const name of [...left, ...ignored]) expect(landed).not.toContain(name);
+      for (const name of kept) expect(landed).toContain(name);
+      expect(yield* fs.exists(path.join(folder, ".git"))).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.live("a folder whose ignore rules Git cannot read does not move", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, scratch, folder } = yield* makeRoot;
+      yield* fs.writeFileString(path.join(folder, "notes.md"), "x");
+      const noGit = Layer.mock(VcsProcess.VcsProcess)({
+        run: () => Effect.die("no Git"),
+      });
+      // Nothing to ask Git without a .gitignore.
+      yield* HandoffScratch.pack(scratch, folder, root).pipe(Effect.provide(noGit));
+      yield* fs.writeFileString(path.join(folder, ".gitignore"), "*.key\n");
+      const failing = Layer.mock(VcsProcess.VcsProcess)({
+        run: (input) =>
+          Effect.fail(
+            new VcsProcessSpawnError({
+              operation: input.operation,
+              command: input.command,
+              cwd: input.cwd,
+              cause: new Error("ENOENT"),
+            }),
+          ),
+      });
+      const error = yield* HandoffScratch.pack(scratch, folder, root).pipe(
+        Effect.provide(failing),
+        Effect.flip,
+      );
+      expect(error.message).toContain(".gitignore");
+    }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 });

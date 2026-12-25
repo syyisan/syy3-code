@@ -19,6 +19,7 @@ import * as ServerConfig from "../../config.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 import * as HandoffImport from "./HandoffImport.ts";
 import * as HandoffScratch from "./HandoffScratch.ts";
@@ -28,6 +29,7 @@ const layer = Layer.merge(HandoffImport.layer, PendingUploadOwners.layer).pipe(
   Layer.provide(Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({})),
   Layer.provide(ServerSettings.layerTest()),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-handoff-import-" })),
+  Layer.provideMerge(VcsProcess.layer),
   Layer.provideMerge(NodeServices.layer),
 );
 
@@ -57,6 +59,7 @@ it.effect("checks bundle ownership before looking up the upload", () =>
   }).pipe(Effect.provide(layer)),
 );
 
+const sender = { uploadOwner: "client:sender", fenced: false };
 const scratchMove: OrchestratorMcpThreadImportInput = {
   source: {
     environmentId: EnvironmentId.make("elsewhere"),
@@ -105,7 +108,7 @@ it.effect(
           ),
       });
       const { projectId, workspace } = yield* handoffs
-        .destination({ ...scratchMove, scratch: attachmentId }, "client:sender")
+        .destination({ ...scratchMove, scratch: attachmentId }, sender)
         .pipe(Effect.provide(layerFolders));
       expect(projectId).toBe("scratch");
 
@@ -137,7 +140,7 @@ it.effect(
     Effect.gen(function* () {
       const handoffs = yield* HandoffImport.HandoffImport;
       const refused = (input: Partial<OrchestratorMcpThreadImportInput>) =>
-        handoffs.destination({ ...scratchMove, ...input }, "client:sender").pipe(
+        handoffs.destination({ ...scratchMove, ...input }, sender).pipe(
           Effect.flip,
           Effect.map((error) => error.message),
         );
@@ -158,4 +161,55 @@ it.effect(
         ),
       ),
     ),
+);
+
+it.effect("a refused No project move does not name folders of this machine", () =>
+  Effect.gen(function* () {
+    const handoffs = yield* HandoffImport.HandoffImport;
+    const owners = yield* PendingUploadOwners.PendingUploadOwners;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+    const attachmentId = createPendingAttachmentId("tar");
+    yield* fs.makeDirectory(attachmentsDir, { recursive: true });
+    yield* fs.writeFileString(path.join(attachmentsDir, `${attachmentId}.tar`), "x");
+    yield* owners.record(attachmentId, sender.uploadOwner);
+    const input = { ...scratchMove, scratch: attachmentId };
+    const unavailable = yield* handoffs.destination(input, sender).pipe(
+      Effect.provide(
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/unused",
+          ensureScratchProject: Effect.fail(
+            new ManagedProjectFolders.ScratchUnavailableError({
+              baseDir: "/home/someone/state",
+              repositoryRoot: "/home/someone",
+            }),
+          ),
+        }),
+      ),
+      Effect.flip,
+    );
+    expect(unavailable.code).toBe("invalid_request");
+    expect(unavailable.message).toContain("No project");
+    expect(unavailable.message).not.toContain("/home");
+
+    const { workspace } = yield* handoffs.destination(input, sender).pipe(
+      Effect.provide(
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/unused",
+          ensureScratchProject: Effect.succeed({ projectId: ProjectId.make("scratch") }),
+          folderForThread: () =>
+            Effect.fail(
+              new ManagedProjectFolders.ScratchFolderError({
+                folder: "/home/someone/state/scratch/moved",
+                cause: new Error("EACCES /home/someone"),
+              }),
+            ),
+        }),
+      ),
+    );
+    const failed = yield* workspace!(ThreadId.make("thread:import:1")).pipe(Effect.flip);
+    expect(failed.message).toContain("No project");
+    expect(failed.message).not.toContain("/home");
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );

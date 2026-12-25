@@ -1552,7 +1552,8 @@ it.live("a box that keeps losing the folder is not sent it without end", () =>
       yield* Effect.flip(move);
       for (let retry = 0; retry < 5; retry++) yield* a.handoff.settle(threadId);
       expect(yield* Ref.get(sent)).toBe(4);
-      expect((yield* handoffState)?.state).toBe("departing");
+      // With `confirmingImport` the banner says so and offers "Keep it here".
+      expect(yield* handoffState).toMatchObject({ state: "departing", confirmingImport: true });
       expect((yield* b.orchestrator.getShellSnapshot()).threads).toEqual([]);
       yield* a.handoff.cancel({ threadId });
       yield* expectStillHere;

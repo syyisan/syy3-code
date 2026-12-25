@@ -57,7 +57,11 @@ export class HandoffImport extends Context.Service<
      */
     readonly destination: (
       input: OrchestratorMcpThreadImportInput,
-      uploadOwner: string,
+      sender: {
+        readonly uploadOwner: string;
+        /** Whether the move came over a link below full access. */
+        readonly fenced: boolean;
+      },
     ) => Effect.Effect<
       {
         readonly projectId: ProjectId;
@@ -153,7 +157,7 @@ const make = Effect.gen(function* () {
 
   const destination: HandoffImport["Service"]["destination"] = Effect.fn(
     "HandoffImport.destination",
-  )(function* (input, uploadOwner) {
+  )(function* (input, { uploadOwner, fenced }) {
     const refused = (message: string) =>
       new OrchestratorMcpFailure({ code: "invalid_request", message });
     const { scratch } = input;
@@ -174,9 +178,16 @@ const make = Effect.gen(function* () {
       );
     }
     const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
-    const { projectId } = yield* folders.ensureScratchProject.pipe(
-      Effect.mapError((error) => refused(error.message)),
-    );
+    // The errors name this machine's folders, which are not the sender's to know.
+    const unavailable = (cause: Error) =>
+      Effect.logWarning("handoff.scratch-unavailable", { cause }).pipe(
+        Effect.andThen(
+          refused(
+            "The other machine cannot make a No project folder right now. Start a No project thread there to see why, then move this thread again.",
+          ),
+        ),
+      );
+    const { projectId } = yield* folders.ensureScratchProject.pipe(Effect.catch(unavailable));
     const workspace = Effect.fn("HandoffImport.applyScratch")(function* (threadId: ThreadId) {
       const { bundlePath, cleanupPendingUpload } = yield* pendingUpload(scratch, uploadOwner).pipe(
         // Owners are forgotten on restart, so the sender starts over with a new upload.
@@ -191,14 +202,14 @@ const make = Effect.gen(function* () {
       return yield* Effect.gen(function* () {
         const claimed = yield* folders
           .folderForThread({ projectId, threadId, text: input.title })
-          .pipe(Effect.mapError((error) => refused(error.message)));
+          .pipe(Effect.catch(unavailable));
         if (Option.isNone(claimed)) return yield* refused("Could not create a No project folder.");
         const folder = claimed.value;
         const undo = fileSystem.remove(folder, { recursive: true }).pipe(
           Effect.as(null),
           Effect.orElseSucceed(() => folder),
         );
-        yield* HandoffScratch.unpack(bundlePath, folder).pipe(
+        yield* HandoffScratch.unpack(bundlePath, folder, { fenced }).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
           Effect.onError(() => undo),
