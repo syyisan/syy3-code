@@ -6,6 +6,7 @@ import * as Predicate from "effect/Predicate";
 import type { ProviderReplayTranscript } from "@t3tools/contracts";
 import { materializeReplayTranscriptWorkspace } from "@t3tools/provider-testing/replayTranscript";
 import { CodexOrchestratorReplayHarness } from "../Adapters/CodexAdapterV2.testkit.ts";
+import { projectionFor } from "./fixtures/shared.ts";
 import {
   findReplayFixture,
   itRunsReplayFixtures,
@@ -49,6 +50,55 @@ describe("Codex replay fixtures", () => {
               input.fixtureName,
             ),
           }),
+    }),
+  );
+
+  it.effect("keeps the streamed answer interrupted by a steer beside the new reply", () =>
+    Effect.gen(function* () {
+      const fixture = findReplayFixture("message_steering")!;
+      const driver = fixture.providers.find((provider) => provider.driver === "codex")!;
+      const result = yield* runReplayFixture({
+        fixtureName: fixture.name,
+        buildInput: fixture.buildInput,
+        driver,
+        harness: CodexOrchestratorReplayHarness,
+        materializeWorkspace: (transcript, workspace) =>
+          Effect.succeed(materializeReplayTranscriptWorkspace(transcript, workspace)),
+        // When the steer lands during the first answer, Codex omits its item/completed.
+        transformTranscript: (transcript) => ({
+          ...transcript,
+          entries: transcript.entries.filter(
+            (entry) =>
+              entry.type !== "emit_inbound" ||
+              entry.label !== "item/completed" ||
+              !Predicate.isObject(entry.frame) ||
+              !Predicate.isObject(entry.frame.params) ||
+              !Predicate.isObject(entry.frame.params.item) ||
+              entry.frame.params.item.text !== "steering fixture initial response",
+          ),
+        }),
+      });
+      const projection = projectionFor(result, fixture.name);
+      assert.deepEqual(
+        projection.visibleTurnItems.flatMap(({ item }) =>
+          item.type === "assistant_message"
+            ? [[item.text, item.phase, item.status, item.streaming]]
+            : item.type === "user_message"
+              ? [[item.type]]
+              : [],
+        ),
+        [
+          // The recorded steer was sent before the first answer began.
+          ["user_message"],
+          ["user_message"],
+          ["steering fixture initial response", "final_answer", "interrupted", false],
+          ["steering fixture observed", "final_answer", "completed", false],
+        ],
+      );
+      assert.deepEqual(
+        projection.messages.filter((message) => message.role === "assistant").map((m) => m.text),
+        ["steering fixture initial response", "steering fixture observed"],
+      );
     }),
   );
 
