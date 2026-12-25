@@ -12,6 +12,9 @@ const PARAGRAPH_INTERRUPTION_PATTERN =
 const FOOTNOTE_DEFINITION_PATTERN = /^\[\^(?:\\[\\[\]]|\\(?![\\[\]])|[^ \t\r\n\\[\]]){1,999}\]: */;
 const TABLE_DELIMITER_PATTERN = /^\|? *:?-+:? *(?:\| *:?-+:? *)*\|? *$/;
 
+// Each level reads the rest of its line again, so what is nested deeper is read as text.
+const MAX_CONTAINERS = 100;
+
 const BLOCKQUOTE = 0;
 // A recovered list block continues within the original code block's four-column prefix.
 const RECOVERED_LIST_CODE = -4;
@@ -220,7 +223,8 @@ export function visitMarkdownLines(
         visit(line, start, true);
         break;
       }
-      if (content[0] === ">") {
+      const nests = containers.length < MAX_CONTAINERS;
+      if (nests && first === ">") {
         containers.push(BLOCKQUOTE);
         position = blockquoteContentStart(source, position + indent);
         paragraph = false;
@@ -228,6 +232,7 @@ export function visitMarkdownLines(
         continue;
       }
       if (
+        nests &&
         (first === "-" || first === "*" || first === "_") &&
         THEMATIC_BREAK_PATTERN.test(content)
       ) {
@@ -236,7 +241,8 @@ export function visitMarkdownLines(
         paragraph = false;
         break;
       }
-      const footnote = content.startsWith("[^") ? FOOTNOTE_DEFINITION_PATTERN.exec(content) : null;
+      const footnote =
+        nests && content.startsWith("[^") ? FOOTNOTE_DEFINITION_PATTERN.exec(content) : null;
       if (footnote) {
         containers.push(4);
         position += indent + footnote[0].length;
@@ -245,10 +251,11 @@ export function visitMarkdownLines(
         continue;
       }
       const item =
-        first === "-" ||
-        first === "+" ||
-        first === "*" ||
-        (first !== undefined && first >= "0" && first <= "9")
+        nests &&
+        (first === "-" ||
+          first === "+" ||
+          first === "*" ||
+          (first !== undefined && first >= "0" && first <= "9"))
           ? LIST_MARKER_PATTERN.exec(content)
           : null;
       const emptyItem = item?.[0].length === content.length;
