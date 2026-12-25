@@ -1929,7 +1929,7 @@ it.live("a move of a repository without a shared remote offers every project the
       yield* linkTo(a.links, b, "full-access");
       yield* seedThread(a, laptopRepo);
 
-      expect(yield* a.handoff.options(threadId)).toMatchObject([
+      expect((yield* a.handoff.options(threadId)).options).toMatchObject([
         {
           environmentId: box.environmentId,
           projectId: null,
