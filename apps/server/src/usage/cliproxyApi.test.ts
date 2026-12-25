@@ -431,7 +431,7 @@ describe("CLIProxyAPI built-in management API", () => {
       expect(result[0]?.usageLimits.unavailable).toEqual({
         reason: "probeFailed",
         message:
-          "The provider is rate-limiting usage checks for this account. T3 Code retries on the next refresh.",
+          "The provider is rate-limiting usage checks for this account. syy3code retries on the next refresh.",
       });
       const error = yield* api.consume(config, "first.json", "credit").pipe(Effect.flip);
       expect(error.detail).toBe(

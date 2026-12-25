@@ -1,3 +1,4 @@
+import { APP_NAME } from "@t3tools/shared/appIdentity";
 import {
   ProviderDriverKind,
   UsageLimitSourceError,
@@ -393,7 +394,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
         account,
         provider.header(account, platform, architecture),
         url,
-        "The provider is rate-limiting usage checks for this account. T3 Code retries on the next refresh.",
+        `The provider is rate-limiting usage checks for this account. ${APP_NAME} retries on the next refresh.`,
         data,
       );
     const reading = yield* provider.read({ account, call, checkedAt }).pipe(
