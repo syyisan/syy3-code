@@ -276,7 +276,11 @@ const connect = Effect.fn("socketAckWindow.connect")(function* (options: {
     },
     [ORCHESTRATION_V2_WS_METHODS.getThreadTranscript]: () =>
       streamThreadTranscript(TRANSCRIPT).pipe(
-        Stream.tap(() => Effect.sync(() => void (stats.transcriptParts += 1))),
+        // Unlike `tap`, this keeps the chunks, which are the messages on the wire.
+        Stream.mapArray((parts) => {
+          stats.transcriptParts += parts.length;
+          return parts;
+        }),
       ),
     [WS_METHODS.subscribeTerminalMetadata]: () =>
       numbered("metadata", (index) => ({
