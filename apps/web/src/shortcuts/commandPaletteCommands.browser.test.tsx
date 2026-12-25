@@ -72,8 +72,9 @@ describe("command palette shortcuts", () => {
     expect(useCommandPaletteStore.getState().open).toBe(true);
   });
 
-  it("keep a child search open on a composing Escape", async () => {
+  it("ignore composing keydowns, keeping a child search open", async () => {
     setup();
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
     await using screen = await render(
       <>
         <MountedPalette />
@@ -92,6 +93,8 @@ describe("command palette shortcuts", () => {
     for (const composition of [
       { key: "Escape", isComposing: true, keyCode: 27 },
       { key: "Escape", isComposing: false, keyCode: 229 },
+      { key: "k", ctrlKey: true, isComposing: true, keyCode: 75 },
+      { key: "k", ctrlKey: true, isComposing: false, keyCode: 229 },
     ]) {
       const event = new KeyboardEvent("keydown", {
         ...composition,
@@ -105,14 +108,17 @@ describe("command palette shortcuts", () => {
       await expect.element(input).toHaveFocus();
     }
 
-    const escape = new KeyboardEvent("keydown", {
-      key: "Escape",
-      keyCode: 27,
-      bubbles: true,
-      cancelable: true,
-    });
-    input.element().dispatchEvent(escape);
-    expect(escape.defaultPrevented).toBe(true);
+    // The first real chord after the commit works, even while the committed text is still there.
+    input.element().dispatchEvent(new CompositionEvent("compositionend", { data: "にほん" }));
+    for (const committed of [
+      { key: "Escape", keyCode: 27 },
+      { key: "k", ctrlKey: true, keyCode: 75 },
+    ]) {
+      const event = new KeyboardEvent("keydown", { ...committed, bubbles: true, cancelable: true });
+      input.element().dispatchEvent(event);
+      expect(event.defaultPrevented, JSON.stringify(committed)).toBe(true);
+    }
+    expect(useCommandPaletteStore.getState().open).toBe(false);
   });
 
   it("keeps a child search open on a repeated Escape", async () => {
