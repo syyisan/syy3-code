@@ -2770,6 +2770,9 @@ it.effect.each(["failed", "unauthenticated"] as const)(
           }),
         ],
       });
+      const refreshed = yield* Stream.runHead(service.subscribeRefreshes).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
       const error = yield* Effect.flip(
         service.submitReview({
           projectId: "p1" as ProjectId,
@@ -2781,6 +2784,9 @@ it.effect.each(["failed", "unauthenticated"] as const)(
         }),
       );
       expect(error).toMatchObject({ _tag: "PullRequestOperationError", postedReview });
+      // The posted parts are on the host, so other readers have to read again.
+      yield* Effect.yieldNow;
+      assert.isDefined(refreshed.pollUnsafe());
     }),
 );
 
