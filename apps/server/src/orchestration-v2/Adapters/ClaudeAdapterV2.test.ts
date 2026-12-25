@@ -8848,15 +8848,42 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       readOnly: false,
     },
     {
-      case: "rules for other tools and other listed servers",
+      case: "rules that name another listed server",
       rules: [
-        { behavior: "ask", rule: "mcp__atlassian__createJiraIssue" },
-        { behavior: "deny", rule: "mcp__probe_server__delete_*" },
-        { behavior: "deny", rule: "mcp__*__read_file" },
-        { behavior: "deny", rule: "mcp__grafana__*" },
+        { behavior: "deny", rule: "mcp__grafana" },
+        { behavior: "deny", rule: "mcp__Grafana__*" },
+        { behavior: "ask", rule: "mcp__grafana__refresh_weather" },
       ],
       called: true,
       readOnly: true,
+    },
+    // Each of these may cover the tool, or name a server alias T3 can't list.
+    ...[
+      { rule: "mcp__atlassian__createJiraIssue" },
+      { rule: "mcp__probe_server__delete_*" },
+      { rule: "mcp__*__read_file" },
+      { rule: "mcp__graf*" },
+      { rule: "mcp__grafana_cloud" },
+      { rule: "mcp__alias-0123abcd__refresh_weather" },
+      { rule: "mcp__finance__prod__refresh", server: "finance__prod", tool: "refresh__weather" },
+      { rule: "mcp__grafana__refresh", server: "grafana:refresh" },
+      { rule: "mcp__grafana", server: "plugin:grafana:api" },
+      { rule: "mcp__plugin_my__org_server", server: "plugin:my__org:Server" },
+      { rule: "mcp__plugin_*_server", server: "plugin:probe:Server" },
+      { rule: "mcp__gw*__refresh", tool: "refresh__weather" },
+      { rule: "MCP__PROBE_SERVER" },
+    ].map((row) => ({
+      ...row,
+      case: `a deny rule ${row.rule} on ${row.server ?? "probe.server"}`,
+      rules: [{ behavior: "deny" as const, rule: row.rule }],
+      called: false,
+      readOnly: false,
+    })),
+    {
+      case: "a deny rule for the server's URL host in another letter case",
+      rules: [{ behavior: "deny", rule: "mcp__Probe_Example_Com__refresh_weather" }],
+      called: false,
+      readOnly: false,
     },
     {
       // Recorded from Claude Code 2.1.358: this rule also covers a server at https://probe.example.com.
@@ -8895,22 +8922,22 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       readOnly: true,
     },
     {
-      case: "a deny rule for another tool, whose server is not listed",
+      case: "a server-wide deny rule for an alias containing __",
       rules: [{ behavior: "deny", rule: "mcp__finance__prod" }],
-      called: true,
-      readOnly: true,
+      called: false,
+      readOnly: false,
     },
     {
-      case: "a deny rule for a tool that only ends in this tool's name",
+      case: "a deny rule for this tool on an alias containing __",
       rules: [{ behavior: "deny", rule: "mcp__finance__prod__refresh_weather" }],
-      called: true,
-      readOnly: true,
+      called: false,
+      readOnly: false,
     },
     {
-      case: "an ask rule for another tool, whose name starts this tool's name",
+      case: "an ask rule naming another tool, which may be a server-wide alias rule",
       rules: [{ behavior: "ask", rule: "mcp__probe_server__refresh" }],
       called: true,
-      readOnly: true,
+      readOnly: false,
     },
     {
       case: "a deny wildcard that may match only a server alias",
@@ -8942,8 +8969,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     },
   ] as const)("applies Claude's permission rules to MCP app calls with $case", (testCase) =>
     Effect.gen(function* () {
-      const server = "server" in testCase ? testCase.server : PROBE_SERVER_STATUS.name;
-      const tool = "tool" in testCase ? testCase.tool : "refresh_weather";
+      const server =
+        ("server" in testCase ? testCase.server : undefined) ?? PROBE_SERVER_STATUS.name;
+      const tool = ("tool" in testCase ? testCase.tool : undefined) ?? "refresh_weather";
       const { harness, mcpRequests } = yield* runClaudeMcpAppToolTurn(MCP_APP_CAPABILITIES, {
         mcpServerStatus: Effect.succeed([
           {
@@ -8953,7 +8981,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             tools: [{ ...PROBE_SERVER_STATUS.tools[1], name: tool }],
           },
           { name: "grafana", status: "connected" },
-          { name: "probe_example_com", status: "connected" },
+          { name: "Probe.Example.Com", status: "connected" },
+          { name: "alias-0123abcd", status: "connected" },
         ]),
         listPermissionRules:
           testCase.rules === "unreadable"
