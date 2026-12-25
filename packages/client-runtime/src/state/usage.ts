@@ -1,6 +1,6 @@
 import type { EnvironmentId, UsageModelFilter, UsageSummaryInput } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import type { AtomRegistry } from "effect/reactivity";
+import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 
 import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
 import type { createEnvironmentPresentationAtoms } from "./presentation.ts";
@@ -42,11 +42,15 @@ export async function refreshUsageLimits<A>(
   };
   limitsRefreshes.set(environmentId, entry);
   try {
-    return await entry.done;
+    const result = await entry.done;
+    // A failed read, such as one a dropped connection cut short, leaves the next one free to run.
+    if (!(AsyncResult.isAsyncResult(result) && AsyncResult.isFailure(result))) {
+      // @effect-diagnostics-next-line globalDate:off
+      limitsRefreshAfter.set(environmentId, Date.now() + 5 * 60_000);
+    }
+    return result;
   } finally {
     if (limitsRefreshes.get(environmentId) === entry) limitsRefreshes.delete(environmentId);
-    // @effect-diagnostics-next-line globalDate:off
-    limitsRefreshAfter.set(environmentId, Date.now() + 5 * 60_000);
   }
 }
 

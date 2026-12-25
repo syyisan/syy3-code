@@ -14236,5 +14236,6 @@
   "cc5d2f5ce8ee576e": "Environnement",
   "20878e48692d9775": "Mettez à jour le serveur de l’environnement pour effectuer cette action sur une connexion chiffrée de bout en bout.",
   "1b2128b7315ba534": "Seule une partie de la revue a été envoyée",
-  "9e2b86a6ee438f8a": "Ce qui a déjà été publié a été retiré de votre brouillon."
+  "9e2b86a6ee438f8a": "Ce qui a déjà été publié a été retiré de votre brouillon.",
+  "3aa55a6ed2d036fe": "{environment} n’est pas connecté. Ses dernières limites connues sont incluses."
 }

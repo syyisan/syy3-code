@@ -1,3 +1,4 @@
+import { EnvironmentId } from "@t3tools/contracts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { useAtomValue } from "@effect/atom-react";
@@ -12,6 +13,7 @@ import {
   useClientSettings,
   useClientSettingsHydrationStatus,
 } from "../../hooks/useSettings";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { completeOnboarding } from "../../onboarding/firstRun";
 import {
   isFirstRunWorkspaceProvenanceAuthoritative,
@@ -21,6 +23,11 @@ import {
   transitionFirstRunGateState,
   type FirstRunGateState,
 } from "../../onboarding/firstRun.logic";
+import {
+  StoredWelcomeImportSelection,
+  welcomeImportSelectionKey,
+} from "../../onboarding/welcomeState";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { environmentProjects } from "../../state/projects";
 import { primaryServerConfigAtom, primaryServerWelcomeAtom } from "../../state/server";
 import { allEnvironmentShellsBootstrappedAtom, environmentShell } from "../../state/shell";
@@ -61,6 +68,7 @@ const threadCountAtom = Atom.make(
   (get) => get(environmentThreadShells.threadShellsAtom).length,
 ).pipe(Atom.withLabel("web-onboarding-thread-count"));
 
+const NO_ENVIRONMENT = EnvironmentId.make("none");
 const SETTLED_TRUE_ATOM = Atom.make(true);
 const SETTLED_ZERO_ATOM = Atom.make(0);
 const SETTLED_NULL_ATOM = Atom.make(null);
@@ -144,6 +152,13 @@ export function FirstRunGate({
   const workspaceEvidenceLive = useAtomValue(
     settled ? SETTLED_TRUE_ATOM : workspaceEvidenceLiveAtom,
   );
+  const catalogPrimaryId = usePrimaryEnvironmentId();
+  const [importSelection] = useLocalStorage(
+    welcomeImportSelectionKey(catalogPrimaryId ?? NO_ENVIRONMENT),
+    null,
+    StoredWelcomeImportSelection,
+  );
+  const importUnfinished = importSelection?.importing === true;
   const [gateState, setGateState] = useState<FirstRunGateState>(() => ({
     decision: settled ? "app" : "pending",
     stalled: false,
@@ -184,6 +199,7 @@ export function FirstRunGate({
         workspaceFresh,
         projectCount: projects.length,
         threadCount,
+        importUnfinished,
       });
 
   if (hydrated) {

@@ -1173,7 +1173,7 @@ describe("scoped settings mixed values", () => {
       writes = settlePendingScopedWrites(
         writes,
         { save, environmentId },
-        (id) => [saved, waiting].find((env) => env.environmentId === id)?.serverConfig?.settings,
+        (id) => [saved, waiting].find((env) => env.environmentId === id),
         result,
       );
     };
@@ -1184,6 +1184,12 @@ describe("scoped settings mixed values", () => {
     settle(waiting.environmentId, applyServerSettingsPatch(waiting.serverConfig!.settings, patch));
     expect(writes.map(({ environmentId }) => environmentId)).toEqual([waiting.environmentId]);
     expect(mixed()).toBe(false);
+
+    // Reconnected, and another device put the old value back: unchanged settings keep their object.
+    const beforeReconnect = waiting;
+    waiting = { ...waiting, connection: { phase: "connected" } };
+    expect(mixed()).toBe(true);
+    waiting = beforeReconnect;
 
     waiting = environment("Server", { settings: { defaultRuntimeMode: "approval-required" } });
     expect(mixed()).toBe(true);

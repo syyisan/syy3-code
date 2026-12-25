@@ -2165,6 +2165,41 @@ describe("external usage settings", () => {
     expect(collectLimitNotices(presentations)).toEqual(["Host · codex: Could not read limits."]);
   });
 
+  it("says when a disconnected environment's last known limits are counted", () => {
+    const reading = (email: string, checkedAt: string) =>
+      provider({
+        auth: { status: "authenticated", email },
+        usageLimits: { checkedAt, windows: [{ ...window, usedPercent: 10 }] },
+      });
+    const machine = (
+      label: string,
+      phase: "connected" | "connecting" | "offline",
+      limited: ServerProvider,
+    ) =>
+      [
+        EnvironmentId.make(label),
+        {
+          entry: { target: { label } },
+          connection: { phase },
+          serverConfig: { providers: [limited] },
+        },
+      ] as const;
+    const old = "2026-09-01T11:00:00.000Z";
+    const recent = "2026-09-03T11:00:00.000Z";
+    const desk = machine("Desk", "connected", reading("a@example.com", recent));
+    const notices = (...machines: ReturnType<typeof machine>[]) =>
+      collectLimitNotices(new Map(machines));
+
+    expect(notices(desk, machine("Laptop", "offline", reading("b@example.com", old)))).toEqual([
+      "Laptop is not connected. Its last known limits are included.",
+    ]);
+    // A connected machine's newer reading of the same account is the one counted.
+    expect(notices(desk, machine("Laptop", "offline", reading("a@example.com", old)))).toEqual([]);
+    expect(notices(desk, machine("Laptop", "connecting", reading("b@example.com", old)))).toEqual(
+      [],
+    );
+  });
+
   it("shows the reason an account's limits are unsupported, but not a bare unsupported", () => {
     const unsupported = (message?: string) =>
       provider({

@@ -6,6 +6,7 @@ import {
   type UsageSummary,
   type UsageSummaryInput,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -198,6 +199,21 @@ describe("manual usage refresh", () => {
 });
 
 describe("limits refresh cooldown", () => {
+  it("reads again after an automatic refresh that failed, but not after one that worked", async () => {
+    const id = EnvironmentId.make("limits-failed");
+    const read = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail("connection lost")))
+      .mockRejectedValueOnce(new Error("connection lost"))
+      .mockResolvedValue(AsyncResult.success("limits"));
+    await refreshUsageLimits(id, read, true);
+    await refreshUsageLimits(id, read, true).catch(() => undefined);
+    await refreshUsageLimits(id, read, true);
+    expect(read).toHaveBeenCalledTimes(3);
+    await refreshUsageLimits(id, read, true);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
   it("runs a manual refresh after an automatic one and shares it with later refreshes", async () => {
     const id = EnvironmentId.make("limits-in-flight");
     const oldCheck = Promise.withResolvers<string>();

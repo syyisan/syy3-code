@@ -759,6 +759,10 @@ it("keeps the started projects checked when the page opens again after a quit", 
     await using _first = await mountWelcome();
     await click("Import 2 projects and start");
     await vi.waitFor(() => expect(state.importThreads).toHaveBeenCalledOnce());
+    // The first-run gate reads this after a restart, so setup does not count as finished.
+    expect(JSON.parse(localStorage.getItem(welcomeImportSelectionKey(primaryId))!)).toMatchObject({
+      importing: true,
+    });
   }
   // The app quit during the first project's history; it now exists in syy3code.
   const [first] = appAtomRegistry.get(projectsAtom());
