@@ -330,7 +330,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         yield* write("a/x", "edited in view\n");
         yield* write("b/edited", "edited out of view\n");
         yield* write("b/日本 [x]", "odd, edited\n");
-        yield* write("b/new 日本 [*]", "new\n");
+        yield* write("b/new 日本 [!x]", "new\n");
         yield* write("b/-n", "looks like an option\n");
         // Restored by hand, then deleted without staging that.
         yield* write("b/gone", "b/gone\n");
@@ -370,7 +370,7 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         assert.equal(yield* read("a/x"), "edited in view\n");
         assert.equal(yield* read("b/edited"), "edited out of view\n");
         assert.equal(yield* read("b/日本 [x]"), "odd, edited\n");
-        assert.equal(yield* read("b/new 日本 [*]"), "new\n");
+        assert.equal(yield* read("b/new 日本 [!x]"), "new\n");
         assert.equal(yield* read("b/-n"), "looks like an option\n");
         assert.equal(yield* read("b/renamed"), "b/moved\n");
         assert.equal(yield* read("b/staged"), "only staged\n");

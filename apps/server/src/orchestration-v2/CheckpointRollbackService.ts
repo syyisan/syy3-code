@@ -866,7 +866,11 @@ export const layer: Layer.Layer<
             const relative = path.relative(scope.cwd, cwd);
             // One in a linked repository elsewhere: its path would name folders outside this one.
             const outside = relative === "" || /^\.\.(?:[\\/]|$)/.test(relative);
-            unrestored.push(outside || path.isAbsolute(relative) ? path.basename(cwd) : relative);
+            unrestored.push(
+              outside || path.isAbsolute(relative)
+                ? path.basename(cwd)
+                : relative.split(path.sep).join("/"),
+            );
           },
         });
       }
