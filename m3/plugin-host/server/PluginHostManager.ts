@@ -6,6 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { agentPathLeadsToForeignShareSync } from "../../../packages/shared/src/foreignShareLinks.ts";
+import { windowsSystem32Path } from "../../../packages/shared/src/windowsSystem.ts";
 import { createBridgeEvent, type M3BridgeEventMessage } from "../bridgeProtocol.ts";
 import {
   sanitizePluginId,
@@ -29,6 +30,8 @@ interface RunningSidecar {
   readonly port: number;
   readonly child: NodeChildProcess.ChildProcess;
   readonly startedAt: number;
+  /** Its output is closed too, so nothing it started with that output is left. */
+  readonly closed: Promise<void>;
   lastError?: string;
 }
 
@@ -37,6 +40,29 @@ export interface PluginHostOptions {
   readonly m3HomeDir?: string;
   readonly platform: NodeJS.Platform;
 }
+
+const SIDECAR_EXIT_GRACE_MS = 3_000;
+const SIDECAR_CLOSE_TIMEOUT_MS = 5_000;
+
+const isRunning = (child: NodeChildProcess.ChildProcess) =>
+  child.exitCode === null && child.signalCode === null;
+
+const waitFor = (
+  child: NodeChildProcess.ChildProcess,
+  event: "exit" | "close",
+  timeoutMs: number,
+): Promise<boolean> =>
+  new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    const timer = setTimeout(() => {
+      child.off(event, done);
+      resolve(false);
+    }, timeoutMs);
+    child.once(event, done);
+  });
 
 const EMPTY_STATE: PersistedPluginsState = { plugins: {} };
 
@@ -96,6 +122,10 @@ function isGitSource(source: string): boolean {
   );
 }
 
+/** Read as a path, an address of an unknown kind would be looked up on disk and named in the error. */
+const isUnsupportedAddress = (source: string) =>
+  !isGitSource(source) && /^[a-z][a-z0-9+.-]+:/i.test(source);
+
 function normalizeGitUrl(source: string): string {
   if (source.startsWith("github:")) {
     return `https://github.com/${source.slice("github:".length).replace(/^\/+|\/+$/g, "")}.git`;
@@ -116,7 +146,7 @@ function inferIdFromSource(source: string): string {
 /** The URL without its secrets. An SSH user name is part of the address, so it stays. */
 export function withoutUrlCredentials(source: string): string {
   return source.replace(
-    /([a-z][a-z0-9+.-]*:\/+)([^/\s]*)@/gi,
+    /([a-z][a-z0-9+.-]+:[\\/]+)([^\\/\s]*)@/gi,
     (_match, scheme: string, userInfo: string) =>
       /^(git\+)?ssh:/i.test(scheme) ? `${scheme}${userInfo.split(":")[0]}@` : scheme,
   );
@@ -148,6 +178,18 @@ function runGitClone(url: string, targetDir: string): Promise<void> {
       if (code === 0) resolve();
       else reject(new Error(stderr.trim() || `git clone exited with code ${code ?? -1}`));
     });
+  });
+}
+
+/** `child.kill` on Windows ends only the process itself and leaves what it started. */
+function endWindowsTree(pid: number): Promise<void> {
+  return new Promise((resolve) => {
+    NodeChildProcess.execFile(
+      windowsSystem32Path(process.env, "taskkill.exe"),
+      ["/PID", String(pid), "/T", "/F"],
+      { windowsHide: true },
+      () => resolve(),
+    );
   });
 }
 
@@ -194,6 +236,9 @@ export class PluginHostManager {
 
   private readonly sidecars = new Map<string, RunningSidecar>();
   private readonly startingSidecars = new Map<string, Promise<RunningSidecar | undefined>>();
+  private readonly stoppingSidecars = new Map<string, Promise<void>>();
+  /** Plugins being removed. A request meanwhile must not start their sidecar in the folder again. */
+  private readonly removing = new Set<string>();
   private readonly sidecarErrors = new Map<string, string>();
   private readonly eventSubscribers = new Set<(event: M3BridgeEventMessage) => void>();
 
@@ -248,6 +293,7 @@ export class PluginHostManager {
   ): Promise<RunningSidecar | undefined> {
     const starting = this.startingSidecars.get(manifest.id);
     if (starting !== undefined) return starting;
+    if (this.removing.has(manifest.id)) return Promise.resolve(undefined);
     const started = this.startSidecar(manifest, rootDir).finally(() =>
       this.startingSidecars.delete(manifest.id),
     );
@@ -262,7 +308,7 @@ export class PluginHostManager {
     if (manifest.runtime.type !== "sidecar") return undefined;
 
     const existing = this.sidecars.get(manifest.id);
-    if (existing && existing.child.exitCode === null && !existing.child.killed) {
+    if (existing && isRunning(existing.child)) {
       return existing;
     }
 
@@ -280,11 +326,15 @@ export class PluginHostManager {
       stdio: ["ignore", "pipe", "pipe"],
     });
 
+    // Nothing reads the output, and unread output would block the sidecar and never close.
+    child.stdout?.resume();
+
     const running: RunningSidecar = {
       pluginId: manifest.id,
       port,
       child,
       startedAt: Date.now(),
+      closed: new Promise((resolve) => child.once("close", () => resolve())),
     };
     this.sidecars.set(manifest.id, running);
     this.sidecarErrors.delete(manifest.id);
@@ -312,7 +362,7 @@ export class PluginHostManager {
     // Brief startup settle wait so fast sidecars are listening before first proxy call.
     const healthPath = manifest.runtime.healthPath ?? "/";
     const deadline = Date.now() + 2500;
-    while (Date.now() < deadline && child.exitCode === null) {
+    while (Date.now() < deadline && isRunning(child)) {
       try {
         const response = await fetch(`http://127.0.0.1:${port}${healthPath}`, {
           signal: AbortSignal.timeout(300),
@@ -326,20 +376,49 @@ export class PluginHostManager {
     return this.sidecars.get(manifest.id);
   }
 
+  /** Resolves once the sidecar has ended: Windows cannot remove a folder a process runs in. */
   async stopSidecar(pluginId: string): Promise<void> {
+    // One that is only choosing its port has no process to stop yet.
+    if (!this.sidecars.has(pluginId)) await this.startingSidecars.get(pluginId);
     const running = this.sidecars.get(pluginId);
-    if (!running) return;
-    this.sidecars.delete(pluginId);
-    try {
-      running.child.kill("SIGTERM");
-    } catch {
-      // Ignore already exited processes.
+    if (running) {
+      this.sidecars.delete(pluginId);
+      const stopping = Promise.all([
+        this.stoppingSidecars.get(pluginId),
+        this.endSidecar(running),
+      ]).then(() => {
+        if (this.stoppingSidecars.get(pluginId) === stopping)
+          this.stoppingSidecars.delete(pluginId);
+      });
+      this.stoppingSidecars.set(pluginId, stopping);
     }
+    await this.stoppingSidecars.get(pluginId);
+  }
+
+  private async endSidecar({ child, closed }: RunningSidecar): Promise<void> {
+    if (isRunning(child) && child.pid !== undefined) {
+      const exited = waitFor(child, "exit", SIDECAR_EXIT_GRACE_MS);
+      if (this.platform === "win32") await endWindowsTree(child.pid);
+      else child.kill("SIGTERM");
+      if (!(await exited) && isRunning(child)) child.kill("SIGKILL");
+    }
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      closed,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SIDECAR_CLOSE_TIMEOUT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
   }
 
   async shutdown(): Promise<void> {
-    const ids = [...this.sidecars.keys()];
-    await Promise.all(ids.map((id) => this.stopSidecar(id)));
+    const ids = new Set([
+      ...this.sidecars.keys(),
+      ...this.startingSidecars.keys(),
+      ...this.stoppingSidecars.keys(),
+    ]);
+    await Promise.all([...ids].map((id) => this.stopSidecar(id)));
   }
 
   /** Reads one plugin's folder. Starts nothing. */
@@ -391,18 +470,24 @@ export class PluginHostManager {
     }
   }
 
-  /** One plugin while it is on. Unlike `list`, it starts no sidecar. */
-  async findEnabled(pluginId: string): Promise<StoredPlugin | undefined> {
+  /** One plugin's folder, on or off. Unlike `list`, it starts no sidecar. */
+  private async findStored(
+    pluginId: string,
+    accept: (plugin: StoredPlugin) => boolean = () => true,
+  ): Promise<StoredPlugin | undefined> {
     const state = await this.readState();
-    if (state.plugins[pluginId]?.enabled === false) return undefined;
     const entries = await this.pluginEntries();
     // An installed plugin's folder usually has its id, which spares reading the others.
     const ordered = [...entries].sort((a, b) => Number(b === pluginId) - Number(a === pluginId));
     for (const entry of ordered) {
       const plugin = await this.readPlugin(entry, state);
-      if (plugin?.manifest.id === pluginId && plugin.enabled) return plugin;
+      if (plugin?.manifest.id === pluginId && accept(plugin)) return plugin;
     }
     return undefined;
+  }
+
+  findEnabled(pluginId: string): Promise<StoredPlugin | undefined> {
+    return this.findStored(pluginId, (plugin) => plugin.enabled);
   }
 
   /** The port of this plugin's sidecar, started again if it stopped. */
@@ -494,6 +579,9 @@ export class PluginHostManager {
     readonly id?: string;
     readonly link?: boolean;
   }): Promise<M3PluginRecord> {
+    if (isUnsupportedAddress(input.source)) {
+      throw new Error("Use a local path, an https or SSH git URL, or github:owner/repo.");
+    }
     await NodeFSP.mkdir(this.pluginsDir, { recursive: true });
     const pluginId = input.id ? sanitizePluginId(input.id) : inferIdFromSource(input.source);
     const targetDir = NodePath.join(this.pluginsDir, pluginId);
@@ -551,14 +639,24 @@ export class PluginHostManager {
   }
 
   async uninstall(pluginId: string): Promise<boolean> {
-    const listed = await this.list();
-    const target = listed.plugins.find((p) => p.manifest.id === pluginId);
-    if (!target) return false;
-    await this.stopSidecar(pluginId);
-    await NodeFSP.rm(target.rootDir, { recursive: true, force: true });
-    const state = await this.readState();
-    const { [pluginId]: _removed, ...rest } = state.plugins;
-    await this.writeState({ plugins: rest });
+    this.removing.add(pluginId);
+    try {
+      const target = await this.findStored(pluginId);
+      if (!target) return false;
+      await this.stopSidecar(pluginId);
+      // Windows can refuse for a moment after the processes ended, such as during a virus scan.
+      await NodeFSP.rm(target.rootDir, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 100,
+      });
+      const state = await this.readState();
+      const { [pluginId]: _removed, ...rest } = state.plugins;
+      await this.writeState({ plugins: rest });
+    } finally {
+      this.removing.delete(pluginId);
+    }
     this.publishEvent("plugins:reloaded", { removed: pluginId });
     return true;
   }

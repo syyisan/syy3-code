@@ -4,6 +4,7 @@ import {
   type TerminalEvent,
   WS_METHODS,
 } from "@t3tools/contracts";
+import { SOCKET_BYTE_WINDOWED_STREAMS } from "@t3tools/shared/socketFrameParts";
 import type * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -22,12 +23,8 @@ const MAX_WINDOW_BYTES = 1024 * 1024;
 const MAX_LINK_QUEUE_MS = 60;
 // Charge an envelope so tiny events cannot bypass the byte budget.
 const EVENT_OVERHEAD = 128;
-// Terminal output is small chunks, so its window also caps bytes. The other streams
-// window by count only: sizing a multi-MB thread snapshot would serialize it twice.
-const BYTE_WINDOWED_STREAMS: ReadonlySet<string> = new Set([
-  WS_METHODS.terminalAttach,
-  WS_METHODS.terminalObserve,
-]);
+// Terminal output is small chunks, so its window also caps bytes (and stays 1-for-1 on Ack).
+// The other streams window by count only: sizing a multi-MB thread snapshot would serialize it twice.
 // One ACK round trip per chunk stalls sync on high-latency links.
 const COUNT_WINDOWED_STREAMS: ReadonlySet<string> = new Set([
   WS_METHODS.subscribeServerConfig,
@@ -113,9 +110,19 @@ function recordAck(window: Window, now: number) {
 
 const millis = (clock: Clock.Clock) => Number(clock.monotonicTimeNanosUnsafe()) / 1e6;
 
+export interface OutputWindowOptions {
+  readonly ackWindow?: number;
+}
+
 export function withOutputWindow(
   protocol: RpcServer.Protocol["Service"],
+  options?: OutputWindowOptions,
 ): RpcServer.Protocol["Service"] {
+  // Keep at least two ack windows inside MAX_PENDING_CHUNKS so batching never stalls a stream.
+  const ackWindow = Math.max(
+    1,
+    Math.min(Math.floor(options?.ackWindow ?? 1), Math.floor(MAX_PENDING_CHUNKS / 2)),
+  );
   // RpcServer drops a disconnected client before its streams exit, so their Exit never
   // reaches send; departed clients are pruned when a window opens instead.
   const clients = new Map<number, Map<string, Window>>();
@@ -130,15 +137,19 @@ export function withOutputWindow(
     for (const id of clients.keys()) if (!connected.has(id)) clients.delete(id);
     let windows = clients.get(clientId);
     if (!windows) clients.set(clientId, (windows = new Map()));
-    if (!windows.has(requestId))
-      windows.set(requestId, {
+    let window = windows.get(requestId);
+    if (!window) {
+      window = {
         bytes,
         sent: [],
         inFlight: 0,
         limit: MAX_PENDING_BYTES,
         roundTrip: Infinity,
         ackedAt: 0,
-      });
+      };
+      windows.set(requestId, window);
+    }
+    return window;
   });
   return {
     ...protocol,
@@ -147,18 +158,21 @@ export function withOutputWindow(
       return protocol.run((clientId, message) =>
         Effect.clockWith((clock) => {
           if (message._tag === "Request") {
-            const bytes = BYTE_WINDOWED_STREAMS.has(message.tag);
+            const bytes = SOCKET_BYTE_WINDOWED_STREAMS.has(message.tag);
             if (bytes || COUNT_WINDOWED_STREAMS.has(message.tag)) {
               return openWindow(clientId, String(message.id), bytes).pipe(
                 Effect.andThen(write(clientId, message)),
               );
             }
+          } else if (message._tag === "Interrupt") {
+            clients.get(clientId)?.delete(String(message.requestId));
           } else if (message._tag === "Ack") {
             const window = windowFor(clientId, String(message.requestId));
             if (window) {
               const wasFull = isFull(window);
+              // Byte-windowed streams stay 1-for-1 on Ack so large chunks cannot over-credit the cap.
               if (window.bytes) recordAck(window, millis(clock));
-              else window.sent.shift();
+              else window.sent.splice(0, ackWindow);
               if (!wasFull || isFull(window)) return Effect.void;
             }
           }
@@ -172,8 +186,8 @@ export function withOutputWindow(
         if (response._tag === "Exit") {
           clients.get(clientId)?.delete(String(response.requestId));
         } else if (response._tag === "Chunk") {
-          const window = windowFor(clientId, String(response.requestId));
-          if (window) {
+          const requestId = String(response.requestId);
+          const pushAndAck = (window: Window) => {
             recordSend(window, window.bytes ? chunkSize(response.values) : 0, millis(clock));
             if (!isFull(window)) {
               return send.pipe(
@@ -185,6 +199,16 @@ export function withOutputWindow(
                 ),
               );
             }
+            return send;
+          };
+          const window = windowFor(clientId, requestId);
+          if (window) {
+            return pushAndAck(window);
+          }
+          // When windowed Acks are negotiated, lazily count-window every stream so clients
+          // can batch Acks uniformly without stalling on unwindowed 1-chunk streams.
+          if (ackWindow > 1) {
+            return openWindow(clientId, requestId, false).pipe(Effect.flatMap(pushAndAck));
           }
         }
         return send;

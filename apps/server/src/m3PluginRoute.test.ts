@@ -23,7 +23,7 @@ import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
-import { afterEach, expect, it } from "vite-plus/test";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { layerAuthenticatedAuth } from "./auth/http.ts";
@@ -319,9 +319,11 @@ it("does not start other plugins' sidecars when a frame loads", async () => {
   expect((await host.request(`${base}stop`)).status).toBe(502);
   expect((await host.request(notes)).status).toBe(200);
   expect(await starts()).toBe(1);
-  // Its own frame starts it again, once.
-  const again = await Promise.all([host.request(tool), host.request(tool)]);
-  expect(again.map((response) => response.status)).toEqual([200, 200]);
+  // Its own frame starts it again, once. Until the host sees the exit, requests go to the old port.
+  await vi.waitFor(async () => {
+    const again = await Promise.all([host.request(tool), host.request(tool)]);
+    expect(again.map((response) => response.status)).toEqual([200, 200]);
+  }, 10_000);
   expect(await starts()).toBe(2);
 });
 
@@ -378,9 +380,15 @@ it("keeps a frame's credential out of traces", async () => {
 
 it("does not repeat an address's credentials when an install fails", async () => {
   const host = await fixture();
-  const response = await host.post("install", { source: "ftp://user:secret@example.test/a" });
+  // A path with an address in it: the error names it, with this system's separators.
+  const source = `${host.baseDir}/https://user:secret@example.test/a`;
+  const response = await host.post("install", { source });
   expect(response.status).toBe(500);
   const text = await response.text();
-  expect(text).toContain("example.test/a");
+  expect(text).toContain("example.test");
   expect(text).not.toContain("secret");
+
+  const address = await host.post("install", { source: "ftp://user:secret@example.test/a" });
+  expect(address.status).toBe(500);
+  expect(await address.text()).toContain("Use a local path");
 });

@@ -58,6 +58,7 @@ import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubPullRequestEvents from "./gitHubPullRequestEvents.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
+import * as GitHubPullRequestLists from "./gitHubPullRequestLists.ts";
 import { PullRequestBatchesGraphQLGroup } from "./pullRequestBatches.graphql.ts";
 import {
   PullRequestMutationsGraphQLGroup,
@@ -91,6 +92,7 @@ import {
   isSubjectOfPullRequest,
   LenientPullRequestList,
   LenientPullRequestSearch,
+  LenientPullRequestSearchWithStacks,
   pageRows,
   pullRequestLookup,
   toLabelCandidates,
@@ -124,6 +126,8 @@ import {
   buildLabelRequest,
   PULL_REQUEST_SEARCH_MAX_ROWS,
   gitHubReactionContent,
+  hasReactorsToName,
+  toNamedReactions,
   reviewThreadConversation,
   type GitHubPullRequestActivity,
   type GitHubPullRequestActivityPage,
@@ -597,6 +601,9 @@ export class GitHubPullRequestApi extends Context.Service<
       /** Rows without mergeability, labels and review requests, which GitHub is slow to answer. */
       readonly brief?: boolean | undefined;
     }) => Effect.Effect<GitHubPullRequestSearchBatch, GitHubPullRequestApiError>;
+
+    /** The next `searchPullRequests` asks for everything, also of rows that did not move. */
+    readonly forgetPullRequestLists: Effect.Effect<void>;
 
     readonly listPullRequestStats: (input: {
       readonly cwd: string;
@@ -1128,7 +1135,11 @@ const GRAPHQL_MERGE_METHODS: Partial<
 
 const PullRequestGraphQLGroup = GraphQLGroup.merge(
   PullRequestBatchesGraphQLGroup,
-  GraphQLGroup.make(LenientPullRequestSearch, LenientPullRequestList),
+  GraphQLGroup.make(
+    LenientPullRequestSearch,
+    LenientPullRequestSearchWithStacks,
+    LenientPullRequestList,
+  ),
   PullRequestReadsGraphQLGroup,
   PullRequestReviewsGraphQLGroup,
   PullRequestMutationsGraphQLGroup,
@@ -1743,6 +1754,12 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  // A commit never changes its size. Its node ID names the repository too.
+  const commitStatsByIds = yield* Cache.make({
+    capacity: 128,
+    lookup: (_ids: string) => Effect.succeed(toPullRequestCommitStats({ nodes: [] })),
+  });
+
   const getPullRequestDetail: GitHubPullRequestApi["Service"]["getPullRequestDetail"] = Effect.fn(
     "GitHubPullRequestApi.getPullRequestDetail",
   )(function* (input) {
@@ -2016,13 +2033,13 @@ export const make = Effect.gen(function* () {
    * next one's first row. Null when those differ or GitHub refuses a cursor.
    */
   const searchInSlices = Effect.fnUntraced(
-    function* (list: { readonly q: string; readonly first: number; readonly stacks: boolean }) {
+    function* (list: { readonly q: string; readonly first: number }) {
       const slices = yield* Effect.forEach(
         Arr.range(0, Math.ceil(list.first / SEARCH_SLICE_ROWS) - 1),
         (index) => {
           const start = index * SEARCH_SLICE_ROWS;
           return client
-            .PullRequestSearch({
+            .PullRequestSearchWithStacks({
               ...list,
               first: Math.min(SEARCH_SLICE_ROWS + 1, list.first - start),
               after: start === 0 ? null : Base64.encode(`cursor:${start}`),
@@ -2151,6 +2168,7 @@ export const make = Effect.gen(function* () {
   const setFileViewedResolver = GraphQLResolver.aliased(client.SetFileViewed, {
     batchKey: GitHubGraphQlClient.batchKey,
   }).pipe(RequestResolver.batchN(FILES_VIEWED_PER_REQUEST));
+  const lists = yield* GitHubPullRequestLists.make;
 
   return GitHubPullRequestApi.of({
     admitsRead: policy.admitsRead,
@@ -2201,7 +2219,6 @@ export const make = Effect.gen(function* () {
                   first: pageRows(rows),
                   after,
                   // Stack badges come from their own batched read below, for the rows that stay.
-                  stacks: false,
                   stats: true,
                   brief: false,
                 })
@@ -2213,7 +2230,6 @@ export const make = Effect.gen(function* () {
                   states: LIST_STATES[input.state],
                   first: pageRows(rows),
                   after,
-                  stacks: false,
                   stats: true,
                   brief: false,
                 })
@@ -2345,15 +2361,17 @@ export const make = Effect.gen(function* () {
       } = yield* collect(
         Math.min(input.limit + 1, PULL_REQUEST_SEARCH_MAX_ROWS) + seenAt.size,
         (after, rows) => {
-          const list = { q: query, first: pageRows(rows), after, stacks };
-          const whole = client
-            .PullRequestSearch({ ...list, stats: false, brief })
-            .pipe(Effect.map(({ search }) => search));
-          return (
+          const list = { q: query, first: pageRows(rows), after };
+          const whole = (
+            stacks
+              ? client.PullRequestSearchWithStacks({ ...list, stats: false, brief })
+              : client.PullRequestSearch({ ...list, stats: false, brief })
+          ).pipe(Effect.map(({ search }) => search));
+          const inSlices =
             stacks && brief && after === null && list.first > 2 * SEARCH_SLICE_ROWS
               ? searchInSlices(list).pipe(Effect.filterOrElse(Predicate.isNotNull, () => whole))
-              : whole
-          ).pipe(
+              : whole;
+          return (stacks && !brief ? lists.search(list, whole) : inSlices).pipe(
             graphql({ ...input, operation: "searchPullRequests" }),
             Effect.map((search) => {
               const page = toPullRequestRows(search);
@@ -2382,6 +2400,8 @@ export const make = Effect.gen(function* () {
           truncated || endedShort || rawCount - (rawItems.length - items.length) > input.limit,
       };
     }),
+
+    forgetPullRequestLists: lists.forget,
 
     listPullRequestStats: Effect.fn("GitHubPullRequestApi.listPullRequestStats")(
       function* (input) {
@@ -2556,14 +2576,21 @@ export const make = Effect.gen(function* () {
           }
         });
         const emptyStats = toPullRequestCommitStats({ nodes: [] });
+        const ids = nonMergeCommitIds.join();
+        const held = yield* Cache.getOption(commitStatsByIds, ids);
         const [, commitStats] = yield* Effect.all(
           [
             laterPages,
-            nonMergeCommitIds.length === 0
-              ? Effect.succeed(emptyStats)
+            nonMergeCommitIds.length === 0 || Option.isSome(held)
+              ? Effect.succeed(Option.getOrElse(held, () => emptyStats))
               : client.PullRequestCommitStats({ ids: nonMergeCommitIds }).pipe(
                   graphql(target),
                   Effect.map(toPullRequestCommitStats),
+                  Effect.tap((stats) =>
+                    stats.size === nonMergeCommitIds.length
+                      ? Cache.set(commitStatsByIds, ids, stats)
+                      : Effect.void,
+                  ),
                   Effect.orElseSucceed(() => emptyStats),
                 ),
           ],
@@ -2708,7 +2735,7 @@ export const make = Effect.gen(function* () {
         const entries: GitHubReviewThreadEntry[] = [...first.threads];
         const avatarsByLogin = new Map(first.avatarsByLogin);
         const botLogins = new Set(first.botLogins);
-        const { reviewers, reactions, reactionsById, editedAtById, commits, viewer } = first;
+        const { reviewers, reactions, reactionsById, editedAtById, viewer } = first;
         const dismissalsByReviewId = new Map(first.dismissalsByReviewId);
         const dismissalCursor = first.nextDismissalCursor;
         let cursor = first.nextCursor;
@@ -2767,6 +2794,21 @@ export const make = Effect.gen(function* () {
             ? {}
             : { nextCommentsCursor: entry.nextCommentCursor }),
         }));
+        const unnamed = [
+          ...entries.flatMap(({ thread }) => thread.comments),
+          ...Array.from(reactionsById, ([id, reactions]) => ({ id, reactions })),
+        ].flatMap(({ id, reactions }) => (hasReactorsToName(reactions) ? [id] : []));
+        // Only a hover shows the names, so without an answer the totals stand alone.
+        const named = yield* Effect.forEach(
+          Arr.chunksOf(unnamed, 100),
+          (ids) =>
+            client.ReactorNames({ ids }, { partial: true }).pipe(
+              graphql(target),
+              Effect.map(({ data }) => toNamedReactions(data)),
+              Effect.orElseSucceed(() => []),
+            ),
+          { concurrency: 4 },
+        );
         return {
           comments: reviewThreadConversation(reviewThreads),
           dismissalsByReviewId,
@@ -2775,12 +2817,11 @@ export const make = Effect.gen(function* () {
           truncated: cursor !== null || entries.some((entry) => entry.nextCommentCursor !== null),
           reviewThreadsTruncated: cursor !== null,
           reactions,
-          reactionsById,
+          reactionsById: new Map([...reactionsById, ...named.flat()]),
           editedAtById,
           reviewers,
           avatarsByLogin,
           botLogins,
-          commits,
           viewer,
         };
       },

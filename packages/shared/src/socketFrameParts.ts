@@ -1,13 +1,28 @@
+import { WS_METHODS } from "@t3tools/contracts";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Socket from "effect/socket/Socket";
 
-// Old clients omit this; old servers ignore it.
+// Old clients omit these; old servers ignore them.
 export const SOCKET_FRAME_PARTS_QUERY_PARAM = "frameParts";
+export const SOCKET_ACK_WINDOW_QUERY_PARAM = "ackWindow";
+export const DEFAULT_SOCKET_ACK_WINDOW = 4;
+export const MAX_SOCKET_ACK_WINDOW = 4;
+// Byte-windowed streams cap the bytes in flight and stay 1-for-1 on Ack across client and server.
+export const SOCKET_BYTE_WINDOWED_STREAMS: ReadonlySet<string> = new Set([
+  WS_METHODS.terminalAttach,
+  WS_METHODS.terminalObserve,
+]);
 
 // WebSocket messages arrive whole. At 4,000 bytes/s each part takes about
 // 12 seconds, leaving margin before the client's 15-second liveness timeout.
 export const SOCKET_FRAME_PART_BYTES = 48 * 1024;
+
+export function parseSocketAckWindow(value: string | null | undefined): number {
+  if (value === null || value === undefined || !/^\d+$/.test(value)) return 1;
+  const parsed = Number.parseInt(value, 10);
+  return Math.max(1, Math.min(parsed, MAX_SOCKET_ACK_WINDOW));
+}
 
 function isSurrogatePairAt(text: string, index: number, code: number): boolean {
   if (code < 0xd800 || code > 0xdbff || index + 1 >= text.length) return false;

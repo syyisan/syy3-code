@@ -3,6 +3,7 @@ import {
   EnvironmentId,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   type ProjectId,
+  type ProviderInstanceId,
   ScheduledTaskId,
   type ScheduledTask,
   type ScheduledTaskSchedule,
@@ -435,25 +436,32 @@ export function scheduledTaskDefaultModel(
       entry.isAvailable &&
       entry.snapshot.auth.status !== "unauthenticated",
   );
+  const isHidden = (instanceId: ProviderInstanceId, model: string, isCustom = false) =>
+    !isCustom &&
+    settings.providerModelPreferences?.[instanceId]?.hiddenModels.includes(model) === true;
   const configured = resolveProjectSettings(settings, project?.id ?? null, project).settings
     .defaultModelSelection;
+  let hiddenDefaultInstanceId: ProviderInstanceId | null = null;
   for (const selection of [configured, settings.defaultModelSelection]) {
-    if (
-      selection &&
-      available.some(
-        (entry) =>
-          entry.instanceId === selection.instanceId &&
-          entry.models.find((model) => model.slug === selection.model)?.isLegacy !== true,
-      )
-    )
-      return selection;
+    const entry = available.find((candidate) => candidate.instanceId === selection?.instanceId);
+    if (!selection || !entry) continue;
+    const model = entry.models.find((candidate) => candidate.slug === selection.model);
+    if (model?.isLegacy) continue;
+    if (isHidden(entry.instanceId, selection.model, model?.isCustom)) {
+      hiddenDefaultInstanceId ??= entry.instanceId;
+      continue;
+    }
+    return selection;
   }
-  const models = available.flatMap((entry) =>
+  const listed = available.flatMap((entry) =>
     entry.models
-      .filter((model) => !model.isLegacy)
+      .filter((model) => !model.isLegacy && !isHidden(entry.instanceId, model.slug, model.isCustom))
       .map((model) => ({ instanceId: entry.instanceId, model })),
   );
-  const fallback = models.find(({ model }) => model.isDefault) ?? models[0];
+  // A hidden default falls back within its own provider first.
+  const sameProvider = listed.filter(({ instanceId }) => instanceId === hiddenDefaultInstanceId);
+  const candidates = sameProvider.length > 0 ? sameProvider : listed;
+  const fallback = candidates.find(({ model }) => model.isDefault) ?? candidates[0];
   return fallback ? { instanceId: fallback.instanceId, model: fallback.model.slug } : null;
 }
 

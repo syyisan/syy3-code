@@ -274,7 +274,62 @@ it.each([
     } else {
       await expect.element(later).not.toBeChecked();
       await expect.element(message).toHaveValue("typed message");
+      // A failed commit is remembered past this test until it is retried or canceled.
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
     }
+  },
+);
+
+it.each([
+  { returnsTo: "feature", keepsFiles: true },
+  { returnsTo: "new", keepsFiles: true },
+  { returnsTo: "other", keepsFiles: false },
+])(
+  "restores a commit that failed after you left the folder, back on branch $returnsTo",
+  async ({ returnsTo, keepsFiles }) => {
+    commit.status = twoFileStatus;
+    const finish = Promise.withResolvers<void>();
+    commit.run.mockReset();
+    commit.run.mockImplementation(async ({ actionId, onProgress }: RunVcsStackedActionInput) => {
+      await finish.promise;
+      onProgress?.({
+        actionId,
+        cwd: "/repo",
+        action: "commit",
+        kind: "action_failed",
+        phase: "commit",
+        message: "Rejected by hook",
+        ...(returnsTo === "new" ? { createdBranch: "new" } : {}),
+      });
+      return AsyncResult.failure(Cause.fail(new Error("Rejected by hook")));
+    });
+    const message = page.getByPlaceholder("Leave empty to auto-generate");
+    const later = page.getByRole("checkbox", { name: "Include later.txt" });
+    using toast = vi.spyOn(toastManager, "add");
+    {
+      await using _screen = await render(rowWithDrafts()("first"));
+      await openCommitFiles();
+      await later.click();
+      await message.fill("Explain the change");
+      await page.getByRole("button", { name: "Commit on new branch", exact: true }).click();
+      expect(commit.run).toHaveBeenCalledOnce();
+    }
+    finish.resolve();
+    await vi.waitFor(() => expect(toast).toHaveBeenCalled());
+
+    // Another thread's panel has its own drafts.
+    commit.status = { ...twoFileStatus, refName: returnsTo };
+    await using _returned = await render(rowWithDrafts()("first"));
+    await openCommitFiles();
+    await expect.element(message).toHaveValue("Explain the change");
+    if (keepsFiles) await expect.element(later).not.toBeChecked();
+    else await expect.element(later).toBeChecked();
+
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(message).not.toBeInTheDocument();
+    await openCommitFiles();
+    await expect.element(message).toHaveValue("");
+    await expect.element(later).toBeChecked();
   },
 );
 

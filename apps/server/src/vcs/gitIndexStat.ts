@@ -2,6 +2,7 @@
 import * as NodeBuffer from "node:buffer";
 import * as NodeCrypto from "node:crypto";
 
+export const IN_PROCESS_INDEX_MAX_BYTES = 16 * 1024 * 1024;
 // Two-index path comparison runs on the event loop; larger pairs fall back to Git.
 export const IN_PROCESS_INDEX_DIFF_MAX_BYTES = 1024 * 1024;
 
@@ -50,17 +51,17 @@ const encoder = new TextEncoder();
  * conflicts, sparse entries, split indexes and fsmonitor data, returns null so callers use Git.
  */
 export function parseIndex(bytes: Uint8Array): ParsedIndex | null {
-  const cursor = openIndex(bytes);
-  if (cursor === null) return null;
-  const entries: Array<{ offset: number; path: string }> = [];
-  while (cursor.index < cursor.count) {
-    if (!advanceIndexEntry(cursor, false) || cursor.flagged) return null;
-    entries.push({
-      offset: cursor.entryOffset,
-      path: decoder.decode(bytes.subarray(cursor.nameStart, cursor.nameEnd)),
-    });
-  }
-  return validateIndexExtensions(cursor, UNSAFE_EXTENSIONS) ? { bytes, entries } : null;
+  const scan = scanIndex(bytes, true, UNSAFE_EXTENSIONS);
+  return scan === null || scan.flagged ? null : { bytes, entries: scan.entries };
+}
+
+/**
+ * Whether a SHA-1 v2/v3 index has an assume-unchanged or skip-worktree entry, read without
+ * `git ls-files -v`. Allows cache extensions such as `UNTR` and `FSMN` that never hold entry
+ * flags; returns null for conflicts, v4, split, or sparse indexes so callers ask Git.
+ */
+export function indexHasFlaggedEntries(bytes: Uint8Array): boolean | null {
+  return scanIndex(bytes, false, ENTRY_LIST_UNSAFE_EXTENSIONS)?.flagged ?? null;
 }
 
 /**
@@ -281,6 +282,9 @@ function validateIndexExtensions(
   let offset = cursor.offset;
   while (offset < bodyEnd) {
     if (offset + 8 > bodyEnd) return false;
+    const firstByte = bytes[offset];
+    // Git treats any extension not starting with ASCII 'A'-'Z' as required.
+    if (firstByte === undefined || firstByte < 0x41 || firstByte > 0x5a) return false;
     if (unsafeExtensions.has(decoder.decode(bytes.subarray(offset, offset + 4)))) return false;
     offset += 8 + view.getUint32(offset + 4);
   }
@@ -316,6 +320,28 @@ function startsWithByteRange(
     if (bytes[start + index] !== prefix[index]) return false;
   }
   return true;
+}
+
+function scanIndex(
+  bytes: Uint8Array,
+  withPaths: boolean,
+  unsafeExtensions: ReadonlySet<string>,
+): (ParsedIndex & { readonly flagged: boolean }) | null {
+  const cursor = openIndex(bytes);
+  if (cursor === null) return null;
+  const entries: Array<{ offset: number; path: string }> = [];
+  while (cursor.index < cursor.count) {
+    if (!advanceIndexEntry(cursor, false)) return null;
+    if (withPaths) {
+      entries.push({
+        offset: cursor.entryOffset,
+        path: decoder.decode(bytes.subarray(cursor.nameStart, cursor.nameEnd)),
+      });
+    }
+  }
+  return validateIndexExtensions(cursor, unsafeExtensions)
+    ? { bytes, entries, flagged: cursor.flagged }
+    : null;
 }
 
 function kindForMode(mode: number): IndexEntryStat["kind"] {

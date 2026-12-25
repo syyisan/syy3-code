@@ -636,8 +636,18 @@ export const makeGuestProjection = (shareId: GuestShareId, threadId: ThreadId) =
     }
   };
 
+  // A row and its item stay one object: compacting a snapshot leaves out the copies it can tell.
+  const turnItems = new WeakMap<OrchestrationV2TurnItem, OrchestrationV2TurnItem>();
   /** Without host log paths, file diffs, or any other thread that acted here or was acted on. */
   const turnItem = (item: OrchestrationV2TurnItem): OrchestrationV2TurnItem => {
+    let shown = turnItems.get(item);
+    if (shown === undefined) {
+      shown = guestTurnItem(item);
+      turnItems.set(item, shown);
+    }
+    return shown;
+  };
+  const guestTurnItem = (item: OrchestrationV2TurnItem): OrchestrationV2TurnItem => {
     let shown = itemContent(
       keep(item, { ...ITEM_BASE, ...ITEMS[item.type] } as Shown<OrchestrationV2TurnItem>),
     );

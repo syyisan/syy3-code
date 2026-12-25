@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- tests create temporary ~/.m3/plugins fixtures and spawn a local Node sidecar server.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
@@ -13,6 +14,7 @@ import {
   isM3BridgeEventMessage,
   M3_PLUGIN_BRIDGE_VERSION,
 } from "./bridgeProtocol.ts";
+import * as HostProcess from "../../packages/shared/src/HostProcess.ts";
 import { validatePluginManifest } from "./manifest.ts";
 import {
   locatePluginAsset,
@@ -88,7 +90,10 @@ describe("m3/plugin-host", () => {
 
   it("discovers static & sidecar plugins in ~/.m3/plugins, spawns sidecar on dynamic port, and blocks path traversal", async () => {
     const tmpDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "m3-plugin-host-test-"));
-    const manager = new PluginHostManager({ m3HomeDir: tmpDir, platform: "linux" });
+    const manager = new PluginHostManager({
+      m3HomeDir: tmpDir,
+      platform: HostProcess.Platform.defaultValue(),
+    });
     try {
       // 1. Static HTML/JS plugin
       const staticDir = NodePath.join(tmpDir, "plugins", "dashboard");
@@ -223,7 +228,12 @@ http.createServer((req, res) => {
       withoutUrlCredentials("ssh://git:secret@example.test/a.git"),
       "ssh://git@example.test/a.git",
     );
+    assert.strictEqual(
+      withoutUrlCredentials("C:\\work\\ftp:\\user:secret@example.test\\a"),
+      "C:\\work\\ftp:\\example.test\\a",
+    );
     for (const plain of [
+      "C:\\me@work\\a",
       "git@example.test:a.git",
       "ssh://git@example.test/a.git",
       "https://example.test/@scope/a.git",
@@ -296,7 +306,10 @@ http.createServer((req, res) => {
     const address = server.address();
     assert.isObject(address);
     const host = `127.0.0.1:${(address as { readonly port: number }).port}`;
-    const manager = new PluginHostManager({ m3HomeDir: home, platform: "linux" });
+    const manager = new PluginHostManager({
+      m3HomeDir: home,
+      platform: HostProcess.Platform.defaultValue(),
+    });
     try {
       const plugin = await manager.install({ source: `http://user:secret@${host}/cloned.git` });
       assert.include([...authorizations], `Basic ${Buffer.from("user:secret").toString("base64")}`);
@@ -313,6 +326,94 @@ http.createServer((req, res) => {
     } finally {
       server.close();
       await NodeFSP.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  // Ends later than asked, as a real server that finishes its work does.
+  const SLOW_SIDECAR = `
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import http from "node:http";
+const helper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" });
+writeFileSync("../../pids.json", JSON.stringify([process.pid, helper.pid]));
+process.on("SIGTERM", () => setTimeout(() => (helper.kill(), process.exit(0)), 300));
+http.createServer((_request, response) => response.end("ok")).listen(Number(process.env.PORT), "127.0.0.1");
+`;
+  const isAlive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const slowSidecar = async () => {
+    const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "m3-plugins-stop-"));
+    const source = NodePath.join(home, "slow");
+    await NodeFSP.mkdir(source);
+    await NodeFSP.writeFile(
+      NodePath.join(source, "plugin.json"),
+      JSON.stringify({
+        id: "slow",
+        name: "Slow",
+        runtime: { type: "sidecar", command: process.execPath, args: ["server.mjs"] },
+      }),
+    );
+    await NodeFSP.writeFile(NodePath.join(source, "server.mjs"), SLOW_SIDECAR);
+    const manager = new PluginHostManager({
+      m3HomeDir: home,
+      platform: HostProcess.Platform.defaultValue(),
+    });
+    const pids = async () =>
+      JSON.parse(await NodeFSP.readFile(NodePath.join(home, "pids.json"), "utf8")) as Array<number>;
+    return {
+      manager,
+      pids,
+      source,
+      rootDir: NodePath.join(home, "plugins", "slow"),
+      [Symbol.asyncDispose]: async () => {
+        await manager.shutdown();
+        await NodeFSP.rm(home, { recursive: true, force: true });
+      },
+    };
+  };
+
+  it("removes a plugin once its sidecar and what it started have ended", async () => {
+    await using host = await slowSidecar();
+    // Installed again, it starts from a folder that was really removed.
+    for (let round = 0; round < 2; round += 1) {
+      const installed = await host.manager.install({ source: host.source });
+      assert.strictEqual(installed.status, "active");
+      const pids = await host.pids();
+      assert.deepStrictEqual(pids.map(isAlive), [true, true]);
+      assert.isTrue(await host.manager.uninstall("slow"));
+      assert.deepStrictEqual(pids.map(isAlive), [false, false]);
+      assert.isFalse(NodeFS.existsSync(host.rootDir));
+    }
+  });
+
+  it("waits for a stop that is already under way, and starts nothing meanwhile", async () => {
+    await using host = await slowSidecar();
+    await host.manager.install({ source: host.source });
+    const pids = await host.pids();
+    const stopping = host.manager.stopSidecar("slow");
+    const removed = host.manager.uninstall("slow");
+    const listed = host.manager.list();
+    assert.isTrue(await removed);
+    assert.deepStrictEqual(pids.map(isAlive), [false, false]);
+    await Promise.all([stopping, listed]);
+    assert.isNull(host.manager.getSidecarPort("slow"));
+    assert.isFalse(NodeFS.existsSync(host.rootDir));
+  });
+
+  it("refuses an address it cannot install from without looking for it on disk", async () => {
+    await using host = await slowSidecar();
+    for (const source of ["ftp://user:secret@example.test/a", "HTTPS:user:secret@example.test"]) {
+      const error = await host.manager.install({ source }).then(
+        () => null,
+        (cause: unknown) => cause as Error,
+      );
+      assert.match(error?.message ?? "", /^Use a local path/);
     }
   });
 });

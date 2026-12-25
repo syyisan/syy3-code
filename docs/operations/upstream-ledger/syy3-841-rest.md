@@ -7,7 +7,7 @@
 | `64628` | `cad5430283` | `worktreeCheckoutCache.ts`、`GitVcsDriverCore.ts`、`ThreadLaunchService.ts`、`WorktreeMcpService.ts` とその周辺 | フォークの `lockRepository` の予備の経路と、`checkoutCache.schedule` の引数は残した。フォークに `refreshIndexBeforeReturning` は無いので、その分岐は入れていない。作業フォルダーの移動の誤りの文（モデルに見える）は変えていない。フォークに無い試験用の部品（`PullRequestFixtures`）は入れていない |
 | `55344` | `168a20331d` | `packages/shared/src/legacyTextEncoding.ts`                                                                     | なし                                                                                                                                                                                                                                                                                                |
 
-後続: 上流の `5807ca03d8` まで、この 2 件を直すものも取り消すものもない。`64510` はモバイルだけ。
+後続: 上流の `5807ca03d8` まで、この 2 件を直すものも取り消すものもない。`64510` のサーバーの部分は[棚卸し](syy3-audit-small.md)で取り込んだ。
 
 ## 上流にない直し（`64628` のレビューから）
 
