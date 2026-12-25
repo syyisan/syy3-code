@@ -2016,6 +2016,10 @@ describe("cached pull request detail", () => {
         gitlab,
       ).provider,
     ).toBe("gitlab");
+    // The same forge's public host is not the self-hosted project's host.
+    expect(
+      pullRequestReferenceHostTarget({ ...pr, repository: "team/web", host: "gitlab.com" }, gitlab),
+    ).toEqual({ provider: "gitlab", url: "https://gitlab.com/team/web/-/merge_requests/49038" });
   });
 
   it("hydrates legacy hostless snapshots only for the matching host", () => {
