@@ -393,13 +393,14 @@ it.effect("send answers the question a thread waits on instead of queuing behind
         },
       }),
     );
-    const send = (message: string) =>
+    const send = (message: string, ...flags: ReadonlyArray<string>) =>
       Command.runWith(threadCommand, { version: "0.0.0" })([
         "send",
         threadId,
         message,
         "--base-dir",
         baseDir,
+        ...flags,
       ]);
     const fixed = {
       id: "color",
@@ -468,6 +469,19 @@ it.effect("send answers the question a thread waits on instead of queuing behind
         requestId: "request-1",
       });
     }
+
+    const schemaPath = path.join(baseDir, "schema.json");
+    yield* fs.writeFileString(schemaPath, '{"type":"object"}');
+    questions = [fixed];
+    calls.length = 0;
+    const schemaError = yield* Effect.flip(send("Blue", "--output-schema", schemaPath));
+    assert.strictEqual(
+      schemaError.message,
+      `Thread ${threadId} is waiting on a question, and an answer cannot carry --output-schema. Send the answer without it.`,
+    );
+    assert.deepStrictEqual(calls, [
+      { tool: "t3_pending_request", args: { action: "list", threadId } },
+    ]);
   }).pipe(
     Effect.scoped,
     Effect.provide(
