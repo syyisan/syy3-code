@@ -213,6 +213,9 @@ Cursor and Antigravity update with syy3code. Homebrew and Chocolatey installs
 compare against the version their package manager offers, which can trail the
 npm release; update Claude installed with Chocolatey through Chocolatey.
 
+If an update was cut off and the CLI no longer starts, its provider card offers
+**Reinstall** when a package manager such as npm can put it back.
+
 The managed runtimes for Antigravity and for Codex connected through ChatGPT
 first install the release syy3code tested. When syy3code finds a newer compatible
 release, their setup in **Settings → Providers** offers an update.

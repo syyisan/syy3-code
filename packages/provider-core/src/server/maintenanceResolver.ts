@@ -1321,6 +1321,36 @@ const isVoltaPackageInstall = Effect.fn("isVoltaPackageInstall")(function* (
   );
 });
 
+/**
+ * The old shims of a command whose npm install was killed. npm renames them to
+ * `.<name>-<8 characters>` before it writes the new ones, and removes them at the end.
+ */
+const retiredNpmShims = Effect.fn("retiredNpmShims")(
+  function* (shimPath: string) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = path.dirname(shimPath);
+    const prefix = `.${path.basename(shimPath)}-`.toLowerCase();
+    return (yield* fileSystem.readDirectory(directory))
+      .filter(
+        (name) =>
+          name.toLowerCase().startsWith(prefix) && /^[a-z0-9]{8}$/i.test(name.slice(prefix.length)),
+      )
+      .map((name) => path.join(directory, name));
+  },
+  Effect.orElseSucceed((): ReadonlyArray<string> => []),
+);
+
+const isRetiredShimOf = Effect.fn("isRetiredShimOf")(function* (
+  shimPath: string,
+  packageName: string,
+) {
+  const scripts = yield* Effect.forEach(yield* retiredNpmShims(shimPath), readWrapperScript);
+  return scripts.some((script) =>
+    normalizeCommandPath(script).includes(`node_modules/${packageName.toLowerCase()}/`),
+  );
+});
+
 const resolveNpmGlobalPrefix = Effect.fn("resolveNpmGlobalPrefix")(function* (
   context: ProviderMaintenanceResolutionContext,
   packageName: string,
@@ -1339,7 +1369,10 @@ const resolveNpmGlobalPrefix = Effect.fn("resolveNpmGlobalPrefix")(function* (
     exists(path.join(prefix, "node_modules", ...packageName.split("/"), "package.json"));
   // Windows npm shims sit beside node_modules; POSIX project checkouts can mimic this layout.
   const shimDir = path.dirname(context.resolvedCommandPath);
-  if (yield* hasManifest(shimDir)) {
+  if (
+    (yield* hasManifest(shimDir)) ||
+    (yield* isRetiredShimOf(context.resolvedCommandPath, packageName))
+  ) {
     return shimDir;
   }
   // A native binary sits below `<prefix>\node_modules\<pkg>\`. Only a global install also has
@@ -1504,9 +1537,23 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
     }
 
     const env = options?.env ?? (yield* readCommandLookupEnv);
+    const platform = yield* HostProcess.Platform;
     const resolvedCommandPath = yield* resolveCommandPath(binaryPath, { env });
     if (!resolvedCommandPath) {
-      return yield* resolver.resolve(null);
+      // The resolver can still name the updater for a shim that a killed npm install took away.
+      return yield* resolver.resolve(
+        platform === "win32" &&
+          /[\\/]/.test(binaryPath) &&
+          (yield* retiredNpmShims(binaryPath)).length > 0
+          ? {
+              binaryPath,
+              resolvedCommandPath: binaryPath,
+              realCommandPath: binaryPath,
+              env,
+              platform,
+            }
+          : null,
+      );
     }
 
     const fileSystem = yield* FileSystem.FileSystem;
@@ -1521,7 +1568,7 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
       resolvedCommandPath,
       realCommandPath,
       env,
-      platform: yield* HostProcess.Platform,
+      platform,
     };
     const capabilities = yield* resolver.resolve(context);
     return {

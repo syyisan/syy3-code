@@ -13,6 +13,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as CodexErrors from "effect-codex-app-server/errors";
 
 import {
   applyPreferredCodexDefaultModel,
@@ -209,6 +210,23 @@ it.effect("closing the provider stops a probed Codex during or after the probe",
     yield* Scope.close(duringProbe, Exit.void);
     assert.strictEqual(helpers[1]!.closed, true);
   }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcess.Platform, "linux")),
+);
+
+it.effect("reports a Windows shim that is gone as not installed, not as a failed probe", () =>
+  Effect.gen(function* () {
+    const binaryPath = "C:\\t3-missing\\codex.cmd";
+    const status = yield* checkCodexProviderStatus(
+      { ...defaultCodexSettings, binaryPath },
+      () => Effect.fail(new CodexErrors.CodexAppServerProcessExitedError({ code: 1 })),
+      {},
+    );
+    assert.deepInclude(status, { installed: false, version: null, status: "error" });
+    assert.include(status.message, `Could not start Codex CLI (\`${binaryPath}\`)`);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(NodeServices.layer),
+    Effect.provideService(HostProcess.Platform, "win32"),
+  ),
 );
 
 it("maps current Codex model capability fields", () => {

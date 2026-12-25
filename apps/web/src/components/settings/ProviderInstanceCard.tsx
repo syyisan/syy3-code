@@ -87,6 +87,7 @@ import {
 } from "./customModelSaves.logic";
 import { getProviderRestartNotice } from "../ProviderUpdateLaunchNotification.logic";
 import {
+  getProviderReinstallPresentation,
   getProviderVersionAdvisoryPresentation,
   PROVIDER_STATUS_STYLES,
   getProviderStatusKey,
@@ -281,7 +282,9 @@ function ProviderVersionUpdateAction(props: {
             ? gt("Install {version}", {
                 version: getProviderVersionLabel(advisory.targetVersion),
               })
-            : gt("Update now")}
+            : advisory.reinstalls
+              ? advisory.title
+              : gt("Update now")}
       </Button>
       {progress || problem ? (
         <p
@@ -903,12 +906,18 @@ export function ProviderInstanceCard({
       ? (providerAuthLabel(liveProvider.auth, m) ?? null)
       : null;
   const versionLabel = getProviderVersionLabel(liveProvider?.version);
-  const versionAdvisory = getProviderVersionAdvisoryPresentation(
-    liveProvider?.versionAdvisory,
-    liveProvider?.compatibilityAdvisory,
-    enabled,
-    m,
-  );
+  const displayName =
+    instance.displayName?.trim() || driverOption?.label || String(instance.driver);
+  const versionAdvisory =
+    getProviderVersionAdvisoryPresentation(
+      liveProvider?.versionAdvisory,
+      liveProvider?.compatibilityAdvisory,
+      enabled,
+      m,
+    ) ??
+    (enabled && liveProvider
+      ? getProviderReinstallPresentation(liveProvider, displayName, m)
+      : null);
   const updateCommand = versionAdvisory?.updateCommand ?? null;
   const updateState = liveProvider?.updateState;
   const updateProgress = isUpdating
@@ -933,8 +942,6 @@ export function ProviderInstanceCard({
       ? onInstallRecommended
       : onRunUpdate;
   const urlAuthAction = liveProvider?.auth.action;
-  const displayName =
-    instance.displayName?.trim() || driverOption?.label || String(instance.driver);
   const accentColor = normalizeProviderAccentColor(instance.accentColor);
   const managedPolicy = useManagedPolicy(environmentId);
   const instanceLocks = managedInstanceLocks(managedPolicy, instance.driver, m);

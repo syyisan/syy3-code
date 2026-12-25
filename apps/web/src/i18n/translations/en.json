@@ -71,6 +71,7 @@
   "3aac0273e7fcc483": "Install and manage {name}.",
   "058189241397091e": "{name} download",
   "6bcb62f140f0ebab": "Reinstall {name}",
+  "e1b5046ebd12cb92": "{name} does not start. An update that was cut off can cause this.",
   "9b2833d609532c4d": "Selection too long",
   "05a577dd1abb4c22": "Only the start was added: {range}.",
   "47487404442d3c14": "File excerpt",
