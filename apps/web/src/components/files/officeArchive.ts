@@ -243,6 +243,92 @@ function wordDocuments(
   return { documents, truncated };
 }
 
+const WORD_NAMESPACES = new Set([
+  "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+  "http://purl.oclc.org/ooxml/wordprocessingml/main",
+]);
+
+/**
+ * Text with its phonetic guide after it, as `漢字（かんじ）`. The engine skips a whole `w:ruby`, the text it annotates
+ * included, so the runs of both come out of the run that holds them.
+ */
+function inlineRuby(xml: string) {
+  if (!xml.includes("ruby")) return xml;
+  const parser = xmlParser();
+  type Run = { name: string; propertiesStart: number; properties: string };
+  type Part = { start: number; end: number };
+  const open: { local: string; run: Run | undefined }[] = [];
+  const edits: (Part & { run: Run; base: string; guide: string })[] = [];
+  let ruby:
+    | { start: number; depth: number; run: Run; base?: Part; guide?: Part; texts: Part[] }
+    | undefined;
+  const tagStart = () => xml.lastIndexOf("<", parser.position - 1);
+  parser.on("opentag", (tag) => {
+    const local = WORD_NAMESPACES.has(tag.uri) ? tag.local : "";
+    const parent = open.at(-1);
+    open.push({
+      local,
+      run: local === "r" ? { name: tag.name, propertiesStart: 0, properties: "" } : undefined,
+    });
+    if (ruby) {
+      const part = { start: parser.position, end: -1 };
+      if (open.length === ruby.depth + 1 && local === "rubyBase") ruby.base ??= part;
+      if (open.length === ruby.depth + 1 && local === "rt") ruby.guide ??= part;
+      if (local === "t" && !tag.isSelfClosing && open[ruby.depth]?.local === "rt")
+        ruby.texts.push(part);
+    } else if (parent?.run && local === "rPr") parent.run.propertiesStart = tagStart();
+    else if (parent?.run && local === "ruby")
+      ruby = { start: tagStart(), depth: open.length, run: parent.run, texts: [] };
+  });
+  parser.on("closetag", (tag) => {
+    const { local } = open.at(-1)!;
+    const depth = open.length;
+    open.pop();
+    const run = open.at(-1)?.run;
+    if (ruby) {
+      const end = tag.isSelfClosing ? parser.position : tagStart();
+      const part =
+        local === "t"
+          ? ruby.texts.at(-1)
+          : depth !== ruby.depth + 1
+            ? undefined
+            : local === "rubyBase"
+              ? ruby.base
+              : local === "rt"
+                ? ruby.guide
+                : undefined;
+      if (part?.end === -1) part.end = end;
+      if (depth !== ruby.depth) return;
+      const { base, guide, texts } = ruby;
+      const first = texts.find((part) => part.end > part.start);
+      const last = texts.findLast((part) => part.end > part.start);
+      edits.push({
+        start: ruby.start,
+        end: parser.position,
+        run: ruby.run,
+        base: base ? xml.slice(base.start, base.end) : "",
+        guide:
+          guide && first && last
+            ? `${xml.slice(guide.start, first.start)}（${xml.slice(first.start, last.end)}）${xml.slice(last.end, guide.end)}`
+            : "",
+      });
+      ruby = undefined;
+    } else if (run && local === "rPr")
+      run.properties = xml.slice(run.propertiesStart, parser.position);
+  });
+  parser.write(xml).close();
+  let result = "";
+  let offset = 0;
+  // Each run cut in two repeats its properties; they may double the part at most.
+  let repeated = xml.length;
+  for (const { start, end, run, base, guide } of edits) {
+    repeated -= run.properties.length;
+    result += `${xml.slice(offset, start)}</${run.name}>${base}${guide}<${run.name}>${repeated > 0 ? run.properties : ""}`;
+    offset = end;
+  }
+  return result + xml.slice(offset);
+}
+
 const SPREADSHEET_NAMESPACES = new Set([
   "",
   "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
@@ -1459,6 +1545,7 @@ export async function boundedArchive(
       let xml = officeXml(content);
       if (entry.name === "[Content_Types].xml" || entry.name.endsWith(".rels"))
         xml = partTypes.metadata(entry.name, xml);
+      else xml = inlineRuby(xml);
       const roles = partTypes.roles.get(entry.name);
       let cost = wordXmlCost(xml, roles);
       // The renderer parses related parts even when their render option is off.
@@ -1576,7 +1663,7 @@ export async function prepareOffice(
       .file("word/_rels/document.xml.rels")
       ?.async("string");
     if (relationshipXml) relationships.write(relationshipXml).close();
-    let xml = joinWordBatches(result.word.documents);
+    let xml = inlineRuby(joinWordBatches(result.word.documents));
     const removed: { start: number; end: number }[] = [];
     const parser = xmlParser();
     let start = -1;
