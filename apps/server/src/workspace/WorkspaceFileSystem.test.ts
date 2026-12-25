@@ -5,6 +5,7 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, describe, expect } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -1389,6 +1390,41 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         if (scenario.left !== null) {
           expect(yield* Effect.promise(() => native.readFile(file, "utf8"))).toBe(scenario.left);
         }
+      }),
+    );
+
+    it.effect("removes only its own old unfinished saves from the folder it saves in", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const uuid = "0f8fad5b-d9cb-469f-a165-70867728950";
+        const old = [
+          `.t3-save-${uuid}1.tmp`,
+          `.t3-save-${uuid}2.bak`,
+          ".t3-save-notes.tmp",
+          `.t3-save-${uuid}3.tmp/kept.md`,
+        ];
+        const now = (yield* Clock.currentTimeMillis) / 1000;
+        const twoDaysAgo = now - 2 * 24 * 60 * 60;
+        for (const name of [...old, `.t3-save-${uuid}4.tmp`]) yield* writeTextFile(cwd, name, "x");
+        for (const name of old) {
+          const top = path.join(cwd, name.split("/")[0]!);
+          yield* Effect.promise(() => NodeFSP.utimes(top, twoDaysAgo, twoDaysAgo));
+        }
+
+        yield* workspaceFileSystem.writeFile({ cwd, relativePath: "notes.md", contents: "one\n" });
+
+        const names = yield* Effect.promise(() => NodeFSP.readdir(cwd));
+        expect(names.toSorted()).toEqual(
+          [
+            `.t3-save-${uuid}2.bak`,
+            `.t3-save-${uuid}3.tmp`,
+            `.t3-save-${uuid}4.tmp`,
+            ".t3-save-notes.tmp",
+            "notes.md",
+          ].toSorted(),
+        );
       }),
     );
 

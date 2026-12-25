@@ -19,6 +19,7 @@ import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { isNetworkPath } from "@t3tools/shared/path";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -227,6 +228,23 @@ const REPLACE_REFUSED = new Set([
   "EOPNOTSUPP",
   "UNKNOWN",
 ]);
+
+const STAGED_NAME = /^\.t3-save-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/;
+// Far longer than any save takes, also one made by another server on the same drive.
+const STAGED_LEFTOVER_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** Removes staged text that a crash kept from its rename. A `.bak` may be the only copy, so it stays. */
+async function removeStagedLeftovers(folder: string, now: number): Promise<void> {
+  const names = await NodeFSP.readdir(folder).catch(() => []);
+  for (const name of names) {
+    if (!STAGED_NAME.test(name)) continue;
+    const leftover = NodePath.join(folder, name);
+    const stat = await NodeFSP.lstat(leftover).catch(() => null);
+    if (stat?.isFile() && now - stat.mtimeMs > STAGED_LEFTOVER_AGE_MS) {
+      await NodeFSP.rm(leftover, { force: true }).catch(() => undefined);
+    }
+  }
+}
 
 /** Changes with every write to the file and with every file put in its place. */
 async function fileVersion(filePath: string, platform: NodeJS.Platform): Promise<string | null> {
@@ -973,6 +991,7 @@ export const make = Effect.gen(function* () {
     return { relativePath: target.relativePath, realTargetPath };
   });
 
+  const sweptFolders = new Set<string>();
   const writeTarget = Effect.fn("WorkspaceFileSystem.writeTarget")(function* (
     input: ProjectWriteFileInput,
     target: { readonly relativePath: string; readonly realTargetPath: string },
@@ -1047,6 +1066,13 @@ export const make = Effect.gen(function* () {
       // An interrupted write goes on in the OS, so the lock is kept until it is done.
     }).pipe(Effect.uninterruptible);
     if (!saved) return yield* changedError;
+    const folder = path.dirname(realTargetPath);
+    // Once per folder and run, since autosave comes here every few keystrokes.
+    if (!sweptFolders.has(folder)) {
+      sweptFolders.add(folder);
+      const now = yield* Clock.currentTimeMillis;
+      yield* Effect.promise(() => removeStagedLeftovers(folder, now));
+    }
     // Editor autosave overwrites existing files, which leaves the indexed paths unchanged, and
     // fff's watcher applies the new contents on its own. A forced rescan re-walks the whole
     // workspace, and the save would wait for it.
