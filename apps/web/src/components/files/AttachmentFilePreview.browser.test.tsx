@@ -2124,6 +2124,36 @@ describe("document output sanitization", () => {
   });
 });
 
+it("keeps list numbers, styles and markers of a document, and drops the type of other elements", () => {
+  expect(
+    sanitizeDocumentHtml(
+      '<ol start="5" type="i"><li value="4" data-odf-prefix="(" data-odf-suffix=")" data-odf-format="i">Step</li></ol><ul data-odf-unmarked=""><li type="a">Note</li></ul>',
+    ),
+  ).toBe(
+    '<ol start="5" type="i"><li value="4" data-odf-prefix="(" data-odf-suffix=")" data-odf-format="i">Step</li></ol><ul data-odf-unmarked=""><li>Note</li></ul>',
+  );
+});
+
+it("numbers a decimal ODT list in decimal inside a Roman-numbered item", async () => {
+  await using screen = await render(
+    <DocumentPages
+      html={`<ol type="i"><li data-odf-prefix="(" data-odf-suffix=")" data-odf-format="i"><p>Outer</p><ol><li data-odf-prefix="" data-odf-suffix=")" data-odf-format="1"><p>Inner</p></li></ol></li></ol><ul data-odf-unmarked><li>Note</li></ul>`}
+      name="Lists"
+      output
+    />,
+  );
+  const frame = screen.container.querySelector("iframe")!;
+  const item = (format: string) =>
+    frame.contentDocument?.querySelector(`li[data-odf-format="${format}"]`);
+  await vi.waitFor(() => expect(item("1")).toBeTruthy());
+  const style = (node: Element, pseudo?: string) =>
+    frame.contentWindow!.getComputedStyle(node, pseudo);
+  expect(style(item("i")!).getPropertyValue("--odf-counter")).toBe("lower-roman");
+  expect(style(item("1")!).getPropertyValue("--odf-counter")).toBe("decimal");
+  expect(style(item("i")!, "::marker").content).toContain("lower-roman");
+  expect(style(frame.contentDocument!.querySelector("ul > li")!).listStyleType).toBe("none");
+});
+
 it("cancels a sent video's pending download when its preview closes", async () => {
   const session = cdp();
   const paused = vi.fn<(event: { networkId?: string }) => void>();
