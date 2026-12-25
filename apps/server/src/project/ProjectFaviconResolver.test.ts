@@ -443,6 +443,55 @@ export const Head = () => <head>{/* <link rel="icon" href="/old.svg" /> */}</hea
       }),
     );
 
+    // Rescanning these took 5 to 10 seconds on the server's only thread; one pass takes under 0.1.
+    // oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- CPU-bound scan with room for a slow runner, not a hidden wait.
+    it.effect.each([
+      { name: "regexes that end in an escaped line break", unit: "=/[\\\n" },
+      { name: "links that never close", unit: '<link ="a" ="' },
+    ])(
+      "reads crafted sources of $name in linear time",
+      ({ unit }) =>
+        Effect.gen(function* () {
+          const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
+          const cwd = yield* makeTempDir;
+          const source = unit.repeat(Math.floor((128 * 1024) / unit.length));
+          for (const file of [
+            "index.html",
+            "public/index.html",
+            "app/routes/__root.tsx",
+            "src/routes/__root.tsx",
+            "app/root.tsx",
+            "src/root.tsx",
+            "src/index.html",
+          ]) {
+            yield* writeTextFile(cwd, file, source);
+          }
+          expect(yield* resolver.resolvePath(cwd)).toBeNull();
+        }),
+      { timeout: 3_000 },
+    );
+
+    it.effect("reads links around quotes and tags that never close", () =>
+      Effect.gen(function* () {
+        const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
+        const path = yield* Path.Path;
+        const dataUrl = `data:image/png;base64,${"A".repeat(100_000)}`;
+        for (const source of [
+          `<link rel="stylesheet" <link rel="icon" href="/brand.svg">`,
+          `<link rel=preload title="<link rel='icon' href='/brand.svg'>`,
+          `<link rel="icon" href="${dataUrl}"><link rel="icon" data-a='${"b".repeat(9_000)}' href="/brand.svg">`,
+          `<link title = "a > b" rel="icon" href="/brand.svg"><link rel="icon`,
+        ]) {
+          const cwd = yield* makeTempDir;
+          yield* writeTextFile(cwd, "index.html", source);
+          yield* writeTextFile(cwd, "public/brand.svg", "<svg>brand</svg>");
+          expect(yield* resolver.resolvePath(cwd), source.slice(0, 60)).toBe(
+            path.join(cwd, "public", "brand.svg"),
+          );
+        }
+      }),
+    );
+
     it.effect("skips source metadata beyond the favicon scan limit", () =>
       Effect.gen(function* () {
         const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;

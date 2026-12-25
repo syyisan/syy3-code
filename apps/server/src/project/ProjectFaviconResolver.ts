@@ -86,11 +86,8 @@ const ICON_SOURCE_FILES = [
   "src/index.html",
 ] as const;
 
-// A quote opens a value only right after `=`; the lookahead+backreference keeps it atomic so
-// backtracking cannot re-read the value as plain text.
-// A comment (to `-->`, `--!>` or the end) hides the links inside it, as in a browser.
-const HTML_LINK_RE =
-  /<!--(?:-?>|[\s\S]*?--!?>|[\s\S]*)|<link\b(?:[^<>=]|=(?=([\t\n\f\r ]*(?:"[^"]*"|'[^']*')|))\1)*>/gi;
+const HTML_LINK_OR_COMMENT_RE = /<!--(?:-?>|[\s\S]*?--!?>|[\s\S]*)|<link\b/gi;
+const HTML_TAG_DELIMITER_RE = /[<>]|=[\t\n\f\r ]*(["']?)/g;
 // `rel` is an unordered, whitespace-separated token list; any `icon` token marks an icon link.
 const ICON_REL_VALUE = String.raw`(?:"(?:[^"]*[\t\n\f\r ])?icon(?=[\t\n\f\r "])|'(?:[^']*[\t\n\f\r ])?icon(?=[\t\n\f\r ']))`;
 // HTML attribute syntax: a name, then an optional double-quoted, single-quoted, or unquoted value.
@@ -185,7 +182,8 @@ function regexLiteralEnd(source: string, start: number): number {
   for (let index = start + 1; index < source.length; index++) {
     const char = source[index];
     if (char === "\n") return -1;
-    if (char === "\\") index++;
+    // An escape cannot cross the line either, which keeps a failed scan inside `noRegexBefore`.
+    if (char === "\\" && source[index + 1] !== "\n") index++;
     else if (char === "[") inClass = true;
     else if (char === "]") inClass = false;
     else if (char === "/" && !inClass) return index + 1;
@@ -311,14 +309,41 @@ function maskJsComments(source: string): string {
   return kept.join("");
 }
 
+// The attribute text of each `<link>` outside comments. A regex for whole tags would rescan the rest
+// of the source from every unfinished `<link`; here each character is passed once.
+function* htmlLinkAttributes(source: string): Generator<string> {
+  // Quotes with no partner left ahead: plain text, and not searched for again.
+  const unpaired = new Set<string>();
+  const opener = new RegExp(HTML_LINK_OR_COMMENT_RE);
+  const delimiter = new RegExp(HTML_TAG_DELIMITER_RE);
+  for (let open = opener.exec(source); open !== null; open = opener.exec(source)) {
+    if (open[0].startsWith("<!--")) continue;
+    const start = opener.lastIndex;
+    delimiter.lastIndex = start;
+    let end = delimiter.exec(source);
+    while (end !== null && end[0].startsWith("=")) {
+      const quote = end[1];
+      if (quote && !unpaired.has(quote)) {
+        const close = source.indexOf(quote, delimiter.lastIndex);
+        if (close === -1) unpaired.add(quote);
+        else delimiter.lastIndex = close + 1;
+      }
+      end = delimiter.exec(source);
+    }
+    // As in a browser, a tag the source never closes swallows the rest.
+    if (end === null) return;
+    if (end[0] === ">") yield source.slice(start, end.index);
+    opener.lastIndex = end.index;
+  }
+}
+
 function* extractIconHrefs(text: string, html: boolean): Generator<string> {
   const source = html ? text : maskJsComments(text);
-  for (const [tag] of source.matchAll(HTML_LINK_RE)) {
-    if (tag.startsWith("<!--")) continue;
+  for (const linkAttributes of htmlLinkAttributes(source)) {
     const attributes = new Map<string, { value: string; quoted: boolean }>();
-    for (const [, name, doubleQuoted, singleQuoted, unquoted] of tag
-      .slice("<link".length)
-      .matchAll(HTML_ATTRIBUTE_RE)) {
+    for (const [, name, doubleQuoted, singleQuoted, unquoted] of linkAttributes.matchAll(
+      HTML_ATTRIBUTE_RE,
+    )) {
       const key = name!.toLowerCase();
       if (attributes.has(key)) continue;
       const quotedValue = doubleQuoted ?? singleQuoted;
