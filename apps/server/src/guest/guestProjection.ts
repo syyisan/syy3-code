@@ -1,11 +1,11 @@
-// @effect-diagnostics nodeBuiltinImport:off - ids are replaced while a record is built, synchronously.
+// @effect-diagnostics nodeBuiltinImport:off - ids are replaced while a record is built, synchronously, and Mac is asynchronous.
 import * as NodeCrypto from "node:crypto";
 
 import {
   ComposerContextId,
   type ComposerContextRecord,
   EnvironmentId,
-  type GuestShareId,
+  type ElementContextDetails,
   MessageId,
   type OrchestrationMessageContext,
   type OrchestrationV2AppThread,
@@ -32,13 +32,14 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import {
-  collectComposerContextReferences,
-  formatComposerContextHref,
+  formatComposerContextReference,
+  replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
-import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+import { isT3McpToolName, resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { compactDynamicToolOutput, withoutToolValueKeys } from "@t3tools/shared/toolOutput";
 import * as Predicate from "effect/Predicate";
 
+import { mapStrings, withoutThreadLinks } from "./guestLinks.ts";
 import {
   decodeThreadHistoryCursor,
   encodeThreadHistoryCursor,
@@ -393,6 +394,126 @@ const ITEMS: {
   },
 };
 
+type ContextRecord = Exclude<ComposerContextRecord, { readonly payload: unknown }>;
+type ContextOf<K extends ContextRecord["kind"]> = Extract<ContextRecord, { readonly kind: K }>;
+/** The kinds that name no thread or machine. The others are built field by field. */
+type PlainContextKind = Exclude<ContextRecord["kind"], "thread" | "environment" | "response">;
+
+const CONTEXT_BASE = { version: true, contextId: true, label: true, kind: true } as const;
+const CONTEXTS: {
+  readonly [K in PlainContextKind]: Shown<Omit<ContextOf<K>, keyof typeof CONTEXT_BASE>>;
+} = {
+  image: { attachmentId: true, name: true, mimeType: true, sizeBytes: true, source: true },
+  file: { attachmentId: true, name: true, mimeType: true, sizeBytes: true },
+  terminal: {
+    terminalId: true,
+    terminalLabel: true,
+    lineStart: true,
+    lineEnd: true,
+    text: true,
+  },
+  element: {
+    pageUrl: true,
+    pageTitle: true,
+    tagName: true,
+    selector: true,
+    htmlPreview: true,
+    componentName: true,
+    source: true,
+    styles: true,
+  },
+  "preview-annotation": {
+    annotationId: true,
+    pageUrl: true,
+    pageTitle: true,
+    comment: true,
+    targetSummary: true,
+    styleChanges: true,
+    elements: true,
+    elementIds: true,
+    regionCount: true,
+    strokeCount: true,
+    styleChangeDetails: true,
+    screenshotContextId: true,
+  },
+  "review-comment": {
+    sectionId: true,
+    sectionTitle: true,
+    filePath: true,
+    startIndex: true,
+    endIndex: true,
+    rangeLabel: true,
+    text: true,
+    diff: true,
+    fenceLanguage: true,
+    pullRequest: true,
+  },
+  mention: { path: true },
+  skill: { name: true },
+};
+const CAPTURE: Shown<NonNullable<ContextOf<"image">["source"]>> = {
+  kind: true,
+  capturedAt: true,
+  appName: true,
+  windowTitle: true,
+  accessibleText: true,
+  accessibility: true,
+  appIdentifier: true,
+  appIconDataUrl: true,
+};
+const ELEMENT: Shown<ElementContextDetails> = CONTEXTS.element;
+const ELEMENT_SOURCE: Shown<NonNullable<ElementContextDetails["source"]>> = {
+  functionName: true,
+  fileName: true,
+  lineNumber: true,
+  columnNumber: true,
+};
+const STYLE_CHANGE: Shown<
+  NonNullable<ContextOf<"preview-annotation">["styleChangeDetails"]>[number]
+> = { targetId: true, selector: true, property: true, previousValue: true, value: true };
+const PULL_REQUEST: Shown<NonNullable<ContextOf<"review-comment">["pullRequest"]>> = {
+  number: true,
+  title: true,
+  url: true,
+  headBranch: true,
+  baseBranch: true,
+  state: true,
+  isDraft: true,
+};
+const element = <T extends ElementContextDetails>(shown: T): T => ({
+  ...shown,
+  source: shown.source === null ? null : keep(shown.source, ELEMENT_SOURCE),
+});
+const plainContextRecord = (record: ContextOf<PlainContextKind>): ContextOf<PlainContextKind> => {
+  const shown = keep(record, { ...CONTEXT_BASE, ...CONTEXTS[record.kind] } as Shown<typeof record>);
+  switch (shown.kind) {
+    case "image":
+      return shown.source === undefined ? shown : { ...shown, source: keep(shown.source, CAPTURE) };
+    case "element":
+      return element(shown);
+    case "preview-annotation":
+      return {
+        ...shown,
+        ...(shown.elements === undefined
+          ? {}
+          : { elements: shown.elements.map((entry) => element(keep(entry, ELEMENT))) }),
+        ...(shown.styleChangeDetails === undefined
+          ? {}
+          : {
+              styleChangeDetails: shown.styleChangeDetails.map((entry) =>
+                keep(entry, STYLE_CHANGE),
+              ),
+            }),
+      };
+    case "review-comment":
+      return shown.pullRequest === undefined
+        ? shown
+        : { ...shown, pullRequest: keep(shown.pullRequest, PULL_REQUEST) };
+    default:
+      return shown;
+  }
+};
+
 /** Ids an item takes from its thread, so on an inherited row they name the fork's source. */
 const ITEM_THREAD_IDS = [
   "threadId",
@@ -424,6 +545,11 @@ const REFERENCE_KEYS: ReadonlySet<string> = new Set([
   "environmentId",
 ]);
 
+// A pull request's review threads are the feedback itself, not threads of this app.
+const PULL_REQUEST_REFERENCE_KEYS: ReadonlySet<string> = new Set(
+  [...REFERENCE_KEYS].filter((key) => key !== "thread" && key !== "threads"),
+);
+
 const withoutNativeId = <
   Ref extends { readonly nativeId: string | null; readonly fingerprint?: string | undefined },
 >(
@@ -444,18 +570,27 @@ const guestNotificationSource = (
       return { kind: "subagent" };
     case "system":
       return { kind: "system" };
+    case "command":
+      return source.commandCount === undefined
+        ? { kind: "command" }
+        : { kind: "command", commandCount: source.commandCount };
+    case "monitor":
+      return { kind: "monitor" };
     default:
-      return source;
+      return { kind: "background_task" };
   }
 };
 
-/** One share's view of its thread. Replaced ids stay the same for the share, across its requests. */
-export const makeGuestProjection = (shareId: GuestShareId, threadId: ThreadId) => {
+/**
+ * One share's view of its thread. `key` is the share's own secret: ids replaced with it stay the same
+ * across the share's requests, and a guest cannot test a guess against them.
+ */
+export const makeGuestProjection = (key: string, threadId: ThreadId) => {
   const hidden = new Map<string, string>();
   const hide = (id: string): string => {
     let replaced = hidden.get(id);
     if (replaced === undefined) {
-      const digest = NodeCrypto.createHash("sha256").update(`${shareId}\u0000${id}`).digest("hex");
+      const digest = NodeCrypto.createHmac("sha256", key).update(id).digest("hex");
       replaced = `${HIDDEN_PREFIX}${digest.slice(0, 32)}`;
       hidden.set(id, replaced);
     }
@@ -503,15 +638,23 @@ export const makeGuestProjection = (shareId: GuestShareId, threadId: ThreadId) =
           },
         ];
       case "response": {
-        const { subagents: _subagents, ...shown } = record;
         const { citation } = record;
         const local = citation.threadId === threadId;
         return [
           {
-            ...shown,
+            version: record.version,
+            kind: record.kind,
+            contextId: ComposerContextId.make(hide(record.contextId)),
+            label: record.label,
             itemId: local ? record.itemId : TurnItemId.make(hide(record.itemId)),
             citation: {
-              ...citation,
+              version: citation.version,
+              text: citation.text,
+              start: citation.start,
+              end: citation.end,
+              prefix: citation.prefix,
+              suffix: citation.suffix,
+              ...(citation.comment === undefined ? {} : { comment: citation.comment }),
               environmentId: EnvironmentId.make(HIDDEN),
               threadId: threadRef(citation.threadId),
               messageId: local ? citation.messageId : MessageId.make(hide(citation.messageId)),
@@ -520,7 +663,7 @@ export const makeGuestProjection = (shareId: GuestShareId, threadId: ThreadId) =
         ];
       }
       default:
-        return [record];
+        return [plainContextRecord(record)];
     }
   };
   const context = (value: OrchestrationMessageContext): OrchestrationMessageContext => ({
@@ -529,20 +672,17 @@ export const makeGuestProjection = (shareId: GuestShareId, threadId: ThreadId) =
     records: value.records.flatMap(contextRecord),
   });
   /** A mention's link carries the thread's title and id, or the machine's, in the text too. */
-  const contextText = (text: string): string => {
-    let shown = "";
-    let end = 0;
-    for (const reference of collectComposerContextReferences(text)) {
-      if (reference.kind !== "thread" && reference.kind !== "environment") continue;
-      const href = formatComposerContextHref(
-        reference.kind,
-        ComposerContextId.make(hide(reference.contextId)),
-      );
-      shown += `${text.slice(end, reference.start)}[${reference.kind}](${href})`;
-      end = reference.end;
-    }
-    return shown + text.slice(end);
-  };
+  const contextText = (text: string): string =>
+    replaceComposerContextReferences(text, ({ kind, contextId, label, source }) => {
+      if (kind !== "thread" && kind !== "environment" && kind !== "response") return source;
+      return formatComposerContextReference({
+        kind,
+        contextId: ComposerContextId.make(hide(contextId)),
+        label: kind === "response" ? label : kind,
+      });
+    });
+
+  const guestText = (text: string) => withoutThreadLinks(contextText(text));
 
   /** The message says who sent it, by a name that opens nothing. */
   const linkedSender = (message: {
@@ -560,12 +700,13 @@ export const makeGuestProjection = (shareId: GuestShareId, threadId: ThreadId) =
 
   const dynamicTool = (item: ItemOf<"dynamic_tool">): ItemOf<"dynamic_tool"> => {
     const tool = resolveT3McpToolId(item.toolName);
-    if (tool === null) return item;
-    if (OWN_WORK_TOOL.test(tool)) {
+    if (tool === null && !isT3McpToolName(item.toolName)) return item;
+    if (tool !== null && OWN_WORK_TOOL.test(tool)) {
+      const keys = tool.startsWith("pull_request_") ? PULL_REQUEST_REFERENCE_KEYS : REFERENCE_KEYS;
       return {
         ...item,
-        input: withoutToolValueKeys(item.input, REFERENCE_KEYS),
-        ...("output" in item ? { output: withoutToolValueKeys(item.output, REFERENCE_KEYS) } : {}),
+        input: withoutToolValueKeys(item.input, keys),
+        ...("output" in item ? { output: withoutToolValueKeys(item.output, keys) } : {}),
       };
     }
     const { output: _output, outputOmitted: _omitted, title: _title, ...shown } = item;
@@ -604,7 +745,6 @@ export const makeGuestProjection = (shareId: GuestShareId, threadId: ThreadId) =
         return {
           ...item,
           ...linkedSender(item),
-          text: contextText(item.text),
           ...(item.context === undefined ? {} : { context: context(item.context) }),
         };
       case "fork":
@@ -642,7 +782,7 @@ export const makeGuestProjection = (shareId: GuestShareId, threadId: ThreadId) =
   const turnItem = (item: OrchestrationV2TurnItem): OrchestrationV2TurnItem => {
     let shown = turnItems.get(item);
     if (shown === undefined) {
-      shown = guestTurnItem(item);
+      shown = mapStrings(guestTurnItem(item), guestText);
       turnItems.set(item, shown);
     }
     return shown;
@@ -720,31 +860,47 @@ export const makeGuestProjection = (shareId: GuestShareId, threadId: ThreadId) =
     ...keep(record, PROVIDER_TURN),
     nativeTurnRef: null,
   });
-  const runtimeRequest = (
-    record: OrchestrationV2RuntimeRequest,
-  ): OrchestrationV2RuntimeRequest => ({
-    ...keep(record, RUNTIME_REQUEST),
-    nativeRequestRef: null,
-    responseCapability:
-      record.responseCapability.type === "live"
-        ? {
-            ...record.responseCapability,
-            providerSessionId: providerSessionId(record.responseCapability.providerSessionId),
-          }
-        : record.responseCapability,
-  });
+  const runtimeRequest = (record: OrchestrationV2RuntimeRequest): OrchestrationV2RuntimeRequest =>
+    mapStrings(
+      {
+        ...keep(record, RUNTIME_REQUEST),
+        nativeRequestRef: null,
+        responseCapability:
+          record.responseCapability.type === "live"
+            ? {
+                ...record.responseCapability,
+                providerSessionId: providerSessionId(record.responseCapability.providerSessionId),
+              }
+            : record.responseCapability,
+      },
+      guestText,
+    );
   const message = (
     record: OrchestrationV2ConversationMessage,
-  ): OrchestrationV2ConversationMessage => ({
-    ...keep(record, MESSAGE),
-    ...linkedSender(record),
-    text: contextText(record.text),
-    ...(record.context === undefined ? {} : { context: context(record.context) }),
-  });
+  ): OrchestrationV2ConversationMessage =>
+    mapStrings(
+      {
+        ...keep(record, MESSAGE),
+        ...linkedSender(record),
+        text: messageText(record),
+        ...(record.context === undefined ? {} : { context: context(record.context) }),
+      },
+      guestText,
+    );
+  /** What a notice tells the agent names threads and tools to call. Its row shows the summary. */
+  const messageText = (record: OrchestrationV2ConversationMessage) =>
+    record.notification !== undefined
+      ? record.notification.summary
+      : record.delegatedCompletion !== undefined
+        ? "Delegated task finished"
+        : record.text;
   const plan = (record: OrchestrationV2PlanArtifact): OrchestrationV2PlanArtifact =>
-    record.kind === "proposed_plan"
-      ? keep(record, { ...PLAN_BASE, markdown: true })
-      : keep(record, { ...PLAN_BASE, steps: true, explanation: true });
+    mapStrings(
+      record.kind === "proposed_plan"
+        ? keep(record, { ...PLAN_BASE, markdown: true })
+        : keep(record, { ...PLAN_BASE, steps: true, explanation: true }),
+      guestText,
+    );
 
   const projection = (shown: OrchestrationV2ThreadProjection): OrchestrationV2ThreadProjection => ({
     thread: thread(shown.thread),

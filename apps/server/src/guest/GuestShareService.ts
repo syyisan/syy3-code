@@ -65,6 +65,7 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { absolutePathLeadsToForeignShare } from "../workspace/foreignShareLinks.ts";
+import { withoutThreadLinks } from "./guestLinks.ts";
 import { makeGuestProjection, withCursorThread } from "./guestProjection.ts";
 import { guestShareView, guestThreadModel } from "./guestView.ts";
 import {
@@ -250,6 +251,12 @@ const make = Effect.gen(function* () {
       Effect.map((signature) =>
         base64UrlEncode(Buffer.from(signature, "base64url").subarray(0, INVITE_SIGNATURE_BYTES)),
       ),
+    );
+
+  const guestProjection = (shareId: GuestShareId, threadId: ThreadId) =>
+    signer.sign(`guest-ids:${shareId}`).pipe(
+      Effect.orDie,
+      Effect.map((key) => makeGuestProjection(key, threadId)),
     );
 
   // Tokens are derived from the share id, so nothing secret is stored and replacing or closing
@@ -567,7 +574,7 @@ const make = Effect.gen(function* () {
     const initialView = viewOf(snapshot.projection.thread);
     if (initialView === null) return yield* inactive;
 
-    const guest = makeGuestProjection(share.id, thread.id);
+    const guest = yield* guestProjection(share.id, thread.id);
     const ended: GuestStreamEvent = { type: "ended" };
     const endsShare = (event: OrchestrationV2DomainEvent) => {
       if (event.type === "thread.archived" || event.type === "thread.deleted") return true;
@@ -708,7 +715,7 @@ const make = Effect.gen(function* () {
   const item = Effect.fn("GuestShareService.item")(function* (session: string, itemId: string) {
     const { thread, share, item } = yield* threadItem(session, itemId);
     if (isToolOutputExpired(item)) return yield* unavailable;
-    const guest = makeGuestProjection(share.id, thread.id);
+    const guest = yield* guestProjection(share.id, thread.id);
     return { item: projectTurnItemForDetail(guest.turnItem(item)) };
   });
 
@@ -717,7 +724,7 @@ const make = Effect.gen(function* () {
     cursor: string,
   ) {
     const { thread, share } = yield* authorize(session, "session");
-    const guest = makeGuestProjection(share.id, thread.id);
+    const guest = yield* guestProjection(share.id, thread.id);
     const { st: cursorThreadId } = yield* Effect.try({
       try: () => decodeThreadHistoryCursor(cursor),
       catch: () => unavailable,
@@ -753,7 +760,11 @@ const make = Effect.gen(function* () {
     const { item } = yield* threadItem(session, itemId);
     if (item.type !== "command_execution") return yield* unavailable;
     return commandOutputs.subscribe({ threadId: item.threadId, itemId: item.id }).pipe(
-      Stream.map((frame) => (frame.savedOutputPath ? { ...frame, savedOutputPath: null } : frame)),
+      Stream.map((frame) => ({
+        ...frame,
+        text: withoutThreadLinks(frame.text),
+        ...(frame.savedOutputPath ? { savedOutputPath: null } : {}),
+      })),
       // A lost hub stream ends the output; the row reloads it when reopened.
       Stream.catchCause(() => Stream.empty),
       Stream.interruptWhen(untilRevoked(session)),

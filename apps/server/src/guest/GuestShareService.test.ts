@@ -817,6 +817,83 @@ it.effect("sends a compact stream that restores to exactly what the plain one sh
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("hides before it compacts, on the first stream, live, and after a reconnect", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const secret = "thread:PRIVATE-ELSEWHERE";
+    const elsewhere = ThreadId.make(secret);
+    const send = Effect.fn(function* (when: string) {
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`task-${when}`),
+        threadId,
+        messageId: MessageId.make(`message:task-${when}`),
+        text: `Delegated task in child thread ${secret}. See [Plan](t3-thread://v1/${secret}).`,
+        notification: {
+          source: { kind: "delegated_task", taskIds: [], childThreadId: elsewhere },
+          outcome: "completed",
+          summary: `Task done ${when}`,
+        },
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`agent-${when}`),
+        threadId,
+        messageId: MessageId.make(`message:agent-${when}`),
+        text: `Read [Plan ${when}](t3-thread://v1/${secret})`,
+        linkedSender: {
+          environmentId: EnvironmentId.make("PRIVATE-MACHINE"),
+          threadId: elsewhere,
+          title: "Release lead",
+        },
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+    });
+    const compact = { compactTurnItems: true, dedupeBodies: true, compactIds: true };
+    yield* send("before");
+    const first = yield* guestShares.stream(session, compact);
+    const live = yield* first.pipe(
+      Stream.takeUntil((event) => JSON.stringify(event).includes("Plan during")),
+      Stream.runCollect,
+      Effect.forkChild,
+    );
+    yield* Effect.yieldNow;
+    yield* send("during");
+    const received = [...(yield* Fiber.join(live))];
+    const reconnected = Array.from(
+      yield* Stream.runCollect(Stream.take(yield* guestShares.stream(session, compact), 2)),
+    );
+    const wires = yield* Effect.forEach([received, reconnected], (events) =>
+      Effect.forEach(events, (event) => encodeStreamEvent(event)),
+    );
+    for (const lines of wires) {
+      const wire = lines.join("\n");
+      // The table holds each id once, so an id left in it would show.
+      assert.include(wire, '"ids":[');
+      for (const shown of ["Task done before", "Task done during", "Read Plan during"]) {
+        assert.include(wire, shown);
+      }
+      assert.include(wire, "Release lead");
+      assert.notInclude(wire, "PRIVATE-");
+    }
+    const [snapshot] = reconnected.slice(1);
+    if (snapshot?.type !== "thread" || snapshot.item.kind !== "snapshot") {
+      return assert.fail("Expected the thread snapshot second.");
+    }
+    assert.strictEqual(snapshot.item.turnItemsOmitLocalVisible, true);
+    const restored = boundedSnapshotProjection(snapshot.item);
+    assert.isAbove(restored.turnItems.length, 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("gives the guest a failed edit without the text it tried to write", () =>
   Effect.gen(function* () {
     const { orchestrator, guestShares, credential } = yield* shareThread;
@@ -976,7 +1053,7 @@ it.effect("pages a fork's guest through its source's turns without naming the so
     const eventSink = yield* EventSink.EventSinkV2;
     const now = yield* DateTime.now;
     const base = { threadId, driver: ProviderDriverKind.make("codex"), occurredAt: now };
-    const asks = Array.from({ length: 30 }, (_, index) => `item:ask-${index}`);
+    const asks = Array.from({ length: 90 }, (_, index) => `item:ask-${index}`);
     const run = (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs[0]!;
     yield* eventSink.write({
       events: [
@@ -1043,7 +1120,9 @@ it.effect("pages a fork's guest through its source's turns without naming the so
     const seen = opening.item.projection.visibleTurnItems.map((row) => row.sourceItemId as string);
     let cursor = opening.item.historyCursor ?? null;
     assert.isNotNull(cursor);
+    let pages = 0;
     while (cursor !== null) {
+      pages += 1;
       assert.notInclude(Buffer.from(cursor, "base64url").toString("utf8"), threadId);
       const page: OrchestrationV2ThreadHistoryPage = yield* guestShares.history(session, cursor);
       seen.push(...page.items.map((row) => row.sourceItemId));
@@ -1054,6 +1133,8 @@ it.effect("pages a fork's guest through its source's turns without naming the so
       cursor = page.hasMoreHistory ? page.nextCursor : null;
     }
     assert.includeMembers(seen, asks);
+    // The first cursor comes with the snapshot, and only a second one from a page.
+    assert.isAbove(pages, 1);
   }).pipe(Effect.provide(layerTest)),
 );
 
