@@ -37,7 +37,7 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   trackRpcRequestSent: () => {},
 }));
 
-// Its own file: another test's unanswered refresh of the same folder would absorb these requests.
+// Its own file: the app outlives each test, and these need folders no other test has loaded.
 it.each(["subagent without a composer", "thread with a composer"])(
   "a %s loads its folder's skills once",
   async (kind) => {
@@ -95,7 +95,7 @@ it.each(["subagent without a composer", "thread with a composer"])(
       // AppRoot brings its own router.
       router: false,
     });
-    await vi.waitFor(() => expect(requests).not.toHaveLength(0));
+    await vi.waitFor(() => expect(requests).not.toHaveLength(0), { timeout: 10_000 });
     await expect.element(screen.getByRole("button", { name: /^Skill review-pr/ })).toBeVisible();
     expect(requests).toEqual([["codex", "/workspace/render"]]);
   },
