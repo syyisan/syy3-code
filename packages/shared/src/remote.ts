@@ -237,6 +237,8 @@ export const resolveRemotePairingTarget = (input: {
   readonly pairingUrl?: string;
   readonly host?: string;
   readonly pairingCode?: string;
+  /** The key from the link that `host` and `pairingCode` were read from. */
+  readonly serverIdentityKey?: string | null;
 }): ResolvedRemotePairingTarget => {
   const pairingUrl = input.pairingUrl?.trim() ?? "";
   if (pairingUrl.length > 0) {
@@ -295,5 +297,6 @@ export const resolveRemotePairingTarget = (input: {
     credential: pairingCode,
     httpBaseUrl: toHttpBaseUrl(normalizedHost),
     wsBaseUrl: toWsBaseUrl(normalizedHost),
+    ...(input.serverIdentityKey ? { serverIdentityKey: input.serverIdentityKey } : {}),
   };
 };

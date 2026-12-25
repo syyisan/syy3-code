@@ -46,6 +46,8 @@ SSH. Some requests also travel outside the session; see **Not covered** below.
   yet, so a device paired that way is not encrypted. If a browser that saved the key opens such a
   link, the pairing page warns you first. Press **Continue** only if you want that browser to
   connect without encryption.
+- **Typing a code.** A host and pairing code typed by hand keep the key this device already saved
+  for that host. To replace or drop the key, use a new link.
 - **It cannot fail open.** A device with a saved key either encrypts or does not connect.
 - **A different key.** If you see that the host "showed a different encryption key than the saved
   one", its key changed or something else answered in its place. Pair again only if you expected

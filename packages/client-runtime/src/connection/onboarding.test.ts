@@ -320,6 +320,63 @@ describe("connection onboarding", () => {
       }).pipe(Effect.provide(layerPairingOnboarding({ environmentName }))),
   );
 
+  it.effect.each([
+    { from: "a typed code", input: PAIRING_INPUT, expected: "saved-key" },
+    {
+      from: "a typed code for another address",
+      input: {
+        host: "other.example.test",
+        pairingCode: "pairing-token",
+        expectedEnvironmentId: PAIRED_ENVIRONMENT_ID,
+      },
+      expected: "saved-key",
+    },
+    {
+      from: "a link with a key",
+      input: { ...PAIRING_INPUT, serverIdentityKey: "link-key" },
+      expected: "link-key",
+    },
+    {
+      from: "a link without a key",
+      input: { ...PAIRING_INPUT, serverIdentityKey: null },
+      expected: undefined,
+    },
+    {
+      from: "a whole link without a key",
+      input: { pairingUrl: "https://remote.example.test/pair#token=pairing-token" },
+      expected: undefined,
+    },
+  ])("pairs a saved environment again from $from with key $expected", ({ input, expected }) =>
+    Effect.gen(function* () {
+      const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+      const onboarding = yield* Onboarding.ConnectionOnboarding;
+      yield* registry.register(
+        new BearerConnectionRegistration({
+          target: new BearerConnectionTarget({
+            environmentId: PAIRED_ENVIRONMENT_ID,
+            connectionId: PAIRED_PROFILE.connectionId,
+            label: PAIRED_PROFILE.label,
+          }),
+          profile: new BearerConnectionProfile({
+            ...PAIRED_PROFILE,
+            serverIdentityKey: "saved-key",
+          }),
+          credential: new BearerConnectionCredential({ token: "old-token" }),
+        }),
+      );
+
+      yield* onboarding.registerPairing(input);
+
+      const entry = (yield* SubscriptionRef.get(registry.entries)).get(PAIRED_ENVIRONMENT_ID)!;
+      const host = "host" in input ? input.host : "remote.example.test";
+      const paired = connectionRoutes(entry).find(
+        (route) => routeHttpBaseUrl(route) === `https://${host}/`,
+      )!;
+      const profile = Option.getOrThrow(paired.profile) as BearerConnectionProfile;
+      expect(profile.serverIdentityKey).toBe(expected);
+    }).pipe(Effect.provide(layerPairingOnboarding())),
+  );
+
   it.effect("refuses a pairing link that claims a saved environment from a new address", () => {
     const calls: Array<{ readonly url: string; readonly init: RequestInit }> = [];
     return Effect.gen(function* () {
@@ -682,6 +739,7 @@ describe("connection onboarding", () => {
               label: "Old label",
               httpBaseUrl: "http://old.example.test/",
               wsBaseUrl: "ws://old.example.test/",
+              serverIdentityKey: "server-key",
             }),
           ),
           enabled: true,
@@ -700,6 +758,7 @@ describe("connection onboarding", () => {
           label: "Old label",
           httpBaseUrl: "http://100.65.180.100:3773/",
           wsBaseUrl: "ws://100.65.180.100:3773/",
+          serverIdentityKey: "server-key",
         },
         credential: { token: "bearer-token" },
       });
