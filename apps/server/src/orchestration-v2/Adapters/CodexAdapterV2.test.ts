@@ -11728,7 +11728,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   it.effect.each([
     { name: "ends with its thread, which loads again", scenario: "unloaded" },
     { name: "stays ended when the reload has to wait for the next turn", scenario: "reload_fails" },
-    { name: "stays running when Codex keeps the thread", scenario: "never_closes" },
+    { name: "stays running until Force stop unloads its thread", scenario: "never_closes" },
     { name: "stays running while newer work uses the thread", scenario: "newer_turn" },
     { name: "ends when its own turn is stopped", scenario: "running" },
     { name: "ends on the next Stop of its own turn", scenario: "running_never_closes" },
@@ -11829,6 +11829,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ...(running ? interrupted : backgroundExecTranscript.entries.slice(-3, -1)),
             ...(scenario === "newer_turn" ? newerTurnStart(4) : unsubscribed(running ? 5 : 4)),
             ...(scenario === "running" ? [inbound("thread/closed", {}), ...reload(6, loaded)] : []),
+            ...(scenario === "never_closes"
+              ? [...unsubscribed(5), inbound("thread/closed", {})]
+              : []),
             ...(scenario === "running_never_closes"
               ? [...unsubscribed(6), inbound("thread/closed", {}), ...reload(7, loaded)]
               : []),
@@ -11901,11 +11904,20 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         : Fiber.join(stopping);
       const ended = !neverCloses && scenario !== "newer_turn";
       assert.equal(stop._tag, ended ? "Success" : "Failure");
+      if (neverCloses && stop._tag === "Failure") {
+        // Only this error offers Force stop instead of retrying ahead of the next message.
+        assert.equal(stop.failure._tag, "ProviderAdapterInterruptTimeoutError");
+      }
       assert.equal(requests.includes("thread/unsubscribe"), scenario !== "newer_turn");
       const settled = ended || running;
       if (settled) yield* harness.until(() => statuses().length === 2);
       assert.deepEqual(statuses(), settled ? ["running", "interrupted"] : ["running"]);
       assert.equal(yield* harness.hasPendingBackgroundWork, !ended);
+      if (scenario === "never_closes") {
+        yield* harness.runtime.unloadThread!({ providerThread: harness.providerThread });
+        yield* harness.until(() => statuses().length === 2);
+        assert.deepEqual(statuses(), ["running", "interrupted"]);
+      }
       if (scenario === "running_never_closes") {
         assert.equal((yield* interrupt)._tag, "Success");
         assert.equal(yield* harness.hasPendingBackgroundWork, false);

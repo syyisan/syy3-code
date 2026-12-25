@@ -215,6 +215,8 @@ const CODEX_CAPACITY_MAX_RETRIES = 5;
 const CODEX_LATE_INTERRUPT_MAX_RETRIES = 2;
 // How long Stop waits for Codex to end the turn before the user is offered Force stop.
 const CODEX_STOP_CONFIRM_TIMEOUT_MS = 10_000;
+// Codex allows its own shutdown of a thread 10 seconds.
+const CODEX_STOP_UNLOAD_TIMEOUT_MS = 15_000;
 export const CODEX_DRIVER_KIND = CODEX_PROVIDER;
 export const CODEX_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CODEX_DRIVER_KIND);
 
@@ -7062,6 +7064,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     updated.delete(context.nativeTurnId);
                     return updated;
                   });
+                  yield* terminalizeRunningDynamicTools(
+                    context,
+                    context.nativeTurnId,
+                    "interrupted",
+                    completedAt,
+                    true,
+                  );
                   yield* releaseSettledTurnIfIdle(context.nativeTurnId);
                 }
               }).pipe(Effect.orDie, turnTerminalizationPermit.withPermits(1)),
@@ -11247,13 +11256,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     }
                     threadsUnloadedByStop.add(threadId);
                     const closing = yield* unsubscribeNativeThread(threadId);
-                    // Codex allows its own shutdown of the thread 10 seconds.
                     yield* Deferred.await(closing).pipe(
                       Effect.timeoutOrElse({
-                        duration: "15 seconds",
+                        duration: CODEX_STOP_UNLOAD_TIMEOUT_MS,
                         orElse: () =>
-                          toProtocolError(
-                            "Codex did not unload the thread of a persistent tool within 15 seconds. The tool may still be running.",
+                          Effect.fail(
+                            new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
+                              driver: CODEX_PROVIDER,
+                              providerThreadId: turnInput.providerThread.id,
+                              providerTurnId: turnInput.providerTurnId,
+                              timeoutMs: CODEX_STOP_UNLOAD_TIMEOUT_MS,
+                            }),
                           ),
                       }),
                     );
