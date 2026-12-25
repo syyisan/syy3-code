@@ -3125,6 +3125,12 @@ it.effect.each([
     native: false,
   },
   {
+    name: "a run whose thread rolled back a later one after the send, losing its history",
+    later: [{ status: "rolled_back", afterSend: true }],
+    canRollback: false,
+    native: false,
+  },
+  {
     name: "a run with a rolled-back and a kept later one",
     later: [{ status: "rolled_back" }, { status: "completed" }],
     native: false,
