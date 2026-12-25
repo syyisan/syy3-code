@@ -23,7 +23,6 @@ import * as Scope from "effect/Scope";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as Result from "effect/Result";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -56,7 +55,10 @@ import {
 import { THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
-import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
+import {
+  fetchEnvironmentThreadHistoryPage,
+  fetchThreadHistoryPageOverSocket,
+} from "./threadHistoryHttp.ts";
 import {
   applyHistoryPageMeta,
   applyHistoryRangeMeta,
@@ -957,7 +959,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     // target in one step instead of re-rendering and re-scrolling for each page on the way.
     const reachesTarget = (item: OrchestrationV2TurnItem) =>
       item.id === throughEntryId || ("messageId" in item && item.messageId === throughEntryId);
-    // The socket has no history pages, so one load brings the rest of the thread.
+    // For a server whose socket has no history pages: one load brings the rest of the thread.
     const loadWholeThread = Effect.gen(function* () {
       const held = yield* SubscriptionRef.get(state);
       if (!isCurrent(held)) return staleResult(held);
@@ -1025,21 +1027,34 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         const preparedOption = yield* SubscriptionRef.get(supervisor.prepared);
         if (Option.isNone(preparedOption) || Option.isNone(httpClient))
           return yield* failLoad("Environment is not connected.");
-        if (readsConversationOverSocketOnly(preparedOption.value)) return yield* loadWholeThread;
-        const pageResult = yield* fetchEnvironmentThreadHistoryPage({
-          prepared: preparedOption.value,
+        const pageRequest = {
           threadId,
           cursor: fetchCursor,
           throughEntryId: workAnchorId ?? throughEntryId,
-          view: workAnchorId === undefined ? undefined : "work",
+          view: workAnchorId === undefined ? undefined : ("work" as const),
           detach: detach || throughStart,
           throughStart: throughStart && fetchCursor === initialCursor,
-          signer: dpopSigner,
-          remoteAuthorization,
-        }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient.value), Effect.result);
+        };
         // Transport errors carry the request URL and cursor; the fetch span keeps them.
-        if (Result.isFailure(pageResult)) return yield* failLoad(HISTORY_LOAD_ERROR);
-        const page = pageResult.success;
+        const loadPage: Effect.Effect<
+          Option.Option<Option.Option<OrchestrationV2ThreadHistoryPage>>,
+          never,
+          EnvironmentSupervisor.EnvironmentSupervisor | HttpClient.HttpClient
+        > = readsConversationOverSocketOnly(preparedOption.value)
+          ? fetchThreadHistoryPageOverSocket(pageRequest).pipe(Effect.option)
+          : fetchEnvironmentThreadHistoryPage({
+              ...pageRequest,
+              prepared: preparedOption.value,
+              signer: dpopSigner,
+              remoteAuthorization,
+            }).pipe(Effect.asSome, Effect.option);
+        const loaded = yield* loadPage.pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.provideService(HttpClient.HttpClient, httpClient.value),
+        );
+        if (Option.isNone(loaded)) return yield* failLoad(HISTORY_LOAD_ERROR);
+        if (Option.isNone(loaded.value)) return yield* loadWholeThread;
+        const page = loaded.value.value;
         const closesGap =
           fromGap &&
           gap !== undefined &&

@@ -10,6 +10,8 @@ import {
   withOrchestrationProtocolHeader,
 } from "./environmentHttpAuth.ts";
 
+export const THREAD_TRANSCRIPT_TIMEOUT_MS = 60_000;
+
 export const fetchEnvironmentThreadTranscript = Effect.fn(
   "clientRuntime.state.fetchEnvironmentThreadTranscript",
 )(function* (input: {
@@ -23,7 +25,7 @@ export const fetchEnvironmentThreadTranscript = Effect.fn(
     group: "orchestration",
     method: "GET",
     url: (urls) => urls.threadTranscript({ params: { threadId: input.threadId } }),
-    timeoutMs: 60_000,
+    timeoutMs: THREAD_TRANSCRIPT_TIMEOUT_MS,
     request: ({ client, headers }) =>
       client.threadTranscript({
         params: { threadId: input.threadId },

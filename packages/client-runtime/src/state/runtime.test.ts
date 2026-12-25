@@ -129,6 +129,7 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     persistence,
     initialState,
     rpcSession,
+    prepared,
     isFinal,
     onAnswer,
   }: {
@@ -140,6 +141,7 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     readonly persistence?: QueryPersistence<A>;
     readonly initialState?: SupervisorConnectionState;
     readonly rpcSession?: RpcSession.RpcSession;
+    readonly prepared?: PreparedConnection;
   } = {},
 ) {
   const supervisorState = yield* SubscriptionRef.make(initialState ?? queryConnectionState());
@@ -151,7 +153,7 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     target: QUERY_ENVIRONMENT,
     state: supervisorState,
     session: supervisorSession,
-    prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(Option.none()),
+    prepared: yield* SubscriptionRef.make(Option.fromUndefinedOr(prepared)),
     connect: Effect.void,
     disconnect: Effect.void,
     retryNow: Effect.void,
@@ -1892,6 +1894,45 @@ describe("environment query lifecycle", () => {
       ]);
       expect(yield* readEnvironmentQuery(registry, row)).toEqual({ one: "Title of one" });
       expect(requested).toEqual([["one", "two", "deleted"]]);
+    }),
+  );
+
+  it.effect.each([
+    { server: "current", config: { threadReadsOverSocket: true }, expected: "transcript" },
+    { server: "older", config: {}, expected: "EncryptedConnectionHttpReadError" },
+  ])("an encrypted connection to a $server server reads a transcript: $expected", (input) =>
+    Effect.gen(function* () {
+      const transcript = { threadId: ThreadId.make("source"), title: "Source", items: [] };
+      const harness = yield* makeEnvironmentQueryHarness(Effect.void, {
+        prepared: {
+          environmentId: QUERY_ENVIRONMENT.environmentId,
+          label: QUERY_ENVIRONMENT.label,
+          httpBaseUrl: "https://environment.example.test",
+          socketUrl: "wss://environment.example.test",
+          httpAuthorization: null,
+          target: QUERY_ENVIRONMENT,
+          e2eeServerIdentityKey: "pinned-key",
+        },
+        rpcSession: {
+          initialConfig: Effect.succeed(input.config),
+          client: {
+            [ORCHESTRATION_V2_WS_METHODS.getThreadTranscript]: () => Effect.succeed(transcript),
+          },
+        } as unknown as RpcSession.RpcSession,
+      });
+      // The runtime has no HTTP client, so a request over HTTP dies instead of failing.
+      const runtime = harness.runtime as unknown as Atom.AtomRuntime<
+        EnvironmentRegistry.EnvironmentRegistry | HttpClient.HttpClient
+      >;
+      const read = createOrchestrationEnvironmentAtoms(runtime).threadTranscript.run(
+        AtomRegistry.make(),
+        {
+          environmentId: QUERY_ENVIRONMENT.environmentId,
+          input: { threadId: transcript.threadId },
+        },
+      );
+      if (input.expected === "transcript") expect(yield* read).toEqual(transcript);
+      else expect(yield* Effect.flip(read)).toMatchObject({ _tag: input.expected });
     }),
   );
 

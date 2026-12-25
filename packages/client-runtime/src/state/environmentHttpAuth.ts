@@ -130,7 +130,9 @@ const requireUnpinnedConnection = (prepared: Pick<PreparedConnection, "e2eeServe
     ? Effect.fail(
         new EncryptedConnectionHttpReadError(
           translatableMessage(
-            msg("This is not available over a connection that uses end-to-end encryption."),
+            msg(
+              "Update the environment's server to do this over a connection that uses end-to-end encryption.",
+            ),
           ),
         ),
       )

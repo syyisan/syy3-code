@@ -79,6 +79,7 @@ import {
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2GetThreadProjectionError,
+  OrchestrationV2GetThreadTranscriptError,
   OrchestrationV2ThreadLaunchError,
   type OrchestrationProjectShell,
   type OrchestrationV2ShellSnapshot,
@@ -135,6 +136,11 @@ import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
+import {
+  isThreadTranscriptTooLargeError,
+  readThreadHistoryPage,
+  readThreadTranscript,
+} from "./orchestration-v2/threadReads.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
@@ -266,7 +272,11 @@ import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServerE2eeIdentity from "./auth/ServerE2eeIdentity.ts";
-import { classifyRequestTransport, transportAllowedByPolicy } from "./auth/transportSecurity.ts";
+import {
+  classifyRequestTransport,
+  requiresE2ee,
+  transportAllowedByPolicy,
+} from "./auth/transportSecurity.ts";
 import { changesProjectMcpServers } from "./auth/projectMcpServerChanges.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
@@ -1796,6 +1806,7 @@ export const layerWsRpc = (
         yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
       const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+      const environmentIdentity = yield* ServerEnvironment.ServerEnvironmentIdentity;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
       yield* Effect.addFinalizer(() =>
@@ -2193,6 +2204,7 @@ export const layerWsRpc = (
           shellOlderSettled: true,
           threadResumeCompletionMarker: true,
           threadSnapshotPagination: true,
+          threadReadsOverSocket: true,
           threadFind: true,
           threadFindProgressive: true,
           secretProviderSettings: true,
@@ -2364,6 +2376,33 @@ export const layerWsRpc = (
                 new OrchestrationV2GetThreadProjectionError({
                   threadId: input.threadId,
                   message: "Failed to load turn item",
+                  cause,
+                }),
+            ),
+          ),
+        [ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPage]: (input) =>
+          Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+            Effect.andThen(readThreadHistoryPage(threadManagement, input)),
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationV2GetThreadProjectionError({
+                  threadId: input.threadId,
+                  message: "Failed to load earlier thread activity",
+                  cause,
+                }),
+            ),
+          ),
+        [ORCHESTRATION_V2_WS_METHODS.getThreadTranscript]: (input) =>
+          Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+            Effect.andThen(
+              readThreadTranscript(threadManagement, environmentIdentity, input.threadId),
+            ),
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationV2GetThreadTranscriptError({
+                  threadId: input.threadId,
+                  message: "Failed to load the thread transcript",
+                  reason: isThreadTranscriptTooLargeError(cause) ? "too-large" : "failed",
                   cause,
                 }),
             ),
@@ -4295,7 +4334,7 @@ export const layer = Layer.unwrap(
             { status: 403 },
           );
         }
-        if (!e2eeRequested && currentSettings.e2eeMode === "require" && transport !== "loopback") {
+        if (!e2eeRequested && requiresE2ee(transport, currentSettings.e2eeMode)) {
           return HttpServerResponse.jsonUnsafe(
             {
               code: E2EE_REQUIRED_CODE,

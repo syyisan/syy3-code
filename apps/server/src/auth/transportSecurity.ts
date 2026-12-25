@@ -1,4 +1,4 @@
-import type { RemoteTransportPolicy } from "@t3tools/contracts";
+import type { E2eeMode, RemoteTransportPolicy } from "@t3tools/contracts";
 import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Option from "effect/Option";
 
@@ -56,6 +56,13 @@ export const classifyRequestTransport = (
   }
   return "lan-or-proxy";
 };
+
+/**
+ * Whether a `require` host refuses to send conversation content outside E2EE. Only traffic from
+ * this machine is exempt, which includes its desktop app, its CLI and SSH port-forwards.
+ */
+export const requiresE2ee = (kind: RequestTransportKind, mode: E2eeMode): boolean =>
+  mode === "require" && kind !== "loopback";
 
 /** Transports a `private-e2ee-only` server answers. */
 export const isPrivateTransport = (kind: RequestTransportKind): boolean =>

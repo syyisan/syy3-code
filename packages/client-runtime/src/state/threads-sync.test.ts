@@ -14,6 +14,9 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2TurnItem,
+  type OrchestrationV2GetThreadHistoryPageInput,
+  OrchestrationV2GetThreadProjectionError,
+  type OrchestrationV2ThreadHistoryPage,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -142,6 +145,10 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   readonly encrypted?: true;
   /** Answers a subscription for the whole thread, one entry per request; the last one repeats. */
   readonly wholeThreads?: ReadonlyArray<OrchestrationV2ThreadProjection | Error>;
+  /** The server's socket serves history pages, answered here. */
+  readonly socketPages?: (
+    input: OrchestrationV2GetThreadHistoryPageInput,
+  ) => Effect.Effect<OrchestrationV2ThreadHistoryPage, OrchestrationV2GetThreadProjectionError>;
   /** Answers per title lookup; the last one repeats. */
   readonly threadExists?: ReadonlyArray<boolean>;
   readonly initialConfig?: Effect.Effect<object>;
@@ -224,6 +231,9 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
               ),
             ),
       ),
+    [ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPage]: (
+      input: OrchestrationV2GetThreadHistoryPageInput,
+    ) => options?.socketPages?.(input) ?? Effect.die("Unexpected history page request"),
     [ORCHESTRATION_V2_WS_METHODS.getThreadTitles]: () =>
       Ref.updateAndGet(threadLookups, (count) => count + 1).pipe(
         Effect.flatMap((count) => {
@@ -239,7 +249,10 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   } as unknown as WsRpcProtocolClient;
   const sessionConfig =
     options?.initialConfig ??
-    Effect.succeed(options?.socketSnapshots ? { threadSnapshotPagination: true } : {});
+    Effect.succeed({
+      ...(options?.socketSnapshots ? { threadSnapshotPagination: true } : {}),
+      ...(options?.socketPages ? { threadReadsOverSocket: true } : {}),
+    });
   const supervisorSession = yield* SubscriptionRef.make<Option.Option<RpcSession.RpcSession>>(
     Option.some(testSession(client, sessionConfig)),
   );
@@ -1362,58 +1375,115 @@ describe("EnvironmentThreads", () => {
     const itemIds = (value: EnvironmentThreadState) =>
       Option.getOrThrow(value.data).visibleTurnItems.map((row) => String(row.sourceItemId));
     // The default history client dies when it is asked for anything.
-    it.effect("an encrypted connection loads the rest of the thread over the socket", () =>
+    it.effect("an encrypted connection reads history one page at a time over the socket", () =>
       Effect.gen(function* () {
         const held = {
           ...command("held", "completed", 0, 3),
           deferredWork: { cursor: "work", itemCount: 1, lastOrdinal: 4 },
         };
-        const tail = { ...command("tail", "completed", 0, 5), input: "held copy" };
+        const requests: Array<OrchestrationV2GetThreadHistoryPageInput> = [];
         const harness = yield* makeHarness({
           encrypted: true,
-          cached: {
-            ...BASE_PROJECTION,
-            turnItems: [held, tail],
-            visibleTurnItems: [localRow(held, 0), localRow(tail, 1)],
-          },
+          cached: cachedItem(held),
           cachedHistory: { historyCursor: "older", hasMoreHistory: true },
-          wholeThreads: [
-            new Error("Socket failed"),
-            wholeThread([
-              command("first", "completed", 0, 1),
-              command("second", "completed", 0, 2),
-              command("held", "completed", 0, 3),
-              command("deferred", "completed", 0, 4),
-              command("tail", "completed", 0, 5),
-              command("newer", "completed", 0, 6),
-            ]),
-          ],
+          socketPages: (input) => {
+            requests.push(input);
+            if (requests.length === 1)
+              return Effect.fail(
+                new OrchestrationV2GetThreadProjectionError({
+                  threadId: THREAD_ID,
+                  message: "Socket failed",
+                }),
+              );
+            const work = input.view === "work";
+            return Effect.succeed({
+              snapshotSequence: CACHED_SNAPSHOT_SEQUENCE,
+              items: [
+                localRow(
+                  work
+                    ? command("deferred", "completed", 0, 4)
+                    : command("second", "completed", 0, 2),
+                  0,
+                ),
+              ],
+              nextCursor: work ? null : "oldest",
+              hasMoreHistory: !work,
+            });
+          },
         });
 
-        expect((yield* harness.loadEarlier())._tag).toBe("error");
-        expect((yield* SubscriptionRef.get(harness.threadState)).history).toMatchObject({
-          historyCursor: "older",
-          hasMoreHistory: true,
-          loading: false,
+        expect((yield* harness.loadEarlier(undefined, { singlePage: true }))._tag).toBe("error");
+        expect(yield* harness.loadEarlier(undefined, { singlePage: true })).toEqual({
+          _tag: "loaded",
         });
-
-        // The folds of one turn ask at once; one snapshot answers them and the earlier history.
-        const results = yield* Effect.all(
-          [harness.loadWork(held.id), harness.loadWork(held.id), harness.loadEarlier()],
-          { concurrency: "unbounded" },
-        );
-        expect(results.filter((result) => result._tag === "error")).toEqual([]);
-        expect(yield* Ref.get(harness.wholeThreadRequests)).toBe(2);
+        expect(yield* harness.loadWork(held.id)).toEqual({ _tag: "loaded" });
         const state = yield* SubscriptionRef.get(harness.threadState);
-        // The event stream brings rows after the newest one held.
-        expect(itemIds(state)).toEqual(["first", "second", "held", "deferred", "tail"]);
-        const items = Option.getOrThrow(state.data).turnItems;
-        expect(items.every((item) => item.deferredWork === undefined)).toBe(true);
-        expect(items.find((item) => item.id === tail.id)).toMatchObject({ input: "held copy" });
-        expect(state.history).toEqual({ ...EMPTY_THREAD_HISTORY_META, expanded: true });
-        expect(yield* harness.loadEarlier()).toEqual({ _tag: "noop" });
-        expect(yield* Ref.get(harness.loaderCalls)).toBe(0);
+        expect(itemIds(state)).toEqual(["second", "held", "deferred"]);
+        expect(state.history).toMatchObject({ historyCursor: "oldest", hasMoreHistory: true });
+        const page = { threadId: THREAD_ID, compactIds: true };
+        expect(requests).toEqual([
+          { ...page, cursor: "older", deferWork: true },
+          { ...page, cursor: "older", deferWork: true },
+          { ...page, cursor: "work", view: "work", throughEntryId: held.id },
+        ]);
+        expect(yield* Ref.get(harness.wholeThreadRequests)).toBe(0);
       }),
+    );
+
+    it.effect(
+      "an encrypted connection to an older server loads the rest of the thread at once",
+      () =>
+        Effect.gen(function* () {
+          const held = {
+            ...command("held", "completed", 0, 3),
+            deferredWork: { cursor: "work", itemCount: 1, lastOrdinal: 4 },
+          };
+          const tail = { ...command("tail", "completed", 0, 5), input: "held copy" };
+          const harness = yield* makeHarness({
+            encrypted: true,
+            cached: {
+              ...BASE_PROJECTION,
+              turnItems: [held, tail],
+              visibleTurnItems: [localRow(held, 0), localRow(tail, 1)],
+            },
+            cachedHistory: { historyCursor: "older", hasMoreHistory: true },
+            wholeThreads: [
+              new Error("Socket failed"),
+              wholeThread([
+                command("first", "completed", 0, 1),
+                command("second", "completed", 0, 2),
+                command("held", "completed", 0, 3),
+                command("deferred", "completed", 0, 4),
+                command("tail", "completed", 0, 5),
+                command("newer", "completed", 0, 6),
+              ]),
+            ],
+          });
+
+          expect((yield* harness.loadEarlier())._tag).toBe("error");
+          expect((yield* SubscriptionRef.get(harness.threadState)).history).toMatchObject({
+            historyCursor: "older",
+            hasMoreHistory: true,
+            loading: false,
+          });
+
+          // The folds of one turn ask at once; one snapshot answers them and the earlier history.
+          const results = yield* Effect.all(
+            [harness.loadWork(held.id), harness.loadWork(held.id), harness.loadEarlier()],
+            { concurrency: "unbounded" },
+          );
+          expect(results.filter((result) => result._tag === "error")).toEqual([]);
+          expect(yield* Ref.get(harness.wholeThreadRequests)).toBe(2);
+          const state = yield* SubscriptionRef.get(harness.threadState);
+          // The event stream brings rows after the newest one held.
+          expect(itemIds(state)).toEqual(["first", "second", "held", "deferred", "tail"]);
+          const items = Option.getOrThrow(state.data).turnItems;
+          expect(items.every((item) => item.deferredWork === undefined)).toBe(true);
+          expect(items.find((item) => item.id === tail.id)).toMatchObject({ input: "held copy" });
+          expect(state.history).toEqual({ ...EMPTY_THREAD_HISTORY_META, expanded: true });
+          expect(yield* harness.loadEarlier()).toEqual({ _tag: "noop" });
+          expect(yield* Ref.get(harness.loaderCalls)).toBe(0);
+        }),
     );
 
     it.effect(

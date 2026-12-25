@@ -41,22 +41,19 @@ open a live session as your host.
   example after reinstalling the host.
 - **Turning it off.** Flip the same switch. Devices that saved the key stop connecting until
   you pair them again, and the app warns you about this.
-- **Require it.** To also refuse the live session of a device that does not encrypt, set
-  `"e2eeMode": "require"` in the host's `settings.json`. The official T3 Code mobile app cannot
-  connect then.
+- **Require it.** Set `"e2eeMode": "require"` in the host's `settings.json`. Devices that do not
+  encrypt can then neither open a live session nor load your threads. Connections from the host
+  itself, including SSH port forwarding, still work. The official T3 Code mobile app cannot connect.
 - **New key.** Stop the host, delete the `e2ee-identity-seed-v1` secret, start it again and
   re-pair every device.
-- **Earlier history loads in one go.** On an encrypted connection, opening earlier activity in a
-  long thread loads the rest of that thread at once, so the first time can take longer.
-- **Attaching a thread as context.** You cannot attach a thread from a host you reach over an
-  encrypted connection. The app says so instead of reading it unencrypted.
+- **Keep the host up to date.** With an older host, opening earlier activity in a long thread loads
+  the rest of that thread at once, and you cannot attach one of its threads as context.
 - **Not covered.** These rely on the connection itself, so use **Private transports only** if they
   matter:
-  - file and image uploads and downloads, including attachments
+  - file and image uploads and downloads, including attachments and a thread you attach as context
   - pull request diffs
   - voice input: the recording, its text and any API key you save for it
   - browser and device previews, and plugins
-  - guest links: the thread someone reads through one
   - pairing and sign-in, including the device's access token
 
 ## Which one do I want?

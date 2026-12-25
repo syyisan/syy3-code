@@ -56,6 +56,7 @@ import type {
 } from "@t3tools/contracts";
 import {
   EnvironmentRequestInvalidError,
+  OrchestrationV2GetThreadTranscriptError,
   AuthOrchestrationOperateScope,
   AuthProvidersManageScope,
   clampManagedRuntimeMode,
@@ -300,6 +301,7 @@ import { importComposerThreadAttachment } from "./composerThreadImport";
 import { observeResize } from "~/lib/observeResize";
 
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
+const isThreadTranscriptError = Schema.is(OrchestrationV2GetThreadTranscriptError);
 const isEncryptedConnectionHttpReadError = Schema.is(EncryptedConnectionHttpReadError);
 import { toastManager } from "../ui/toast";
 import { m as resolveMessage } from "../../i18n/messages";
@@ -3991,8 +3993,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           type: "error",
           title: gt("Unable to read the dropped thread"),
           description:
-            isEnvironmentRequestInvalidError(error) &&
-            error.reason === "thread_transcript_too_large"
+            (isEnvironmentRequestInvalidError(error) &&
+              error.reason === "thread_transcript_too_large") ||
+            (isThreadTranscriptError(error) && error.reason === "too-large")
               ? gt("This thread exceeds the attachment size limit. Try a shorter thread.")
               : isEncryptedConnectionHttpReadError(error)
                 ? errorDisplayMessage(error, resolveMessage)
