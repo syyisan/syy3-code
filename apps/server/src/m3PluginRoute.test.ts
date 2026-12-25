@@ -210,12 +210,14 @@ it("serves a frame from its own URL, without a credential and without the origin
   expect(await host.entryUrl("notes")).toBe(url);
   host.client.scopes = null;
 
-  const page = await host.request(url!);
+  const page = await host.request(url!, { headers: { origin: "null" } });
   expect(page.status).toBe(200);
   expect(await page.text()).toBe("<h1>notes</h1>");
   expect(page.headers.get("content-security-policy")).toBe("sandbox allow-scripts allow-forms");
   expect(page.headers.get("referrer-policy")).toBe("no-referrer");
   expect(page.headers.get("set-cookie")).toBeNull();
+  // An opaque origin loads its own module scripts and data cross-origin.
+  expect(page.headers.get("access-control-allow-origin")).toBe("*");
   expect((await host.request("/api/m3-plugins/sdk.js")).status).toBe(200);
 });
 
