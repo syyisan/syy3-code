@@ -30,7 +30,7 @@ import {
   confirmProjectFileQueryData,
   getProjectFileQueryAtom,
   getUnsavedProjectFile,
-  isAnyFileChangedOnDisk,
+  hasUnsavedProjectFile,
   restoreUnsavedProjectFiles,
   updateUnsavedProjectFile,
 } from "./projectFilesQueryState";
@@ -41,7 +41,7 @@ export interface FileSaveTarget {
   readonly relativePath: string;
 }
 
-export type FilePendingListener = (relativePath: string, pending: boolean) => void;
+export type FilePendingListener = (target: FileSaveTarget, pending: boolean) => void;
 
 export interface FileSaveSessionDeps {
   readonly debounceMs: number;
@@ -78,13 +78,20 @@ interface FileSaveSession {
 /**
  * One save session, so one ordered write queue, per file. A released session
  * stays open until its flush settles, so a surface rejoining meanwhile reuses
- * it instead of racing the flush. A session that cannot write closes at once,
- * and the next one, or regained write access, resumes the unsaved draft.
+ * it instead of racing the flush. A session that cannot write closes at once.
+ * The next one resumes its unsaved draft, and regained write access saves it.
  */
 export function createFileSaveSessions(deps: FileSaveSessionDeps) {
   const sessions = new Map<string, FileSaveSession>();
   /** Dismisses each file's visible failure; it outlives the session that reported it. */
   const visibleFailures = new Map<string, () => void>();
+  /** Stops waiting for write access, per file that closed with a draft still unsaved. */
+  const closedDrafts = new Map<string, () => void>();
+
+  const stopWaiting = (key: string) => {
+    closedDrafts.get(key)?.();
+    closedDrafts.delete(key);
+  };
 
   const recover = (target: FileSaveTarget, coordinator: FileSaveCoordinator) => {
     if (!deps.canPersist(target)) return;
@@ -100,7 +107,7 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
       // The last surface's listeners outlive it: a flush that settles after
       // the session is released still has to clear the pending marker.
       onPendingChange: (pending) => {
-        for (const listener of listeners.keys()) listener(target.relativePath, pending);
+        for (const listener of listeners.keys()) listener(target, pending);
       },
       persist: (contents) => deps.persist(target, contents),
       // A successful write means the file saves again, so an earlier failure is outdated.
@@ -126,6 +133,16 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
         if (session.leases === 0) {
           if (sessions.get(key) === session) sessions.delete(key);
           session.unsubscribeWritable();
+          if (deps.readUnsaved(target) !== null) {
+            const onPendingChange: FilePendingListener = (closed, pending) => {
+              for (const listener of listeners.keys()) listener(closed, pending);
+            };
+            stopWaiting(key);
+            closedDrafts.set(
+              key,
+              deps.subscribeWritable(target, () => save(target, onPendingChange)),
+            );
+          }
         } else if (coordinator.unconfirmedContents !== null) {
           // A surface rejoined while the release flush failed; retry it once.
           recover(target, coordinator);
@@ -145,6 +162,7 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
 
   const acquire = (target: FileSaveTarget, onPendingChange: FilePendingListener): (() => void) => {
     const key = fileSaveKey(target);
+    stopWaiting(key);
     const existing = sessions.get(key);
     const session = existing ?? create(key, target);
     sessions.set(key, session);
@@ -152,7 +170,7 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
     session.listeners.set(onPendingChange, (session.listeners.get(onPendingChange) ?? 0) + 1);
     if (!existing) recover(target, session.coordinator);
     else if (session.coordinator.unconfirmedContents !== null) {
-      onPendingChange(target.relativePath, true);
+      onPendingChange(target, true);
     }
 
     let released = false;
@@ -171,6 +189,16 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
     };
   };
 
+  const save = (target: FileSaveTarget, onPendingChange: FilePendingListener): void => {
+    const release = acquire(target, onPendingChange);
+    const session = sessions.get(fileSaveKey(target));
+    if (session) {
+      recover(target, session.coordinator);
+      session.coordinator.flush();
+    }
+    release();
+  };
+
   return {
     /** Holds the file's session open until the returned release runs. */
     acquire,
@@ -180,18 +208,11 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
       if (session && session.leases > 0) session.coordinator.change(contents);
     },
     /** Saves the file's unsaved draft at once, also when no surface holds the file open. */
-    save(target: FileSaveTarget, onPendingChange: FilePendingListener): void {
-      const release = acquire(target, onPendingChange);
-      const session = sessions.get(fileSaveKey(target));
-      if (session) {
-        recover(target, session.coordinator);
-        session.coordinator.flush();
-      }
-      release();
-    },
+    save,
     /** Forgets the file's unsaved draft and its visible failure. */
     discard(target: FileSaveTarget): void {
       const key = fileSaveKey(target);
+      stopWaiting(key);
       sessions.get(key)?.coordinator.discard();
       visibleFailures.get(key)?.();
       visibleFailures.delete(key);
@@ -338,9 +359,9 @@ if (typeof window !== "undefined") {
     // A prevented unload keeps a desktop window open without a word, so its drafts are stored instead.
     restoreUnsavedProjectFiles();
   } else {
-    // A reload drops a draft that waits for the person's choice.
+    // A browser keeps drafts in memory only, so leaving the page drops them.
     window.addEventListener?.("beforeunload", (event) => {
-      if (isAnyFileChangedOnDisk()) event.preventDefault();
+      if (hasUnsavedProjectFile()) event.preventDefault();
     });
   }
 }
