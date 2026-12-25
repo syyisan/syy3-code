@@ -407,13 +407,13 @@ describe("Open VSX themes", () => {
     );
     packagedManifest.contributes.themes.pop();
 
-    const emojiLabelThemes = await importOpenVsxThemeExtension({
+    const { themes: emojiLabelThemes } = await importOpenVsxThemeExtension({
       ...extension,
       name: `${"A".repeat(47)}🎨`,
     });
     expect(emojiLabelThemes[0]?.collection?.label).toBe("A".repeat(47));
 
-    const oversizedGraphemeThemes = await importOpenVsxThemeExtension({
+    const { themes: oversizedGraphemeThemes } = await importOpenVsxThemeExtension({
       ...extension,
       name: `e${"\u0301".repeat(50)}`,
     });

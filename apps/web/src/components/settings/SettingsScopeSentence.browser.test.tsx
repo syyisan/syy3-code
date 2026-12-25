@@ -113,3 +113,27 @@ it("pins an environment from the searchable list without choosing it", async () 
   expect(state.selectScope).not.toHaveBeenCalled();
   await expect.element(row).toBeVisible();
 });
+
+it("keeps both scope menus readable inside a narrow settings page", async () => {
+  using stack = new DisposableStack();
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  stack.defer(() => style.remove());
+  state.groups = [];
+  state.search = {};
+  state.environments = [];
+  const container = document.createElement("div");
+  container.style.width = "200px";
+  document.body.append(container);
+  await using screen = await render(<SettingsScopeSentence />, { container, router: false });
+
+  const right = container.getBoundingClientRect().right;
+  for (const name of [/^Project scope/, /^Environment scope/]) {
+    const menu = screen.getByLabelText(name);
+    await expect.element(menu).toBeVisible();
+    const label = menu.element().querySelector("span.truncate")!;
+    expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth);
+    expect(menu.element().getBoundingClientRect().right).toBeLessThanOrEqual(right);
+  }
+});
