@@ -1,6 +1,9 @@
-import type { Nodes, PhrasingContent } from "mdast";
+import type { Heading, Nodes, PhrasingContent } from "mdast";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+
+import { visitMarkdownLines } from "./markdownLines.ts";
+import { exceedsMarkdownParseLimit } from "./markdownParseLimit.ts";
 
 const planParser = unified().use(remarkParse).freeze();
 
@@ -31,35 +34,105 @@ function isSelfContainedTitle(line: string): boolean {
 
 const PARSED_LINES = 64;
 
+interface PlanHeading {
+  /** Zero-based lines, both included. */
+  readonly index: number;
+  readonly end: number;
+  /** Its text with Markdown escapes and character references decoded. */
+  readonly decoded: () => string;
+}
+
+const parsedHeading = (node: Heading, source: string): string =>
+  node.children.map((child) => decodedHeading(child, source)).join("");
+
+/** Top-level headings read line by line, for a plan that would take too long to parse. */
+function scannedHeadings(lines: readonly string[]): PlanHeading[] {
+  const headings: PlanHeading[] = [];
+  let index = 0;
+  let offset = 0;
+  let paragraphStart = -1;
+  let previous = -1;
+  let inComment = false;
+  const add = (first: number, end: number) => {
+    const source = lines.slice(first, end + 1).join("\n");
+    headings.push({
+      index: first,
+      end,
+      decoded: () => {
+        const node = exceedsMarkdownParseLimit(source)
+          ? undefined
+          : planParser.parse(source).children[0];
+        if (node?.type === "heading") return parsedHeading(node, source);
+        return first === end ? (headingText(source) ?? "") : lines.slice(first, end).join("\n");
+      },
+    });
+  };
+  visitMarkdownLines(lines.join("\n"), (line, start, code, boundary, containerLine) => {
+    while (offset < start) offset += lines[index++]!.length + 1;
+    // Blank lines are not visited, and they end a paragraph.
+    const open = previous === index - 1 ? paragraphStart : -1;
+    previous = index;
+    paragraphStart = -1;
+    if (inComment || (!code && containerLine === undefined && /^ {0,3}<!--/.test(line))) {
+      inComment = !line.includes("-->");
+    } else if (containerLine !== undefined) {
+      return;
+    } else if (!code && headingText(line) !== null) {
+      if (boundary === "around") add(index, index);
+    } else if (open >= 0 && /^ {0,3}(?:=+|-+)[ \t]*$/.test(line)) {
+      // The visitor reads `---` as a rule even where it underlines a paragraph.
+      add(open, index);
+    } else if (!code) {
+      paragraphStart = boundary === "start" ? index : open;
+    }
+  });
+  return headings;
+}
+
 /**
  * The plan's top-level headings, at least through the block after the title. A plan is read again
  * for every streamed chunk, so it is parsed only as far as those: blocks above the last parsed line
  * are settled, and only a link reference in the title can need a later line.
  */
-function topLevelHeadings(lines: readonly string[]) {
+function readTopLevelHeadings(lines: readonly string[]): readonly PlanHeading[] {
   if (!lines.some((line) => /^ {0,3}(?:#|(?:=+|-+)[ \t]*$)/.test(line))) return [];
   const hasDefinition = lines.some((line) => line.includes("]:"));
   for (let count = PARSED_LINES; ; count *= 4) {
     const all = count >= lines.length;
-    const headings = planParser
-      .parse((all ? lines : lines.slice(0, count)).join("\n"))
-      .children.flatMap((node) =>
-        node.type === "heading" && node.position && (all || node.position.end.line < count)
-          ? [{ node, position: node.position }]
-          : [],
-      );
+    const source = (all ? lines : lines.slice(0, count)).join("\n");
+    if (exceedsMarkdownParseLimit(source)) return scannedHeadings(lines);
+    const headings = planParser.parse(source).children.flatMap((node) =>
+      node.type === "heading" && node.position && (all || node.position.end.line < count)
+        ? [
+            {
+              index: node.position.start.line - 1,
+              end: node.position.end.line - 1,
+              decoded: () => parsedHeading(node, source),
+            },
+          ]
+        : [],
+    );
     if (all) return headings;
-    const title = headings.find(({ position }) =>
-      lines
-        .slice(position.start.line - 1, position.end.line)
-        .some((line) => headingText(line) !== ""),
-    )?.position;
+    const title = headings.find(({ index, end }) =>
+      lines.slice(index, end + 1).some((line) => headingText(line) !== ""),
+    );
     if (!title) continue;
-    const authored = lines.slice(title.start.line - 1, title.end.line).join("\n");
+    const authored = lines.slice(title.index, title.end + 1).join("\n");
     // Two lines after the title's blank lines hold an underlined Summary.
-    const after = lines.slice(title.end.line, count).filter((line) => line.trim()).length;
+    const after = lines.slice(title.end + 1, count).filter((line) => line.trim()).length;
     if (after > 2 && !(hasDefinition && authored.includes("["))) return headings;
   }
+}
+
+// A plan's card asks for its title, body and preview in turn.
+let latest: { readonly source: string; readonly headings: readonly PlanHeading[] } | undefined;
+
+function topLevelHeadings(lines: readonly string[]): readonly PlanHeading[] {
+  // A lone title line is cheap, and must not push out the whole plan's headings.
+  if (lines.length === 1) return readTopLevelHeadings(lines);
+  const source = lines.join("\n");
+  if (latest?.source !== source) latest = { source, headings: readTopLevelHeadings(lines) };
+  return latest.headings;
 }
 
 function* planHeadings(lines: readonly string[]) {
@@ -76,9 +149,7 @@ function* planHeadings(lines: readonly string[]) {
       ?.trim()
       .toLowerCase() !== "summary";
   const source = titleOnly ? lines.slice(0, titleLine + 1) : lines;
-  for (const { node, position } of topLevelHeadings(source)) {
-    const index = position.start.line - 1;
-    const end = position.end.line - 1;
+  for (const { index, end, decoded } of topLevelHeadings(source)) {
     const heading =
       end > index
         ? lines
@@ -87,7 +158,7 @@ function* planHeadings(lines: readonly string[]) {
             .filter(Boolean)
             .join(" ")
         : headingText(lines[index] ?? "");
-    if (heading) yield { index, end, text: heading, node };
+    if (heading) yield { index, end, text: heading, decoded };
   }
 }
 
@@ -97,16 +168,15 @@ function firstPlanHeading(planMarkdown: string) {
   const first = end < 0 ? markdown : markdown.slice(0, end);
   const source = isSelfContainedTitle(first) ? first : markdown.replace(/\r\n?/g, "\n");
   const [title] = planHeadings(source.split("\n"));
-  return title && { ...title, source };
+  return title;
 }
 
 /** Plain-text title with Markdown escapes and character references decoded. */
 export function proposedPlanTitle(planMarkdown: string): string | null {
   const title = firstPlanHeading(planMarkdown);
   return (
-    title?.node.children
-      .map((node) => decodedHeading(node, title.source))
-      .join("")
+    title
+      ?.decoded()
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean)
@@ -194,12 +264,33 @@ export function stripDisplayedPlanMarkdown(planMarkdown: string): string {
   return displayedPlanMarkdown(planMarkdown).markdown;
 }
 
+function scannedFenceOpenAfterLine(source: string, line: number): string | null {
+  const cut = source.split("\n", line + 1).join("\n").length;
+  let open: { readonly prefix: string; readonly fence: string } | null = null;
+  visitMarkdownLines(source, (text, start, code) => {
+    if (start > cut) {
+      if (!code) open = null;
+      return;
+    }
+    const [, prefix = "", fence = "", info = ""] =
+      /^((?:[ \t>*+-]|\d{1,9}[.)])*)(`{3,}|~{3,})(.*)$/.exec(text) ?? [];
+    if (!code) open = null;
+    else if (open === null) open = fence ? { prefix, fence } : null;
+    else if (fence.startsWith(open.fence) && !info.trim()) open = null;
+  });
+  const opened = open as { readonly prefix: string; readonly fence: string } | null;
+  return opened && opened.prefix.replace(/[^\s>]/g, " ") + opened.fence;
+}
+
 /**
  * The fence that closes the code block still open after `line` (a zero-based index into
  * `markdown`, which uses "\n" line endings), or null when a cut there is outside fenced code.
  */
 export function planCodeFenceOpenAfterLine(markdown: string, line: number): string | null {
   const lines = markdown.split("\n");
+  // Block structure through `line` is settled by the next line, so later lines cannot change it.
+  const source = lines.slice(0, line + 2).join("\n");
+  if (exceedsMarkdownParseLimit(source)) return scannedFenceOpenAfterLine(source, line);
   const find = (node: Nodes): string | null => {
     const start = node.position?.start;
     const end = node.position?.end;
@@ -217,6 +308,5 @@ export function planCodeFenceOpenAfterLine(markdown: string, line: number): stri
     }
     return null;
   };
-  // Block structure through `line` is settled by the next line, so later lines cannot change it.
-  return find(planParser.parse(lines.slice(0, line + 2).join("\n")));
+  return find(planParser.parse(source));
 }

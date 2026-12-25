@@ -1,7 +1,14 @@
 import remarkParse from "remark-parse";
 import { unified } from "unified";
-import { expect, it } from "vite-plus/test";
-import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "./proposedPlanText.ts";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { visitMarkdownLines } from "./markdownLines.ts";
+import {
+  planCodeFenceOpenAfterLine,
+  proposedPlanTitle,
+  stripDisplayedPlanMarkdown,
+} from "./proposedPlanText.ts";
+
+vi.mock("./markdownLines.ts", { spy: true });
 
 it("takes the plan title from headings outside code", () => {
   for (const [open, inner, close] of [
@@ -190,4 +197,48 @@ it("finds a title, its Summary and its link references far into a long plan", ()
     /^```sh\n[^]*\n```\n\n\[0\]: <>\n\nBody\n\nMore/,
   );
   expect(proposedPlanTitle(`${plan}[web]: https://example.com`)).toBe("Release [web] plan");
+});
+
+describe("a plan too deep or long to parse", () => {
+  const deep = `${"- ".repeat(4_000)}item`;
+
+  it.each([
+    ["an ATX title", "# Fix \\*.ts &amp; more ##", "Fix *.ts & more"],
+    ["an underlined title", "Release\nplan\n---", "Release plan"],
+    ["a title underlined with equals signs", "Release *plan*\n===", "Release *plan*"],
+  ])("shows %s and its body once each", (_name, heading, title) => {
+    for (const [before, body] of [
+      [`${deep}\n\n`, "Body"],
+      ["Intro\n\n", `Body\n\n${deep}`],
+      ["Intro\n\n", `Body\n\n${"word ".repeat(4_000).trim()}`],
+    ] as const) {
+      const plan = `${before}${heading}\n\nSummary\n---\n\n${body}`;
+      expect(proposedPlanTitle(plan)).toBe(title);
+      expect(stripDisplayedPlanMarkdown(plan)).toMatch(/\n\n\[\d+\]: <>\n\n/);
+      expect(stripDisplayedPlanMarkdown(plan).replace(/\[\d+\]: <>\n\n/, "")).toBe(before + body);
+    }
+  });
+
+  it("takes no title from code, comments, lists, or a rule", () => {
+    const body = `\`\`\`sh\n# code\n\`\`\`\n\n    # indented\n\n<!--\n# comment\n-->\n\n- # item\n\nText\n\n---\n\n${deep}`;
+    expect(proposedPlanTitle(body)).toBeNull();
+    expect(stripDisplayedPlanMarkdown(body)).toBe(body);
+    expect(proposedPlanTitle(`${body}\n\n# Real`)).toBe("Real");
+  });
+
+  it("finds a code block left open by a cut", () => {
+    const markdown = `${deep}\n\n  ~~~~sh\n  a\n  ~~~\n  b\n  ~~~~\nafter`;
+    const fences = [2, 3, 4, 5, 6].map((line) => planCodeFenceOpenAfterLine(markdown, line));
+    expect(fences).toEqual(["  ~~~~", "  ~~~~", "  ~~~~", "  ~~~~", null]);
+  });
+});
+
+it("reads a repeated plan once", () => {
+  vi.mocked(visitMarkdownLines).mockClear();
+  const plan = `Intro\n\n# Title\n\nBody\n\n${"- ".repeat(4_000)}once`;
+  for (let render = 0; render < 3; render += 1) {
+    expect(proposedPlanTitle(plan)).toBe("Title");
+    expect(stripDisplayedPlanMarkdown(plan)).toContain("Body");
+  }
+  expect(visitMarkdownLines).toHaveBeenCalledTimes(1);
 });
