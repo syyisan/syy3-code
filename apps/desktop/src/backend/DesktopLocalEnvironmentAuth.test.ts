@@ -107,6 +107,13 @@ describe("DesktopLocalEnvironmentAuth", () => {
         assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-2");
         assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-2");
         assert.strictEqual(yield* Ref.get(requestCount), 2);
+        yield* auth.forgetBearerToken("desktop-bearer-token-1");
+        assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-2");
+        assert.strictEqual(yield* Ref.get(requestCount), 2);
+        yield* auth.forgetBearerToken("desktop-bearer-token-2");
+        assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-3");
+        assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-3");
+        assert.strictEqual(yield* Ref.get(requestCount), 3);
       }).pipe(Effect.provide(layerTest));
     }).pipe(Effect.provide(TestClock.layer())),
   );
@@ -331,5 +338,64 @@ describe("DesktopLocalEnvironmentAuth", () => {
       assert.isTrue(Result.isSuccess(result));
       assert.strictEqual(yield* Ref.get(requestCount), 4);
     }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect(
+    "shares a single refresh when forgetBearerToken races with an in-flight expiry refresh",
+    () =>
+      Effect.gen(function* () {
+        const requestCount = yield* Ref.make(0);
+        const secondStarted = yield* Deferred.make<void>();
+        const allowSecond = yield* Deferred.make<void>();
+        const layerHttpClient = Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.gen(function* () {
+              const count = yield* Ref.updateAndGet(requestCount, (n) => n + 1);
+              if (count === 2) {
+                yield* Deferred.succeed(secondStarted, undefined);
+                yield* Deferred.await(allowSecond);
+              }
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(
+                  JSON.stringify({
+                    access_token: `desktop-bearer-token-${count}`,
+                    issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+                    token_type: "Bearer",
+                    expires_in: 3600,
+                    scope: "orchestration:read",
+                  }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                ),
+              );
+            }),
+          ),
+        );
+        const layerTest = DesktopLocalEnvironmentAuth.layer.pipe(
+          Layer.provide(Layer.mergeAll(layerPool, layerHttpClient, NodeCrypto.layerMac)),
+        );
+
+        yield* Effect.gen(function* () {
+          const auth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
+          assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token-1");
+
+          yield* TestClock.adjust(Duration.minutes(59));
+          const refreshing = yield* Effect.forkChild(auth.getBearerToken, {
+            startImmediately: true,
+          });
+          yield* Deferred.await(secondStarted);
+
+          yield* auth.forgetBearerToken("desktop-bearer-token-1");
+          const revokedCaller = yield* Effect.forkChild(auth.getBearerToken, {
+            startImmediately: true,
+          });
+
+          yield* Deferred.succeed(allowSecond, undefined);
+          assert.strictEqual(yield* Fiber.join(refreshing), "desktop-bearer-token-2");
+          assert.strictEqual(yield* Fiber.join(revokedCaller), "desktop-bearer-token-2");
+          assert.strictEqual(yield* Ref.get(requestCount), 2);
+        }).pipe(Effect.provide(layerTest));
+      }).pipe(Effect.provide(TestClock.layer())),
   );
 });
