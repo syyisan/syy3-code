@@ -69,6 +69,7 @@ const releaseDroppedWrite = Effect.fn("ElectronClipboard.releaseDroppedWrite")(f
   // Only after Chromium gives up its claim does it show what the compositor holds. If that is not
   // this copy, the write was dropped and another app's copy must stay. X11 has no such second view,
   // but there another app's copy ends the claim by itself.
+  // Before any script runs, Chromium sets this switch to the platform it picked, if none was given.
   if (Electron.app.commandLine.getSwitchValue("ozone-platform") === "wayland") {
     Electron.clipboard.clear();
     if (!(yield* hasOwnCopy)) return;
