@@ -3459,3 +3459,77 @@ it("highlights the top match when a second @ mention search resolves after kept 
   await userEvent.keyboard("{Enter}");
   await expect.element(editor).toHaveTextContent("my notes file.md café-résumé.txt");
 });
+
+async function renderIdleThread(name: string, prompt: string) {
+  const thread = threadWithHistory(name, 1);
+  const environment = installFakeEnvironment([thread]);
+  useComposerDraftStore
+    .getState()
+    .setPrompt(scopeThreadRef(ENVIRONMENT_ID, ThreadId.make(thread.id)), prompt);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  const app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  return {
+    editor: page.getByTestId("composer-editor"),
+    [Symbol.asyncDispose]: async () => {
+      await app[Symbol.asyncDispose]();
+      environment[Symbol.dispose]();
+    },
+  };
+}
+
+it.each([
+  { caret: "in an empty prompt", prompt: "", back: 0, expected: "Continue!" },
+  { caret: "at the end", prompt: "fix this bug", back: 0, expected: "fix this bug Continue!" },
+  { caret: "mid-text", prompt: "fix this bug", back: 3, expected: "fix this bug Continue!" },
+])(
+  "Continue on a stopped reply adds the word with the caret $caret",
+  async ({ caret, prompt, back, expected }) => {
+    using _stop = answerRpc(WS_METHODS.serverGetThreadInferenceStop, () =>
+      Effect.succeed({
+        stop: { reason: "loop", model: "model-a", serverId: "gpu", at: "2099-01-01T00:00:00.000Z" },
+      }),
+    );
+    await using view = await renderIdleThread(`continue-${caret.replaceAll(" ", "-")}`, prompt);
+    await userEvent.click(view.editor);
+    await userEvent.keyboard(`{End}${"{ArrowLeft}".repeat(back)}`);
+
+    await userEvent.click(page.getByRole("button", { name: "Continue", exact: true }));
+    await expect.element(view.editor).toHaveFocus();
+    await userEvent.keyboard("!");
+
+    await vi.waitFor(() => expect(view.editor.element().textContent).toBe(expected));
+  },
+);
+
+it.each([
+  { place: "inline code", prompt: "`see @notes`", taken: false },
+  { place: "plain text", prompt: "see @notes", taken: true },
+])("Escape beside an @ word in $place is taken by the menu: $taken", async ({ prompt, taken }) => {
+  await using view = await renderIdleThread(`escape-${taken}`, prompt);
+  await userEvent.click(view.editor);
+  await userEvent.keyboard("{End}{ArrowLeft}{ArrowLeft}");
+  // The menu stops the keys it takes; the rest reach the app's own Escape shortcuts.
+  let reachedApp = false;
+  const record = (event: KeyboardEvent) => {
+    if (event.key === "Escape") reachedApp = true;
+  };
+  document.body.addEventListener("keydown", record);
+  using _record = {
+    [Symbol.dispose]: () => document.body.removeEventListener("keydown", record),
+  };
+
+  await userEvent.keyboard("{Escape}");
+
+  expect(reachedApp).toBe(!taken);
+});
