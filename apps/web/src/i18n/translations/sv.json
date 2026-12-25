@@ -14280,5 +14280,8 @@
   "b4db2e80cb31a12c": "Ångrade borttagning av {count, plural, one {{count} tråd} other {{count} trådar}} från grupp",
   "79c933ab2af428a8": "{count, plural, =1 {Borttagen från grupp,} other {{count} borttagna från grupp,}}",
   "01cc0939f22dd416": "Det gick inte att ångra borttagningen från gruppen",
-  "b0db8192a3cf587f": "Gruppen finns inte längre."
+  "b0db8192a3cf587f": "Gruppen finns inte längre.",
+  "bd79774d746336a8": "Sparade nycklar togs bort från ett flyttat utkast",
+  "5f6a65eb29ff92ee": "{names}: kvar på den tidigare datorn. Lägg till dem igen innan du skickar.",
+  "f0f888a891dccb98": "{names}: kvar på {environment}. Lägg till dem igen innan du skickar."
 }

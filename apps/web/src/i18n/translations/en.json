@@ -14286,5 +14286,8 @@
   "b4db2e80cb31a12c": "Undid ungroup of {count, plural, one {{count} thread} other {{count} threads}}",
   "79c933ab2af428a8": "{count, plural, =1 {Ungrouped,} other {Ungrouped {count},}}",
   "01cc0939f22dd416": "Failed to undo ungroup",
-  "b0db8192a3cf587f": "The group no longer exists."
+  "b0db8192a3cf587f": "The group no longer exists.",
+  "bd79774d746336a8": "Saved keys were removed from a moved draft",
+  "5f6a65eb29ff92ee": "{names} stayed on the previous machine. Add them again before you send.",
+  "f0f888a891dccb98": "{names} stayed on {environment}. Add them again before you send."
 }

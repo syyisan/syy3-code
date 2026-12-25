@@ -14268,5 +14268,8 @@
   "b4db2e80cb31a12c": "{count, plural, one {Se devolvió {count} hilo a su grupo} other {Se devolvieron {count} hilos a sus grupos}}",
   "79c933ab2af428a8": "{count, plural, =1 {Quitado del grupo,} other {{count} quitados del grupo,}}",
   "01cc0939f22dd416": "No se pudo deshacer la retirada del grupo",
-  "b0db8192a3cf587f": "El grupo ya no existe."
+  "b0db8192a3cf587f": "El grupo ya no existe.",
+  "bd79774d746336a8": "Se quitaron claves guardadas de un borrador movido",
+  "5f6a65eb29ff92ee": "{names}: se quedaron en la máquina anterior. Vuelve a añadirlas antes de enviar.",
+  "f0f888a891dccb98": "{names}: se quedaron en {environment}. Vuelve a añadirlas antes de enviar."
 }

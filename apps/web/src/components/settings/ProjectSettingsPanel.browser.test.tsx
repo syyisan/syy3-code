@@ -142,6 +142,7 @@ vi.mock(import("../files/projectFilesQueryState"), async (original) => ({
 }));
 
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { pastedSecretReference } from "@t3tools/client-runtime/secret-request";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { assetEnvironment } from "../../state/assets";
@@ -486,6 +487,37 @@ describe("project settings permissions", () => {
       });
       expect(useComposerDraftStore.getState().getComposerDraft(id)?.prompt).toBe(prompt);
     }
+  });
+
+  it("takes saved keys out of a draft that moves to another machine, and says so", async () => {
+    setup();
+    const draftId = DraftId.make("draft-with-saved-key");
+    const [, remoteProject] = state.projects;
+    const drafts = useComposerDraftStore.getState();
+    drafts.setLogicalProjectDraftThreadId(
+      "github.com/example/shared-repo",
+      scopeProjectRef(remoteId, remoteProject!.id),
+      draftId,
+    );
+    const reference = pastedSecretReference(
+      "DEPLOY_TOKEN",
+      "/home/me/.syy3code/userdata/secrets/files/0439a05833b753350439a05833b75335",
+    );
+    drafts.setPrompt(draftId, `Deploy with ${reference} and report`);
+    await using screen = await mountPanel();
+
+    await userEvent.click(removeCheckout(screen, "/work/remote"));
+    await vi.waitFor(() => expect(state.releaseUploads).toHaveBeenCalledOnce());
+
+    const after = useComposerDraftStore.getState();
+    expect(after.getDraftSession(draftId)?.environmentId).toBe(primaryId);
+    expect(after.getComposerDraft(draftId)?.prompt).toBe("Deploy with and report");
+    expect(state.toast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "warning",
+        description: expect.stringContaining("DEPLOY_TOKEN"),
+      }),
+    );
   });
 
   it("rechecks every removal target after confirmation before deleting or clearing drafts", async () => {

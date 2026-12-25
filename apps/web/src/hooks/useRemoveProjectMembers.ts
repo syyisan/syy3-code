@@ -2,8 +2,14 @@ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environ
 import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
 import { mapAtomCommandResult, settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { shellSnapshotSequence } from "@t3tools/client-runtime/state/shell";
-import { useGT } from "gt-react";
+import {
+  pastedSecretReferenceFiles,
+  removePastedSecretReferences,
+} from "@t3tools/client-runtime/secret-request";
+import { msg, useGT } from "gt-react";
 
+import { forgetComposerDraftEditorState } from "../components/chat/composerDraftHistoryCache";
+import { toastManager } from "../components/ui/toast";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { m as resolveMessage } from "../i18n/messages";
 import { releaseProjectDraftUploads } from "../lib/composerDraftUploads";
@@ -20,6 +26,35 @@ import {
   checkProjectConnection,
   reportProjectFailure,
 } from "./useProjectGroupUpdate";
+
+/** A saved key's file stays on its machine, so a draft leaving that machine drops the key. */
+function removeSavedKeys(draftId: DraftId, environmentLabel: string | null) {
+  const drafts = useComposerDraftStore.getState();
+  const prompt = drafts.getComposerDraft(draftId)?.prompt ?? "";
+  const keys = pastedSecretReferenceFiles(prompt);
+  if (keys.length === 0) return;
+  drafts.setPrompt(draftId, removePastedSecretReferences(prompt));
+  // Undo in the moved draft must not bring the reference back.
+  forgetComposerDraftEditorState(draftId);
+  const names = [...new Set(keys.map((key) => key.name))].join(", ");
+  toastManager.add({
+    type: "warning",
+    title: resolveMessage(msg("Saved keys were removed from a moved draft")),
+    description:
+      environmentLabel === null
+        ? resolveMessage(
+            msg("{names} stayed on the previous machine. Add them again before you send.", {
+              names,
+            }),
+          )
+        : resolveMessage(
+            msg("{names} stayed on {environment}. Add them again before you send.", {
+              names,
+              environment: environmentLabel,
+            }),
+          ),
+  });
+}
 
 /**
  * Confirms, then removes `members` of `group`, which may be one machine's part of `allMembers`.
@@ -107,6 +142,9 @@ export function useRemoveProjectMembers() {
             continue;
           }
           if (draft.promotedTo) continue;
+          if (remainingMember.environmentId !== member.environmentId) {
+            removeSavedKeys(DraftId.make(draftId), member.environmentLabel);
+          }
           draftStore.setDraftThreadContext(DraftId.make(draftId), {
             projectRef: scopeProjectRef(remainingMember.environmentId, remainingMember.id),
             environmentSelection: "manual",

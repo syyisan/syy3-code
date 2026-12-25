@@ -564,6 +564,16 @@ export function pastedSecretReferenceFiles(text: string) {
   }));
 }
 
+/** For a draft that leaves the machine holding the files, which its agent could not read. */
+export function removePastedSecretReferences(text: string) {
+  let kept = text;
+  for (const { start, end } of pastedSecretReferenceFiles(text).reverse()) {
+    // The space a reference is inserted with goes with it.
+    kept = kept.slice(0, start) + kept.slice(kept[end] === " " ? end + 1 : end);
+  }
+  return kept;
+}
+
 // Remark omits a leading BOM from its offsets.
 const BOM = "\uFEFF";
 let markdownParser: Processor<Root> | undefined;

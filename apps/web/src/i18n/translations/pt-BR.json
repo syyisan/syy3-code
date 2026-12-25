@@ -14272,5 +14272,8 @@
   "b4db2e80cb31a12c": "Remoção do grupo desfeita em {count, plural, one {{count} thread} other {{count} threads}}",
   "79c933ab2af428a8": "{count, plural, =1 {Removida do grupo,} other {{count} removidas do grupo,}}",
   "01cc0939f22dd416": "Falha ao desfazer a remoção do grupo",
-  "b0db8192a3cf587f": "O grupo não existe mais."
+  "b0db8192a3cf587f": "O grupo não existe mais.",
+  "bd79774d746336a8": "Chaves salvas foram removidas de um rascunho movido",
+  "5f6a65eb29ff92ee": "{names}: ficaram na máquina anterior. Adicione-as novamente antes de enviar.",
+  "f0f888a891dccb98": "{names}: ficaram em {environment}. Adicione-as novamente antes de enviar."
 }
