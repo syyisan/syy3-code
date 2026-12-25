@@ -422,7 +422,9 @@ the **Working** section, including after the agent pushes a fix. Once every chec
 including review bots that report as checks, the thread returns to your inbox: what happens next is
 up to a person. That includes a workflow waiting for a maintainer to approve it, which runs only
 once someone does. If you ask the agent to act on the pull request itself, such as merging it once
-a teammate approves, the thread stays in **Working** until the pull request merges or closes. The
+a teammate approves, the thread stays in **Working** until the pull request merges or closes.
+Checks that never finish, or a host that cannot be read, stop keeping the thread in **Working** once
+nothing about the pull request has moved for six hours. The
 watch stays on and still wakes the agent on new comments, failed checks or conflicts, and a watched
 thread never auto-settles.
 

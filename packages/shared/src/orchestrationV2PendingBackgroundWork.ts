@@ -6,6 +6,7 @@ import type {
   OrchestrationV2TurnItem,
   ThreadId,
   ThreadPullRequestLink,
+  ThreadPullRequestWatch,
 } from "@t3tools/contracts";
 import { isOrchestrationV2WorkActive } from "@t3tools/contracts";
 import * as Predicate from "effect/Predicate";
@@ -370,6 +371,16 @@ export function derivePendingBackgroundWork(input: {
   });
 }
 
+/** When the watch last had something to wait for: it was asked for, its head moved or checks began. */
+export const pullRequestWatchMovedAt = (watch: ThreadPullRequestWatch): string =>
+  [watch.requestedAt, watch.pushedAt, watch.headMovedAt, watch.checksPendingSince].reduce<string>(
+    (latest, at) => (at !== undefined && at > latest ? at : latest),
+    watch.startedAt,
+  );
+
+export const pullRequestWatchHoldLapsed = (watch: ThreadPullRequestWatch): boolean =>
+  watch.holdLapsedAt !== undefined && watch.holdLapsedAt > pullRequestWatchMovedAt(watch);
+
 function pullRequestWatchTasks(
   pullRequests: ReadonlyArray<PendingBackgroundWorkPullRequest> | undefined,
 ): Array<PendingBackgroundWorkTask> {
@@ -384,9 +395,10 @@ function pullRequestWatchTasks(
             description: `Watching pull request #${link.number}`,
             kind: "monitor" as const,
             // Once every check finished, a person moves the PR next: the watch stays on but holds
-            // nothing, unless the agent said it acts on the PR itself. A merged PR's watch holds
+            // nothing, unless the agent said it acts on the PR itself. The same goes for checks that
+            // never finish. A merged PR's watch holds
             // until its read wakes the agent, so settling on merge waits.
-            ...(link.watch.checksPending === false &&
+            ...((link.watch.checksPending === false || pullRequestWatchHoldLapsed(link.watch)) &&
             link.watch.until !== "merged" &&
             link.snapshot?.state !== "merged"
               ? {}

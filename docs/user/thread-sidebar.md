@@ -381,7 +381,8 @@ When the provider reports a reset time, choose **Resume at reset** to schedule a
 continuation. You can cancel it from the thread. Enable **Resume after
 usage limits** in **Settings → Threads** to schedule limit stops by default.
 The environment must be running when the reset arrives; it resumes overdue
-continuations after a restart. Stopping the thread, sending a new message,
+continuations after a restart. The setting leaves out a workflow step's turn, which its workflow
+handles itself; choose **Resume at reset** on its thread if you want it to go on. Stopping the thread, sending a new message,
 archiving, or settling it prevents a pending continuation from starting.
 If the provider refuses a scheduled resume without giving a new reset time,
 syy3code retries after 2, 5, and 15 minutes, then stops. Choose **Cancel auto-resume** or stop the thread

@@ -1997,6 +1997,116 @@ it.effect.each([
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("a run whose thread is deleted stops being in progress, now or after a restart", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
+    const projectId = ProjectId.make("project:deleted-thread");
+    const threadId = ThreadId.make("thread:deleted");
+    const deleted = yield* Ref.make(false);
+    const waiting = yield* Deferred.make<void>();
+    const ended = yield* Deferred.make<void>();
+    const sent = yield* Ref.make("");
+    const run = { id: "run:1", rootNodeId: "node:root" };
+    // As the real service does, every read fails once the thread is deleted.
+    const present = Ref.get(deleted).pipe(
+      Effect.flatMap((gone) =>
+        gone
+          ? Effect.fail(
+              new ThreadManagementService.ThreadManagementThreadNotFoundError({
+                projectId,
+                threadId,
+              }),
+            )
+          : Effect.void,
+      ),
+    );
+    const layer = ScheduledTaskService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ServerSettings.layerTest(),
+          ManagedPolicy.layerTest(),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            sendToThread: (input) => Ref.set(sent, input.messageId).pipe(Effect.as({} as never)),
+            getThreadShell: () =>
+              Effect.map(Ref.get(deleted), (gone) => (gone ? null : threadShell(projectId))),
+            getThreadEventSequence: () => Effect.succeed(0),
+            streamStoredEventsFrom: () => Stream.never,
+            getProjectThreadRecords: () =>
+              present.pipe(
+                Effect.andThen(Ref.get(sent)),
+                Effect.map(
+                  (userMessageId) =>
+                    ({
+                      runs: [{ ...run, status: "running", userMessageId }],
+                      messages: [{ id: userMessageId, runId: run.id }],
+                      turnItems: [],
+                    }) as never,
+                ),
+              ),
+            waitForThread: () =>
+              Deferred.succeed(waiting, undefined).pipe(
+                Effect.andThen(Deferred.await(ended)),
+                Effect.andThen(present),
+                Effect.as({ threadId, run: null, timedOut: false } as never),
+              ),
+          }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            isScratchProject: () => Effect.succeed(false),
+          }),
+          NodeCrypto.layer,
+          Scheduler.layer,
+        ),
+      ),
+    );
+    const settled = Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const task = yield* service.subscribeList().pipe(
+        Stream.map(({ tasks }) => tasks[0]),
+        Stream.filter((current) => current?.lastRunInProgress !== true),
+        Stream.runHead,
+        Effect.timeoutOption("1 second"),
+        Effect.map(Option.flatten),
+        Effect.forkChild,
+      );
+      yield* Deferred.succeed(ended, undefined);
+      yield* TestClock.adjust("1 second");
+      return Option.getOrUndefined(yield* Fiber.join(task));
+    });
+    const sql = yield* SqlClient.SqlClient;
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const { task } = yield* service.upsert({
+        id: ScheduledTaskId.make("task:deleted-thread"),
+        title: "Check progress",
+        prompt: "Check progress",
+        enabled: true,
+        schedule: { type: "once", runAt: "2026-11-02T07:00:00.000Z" },
+        projectId,
+        threadId,
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      });
+      yield* service.runNow({ id: task.id });
+      yield* Deferred.await(waiting);
+      assert.isTrue((yield* service.list()).tasks[0]?.lastRunInProgress);
+      yield* Ref.set(deleted, true);
+      assert.equal((yield* settled)?.id, task.id);
+    }).pipe(Effect.provide(layer));
+    // A record an earlier version left behind.
+    yield* sql`UPDATE scheduled_tasks SET pending_outcome_thread_id = ${threadId},
+      pending_outcome_message_id = ${yield* Ref.get(sent)}`;
+    yield* settled.pipe(
+      Effect.tap((task) => Effect.sync(() => assert.isDefined(task))),
+      Effect.provide(layer),
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("a run's outcome is recorded when its thread moves to another project meanwhile", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));

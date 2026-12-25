@@ -1,4 +1,8 @@
 import { APP_NAME } from "@t3tools/shared/appIdentity";
+import {
+  pullRequestWatchHoldLapsed,
+  pullRequestWatchMovedAt,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type {
   OrchestrationV2Notification,
   OrchestrationV2ThreadProjection,
@@ -22,6 +26,12 @@ import * as Schema from "effect/Schema";
 export const PULL_REQUEST_WATCH_WAKE_LIMIT = 10;
 /** How long a head may go without any check before the agent is told none reported. */
 export const PULL_REQUEST_WATCH_NO_CHECKS_MS = 15 * 60_000;
+/**
+ * Checks can stay pending for good (a status someone must set, a stopped CI, a host that cannot be
+ * read). As long as the longest job GitHub Actions runs, the watch goes on after it without holding
+ * its thread or keeping the machine awake.
+ */
+export const PULL_REQUEST_WATCH_HOLD_LIMIT_MS = 6 * 60 * 60_000;
 const LISTED_ITEMS = 10;
 const SNIPPET_LENGTH = 200;
 
@@ -134,6 +144,19 @@ function isReviewAcknowledgement(
 /** The host has shown checks running, not just none yet. */
 export const pullRequestWatchChecksRunning = (watch: ThreadPullRequestWatch) =>
   watch.checksPending === true && watch.checksAwaitedSince == null;
+
+/** The watch with its hold on the thread lapsed, once it has waited too long for anything to move. */
+export function withPullRequestWatchHoldLimit(
+  watch: ThreadPullRequestWatch,
+  now: number,
+): ThreadPullRequestWatch {
+  if (pullRequestWatchHoldLapsed(watch)) return watch;
+  const { holdLapsedAt: _outdated, ...held } = watch;
+  return watch.checksPending !== false &&
+    now - Date.parse(pullRequestWatchMovedAt(watch)) >= PULL_REQUEST_WATCH_HOLD_LIMIT_MS
+    ? { ...held, holdLapsedAt: DateTime.formatIso(DateTime.makeUnsafe(now)) }
+    : held;
+}
 
 export function evaluatePullRequestWatch(
   watch: ThreadPullRequestWatch,
@@ -426,6 +449,10 @@ export function evaluatePullRequestWatch(
   const commentsOnly = changes.length > 0 && changes.every((change) => change.kind === "remarks");
   const progress = headMoved || (changes.length > 0 && !commentsOnly);
   const wakes = (progress ? 0 : watch.wakes) + (commentsOnly ? 1 : 0);
+  const { holdLapsedAt } = withPullRequestWatchHoldLimit(
+    { ...watch, checksPending, checksPendingSince, headMovedAt },
+    now,
+  );
   return {
     changes,
     next: {
@@ -453,6 +480,7 @@ export function evaluatePullRequestWatch(
       ...(pendingChecks !== undefined && { pendingChecks }),
       ...(checksPendingSince !== undefined && { checksPendingSince }),
       ...(headMovedAt !== undefined && { headMovedAt }),
+      ...(checksPending && holdLapsedAt !== undefined && { holdLapsedAt }),
       ...(checksExpected && { checksExpected }),
       ...(watch.until !== undefined && { until: watch.until }),
     },
