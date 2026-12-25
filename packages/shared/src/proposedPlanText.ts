@@ -1,4 +1,4 @@
-import type { Nodes } from "mdast";
+import type { Nodes, PhrasingContent } from "mdast";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
@@ -11,35 +11,187 @@ function headingText(line: string): string | null {
   return text.replace(/[ \t]#+[ \t]*$/, "").trim();
 }
 
-export function proposedPlanTitle(planMarkdown: string): string | null {
-  for (const line of planMarkdown.split(/\r\n?|\n/)) {
-    const heading = headingText(line);
-    if (heading) return heading;
+function decodedHeading(node: PhrasingContent, source: string): string {
+  if (node.type === "text") return node.value;
+  const start = node.position?.start.offset ?? 0;
+  const end = node.position?.end.offset ?? start;
+  const original = source.slice(start, end);
+  return "children" in node
+    ? node.children.reduceRight((text, child) => {
+        const childStart = (child.position?.start.offset ?? start) - start;
+        const childEnd = (child.position?.end.offset ?? start) - start;
+        return text.slice(0, childStart) + decodedHeading(child, source) + text.slice(childEnd);
+      }, original)
+    : original;
+}
+
+function isSelfContainedTitle(line: string): boolean {
+  return !line.includes("[") && Boolean(headingText(line));
+}
+
+const PARSED_LINES = 64;
+
+/**
+ * The plan's top-level headings, at least through the block after the title. A plan is read again
+ * for every streamed chunk, so it is parsed only as far as those: blocks above the last parsed line
+ * are settled, and only a link reference in the title can need a later line.
+ */
+function topLevelHeadings(lines: readonly string[]) {
+  if (!lines.some((line) => /^ {0,3}(?:#|(?:=+|-+)[ \t]*$)/.test(line))) return [];
+  const hasDefinition = lines.some((line) => line.includes("]:"));
+  for (let count = PARSED_LINES; ; count *= 4) {
+    const all = count >= lines.length;
+    const headings = planParser
+      .parse((all ? lines : lines.slice(0, count)).join("\n"))
+      .children.flatMap((node) =>
+        node.type === "heading" && node.position && (all || node.position.end.line < count)
+          ? [{ node, position: node.position }]
+          : [],
+      );
+    if (all) return headings;
+    const title = headings.find(({ position }) =>
+      lines
+        .slice(position.start.line - 1, position.end.line)
+        .some((line) => headingText(line) !== ""),
+    )?.position;
+    if (!title) continue;
+    const authored = lines.slice(title.start.line - 1, title.end.line).join("\n");
+    // Two lines after the title's blank lines hold an underlined Summary.
+    const after = lines.slice(title.end.line, count).filter((line) => line.trim()).length;
+    if (after > 2 && !(hasDefinition && authored.includes("["))) return headings;
   }
-  return null;
+}
+
+function* planHeadings(lines: readonly string[]) {
+  const titleLine = lines.findIndex((line) => !/^[ \t]*$/.test(line));
+  const first = titleLine >= 0 ? (lines[titleLine] ?? "") : "";
+  // Only link references can need later definitions in an ATX title. The body
+  // handles ATX summaries itself, but an underlined Summary needs the parser.
+  const titleOnly =
+    titleLine >= 0 &&
+    Boolean(headingText(first)) &&
+    (!first.includes("[") || !lines.some((line) => line.includes("]:"))) &&
+    lines
+      .find((line, index) => index > titleLine && line.trim())
+      ?.trim()
+      .toLowerCase() !== "summary";
+  const source = titleOnly ? lines.slice(0, titleLine + 1) : lines;
+  for (const { node, position } of topLevelHeadings(source)) {
+    const index = position.start.line - 1;
+    const end = position.end.line - 1;
+    const heading =
+      end > index
+        ? lines
+            .slice(index, end)
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .join(" ")
+        : headingText(lines[index] ?? "");
+    if (heading) yield { index, end, text: heading, node };
+  }
+}
+
+function firstPlanHeading(planMarkdown: string) {
+  const markdown = planMarkdown.replace(/^\uFEFF/, "");
+  const end = markdown.search(/[\r\n]/);
+  const first = end < 0 ? markdown : markdown.slice(0, end);
+  const source = isSelfContainedTitle(first) ? first : markdown.replace(/\r\n?/g, "\n");
+  const [title] = planHeadings(source.split("\n"));
+  return title && { ...title, source };
+}
+
+/** Plain-text title with Markdown escapes and character references decoded. */
+export function proposedPlanTitle(planMarkdown: string): string | null {
+  const title = firstPlanHeading(planMarkdown);
+  return (
+    title?.node.children
+      .map((node) => decodedHeading(node, title.source))
+      .join("")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .join(" ") || null
+  );
+}
+
+/** The title as authored, for rendering as Markdown. */
+export function proposedPlanTitleMarkdown(planMarkdown: string): string | null {
+  return firstPlanHeading(planMarkdown)?.text ?? null;
+}
+
+/** The separator line is a zero-based index into the returned Markdown. */
+export function displayedPlanMarkdown(planMarkdown: string): {
+  markdown: string;
+  separatorLine?: number;
+} {
+  const source = planMarkdown.replace(/^\uFEFF/, "");
+  const trimmed = source.trimEnd();
+  const lines = trimmed.split(/\r\n?|\n/);
+  const [title, nextHeading] = planHeadings(trimmed === source ? lines : source.split(/\r\n?|\n/));
+  let start = 0;
+  let commentStart = -1;
+  const preambleBlocks: Array<{ start: number; end: number }> = [];
+  for (const line of lines) {
+    if (commentStart < 0 && /^ {0,3}<!--/.test(line)) commentStart = start;
+    if (commentStart < 0 && line.trim().length > 0 && headingText(line) !== "") break;
+    let cursor = 0;
+    while (commentStart >= 0) {
+      const end = line.indexOf("-->", cursor);
+      if (end < 0) break;
+      const rest = line.slice(end + 3).trimStart();
+      if (rest.startsWith("<!--") && rest.includes("-->", 4)) {
+        cursor = line.length - rest.length;
+        continue;
+      }
+      if (preambleBlocks.length > 0 || rest) {
+        preambleBlocks.push({ start: commentStart, end: start + 1 });
+      }
+      commentStart = -1;
+    }
+    start += 1;
+  }
+  const firstPreambleBlock = preambleBlocks[0];
+  if (!title && firstPreambleBlock) {
+    return { markdown: lines.slice(firstPreambleBlock.start).join("\n") };
+  }
+  const contentStart = start;
+  if (title) start = title.end + 1;
+  while (lines[start]?.trim().length === 0) {
+    start += 1;
+  }
+  if (headingText(lines[start] ?? "")?.toLowerCase() === "summary") {
+    start += 1;
+  } else if (nextHeading?.index === start && nextHeading.text.toLowerCase() === "summary") {
+    start = nextHeading.end + 1;
+  }
+  while (lines[start]?.trim().length === 0) {
+    start += 1;
+  }
+  const body = lines.slice(start).join("\n");
+  if (title && title.index > contentStart) {
+    const beforeLines = lines.slice(firstPreambleBlock?.start ?? contentStart, title.index);
+    while (beforeLines.at(-1)?.trim() === "") beforeLines.pop();
+    const before = beforeLines.join("\n");
+    if (!body) return { markdown: before };
+    // A link definition keeps adjacent lists separate even when mobile strips HTML comments.
+    // Use a label absent from the plan so the definition cannot resolve an authored reference.
+    const usedLabels = new Set(`${before}\n${body}`.match(/\d+/g));
+    let label = 0;
+    while (usedLabels.has(String(label))) label += 1;
+    return {
+      markdown: `${before}\n\n[${label}]: <>\n\n${body}`,
+      separatorLine: before.split("\n").length + 1,
+    };
+  }
+  if (!firstPreambleBlock) return { markdown: body };
+  const preamble = preambleBlocks
+    .map(({ start, end }) => lines.slice(start, end).join("\n"))
+    .join("\n");
+  return { markdown: body ? `${preamble}\n\n${body}` : preamble };
 }
 
 export function stripDisplayedPlanMarkdown(planMarkdown: string): string {
-  const lines = planMarkdown.trimEnd().split(/\r\n?|\n/);
-  let start = 0;
-  const skipBlankLines = () => {
-    while (lines[start]?.trim().length === 0) start += 1;
-  };
-  while (lines[start]?.trim().length === 0 || headingText(lines[start] ?? "") === "") start += 1;
-  const hasTitle = Boolean(headingText(lines[start] ?? ""));
-  if (hasTitle) start += 1;
-  skipBlankLines();
-  if (headingText(lines[start] ?? "")?.toLowerCase() === "summary") {
-    start += 1;
-  } else if (
-    hasTitle &&
-    /^ {0,3}summary[ \t]*$/i.test(lines[start] ?? "") &&
-    /^ {0,3}(?:=+|-+)[ \t]*$/.test(lines[start + 1] ?? "")
-  ) {
-    start += 2;
-  }
-  skipBlankLines();
-  return lines.slice(start).join("\n");
+  return displayedPlanMarkdown(planMarkdown).markdown;
 }
 
 /**
