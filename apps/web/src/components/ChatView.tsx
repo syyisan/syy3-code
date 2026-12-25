@@ -5,7 +5,7 @@ import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { msg, useGT, useMessages } from "gt-react";
-import { resolveThreadOrigin } from "@t3tools/client-runtime/thread-origin";
+import { resolveThreadOrigin, type ThreadOrigin } from "@t3tools/client-runtime/thread-origin";
 import { useThreadTitle } from "../state/threadTitles";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
@@ -606,6 +606,26 @@ function createPromptHistoryReader(input: {
 
 const selectShellWorktreePath = (shell: EnvironmentThreadShell | null) =>
   shell?.worktreePath ?? null;
+
+/** Takes plain values, so the timeline is not drawn again until one of them changes. */
+function useTimelineOriginLink(
+  kind: ThreadOrigin["kind"] | null,
+  title: string,
+  environmentLabel: string | undefined,
+  open: (() => void) | undefined,
+) {
+  const gt = useGT();
+  if (kind === null || kind === "fork" || kind === "launched") return null;
+  return {
+    title,
+    sideChat: kind === "side-chat",
+    ...(environmentLabel === undefined ? {} : { environmentLabel }),
+    ...(kind === "workflow"
+      ? { relation: { label: gt("Step of the workflow run"), actionLabel: gt("Open run") } }
+      : {}),
+    ...(open === undefined ? {} : { open }),
+  };
+}
 
 export default function ChatView(props: ChatViewProps) {
   const gt = useGT();
@@ -2956,20 +2976,14 @@ export default function ChatView(props: ChatViewProps) {
   })();
   const openOriginStable = useStableCallback(() => originLink?.open?.());
   // A fork names its source where it branched off, and a launch in its first message.
-  const timelineOriginLink =
-    originLink === null || originLink.kind === "fork" || originLink.kind === "launched"
-      ? null
-      : {
-          title: originLink.title,
-          sideChat: originLink.kind === "side-chat",
-          ...("environmentLabel" in originLink
-            ? { environmentLabel: originLink.environmentLabel }
-            : {}),
-          ...(originLink.kind === "workflow"
-            ? { relation: { label: gt("Step of the workflow run"), actionLabel: gt("Open run") } }
-            : {}),
-          ...(originLink.open === undefined ? {} : { open: openOriginStable }),
-        };
+  const timelineOriginLink = useTimelineOriginLink(
+    originLink?.kind ?? null,
+    originLink?.title ?? "",
+    originLink !== null && "environmentLabel" in originLink
+      ? originLink.environmentLabel
+      : undefined,
+    originLink?.open === undefined ? undefined : openOriginStable,
+  );
   const activeThreadHasCompactableConversation = hasCompactableConversation({
     visibleTurnItems: serverConversationRows,
     hasMoreHistory: serverThreadHistory.hasMoreHistory,
