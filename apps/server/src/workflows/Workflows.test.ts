@@ -3762,7 +3762,7 @@ it.effect("a schedule moves past a time whose skipped run was deleted", () =>
           version: 1,
           engineTag: "minutely@1",
           idempotencyKey: `trigger:${id}:${due}`,
-          input: { scheduledAt: due },
+          input: { scheduledAt: due ?? null },
         });
         yield* store.runEnded(runId, "skipped", "nothing to do", null);
         yield* store.enginePruned(runId);
