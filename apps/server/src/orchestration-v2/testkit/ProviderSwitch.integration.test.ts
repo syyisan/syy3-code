@@ -5939,6 +5939,8 @@ describe("orchestration v2 provider switching", () => {
           assert.deepEqual(afterFirst.providerThreads[0]?.pendingBackgroundTasks ?? [], []);
           const refused = yield* send(2, secondSelection, ":refused").pipe(Effect.flip);
           assert.include(String(refused.cause), "still running background agents or commands");
+          // With nothing listed, no client offers a Stop for it.
+          assert.notInclude(String(refused.cause), "press Stop");
           const unchanged = yield* orchestrator.getThreadProjection(handoffThreadId);
           assert.lengthOf(unchanged.runs, 1);
           assert.deepEqual(yield* Ref.get(closedSessions), []);
@@ -6046,7 +6048,7 @@ describe("orchestration v2 provider switching", () => {
         yield* Ref.set(backgroundWork, true);
 
         const commandId = CommandId.make(`command:settings-background-${change}:change`);
-        yield* orchestrator
+        const outcome = yield* orchestrator
           .dispatch(
             change === "runtime-mode"
               ? {
@@ -6064,8 +6066,13 @@ describe("orchestration v2 provider switching", () => {
                     modelSelection: secondSelection,
                   },
           )
-          .pipe(Effect.ignore);
+          .pipe(Effect.result);
         yield* worker.drain();
+        if (change === "worktree") {
+          assert.equal(outcome._tag, "Failure");
+          const refusal = outcome._tag === "Failure" ? String(outcome.failure.cause) : "";
+          assert.include(refusal, "Wait for them to finish, then try again.");
+        }
 
         const projection = yield* orchestrator.getThreadProjection(threadId);
         // Refusing or deferring are both fine; closing the busy process is not.

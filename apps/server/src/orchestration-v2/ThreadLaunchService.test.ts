@@ -4290,6 +4290,38 @@ it.effect(
     }),
 );
 
+it.effect("says a taken branch name in the user's words when the setup is retried", () => {
+  const detail = 'Branch "ho/wt1" already exists. Use another branch name, then try again.';
+  const harness = makeHarness({
+    createWorktree: (input) =>
+      Effect.fail(
+        new GitCommandError({
+          operation: "GitVcsDriver.createWorktree.createBranch",
+          command: "git branch",
+          cwd: input.cwd,
+          reason: "branch_already_exists",
+          detail,
+        }),
+      ),
+  });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const { threadId } = yield* launches.launch(
+      launchInput({
+        command: "launch:taken-branch",
+        thread: "thread:taken-branch",
+        message: "Start",
+        workspace: { type: "worktree", baseRef: "main", branch: "ho/wt1" },
+      }),
+    );
+    const { turnItems } = yield* preparationSettled(threadId);
+    assert.equal(
+      turnItems.find((item) => item.type === "error")?.failure.message,
+      `Workspace preparation failed during provision worktree: ${detail}`,
+    );
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("says in the thread what an interrupted setup left, and binds the branch it got", () => {
   const harness = makeHarness({
     createWorktree: (_input, options) =>

@@ -2339,6 +2339,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return false;
   });
 
+  /** Clients offer Stop only for the work the thread lists; a session can also run work it does not. */
+  const waitForBackgroundWork = Effect.fn("Orchestrator.waitForBackgroundWork")(function* (
+    threadId: ThreadId,
+  ) {
+    const shell = yield* projectionStore.getThreadShell(threadId);
+    const offersStop =
+      shell === null ||
+      (shell.activityRunStatus ?? null) !== null ||
+      (shell.pendingBackgroundTasks?.length ?? 0) > 0;
+    return `Wait for them to finish${offersStop ? ", or press Stop" : ""}, then`;
+  });
+
   // A delegate can deliver its result while a silent command still runs in the provider.
   // Allow one idle interval after the provider drops the wait. A command blocked on
   // stdin may never exit, so settlement sweeps must not renew the deadline.
@@ -6470,8 +6482,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
-            cause:
-              "The current session is still running background agents or commands, and this change would end them. Wait for them to finish, or press Stop, then try again.",
+            cause: `The current session is still running background agents or commands, and this change would end them. ${yield* waitForBackgroundWork(command.threadId).pipe(mapDispatchError(command))} try again.`,
           });
         }
       }
@@ -10790,12 +10801,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (!freshContext && providerSwitchPlan?.transition.type !== "restart_and_resume") {
           continue;
         }
+        const wait = yield* waitForBackgroundWork(command.threadId).pipe(mapDispatchError(command));
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
           cause: freshContext
-            ? "The current session is still running background agents or commands, and a fresh session would end them. Wait for them to finish, or press Stop, then send the message again."
-            : "The previous provider is still running background agents or commands, and switching would end them. Wait for them to finish, or press Stop, then send the message again.",
+            ? `The current session is still running background agents or commands, and a fresh session would end them. ${wait} send the message again.`
+            : `The previous provider is still running background agents or commands, and switching would end them. ${wait} send the message again.`,
         });
       }
       sessionsToDetach.push(detaching);

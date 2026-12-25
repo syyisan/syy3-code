@@ -29,7 +29,7 @@ import {
   type RunId,
   type RuntimeMode,
   type ScheduledTaskId,
-  type GitCommandError,
+  GitCommandError,
   TaskFolderError,
   ThreadId,
   TurnItemId,
@@ -378,10 +378,18 @@ const isThreadLaunchError = Schema.is(ThreadLaunchError);
 
 const isTaskFolderError = Schema.is(TaskFolderError);
 
+const isGitCommandError = Schema.is(GitCommandError);
+
 function failureDetail(error: unknown): string {
   if (isThreadLaunchError(error)) {
     const cause = error.cause;
-    const detail = cause instanceof Error ? cause.message : String(cause);
+    // This detail is a whole sentence with the way out; the message adds Git's internal names.
+    const detail =
+      isGitCommandError(cause) && cause.reason === "branch_already_exists"
+        ? cause.detail
+        : cause instanceof Error
+          ? cause.message
+          : String(cause);
     return `Workspace preparation failed during ${error.operation.replaceAll("-", " ")}: ${detail}`;
   }
   return `Workspace preparation failed: ${error instanceof Error ? error.message : String(error)}`;
