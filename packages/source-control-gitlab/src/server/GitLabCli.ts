@@ -370,7 +370,7 @@ export class GitLabCli extends Context.Service<
       readonly title: string;
       readonly bodyFile: string;
       readonly draft?: boolean;
-    }) => Effect.Effect<void, GitLabCliError>;
+    }) => Effect.Effect<GitLabMergeRequestSummary | undefined, GitLabCliError>;
 
     readonly getDefaultBranch: (input: {
       readonly cwd: string;
@@ -972,7 +972,7 @@ export const make = Effect.gen(function* () {
         );
         targetProjectId = targetProject.id;
       }
-      yield* execute({
+      const { stdout } = yield* execute({
         cwd: input.cwd,
         args: [
           "api",
@@ -993,6 +993,9 @@ export const make = Effect.gen(function* () {
         ],
         stdin: description,
       });
+      // Creation already succeeded. An unreadable reply falls back to branch lookup.
+      const decoded = decodeGitLabMergeRequestJson(stdout.trim());
+      return Result.isSuccess(decoded) ? decoded.success : undefined;
     }),
     getDefaultBranch: Effect.fn("GitLabCli.getDefaultBranch")(function (input) {
       return execute({
