@@ -6650,6 +6650,100 @@ it("keeps a long answer visible when a delegated task wakes the thread after it"
   expect(ids).not.toContain("read-logs");
 });
 
+describe.each(["showAll", "hideAll", "zen"] as const)(
+  "a long answer before a short sign-off, with tool calls shown as %s",
+  (toolCallVisibility) => {
+    const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+    const work = (id: string, run: string, second: number, item: object): TimelineEntry => ({
+      kind: "work",
+      id,
+      createdAt: time(second),
+      entry: {
+        id,
+        runId: RunId.make(run),
+        createdAt: time(second),
+        label: id,
+        tone: "tool",
+        itemType: "dynamic_tool",
+        projectedItem: { item: { id, runId: run, ...item } } as never,
+      },
+    });
+    const answer = (
+      id: string,
+      run: string,
+      second: number,
+      text: string,
+      streaming = false,
+    ): TimelineEntry => ({
+      kind: "message",
+      id,
+      createdAt: time(second),
+      message: {
+        id: MessageId.make(id),
+        role: "assistant",
+        text,
+        runId: RunId.make(run),
+        createdAt: time(second),
+        updatedAt: time(second),
+        streaming,
+      },
+    });
+    const turn = [
+      work("delegate", "initial", 1, { type: "dynamic_tool", toolName: "delegate_task" }),
+      {
+        kind: "event",
+        id: "child-review",
+        createdAt: time(2),
+        projectedItem: {
+          item: { type: "subagent", runId: "initial", subagentId: "review", status: "completed" },
+        } as never,
+      } satisfies TimelineEntry,
+      answer("long", "initial", 5, "The launch now needs a valid timezone. ".repeat(12)),
+      work("tidy", "initial", 6, {
+        type: "dynamic_tool",
+        toolName: "mcp__t3-code__t3_background_wait",
+      }),
+      answer("sign-off", "initial", 7, "Waiting for the review."),
+    ];
+    const wake = work("wake", "wake", 20, {
+      type: "notification",
+      source: { kind: "delegated_task", taskIds: ["review"] },
+      outcome: "completed",
+    });
+    if (wake.kind === "work") wake.entry.itemType = "notification";
+
+    it.each([
+      { state: "just started", reply: [], isWorking: true },
+      {
+        state: "streams its reply",
+        reply: [answer("status", "wake", 25, "The review", true)],
+        isWorking: true,
+      },
+      {
+        state: "has finished",
+        reply: [answer("status", "wake", 25, "The review approved the change.")],
+        isWorking: false,
+      },
+    ])("stays visible when the delegated task's wake $state", ({ reply, isWorking }) => {
+      const ids = deriveMessagesTimelineRows({
+        timelineEntries: [...turn, wake, ...reply],
+        latestRun: {
+          runId: RunId.make("wake"),
+          status: isWorking ? "running" : "completed",
+          startedAt: time(20),
+          completedAt: isWorking ? null : time(25),
+        },
+        isWorking,
+        activeTurnStartedAt: null,
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+        toolCallVisibility,
+      }).map((row) => row.id);
+      expect(ids).toContain("long");
+    });
+  },
+);
+
 it("updates cached rows whose spacing or setup handoff changed without new content", () => {
   const working: MessagesTimelineRow = {
     kind: "working",

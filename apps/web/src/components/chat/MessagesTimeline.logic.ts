@@ -1877,14 +1877,27 @@ function timelineRowEntries(
   let shown = entries;
   if (visibility === "zen") {
     const answering = input.isWorking && input.latestRun?.turnEnded !== true;
-    const answeringRunId = answering
-      ? deriveUnsettledRunId(input.latestRun ?? null, input.runningRunId ?? null)
-      : null;
+    const unsettledRunId = deriveUnsettledRunId(
+      input.latestRun ?? null,
+      input.runningRunId ?? null,
+    );
+    const answeringRunId = answering ? unsettledRunId : null;
     const answeringFrom = answering ? lastResponseBoundaryIndex(entries) + 1 : entries.length;
     const terminalIds = deriveTerminalAssistantMessageIds(entries);
     const steerAnswerIds = deriveInFlightSteerAnswerIds(entries);
     const retainedReplyIds = retainedAssistantReplyEntryIds(entries);
-    const foldRetainedIds = deriveFoldRetainedAssistantEntryIds(entries);
+    const foldRetainedIds = deriveFoldRetainedAssistantEntryIds(
+      entries,
+      separateSubagentWakeRunIds(
+        entries,
+        input.latestRun ?? null,
+        deriveActiveVisualResponseRunIds({
+          timelineEntries: entries,
+          unsettledRunId,
+          isWorking: input.isWorking,
+        }),
+      ),
+    );
     shown = entries.filter((entry, index) => {
       if (entry.kind !== "message") {
         return workShownAsFinalAnswerOnly(entry, input.pendingApprovalRequestIds);
