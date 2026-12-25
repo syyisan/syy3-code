@@ -539,7 +539,9 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
       );
     const { stat, part } = yield* fingerprintOf(path);
     const wal = yield* fingerprintOf(`${path}-wal`).pipe(Effect.option);
-    const fingerprint = `${part}/${wal._tag === "Some" ? wal.value.part : "-"}`;
+    // The read below leaves an empty WAL behind. It holds no commits, so it matches a missing one.
+    const walPart = wal._tag === "Some" && wal.value.stat.size > 0 ? wal.value.part : "-";
+    const fingerprint = `${part}/${walPart}`;
     const cached = cache?.get(canonical);
     if (cached?.fingerprint === fingerprint) return cached.data;
     const data = yield* readDatabase(path, pathService.basename(path, ".db"), stat.mtimeMs).pipe(
