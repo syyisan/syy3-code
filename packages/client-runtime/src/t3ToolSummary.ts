@@ -1153,6 +1153,40 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "usage-read": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg(
+              "{count, plural, one {Checked provider usage {count} time} other {Checked provider usage {count} times}}",
+              { count },
+            ),
+          )
+        : resolve(
+            msg(
+              "{count, plural, one {Tried to check provider usage {count} time} other {Tried to check provider usage {count} times}}",
+              { count },
+            ),
+          );
+      break;
+    }
+    case "notify-user": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg(
+              "{count, plural, one {Sent {count} notification} other {Sent {count} notifications}}",
+              { count },
+            ),
+          )
+        : resolve(
+            msg(
+              "{count, plural, one {Tried to send {count} notification} other {Tried to send {count} notifications}}",
+              { count },
+            ),
+          );
+      break;
+    }
     case "theme-read": {
       const count = selected.length;
       label = done

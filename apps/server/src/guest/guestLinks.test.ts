@@ -3,7 +3,7 @@ import { formatHostedThreadLink, formatThreadLink } from "@t3tools/shared/thread
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { withoutThreadLinks } from "./guestLinks.ts";
+import { threadLinkFilter, withoutThreadLinks } from "./guestLinks.ts";
 
 const environmentId = EnvironmentId.make("0c66edae-8a8f-4ecd-965c-04e811437eaa");
 const threadId = ThreadId.make("thread:elsewhere");
@@ -84,5 +84,55 @@ describe("withoutThreadLinks", () => {
   ])("leaves other links alone, such as one to %s", (path) => {
     const text = `[Docs](https://example.test/a) https://cdn.example.test/${environmentId}/${path}`;
     expect(withoutThreadLinks(text)).toBe(text);
+  });
+});
+
+describe("threadLinkFilter", () => {
+  const running = { restart: false, last: false };
+  const text = [
+    `Read [Plan](${v2}) and ${v2}, or`,
+    `<${url}>; https://my.server.test/${environmentId}/${environmentId}`,
+    JSON.stringify({ link: v2 }).replaceAll("/", "\\/"),
+    "then done",
+  ].join("\n");
+
+  it("shows no part of an id, wherever the text is cut", () => {
+    for (let cut = 1; cut < text.length; cut += 1) {
+      const links = threadLinkFilter();
+      const parts = [text.slice(0, cut), text.slice(cut, cut + 9), text.slice(cut + 9)];
+      const shown = parts.map((part) => links.next(part, running));
+      shown.push(links.next("", { restart: false, last: true }));
+      expect(shown.join("")).not.toMatch(/elsewhere|[0-9a-f]{4}/);
+      expect(shown.join("")).toMatch(/^Read .*Plan.*then done$/s);
+    }
+    const links = threadLinkFilter();
+    const shown = Array.from(text, (character) => links.next(character, running));
+    expect(shown.join("")).not.toMatch(/elsewhere|[0-9a-f]{4}/);
+  });
+
+  it("keeps back only what can still become a link", () => {
+    const links = threadLinkFilter();
+    expect(links.next("Continue? [y/N]", running)).toBe("Continue? [y/N]");
+    expect(links.next(" See https://example.test/a", running)).toBe(" See ");
+    expect(links.next("/b now", running)).toBe("https://example.test/a/b now");
+    expect(links.next("ends in ht", running)).toBe("ends in ");
+    expect(links.next("", { restart: false, last: true })).toBe("ht");
+  });
+
+  it("holds a bounded part of a link that does not end, and none of the rest", () => {
+    const links = threadLinkFilter();
+    links.next(`Go t3-thread://v2/${"a".repeat(3_000)}`, running);
+    const shown = [
+      links.next("b".repeat(3_000), running),
+      links.next(`c/${threadId}`, running),
+      links.next(`${threadId} now`, running),
+    ];
+    expect(shown).toEqual(["thread", "", " now"]);
+  });
+
+  it("forgets a held link when the output starts over", () => {
+    const links = threadLinkFilter();
+    links.next(`Go ${v2}`, running);
+    expect(links.next("Again", { restart: true, last: false })).toBe("Again");
   });
 });

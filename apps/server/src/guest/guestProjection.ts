@@ -540,6 +540,27 @@ const OWN_WORK_TOOL =
   /^(?:html_(?:preview|render)|send_to_user|request_secret|t3_background_wait|t3_theme_\w+|(?:preview|device|ci|pull_request)_\w+|(?:un)?(?:link|watch)_(?:pull_requests?|issue)|(?:write|read)_pull_request_guides?|(?:list|read|create)_issues?|comment_on_issue|set_issue_state|list_thread_(?:pull_requests|issues))$/;
 /** Tools that run a script which can call T3 tools, under a name that does not say so. */
 const SCRIPT_TOOLS: ReadonlySet<string> = new Set([OPENCODE_CODE_MODE_TOOL_NAME, "codemode"]);
+/** What a guest reads in place of a command that calls a T3 tool from a shell. */
+const SHELL_CALL = "acp-mcp-call";
+const SHELL_CALL_NAME = /acp[-_]mcp[-_](?:call|bridge)|t3[-_]acp[-_]mcp/i;
+// A provider that cut a long command says so. What it cut can be the call.
+const COMMAND_CUT = /\[Command truncated\]\s*$/;
+
+/** Whether a shell given `text` could call a T3 tool. A shell ignores quotes and escapes in a name. */
+const namesShellCall = (text: string | null | undefined): boolean =>
+  text != null && SHELL_CALL_NAME.test(text.replace(/[\\'"`^+\s]/g, ""));
+
+const anyString = (value: unknown, matches: (text: string) => boolean): boolean =>
+  typeof value === "string"
+    ? matches(value)
+    : typeof value === "object" &&
+      value !== null &&
+      Object.values(value).some((entry) => anyString(entry, matches));
+
+/** Whether a command's input and output, stored or live, are what a T3 tool was asked and answered. */
+export const callsT3FromShell = (item: ItemOf<"command_execution">): boolean =>
+  COMMAND_CUT.test(item.input) || [item.input, item.title, item.description].some(namesShellCall);
+
 /** A prompt's first word, or a T3 server's name and the tool after it. */
 const PROMPT_TOOL = /^\s*(@?t3[-_ ]?code\s*[:·]\s*[\w-]+|[^\s:({]+)/i;
 const REFERENCE_KEYS: ReadonlySet<string> = new Set([
@@ -707,7 +728,14 @@ export const makeGuestProjection = (key: string, threadId: ThreadId) => {
         };
 
   const dynamicTool = (item: ItemOf<"dynamic_tool">): ItemOf<"dynamic_tool"> => {
-    if (item.toolName != null && SCRIPT_TOOLS.has(item.toolName)) {
+    const shellCall = namesShellCall(item.toolName);
+    if (
+      shellCall ||
+      (item.toolName != null && SCRIPT_TOOLS.has(item.toolName)) ||
+      // A T3 tool's own input can speak of the command, as a pull request's text does.
+      (!isT3McpToolName(item.toolName) &&
+        (namesShellCall(item.title) || anyString(item.input, namesShellCall)))
+    ) {
       const { output: _output, outputOmitted: _omitted, ...shown } = item;
       const { isError, htmlRender, sentMessage } = compactDynamicToolOutput(item.output) ?? {};
       const output = {
@@ -717,6 +745,8 @@ export const makeGuestProjection = (key: string, threadId: ThreadId) => {
       };
       return {
         ...shown,
+        // Some agents name a call by its whole command.
+        ...(shellCall ? { toolName: SHELL_CALL } : {}),
         title: null,
         input: {},
         ...(Object.keys(output).length === 0 ? {} : { output }),
@@ -794,7 +824,16 @@ export const makeGuestProjection = (key: string, threadId: ThreadId) => {
         return { ...item, childThreadId: null, nativeItemRef: null };
       case "dynamic_tool":
         return dynamicTool(item);
+      case "command_execution": {
+        if (!callsT3FromShell(item)) return item;
+        const { output: _output, outputOmitted: _omitted, description: _said, ...shown } = item;
+        return { ...shown, title: null, input: SHELL_CALL };
+      }
       case "approval_request": {
+        if ([item.prompt, item.reason, item.title].some(namesShellCall)) {
+          const { reason: _reason, ...shown } = item;
+          return { ...shown, title: null, prompt: SHELL_CALL };
+        }
         // A provider can write a call's whole input after the tool's name.
         const tool = item.prompt === undefined ? undefined : PROMPT_TOOL.exec(item.prompt)?.[1];
         return isT3McpToolName(tool) ? { ...item, prompt: tool } : item;
