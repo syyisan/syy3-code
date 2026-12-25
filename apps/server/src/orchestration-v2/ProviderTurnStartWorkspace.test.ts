@@ -808,6 +808,65 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "asks only projects on the share a terminal's folder leads to, and says when its own is away",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, baseDir, workspaceRoot, worktreePath } = yield* fixture;
+      // The first two segments name the share, so each top folder of the test is its own.
+      const shares = yield* fs.makeTempDirectoryScoped({ directory: "/tmp", prefix: "t3-share-" });
+      const other = yield* fs.makeTempDirectoryScoped({ directory: "/tmp", prefix: "t3-other-" });
+      const gone = yield* fs.makeTempDirectoryScoped({ directory: "/tmp", prefix: "t3-gone-" });
+      const onShare = path.join(shares, "app");
+      const unrelated = path.join(other, "app");
+      const link = path.join(workspaceRoot, "out");
+      const linkUnrelated = path.join(baseDir, "linked-other");
+      yield* fs.makeDirectory(onShare);
+      yield* fs.makeDirectory(unrelated);
+      yield* fs.symlink(`/${onShare}`, link);
+      yield* fs.symlink(`/${unrelated}`, linkUnrelated);
+      yield* fs.makeDirectory(worktreePath, { recursive: true });
+      yield* fs.writeFileString(path.join(worktreePath, ".git"), `gitdir: /${onShare}\n`);
+      const away = `/${gone}/away`;
+      for (const root of [`/${unrelated}`, linkUnrelated, away]) yield* registerProject(root);
+      const opened: Array<string> = [];
+      const note = (target: string) => {
+        if (target.includes(other) || target.startsWith(linkUnrelated)) opened.push(target);
+      };
+      const watched: FileSystem.FileSystem = {
+        ...fs,
+        realPath: (target) => Effect.suspend(() => (note(target), fs.realPath(target))),
+        exists: (target) => Effect.suspend(() => (note(target), fs.exists(target))),
+        readFileString: (target, encoding) =>
+          Effect.suspend(() => (note(target), fs.readFileString(target, encoding))),
+      };
+      const judge = (folder: string) =>
+        Effect.gen(function* () {
+          return yield* (yield* WorktreeRestore.ThreadWorktreeRestore).refusal(null, folder);
+        }).pipe(
+          Effect.provide(
+            Layer.fresh(WorktreeRestore.layerThreadWorktreeRestore).pipe(
+              Layer.provide(Layer.succeed(Path.Path, withShareNames(path))),
+              Layer.provide(Layer.succeed(FileSystem.FileSystem, watched)),
+            ),
+          ),
+          Effect.provideService(HostProcess.Platform, "win32"),
+        );
+      assert.deepEqual(yield* judge(link), { entry: link, unresolved: false });
+      assert.deepEqual(yield* judge(worktreePath), {
+        entry: path.join(worktreePath, ".git"),
+        unresolved: false,
+      });
+      assert.deepEqual(yield* judge(away), { entry: away, unresolved: true });
+      assert.deepEqual(opened, []);
+
+      yield* registerProject(`/${onShare}`);
+      assert.isUndefined(yield* judge(link));
+      assert.isUndefined(yield* judge(worktreePath));
+      assert.deepEqual(opened, []);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
 it("shows no detail of a restore failure that may carry raw Git output", () => {
   const cause = new TaskFolderError({
     operation: "create",

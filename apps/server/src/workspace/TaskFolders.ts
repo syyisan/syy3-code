@@ -59,7 +59,8 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { unsetImportedCurrentDirectoryLookup } from "../process/currentDirectoryLookup.ts";
 import {
   commonGitDirectory,
-  gitDirectoryLeadsToForeignShare,
+  gitDirectoryOnForeignShare,
+  parseGitfileTarget,
 } from "../project/worktreeContainer.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -343,6 +344,15 @@ export const leadsToShareRefusal = (worktreePath: string) =>
 
 /** Why a checkout below the worktrees directory may not be opened, or undefined when it may. */
 export const makeCheckoutRefusal = Effect.gen(function* () {
+  const foreignEntry = yield* makeCheckoutForeignEntry;
+  return (checkout: string, repositoryPath?: string) =>
+    Effect.map(foreignEntry(checkout, repositoryPath), (found) =>
+      found === undefined ? undefined : leadsToShareRefusal(found.entry),
+    );
+});
+
+/** The entry that makes a checkout one not to open, and the path it leads through. */
+export const makeCheckoutForeignEntry = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const leadsToShare = yield* makeWorktreeLeadsToForeignShare;
@@ -356,14 +366,13 @@ export const makeCheckoutRefusal = Effect.gen(function* () {
       if (path.dirname(folder) === folder) return repositoryPath;
     }
   });
-  return Effect.fn("TaskFolders.checkoutRefusal")(
+  return Effect.fn("TaskFolders.checkoutForeignEntry")(
     function* (checkout: string, repositoryPath?: string) {
       const checkoutEntry = path.join(checkout, ".git");
       // The way to `.git` passes through the checkout, so this covers both.
       if (yield* leadsToShare(checkoutEntry, repositoryPath)) {
-        return leadsToShareRefusal(
-          (yield* leadsToShare(checkout, repositoryPath)) ? checkout : checkoutEntry,
-        );
+        const entry = (yield* leadsToShare(checkout, repositoryPath)) ? checkout : checkoutEntry;
+        return { entry, leadsTo: checkoutEntry };
       }
       const roots = yield* worktreesDirectoriesHolding(checkout);
       // Git looks for `.git` from the folder up, so a subfolder uses the one above it.
@@ -374,15 +383,16 @@ export const makeCheckoutRefusal = Effect.gen(function* () {
         folder = path.dirname(folder)
       ) {
         const gitEntry = path.join(folder, ".git");
-        if (yield* leadsToShare(gitEntry, repositoryPath)) return leadsToShareRefusal(gitEntry);
+        if (yield* leadsToShare(gitEntry, repositoryPath)) {
+          return { entry: gitEntry, leadsTo: gitEntry };
+        }
         if (yield* exists(gitEntry)) {
           const folders =
             repositoryPath === undefined
               ? roots
               : [...roots, repositoryPath, yield* gitDirectoryOf(repositoryPath)];
-          return (yield* gitDirectoryLeadsToForeignShare(folder, folders))
-            ? leadsToShareRefusal(gitEntry)
-            : undefined;
+          const leadsTo = yield* gitDirectoryOnForeignShare(folder, folders);
+          return leadsTo === undefined ? undefined : { entry: gitEntry, leadsTo };
         }
       }
       return undefined;
@@ -765,7 +775,7 @@ const make = Effect.gen(function* () {
     const pointer = yield* fileSystem
       .readFileString(path.join(folder, ".git"))
       .pipe(Effect.orElseSucceed(() => ""));
-    const gitDir = /^gitdir:\s*(.+?)\s*$/m.exec(pointer)?.[1];
+    const gitDir = parseGitfileTarget(pointer);
     return gitDir === undefined ? null : path.resolve(yield* real(folder), gitDir);
   });
   // A repository that is itself a linked worktree registers worktrees under the Git dir it shares.
@@ -784,7 +794,8 @@ const make = Effect.gen(function* () {
     function* (repositoryPath: string, projectRoot: string) {
       return (
         (yield* leadsToShare(repositoryPath, ".git")) ||
-        (yield* gitDirectoryLeadsToForeignShare(repositoryPath, [repositoryPath, projectRoot]))
+        (yield* gitDirectoryOnForeignShare(repositoryPath, [repositoryPath, projectRoot])) !==
+          undefined
       );
     },
     Effect.provideService(FileSystem.FileSystem, fileSystem),

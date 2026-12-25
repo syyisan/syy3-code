@@ -33,14 +33,14 @@ export const commonGitDirectory = Effect.fn("commonGitDirectory")(function* (
 });
 
 /**
- * Whether the Git directory a folder uses, or the one that shares, is on a share none of `folders`
+ * The Git directory a folder uses, or the one that shares, when it is on a share none of `folders`
  * is on. The folder and its `.git` entry must already be known not to be.
  */
-export const gitDirectoryLeadsToForeignShare = Effect.fnUntraced(function* (
+export const gitDirectoryOnForeignShare = Effect.fnUntraced(function* (
   folder: string,
   folders: ReadonlyArray<string>,
 ) {
-  if ((yield* HostProcess.Platform) !== "win32") return false;
+  if ((yield* HostProcess.Platform) !== "win32") return undefined;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const read = (file: string) =>
@@ -51,12 +51,11 @@ export const gitDirectoryLeadsToForeignShare = Effect.fnUntraced(function* (
   // Git follows a `commondir` in a plain `.git` directory too.
   const gitDirectory = path.resolve(root, parseGitfileTarget(yield* read(own)) ?? own);
   const commonFile = path.join(gitDirectory, "commondir");
-  if (yield* agentPathLeadsToForeignShare({ target: commonFile, folders })) return true;
+  if (yield* agentPathLeadsToForeignShare({ target: commonFile, folders })) return commonFile;
   const common = (yield* read(commonFile)).trim();
-  return (
-    common !== "" &&
-    (yield* agentPathLeadsToForeignShare({ target: path.resolve(gitDirectory, common), folders }))
-  );
+  if (common === "") return undefined;
+  const shared = path.resolve(gitDirectory, common);
+  return (yield* agentPathLeadsToForeignShare({ target: shared, folders })) ? shared : undefined;
 });
 
 const splitNul = (stdout: string) => stdout.split("\0").filter((entry) => entry !== "");

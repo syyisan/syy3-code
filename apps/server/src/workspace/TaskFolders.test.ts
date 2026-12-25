@@ -930,6 +930,50 @@ for (const kind of ["link", "gitfile", "commondir"]) {
   );
 }
 
+for (const [shape, before] of [
+  ["below its first line", "x\ngitdir: "],
+  ["on the line after the mark", "gitdir:\n"],
+] as const) {
+  it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    `opens no Git directory a .git file names ${shape}`,
+    () =>
+      withState((state) =>
+        Effect.gen(function* () {
+          const { fileSystem, path, tmp, repository } = yield* fixture;
+          state.workspaceRoot = path.join(tmp, "shop");
+          const api = yield* repository("shop/api");
+          state.trackedFolders = tracked(api);
+          const { taskFolder } = yield* create("feature");
+          const moved = path.join(tmp, "api-git");
+          yield* fileSystem.rename(path.join(api, ".git"), moved);
+          yield* fileSystem.symlink(`/${moved}`, path.join(tmp, "linked"));
+          const point = (contents: string) =>
+            fileSystem.writeFileString(path.join(api, ".git"), contents);
+          const checkout = path.join(taskFolder.root, "api");
+          yield* fileSystem.writeFileString(
+            path.join(checkout, ".git"),
+            `gitdir: ${path.join(moved, "worktrees", "api")}\n`,
+          );
+          const restore = (yield* TaskFolders.TaskFolders)
+            .restore({
+              taskFolder,
+              branch: "feature",
+              projectCommands: "permitted",
+              recreate: () => Effect.void,
+            })
+            .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+          state.trackedFolders = tracked(api).map((folder) => ({ ...folder, discovered: true }));
+          yield* point(`gitdir: ${moved}\n`);
+          yield* restore;
+          // Followed, the same directory would answer for the checkout.
+          yield* point(`${before}${path.join(tmp, "linked")}\n`);
+          const refused = yield* Effect.flip(restore);
+          assert.include(refused.detail, "is not a worktree of");
+        }),
+      ),
+  );
+}
+
 for (const kind of ["gitfile", "commondir", "commondir link"]) {
   it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     `plans no worktree for a repository it only found whose .git leads onto another share (${kind})`,
