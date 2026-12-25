@@ -1,7 +1,8 @@
 import {
-  DEFAULT_SNOOZE_PRESETS,
-  DEFAULT_UNIFIED_SETTINGS,
-  type UnifiedSettings,
+  type ClientSettings,
+  type ClientSettingsPatch,
+  DEFAULT_CLIENT_SETTINGS,
+  ServerSettings,
 } from "@t3tools/contracts/settings";
 import { useSyncExternalStore } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -11,24 +12,26 @@ import { render } from "../../../test/render";
 import { useSettingsRestore } from "./SettingsPanels";
 
 const state = vi.hoisted(() => ({
-  settings: null as UnifiedSettings | null,
+  settings: null as ClientSettings | null,
+  patches: [] as ClientSettingsPatch[],
   listeners: new Set<() => void>(),
 }));
 
-vi.mock(import("./useScopedSettings"), async (original) => ({
+vi.mock(import("../../hooks/useSettings"), async (original) => ({
   ...(await original()),
-  useScopedSettings: (() =>
+  useClientSettings: (() =>
     useSyncExternalStore(
       (listener) => {
         state.listeners.add(listener);
         return () => state.listeners.delete(listener);
       },
-      () => state.settings ?? DEFAULT_UNIFIED_SETTINGS,
+      () => state.settings ?? DEFAULT_CLIENT_SETTINGS,
     )) as never,
-  useUpdateScopedSettings: (() => (patch: Partial<UnifiedSettings>) => {
-    state.settings = { ...(state.settings ?? DEFAULT_UNIFIED_SETTINGS), ...patch };
+  updateClientSettings: async (patch) => {
+    state.patches.push(patch);
+    state.settings = { ...(state.settings ?? DEFAULT_CLIENT_SETTINGS), ...patch };
     for (const listener of state.listeners) listener();
-  }) as never,
+  },
 }));
 vi.mock(import("../../localApi"), async (original) => ({
   ...(await original()),
@@ -45,24 +48,24 @@ function RestoreProbe() {
 }
 
 describe("Restore device defaults", () => {
-  it("does not list snooze options that only differ from the defaults in row order", async () => {
-    // After 3 PM the Snooze row lists "Today 6 PM" before "In 3 hours" and saves in that order.
-    const [oneHour, threeHours, today, ...later] = DEFAULT_SNOOZE_PRESETS;
-    state.settings = {
-      ...DEFAULT_UNIFIED_SETTINGS,
-      snoozePresets: [oneHour!, today!, threeHours!, ...later],
-    } as UnifiedSettings;
+  it("resets only settings of this device", async () => {
+    state.patches.length = 0;
+    state.settings = { ...DEFAULT_CLIENT_SETTINGS, wordWrap: !DEFAULT_CLIENT_SETTINGS.wordWrap };
     await using screen = await render(<RestoreProbe />);
 
+    await screen.getByRole("button", { name: "Restore: Word wrap" }).click();
     await expect.element(screen.getByRole("button", { name: "Restore: nothing" })).toBeVisible();
+    const reset = Object.keys(state.patches[0] ?? {});
+    expect(reset).toContain("wordWrap");
+    expect(reset.filter((key) => key in ServerSettings.fields)).toEqual([]);
   });
 
   it("lists and resets the thread details items that have their own reset button", async () => {
     state.settings = {
-      ...DEFAULT_UNIFIED_SETTINGS,
+      ...DEFAULT_CLIENT_SETTINGS,
       threadDetailsItems: { branch: false, usage: true },
       threadDetailsUsageEnabled: true,
-    } as UnifiedSettings;
+    };
     await using screen = await render(<RestoreProbe />);
 
     await expect
@@ -77,10 +80,10 @@ describe("Restore device defaults", () => {
   it("resets the retired Labs flag even when the visible thread details match the defaults", async () => {
     // Turning Usage and Context on through the old Labs toggle and then off one by one leaves this state.
     state.settings = {
-      ...DEFAULT_UNIFIED_SETTINGS,
+      ...DEFAULT_CLIENT_SETTINGS,
       threadDetailsItems: { usage: false, context: false },
       threadDetailsUsageEnabled: true,
-    } as UnifiedSettings;
+    };
     await using screen = await render(<RestoreProbe />);
 
     await expect
@@ -94,9 +97,9 @@ describe("Restore device defaults", () => {
 
   it("lists and resets font smoothing", async () => {
     state.settings = {
-      ...DEFAULT_UNIFIED_SETTINGS,
+      ...DEFAULT_CLIENT_SETTINGS,
       fontSmoothing: false,
-    } as UnifiedSettings;
+    };
     await using screen = await render(<RestoreProbe />);
 
     await expect
