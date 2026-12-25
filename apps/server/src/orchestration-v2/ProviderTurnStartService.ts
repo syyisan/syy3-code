@@ -1814,9 +1814,11 @@ export const layer: Layer.Layer<
         supportsReceipts: session.supportsRestartSteerReceipts?.() === true,
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
       // A switch to another provider hands over the history, unread steers included, so none of
-      // them may run again after this turn.
+      // them may run again after this turn. A slash command leaves an inline history to the next
+      // turn, so its steers stay unread.
       const coveredSteers =
-        attempt.reason === "steering_restart"
+        attempt.reason === "steering_restart" &&
+        !(slashCommand && session.injectHistory === undefined)
           ? steersCoveredByHandoff(
               (yield* projectionStore.getThreadRecords(input.threadId, ["turnItems"], {
                 turnItemTypes: ["user_message"],

@@ -3412,6 +3412,14 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     { codex: "drops it", version: "0.166.0", end: "interrupted", reported: ["pending"] },
     { codex: "records it", version: "0.166.0", recorded: true, end: "interrupted", reported: [] },
     { codex: "refuses it", version: "0.166.0", rejected: true, end: "interrupted", reported: [] },
+    { codex: "fails its turn", version: "0.166.0", end: "failed", reported: ["pending"] },
+    {
+      codex: "records it, then fails",
+      version: "0.166.0",
+      recorded: true,
+      end: "failed",
+      reported: [],
+    },
     { codex: "finishes its turn", version: "0.166.0", end: "completed", reported: [] },
     { codex: "is too old for receipts", version: "0.165.0", end: "interrupted", reported: [] },
   ] as ReadonlyArray<{
@@ -3419,7 +3427,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     version: string;
     recorded?: boolean;
     rejected?: boolean;
-    end: "completed" | "interrupted";
+    end: "completed" | "interrupted" | "failed";
     reported: ReadonlyArray<string>;
   }>)(
     "reports a person's steer unread before its turn ends only when dropped: $codex",

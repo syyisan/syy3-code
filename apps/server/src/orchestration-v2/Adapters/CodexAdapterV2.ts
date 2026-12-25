@@ -2860,7 +2860,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           for (const messageId of unread.messageIds)
             yield* emitProviderEvent(codexSteerUpdate(unread, messageId, "completed"));
         });
-        // An interrupted turn drops what it had not read. Reported before the turn ends, so a restart
+        // An interrupted or failed turn drops what it had not read. Reported before the turn ends, so a restart
         // or the run's end finds it.
         const reportDroppedSteers = Effect.fnUntraced(function* (
           runId: RunId,
@@ -2869,7 +2869,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           for (const [clientId, unread] of unreadSteers) {
             if (unread.runId !== runId || unread.kind === "notice") continue;
             unreadSteers.delete(clientId);
-            if (status !== "interrupted" || unread.kind !== "steer" || !unread.accepted) continue;
+            if (
+              (status !== "interrupted" && status !== "failed") ||
+              unread.kind !== "steer" ||
+              !unread.accepted
+            )
+              continue;
             for (const messageId of unread.messageIds)
               yield* emitProviderEvent(codexSteerUpdate(unread, messageId, "pending"));
           }

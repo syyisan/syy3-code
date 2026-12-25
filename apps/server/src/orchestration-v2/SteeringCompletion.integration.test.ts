@@ -64,6 +64,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 
@@ -7306,7 +7307,7 @@ const droppedSteerHarness = Effect.fn("droppedSteerHarness")(function* (
       yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
       if (mode === "restart_active") yield* Fiber.join(restarted);
     });
-  const end = (threadId: ThreadId, status: "completed" | "interrupted") =>
+  const end = (threadId: ThreadId, status: "completed" | "interrupted" | "failed") =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -7331,16 +7332,25 @@ const droppedSteerHarness = Effect.fn("droppedSteerHarness")(function* (
         driver,
         providerTurn: { ...providerTurn, status, completedAt: yield* DateTime.now },
       });
-      yield* Queue.offer(eventsOf(turn), {
+      const terminal = {
         type: "turn.terminal",
         driver,
         providerThreadId: turn.providerThread.id,
         providerTurnId,
         runOrdinal: turn.runOrdinal,
-        status,
-        failure: null,
         threadDisposition: "reusable",
-      });
+      } as const;
+      yield* Queue.offer(
+        eventsOf(turn),
+        status === "failed"
+          ? {
+              ...terminal,
+              status,
+              failure: makeProviderFailure({ cause: "model error" }),
+              failureItemOrdinal: 100,
+            }
+          : { ...terminal, status, failure: null },
+      );
       yield* Fiber.join(settled);
       yield* worker.drain();
       yield* orchestrator.recoverDelegatedTasks;
@@ -7531,6 +7541,182 @@ it.effect("a restart on another provider hands a dropped steer over once", () =>
         steerStatuses(after).filter(([text]) => text === "one"),
         [["one", "completed"]],
       );
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("a slash command restart on another provider leaves the dropped steer to run next", () =>
+  Effect.gen(function* () {
+    const harness = yield* droppedSteerHarness("restart-other-provider-command");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = yield* harness.startFirstTurn;
+      yield* harness.send(threadId, "one", "steer_active");
+      yield* harness.send(threadId, "/review", "restart_active", { instanceId: otherInstanceId });
+      // The command's prompt carries no history, so nothing has given the steer to a provider yet.
+      assert.equal(harness.started[1]!.message.text, "/review");
+      assert.deepEqual(
+        steerStatuses(yield* orchestrator.getThreadProjection(threadId)).filter(
+          ([text]) => text === "one",
+        ),
+        [["one", "pending"]],
+      );
+      yield* harness.end(threadId, "completed");
+      assert.lengthOf(harness.started, 3);
+      assert.lengthOf(harness.started[2]!.message.text.match(/^one$/gm) ?? [], 1);
+      yield* harness.end(threadId, "completed");
+      assert.lengthOf(harness.started, 3);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("a steer a failed turn dropped waits in the held queue, once", () =>
+  Effect.gen(function* () {
+    const harness = yield* droppedSteerHarness("failed-turn-drops-steer");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = yield* harness.startFirstTurn;
+      yield* harness.send(threadId, "one", "steer_active");
+      yield* harness.report(harness.started[0]!, [MessageId.make("message:one")], "pending");
+      yield* harness.end(threadId, "failed");
+      yield* orchestrator.recoverDelegatedTasks;
+      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        runs.map((run) => [run.userMessageId, run.status, run.queueHeld === true]),
+        [
+          ["message:first", "failed", false],
+          ["message:one", "queued", true],
+        ],
+      );
+      assert.deepEqual(harness.sent(), ["first"]);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("an edit that rewinds a turn does not send the steer the turn dropped", () =>
+  Effect.gen(function* () {
+    const harness = yield* droppedSteerHarness("rewind-dropped-steer");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* harness.startFirstTurn;
+      yield* harness.send(threadId, "one", "steer_active");
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const steer = projection.turnItems.find(
+        (item) => item.type === "user_message" && item.text === "one",
+      )!;
+      const now = yield* DateTime.now;
+      // The rewind commits before anything has placed the steer.
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("event:rewind:steer"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...steer, status: "pending", completedAt: null },
+          },
+          {
+            id: EventId.make("event:rewind:run"),
+            type: "run.updated",
+            threadId,
+            runId: projection.runs[0]!.id,
+            occurredAt: now,
+            payload: { ...projection.runs[0]!, status: "rolled_back", completedAt: now },
+          },
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("edited"),
+        threadId,
+        messageId: MessageId.make("message:edited"),
+        text: "edited",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+      yield* orchestrator.recoverDelegatedTasks;
+      yield* orchestrator.resumeQueuedRuns;
+      yield* worker.drain();
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        after.messages
+          .filter((message) => message.role === "user")
+          .map(({ text, runId }) => [
+            text,
+            after.runs.find((run) => run.id === runId)?.status === "rolled_back",
+          ]),
+        [
+          ["first", true],
+          ["one", true],
+          ["edited", false],
+        ],
+      );
+      assert.deepEqual(steerStatuses(after), [["one", "cancelled"]]);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect.each([
+  { crash: "before the restart", carried: false, recorded: false, sentAgain: 1 },
+  { crash: "after the restart was recorded", carried: true, recorded: true, sentAgain: 0 },
+  { crash: "before the restart was recorded", carried: true, recorded: false, sentAgain: 1 },
+])("a server crash $crash sends the dropped steer again $sentAgain times", (row) =>
+  Effect.gen(function* () {
+    const harness = yield* droppedSteerHarness(`crash-${row.crash.replaceAll(" ", "-")}`);
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = yield* harness.startFirstTurn;
+      const steerId = MessageId.make("message:one");
+      const reported = (status: "pending" | "completed") =>
+        Effect.gen(function* () {
+          const stored = yield* eventSink
+            .stream({
+              threadId,
+              afterSequence: yield* eventSink.latestSequence({ threadId }),
+              eventType: "turn-item.updated",
+            })
+            .pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "turn-item.updated" &&
+                  event.payload.type === "user_message" &&
+                  event.payload.messageId === steerId &&
+                  event.payload.status === status,
+              ),
+              Stream.take(1),
+              Stream.runDrain,
+              Effect.forkScoped({ startImmediately: true }),
+            );
+          yield* harness.report(harness.started.at(-1)!, [steerId], status);
+          yield* Fiber.join(stored);
+        });
+      yield* harness.send(threadId, "one", "steer_active");
+      if (row.carried) yield* harness.send(threadId, "replacement", "restart_active");
+      else yield* reported("pending");
+      if (row.recorded) yield* reported("completed");
+      const before = harness.started.length;
+
+      yield* recovery.reconcile("startup");
+      // A second crash repeats the recovery.
+      yield* orchestrator.recoverDelegatedTasks;
+      yield* recovery.reconcile("startup");
+      yield* orchestrator.recoverDelegatedTasks;
+      yield* orchestrator.resumeQueuedRuns;
+      yield* worker.drain();
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      const own = after.runs.filter((run) => run.userMessageId === steerId);
+      assert.lengthOf(own, row.sentAgain);
+      assert.isAtMost(harness.started.length, before + 1);
+      assert.deepEqual(steerNotices(after), []);
     }).pipe(Effect.provide(harness.layer));
   }),
 );
