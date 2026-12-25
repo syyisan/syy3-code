@@ -23,6 +23,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
+import { linkedSnapshotHash } from "./linkedSnapshotHash.ts";
 
 /** How soon an open stream ends after its link is revoked here or the beta is turned off. */
 const ACCESS_RECHECK_INTERVAL = Duration.seconds(30);
@@ -99,9 +100,13 @@ const streamRoute = HttpRouter.add(
   Effect.gen(function* () {
     const admitted = yield* admitLink;
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
+    const ifSnapshotMatches = admitted.params.get("ifSnapshotMatches");
     const items = yield* subscribeOrchestrationV2Thread({
       threadId: admitted.threadId,
       acceptBoundedSnapshot: true,
+      ...(admitted.params.get("compactTurnItems") === "1" ? { acceptCompactTurnItems: true } : {}),
+      ...(admitted.params.get("dedupeBodies") === "1" ? { acceptDedupedBodies: true } : {}),
+      ...(admitted.params.get("compactIds") === "1" ? { acceptCompactIds: true } : {}),
     }).pipe(Effect.option);
     if (items._tag === "None") return refusal(500, "thread_read_failed");
     return withLinkExpiry(
@@ -111,7 +116,16 @@ const streamRoute = HttpRouter.add(
           Stream.catchCause(() => Stream.empty),
           Stream.interruptWhen(admitted.revoked),
         ),
-        encodeStreamItem,
+        (item) => {
+          if (!ifSnapshotMatches || item.kind !== "snapshot") return encodeStreamItem(item);
+          // Compare after the owner's normal projection, compaction and delta seeding.
+          return encodeStreamItem(item).pipe(
+            Effect.filterOrElse(
+              (json) => linkedSnapshotHash(json) !== ifSnapshotMatches,
+              () => encodeStreamItem({ kind: "synchronized" }),
+            ),
+          );
+        },
       ),
       admitted.linkExpiresAt,
     );
@@ -127,9 +141,12 @@ const historyRoute = HttpRouter.add(
     const cursor = admitted.params.get("cursor");
     if (!cursor) return refusal(400, "invalid_request");
     const threads = yield* ThreadManagement.ThreadManagementService;
-    const body = yield* threads
-      .getThreadHistoryPage(admitted.threadId, cursor)
-      .pipe(Effect.flatMap(encodeHistoryPage), Effect.option);
+    const compactIds = admitted.params.get("compactIds") === "1";
+    const body = yield* threads.getThreadHistoryPage(admitted.threadId, cursor).pipe(
+      Effect.map((page) => (compactIds ? { ...page, idTable: true as const } : page)),
+      Effect.flatMap(encodeHistoryPage),
+      Effect.option,
+    );
     if (body._tag === "None") return refusal(500, "thread_read_failed");
     return withLinkExpiry(
       HttpServerResponse.jsonUnsafe(body.value, { headers: NO_STORE }),

@@ -2335,6 +2335,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const sessionHasBackgroundWork = Effect.fn("Orchestrator.sessionHasBackgroundWork")(function* (
     detaching: OrchestrationV2ThreadProjection["providerSessions"][number],
     providerThreads: OrchestrationV2ThreadProjection["providerThreads"],
+    options?: { readonly includeDetachedCommands?: boolean },
   ) {
     const session = yield* providerSessions
       .get(detaching.id)
@@ -2351,11 +2352,48 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ? [runtime.hasPendingBackgroundWorkForThread(providerThread)]
               : [],
           );
+    if (options?.includeDetachedCommands && runtime.hasRunningDetachedCommand !== undefined) {
+      probes.push(runtime.hasRunningDetachedCommand);
+    }
     for (const probe of probes) {
       // A failed probe cannot confirm that the work ended.
       if (yield* probe.pipe(Effect.catchCause(() => Effect.succeed(true)))) return true;
     }
     return false;
+  });
+
+  // A delegate can deliver its result while a silent command still runs in the provider.
+  // Allow one idle interval after the provider drops the wait. A command blocked on
+  // stdin may never exit, so settlement sweeps must not renew the deadline.
+  const delegateCommandHoldsSettlement = Effect.fnUntraced(function* (
+    thread: OrchestrationV2AppThread,
+    projection: Pick<OrchestrationV2ThreadProjection, "providerThreads" | "turnItems">,
+  ) {
+    if (!isDelegatedAppThread(thread) || isProviderNativeSubagentThread(thread)) return false;
+    const owner = projection.providerThreads.find((t) => t.id === thread.activeProviderThreadId);
+    if (owner?.providerSessionId == null) return false;
+    const running = projection.turnItems.some(
+      (item) =>
+        item.type === "command_execution" &&
+        item.status === "running" &&
+        item.providerThreadId === owner.id,
+    );
+    if (!running) return false;
+    const runtime = Option.getOrUndefined(
+      yield* providerSessions.get(owner.providerSessionId, { touchActivity: false }),
+    );
+    if (
+      runtime === undefined ||
+      runtime.providerSession.capabilities.sessions.supportsMultipleProviderThreadsPerSession ||
+      runtime.idleTimeoutMs === undefined ||
+      runtime.hasRunningDetachedCommand === undefined
+    )
+      return false;
+    const deadline = DateTime.toEpochMillis(owner.updatedAt) + runtime.idleTimeoutMs;
+    if (DateTime.toEpochMillis(yield* DateTime.now) >= deadline) return false;
+    return yield* runtime.hasRunningDetachedCommand.pipe(
+      Effect.catchCause(() => Effect.succeed(true)),
+    );
   });
 
   // Runs in every command transaction; avoid reading thousands of finished leaf nodes.
@@ -6179,6 +6217,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           commandType: command.type,
           cause: `Thread ${command.threadId} ${blocker}`,
+        });
+      }
+
+      if (
+        origin === "auto-settle" &&
+        (yield* delegateCommandHoldsSettlement(thread, projection).pipe(mapDispatchError(command)))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The delegate still has a running background command.",
         });
       }
 
@@ -15985,6 +16034,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     >;
     readonly stoppedProviderThreadId: OrchestrationV2ProviderThread["id"] | null;
     readonly throughRunOrdinal: number;
+    readonly keepDelegatedTasks: boolean;
     readonly now: DateTime.Utc;
   }) {
     const emitEvent = emit(input.events, input.command);
@@ -16034,6 +16084,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     })) {
       const itemRunOrdinal = item.runId === null ? undefined : runOrdinals.get(item.runId);
       if (itemRunOrdinal !== undefined && itemRunOrdinal > input.throughRunOrdinal) continue;
+      // A delegated task runs in its own thread, so interrupting its parent's turn doesn't end it.
+      if (
+        input.keepDelegatedTasks &&
+        item.type === "subagent" &&
+        input.projection.subagents.some(
+          (task) =>
+            task.id === item.subagentId &&
+            task.origin === "app_owned" &&
+            isOrchestrationV2WorkActive(task.status),
+        )
+      )
+        continue;
       const providerThreadId = item.providerThreadId ?? null;
       if (providerThreadId !== null && providerThreadId !== input.stoppedProviderThreadId) {
         const providerThread = input.projection.providerThreads.find(
@@ -16762,6 +16824,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection,
         stoppedProviderThreadId: command.providerThreadId,
         throughRunOrdinal: stoppedRun.ordinal,
+        keepDelegatedTasks: command.keepDelegatedTasks === true,
         now,
       });
       return cancellation;
@@ -17032,6 +17095,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.stoppedBy === undefined ? {} : { stoppedBy: command.stoppedBy }),
     };
 
+    // Stop and Force stop end the thread's work; a plain interrupt ends only the turn.
+    const keepDelegatedTasks = command.holdQueue !== true && command.allowAlreadySettled !== true;
+    const interruptScope = keepDelegatedTasks ? { keepDelegatedTasks: true as const } : {};
     const otherProviderInterrupts: Array<PendingOrchestrationEffectV2> = [];
     if (hasBackgroundWork || command.holdQueue === true) {
       const runOrdinals = new Map(
@@ -17078,6 +17144,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             providerSessionId: owner.providerSessionId,
             providerThreadId: owner.id,
             providerTurnId: turn.id,
+            ...interruptScope,
           },
         });
       }
@@ -17239,6 +17306,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               providerSessionId: supersededOwner.providerSessionId,
               providerThreadId: supersededOwner.id,
               providerTurnId: supersededTurn.id,
+              ...interruptScope,
             },
           });
         }
@@ -17322,6 +17390,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection,
         stoppedProviderThreadId: providerThread.id,
         throughRunOrdinal: run.ordinal,
+        keepDelegatedTasks,
         now,
       });
       yield* Ref.update(effects, (existing) => [...existing, ...otherProviderInterrupts]);
@@ -17365,6 +17434,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           providerSessionId,
           providerThreadId: providerThread.id,
           providerTurnId: providerTurn.id,
+          ...interruptScope,
         },
       } satisfies PendingOrchestrationEffectV2,
       ...otherProviderInterrupts,
@@ -18374,9 +18444,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               session.capabilities.sessions.supportsMultipleProviderThreadsPerSession
             )
               continue;
-            // A native subagent that Claude resumed for its own finished background task is in
-            // no roster; closing now kills it mid-turn. The idle timer releases the process later.
-            if (yield* sessionHasBackgroundWork(session, child.providerThreads)) continue;
+            // A resumed Claude subagent or a command past its wait limit can still
+            // report after leaving the roster. Leave those processes to idle release.
+            if (
+              yield* sessionHasBackgroundWork(session, child.providerThreads, {
+                includeDetachedCommands: true,
+              })
+            )
+              continue;
             // A follow-up needs this process for its fork or installed summary. Idle expiry still applies.
             if (
               yield* backgroundCompactions.forFollowUp(

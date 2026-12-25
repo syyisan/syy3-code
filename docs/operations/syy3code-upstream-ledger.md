@@ -264,16 +264,23 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#841 残りの性能の改善: 作業フォルダーの移動、文字コードの判定](upstream-ledger/syy3-841-rest.md)
 - [#841 PR と issue の読み取り（5 件）](upstream-ledger/syy3-841-pr-reads.md)
 - [#841 来た元のスレッドを 1 回で開く（`62957`）](upstream-ledger/syy3-841-62957.md)
+- [#841 Antigravity の裏のコマンド（案 1: 30 分を過ぎたコマンド）](upstream-ledger/syy3-841-antigravity-bg.md)
 - [#841 入れていないもの（issue のコメントから写した分）](upstream-ledger/syy3-841-pending.md)
+- [取り込み issue の棚卸し（2026-12-25）](upstream-ledger/syy3-audit-1225.md)
 - [#852 長い会話の履歴をページで読む](upstream-ledger/syy3-852.md)
 - [#86 Antigravity の利用量の記録](upstream-ledger/syy3-86.md)
+- [取り込み issue の棚卸しで見つけた、小さい残り](upstream-ledger/syy3-audit-small.md)
 - [#896 新しい上流の修正（区切り 2: Web・デスクトップ・CI）](upstream-ledger/syy3-896-web.md)
+- [#928 上流 12-25 の修正（区切り 3: `0d58f6873d1` より後）](upstream-ledger/syy3-928-3.md)
 - [#928 上流 12-25 の修正（区切り 2: Web・デスクトップ・CLI・開発の道具）](upstream-ledger/syy3-928-2.md)
 - [#104 バックグラウンドのコンテキスト圧縮](upstream-ledger/syy3-104.md)
 - [#93 定期タスクのゲートスクリプトと送信方式](upstream-ledger/syy3-93.md)
 - [#18 Effect の更新とプロセスの起動](upstream-ledger/syy3-18.md)
 - [#896 上流 12-24〜12-25 の修正（サーバーとプロバイダー）](upstream-ledger/syy3-896-server.md)
 - [#928 上流 12-25 の修正（区切り 1: Claude とサーバー）](upstream-ledger/syy3-928-1.md)
+- [#54 通信量の削減（1 件目: WebSocket の Ack と ping）](upstream-ledger/syy3-54-ws-ack.md)
+- [#54 通信量の削減（3 件目: 要らない購読を減らす）](upstream-ledger/syy3-54-keepalive.md)
+- [#54 HTTP の圧縮、ETag、リンク先とゲストの読み取り](upstream-ledger/syy3-54-http.md)
 
 ## 台帳の書き方
 

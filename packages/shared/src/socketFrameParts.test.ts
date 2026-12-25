@@ -5,6 +5,8 @@ import * as Socket from "effect/socket/Socket";
 
 import {
   joinSocketFrameParts,
+  MAX_SOCKET_ACK_WINDOW,
+  parseSocketAckWindow,
   SOCKET_FRAME_PART_BYTES,
   splitLargeSocketFrames,
   splitSocketFrame,
@@ -127,4 +129,18 @@ describe("socketFrameParts", () => {
         expect(fourthBatch).toEqual([binary]);
       }).pipe(Effect.scoped),
   );
+
+  it("parses and clamps ackWindow query values safely", () => {
+    expect(parseSocketAckWindow(null)).toBe(1);
+    expect(parseSocketAckWindow(undefined)).toBe(1);
+    expect(parseSocketAckWindow("")).toBe(1);
+    expect(parseSocketAckWindow("0")).toBe(1);
+    expect(parseSocketAckWindow("-4")).toBe(1);
+    expect(parseSocketAckWindow("abc")).toBe(1);
+    expect(parseSocketAckWindow("4abc")).toBe(1);
+    expect(parseSocketAckWindow("1")).toBe(1);
+    expect(parseSocketAckWindow("2")).toBe(2);
+    expect(parseSocketAckWindow("4")).toBe(4);
+    expect(parseSocketAckWindow("99")).toBe(MAX_SOCKET_ACK_WINDOW);
+  });
 });

@@ -1,3 +1,5 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - The type of the module mocked below.
+import type * as NodeFSP from "node:fs/promises";
 import * as NodeSqlite from "node:sqlite";
 import type * as NodeWorkerThreads from "node:worker_threads";
 import * as HostProcess from "./HostProcess.ts";
@@ -53,6 +55,43 @@ vi.mock("node:worker_threads", async (importOriginal) => {
     }
   }
   return { ...actual, Worker: RecordedWorker };
+});
+
+/** What the client asks the file system about the database, on a mount of the given type. */
+const databaseFiles = vi.hoisted(() => ({
+  type: undefined as number | undefined,
+  statfs: 0,
+  events: [] as string[],
+}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFSP>();
+  return {
+    ...actual,
+    statfs: async (path: string) => {
+      const stats = await actual.statfs(path);
+      databaseFiles.statfs += 1;
+      return databaseFiles.type === undefined
+        ? stats
+        : Object.assign(stats, { type: databaseFiles.type });
+    },
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const file = await actual.open(...args);
+      const name = String(args[0]).replace(/^.*\.sqlite/, "db");
+      const sync = file.sync.bind(file);
+      const close = file.close.bind(file);
+      file.sync = async () => {
+        await sync();
+        databaseFiles.events.push(`sync ${name}`);
+      };
+      file.close = async () => {
+        // Node clears the thread id once a worker has exited.
+        const stopped = startedWorkers.every((worker) => worker.threadId === -1);
+        databaseFiles.events.push(`close ${name}${stopped ? "" : " too early"}`);
+        await close();
+      };
+      return file;
+    },
+  };
 });
 
 const withReaderClient = <A, E>(
@@ -501,6 +540,64 @@ it.effect("lets the event loop run while a write waits for another connection's 
       assert.deepEqual(yield* sql`SELECT value FROM counters WHERE id = 1`.values, [[11]]);
     }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+const flushCases = [
+  { mount: "NFS", type: 0x6969, platform: "linux", checks: 1, flushes: true },
+  { mount: "a local disk", type: 0xef53, platform: "linux", checks: 1, flushes: false },
+  { mount: "NFS outside Linux", type: 0x6969, platform: "darwin", checks: 0, flushes: false },
+] as const;
+
+// Windows cannot sync a file opened for reading, so a real flush never finishes there.
+it.effect.each(
+  flushCases.filter(({ flushes }) => !flushes || HostProcess.Platform.defaultValue() !== "win32"),
+)(
+  "flushes the database files while a write waits only on Linux NFS: $mount",
+  ({ type, platform, checks, flushes }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "sqlite-nfs-" });
+      const filename = path.join(directory, "state.sqlite");
+      startedWorkers.length = 0;
+      Object.assign(databaseFiles, { type, statfs: 0, events: [] });
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          databaseFiles.type = undefined;
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`PRAGMA busy_timeout = 10000`;
+        yield* sql`PRAGMA journal_mode = WAL`;
+        yield* sql`CREATE TABLE entries(value INTEGER)`;
+        const other = new NodeSqlite.DatabaseSync(filename);
+        other.exec("BEGIN IMMEDIATE");
+        const write = yield* Effect.forkChild(sql`INSERT INTO entries VALUES (1)`);
+        // Many flush intervals: a mount that is not flushed must open nothing in them.
+        const flushed = () => new Set(databaseFiles.events).size === 3;
+        for (let turn = 0; flushes ? !flushed() : turn < 50; turn += 1) {
+          yield* TestClock.adjust("10 millis");
+          yield* eventLoopTurn;
+        }
+        other.exec("COMMIT");
+        other.close();
+        yield* Fiber.join(write);
+        assert.deepEqual(yield* sql`SELECT value FROM entries`, [{ value: 1 }]);
+      }).pipe(
+        Effect.provide(SqliteClient.layer({ filename, writerWorker: true, readerWorker: true })),
+        Effect.provideService(HostProcess.Platform, platform),
+      );
+
+      assert.equal(databaseFiles.statfs, checks);
+      assert.deepEqual(
+        [...new Set(databaseFiles.events)].toSorted(),
+        // Closing a descriptor drops the process's locks on the file, so the workers stop first.
+        flushes
+          ? ["close db", "close db-shm", "close db-wal", "sync db", "sync db-shm", "sync db-wal"]
+          : [],
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("finishes a write already sent to the writer before its caller is interrupted", () =>

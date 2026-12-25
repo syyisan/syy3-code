@@ -254,6 +254,8 @@ function includesHistoryAnchor(rows: ReadonlyArray<HistoryAnchor>, anchor: Histo
 /** A linked thread as its view holds it: the thread's own stream, reduced as any thread's is. */
 export interface LinkedThreadView {
   readonly thread: ThreadStreamState;
+  /** Original window, before the view added any history pages. */
+  readonly snapshot: Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "snapshot" }> | null;
   /** Why the stream stopped, while the view waits to ask again; the next item clears it. */
   readonly error: unknown;
   readonly history: { readonly loading: boolean; readonly failed: boolean };
@@ -282,6 +284,7 @@ export const keepLinkedThreadView = (
     : {
         ...next,
         thread: { ...kept.thread, historyCursor: null },
+        snapshot: kept.snapshot,
         loadedHistory: kept.loadedHistory,
       };
 
@@ -292,7 +295,9 @@ export const keepLinkedThreadView = (
  * after a wait, with what was read kept; any other failure ends the stream.
  */
 export const followLinkedThread = <E, R, E2, R2>(source: {
-  readonly items: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>;
+  readonly items: (options: {
+    readonly ifSnapshotMatches: string | null;
+  }) => Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>;
   readonly historyPage: (cursor: string) => Effect.Effect<OrchestrationV2ThreadHistoryPage, E2, R2>;
   readonly previous?: LinkedThreadView | null;
 }): Stream.Stream<LinkedThreadView, E, R | R2> =>
@@ -313,6 +318,7 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
       };
       let view: LinkedThreadView = {
         thread: initialThreadStreamState,
+        snapshot: null,
         error: null,
         history: { loading: false, failed: false },
         loadedHistory: null,
@@ -334,7 +340,7 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
 
       const onItem = (item: OrchestrationV2ThreadStreamItem) => {
         let thread = applyThreadStreamItem(view.thread, item);
-        if (item.kind !== "snapshot") return show({ thread, error: null });
+        if (item.kind !== "snapshot") return show({ thread, snapshot: null, error: null });
 
         const kept = view.thread.projection === null ? previous : view;
         previous = null;
@@ -381,6 +387,7 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
         }
         return show({
           thread,
+          snapshot: item.snapshotHash ? item : null,
           loadedHistory,
           history: { loading: requested, failed: false },
           error: null,
@@ -392,9 +399,17 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
         | { readonly kind: "unreachable"; readonly error: E },
         E,
         R
-      > =>
-        source.items.pipe(
-          Stream.map((item) => ({ kind: "item" as const, item })),
+      > => {
+        const held = view.thread.projection === null ? previous : view;
+        let cached = held?.snapshot ?? null;
+        return source.items({ ifSnapshotMatches: cached?.snapshotHash ?? null }).pipe(
+          Stream.map((item) => {
+            // Only the first item can confirm the cache. Use the normal snapshot reducer
+            // so the view restores older rows, message records and the paging cursor.
+            const next = item.kind === "synchronized" && cached ? cached : item;
+            cached = null;
+            return { kind: "item" as const, item: next };
+          }),
           Stream.catch((error) =>
             isLinkedThreadUnreachable(error)
               ? Stream.make({ kind: "unreachable" as const, error }).pipe(
@@ -405,6 +420,7 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
               : Stream.fail(error),
           ),
         );
+      };
 
       const earlier = Stream.fromQueue(requests).pipe(
         Stream.switchMap((request) =>

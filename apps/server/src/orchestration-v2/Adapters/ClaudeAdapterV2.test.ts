@@ -15195,7 +15195,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       entry("assistant", secondReply, firstReply, [{ type: "text", text: "Done." }]);
     const terminalExchange =
       entry("user", terminalPrompt, secondReply, "Typed in the terminal") +
-      entry("assistant", terminalReply, terminalPrompt, [{ type: "text", text: "Answered." }]);
+      entry("assistant", terminalReply, terminalPrompt, [
+        // A long terminal reply pushes the last emitted message out of the first read.
+        { type: "text", text: "Answered.".repeat(2048) },
+      ]);
 
     // Streams one T3 turn of two reply blocks, writes the transcript, then starts the next turn.
     const nextTurnAfter = Effect.fnUntraced(function* (input: {

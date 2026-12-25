@@ -297,6 +297,44 @@ describe("ServerBrowserSurface history", () => {
   });
 });
 
+it("clicks the page only for a touch that starts on it and stays put", async () => {
+  setup();
+  const { screen, canvas } = await renderSurface("you");
+  await using _screen = screen;
+  // Leaves gutters above and below the page.
+  canvas.width = 400;
+  canvas.height = 100;
+  const handlers = mocks.createClient.mock.calls.at(-1)![1];
+  await act(() => {
+    mocks.painted?.();
+    handlers.onViewport({ width: 400, height: 100 });
+  });
+  const rect = canvas.getBoundingClientRect();
+  const pageTop = rect.top + (rect.height - rect.width / 4) / 2;
+  const touch = (type: "pointerdown" | "pointerup", y: number) =>
+    canvas.dispatchEvent(
+      new PointerEvent(type, {
+        clientX: rect.left + 50,
+        clientY: pageTop + y,
+        pointerId: 1,
+        pointerType: "touch",
+        isPrimary: true,
+        bubbles: true,
+      }),
+    );
+  const clicks = () => mocks.sent.filter((input) => input.type === "mouse");
+
+  touch("pointerdown", -3);
+  touch("pointerup", 3);
+  touch("pointerdown", 10);
+  touch("pointerup", 40);
+  expect(clicks()).toEqual([]);
+
+  touch("pointerdown", 10);
+  touch("pointerup", 12);
+  expect(clicks()).not.toEqual([]);
+});
+
 describe("ServerBrowserSurface page copies without the async clipboard", () => {
   it("puts text the page copied on the clipboard over plain http", async () => {
     setup();
