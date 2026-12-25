@@ -279,6 +279,31 @@ describe("issue toolkit handlers", () => {
     }),
   );
 
+  it.effect("reads an issue for an agent without what only the issue page shows", () =>
+    Effect.gen(function* () {
+      const asked: Array<boolean | undefined> = [];
+      const harness = yield* makeHarness(
+        [],
+        Layer.mock(IssueService.IssueService)({
+          detail: (input) =>
+            Effect.sync(() => {
+              asked.push(input.brief);
+              return detail;
+            }),
+          projectScope: (projectId) =>
+            Effect.succeed({
+              projectId,
+              tracker: GITHUB,
+              host: "github.com",
+              scope: "t3tools/t3code",
+            }),
+        }),
+      );
+      expect((yield* harness.call("read_issue", { key: "7" })).title).toBe("Seven");
+      expect(asked).toEqual([true]);
+    }),
+  );
+
   it.effect("files an issue in the bound Linear team an agent names", () =>
     Effect.gen(function* () {
       const tracker = IssueTrackerKind.make("linear");

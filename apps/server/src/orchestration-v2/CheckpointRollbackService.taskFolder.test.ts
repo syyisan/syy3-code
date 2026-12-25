@@ -17,6 +17,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -24,6 +25,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as CheckpointDiffQuery from "../checkpointing/CheckpointDiffQuery.ts";
 import * as CheckpointRefs from "../checkpointing/CheckpointRefs.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -51,6 +53,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import * as ThreadManagement from "./ThreadManagementService.ts";
 
 const threadId = ThreadId.make("thread:task-folder-rewind");
 const providerThreadId = ProviderThreadId.make("provider-thread:task-folder-rewind");
@@ -151,8 +154,21 @@ const layerFor = (state: State, options: Options) => {
       });
     }),
   ).pipe(Layer.provide(layerGit));
+  const layerDiffs = CheckpointDiffQuery.layer.pipe(
+    Layer.provide(
+      Layer.effect(
+        ThreadManagement.ThreadManagementService,
+        Effect.map(
+          ProjectionStore.ProjectionStoreV2,
+          ({ getCheckpointContext }) => ({ getCheckpointContext }) as never,
+        ),
+      ),
+    ),
+    Layer.provide(Layer.mergeAll(layerProjections, layerCheckpointStore, layerNode)),
+  );
   return Layer.mergeAll(
     layerGit,
+    layerDiffs,
     layerTaskFolders,
     layerProjections,
     layerCheckpoints,
@@ -489,6 +505,7 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
     recorded,
     records,
     apply,
+    state,
     conversationRewinds: () => state.conversationRewinds,
   };
 });
@@ -734,6 +751,26 @@ it.live("refuses a snapshot another home replaced, before the conversation is re
   ),
 );
 
+it.live("says what stands in a worktree's place when a rewind refuses to restore over it", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, fileSystem, folders, write, run } = thread;
+      yield* thread.turn(1, write(path.join(folders.web, "a.txt"), "1"));
+      yield* thread.turn(2, write(path.join(folders.web, "a.txt"), "2"));
+      yield* fileSystem.rename(folders.web, `${folders.web}-away`);
+      yield* fileSystem.makeDirectory(folders.web);
+      yield* run(folders.web, "init", "-b", "main");
+
+      const refused = yield* thread.rewind(1).pipe(Effect.flip);
+
+      assert.include(
+        CheckpointRollbackService.rollbackFailureClientMessage(refused),
+        "Move it away to restore the thread's worktree.",
+      );
+    }),
+  ),
+);
+
 it.live("refuses to recreate a repository's worktree moved to a drive that is away", () =>
   withThread({ projectIsRepository: true }, (thread) =>
     Effect.gen(function* () {
@@ -941,4 +978,166 @@ it.live("a rewind marks a linked project folder's discarded root checkpoints sta
       });
     }),
   ),
+);
+
+it.live.each(["dangling", "missing"])(
+  "keeps running turns and rewinding around a worktree whose repository was deleted, its .git file %s",
+  (gitfile) =>
+    withThread({ projectIsRepository: true }, (thread) =>
+      Effect.gen(function* () {
+        const { path, fileSystem, folders, write, read, taskFolder, state } = thread;
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const edit = (contents: string) =>
+          Effect.all([
+            write(path.join(folders.shop, "a.txt"), contents),
+            write(path.join(folders.api, "a.txt"), contents),
+            write(path.join(folders.web, "a.txt"), contents),
+          ]);
+        yield* thread.turn(1, edit("1"));
+        yield* thread.turn(2, edit("2"));
+        // A found repository, which the project no longer has.
+        state.trackedFolders = state.trackedFolders.map((folder) =>
+          folder.name === "api" ? { ...folder, discovered: true } : folder,
+        );
+        const api = taskFolder.repositories.find((entry) => entry.name === "api")!;
+        yield* fileSystem.remove(api.repositoryPath, { recursive: true });
+        if (gitfile === "missing") yield* fileSystem.remove(path.join(folders.api, ".git"));
+        yield* taskFolders.restore({
+          taskFolder,
+          branch,
+          projectCommands: "permitted",
+          recreate: () => Effect.die("nothing to recreate"),
+        });
+
+        // The folder around the orphaned worktree leaves it out; its own snapshot is only missing.
+        assert.deepEqual(yield* thread.turn(3, edit("3")), {
+          shop: ["a.txt"],
+          api: [],
+          web: ["a.txt"],
+        });
+        const diff = yield* CheckpointDiffQuery.CheckpointDiffQuery.pipe(
+          Effect.flatMap((query) =>
+            query.getTurnDiff({ threadId, fromTurnCount: 1, toTurnCount: 3 }),
+          ),
+        );
+        assert.include(diff.diff, "a.txt");
+        assert.notInclude(diff.diff, "api/");
+        assert.deepEqual(
+          diff.repositories?.map((repository) => repository.name),
+          ["web"],
+        );
+
+        const requestId = CommandId.make("command:rewind:orphaned");
+        yield* thread.rewind(1, requestId);
+
+        assert.deepEqual(
+          yield* Effect.all([
+            read(path.join(folders.shop, "a.txt")),
+            read(path.join(folders.api, "a.txt")),
+            read(path.join(folders.api, "README.md")),
+            read(path.join(folders.web, "a.txt")),
+          ]),
+          ["1", "3", "start\n", "1"],
+        );
+        assert.deepEqual((yield* store.getThread(threadId)).rollbackUnrestored, {
+          requestId,
+          repositories: ["api"],
+        });
+        assert.deepEqual(yield* thread.turn(4, edit("4")), {
+          shop: ["a.txt"],
+          api: [],
+          web: ["a.txt"],
+        });
+      }),
+    ),
+);
+
+it.live.each([
+  { away: "for the whole turn", later: "api" },
+  { away: "for the whole turn", later: "web" },
+  { away: "as the turn ends", later: "api" },
+  { away: "as the turn ends", later: "web" },
+] as const)(
+  "names a repository that was away $away and came back before a turn edited $later",
+  ({ away, later }) =>
+    withThread({ projectIsRepository: true }, (thread) =>
+      Effect.gen(function* () {
+        const { path, fileSystem, folders, write, read, taskFolder } = thread;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const { repositoryPath } = taskFolder.repositories.find((entry) => entry.name === "api")!;
+        const elsewhere = `${repositoryPath}-away`;
+        const hide = fileSystem.rename(repositoryPath, elsewhere).pipe(Effect.orDie);
+        const file = path.join(folders.api, "a.txt");
+        yield* thread.turn(1, write(path.join(folders.web, "a.txt"), "1"));
+        if (away === "for the whole turn") yield* hide;
+        yield* thread.turn(
+          2,
+          write(file, "2").pipe(Effect.andThen(away === "as the turn ends" ? hide : Effect.void)),
+        );
+        yield* fileSystem.rename(elsewhere, repositoryPath);
+        yield* thread.turn(3, write(path.join(folders[later], "a.txt"), "3"));
+        const requestId = CommandId.make("command:rewind:came-back");
+
+        yield* thread.rewind(1, requestId);
+
+        assert.deepEqual(yield* Effect.all([read(file), read(path.join(folders.web, "a.txt"))]), [
+          later === "api" ? "3" : "2",
+          "1",
+        ]);
+        assert.deepEqual((yield* store.getThread(threadId)).rollbackUnrestored, {
+          requestId,
+          repositories: ["api"],
+        });
+      }),
+    ),
+);
+
+it.live.each(["a link", "a gitfile"])(
+  "leaves a worktree alone when its .git is %s onto another share, without following it",
+  (kind) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-orphaned-" }),
+      );
+      const share = "//share.test/files/repository";
+      const entry = path.join(cwd, ".git");
+      if (kind === "a link") yield* fileSystem.symlink(share, entry);
+      else yield* fileSystem.writeFileString(entry, `gitdir: ${share}\n`);
+      const followed: string[] = [];
+      const track = (target: string) => {
+        if (target.includes("share.test") || (kind === "a link" && target === entry))
+          followed.push(target);
+      };
+
+      const orphaned = yield* CheckpointService.isOrphanedCheckout({
+        cwd,
+        repositoryPath: path.join(cwd, "deleted"),
+      }).pipe(
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fileSystem,
+          exists: (target) =>
+            Effect.andThen(
+              Effect.sync(() => track(target)),
+              fileSystem.exists(target),
+            ),
+          stat: (target) =>
+            Effect.andThen(
+              Effect.sync(() => track(target)),
+              fileSystem.stat(target),
+            ),
+          readFileString: (target, encoding) =>
+            Effect.andThen(
+              Effect.sync(() => track(target)),
+              fileSystem.readFileString(target, encoding),
+            ),
+        }),
+      );
+
+      assert.isTrue(orphaned);
+      assert.deepEqual(followed, []);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

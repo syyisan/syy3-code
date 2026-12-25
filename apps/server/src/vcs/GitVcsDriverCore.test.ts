@@ -51,6 +51,7 @@ import { makeTempDirectoryScoped } from "@t3tools/shared/testing/tempDirectory";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import {
+  commonChunkDirectories,
   isNonRepositoryGitStderr,
   makeGitVcsDriverCore,
   parseGitCheckoutProgressLine,
@@ -571,6 +572,9 @@ const git = (
     });
     return result.stdout.trim();
   });
+
+const readsBranchBase = (args: ReadonlyArray<CommandLine.Word>) =>
+  args.some((arg) => String(arg).includes("t3-merge-base-ref|"));
 
 const [, gitMajor, gitMinor] =
   /(\d+)\.(\d+)/u.exec(NodeChildProcess.execFileSync("git", ["--version"], { encoding: "utf8" })) ??
@@ -1653,9 +1657,7 @@ it.effect("resolves a branch's base once while its refs and branch config are un
       yield* git(cwd, ["add", "."]);
       yield* git(cwd, ["commit", "-m", "feature"]);
       const lookups = () => {
-        const count = spawnedArgs.filter((args) =>
-          args.includes("branch.feature/x.t3-merge-base-ref"),
-        ).length;
+        const count = spawnedArgs.filter(readsBranchBase).length;
         spawnedArgs.length = 0;
         return count;
       };
@@ -1770,9 +1772,7 @@ it.effect("keeps a branch's base cached while only other refs' commits move", ()
       yield* git(cwd, ["checkout", "-b", "feature/x"]);
       yield* git(cwd, ["pack-refs", "--all"]);
       const lookups = () => {
-        const count = spawnedArgs.filter((args) =>
-          args.includes("branch.feature/x.t3-merge-base-ref"),
-        ).length;
+        const count = spawnedArgs.filter(readsBranchBase).length;
         spawnedArgs.length = 0;
         return count;
       };
@@ -1831,9 +1831,7 @@ it.effect("rereads the base after a nested remote's HEAD is retargeted", () =>
       ]);
       yield* git(cwd, ["checkout", "-b", "feature/x"]);
       const lookups = () => {
-        const count = spawnedArgs.filter((args) =>
-          args.includes("branch.feature/x.t3-merge-base-ref"),
-        ).length;
+        const count = spawnedArgs.filter(readsBranchBase).length;
         spawnedArgs.length = 0;
         return count;
       };
@@ -1873,9 +1871,7 @@ it.effect("keeps the base cached when a remote branch has a HEAD path component"
       yield* git(cwd, ["update-ref", "refs/remotes/origin/topic/HEAD/child", "HEAD"]);
       yield* git(cwd, ["checkout", "-b", "feature/x"]);
       const lookups = () => {
-        const count = spawnedArgs.filter((args) =>
-          args.includes("branch.feature/x.t3-merge-base-ref"),
-        ).length;
+        const count = spawnedArgs.filter(readsBranchBase).length;
         spawnedArgs.length = 0;
         return count;
       };
@@ -1893,10 +1889,7 @@ it.effect("keeps one cached base per branch however often its refs change", () =
       const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
       let lookupCount = 0;
       const spawner = ChildProcessSpawner.make((command) => {
-        if (
-          ChildProcess.isStandardCommand(command) &&
-          command.args.map(String).includes("branch.feature/x.t3-merge-base-ref")
-        ) {
+        if (ChildProcess.isStandardCommand(command) && readsBranchBase(command.args)) {
           lookupCount++;
         }
         return delegate.spawn(command);
@@ -3990,6 +3983,278 @@ it.effect("keeps cached branch occupancy when Git cannot rescan worktrees", () =
       assert.deepEqual(yield* list, cached);
     }).pipe(Effect.provide(layerTest)),
   ),
+);
+
+/** `中文` as a file or branch name written by a GBK system. */
+const GBK_CHINESE = Buffer.from([0xd6, 0xd0, 0xce, 0xc4]);
+
+const makeRecordingDriver = (env: Record<string, string> = {}) =>
+  Effect.gen(function* () {
+    const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const spawned: Array<ReadonlyArray<string>> = [];
+    const driver = yield* makeGitVcsDriverCore().pipe(
+      Effect.provideService(
+        ChildProcessSpawner.ChildProcessSpawner,
+        ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command)) return delegate.spawn(command);
+          spawned.push(command.args.map(String));
+          return delegate.spawn(
+            ChildProcess.make(command.command, command.args, {
+              ...command.options,
+              env: { ...command.options.env, ...env },
+            }),
+          );
+        }),
+      ),
+    );
+    return { driver, spawned };
+  });
+
+it.effect("reads a branch's base in one Git command as reading each key would", () =>
+  Effect.gen(function* () {
+    const { driver, spawned } = yield* makeRecordingDriver();
+    const cwd = yield* makeTmpDir();
+    yield* initRepoWithCommit(cwd);
+    const linked = `${yield* makeTmpDir()}/linked`;
+    yield* git(cwd, ["worktree", "add", "-b", "linked", linked]);
+    yield* git(cwd, ["config", "extensions.worktreeConfig", "true"]);
+    const set = (branch: string, key: string, value: string) =>
+      git(cwd, ["config", "--add", `branch.${branch}.${key}`, value]);
+    yield* set("both", "t3-merge-base", "main");
+    yield* set("both", "gh-merge-base", "legacy");
+    yield* set("legacy", "gh-merge-base", "legacy");
+    yield* set("cleared", "t3-merge-base", "main");
+    yield* set("cleared", "t3-merge-base", "");
+    yield* set("cleared", "gh-merge-base", "legacy");
+    yield* set("repeated", "t3-merge-base", "first");
+    yield* set("repeated", "T3-Merge-Base", "last");
+    yield* set("blank", "t3-merge-base", " \t");
+    yield* set("spaced", "t3-merge-base", "  main\n");
+    yield* set("Case", "t3-merge-base", "upper");
+    yield* set("case", "t3-merge-base", "lower");
+    const special = 'a.b/c+(d|e)$[f]{2}".t3-merge-base';
+    yield* set("é日本", "t3-merge-base", "other script");
+    yield* set(special, "t3-merge-base", "special");
+    yield* set("real\ufffd", "t3-merge-base", "replacement");
+    yield* git(linked, ["config", "--worktree", "branch.both.t3-merge-base", "worktree"]);
+    NodeFS.appendFileSync(`${cwd}/.git/config`, '[branch "valueless"]\n\tt3-merge-base\n');
+    // Not UTF-8: decoded, this is the name of the branch above.
+    NodeFS.appendFileSync(
+      `${cwd}/.git/config`,
+      Buffer.concat([
+        Buffer.from('[branch "real'),
+        Buffer.from([0xff]),
+        Buffer.from('"]\n\tt3-merge-base = other\n'),
+      ]),
+    );
+
+    const compare = (directory: string, branch: string) =>
+      Effect.gen(function* () {
+        const expected =
+          (yield* driver.readConfigValue(directory, `branch.${branch}.t3-merge-base`)) ??
+          (yield* driver.readConfigValue(directory, `branch.${branch}.gh-merge-base`));
+        spawned.length = 0;
+        assert.equal(yield* driver.readBranchBase(directory, branch), expected, branch);
+        return expected;
+      });
+    const expected: Record<string, string | null> = {
+      both: "main",
+      legacy: "legacy",
+      cleared: "legacy",
+      repeated: "last",
+      blank: null,
+      spaced: "main",
+      Case: "upper",
+      case: "lower",
+      [special]: "special",
+      é日本: "other script",
+      "a.b": null,
+      valueless: null,
+      missing: null,
+      "new\nline": null,
+    };
+    for (const [branch, base] of Object.entries(expected)) {
+      assert.equal(yield* compare(cwd, branch), base, branch);
+      assert.lengthOf(spawned, /^[ -~]*$/.test(branch) ? 1 : 3);
+    }
+    assert.equal(yield* compare(linked, "both"), "worktree");
+    assert.equal(yield* compare(cwd, "real\ufffd"), "replacement");
+
+    NodeFS.appendFileSync(`${cwd}/.git/config`, "[broken\n");
+    assert.isNull(yield* compare(cwd, "both"));
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("does not take the base of a branch whose name only decodes to the same text", () =>
+  Effect.gen(function* () {
+    // This locale lets the pattern match names that are not UTF-8.
+    const { driver } = yield* makeRecordingDriver({ LC_ALL: "C" });
+    const cwd = yield* makeTmpDir();
+    yield* initRepoWithCommit(cwd);
+    NodeFS.appendFileSync(
+      `${cwd}/.git/config`,
+      Buffer.concat([
+        Buffer.from('[branch "'),
+        GBK_CHINESE,
+        Buffer.from('"]\n\tt3-merge-base = other\n[branch "plain"]\n\tt3-merge-base = main\n'),
+      ]),
+    );
+    assert.isNull(yield* driver.readBranchBase(cwd, "中文"));
+    assert.equal(yield* driver.readBranchBase(cwd, "plain"), "main");
+    yield* git(cwd, ["config", "branch.中文.gh-merge-base", "legacy"]);
+    assert.equal(yield* driver.readBranchBase(cwd, "中文"), "legacy");
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it("lists the directories of path chunks without reading past what each chunk reads", () => {
+  assert.deepEqual(commonChunkDirectories([["a/b/1", "a/b/2"], ["a/b/3"]]), ["a/b"]);
+  assert.deepEqual(commonChunkDirectories([["a/b/1", "a/c/2"], ["a/c/3"]]), ["a"]);
+  assert.deepEqual(commonChunkDirectories([["a/b/1"], ["ab/b/2"], ["a/b/c/3"]]), ["a/b", "ab/b"]);
+  assert.deepEqual(commonChunkDirectories([["a/b/1"], ["2"]]), [""]);
+});
+
+it.effect.each(["plain", "special"] as const)(
+  "commits exactly the selected force-added ignored files of a long selection (%s names)",
+  (names) =>
+    Effect.gen(function* () {
+      if (names === "special" && (yield* HostProcess.Platform) === "win32") return;
+      const { driver, spawned } = yield* makeRecordingDriver();
+      const cwd = yield* makeTmpDir();
+      yield* initRepoWithCommit(cwd);
+      yield* writeTextFile(cwd, ".git/info/exclude", "*.log\n");
+      const long = "x".repeat(150);
+      const many = (directory: string) =>
+        Array.from({ length: 60 }, (_, index) => `${directory}/${index}-${long}.txt`);
+      const selected = [
+        ...many("one/deep"),
+        "one/deep/kept.log",
+        ...(names === "special"
+          ? ["one/*.log", "one/[ab].log", ":(top)one.log", "one/new\nline.log", "one/日本.log"]
+          : []),
+        ...many("two"),
+        "two/Kept.log",
+        "two/folder/inner/kept.log",
+        "two/folder/text.txt",
+      ];
+      const unselected = [
+        "one/deep/other.log",
+        "one/a.log",
+        "two/kept-not.log",
+        "two/folder-not/kept.log",
+        "three/kept.log",
+        ...(names === "special" ? ["two/kept.log"] : []),
+      ];
+      for (const file of [...selected, ...unselected]) yield* writeTextFile(cwd, file, "text\n");
+      yield* git(cwd, ["--literal-pathspecs", "add", "-f", "--", ...unselected]);
+      const ignored = selected.filter((file) => file.endsWith(".log"));
+      yield* git(cwd, ["--literal-pathspecs", "add", "-f", "--", ...ignored]);
+
+      // Everything below a selected folder is selected with it.
+      const filePaths = [
+        ...selected.filter((file) => !file.startsWith("two/folder/")),
+        "two/folder",
+      ];
+      yield* driver.commit(cwd, "Selected", "", { stage: { filePaths } });
+
+      const lines = (stdout: string) => stdout.split("\0").filter(Boolean).toSorted();
+      assert.deepEqual(
+        lines(yield* git(cwd, ["diff", "--name-only", "-z", "HEAD~1", "HEAD"])),
+        selected.toSorted(),
+      );
+      assert.deepEqual(
+        lines(yield* git(cwd, ["diff", "--cached", "--name-only", "-z"])),
+        unselected.toSorted(),
+      );
+      const listings = spawned.filter((args) => args.includes("--ignored"));
+      assert.isAtMost(listings.length, names === "special" ? 3 : 2);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("does not mistake a file of a long selection for one whose name is not UTF-8", () =>
+  Effect.gen(function* () {
+    // Other systems' file systems refuse such names.
+    if ((yield* HostProcess.Platform) !== "linux") return;
+    const { driver } = yield* makeRecordingDriver();
+    const long = "x".repeat(150);
+    const text = Array.from({ length: 120 }, (_, index) => `one/${index}-${long}.txt`);
+    const ignored = "one/中文.log";
+    const legacy = Buffer.concat([Buffer.from("one/"), GBK_CHINESE, Buffer.from(".log")]);
+    const prepare = Effect.gen(function* () {
+      const cwd = yield* makeTmpDir();
+      yield* initRepoWithCommit(cwd);
+      yield* writeTextFile(cwd, ".git/info/exclude", "*.log\n");
+      for (const file of [...text, ignored]) yield* writeTextFile(cwd, file, "text\n");
+      NodeFS.writeFileSync(Buffer.concat([Buffer.from(`${cwd}/`), legacy]), "legacy\n");
+      NodeChildProcess.execFileSync(
+        "git",
+        ["add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"],
+        { cwd, input: legacy },
+      );
+      return cwd;
+    });
+    const commit = (cwd: string) =>
+      driver.commit(cwd, "Selected", "", { stage: { filePaths: [...text, ignored] } });
+    const names = (cwd: string, args: ReadonlyArray<string>) =>
+      git(cwd, ["diff", "--name-only", "-z", ...args]).pipe(
+        Effect.map((stdout) => stdout.split("\0").filter(Boolean).toSorted()),
+      );
+
+    const both = yield* prepare;
+    yield* git(both, ["add", "-f", "--", ignored]);
+    yield* commit(both);
+    assert.deepEqual(yield* names(both, ["HEAD~1", "HEAD"]), [...text, ignored].toSorted());
+    assert.equal(yield* git(both, ["show", `HEAD:${ignored}`]), "text");
+    // The other file stays staged; its name decodes to the same text.
+    assert.deepEqual(yield* names(both, ["--cached"]), [ignored]);
+
+    // Only the other one was force-added: the selected file is still an ignored, untracked one.
+    const untracked = yield* prepare;
+    const head = yield* git(untracked, ["rev-parse", "HEAD"]);
+    yield* Effect.flip(commit(untracked));
+    assert.equal(yield* git(untracked, ["rev-parse", "HEAD"]), head);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("finds the repository once to drop what is cached for it", () =>
+  Effect.gen(function* () {
+    const { driver, spawned } = yield* makeRecordingDriver();
+    const cwd = yield* makeTmpDir();
+    yield* initRepoWithCommit(cwd);
+    yield* driver.invalidateRefs(cwd);
+    assert.deepEqual(
+      spawned.map((args) => args[0]),
+      ["rev-parse"],
+    );
+
+    // Another repository took the folder's place while the first one's layout was cached.
+    assert.isFalse((yield* driver.listRefs({ cwd })).hasPrimaryRemote);
+    NodeFS.rmSync(`${cwd}/.git`, { recursive: true, force: true, maxRetries: 10 });
+    const moved = yield* makeTmpDir();
+    yield* initRepoWithCommit(moved);
+    yield* git(moved, ["remote", "add", "origin", moved]);
+    NodeFS.writeFileSync(`${cwd}/.git`, `gitdir: ${gitPath(moved)}/.git\n`);
+    yield* driver.invalidateRefs(cwd);
+    assert.isTrue((yield* driver.listRefs({ cwd })).hasPrimaryRemote);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("drops what status keeps for the repository that took a folder's place", () =>
+  Effect.gen(function* () {
+    const { driver } = yield* makeRecordingDriver();
+    const cwd = yield* makeTmpDir();
+    yield* initRepoWithCommit(cwd);
+    const moved = yield* makeTmpDir();
+    yield* initRepoWithCommit(moved);
+    yield* git(moved, ["remote", "add", "origin", moved]);
+    assert.isTrue((yield* driver.statusDetailsLocal(moved)).hasOriginRemote);
+    // The first repository's layout is still cached for the folder.
+    assert.isFalse((yield* driver.statusDetailsLocal(cwd)).hasOriginRemote);
+    NodeFS.rmSync(`${cwd}/.git`, { recursive: true, force: true, maxRetries: 10 });
+    NodeFS.writeFileSync(`${cwd}/.git`, `gitdir: ${gitPath(moved)}/.git\n`);
+    yield* git(moved, ["remote", "remove", "origin"]);
+    yield* driver.createRef({ cwd, refName: "topic" });
+    assert.isFalse((yield* driver.statusDetailsLocal(cwd)).hasOriginRemote);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
 it.effect("superseded ref snapshots of one repository do not evict another's", () =>
@@ -13697,10 +13962,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* git(NodePath.join(cwd, "lib"), ["pull", "--ff-only"]);
           yield* git(cwd, ["add", "lib"]);
           yield* git(cwd, ["config", "diff.ignoreSubmodules", "all"]);
+          yield* git(cwd, ["config", "diff.submodule", "diff"]);
 
           const context = yield* driver.prepareCommitContext(cwd);
           assert.equal(context?.stagedSummary, "M\tlib");
-          assert.include(context?.stagedPatch ?? "", "lib");
+          assert.include(context?.stagedPatch ?? "", `+Subproject commit ${updated}`);
           yield* driver.commit(cwd, "Update lib", "", { stage: {} });
           assert.equal(yield* git(cwd, ["rev-parse", "HEAD:lib"]), updated);
         }),
@@ -17355,6 +17621,46 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             .map((line) => line.split(" ")[0]),
         );
         assert.deepEqual([...ran].sort(), runsConfiguredHooks ? ["edited", "shipped"] : []);
+      }),
+    );
+
+    it.effect("reads the configured hooks before each command that may start one", () =>
+      Effect.gen(function* () {
+        const repo = yield* repoToPush();
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const spawned: Array<ReadonlyArray<string>> = [];
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) => {
+              if (ChildProcess.isStandardCommand(command)) spawned.push(command.args.map(String));
+              return delegate.spawn(command);
+            }),
+          ),
+        );
+        const run = (args: ReadonlyArray<string>, pushes = false) =>
+          Effect.gen(function* () {
+            spawned.length = 0;
+            yield* driver
+              .execute({
+                operation: "GitVcsDriver.test.hooks",
+                cwd: repo.cwd,
+                args,
+                ...(pushes ? { pushes } : {}),
+              })
+              .pipe(Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "none" }));
+            assert.deepEqual(spawned.at(-1), ["-c", "core.hooksPath=/dev/null", ...args]);
+            return spawned.length;
+          });
+        assert.equal(yield* run(["symbolic-ref", "--quiet", "HEAD"]), 1);
+        assert.equal(yield* run(["symbolic-ref", "--quiet", "HEAD"], true), 2);
+        assert.equal(yield* run(["show-ref", "--verify", "--quiet", "refs/heads/topic"]), 2);
+
+        // Added since the last command, which a remembered answer would miss.
+        yield* git(repo.cwd, ["config", "hook.checks.command", `echo ran >> '${repo.ran}'`]);
+        yield* git(repo.cwd, ["config", "hook.checks.event", "reference-transaction"]);
+        assert.equal(yield* run(["update-ref", "refs/heads/other", "HEAD"]), 2);
+        assert.equal(repo.hooksRun(), "");
       }),
     );
 

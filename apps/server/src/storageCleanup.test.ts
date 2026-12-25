@@ -6513,3 +6513,65 @@ it.effect("keeps saved usage data when removing a settled checkout", () =>
     }),
   ),
 );
+
+it.live.each(["dangling", "missing"])(
+  "keeps edits in an ignored nested worktree whose repository was deleted, its .git file %s",
+  (gitfile) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, repo, command, setTaskFolders, setThreads, join } =
+          yield* cleanupFixture();
+        const folder = join(repo, "dist", "api");
+        yield* fs.makeDirectory(folder, { recursive: true });
+        yield* command(folder, ["init", "-b", "main"]);
+        yield* command(folder, ["config", "user.email", "cleanup@example.test"]);
+        yield* command(folder, ["config", "user.name", "Cleanup test"]);
+        yield* fs.writeFileString(`${folder}/tracked.txt`, "original\n");
+        yield* command(folder, ["add", "."]);
+        yield* command(folder, ["commit", "-m", "initial"]);
+        const context = yield* Layer.build(
+          layerTaskFoldersWithGit({
+            workspaceRoot: repo,
+            trackedFolders: [{ name: "api", path: folder, discovered: true }],
+            thread: null,
+          }).pipe(Layer.provide(NodeCrypto.layer)),
+        );
+        const taskFolders = Context.get(context, TaskFolders.TaskFolders);
+        const plan = yield* taskFolders.plan({ projectId: ProjectId.make("project-1") });
+        const { taskFolder } = yield* taskFolders.create({
+          plan: plan!,
+          branch: "task",
+          projectStart: { refName: "main", baseRefName: "main" },
+          startFromOrigin: false,
+          projectCommands: "permitted",
+        });
+        const nested = taskFolder.repositories[0]!.worktreePath;
+        yield* fs.writeFileString(`${nested}/tracked.txt`, "agent edit\n");
+        yield* fs.remove(folder, { recursive: true });
+        if (gitfile === "missing") yield* fs.remove(`${nested}/.git`);
+        yield* taskFolders.restore({
+          taskFolder,
+          branch: "task",
+          projectCommands: "permitted",
+          recreate: () => Effect.die("nothing to recreate"),
+        });
+        setTaskFolders(taskFolders);
+        setThreads([
+          shell({
+            branch: "task",
+            worktreePath: taskFolder.projectPath,
+            status: "completed",
+            createdAt: at(-90 * DAY_MS),
+            latestRunCompletedAt: at(-60 * DAY_MS),
+            updatedAt: at(-60 * DAY_MS),
+          }),
+        ]);
+        const report = yield* service.runNow;
+        expect(yield* fs.readFileString(`${nested}/tracked.txt`)).toBe("agent edit\n");
+        expect(report.entries.map((entry) => [entry.path, entry.outcome])).toEqual([
+          [nested, "kept"],
+          [taskFolder.projectPath, "kept"],
+        ]);
+      }),
+    ),
+);

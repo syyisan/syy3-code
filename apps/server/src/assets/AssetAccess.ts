@@ -361,11 +361,10 @@ const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanonicalWor
     const path = yield* Path.Path;
     // Realpath would already sign in to a share, so links are read first.
     const workspaceRoot = path.resolve(input.workspaceRoot);
-    const trustedRoots = [workspaceRoot, canonicalRoot.value];
-    const linksToShare = yield* leadsToForeignShare({
-      from: workspaceRoot,
+    const linksToShare = yield* workspacePathLeadsToForeignShare({
       target: resolved.value.absolutePath,
-      trustedRoots,
+      workspaceRoot,
+      canonicalRoot: canonicalRoot.value,
     });
     if (linksToShare) return null;
     const canonicalFile = yield* ProjectFaviconResolver.optionOnNotFound(
@@ -378,10 +377,10 @@ const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanonicalWor
 
     if (input.previewBaseRelativePath !== undefined) {
       const previewBase = path.join(canonicalRoot.value, input.previewBaseRelativePath);
-      const baseLinksToShare = yield* leadsToForeignShare({
-        from: canonicalRoot.value,
-        target: previewBase,
-        trustedRoots,
+      const baseLinksToShare = yield* workspacePathLeadsToForeignShare({
+        target: path.join(workspaceRoot, input.previewBaseRelativePath),
+        workspaceRoot,
+        canonicalRoot: canonicalRoot.value,
       });
       if (baseLinksToShare) return null;
       // The opened entry's own folder may be hidden; nothing below it may.
@@ -655,11 +654,14 @@ const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileA
       // A link out of the root gets the single-file grant an absolute path would,
       // unless it leads onto a share.
       const root = path.resolve(input.workspaceRoot);
-      const linksToShare = yield* leadsToForeignShare({
-        from: root,
-        target: resolved.absolutePath,
-        trustedRoots: [root],
-      });
+      const canonicalRoot = yield* canonicalPath(root).pipe(Effect.option);
+      const linksToShare =
+        Option.isNone(canonicalRoot) ||
+        (yield* workspacePathLeadsToForeignShare({
+          target: resolved.absolutePath,
+          workspaceRoot: root,
+          canonicalRoot: canonicalRoot.value,
+        }));
       const linkedFile = linksToShare
         ? null
         : yield* resolveCanonicalFile(resolved.absolutePath).pipe(

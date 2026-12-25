@@ -39,8 +39,10 @@ export class WorktreeRecreateError extends Schema.TaggedError<WorktreeRecreateEr
   },
 ) {
   override get message(): string {
-    const reason = isBranchHeldByWorktreeError(this.cause) ? ` ${this.cause.message}` : "";
-    return `Could not recreate the worktree for branch '${this.branch}' at ${this.worktreePath}.${reason}`;
+    const reason = isBranchHeldByWorktreeError(this.cause)
+      ? this.cause.message
+      : TaskFolders.taskFolderRefusal(this.cause);
+    return `Could not recreate the worktree for branch '${this.branch}' at ${this.worktreePath}.${reason === undefined ? "" : ` ${reason}`}`;
   }
 }
 
@@ -52,9 +54,6 @@ class WorktreeRecreateNoBaseError extends Schema.TaggedError<WorktreeRecreateNoB
     return `Could not recreate branch '${this.branch}' at ${this.worktreePath}: the project workspace has no commit to start it from.`;
   }
 }
-
-// `git worktree remove` skips pnpm junctions on Windows, leaving these behind without a checkout.
-const LEFTOVER_WORKTREE_ENTRIES = new Set(["node_modules", ".next"]);
 
 // A stopped turn can interrupt recovery after `git worktree add` and before the submodules are in.
 // Kept in the worktree's Git admin folder: it outlasts a restart and leaves with the worktree.
@@ -86,7 +85,7 @@ const isLeftoverWorktreeFolder = (
         : fileSystem.readDirectory(worktreePath).pipe(
             Effect.flatMap((entries) =>
               Effect.forEach(entries, (entry) =>
-                LEFTOVER_WORKTREE_ENTRIES.has(entry)
+                TaskFolders.LEFTOVER_WORKTREE_ENTRIES.has(entry)
                   ? fileSystem
                       .stat(path.join(worktreePath, entry))
                       .pipe(Effect.map((info) => info.type === "Directory"))

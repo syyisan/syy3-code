@@ -104,6 +104,7 @@ import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryServic
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionReplay from "./testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import * as PullRequestWatchReactor from "./PullRequestWatchReactor.ts";
 import { PULL_REQUEST_WATCH_WAKE_LIMIT } from "./pullRequestWatch.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -151,6 +152,10 @@ const layerPlatformTest = Layer.mergeAll(
 const layerServerConfig = Layer.merge(
   ServerConfig.layerTest(process.cwd(), { prefix: "t3-orchestration-v2-runtime-layer-" }),
   layerHomeIdentity(),
+);
+
+const makePullRequestWatchReactor = PullRequestWatchReactor.make.pipe(
+  Effect.provide(AgentPullRequestEnds.layer),
 );
 
 const modelSelection = {
@@ -5923,6 +5928,18 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       });
       assert.deepEqual(yield* watchOf, started);
 
+      yield* TestClock.adjust("1 second");
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make("pr-watch-again"),
+        threadId,
+        ...key,
+        watching: true,
+      });
+      const requestedAt = DateTime.formatIso(yield* DateTime.now);
+      assert.deepEqual(yield* watchOf, { ...started, requestedAt });
+
+      // A read from before the repeated request does not drop it.
       const recorded = { ...started, headSha: "abc123", failedChecks: ["lint"], wakes: 1 };
       yield* orchestrator.dispatch({
         type: "thread.pull-request-watch.sync",
@@ -5932,9 +5949,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         startedAt: started.startedAt,
         watch: recorded,
       });
-      assert.deepEqual(yield* watchOf, recorded);
+      assert.deepEqual(yield* watchOf, { ...recorded, requestedAt });
       assert.isTrue((yield* maintenance.rebuild).valid);
-      assert.deepEqual(yield* watchOf, recorded);
+      assert.deepEqual(yield* watchOf, { ...recorded, requestedAt });
 
       yield* orchestrator.dispatch({
         type: "thread.pull-request.watch",
@@ -6403,7 +6420,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                   detail: "host read failed",
                 }),
               });
-        const reactor = yield* PullRequestWatchReactor.make.pipe(
+        const reactor = yield* makePullRequestWatchReactor.pipe(
           Effect.provide(
             Layer.mergeAll(
               NodeServices.layer,
@@ -6546,7 +6563,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         watching: true,
         link: { url: "https://github.com/pingdotgg/t3code/pull/15", source: "agent" },
       });
-      const reactor = yield* PullRequestWatchReactor.make.pipe(
+      const reactor = yield* makePullRequestWatchReactor.pipe(
         Effect.provide(
           Layer.mergeAll(
             NodeServices.layer,
@@ -6650,7 +6667,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       });
 
       let detailReads = 0;
-      const reactor = yield* PullRequestWatchReactor.make.pipe(
+      const reactor = yield* makePullRequestWatchReactor.pipe(
         Effect.provide(
           Layer.mergeAll(
             NodeServices.layer,
@@ -6877,7 +6894,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
                   }),
             },
           }));
-        const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+        const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         yield* reactor.start();
         // The first sweep has read both as open, and has not recorded that yet.
@@ -6979,7 +6996,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         orchestrator.getThreadShell(threadId),
         (thread) => thread?.pullRequests?.[0]?.watch !== undefined,
       );
-      const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+      const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
       yield* reactor.sweep;
       assert.deepEqual(yield* summaries, ["#16: closed, stopped watching"]);
       assert.isFalse(yield* watching);
@@ -7096,7 +7113,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               detail: "host unreadable",
             }),
           });
-        const reactor = yield* PullRequestWatchReactor.make.pipe(
+        const reactor = yield* makePullRequestWatchReactor.pipe(
           Effect.provide(
             Layer.mergeAll(
               NodeServices.layer,
@@ -7173,7 +7190,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         watching: true,
         link: { url: "https://github.com/pingdotgg/t3code/pull/8", source: "agent" },
       });
-      const reactor = yield* PullRequestWatchReactor.make.pipe(
+      const reactor = yield* makePullRequestWatchReactor.pipe(
         Effect.provide(
           Layer.mergeAll(
             NodeServices.layer,
@@ -7338,7 +7355,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           orchestrator.getThreadRecords(threadId, ["messages"]),
           ({ messages }) => messages.map((message) => message.text),
         );
-        const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+        const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
         for (const [index, names] of told.entries()) {
           read = index;
           const before = (yield* texts).length;
@@ -7438,7 +7455,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         ({ messages }) => messages.flatMap((message) => message.notification?.summary ?? []),
       );
 
-      const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+      const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
       yield* reactor.sweep;
       yield* worker.drain();
       assert.deepEqual(yield* summaries, []);
@@ -7451,7 +7468,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       yield* worker.drain();
       assert.deepEqual(yield* summaries, []);
 
-      const restarted = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+      const restarted = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
       yield* restarted.sweep;
       yield* worker.drain();
       assert.deepEqual(yield* summaries, []);
@@ -7563,7 +7580,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           }),
         );
 
-        const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+        const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
         yield* reactor.sweep;
         status = "failure";
         yield* reactor.sweep;
@@ -7702,7 +7719,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           return answers[0];
         });
 
-        const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+        const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
         yield* reactor.sweep;
         assert.deepEqual(yield* summaries, []);
         assert.isTrue(yield* checksPending);
@@ -7842,7 +7859,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       );
 
       const initial = approval ? ["#12: checks await approval"] : [];
-      const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+      const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
       yield* reactor.sweep;
       yield* worker.drain();
       yield* TestClock.adjust("10 minutes");
@@ -7857,7 +7874,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         approval ? [`${runUrl} test`] : ["test"],
       );
       // The fresh reactor reloads the nonempty obligation from the persisted watch.
-      const restarted = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+      const restarted = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
       yield* restarted.sweep;
       yield* worker.drain();
       assert.deepEqual(yield* summaries, initial);
@@ -7997,7 +8014,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         orchestrator.getThreadRecords(threadId, ["messages"]),
         ({ messages }) => messages.flatMap((message) => message.notification?.summary ?? []),
       );
-      const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+      const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
       yield* reactor.sweep;
       const ended = yield* watchOf;
       assert.isUndefined(ended?.watch);
@@ -8109,7 +8126,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             changes: () => Effect.succeed(live ? Stream.never : Stream.empty),
           }),
         );
-        const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+        const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
         const summaries = Effect.map(
           orchestrator.getThreadRecords(threadId, ["messages"]),
           ({ messages }) => messages.flatMap((message) => message.notification?.summary ?? []),
@@ -8205,7 +8222,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             (message) => message.notification !== undefined && message.notification !== null,
           ),
       );
-      const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+      const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
       const anHourOfSweeps = Effect.gen(function* () {
         for (let pass = 0; pass < 6; pass++) {
           yield* reactor.sweep;
@@ -8355,7 +8372,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               (message) => message.notification !== undefined && message.notification !== null,
             ),
         );
-        const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+        const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         yield* reactor.start();
         // The feed starts after the first sweep has read the pull request.
@@ -8528,7 +8545,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               (message) => message.notification !== undefined && message.notification !== null,
             ),
         );
-        const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+        const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         yield* reactor.start();
         // The first sweep listed watches before this one existed, so it cannot be the read below.
@@ -8645,7 +8662,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             (message) => message.notification !== undefined && message.notification !== null,
           ),
       );
-      const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+      const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       const sweep = reactor.sweep.pipe(Effect.andThen(worker.drain()));
       yield* sweep;
@@ -8768,7 +8785,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           ({ messages }) =>
             messages.filter((message) => message.text.includes("No checks have reported")),
         );
-        const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+        const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const sweep = reactor.sweep.pipe(Effect.andThen(worker.drain()));
 
@@ -8881,7 +8898,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               }),
           }),
         );
-        const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+        const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
         const sweep = reactor.sweep.pipe(Effect.andThen(worker.drain()));
 
@@ -9037,7 +9054,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             }),
         }),
       );
-      const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+      const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
       yield* reactor.sweep;
       yield* worker.drain();
       removal = {
@@ -9049,7 +9066,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       yield* worker.drain();
       const persisted = (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch;
       assert.equal(persisted?.mergeQueueRemovalId, "first");
-      const restarted = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+      const restarted = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
       yield* restarted.sweep;
       yield* worker.drain();
       removal = { ...removal, id: "second" };
@@ -9160,7 +9177,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const incomplete = mode !== "single page" && mode !== "paginated" && mode !== "hidden reply";
       let recovering = false;
       let pagesRead = 0;
-      const reactor = yield* PullRequestWatchReactor.make.pipe(
+      const reactor = yield* makePullRequestWatchReactor.pipe(
         Effect.provide(
           Layer.mergeAll(
             NodeServices.layer,
@@ -9567,7 +9584,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const { threadId, key } = yield* createWatchedThread("approval-batches");
       let headSha = "aaaaaaaaaa";
       let checks: PullRequestDetail["checks"] = [];
-      const reactor = yield* PullRequestWatchReactor.make.pipe(
+      const reactor = yield* makePullRequestWatchReactor.pipe(
         Effect.provide(
           Layer.mergeAll(
             NodeServices.layer,
@@ -9878,7 +9895,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             }),
         }),
       );
-      const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(host));
+      const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
       yield* reactor.sweep;
       assert.equal(yield* readHead(21), "abc1234def");
       assert.equal(yield* readHead(22), "abc1234def");
@@ -15662,6 +15679,171 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent threads", (it) => 
     }),
   );
 
+  it.effect("a step answers with its own turn when a steer to it went unread", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const agents = yield* WorkflowAgents;
+      const now = yield* DateTime.now;
+      const projectId = ProjectId.make("workflow-unread-steer");
+      const threadId = ThreadId.make("workflow-unread-steer");
+      const steerId = MessageId.make("workflow-unread-steer:steer");
+      yield* projects.create({
+        commandId: CommandId.make(`${threadId}:project`),
+        projectId,
+        title: "Workflow unread steer",
+        workspaceRoot: "/tmp/workflow-unread-steer",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:thread`),
+        threadId,
+        projectId,
+        title: "Workflow unread steer",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const turn = yield* agents.start({
+        key: "workflow-unread-steer/step/0",
+        origin: { runId: "workflow-unread-steer", workflow: "triage", step: "step" },
+        title: "Step",
+        prompt: "Do the step.",
+        outputSchema: undefined,
+        model: undefined,
+        project: undefined,
+        environment: undefined,
+        thread: threadId,
+      });
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (row) => row.id === turn.turnId,
+      )!;
+      const end = (ended: typeof run, text: string, steer: boolean) => {
+        const event = { threadId, runId: ended.id, occurredAt: now };
+        const item = {
+          threadId,
+          runId: ended.id,
+          nodeId: ended.rootNodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          title: null,
+          startedAt: now,
+          updatedAt: now,
+        };
+        const message = {
+          threadId,
+          runId: ended.id,
+          nodeId: null,
+          attachments: [],
+          streaming: false,
+          createdAt: now,
+          updatedAt: now,
+        };
+        const answerId = MessageId.make(`${ended.id}:answer`);
+        return eventSink.write({
+          events: [
+            ...(steer
+              ? [
+                  {
+                    ...event,
+                    id: EventId.make(`${ended.id}:steer`),
+                    type: "message.updated" as const,
+                    payload: {
+                      ...message,
+                      id: steerId,
+                      role: "user" as const,
+                      text: "Also check the tests.",
+                      createdBy: "user" as const,
+                      creationSource: "web" as const,
+                    },
+                  },
+                  {
+                    ...event,
+                    id: EventId.make(`${ended.id}:steer-item`),
+                    type: "turn-item.updated" as const,
+                    payload: {
+                      ...item,
+                      id: IdAllocator.derive.userTurnItem({ messageId: steerId }),
+                      ordinal: 10,
+                      status: "pending" as const,
+                      completedAt: null,
+                      type: "user_message" as const,
+                      createdBy: "user" as const,
+                      creationSource: "web" as const,
+                      messageId: steerId,
+                      inputIntent: "steer" as const,
+                      text: "Also check the tests.",
+                      attachments: [],
+                    },
+                  },
+                ]
+              : []),
+            {
+              ...event,
+              id: EventId.make(`${ended.id}:answer`),
+              type: "message.updated",
+              payload: {
+                ...message,
+                id: answerId,
+                role: "assistant",
+                text,
+                createdBy: "agent",
+                creationSource: "server",
+              },
+            },
+            {
+              ...event,
+              id: EventId.make(`${ended.id}:answer-item`),
+              type: "turn-item.updated",
+              payload: {
+                ...item,
+                id: TurnItemId.make(`${ended.id}:answer-item`),
+                ordinal: 11,
+                status: "completed",
+                completedAt: now,
+                type: "assistant_message",
+                messageId: answerId,
+                text,
+                streaming: false,
+              },
+            },
+            {
+              ...event,
+              id: EventId.make(`${ended.id}:ended`),
+              type: "run.updated",
+              payload: { ...ended, status: "completed", startedAt: now, completedAt: now },
+            },
+          ],
+        });
+      };
+      const afterSequence = yield* eventSink.latestSequence();
+      yield* end(run, "THE STEP'S ANSWER", true);
+      yield* eventSink.stream({ threadId, afterSequence, eventType: "run.created" }).pipe(
+        Stream.filter(
+          ({ event }) => event.type === "run.created" && event.payload.userMessageId === steerId,
+        ),
+        Stream.runHead,
+      );
+      const first = yield* agents.result(turn);
+      assert.equal(first.ending, "completed");
+      assert.equal(first.reply, "THE STEP'S ANSWER");
+
+      const steerRun = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (row) => row.userMessageId === steerId,
+      )!;
+      yield* end(steerRun, "THE STEER'S ANSWER", false);
+      // A restarted workflow asks again for the same turn.
+      assert.deepEqual(yield* agents.result(turn), first);
+    }).pipe(Effect.provide(layerWorkflowAgentThreads)),
+  );
+
   it.effect("a stop finds a turn its thread does not have already over", () =>
     Effect.gen(function* () {
       const projects = yield* ProjectService.ProjectService;
@@ -16256,7 +16438,7 @@ it.layer(Layer.fresh(layerTest))("pull request watch over hours", (it) => {
       let probes = 0;
       let details = 0;
       let unreadable = false;
-      const reactor = yield* PullRequestWatchReactor.make.pipe(
+      const reactor = yield* makePullRequestWatchReactor.pipe(
         Effect.provide(
           Layer.mergeAll(
             NodeServices.layer,

@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { EventId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EventId, ProjectId, type ProjectTrackedFolder, ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -58,6 +58,7 @@ const layerTest = layerRestore.pipe(
 
 const registerProject = Effect.fn("WorktreeRecovery.registerProject")(function* (
   workspaceRoot: string,
+  trackedFolders: ReadonlyArray<ProjectTrackedFolder> = [],
 ) {
   const projectId = ProjectId.make(workspaceRoot);
   const projects = yield* ProjectStore.ProjectStoreV2;
@@ -79,6 +80,7 @@ const registerProject = Effect.fn("WorktreeRecovery.registerProject")(function* 
       workspaceRoot,
       defaultModelSelection: null,
       scripts: [],
+      trackedFolders,
       createdAt: at,
       updatedAt: at,
     },
@@ -465,6 +467,31 @@ it.effect("leaves setup alone when only a plain task folder's repository is recr
     yield* restore.restore(thread);
     assert.isTrue(yield* fs.exists(path.join(api, ".git")));
     assert.isUndefined(yield* restore.pendingSetup(thread));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("says what stands in a repository's place when it refuses to restore over it", () =>
+  Effect.gen(function* () {
+    const { fs, path, baseDir, git, workspaceRoot, worktreePath, restore, thread } = yield* fixture;
+    const api = path.join(worktreePath, "api");
+    yield* fs.makeDirectory(api, { recursive: true });
+    yield* git(api, ["init", "-b", "main"]);
+    // Tracked by hand: the thread would resume without a found repository replaced by a clone.
+    yield* registerProject(workspaceRoot, [{ path: workspaceRoot, name: "api" }]);
+    yield* (yield* TaskFolderStore.TaskFolderStore).put({
+      root: worktreePath,
+      projectId: thread.projectId,
+      projectRoot: baseDir,
+      anchor: baseDir,
+      projectPath: worktreePath,
+      projectIsWorktree: false,
+      repositories: [{ repositoryPath: workspaceRoot, worktreePath: api, name: "api" }],
+    });
+    const refused = yield* restore.restore(thread).pipe(Effect.flip);
+    assert.equal(
+      refused.message,
+      `Could not recreate the worktree for branch 'feature/restore' at ${worktreePath}. ${api} holds a checkout that is not a worktree of ${workspaceRoot}. Move it away to restore the thread's worktree.`,
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

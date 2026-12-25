@@ -1313,7 +1313,7 @@ describe("source control tools", () => {
         ...reviewThread(id, false),
         comments: [comment("x".repeat(20_000))],
       });
-      const listed: Array<PullRequestListInput> = [];
+      const listed: Array<PullRequestListInput & { readonly brief?: boolean }> = [];
       let firstResolved = false;
       const harness = yield* makeHarness({
         thread: branchThread,
@@ -1376,6 +1376,7 @@ describe("source control tools", () => {
         undefined,
         { "t3tools/t3code": "page-2" },
       ]);
+      expect(listed).toMatchObject([{ brief: true }, { brief: true }]);
       const invalid = yield* harness
         .call("pull_request_read", { cursor: "not-a-cursor" })
         .pipe(Effect.flip);
@@ -2620,20 +2621,22 @@ describe("source control tools", () => {
 
   it.effect("replies to and resolves a review thread, and refuses resolving without one", () =>
     Effect.gen(function* () {
-      const calls: Array<string> = [];
+      const calls: Array<object> = [];
       const harness = yield* makeHarness({
         thread: branchThread,
         pullRequests: {
-          replyToThread: (input) => Effect.sync(() => calls.push(`reply ${input.threadId}`)),
-          setThreadResolution: (input) =>
-            input.threadId === "locked-thread"
-              ? Effect.fail(
-                  new PullRequestOperationError({
-                    operation: "setThreadResolution",
-                    detail: "Locked.",
-                  }),
-                )
-              : Effect.sync(() => void calls.push(`resolve ${input.threadId} ${input.resolved}`)),
+          respondToThread: ({ threadId, body, resolved }) =>
+            Effect.sync(() => {
+              calls.push({ threadId, body, resolved });
+              return threadId === "locked-thread"
+                ? {
+                    resolutionError: new PullRequestOperationError({
+                      operation: "setThreadResolution",
+                      detail: "Locked.",
+                    }),
+                  }
+                : {};
+            }),
         },
       });
       const result = yield* harness.call("pull_request_respond", {
@@ -2642,7 +2645,7 @@ describe("source control tools", () => {
         resolved: true,
       });
       expect(result).toMatchObject({ replied: true, resolved: true });
-      expect(calls).toEqual(["reply open-thread", "resolve open-thread true"]);
+      expect(calls).toEqual([{ threadId: "open-thread", body: "Fixed.", resolved: true }]);
       const partial = yield* harness
         .call("pull_request_respond", {
           reviewThreadId: "locked-thread",

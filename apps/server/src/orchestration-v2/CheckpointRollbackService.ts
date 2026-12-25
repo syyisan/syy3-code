@@ -41,6 +41,7 @@ import {
   CheckpointReplacedError,
   CheckpointRestoreError,
   CheckpointServiceV2,
+  isOrphanedCheckout,
 } from "./CheckpointService.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -116,8 +117,8 @@ const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingErro
 
 /**
  * The message clients see when a rollback fails. Only a held Git index lock, a worktree folder in
- * use, a branch another worktree holds and a snapshot another home replaced get their own
- * explanation; other reasons carry internal ids or raw Git output, so they fall back to the
+ * use, a branch another worktree holds, a snapshot another home replaced and a folder in a
+ * worktree's place get their own explanation; other reasons carry internal ids or raw Git output, so they fall back to the
  * generic message.
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
@@ -131,6 +132,8 @@ function rollbackFailureReason(error: CheckpointRollbackExecutionError): string 
   if (error.reason === "workspace-in-use") return error.message;
   if (isRuntimePolicyAboveCeilingError(error.cause)) return error.cause.message;
   if (isBranchHeldByWorktreeError(error.cause)) return error.cause.message;
+  const refusal = TaskFolders.taskFolderRefusal(error.cause);
+  if (refusal !== undefined) return refusal;
   const restoreCause = isCheckpointRestoreError(error.cause) ? error.cause.cause : undefined;
   if (isCheckpointReplacedError(restoreCause)) return restoreCause.message;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL
@@ -698,28 +701,39 @@ export const layer: Layer.Layer<
         });
       }
       const repositories = readable;
+      const orphaned = new Set(
+        yield* Effect.filter(repositories, (repository) =>
+          isOrphanedCheckout(repository).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          ),
+        ),
+      );
       const recorded =
         repositories.length === 0
           ? []
           : (yield* projections.getCheckpointContext(input.threadId)).checkpoints;
       const repositoryTargets = repositories.flatMap((repository) => {
+        if (orphaned.has(repository)) return [];
         const target = repositoryRewindCheckpoint(
           recorded.filter((candidate) => candidate.scopeId === repository.id),
           targetOrdinal,
         );
         return target === null ? [] : [{ scope: repository, checkpoint: target }];
       });
-      // Changed by a discarded run, with no snapshot of how it was before: left as it is.
+      // Changed by a discarded run, with no snapshot of how it was before: left as it is. What a
+      // run changed in an orphaned one is unknown.
       const unrestorable = repositories.filter(
         (repository) =>
-          !repositoryTargets.some((target) => target.scope.id === repository.id) &&
-          recorded.some(
-            (candidate) =>
-              candidate.scopeId === repository.id &&
-              candidate.ordinalWithinScope > targetOrdinal &&
-              candidate.status !== "stale" &&
-              (candidate.status === "ready" || candidate.runId !== null),
-          ),
+          orphaned.has(repository) ||
+          (!repositoryTargets.some((target) => target.scope.id === repository.id) &&
+            recorded.some(
+              (candidate) =>
+                candidate.scopeId === repository.id &&
+                candidate.ordinalWithinScope > targetOrdinal &&
+                candidate.status !== "stale" &&
+                (candidate.status === "ready" || candidate.runId !== null),
+            )),
       );
       if (unrestorable.length > 0) {
         yield* Effect.logWarning("Edit from here cannot restore repositories without a snapshot", {
