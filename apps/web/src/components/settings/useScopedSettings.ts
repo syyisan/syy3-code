@@ -11,7 +11,9 @@ import { msg } from "gt-react";
 import {
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
+  type ProjectId,
   type ProjectScopedServerSettingKey,
+  type ProviderInstanceId,
   type ServerSettings,
   type UnifiedSettings,
 } from "@t3tools/contracts";
@@ -19,7 +21,7 @@ import {
 import { persistClientSettingsPatch, useMergedSettings } from "../../hooks/useSettings";
 import { m } from "../../i18n/messages";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { readEnvironment } from "../../state/environments";
+import { readEnvironment, useEnvironments } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { toastManager } from "../ui/toast";
@@ -28,6 +30,7 @@ import {
   createScopedSettingsWriter,
   pendingScopedWritesAtom,
   planProjectOverridesClear,
+  planProjectProviderInstanceOverride,
   planScopedSettingsClear,
   planScopedSettingsPatch,
   scopedSettingsAreMixed,
@@ -183,6 +186,21 @@ export function useClearProjectOverrides() {
     if (context === null) return;
     run(context.environments, (current) =>
       planProjectOverridesClear(current, entries, keys, field),
+    );
+  };
+}
+
+export function useUpdateProjectProviderOverride(environmentId: EnvironmentId) {
+  const { environments } = useEnvironments();
+  const run = useRunScopedPlan();
+  return (
+    projectIds: readonly ProjectId[],
+    instanceId: ProviderInstanceId,
+    value: boolean | undefined,
+  ) => {
+    if (projectIds.length === 0) return;
+    run(environments, (current) =>
+      planProjectProviderInstanceOverride(current, environmentId, projectIds, instanceId, value),
     );
   };
 }

@@ -12,6 +12,7 @@ import {
   type ProjectId,
   type ProjectScopedServerSettingKey,
   type ProjectSettingsOverrides,
+  type ProviderInstanceId,
   ServerSettings,
   type T3ProjectFile,
   type ServerSettingsPatch,
@@ -34,6 +35,7 @@ import { msg } from "gt-react";
 import { m } from "../../i18n/messages";
 import { resolveVersionMismatch } from "../../versionSkew";
 
+import { buildProviderInstanceOverridePatch } from "./ProviderSettingsPanel.logic";
 import type { ResolvedSettingsScope } from "./settingsScope";
 import { APP_BASE_NAME } from "~/branding";
 
@@ -583,6 +585,44 @@ export function planProjectOverridesClear(
   };
 }
 
+export function planProjectProviderInstanceOverride(
+  environments: readonly ScopedSettingsEnvironment[],
+  environmentId: EnvironmentId,
+  projectIds: readonly ProjectId[],
+  instanceId: ProviderInstanceId,
+  value: boolean | undefined,
+) {
+  const environment = environments.find((candidate) => candidate.environmentId === environmentId);
+  const previous =
+    environment?.connection.phase === "connected" ? environment.serverConfig?.settings : undefined;
+  const serverWrites: ScopedServerWrite[] =
+    previous === undefined || projectIds.length === 0
+      ? []
+      : [
+          {
+            environmentId: environment!.environmentId,
+            label: environment!.label,
+            serverVersion: environment!.serverConfig?.environment?.serverVersion,
+            previous,
+            patch: {
+              projectSettingsOverrides: buildProviderInstanceOverridePatch(
+                previous,
+                projectIds,
+                instanceId,
+                value,
+              ),
+            },
+          },
+        ];
+  return {
+    clientPatch: {} as ClientSettingsPatch,
+    hasClientWrite: false,
+    serverWrites,
+    unavailableReason:
+      serverWrites.length > 0 ? null : m(msg("Connect an environment to save this setting.")),
+  };
+}
+
 function writeWasDropped(value: unknown, before: unknown, saved: unknown): boolean {
   if (value === null) return before != null && Equal.equals(saved, before);
   if (isPlainObject(value) && !Array.isArray(before) && !Array.isArray(saved)) {
@@ -627,13 +667,27 @@ function redactedMcpServers(servers: NonNullable<ServerSettingsPatch["mcpServers
   );
 }
 
+const SECRET_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022";
+
+/** Webhook URL as the response shows it: replacing a saved secret stays redacted. */
+function redactedWebhookNotifications(
+  webhookNotifications: NonNullable<ServerSettingsPatch["webhookNotifications"]>,
+) {
+  const { url } = webhookNotifications;
+  if (typeof url !== "string" || url.length === 0) return webhookNotifications;
+  return { ...webhookNotifications, url: SECRET_REDACTED };
+}
+
 /** Older servers silently drop unknown keys; report them so rows cannot stay mixed forever. */
 function droppedSettingKeys(write: ScopedServerWrite, saved: ServerSettings | undefined) {
   if (saved === undefined) return [];
-  const { mcpServers } = write.patch;
+  const { mcpServers, webhookNotifications } = write.patch;
   const patch = {
     ...write.patch,
     ...(mcpServers === undefined ? {} : { mcpServers: redactedMcpServers(mcpServers) }),
+    ...(webhookNotifications === undefined
+      ? {}
+      : { webhookNotifications: redactedWebhookNotifications(webhookNotifications) }),
   };
   return Object.entries(patch).flatMap(([key, value]) => {
     if (key === "backgroundActivity" && write.patch.backgroundActivity !== undefined) {

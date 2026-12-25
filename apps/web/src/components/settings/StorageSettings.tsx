@@ -61,6 +61,8 @@ export function WorktreesDirectoryRow() {
   const mixed = useScopedSettingsMixed(["worktreesDirectory"]);
   const edited = useRef(false);
   const draft = useRef("");
+  // A failed save leaves the setting as it was, so only this brings the field back to it.
+  const [failedSaves, setFailedSaves] = useState(0);
   if (
     connectedEnvironments.some(
       (environment) =>
@@ -88,7 +90,7 @@ export function WorktreesDirectoryRow() {
       }
       control={
         <Input
-          key={`${scopeKey}:${mixed}:${settings.worktreesDirectory}`}
+          key={`${scopeKey}:${mixed}:${settings.worktreesDirectory}:${failedSaves}`}
           aria-label={gt("Worktree location")}
           autoCapitalize="none"
           spellCheck={false}
@@ -105,7 +107,14 @@ export function WorktreesDirectoryRow() {
           onBlur={(event) => {
             const value = event.target.value.trim();
             if (edited.current && (mixed || value !== settings.worktreesDirectory))
-              updateSettings({ worktreesDirectory: value });
+              updateSettings(
+                { worktreesDirectory: value },
+                {
+                  onFailed: () => {
+                    if (!edited.current) setFailedSaves((count) => count + 1);
+                  },
+                },
+              );
             edited.current = false;
           }}
         />
@@ -161,7 +170,7 @@ function RetentionControl({
     setHeld(false);
     if (days === pending?.days) return;
     if (value !== null) {
-      onChange(days, () => {});
+      onChange(days, () => setDraft((current) => (current === days ? value : current)));
       return;
     }
     const submission = { days };

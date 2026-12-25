@@ -355,6 +355,61 @@ describe("scoped settings writes", () => {
     ]);
   });
 
+  it("treats a redacted webhook URL replacement as saved while still reporting dropped saves", async () => {
+    const redacted = "\u2022\u2022\u2022\u2022\u2022\u2022";
+    const save = (previousUrl: string, nextUrl: string, savedUrl: string) =>
+      persistScopedSettingsPatch(
+        {
+          clientPatch: {},
+          hasClientWrite: false,
+          serverWrites: [
+            {
+              environmentId: server.environmentId,
+              label: server.label,
+              previous: {
+                ...DEFAULT_SERVER_SETTINGS,
+                webhookNotifications: {
+                  ...DEFAULT_SERVER_SETTINGS.webhookNotifications,
+                  url: previousUrl,
+                },
+              },
+              patch: { webhookNotifications: { url: nextUrl } },
+            },
+          ],
+          unavailableReason: null,
+        },
+        async () => ({
+          _tag: "Success" as const,
+          value: {
+            ...DEFAULT_SERVER_SETTINGS,
+            webhookNotifications: {
+              ...DEFAULT_SERVER_SETTINGS.webhookNotifications,
+              url: savedUrl,
+            },
+          },
+        }),
+        vi.fn(),
+      );
+
+    expect(
+      (await save(redacted, "https://hooks.example.test/next", redacted)).failedEnvironments,
+    ).toEqual([]);
+    expect(
+      (await save("", "https://hooks.example.test/first", redacted)).failedEnvironments,
+    ).toEqual([]);
+    expect((await save(redacted, "", "")).failedEnvironments).toEqual([]);
+    expect((await save("", "https://hooks.example.test/first", "")).failedEnvironments).toEqual([
+      expect.objectContaining({
+        message: `This environment does not support this setting. Update ${APP_BASE_NAME} on it.`,
+      }),
+    ]);
+    expect((await save(redacted, "", redacted)).failedEnvironments).toEqual([
+      expect.objectContaining({
+        message: `This environment does not support this setting. Update ${APP_BASE_NAME} on it.`,
+      }),
+    ]);
+  });
+
   describe("an environment that saves but drops keys it does not know", () => {
     const upgradedLaptop = (saved: Partial<ServerSettings>) =>
       vi.fn(async ({ environmentId }: { environmentId: EnvironmentId }) => ({

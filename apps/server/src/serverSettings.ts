@@ -547,13 +547,12 @@ export const readServerSettingsFileReport = Effect.gen(function* () {
   const { settings: managed } = yield* ManagedPolicy.ManagedPolicy;
   const raw = yield* fs.readFileString(settingsPath).pipe(Effect.option);
   if (Option.isNone(raw)) return Option.none<ServerSettingsFileReport>();
-  const { failure, skippedProviderInstances } = decodeSettingsFile(raw.value, managed);
+  const { failure, problems, skippedProviderInstances } = decodeSettingsFile(raw.value, managed);
   if (failure !== undefined) {
-    const squashed = Cause.squash(failure);
     return Option.some<ServerSettingsFileReport>({
       _tag: "Rejected",
       settingsPath,
-      reason: squashed instanceof Error ? squashed.message : String(squashed),
+      reason: problems.join("\n") || "The file could not be read as settings.",
     });
   }
   if (skippedProviderInstances.ids.length > 0) {

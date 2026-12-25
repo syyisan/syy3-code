@@ -2,12 +2,15 @@ import { RegistryContext } from "@effect/atom-react";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   EnvironmentId,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderAuthState,
   type ServerProvider,
+  type ServerSettings,
   type UnifiedSettings,
 } from "@t3tools/contracts";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import { AsyncResult, type Atom } from "effect/reactivity";
@@ -21,6 +24,8 @@ import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useS
 
 const state = vi.hoisted(() => ({
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
+  config: null as unknown as Atom.Writable<unknown>,
+  settingsAtom: null as unknown as Atom.Writable<ServerSettings | null>,
   providerAuthQuery: null as unknown,
   providerAuth: null as ProviderAuthState | null,
   settings: null as unknown as UnifiedSettings,
@@ -34,6 +39,7 @@ const state = vi.hoisted(() => ({
   updateProvider: vi.fn(),
   uninstall: vi.fn(),
   acceptUrlAuth: vi.fn(),
+  persistServerSettings: vi.fn(),
   updateSettings: vi.fn(),
   updateModelPreferences: vi.fn(),
   toggleFavorite: vi.fn(),
@@ -46,7 +52,10 @@ vi.mock(import("../../state/server"), async (original) => {
   const { Atom } = await import("effect/reactivity");
   const providers = Atom.make<ReadonlyArray<ServerProvider>>([]).pipe(Atom.keepAlive);
   state.providers = providers;
-  const config = Atom.make(null);
+  const config = Atom.make<unknown>(null).pipe(Atom.keepAlive);
+  state.config = config;
+  const settingsAtom = Atom.make<ServerSettings | null>(null).pipe(Atom.keepAlive);
+  state.settingsAtom = settingsAtom;
   const providerAuth = Atom.make(null);
   state.providerAuthQuery = providerAuth;
   const commandLabels = {
@@ -54,6 +63,7 @@ vi.mock(import("../../state/server"), async (original) => {
     updateProvider: "update",
     uninstallAcpRegistryManagedBinary: "uninstall",
     acceptAcpRegistryUrlAuth: "accept-url-auth",
+    updateSettings: "update-settings",
   } as const;
   const labelled = Object.fromEntries(
     Object.entries(commandLabels).map(([key, label]) => [
@@ -68,9 +78,27 @@ vi.mock(import("../../state/server"), async (original) => {
       ...actual.serverEnvironment,
       ...labelled,
       configValueAtom: (() => config) as never,
+      settingsValueAtom: (() => settingsAtom) as never,
       providerAuthState: (() => providerAuth) as never,
       providersValueAtom: (() => providers) as never,
     } as never,
+  };
+});
+vi.mock(import("../../state/environments"), async (original) => {
+  const buildEnvironment = () => ({
+    environmentId: EnvironmentId.make("remote-device"),
+    label: "Remote device",
+    connection: { phase: "connected" as const },
+    serverConfig: {
+      settings: state.settings,
+      environment: { capabilities: { projectProviderInstanceOverrides: true } },
+    },
+  });
+  return {
+    ...(await original()),
+    useEnvironments: (() => ({ environments: [buildEnvironment()], isReady: true })) as never,
+    readEnvironment: ((id: string) =>
+      id === "remote-device" ? buildEnvironment() : null) as never,
   };
 });
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
@@ -81,6 +109,7 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
       update: state.updateProvider,
       uninstall: state.uninstall,
       "accept-url-auth": state.acceptUrlAuth,
+      "update-settings": state.persistServerSettings,
     })[command.label ?? ""] ?? vi.fn()) as never,
 }));
 vi.mock(import("~/localApi"), async (original) => {
@@ -175,6 +204,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { providerClients } from "./providerDriverMeta";
 import { ProviderSettingsForm } from "./ProviderSettingsForm";
 import { EnvironmentProviderSettings } from "./ProviderSettingsPanel";
+import { pendingScopedWritesAtom } from "./scopedSettings";
 
 const environmentId = EnvironmentId.make("remote-device");
 const codexId = ProviderInstanceId.make("codex");
@@ -211,6 +241,7 @@ const setProviders = (providers: ReadonlyArray<ServerProvider>) =>
 function panel(options?: {
   readonly readOnly?: boolean;
   readonly targetInstanceId?: ProviderInstanceId;
+  readonly projectIds?: readonly ProjectId[];
 }) {
   return (
     <RegistryContext.Provider value={appAtomRegistry}>
@@ -222,6 +253,7 @@ function panel(options?: {
           {...(options?.targetInstanceId === undefined
             ? {}
             : { targetInstanceId: options.targetInstanceId })}
+          {...(options?.projectIds === undefined ? {} : { projectIds: options.projectIds })}
         />
       </div>
     </RegistryContext.Provider>
@@ -233,6 +265,11 @@ function panel(options?: {
 async function setup() {
   await page.viewport(1280, 900);
   state.settings = DEFAULT_UNIFIED_SETTINGS;
+  await act(async () => {
+    appAtomRegistry.set(state.config, null);
+    appAtomRegistry.set(state.settingsAtom, DEFAULT_UNIFIED_SETTINGS);
+    appAtomRegistry.set(pendingScopedWritesAtom, []);
+  });
   state.canManageProviders = true;
   state.canWriteSettings = true;
   state.searchTargetId = null;
@@ -240,6 +277,7 @@ async function setup() {
   state.readEnvironmentIds = [];
   state.updateEnvironmentIds = [];
   state.mutationEnvironmentIds = [];
+  state.persistServerSettings.mockReset();
   state.updateSettings.mockReset();
   state.updateModelPreferences.mockReset();
   state.toggleFavorite.mockReset();
@@ -654,6 +692,86 @@ describe("EnvironmentProviderSettings instance removal", () => {
     await userEvent.click(page.getByRole("switch", { name: "Automatically update provider CLIs" }));
 
     expect(state.updateSettings).toHaveBeenCalledWith({ autoUpdateProviders: true });
+  });
+
+  it("serializes and replans back-to-back project provider overrides without dropping earlier toggles", async () => {
+    await setup();
+    const projectId = ProjectId.make("project-1");
+    const claudeId = ProviderInstanceId.make("claudeAgent");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      projectSettingsOverrides: {
+        [projectId]: { defaultAutoPull: true },
+      },
+    };
+    await act(async () => {
+      appAtomRegistry.set(state.config, {
+        settings: state.settings,
+        environment: { capabilities: { projectProviderInstanceOverrides: true } },
+      });
+      appAtomRegistry.set(state.settingsAtom, state.settings);
+    });
+    await setProviders([
+      provider(),
+      {
+        ...provider(),
+        instanceId: claudeId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+      },
+    ]);
+
+    let resolveFirst!: (value: unknown) => void;
+    const firstWriteStarted = new Promise<void>((resolve) => {
+      state.persistServerSettings.mockImplementationOnce(
+        (request: { input: { patch: Record<string, unknown> } }) => {
+          resolve();
+          return new Promise((done) => {
+            resolveFirst = (nextSettings: unknown) => done(AsyncResult.success(nextSettings));
+            void request;
+          });
+        },
+      );
+    });
+    state.persistServerSettings.mockImplementationOnce(
+      async (request: { input: { patch: Record<string, unknown> } }) =>
+        AsyncResult.success(applyServerSettingsPatch(state.settings, request.input.patch as never)),
+    );
+
+    await using _screen = await render(panel({ projectIds: [projectId] }));
+    await userEvent.click(page.getByRole("switch", { name: "Enable Codex" }));
+    await userEvent.click(page.getByRole("switch", { name: "Enable Claude" }));
+
+    expect(state.updateSettings).not.toHaveBeenCalled();
+    await firstWriteStarted;
+    expect(state.persistServerSettings).toHaveBeenCalledTimes(1);
+
+    const firstPatch = state.persistServerSettings.mock.calls[0]?.[0]?.input?.patch;
+    expect(firstPatch).toEqual({
+      projectSettingsOverrides: {
+        [projectId]: {
+          defaultAutoPull: true,
+          providerInstances: {
+            [codexId]: { enabled: false },
+          },
+        },
+      },
+    });
+
+    const afterFirst = applyServerSettingsPatch(state.settings, firstPatch);
+    resolveFirst(afterFirst);
+
+    await vi.waitFor(() => expect(state.persistServerSettings).toHaveBeenCalledTimes(2));
+    expect(state.persistServerSettings.mock.calls[1]?.[0]?.input?.patch).toEqual({
+      projectSettingsOverrides: {
+        [projectId]: {
+          defaultAutoPull: true,
+          providerInstances: {
+            [codexId]: { enabled: false },
+            [claudeId]: { enabled: false },
+          },
+        },
+      },
+    });
   });
 });
 

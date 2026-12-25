@@ -111,7 +111,7 @@ function nextCandidate(presets: ReadonlyArray<SnoozePresetSetting>): SnoozePrese
 }
 
 // Row order is only display order, so it does not make a list differ from the defaults.
-export function sameSnoozePresets(
+function sameSnoozePresets(
   left: ReadonlyArray<SnoozePresetSetting>,
   right: ReadonlyArray<SnoozePresetSetting>,
 ) {
