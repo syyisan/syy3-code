@@ -3135,10 +3135,27 @@ it.effect.each([
     later: [{ status: "rolled_back" }, { status: "completed" }],
     native: false,
   },
+  // `/logout` and an applied `/compact` complete without a provider turn.
+  { name: "the newest run without a provider turn", later: [], turnless: true, native: true },
+  {
+    name: "a run without a provider turn whose thread moved on after the send",
+    later: [{ status: "completed", afterSend: true }],
+    turnless: true,
+    native: false,
+  },
+  {
+    name: "a run without a provider turn before a later one, on an agent with turn-level forks",
+    later: [{ status: "completed" }],
+    turnless: true,
+    forksFromTurn: true,
+    native: false,
+  },
 ] satisfies ReadonlyArray<{
   name: string;
   later: ReadonlyArray<{ status: "completed" | "rolled_back"; afterSend?: boolean }>;
   canRollback?: boolean;
+  turnless?: boolean;
+  forksFromTurn?: boolean;
   native: boolean;
 }>)("a fork of $name carries the source history once, without gaps or later turns", (scenario) => {
   const driver = ProviderDriverKind.make("antigravity");
@@ -3149,13 +3166,13 @@ it.effect.each([
   const providerThreadId = ProviderThreadId.make("fork-history-provider-thread");
   const sessionId = ProviderSessionId.make("fork-history-session");
   const canRollback = "canRollback" in scenario ? scenario.canRollback : true;
-  // An ACP agent that forks only its session head.
+  // By default, an ACP agent that forks only its session head.
   const capabilities = {
     ...ClaudeProviderCapabilitiesV2,
     threads: {
       ...ClaudeProviderCapabilitiesV2.threads,
       canForkThread: true,
-      canForkFromTurn: false,
+      canForkFromTurn: "forksFromTurn" in scenario,
     },
     checkpointing: {
       ...ClaudeProviderCapabilitiesV2.checkpointing,
@@ -3212,8 +3229,9 @@ it.effect.each([
             targetThreadId: forkThreadId,
           }) => {
             const target = sourceProviderTurns.find((turn) => turn.id === providerTurnId);
+            // Without a turn, every adapter forks the head.
             if (
-              target === undefined ||
+              target !== undefined &&
               sourceProviderTurns.some((turn) => turn.ordinal > target.ordinal)
             )
               return Effect.fail(
@@ -3246,6 +3264,7 @@ it.effect.each([
       const rootNodeId = NodeId.make(`fork-history-root-${ordinal}`);
       const messageId = MessageId.make(`fork-history-message-${ordinal}`);
       const itemId = TurnItemId.make(`fork-history-item-${ordinal}`);
+      const turnless = ordinal === 2 && "turnless" in scenario;
       const event = (kind: string) => ({
         id: EventId.make(`fork-history-${kind}-${ordinal}`),
         threadId: sourceThreadId,
@@ -3289,28 +3308,32 @@ it.effect.each([
               rootNodeId,
               providerInstanceId: instanceId,
               providerThreadId,
-              providerTurnId: turnId,
+              providerTurnId: turnless ? null : turnId,
               reason: "initial",
               status: "completed",
               startedAt: now,
               completedAt: now,
             },
           },
-          {
-            ...event("turn"),
-            type: "provider-turn.updated",
-            payload: {
-              id: turnId,
-              providerThreadId,
-              nodeId: rootNodeId,
-              runAttemptId: attemptId,
-              nativeTurnRef: null,
-              ordinal,
-              status: "completed",
-              startedAt: now,
-              completedAt: now,
-            },
-          },
+          ...(turnless
+            ? []
+            : [
+                {
+                  ...event("turn"),
+                  type: "provider-turn.updated" as const,
+                  payload: {
+                    id: turnId,
+                    providerThreadId,
+                    nodeId: rootNodeId,
+                    runAttemptId: attemptId,
+                    nativeTurnRef: null,
+                    ordinal,
+                    status: "completed" as const,
+                    startedAt: now,
+                    completedAt: now,
+                  },
+                },
+              ]),
           {
             ...event("item"),
             type: "turn-item.updated",
@@ -3321,7 +3344,7 @@ it.effect.each([
               runId,
               nodeId: null,
               providerThreadId,
-              providerTurnId: turnId,
+              providerTurnId: turnless ? null : turnId,
               nativeItemRef: null,
               parentItemId: null,
               ordinal: ordinal * 100,

@@ -2491,8 +2491,11 @@ export const layer: Layer.Layer<
           );
           const sourceHistoryIntact =
             // Without truncation, rolling back a later run swaps in an empty native session.
-            capabilities.checkpointing.providerCanRollbackConversation ||
-            laterRuns.every((candidate) => candidate.status !== "rolled_back");
+            (capabilities.checkpointing.providerCanRollbackConversation ||
+              laterRuns.every((candidate) => candidate.status !== "rolled_back")) &&
+            // Without a turn to bound the fork, it would copy the later runs too.
+            (sourceProviderTurn !== undefined ||
+              laterRuns.every((candidate) => candidate.startedAt === null));
           let nativeForkFailure: string | undefined;
           if (
             sourceHistoryIntact &&
