@@ -1060,10 +1060,6 @@ function isOutOfSpace(error: unknown): boolean {
   );
 }
 
-class RestoreSpaceError extends Error {
-  readonly code = "ENOSPC";
-}
-
 // Allocated sizes are a lower bound, so this does not refuse a copy that fits on a filesystem
 // that compresses.
 async function restoreShortage(
@@ -1102,7 +1098,10 @@ async function assertRoomToRestore(
   if (shortage === undefined) return;
   const directory = NodePath.dirname(mainTarget);
   if (await filesystemBackupSpaceProbe.canClone(mainBackup, directory).catch(() => true)) return;
-  throw new RestoreSpaceError(`${shortage.needed} bytes needed, ${shortage.free} bytes available`);
+  throw Object.assign(
+    new Error(`${shortage.needed} bytes needed, ${shortage.free} bytes available`),
+    { code: "ENOSPC", restoreShortage: true },
+  );
 }
 
 // Copying over files another process holds lets it write stale pages into the restore. Under
@@ -2391,7 +2390,7 @@ export class Launcher {
         `No room to restore the database after a failed update: ${error instanceof Error ? error.message : String(error)}.`,
         retry,
         // Any other full disk (a quota, a clone without metadata room) shows only in a new attempt.
-        error instanceof RestoreSpaceError
+        (error as { readonly restoreShortage?: boolean }).restoreShortage === true
           ? () => restoreStillLacksRoom(this.#baseDir, pending)
           : undefined,
       );

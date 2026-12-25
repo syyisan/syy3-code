@@ -2244,10 +2244,10 @@ it.effect("waitForThread answers for the continuation of a continuation of a fin
     const { threads, sink, awaiting, later, roster, runEvent } = yield* seedAwaitedCommand();
     const restartCancelledBackgroundWork = [
       {
-        taskId: "build",
+        id: "build",
         kind: "shell" as const,
         label: "build",
-        awaited: true,
+        awaited: true as const,
         runId: awaiting.id,
       },
     ];
