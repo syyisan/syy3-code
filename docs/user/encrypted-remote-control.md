@@ -29,8 +29,8 @@ SSH. Some requests also travel outside the session; see **Not covered** below.
    The row shows the host's fingerprint, for example `AB12-CD34-EF56-7890`.
 2. Still on the host, press **Create link** and copy the link. Links made while the setting is on
    carry the host's key.
-3. On each device, open the syy3code app, add an environment and paste the link there. That is what
-   saves the key.
+3. On each device, open the syy3code app, add an environment and paste the link there. Or open the
+   link, or its QR code, in a browser. Both save the key.
 4. Connect as usual. A device that saved the key encrypts the live session and refuses a host
    that presents a different key.
 
@@ -38,8 +38,10 @@ SSH. Some requests also travel outside the session; see **Not covered** below.
 
 - **Devices have to pair again.** Devices paired before you turned it on stay unencrypted.
   They keep working because the setting only asks for encryption, it does not demand it.
-- **Paste the link into the app.** Opening the link or its QR code in a browser pairs that browser
-  with the page your host serves, and that connection is not end-to-end encrypted.
+- **App or browser.** A browser that opened the link encrypts the live session like the app does.
+  The page itself still arrives outside that session, so prefer the app when you go through a relay.
+- **Browsers paired earlier.** A browser that opened its link before you updated the host did not
+  save the key. Open a fresh link in it.
 - **Use Create link.** Links from `syy3code pair` and the headless startup URL do not carry the key
   yet, so a device paired that way is not encrypted.
 - **It cannot fail open.** A device with a saved key either encrypts or does not connect. If you
@@ -49,8 +51,8 @@ SSH. Some requests also travel outside the session; see **Not covered** below.
   you pair them again, and the app warns you about this.
 - **Require it.** Set `"e2eeMode": "require"` in the host's `settings.json`. Devices that do not
   encrypt can then neither open a live session nor load your threads. Connections from the host
-  itself, including SSH port forwarding, still work. The official T3 Code mobile app and browsers
-  that opened the pairing link cannot connect. Update the app on every device too: an older one
+  itself, including SSH port forwarding, still work. The official T3 Code mobile app cannot
+  connect. Update the app on every device too: an older one
   connects but cannot load earlier history. What is listed under **Not covered** is not refused.
 - **Proxies and Require it.** Do not combine it with a proxy on the host that does not report the
   client's address (`X-Forwarded-For` or `Forwarded`). The host cannot tell such a proxy's visitors
@@ -75,5 +77,5 @@ SSH. Some requests also travel outside the session; see **Not covered** below.
 | Situation                                                      | Use                                                                        |
 | -------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | Only your own devices over Tailscale or SSH                    | **Private transports only** is enough.                                     |
-| Reaching the host through a tunnel you trust, or over your LAN | **End-to-end encryption**, with a fresh link pasted into the app.          |
+| Reaching the host through a tunnel you trust, or over your LAN | **End-to-end encryption**, with a fresh link on each device.               |
 | Both                                                           | Turn both on. Tunnels are then refused, and the live session is encrypted. |
