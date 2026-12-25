@@ -1,3 +1,10 @@
+// LibreOffice writes Word's Symbol and Wingdings list bullets as private-use characters, which no
+// system font draws. It does not always name the font in the marker, so the marker decides.
+export const RTF_LIST_BULLETS: ReadonlyMap<number, string> = new Map([
+  [0xf0b7, "\u2022"],
+  [0xf0a7, "\u25aa"],
+]);
+
 // Word stores Symbol glyphs as U+F000 plus the font byte. Blank entries are glyph pieces.
 // https://www.unicode.org/Public/MAPPINGS/VENDORS/ADOBE/symbol.txt
 const RTF_SYMBOL_ROWS = [
@@ -18,7 +25,7 @@ const RTF_SYMBOL_ROWS = [
 ];
 
 // The Symbol font's symbol for U+F020 to U+F0FF, or undefined for glyph pieces and other characters.
-function symbolGlyph(code: number) {
+export function symbolGlyph(code: number) {
   if (code < 0xf020 || code > 0xf0ff) return;
   const glyph = RTF_SYMBOL_ROWS[(code >> 4) - 0xf02]?.[code & 15];
   return glyph === " " && code !== 0xf020 ? undefined : glyph;

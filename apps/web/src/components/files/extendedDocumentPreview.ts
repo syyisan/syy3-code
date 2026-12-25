@@ -8,11 +8,13 @@ import {
 } from "@t3tools/shared/notebookOutput";
 import {
   closeRtfParagraph,
+  RTF_LIST_BULLETS,
   isRtfTableParagraph,
   rtfCodePageDecoder,
   rtfFontDecoder,
   rtfStyleFlag,
   rtfSymbolField,
+  symbolGlyph,
   type RtfCharacterStyle,
   type RtfDecoder,
   type RtfParagraph,
@@ -672,6 +674,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
     font: 0,
     fontTable: false,
     fontFile: false,
+    listText: false,
     decoder: new TextDecoder("windows-1252") as RtfDecoder,
     // Where the html of an open EQ field's code starts.
     equationStart: undefined as number | undefined,
@@ -681,6 +684,13 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
   const characterStyles = new Map<number, RtfCharacterStyle>();
   const fontCharsets = new Map<number, RtfDecoder>();
   const fontCodePages = new Map<number, RtfDecoder>();
+  // Word writes its Symbol and Wingdings list bullets as bytes in a symbol font (\fcharset2).
+  const symbolFonts = new Set<number>();
+  const symbolNamedFonts = new Set<number>();
+  // A font entry's own text up to its ";", not its nested {\*\panose} or {\*\falt} groups.
+  let fontName: { depth: number; text: string } | undefined;
+  const symbolCharacter = (code: number) =>
+    symbolNamedFonts.has(state.font) ? symbolGlyph(code) : undefined;
   let defaultFont = 0;
   const stack: (typeof state)[] = [];
   let html = "";
@@ -769,7 +779,17 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
     checkLength();
   };
   const emitByte = (value: number) => {
-    if (value === 10 || value === 13) emit(String.fromCharCode(value));
+    if (state.fontTable && fontName?.depth === stack.length) {
+      if (value !== 0x3b) fontName.text += String.fromCharCode(value);
+      else {
+        if (fontName.text.trim().toLowerCase() === "symbol") symbolNamedFonts.add(state.font);
+        fontName = undefined;
+      }
+    }
+    const bullet =
+      state.listText && symbolFonts.has(state.font) && RTF_LIST_BULLETS.get(0xf000 + value);
+    if (bullet) emit(bullet);
+    else if (value === 10 || value === 13) emit(String.fromCharCode(value));
     else if (fallback > 0) fallback--;
     else if (!hidden()) encoded[encodedLength++] = value;
   };
@@ -884,11 +904,15 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
         if (state.fontTable) {
           fontCharsets.delete(arg);
           fontCodePages.delete(arg);
+          symbolFonts.delete(arg);
+          symbolNamedFonts.delete(arg);
+          fontName = { depth: stack.length, text: "" };
         }
       } else if (word === "fcharset" && state.fontTable) {
         const fontDecoder = rtfFontDecoder(arg);
         if (fontDecoder) fontCharsets.set(state.font, fontDecoder);
         else if (arg === 1) fontCharsets.delete(state.font);
+        else if (arg === 2) symbolFonts.add(state.font);
       } else if (word === "fontfile") state.fontFile = true;
       else if (word === "upr") {
         const body = unicodeBody(i);
@@ -990,11 +1014,18 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
           font: defaultFont,
         };
       } else if (word === "uc") state.uc = Math.max(0, arg);
+      // WordPad and older Word versions write list markers as \pntext.
+      else if (word === "listtext" || word === "pntext") state.listText = true;
       else if (word === "u") {
         fallback = 0;
         const code = arg < 0 ? arg + 65536 : arg;
         // Chromium does not break lines at Unicode line and paragraph separators.
-        if (code !== 0x2028 && code !== 0x2029) emit(String.fromCharCode(code));
+        if (code !== 0x2028 && code !== 0x2029)
+          emit(
+            (state.listText && RTF_LIST_BULLETS.get(code)) ||
+              symbolCharacter(code) ||
+              String.fromCharCode(code),
+          );
         else if (!hidden()) {
           flush();
           if (code === 0x2028) holdLine();
@@ -1028,7 +1059,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
         if (character) emit(character);
       }
     } else if (char !== "\r" && char !== "\n" && char) {
-      if (fallback > 0) {
+      if (fallback > 0 || state.fontTable || state.listText) {
         emitByte(char.charCodeAt(0));
         continue;
       }
