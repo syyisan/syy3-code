@@ -9706,10 +9706,12 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
       NonNullable<Parameters<typeof openSessionWithRunningCommand>[3]>["onSteerPrompt"]
     >,
     goal?: string,
+    seededProfile?: string,
   ) {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const profile = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-detached-" });
+    const profile =
+      seededProfile ?? (yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-detached-" }));
     const conversations = path.join(profile, "antigravity-acp", "conversations");
     yield* fileSystem.makeDirectory(conversations, { recursive: true });
     const databasePath = path.join(conversations, "mock-session-1.db");
@@ -9794,6 +9796,64 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
       assert.deepEqual(released?.pendingBackgroundTasks, []);
       assert.equal(released?.status, "idle");
       assert.equal(agy.cancels(), 0, "the command keeps running");
+      // agy never answered the prompt either, and neither may keep its process open for good.
+      assert.isFalse(yield* agy.session.hasPendingBackgroundWork!);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each([
+    "a command that reports progress",
+    "an open question",
+    "a parked worker",
+  ] as const)("keeps agy open past a silent command's hold for %s", (reason) =>
+    Effect.gen(function* () {
+      let seeded: string | undefined;
+      if (reason === "a parked worker") {
+        const worker = yield* makeSwarmWorkerProfile();
+        yield* worker.writeTranscript(["First."]);
+        yield* worker.writeMember({ wake_mode: "mentions" });
+        seeded = worker.profile;
+      }
+      const agy = yield* openDetachedCommand(undefined, undefined, seeded);
+      if (reason === "an open question") {
+        yield* agy
+          .requestPermission(
+            {
+              sessionId: "mock-session-1",
+              toolCall: { toolCallId: "interaction_1", kind: "other", title: "Which port?" },
+              options: [
+                { optionId: "3000", name: "3000", kind: "allow_once" },
+                { optionId: "8080", name: "8080", kind: "allow_once" },
+              ],
+            },
+            { requestId: "question-1", method: "session/request_permission" },
+          )
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+      }
+      const pending = agy.session.hasPendingBackgroundWork!;
+      if (reason === "a command that reports progress") {
+        const report = agy.send({
+          sessionUpdate: "tool_call_update",
+          ...agy.command,
+          status: "in_progress",
+          rawOutput: { output: "Still building" },
+        });
+        for (let elapsed = 0; elapsed < 4; elapsed += 1) {
+          yield* TestClock.adjust("20 minutes");
+          yield* report;
+        }
+        assert.isTrue(yield* pending);
+        yield* TestClock.adjust("31 minutes");
+        assert.isFalse(yield* pending);
+        // It only looked silent, so it counts again for as long as it reports.
+        yield* report;
+        assert.isTrue(yield* pending);
+        yield* TestClock.adjust("31 minutes");
+        assert.isFalse(yield* pending);
+        return;
+      }
+      yield* TestClock.adjust("4 hours");
+      assert.isTrue(yield* pending);
     }).pipe(Effect.provide(layerSession)),
   );
 

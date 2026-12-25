@@ -3222,7 +3222,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const lastPromptedTurn = yield* Ref.make<ActiveAcpTurn | null>(null);
         // Foreground completion releases the turn while its prompt RPC can remain open.
         // A prompt the user stopped no longer holds the session, even if the agent never answers it.
-        const pendingWirePrompts = new Set<{ stopped: boolean }>();
+        const pendingWirePrompts = new Set<{ readonly turn: ActiveAcpTurn; stopped: boolean }>();
         // Keyed by the agent's steer id; an injection can arrive before its send returns.
         const steerInjections = new Map<string, Deferred.Deferred<void>>();
         const steerInjection = (steerId: string) => {
@@ -3812,8 +3812,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           new Map(),
         );
         // Commands detached when their post-settle hold expired. Their exit may never be reported,
-        // so they keep agy from being recycled but do not count as pending background work.
-        const holdExpiredCommandIds = new Set<string>();
+        // so they keep agy from being recycled but do not count as pending background work. The
+        // value is the clock millis of the latest progress of a command released for its silence,
+        // which counts again while it reports; undefined never counts.
+        const holdExpiredCommandIds = new Map<string, number | undefined>();
+        const commandHoldExpired = (toolCallId: string, now: number) => {
+          const hold = flavor.postSettleCommandHold;
+          if (hold === undefined || !holdExpiredCommandIds.has(toolCallId)) return false;
+          const progressAt = holdExpiredCommandIds.get(toolCallId);
+          return progressAt === undefined || progressAt + Duration.toMillis(hold.timeout) <= now;
+        };
         // Detached outliving commands that were still awaited when the turn settled post-reply,
         // each with the clock millis of its latest progress.
         const detachedAwaitedToolIds = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
@@ -3829,9 +3837,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           options?: { readonly excludeHoldExpired?: boolean; readonly commandsOnly?: boolean },
         ) {
           const detached = yield* Ref.get(detachedUnawaitedTools);
+          const now = yield* Clock.currentTimeMillis;
           for (const [toolCallId, owner] of detached) {
             if (sessionId !== null && owner.nativeThreadId !== sessionId) continue;
-            if (options?.excludeHoldExpired === true && holdExpiredCommandIds.has(toolCallId)) {
+            if (options?.excludeHoldExpired === true && commandHoldExpired(toolCallId, now)) {
               continue;
             }
             const tool = owner.tools.get(toolCallId);
@@ -8249,6 +8258,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           let detachedAwaitedEnded = false;
           if (updatedStatus === "pending" || updatedStatus === "running") {
             const progressAt = yield* Clock.currentTimeMillis;
+            if (holdExpiredCommandIds.get(update.toolCallId) !== undefined) {
+              holdExpiredCommandIds.set(update.toolCallId, progressAt);
+            }
             yield* Ref.update(detachedAwaitedToolIds, (current) =>
               current.has(update.toolCallId)
                 ? new Map(current).set(update.toolCallId, progressAt)
@@ -12300,6 +12312,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               for (const toolCallId of released) next.delete(toolCallId);
               return next;
             });
+            for (const { toolCallId, progressAt } of watched) {
+              if (released.has(toolCallId)) holdExpiredCommandIds.set(toolCallId, progressAt);
+            }
             yield* Effect.logWarning("orchestration-v2.acp-detached-awaited-command-released", {
               driver,
               toolCallIds: [...released],
@@ -12551,7 +12566,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   for (const tool of context.tools.values()) {
                     if (!isRunningCommand(tool)) continue;
                     context.unawaitedToolCallIds.add(tool.toolCallId);
-                    holdExpiredCommandIds.add(tool.toolCallId);
+                    holdExpiredCommandIds.set(tool.toolCallId, undefined);
                   }
                   yield* finalizeTurn(context, context.promptSettledStatus ?? "completed");
                   return;
@@ -12959,7 +12974,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           };
           return Effect.acquireUseRelease(
             Effect.sync(() => {
-              const pending = { stopped: false };
+              const pending = { turn: context, stopped: false };
               pendingWirePrompts.add(pending);
               return pending;
             }),
@@ -14181,8 +14196,26 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const canReportBackgroundWork =
           continuationRequests !== undefined &&
           (flavor.followAgentWorkState === true || Boolean(flavor.enablePostSettleContinuation));
+        // Detaching a command leaves its prompt open, and agy may never answer it. Once the
+        // command's hold expired, that prompt says nothing about work that still runs.
+        const promptOutlivedItsHold = Effect.fnUntraced(function* (turn: ActiveAcpTurn) {
+          if (!turn.finalized || holdExpiredCommandIds.size === 0) return false;
+          if (openAgentRequests.size > 0 || (yield* Ref.get(pendingRuntimeRequests)).size > 0) {
+            return false;
+          }
+          const { nativeThreadId } = turn;
+          for (const { task } of idleOutlivingSubagents.get(nativeThreadId)?.values() ?? []) {
+            if (task.parked === true) return false;
+          }
+          const owners = yield* Ref.get(detachedUnawaitedTools);
+          return [...holdExpiredCommandIds.keys()].some(
+            (toolCallId) => owners.get(toolCallId)?.nativeThreadId === nativeThreadId,
+          );
+        });
         const sessionHasPendingBackgroundWork = Effect.gen(function* () {
-          if ([...pendingWirePrompts].some(({ stopped }) => !stopped)) return true;
+          for (const { turn, stopped } of pendingWirePrompts) {
+            if (!stopped && !(yield* promptOutlivedItsHold(turn))) return true;
+          }
           if (!canReportBackgroundWork) return false;
           const active = yield* Ref.get(activeTurn);
           const activeForegroundTurn = active !== null && !active.finalized;
