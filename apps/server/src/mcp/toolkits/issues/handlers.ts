@@ -250,12 +250,17 @@ const make = Effect.gen(function* () {
           labels: input.labels ?? [],
           assignees: input.assignees ?? [],
         });
+        if (created.warning !== undefined) {
+          return yield* new IssueOperationError({
+            operation: "create",
+            detail: `${created.warning} (${created.url})`,
+          });
+        }
         return {
           ...scope,
           key: created.key,
           url: created.url,
           displayKey: created.displayKey,
-          ...(created.warning === undefined ? {} : { warning: created.warning }),
         };
       }),
     ),
