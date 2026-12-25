@@ -63,7 +63,8 @@ that syy3code has already been running on keeps working.
 
 On macOS and Linux, syy3code reads `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY`, in upper
 or lower case, from your shell's startup files and passes them to the agent CLIs it installs, signs
-in, and runs. A variable already set where syy3code starts wins. Restart syy3code after changing them.
+in, and runs. A variable already set where syy3code starts wins. When it takes a proxy from
+your shell, it also adds this computer (`127.0.0.1`, `localhost`, `::1`) to `NO_PROXY`. Restart syy3code after changing them.
 The desktop app remembers the values in `~/.syy3code/userdata/shell-environment-cache.json`, which
 only your account can read, including any password in a proxy address.
 

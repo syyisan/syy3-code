@@ -837,10 +837,13 @@ describe("DesktopShellEnvironment", () => {
           platform: "darwin",
           handler: () => envOutput({ PATH: "/usr/bin", ...shellProxies }),
         });
-        assert.deepEqual(proxies(missing), shellProxies);
+        const loopback = "127.0.0.1,localhost,::1";
+        const NO_PROXY = `${shellProxies.NO_PROXY},${loopback}`;
+        const no_proxy = `${shellProxies.no_proxy},${loopback}`;
+        assert.deepEqual(proxies(missing), { ...shellProxies, NO_PROXY, no_proxy });
 
         const inherited = { https_proxy: "http://inherited:9", HTTP_PROXY: "" };
-        const { ALL_PROXY, all_proxy, NO_PROXY, no_proxy } = shellProxies;
+        const { ALL_PROXY, all_proxy } = shellProxies;
         const expected = { ...inherited, ALL_PROXY, all_proxy, NO_PROXY, no_proxy };
         const explicit: NodeJS.ProcessEnv = { ...base, ...inherited };
         yield* runShellEnvironment({
@@ -855,6 +858,7 @@ describe("DesktopShellEnvironment", () => {
               assert.equal(restored.environment.HTTPS_PROXY, null);
               assert.equal(restored.environment.https_proxy, inherited.https_proxy);
               assert.equal(restored.environment.ALL_PROXY, ALL_PROXY);
+              assert.equal(restored.environment.NO_PROXY, NO_PROXY);
               return yield* service.awaitDiscovery;
             }),
         });

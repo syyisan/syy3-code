@@ -3,7 +3,6 @@ import {
   applyShellEnvironment,
   buildEnvironmentCaptureCommand,
   fillProxyEnvironment,
-  hasProxyVariable,
   listExistingPosixCliDirs,
   listLoginShellCandidates,
   mergePathValues,
@@ -888,7 +887,7 @@ export const make = Effect.gen(function* () {
             // mise's metadata must describe the cached PATH entries restored alongside it.
             if (name !== "PATH" && name !== "__MISE_DIFF" && inherited[name] !== undefined)
               return [];
-            if (isProxyEnvName(name) && hasProxyVariable(inherited, name)) return [];
+            if (isProxyEnvName(name)) return [];
             return typeof value === "string" ? [[name, value]] : [];
           }),
         );
@@ -902,6 +901,7 @@ export const make = Effect.gen(function* () {
           );
         }
         applyShellEnvironment(baseline, cached, environment.platform);
+        fillProxyEnvironment(baseline, cache.value.environment);
         const restored: ShellEnvironmentPatch = Object.fromEntries(
           Object.keys(ShellEnvironmentPatch.fields).map((name) => [name, baseline[name] ?? null]),
         );

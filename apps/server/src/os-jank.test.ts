@@ -373,7 +373,14 @@ effectIt.effect(
             );
           }
 
-          assert.deepEqual(missing, { ...base, HOME: missing.HOME, ...shellProxies });
+          const NO_PROXY = "shell.example,127.0.0.1,localhost,::1";
+          assert.deepEqual(missing, {
+            ...base,
+            HOME: missing.HOME,
+            ...shellProxies,
+            NO_PROXY,
+            no_proxy: NO_PROXY,
+          });
           assert.isUndefined(explicit.HTTPS_PROXY);
           assert.equal(explicit.https_proxy, "");
           assert.equal(explicit.NO_PROXY, "shell.example");

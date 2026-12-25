@@ -1647,24 +1647,42 @@ export const PROXY_ENV_NAMES = [
   "no_proxy",
 ] as const;
 
-/**
- * Whether `env` already sets `name` in either letter case. Tools disagree on which spelling wins,
- * so filling in the other one could replace a proxy that was set, or turned off, on purpose.
- */
-export const hasProxyVariable = (
-  env: NodeJS.ProcessEnv,
-  name: (typeof PROXY_ENV_NAMES)[number],
-): boolean => env[name.toUpperCase()] !== undefined || env[name.toLowerCase()] !== undefined;
+const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "::1"];
 
+function withLoopbackHosts(noProxy: string): string {
+  const hosts = noProxy.split(/[\s,]+/u).filter((host) => host !== "");
+  if (hosts.includes("*")) return noProxy;
+  const present = new Set(hosts.map((host) => host.toLowerCase()));
+  return [noProxy.trim(), ...LOOPBACK_HOSTS.filter((host) => !present.has(host))]
+    .filter((part) => part !== "")
+    .join(",");
+}
+
+/**
+ * Copies the proxy variables `env` sets in neither letter case. Tools disagree on which spelling
+ * wins, so filling in the other one could replace a proxy that was set, or turned off, on purpose.
+ */
 export function fillProxyEnvironment(
   env: NodeJS.ProcessEnv,
-  shellEnvironment: Partial<Record<string, string>>,
+  shellEnvironment: Readonly<Partial<Record<string, string | null>>>,
 ): void {
-  const missing = PROXY_ENV_NAMES.filter((name) => !hasProxyVariable(env, name));
+  const missing = PROXY_ENV_NAMES.filter(
+    (name) => env[name.toUpperCase()] === undefined && env[name.toLowerCase()] === undefined,
+  );
+  let copiedProxy = false;
   for (const name of missing) {
     const value = shellEnvironment[name];
-    if (value) env[name] = value;
+    if (!value) continue;
+    env[name] = value;
+    if (name.toUpperCase() !== "NO_PROXY") copiedProxy = true;
   }
+  if (!copiedProxy) return;
+  // Agents reach this app's own MCP server on loopback. A tool reads only one of the spellings, so
+  // the one that is missing takes over the other's hosts.
+  const upper = env.NO_PROXY ?? env.no_proxy ?? "";
+  const lower = env.no_proxy ?? env.NO_PROXY ?? "";
+  env.NO_PROXY = withLoopbackHosts(upper);
+  env.no_proxy = withLoopbackHosts(lower);
 }
 
 export function applyShellEnvironment(
