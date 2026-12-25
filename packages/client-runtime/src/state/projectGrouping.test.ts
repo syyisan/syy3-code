@@ -24,6 +24,7 @@ import {
   resolveScratchProjectScopeKey,
   sortProjectsByGroupOrder,
   type ProjectGroupingSettings,
+  deriveProjectGroupLabel,
 } from "./projectGrouping.ts";
 
 const environmentId = EnvironmentId.make("environment");
@@ -560,6 +561,19 @@ describe("buildProjectGroups", () => {
       settings: settings("repository_path"),
     })[0]?.label;
     expect(folderGroupLabel).toBe("Web");
+  });
+
+  it("labels a group as before for a caller that sends no workspace roots", () => {
+    const member = (title: string, hasCustomTitle: boolean, workspaceRoot?: string) => ({
+      title,
+      hasCustomTitle,
+      repositoryIdentity,
+      ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+    });
+    const label = (members: Parameters<typeof deriveProjectGroupLabel>[0]["members"]) =>
+      deriveProjectGroupLabel({ groupKey: "group", representative: members[0]!, members });
+    expect(label([member("T3", true), member("t3code", false)])).toBe("syy3code");
+    expect(label([member("T3", true, "/a"), member("t3code", false, "/b")])).toBe("T3");
   });
 
   it("labels a group by its repository when clones disagree on its casing", () => {

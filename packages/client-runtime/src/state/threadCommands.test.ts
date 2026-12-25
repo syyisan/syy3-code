@@ -133,6 +133,8 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
   readonly loadEarlier?: () => Effect.Effect<ThreadHistoryController.ThreadHistoryLoadEarlierResult>;
   readonly reconcilePendingWork?: (threadId: ThreadId) => Effect.Effect<void>;
   readonly connected?: boolean;
+  /** A client written before the shell reported its command history. */
+  readonly withoutHistory?: boolean;
   /** Shared between harnesses to stand in for a restart. */
   readonly storage?: { value: string | null };
   /** Another tab's writes to `storage`. */
@@ -221,7 +223,12 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
     Atom.make<EnvironmentShellStatus>(options?.connected === false ? "cached" : "live"),
   );
   const history = Atom.family(() => Atom.make<EnvironmentShellState["commandHistory"]>(undefined));
-  const commands = createThreadEnvironmentAtoms(runtime, snapshotAtom, statusAtom, history);
+  const commands = createThreadEnvironmentAtoms(
+    runtime,
+    snapshotAtom,
+    statusAtom,
+    options?.withoutHistory ? undefined : history,
+  );
   const registry = AtomRegistry.make();
   yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
   const visibleAtom = commands.snapshotAtom(ENVIRONMENT_ID);
@@ -428,6 +435,25 @@ describe("interrupt turn", () => {
 });
 
 describe("title regeneration", () => {
+  it.effect("returns the request id and sequence of an armed regeneration", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      const armed = yield* Effect.forkChild(
+        h.commands.armTitleRegeneration.run(h.registry, {
+          environmentId: ENVIRONMENT_ID,
+          input: { threadId: THREAD_ID },
+        }),
+        { startImmediately: true },
+      );
+      const request = yield* Queue.take(h.requests);
+      yield* Deferred.succeed(request.reply, { sequence: 2 });
+      expect(yield* Fiber.join(armed)).toEqual({
+        requestId: request.command.commandId,
+        sequence: 2,
+      });
+    }),
+  );
+
   it.effect("resolves with the outcome recorded for its own request", () =>
     Effect.gen(function* () {
       const h = yield* makeHarness();
@@ -720,6 +746,29 @@ describe("remote thread lifecycle commands", () => {
         h.registry.set(source, { ...SNAPSHOT, snapshotSequence: 104, eventLogId });
         expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBe(shown);
       }),
+  );
+
+  it.effect("waits for the accepted sequence when the client passes no command history", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ withoutHistory: true });
+      const source = h.snapshotAtom(ENVIRONMENT_ID);
+      h.registry.set(source, { ...SNAPSHOT, snapshotSequence: 10 });
+      const settle = yield* Effect.forkChild(
+        h.commands.settle.run(h.registry, {
+          environmentId: ENVIRONMENT_ID,
+          input: { threadId: THREAD_ID },
+        }),
+        { startImmediately: true },
+      );
+      const request = yield* Queue.take(h.requests);
+      yield* Deferred.succeed(request.reply, { sequence: 11 });
+      expect(yield* Fiber.join(settle)).toEqual({ sequence: 11 });
+
+      h.registry.set(source, SNAPSHOT);
+      expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBe("settled");
+      h.registry.set(source, { ...SNAPSHOT, snapshotSequence: 11 });
+      expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBeNull();
+    }),
   );
 
   it.effect("restamps snoozedAt when re-snoozing to the same wake time", () =>

@@ -73,7 +73,8 @@ export function createOptimisticThreadLifecycle(
   sourceSnapshotAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<OrchestrationV2ShellSnapshot | null>,
-  commandHistoryAtom: (
+  /** Without it, an accepted update waits for its sequence even when the shell rewinds. */
+  commandHistoryAtom?: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<EnvironmentShellState["commandHistory"]>,
 ) {
@@ -141,7 +142,7 @@ export function createOptimisticThreadLifecycle(
           );
           const pending = pendingAtom(target.environmentId);
           const source = sourceSnapshotAtom(target.environmentId);
-          const history = commandHistoryAtom(target.environmentId);
+          const history = commandHistoryAtom?.(target.environmentId);
           let latest = registry.get(source);
           const update: PendingThreadUpdate = {
             threadId: target.input.threadId,
@@ -158,12 +159,13 @@ export function createOptimisticThreadLifecycle(
             registry.update(pending, (current) => [...current]);
             const reconcile = () => {
               const snapshot = registry.get(source);
-              const currentHistory = registry.get(history);
+              const currentHistory = history && registry.get(history);
               if (
                 shellCommandHistoryInvalidated(dispatched, currentHistory) ||
                 snapshot === null ||
                 snapshot.snapshotSequence >= sequence ||
-                (currentHistory === undefined &&
+                (history !== undefined &&
+                  currentHistory === undefined &&
                   latest !== null &&
                   snapshot.snapshotSequence < latest.snapshotSequence &&
                   !sameShellEventLog(latest, snapshot))
@@ -176,7 +178,7 @@ export function createOptimisticThreadLifecycle(
               }
             };
             const unsubscribeSource = registry.subscribe(source, reconcile);
-            const unsubscribeHistory = registry.subscribe(history, reconcile);
+            const unsubscribeHistory = history ? registry.subscribe(history, reconcile) : () => {};
             reconcile();
           };
           registry.update(pending, (current) => [...current, update]);

@@ -175,7 +175,8 @@ export function createThreadEnvironmentAtoms<R, E>(
   snapshotAtom: (environmentId: EnvironmentId) => Atom.Atom<OrchestrationV2ShellSnapshot | null>,
   /** Offline settle and snooze are sent once this reports a synchronized shell. */
   shellStatusAtom: (environmentId: EnvironmentId) => Atom.Atom<EnvironmentShellStatus>,
-  commandHistoryAtom: (
+  /** Lets a shell rewind discard accepted changes; optional for clients that do not pass it. */
+  commandHistoryAtom?: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<EnvironmentShellState["commandHistory"]>,
 ) {
@@ -301,7 +302,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     (input: I, registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) =>
       withCommandDispatch(execute(input), (session) => ({
         session,
-        history: registry.get(commandHistoryAtom(environmentId)),
+        history: commandHistoryAtom && registry.get(commandHistoryAtom(environmentId)),
       }));
 
   const sent = {
@@ -724,7 +725,7 @@ export function createThreadEnvironmentAtoms<R, E>(
               historyInvalidated: Atom.make((get) =>
                 shellCommandHistoryInvalidated(
                   dispatched,
-                  get(commandHistoryAtom(target.environmentId)),
+                  commandHistoryAtom && get(commandHistoryAtom(target.environmentId)),
                 ),
               ),
             },
@@ -735,6 +736,14 @@ export function createThreadEnvironmentAtoms<R, E>(
   };
   return {
     ...commands,
+    armTitleRegeneration: {
+      label: commands.armTitleRegeneration.label,
+      run: (
+        registry: AtomRegistry.AtomRegistry,
+        target: { readonly environmentId: EnvironmentId; readonly input: { threadId: ThreadId } },
+      ) =>
+        commands.armTitleRegeneration.run(registry, target).pipe(Effect.map(({ value }) => value)),
+    },
     regenerateTitle,
     rowActionsAtom,
     mcpSignedInAtom,

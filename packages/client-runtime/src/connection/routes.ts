@@ -296,6 +296,11 @@ function routeAddressKey(route: ConnectionRoute): string | null {
 
 const T3_CONNECT_NAME = "Remote Connect";
 
+/** @public The route's label in English, for clients that do not translate it. */
+export function connectionRouteLabel(route: ConnectionRoute): string {
+  return connectionRouteLabelText(route);
+}
+
 /** @public */
 export function connectionRouteLabelText(
   route: ConnectionRoute,

@@ -14,6 +14,7 @@ import { BearerConnectionTarget, RelayConnectionTarget } from "./model.ts";
 import {
   connectionRouteId,
   connectionRouteKind,
+  connectionRouteLabel,
   connectionRouteLabelText,
   connectionRoutes,
   credentialConnectionId,
@@ -144,6 +145,7 @@ describe("connection routes", () => {
     expect(
       connectionRouteLabelText(direct("ts", "http://desk.tail1234.ts.net:3773/"), resolve),
     ).toBe("Tailscale");
+    expect(connectionRouteLabel(TAILNET)).toBe("Tailscale HTTPS");
   });
 
   it("places a new route after faster kinds and ahead of Remote Connect", () => {

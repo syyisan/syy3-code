@@ -99,11 +99,19 @@ export function isUnsupportedWindowsProjectPath(value: string, platform: string)
 
 export function resolveProjectPathForDispatch(
   value: string,
-  cwd: string | null | undefined,
-  platform: string,
+  cwd?: string | null,
+  /** The destination's platform. Without it, a leading `//` could be a share, so it is kept. */
+  platform?: string,
 ): string {
-  const trimmedValue = collapsePosixRoot(value.trim(), platform);
-  const relativeTo = isExplicitRelativePath(trimmedValue) ? cwd : null;
+  const trimmedValue =
+    platform === undefined ? value.trim() : collapsePosixRoot(value.trim(), platform);
+  if (platform === undefined && trimmedValue.startsWith("//")) {
+    return normalizeProjectPathForDispatch(trimmedValue);
+  }
+  const relativeTo =
+    cwd && isExplicitRelativePath(trimmedValue)
+      ? collapsePosixRoot(cwd.trim(), platform ?? "")
+      : null;
   // The destination server expands `~/`, so it is a root of its own, and `..` cannot leave it here.
   const base =
     !relativeTo && trimmedValue.startsWith("~/")

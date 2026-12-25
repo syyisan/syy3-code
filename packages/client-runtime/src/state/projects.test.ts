@@ -76,4 +76,15 @@ describe("resolveProjectPathForDispatch", () => {
       "//server/share/other",
     );
   });
+
+  it("keeps a leading double slash when the caller does not name the platform", () => {
+    expect(resolveProjectPathForDispatch("//server/share/app")).toBe("//server/share/app");
+    expect(resolveProjectPathForDispatch("//tmp/first/../second")).toBe("//tmp/first/../second");
+    expect(resolveProjectPathForDispatch("../other", "/workspace/app")).toBe("/workspace/other");
+  });
+
+  it("resolves a relative path against a POSIX project saved with a double slash", () => {
+    expect(resolveProjectPathForDispatch("../other", "//tmp/app", "Linux")).toBe("/tmp/other");
+    expect(resolveProjectPathForDispatch("../other", "//tmp/app")).toBe("/tmp/other");
+  });
 });
