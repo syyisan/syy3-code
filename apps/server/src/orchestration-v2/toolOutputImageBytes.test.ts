@@ -178,6 +178,27 @@ describe("stripUnservedToolOutputImageBytes", () => {
     });
   });
 
+  it.each([
+    ["image", { type: "image", mime: "image/png" }],
+    ["file", { type: "file", mime: "image/png", id: "prt_1" }],
+  ])(
+    "strips data-URL image bodies of an ACP Read %s attachment when viewedImagePath previews it",
+    (_, attachment) => {
+      const item = toolItem(
+        {
+          output: "Image read successfully",
+          attachments: [{ ...attachment, url: `data:image/png;base64,${PNG_BASE64}` }],
+        },
+        "Read",
+        "/repo/shot.png",
+      );
+
+      expect(JSON.stringify(outputOf(stripUnservedToolOutputImageBytes(item)))).not.toContain(
+        PNG_BASE64,
+      );
+    },
+  );
+
   it("strips an ACP or Pi Read image when viewedImagePath previews it", () => {
     const note = { type: "text", text: "Read image file [image/png]" };
     const item = toolItem(

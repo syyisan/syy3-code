@@ -11263,12 +11263,17 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* git(cwd, ["config", "branch.-f.merge", "refs/heads/feature"]);
         yield* git(cwd, ["branch", "keep"]);
         yield* writeTextFile(cwd, "README.md", "uncommitted work\n");
+        // With the previous branch deleted, git would create it again for `@{-1}`.
+        yield* git(cwd, ["checkout", "-q", "-b", "deleted"]);
+        yield* git(cwd, ["checkout", "-q", initialBranch]);
+        yield* git(cwd, ["branch", "-D", "deleted"]);
         const branches = yield* driver.listLocalBranchNames(cwd);
         const worktrees = yield* makeTmpDir("git-worktrees-");
 
         yield* driver.switchRef({ cwd, refName: "-f" }).pipe(Effect.flip);
         yield* driver.switchRef({ cwd, refName: "origin/feature" }).pipe(Effect.flip);
         yield* driver.createRef({ cwd, refName: "--list" }).pipe(Effect.flip);
+        yield* driver.createRef({ cwd, refName: "@{-1}" }).pipe(Effect.flip);
         for (const [refName, newRefName] of [
           ["--detach", undefined],
           ["-M", undefined],
@@ -11276,6 +11281,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           ["-D", "keep"],
           ["keep", "-M"],
           ["keep", "-D"],
+          ["keep", "@{-1}"],
         ] as const) {
           yield* driver
             .createWorktree({
