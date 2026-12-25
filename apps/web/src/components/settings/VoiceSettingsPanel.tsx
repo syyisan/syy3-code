@@ -41,6 +41,7 @@ import {
   chooseSetupSpeechModel,
   cloudSpeechLanguages,
   recommendSpeechModels,
+  speechModelDownloadPercent,
   type SpeechRecommendationRole,
 } from "@t3tools/shared/speech";
 import {
@@ -162,6 +163,7 @@ import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 
 const OFF = "off";
+const UNSET = "unset";
 const DEVICE = "device";
 function CloudSpeechLogo({ provider }: { provider: CloudSpeechProvider }) {
   if (provider === "openrouter")
@@ -256,7 +258,7 @@ function ModelCard(props: ModelCardProps) {
   const locale = useLocale();
   const { model } = props;
   const downloading = model.state === "downloading" || model.state === "verifying";
-  const progress = model.downloaded === undefined ? 0 : (model.downloaded / model.size) * 100;
+  const percent = speechModelDownloadPercent(model.downloaded ?? 0, model.size);
   return (
     <div className="@container/model px-3 py-3">
       <div
@@ -347,18 +349,18 @@ function ModelCard(props: ModelCardProps) {
                 aria-label={gt("{name} download progress", { name: model.name })}
                 aria-valuemin={0}
                 aria-valuemax={100}
-                aria-valuenow={Math.round(progress)}
+                aria-valuenow={percent}
                 className="h-1 overflow-hidden rounded-full bg-muted forced-colors:border"
               >
                 <div
                   className="h-full bg-primary transition-[width] duration-200 forced-colors:bg-[Highlight]"
-                  style={{ width: `${progress}%` }}
+                  style={{ width: `${percent}%` }}
                 />
               </div>
               <p className="mt-1 text-2xs text-muted-foreground">
                 {model.state === "verifying"
                   ? gt("Verifying download…")
-                  : gt("{percent}% downloaded", { percent: Math.round(progress) })}
+                  : gt("{percent}% downloaded", { percent })}
               </p>
             </div>
           ) : null}
@@ -1090,7 +1092,7 @@ function SpeechModelSummaryRow({
       ? gt("Verifying download…")
       : model.state === "downloading"
         ? gt("{percent}% downloaded", {
-            percent: Math.round((model.downloaded / model.size) * 100),
+            percent: speechModelDownloadPercent(model.downloaded, model.size),
           })
         : model.state === "downloadable"
           ? gt("Not downloaded")
@@ -1623,15 +1625,18 @@ export function VoiceSettingsPanel() {
   const prepared = destination.cloudProvider ? null : destination.prepared;
   const catalog = useVoiceModels(prepared);
 
+  const microphoneRefreshId = useRef(0);
   const refreshMicrophones = useStableCallback(async () => {
     if (!navigator.mediaDevices?.enumerateDevices) return;
-    try {
-      const devices = await listAudioInputs();
-      setMicrophones(devices);
-      updateMicrophoneOrder((order) => rememberMicrophones(order, devices));
-    } catch {
+    const requestId = ++microphoneRefreshId.current;
+    const devices = await listAudioInputs().catch(() => null);
+    if (requestId !== microphoneRefreshId.current) return;
+    if (devices === null) {
       setMicrophones([]);
+      return;
     }
+    setMicrophones(devices);
+    updateMicrophoneOrder((order) => rememberMicrophones(order, devices));
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to microphone device changes while settings are open
   useEffect(() => {
@@ -1675,7 +1680,9 @@ export function VoiceSettingsPanel() {
       ? JSON.stringify(["cloud", destination.environmentId, destination.cloudProvider])
       : destination.environmentId
         ? JSON.stringify(["environment", destination.environmentId])
-        : OFF;
+        : destination.offerFirstRunSetup
+          ? UNSET
+          : OFF;
   const cloudEnvironment = environments.find(
     (env) => env.environmentId === pendingCloud?.environmentId,
   );
@@ -1781,6 +1788,8 @@ export function VoiceSettingsPanel() {
                             </T>
                           ) : destination.environmentId ? (
                             (chosenEnvironment?.label ?? gt("Chosen environment (unavailable)"))
+                          ) : destination.offerFirstRunSetup ? (
+                            gt("Not set")
                           ) : (
                             gt("Off")
                           )}

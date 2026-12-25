@@ -5461,7 +5461,6 @@
   "d2bf6b6ea7fab036": "Dismiss voice input error",
   "b9249c0c16e582ea": "Dismiss ({shortcut})",
   "4d9569bd7cc6b2e7": "Couldn’t list microphones. The system default still works.",
-  "d47a36d9869a6a91": "Selected microphone (Unavailable)",
   "7eed14b9c7fd7661": "System default",
   "d15e8a2840ebdf38": "Set up voice input",
   "0b41c6acc1f113be": "Voice input is ready",
@@ -5491,8 +5490,6 @@
   "98ed8f506364a87f": "Loading transcription models…",
   "a4e595301b3341ed": "Microphone",
   "81c5624fe6591187": "System default",
-  "c0324e108c6974ad": "Selected microphone (Unavailable)",
-  "0b52e7b44f85c726": "That microphone is unplugged. Pick another one.",
   "afe1cc07ca4f38b9": "Retry loading models",
   "877cb42d60a049ac": "Cancel download",
   "664e063ad59d3538": "Voice settings",
@@ -14320,5 +14317,23 @@
   "7de40e4d22dc9db4": "This connection is not encrypted. Others on the network could read the key while it is sent.",
   "049eb3c9ceeb1888": "Custom frontend",
   "6c7afc4f4fea3f33": "Configure…",
-  "a018308159b9f941": "Restore bundled frontend"
+  "a018308159b9f941": "Restore bundled frontend",
+  "06d3fe3e6b255d15": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " more"
+  ],
+  "f1b18820c0ab93ac": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " more in Linked items"
+  ]
 }
