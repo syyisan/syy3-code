@@ -4,6 +4,7 @@ import {
   EnvironmentHttpApi,
   type EnvironmentPlugin,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -17,7 +18,10 @@ import {
   type M3PluginHttpResponse,
   serveM3PluginFrame,
 } from "../../../m3/plugin-host/server/httpHandler.ts";
-import { PluginHostManager } from "../../../m3/plugin-host/server/PluginHostManager.ts";
+import {
+  PluginHostManager,
+  withoutUrlCredentials,
+} from "../../../m3/plugin-host/server/PluginHostManager.ts";
 import {
   annotateEnvironmentRequest,
   failEnvironmentInternal,
@@ -42,7 +46,8 @@ export class M3PluginHost extends Context.Service<
     readonly manager: PluginHostManager;
     /** The same token for the same session and plugin, so listing again does not reload a frame. */
     readonly frameToken: (frame: PluginFrame) => Effect.Effect<string>;
-    readonly resolveFrame: (token: string) => PluginFrame | undefined;
+    /** The frame a token is for, while the session it was given to lasts. */
+    readonly resolveFrame: (token: string) => Effect.Effect<PluginFrame | undefined>;
   }
 >()("t3/m3PluginRoute/M3PluginHost") {}
 
@@ -51,16 +56,44 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     const random = yield* SecureRandom.SecureRandom;
+    const sessions = yield* SessionStore.SessionStore;
+    const platform = yield* HostProcess.Platform;
     const manager = yield* Effect.acquireRelease(
-      Effect.sync(() => new PluginHostManager({ m3HomeDir: config.baseDir })),
+      Effect.sync(() => new PluginHostManager({ m3HomeDir: config.baseDir, platform })),
       (host) => Effect.promise(() => host.shutdown()),
     );
     const frames = new Map<string, PluginFrame>();
     const tokens = new Map<string, string>();
+    const keyOf = (frame: PluginFrame) => `${frame.sessionId}\n${frame.pluginId}`;
+    const forgetSession = (sessionId: AuthSessionId) => {
+      for (const [token, frame] of frames) {
+        if (frame.sessionId !== sessionId) continue;
+        frames.delete(token);
+        tokens.delete(keyOf(frame));
+      }
+    };
+    const isActive = Effect.fnUntraced(function* (sessionId: AuthSessionId) {
+      return yield* sessions.verifyActive(sessionId).pipe(
+        Effect.as(true),
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            // A failed read says nothing about the session, so its frames may still come back.
+            if (error._tag !== "SessionCredentialVerificationError") forgetSession(sessionId);
+            return false;
+          }),
+        ),
+      );
+    });
     return M3PluginHost.of({
       manager,
       frameToken: Effect.fnUntraced(function* (frame) {
-        const key = `${frame.sessionId}\n${frame.pluginId}`;
+        const key = keyOf(frame);
+        if (!tokens.has(key)) {
+          // Rare enough to look for sessions that ended without asking for a frame again.
+          const others = new Set([...frames.values()].map((other) => other.sessionId));
+          others.delete(frame.sessionId);
+          yield* Effect.forEach(others, isActive, { discard: true });
+        }
         const bytes = yield* random.randomBytes(32).pipe(Effect.orDie);
         const existing = tokens.get(key);
         if (existing !== undefined) return existing;
@@ -69,18 +102,18 @@ export const layer = Layer.effect(
         frames.set(token, frame);
         return token;
       }),
-      resolveFrame: (token) => frames.get(token),
+      resolveFrame: Effect.fnUntraced(function* (token) {
+        const frame = frames.get(token);
+        return frame !== undefined && (yield* isActive(frame.sessionId)) ? frame : undefined;
+      }),
     });
   }),
 );
 
-// A git message can repeat the URL it was given, with the credentials in it.
-const withoutUrlCredentials = (message: string) =>
-  message.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi, "$1");
-
 const runPluginOperation = <A>(operation: () => Promise<A>) =>
   Effect.tryPromise({
     try: operation,
+    // A git message can repeat the URL it was given, with the credentials in it.
     catch: (cause) => withoutUrlCredentials(cause instanceof Error ? cause.message : String(cause)),
   }).pipe(
     Effect.catch((detail) => failEnvironmentInternal("plugin_operation_failed", undefined, detail)),
@@ -189,7 +222,6 @@ const FRAME_RESPONSE_HEADERS = {
 
 const frameRoute = Effect.gen(function* () {
   const host = yield* M3PluginHost;
-  const sessions = yield* SessionStore.SessionStore;
   return HttpRouter.add(
     "*",
     `${M3_PLUGIN_FRAME_ROUTE_PREFIX}/*`,
@@ -197,14 +229,8 @@ const frameRoute = Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const [, token = "", target = ""] =
         /^\/([^/?]+)\/?(.*)$/s.exec(request.url.slice(M3_PLUGIN_FRAME_ROUTE_PREFIX.length)) ?? [];
-      const frame = host.resolveFrame(token);
-      const active =
-        frame !== undefined &&
-        (yield* sessions.verifyActive(frame.sessionId).pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        ));
-      if (!active) return HttpServerResponse.empty({ status: 404 });
+      const frame = yield* host.resolveFrame(token);
+      if (frame === undefined) return HttpServerResponse.empty({ status: 404 });
 
       const hasBody = request.method !== "GET" && request.method !== "HEAD";
       const body = hasBody
@@ -213,11 +239,17 @@ const frameRoute = Effect.gen(function* () {
           )
         : new Uint8Array(0);
       const response = yield* Effect.promise(() =>
-        serveM3PluginFrame(host.manager, frame.pluginId, target, {
-          method: request.method,
-          headers: request.headers,
-          readBytes: async () => body,
-        }),
+        serveM3PluginFrame(
+          host.manager,
+          frame.pluginId,
+          `${M3_PLUGIN_FRAME_ROUTE_PREFIX}/${token}/`,
+          target,
+          {
+            method: request.method,
+            headers: request.headers,
+            readBytes: async () => body,
+          },
+        ),
       );
       return respond(response, FRAME_RESPONSE_HEADERS);
     }),

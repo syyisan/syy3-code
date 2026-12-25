@@ -29,14 +29,26 @@ function errorResponse(message: string, status = 400): M3PluginHttpResponse {
   return jsonResponse({ ok: false, error: message }, status);
 }
 
+/** Where a sidecar's redirect leads inside its frame, or null when it leaves the sidecar. */
+function frameRedirect(location: string, from: string, basePath: string): string | null {
+  if (!URL.canParse(location, from)) return null;
+  const target = new URL(location, from);
+  const sidecar = new URL(from);
+  const isSidecar =
+    target.protocol === "http:" &&
+    target.port === sidecar.port &&
+    (target.hostname === sidecar.hostname || target.hostname === "localhost");
+  return isSidecar ? `${basePath}${target.pathname.slice(1)}${target.search}${target.hash}` : null;
+}
+
 async function proxyToSidecar(
-  manager: PluginHostManager,
+  port: number | null,
   pluginId: string,
+  basePath: string,
   subPath: string,
   search: string,
   request: M3PluginHttpRequest,
 ): Promise<M3PluginHttpResponse> {
-  const port = manager.getSidecarPort(pluginId);
   if (port === null) {
     return errorResponse(`Sidecar for plugin "${pluginId}" is not running.`, 503);
   }
@@ -56,14 +68,24 @@ async function proxyToSidecar(
         accept: typeof accept === "string" ? accept : "*/*",
       },
       ...(body !== undefined ? { body } : {}),
+      // Followed here, a redirect would return another local server's pages as the plugin's own.
+      redirect: "manual",
       signal: AbortSignal.timeout(15_000),
     });
+    const location = upstream.headers.get("location");
+    const isRedirect = [301, 302, 303, 307, 308].includes(upstream.status) && location !== null;
+    const redirect = isRedirect ? frameRedirect(location, targetUrl, basePath) : null;
+    if (isRedirect && redirect === null) {
+      await upstream.body?.cancel();
+      return errorResponse("The sidecar redirected outside its plugin.", 502);
+    }
     const bytes = new Uint8Array(await upstream.arrayBuffer());
     return {
       status: upstream.status,
       headers: {
         "content-type": upstream.headers.get("content-type") ?? "application/octet-stream",
         "cache-control": "no-store",
+        ...(redirect === null ? {} : { location: redirect }),
       },
       body: bytes,
     };
@@ -88,16 +110,19 @@ export const M3_PLUGIN_SDK_RESPONSE: M3PluginHttpResponse = {
 export async function serveM3PluginFrame(
   manager: PluginHostManager,
   pluginId: string,
+  /** The frame's own path on this server, ending in a slash. */
+  basePath: string,
   /** What follows the plugin's base path, still percent-encoded, with its query. */
   target: string,
   request: M3PluginHttpRequest,
 ): Promise<M3PluginHttpResponse> {
   const parsedUrl = new URL(`http://localhost/${target.replace(/^\/+/, "")}`);
   const path = parsedUrl.pathname.slice(1);
-  const plugin = (await manager.list()).plugins.find((entry) => entry.manifest.id === pluginId);
-  if (!plugin?.enabled) return errorResponse("Plugin asset not found.", 404);
+  const plugin = await manager.findEnabled(pluginId);
+  if (plugin === undefined) return errorResponse("Plugin asset not found.", 404);
   if (plugin.manifest.runtime.type === "sidecar") {
-    return proxyToSidecar(manager, pluginId, path, parsedUrl.search, request);
+    const port = await manager.sidecarPortOf(plugin);
+    return proxyToSidecar(port, pluginId, basePath, path, parsedUrl.search, request);
   }
 
   if (request.method !== "GET" && request.method !== "HEAD") {

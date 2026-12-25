@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- the fixtures are plugin folders on disk, one with a Node sidecar.
 import * as NodeFSP from "node:fs/promises";
+import * as NodeHttp from "node:http";
+import type * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -15,6 +17,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Tracer from "effect/Tracer";
 import { HttpRouter } from "effect/http";
 import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
@@ -38,7 +41,12 @@ afterEach(async () => {
 
 const SIDECAR = `
 import { createServer } from "node:http";
+import { appendFileSync } from "node:fs";
+appendFileSync("starts.txt", "started\\n");
 createServer((request, response) => {
+  if (request.url === "/stop") process.exit(1);
+  const redirect = new URL(request.url, "http://localhost").searchParams.get("redirect");
+  if (redirect !== null) return response.writeHead(302, { location: redirect }).end();
   let body = "";
   request.on("data", (chunk) => (body += chunk));
   request.on("end", () => {
@@ -68,7 +76,11 @@ const fixture = async () => {
     NodePath.join(baseDir, "host-secret.txt"),
     NodePath.join(notes, "linked.txt"),
   );
-  await writePlugin("tool", {
+  await NodeFSP.mkdir(NodePath.join(notes, "node_modules", ".store"), { recursive: true });
+  await NodeFSP.writeFile(NodePath.join(notes, "node_modules", ".store", "a.js"), "hidden");
+  await NodeFSP.writeFile(NodePath.join(notes, ".settings"), "hidden");
+  await NodeFSP.symlink(NodePath.join(notes, ".settings"), NodePath.join(notes, "alias.txt"));
+  const tool = await writePlugin("tool", {
     "plugin.json": JSON.stringify({
       id: "tool",
       name: "Tool",
@@ -126,7 +138,18 @@ const fixture = async () => {
     Layer.provideMerge(Etag.layerWeak),
     Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
   );
-  const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
+  const spans: Array<Tracer.NativeSpan> = [];
+  const tracer = Tracer.make({
+    span: (options) => {
+      const span = new Tracer.NativeSpan(options);
+      spans.push(span);
+      return span;
+    },
+  });
+  const { handler, dispose } = HttpRouter.toWebHandler(
+    routes.pipe(Layer.provideMerge(Layer.succeed(Tracer.Tracer, tracer))),
+    { disableLogger: true },
+  );
   disposers.push(dispose);
 
   const request = (path: string, init?: RequestInit) =>
@@ -141,7 +164,7 @@ const fixture = async () => {
     (await (await request("/api/m3-plugins")).json()) as EnvironmentPluginList;
   const entryUrl = async (id: string) =>
     (await list()).plugins.find((plugin) => plugin.manifest.id === id)?.entryUrl ?? null;
-  return { baseDir, client, entryUrl, list, post, request, revoked };
+  return { baseDir, client, entryUrl, list, post, request, revoked, spans, tool };
 };
 
 it.each([
@@ -267,4 +290,97 @@ it("limits a frame's URL to its plugin, while its session lasts and the plugin i
   host.revoked.add("session-1");
   expect(await status(url)).toBe(404);
   expect(await status(other)).toBe(200);
+});
+
+it.each([
+  ".settings",
+  "%2esettings",
+  "x%2f.settings",
+  "x%5c.settings",
+  "alias.txt",
+  "node_modules/.store/a.js",
+  "node_modules/%2estore%2fa.js",
+])("does not serve a file whose name starts with a dot: %s", async (name) => {
+  const host = await fixture();
+  const url = (await host.entryUrl("notes"))!;
+  const base = url.slice(0, url.lastIndexOf("/") + 1);
+  const response = await host.request(`${base}${name}`);
+  expect(response.status).toBe(404);
+  expect(await response.text()).not.toContain("hidden");
+});
+
+it("does not start other plugins' sidecars when a frame loads", async () => {
+  const host = await fixture();
+  const starts = async () =>
+    (await NodeFSP.readFile(NodePath.join(host.tool, "starts.txt"), "utf8")).split("\n").length - 1;
+  const notes = (await host.entryUrl("notes"))!;
+  const tool = (await host.entryUrl("tool"))!;
+  const base = tool.slice(0, tool.indexOf("?"));
+  expect((await host.request(`${base}stop`)).status).toBe(502);
+  expect((await host.request(notes)).status).toBe(200);
+  expect(await starts()).toBe(1);
+  // Its own frame starts it again, once.
+  const again = await Promise.all([host.request(tool), host.request(tool)]);
+  expect(again.map((response) => response.status)).toEqual([200, 200]);
+  expect(await starts()).toBe(2);
+});
+
+it("keeps a sidecar's redirects inside its frame", async () => {
+  const host = await fixture();
+  const url = (await host.entryUrl("tool"))!;
+  const base = url.slice(0, url.indexOf("?"));
+  const redirect = (to: string) => host.request(`${base}a/b?redirect=${encodeURIComponent(to)}`);
+
+  const inside = await redirect("../login?next=1");
+  expect(inside.status).toBe(302);
+  expect(inside.headers.get("location")).toBe(`${base}login?next=1`);
+  const { port } = new URL(
+    `http://${((await (await host.request(url)).json()) as { headers: { host: string } }).headers.host}`,
+  );
+  expect((await redirect(`http://127.0.0.1:${port}/home`)).headers.get("location")).toBe(
+    `${base}home`,
+  );
+
+  const other = NodeHttp.createServer((_request, response) =>
+    response.end("another server's page"),
+  );
+  await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));
+  disposers.push(async () => void other.close());
+  const outside = await redirect(
+    `http://127.0.0.1:${(other.address() as NodeNet.AddressInfo).port}/`,
+  );
+  expect(outside.status).toBe(502);
+  expect(outside.headers.get("location")).toBeNull();
+  expect(await outside.text()).not.toContain("another server's page");
+  expect((await redirect("https://example.test/")).status).toBe(502);
+});
+
+it("forgets the frames of a session that ended", async () => {
+  const host = await fixture();
+  const url = (await host.entryUrl("notes"))!;
+  host.revoked.add("session-1");
+  host.client.sessionId = AuthSessionId.make("session-2");
+  await host.entryUrl("notes");
+  // Only a frame that is gone stays closed when the session would be accepted again.
+  host.revoked.clear();
+  expect((await host.request(url)).status).toBe(404);
+});
+
+it("keeps a frame's credential out of traces", async () => {
+  const host = await fixture();
+  const url = (await host.entryUrl("notes"))!;
+  const token = url.split("/")[4]!;
+  expect((await host.request(url)).status).toBe(200);
+  const attributes = host.spans.flatMap((span) => [...span.attributes.values()].map(String));
+  expect(attributes.some((value) => value.includes("/api/m3-plugins/frame/"))).toBe(true);
+  expect(attributes.filter((value) => value.includes(token))).toEqual([]);
+});
+
+it("does not repeat an address's credentials when an install fails", async () => {
+  const host = await fixture();
+  const response = await host.post("install", { source: "ftp://user:secret@example.test/a" });
+  expect(response.status).toBe(500);
+  const text = await response.text();
+  expect(text).toContain("example.test/a");
+  expect(text).not.toContain("secret");
 });
