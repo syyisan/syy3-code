@@ -343,6 +343,29 @@ it.effect.each([{ taskFolder: false }, { taskFolder: true }])(
       assert.isFalse(yield* fs.exists(path.join(worktreePath, ".git")));
       yield* fs.rename(`${drive}-away`, drive);
       assert.equal(yield* git(moved, ["status", "--porcelain"]), "A  staged.txt");
+
+      // Git keeps the branch at the moved folder, so reconnecting it is not enough.
+      const reachable = yield* restore.restore(thread).pipe(Effect.flip);
+      const moveBack = `git -C "${workspaceRoot}" worktree move "${moved}" "${worktreePath}"`;
+      assert.include(reachable.message, moveBack);
+      assert.notInclude(reachable.message, "reconnect the drive");
+      yield* git(workspaceRoot, ["worktree", "move", moved, worktreePath]);
+      yield* restore.restore(thread);
+      assert.equal(yield* git(worktreePath, ["status", "--porcelain"]), "A  staged.txt");
+
+      // Between drives Git cannot move a worktree; freeing its branch leaves the folder alone.
+      yield* git(workspaceRoot, ["worktree", "move", worktreePath, moved]);
+      yield* git(moved, ["commit", "-m", "Work done while moved"]);
+      const freeBranch = `git -C "${moved}" switch --detach`;
+      yield* fs.makeDirectory(path.join(worktreePath, "node_modules"), { recursive: true });
+      const occupied = yield* restore.restore(thread).pipe(Effect.flip);
+      assert.include(occupied.message, freeBranch);
+      assert.notInclude(occupied.message, "worktree move");
+      yield* git(moved, ["switch", "--detach"]);
+      yield* restore.restore(thread);
+      assert.equal(yield* git(worktreePath, ["branch", "--show-current"]), thread.branch);
+      assert.equal(yield* fs.readFileString(path.join(worktreePath, "staged.txt")), "staged");
+      assert.equal(yield* fs.readFileString(path.join(moved, "staged.txt")), "staged");
     }).pipe(Effect.provide(layerTest)),
 );
 

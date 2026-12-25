@@ -26,10 +26,12 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
+import { isNoSpaceCause, isNoSpaceError } from "../assets/AttachmentUpload.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
@@ -78,10 +80,17 @@ export class WorkspaceFileSystemOperationError extends Schema.TaggedError<Worksp
     cause: Schema.Defect(),
   },
 ) {
+  get noSpace(): boolean {
+    return this.cause instanceof PlatformError.PlatformError
+      ? isNoSpaceError(this.cause)
+      : isNoSpaceCause(this.cause);
+  }
+
   override get message(): string {
     if (this.keptPath !== undefined) {
       return `Saving '${this.relativePath}' stopped partway and the file could not be put back. Its previous contents are in '${this.keptPath}'.`;
     }
+    if (this.noSpace) return `Not enough disk space to save '${this.relativePath}'.`;
     return `Workspace file operation '${this.operation}' failed at '${this.operationPath}' for resolved path '${this.resolvedPath}' (requested as '${this.relativePath}' in '${this.workspaceRoot}').`;
   }
 }

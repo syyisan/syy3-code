@@ -192,7 +192,10 @@ describe("startDesktopUpdateLaunchNotice", () => {
         expect.objectContaining({
           type: "error",
           description: expect.objectContaining({
-            props: expect.objectContaining({ children: "Slow: candidate-exited:1" }),
+            props: expect.objectContaining({
+              children:
+                "Slow: Version 9.9.9 could not start on this machine, so the server went back to the previous version. (candidate-exited:1)",
+            }),
           }),
         }),
       );

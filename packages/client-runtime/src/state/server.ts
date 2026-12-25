@@ -164,6 +164,58 @@ const DESKTOP_RESUMED_WITHOUT_UPDATE = msg(
   "The desktop app resumed without installing the prepared update.",
 );
 
+/** What the service launcher's codes mean; the code stays in the text for a report. */
+function launcherReasonText(reason: string, version: string): MarkedText | undefined {
+  switch (reason.replace(/:.*$/, "")) {
+    case "candidate-exited":
+    case "candidate-start-failed":
+      return [
+        msg(
+          "Version {version} could not start on this machine, so the server went back to the previous version. ({reason})",
+          { version, reason },
+        ),
+      ];
+    case "prepared-timeout":
+      return [
+        msg(
+          "Version {version} took too long to start, so the server went back to the previous version. ({reason})",
+          { version, reason },
+        ),
+      ];
+    case "db-backup-failed":
+      return [
+        msg(
+          "The database could not be backed up before updating to {version}, so the server stayed on the previous version. ({reason})",
+          { version, reason },
+        ),
+      ];
+    case "target-runtime-missing":
+      return [
+        msg(
+          "The files of version {version} are missing or incomplete, so the server stayed on the previous version. ({reason})",
+          { version, reason },
+        ),
+      ];
+    case "invalid-prepared":
+    case "rollback-interrupted":
+      return [
+        msg(
+          "The update to {version} did not finish, so the server went back to the previous version. ({reason})",
+          { version, reason },
+        ),
+      ];
+    case "state-dir-owned":
+      return [
+        msg(
+          "The update to {version} stopped because another server is using the same data folder. ({reason})",
+          { version, reason },
+        ),
+      ];
+    default:
+      return undefined;
+  }
+}
+
 export class ServerUpdateTerminalError extends Schema.TaggedError<ServerUpdateTerminalError>()(
   "ServerUpdateTerminalError",
   {
@@ -173,7 +225,8 @@ export class ServerUpdateTerminalError extends Schema.TaggedError<ServerUpdateTe
   },
 ) {
   override get message(): string {
-    return this.reason ?? markedTextEnglish(this.statusText);
+    const text = this.i18nMessage;
+    return text === undefined ? this.reason! : markedTextEnglish(text);
   }
 
   get i18nMessage(): MarkedText | undefined {
@@ -181,7 +234,7 @@ export class ServerUpdateTerminalError extends Schema.TaggedError<ServerUpdateTe
       ? this.statusText
       : this.reason === DESKTOP_RESUMED_WITHOUT_UPDATE
         ? [DESKTOP_RESUMED_WITHOUT_UPDATE]
-        : undefined;
+        : launcherReasonText(this.reason, this.targetVersion);
   }
 
   private get statusText(): MarkedText {

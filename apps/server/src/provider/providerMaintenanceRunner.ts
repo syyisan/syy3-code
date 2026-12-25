@@ -145,6 +145,7 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
     readonly agentScope: AgentScopeShape;
     readonly homebrew: boolean;
     readonly lockKey: string;
+    readonly sharedFolder: string | undefined;
     readonly installation: ProviderInstallationGate.LocatedInstallation | null;
     readonly onProgress?: (line: string) => Effect.Effect<void>;
   }) {
@@ -214,6 +215,7 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
           pid: child.pid,
           lockKey: input.lockKey,
           installation: input.installation,
+          sharedFolder: input.sharedFolder,
         });
 
         const pendingProgress = yield* Ref.make<string | null>(null);
@@ -457,6 +459,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
       args: update.args,
       homebrew: update.lockKey === HOMEBREW_UPDATE_LOCK_KEY,
       lockKey: update.lockKey,
+      sharedFolder: ProviderInstallationGate.sharedInstallFolder(update),
       installation,
       onProgress,
       ...(update.env ? { env: update.env } : {}),
@@ -1009,6 +1012,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
       .withCommandLock({
         targetKey,
         lockKey,
+        sharedFolder: ProviderInstallationGate.sharedInstallFolder(capabilities.update),
         onQueued: setQueuedState,
         run: runProviderUpdate(),
       })

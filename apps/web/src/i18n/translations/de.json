@@ -14155,5 +14155,12 @@
   "1e29e5c97d73c8eb": "Aktualisierungsintervall für die Agentennutzung",
   "bc3f191764da4bf1": "nutzungslimits kontingent agent erneut lesen wartezeit minuten",
   "169640874766a9b7": "nutzungslimits kontingent automatisch hintergrund abfrage timer",
-  "095cc989ec10d2aa": "Tailscale läuft ohne MagicDNS, daher kann der Host keinen Tailnet-Namen anbieten. Aktiviere MagicDNS in der Tailscale-Verwaltungskonsole."
+  "095cc989ec10d2aa": "Tailscale läuft ohne MagicDNS, daher kann der Host keinen Tailnet-Namen anbieten. Aktiviere MagicDNS in der Tailscale-Verwaltungskonsole.",
+  "57d56412c193b916": "Version {version} konnte auf diesem Rechner nicht starten, daher ist der Server zur vorherigen Version zurückgekehrt. ({reason})",
+  "486d9eb3533121f3": "Der Start von Version {version} hat zu lange gedauert, daher ist der Server zur vorherigen Version zurückgekehrt. ({reason})",
+  "9ec577fead7fbef6": "Die Datenbank konnte vor der Aktualisierung auf {version} nicht gesichert werden, daher ist der Server bei der vorherigen Version geblieben. ({reason})",
+  "fab2404af61f8349": "Die Dateien von Version {version} fehlen oder sind unvollständig, daher ist der Server bei der vorherigen Version geblieben. ({reason})",
+  "f8f9aabc3bda2556": "Die Aktualisierung auf {version} wurde nicht abgeschlossen, daher ist der Server zur vorherigen Version zurückgekehrt. ({reason})",
+  "b146bf4c43495e63": "Die Aktualisierung auf {version} wurde abgebrochen, weil ein anderer Server denselben Datenordner verwendet. ({reason})",
+  "60721d7d37bab7b8": "Nicht genügend Speicherplatz, um {path} zu speichern. Gib auf diesem Rechner Speicherplatz frei und versuche es erneut."
 }

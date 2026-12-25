@@ -227,3 +227,20 @@ it.effect.each(["execute", "scan"] as const)(
       assert.sameMembers(log.slice(3), [INSTANCE_ID, MISSING_CLI_ID, NO_UPDATER_ID]);
     }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it("names the folder npm replaces packages in, which several OS users can share", () => {
+  const update = (lockKey: string, args: ReadonlyArray<string>) => ({
+    command: "npm",
+    executable: "npm",
+    args,
+    lockKey,
+  });
+  const npm = update("npm-global:/opt/node", ["install", "-g", "--prefix", "/opt/Node", "pkg"]);
+  const folder = ProviderInstallationGate.sharedInstallFolder;
+  assert.equal(folder(npm, "linux"), "/opt/Node/lib/node_modules");
+  assert.equal(folder(npm, "darwin"), "/opt/Node/lib/node_modules");
+  const windows = update("npm-global:c:/npm", ["install", "-g", "--prefix", "C:\\npm", "pkg"]);
+  assert.equal(folder(windows, "win32"), "C:\\npm\\node_modules");
+  assert.isUndefined(folder(update("bun-global", ["i", "-g", "pkg"]), "linux"));
+  assert.isUndefined(folder(null, "linux"));
+});
