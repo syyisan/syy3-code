@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 
+import type { startWindowsHiddenProcess } from "../process/windowsHiddenProcess.ts";
 import { spawnInstaller } from "./installerProcess.ts";
 
 const platform = HostProcess.Platform.defaultValue();
@@ -126,19 +127,55 @@ it.live("lets an installer that keeps printing finish after its server is gone",
   }).pipe(Effect.scoped),
 );
 
-it.live(
-  "detaches the installer on Windows, where the server would end it, and shows no console",
-  () =>
-    Effect.gen(function* () {
-      let options: NodeChildProcess.SpawnOptions | undefined;
-      const child = yield* spawnInstaller(
-        { command: process.execPath, args: ["-e", ""], shell: false, env: {} },
-        (command, args, given) => {
-          options = given;
-          return NodeChildProcess.spawn(command, args, given);
-        },
-      );
-      assert.strictEqual(yield* child.exitCode, 0);
-      assert.deepInclude(options, { detached: true, windowsHide: true });
-    }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "win32")),
+it.live.each([
+  {
+    name: "a program",
+    input: { command: "C:\\node\\node.exe", args: ["C:\\npm cli.js", "install"], shell: false },
+    file: "C:\\node\\node.exe",
+    commandLine: '"C:\\npm cli.js" install',
+  },
+  {
+    name: "a batch file",
+    input: { command: '"C:\\a b\\npm.cmd" ^"install^"', args: [], shell: true },
+    file: "C:\\Windows\\System32\\cmd.exe",
+    commandLine: '/d /s /c ""C:\\a b\\npm.cmd" ^"install^""',
+  },
+])("starts $name on Windows with a hidden console, outside the server's job", (testCase) =>
+  Effect.gen(function* () {
+    let started: Parameters<typeof startWindowsHiddenProcess>[0] | undefined;
+    let polls = 0;
+    const child = yield* spawnInstaller(
+      { ...testCase.input, env: { SystemRoot: "C:\\Windows" } },
+      () => assert.fail("Node's spawn opens a console window or ends with the server"),
+      (command) => {
+        started = command;
+        NodeFS.writeFileSync(command.stdout, "added 1 package");
+        return { pid: 42, poll: () => (++polls < 3 ? undefined : 5) };
+      },
+    );
+    const [stdout, exitCode] = yield* Effect.all(
+      [collectUint8StreamText({ stream: child.stdout }), child.exitCode],
+      { concurrency: "unbounded" },
+    );
+    assert.deepStrictEqual([child.pid, stdout.text, exitCode], [42, "added 1 package", 5]);
+    assert.deepInclude(started, { file: testCase.file, commandLine: testCase.commandLine });
+  }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "win32")),
+);
+
+it.live("falls back to Node's spawn, still without a window, when the hidden start fails", () =>
+  Effect.gen(function* () {
+    let options: NodeChildProcess.SpawnOptions | undefined;
+    const child = yield* spawnInstaller(
+      { command: process.execPath, args: ["-e", ""], shell: false, env: {} },
+      (command, args, given) => {
+        options = given;
+        return NodeChildProcess.spawn(command, args, given);
+      },
+      () => {
+        throw new Error("no kernel32");
+      },
+    );
+    assert.strictEqual(yield* child.exitCode, 0);
+    assert.deepInclude(options, { detached: false, windowsHide: true });
+  }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "win32")),
 );

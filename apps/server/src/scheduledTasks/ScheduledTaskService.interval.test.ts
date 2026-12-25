@@ -495,7 +495,7 @@ it.effect.each([
         Layer.mergeAll(
           dependencies,
           Layer.mock(ProcessRunner.ProcessRunner)({
-            run: ({ cwd }) =>
+            run: ({ cwd, args }) =>
               result === "missing"
                 ? Effect.fail(
                     new ProcessRunner.ProcessSpawnError({
@@ -505,7 +505,12 @@ it.effect.each([
                       cause: "ENOENT",
                     }),
                   )
-                : Effect.succeed(result as never),
+                : Effect.succeed(
+                    // Without being asked for ERRORLEVEL, cmd.exe answers 1.
+                    (platform === "win32" && args[0] === "test -f ready"
+                      ? { ...result, code: 1 }
+                      : result) as never,
+                  ),
           }),
         ),
       ),
@@ -970,3 +975,34 @@ for (const { name, script } of [
         }).pipe(Effect.provide(gatedLayer));
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
+
+it("asks cmd.exe for ERRORLEVEL after a plain command, and leaves a combined line alone", () => {
+  const asks = " && exit /b 0 & (if not errorlevel 1 if errorlevel 0 exit /b 1) & exit /b";
+  for (const plain of ["gate.cmd", '"C:\\Program Files (x86)\\gate.exe" "a & b" > nul']) {
+    expect(ScheduledTaskService.windowsGateScript(plain)).toBe(`${plain}${asks}`);
+  }
+  for (const combined of ["a || b", "git status | findstr .", "if exist a (b)", 'echo "a', "a ^"]) {
+    expect(ScheduledTaskService.windowsGateScript(combined)).toBe(combined);
+  }
+});
+
+it.live.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
+  "a Windows gate script keeps its exit code, and a missing command gives 9009",
+  () =>
+    Effect.gen(function* () {
+      const runner = yield* ProcessRunner.ProcessRunner;
+      const codes = yield* Effect.forEach(
+        ["nosuch_command_zz", "cmd /c exit 5", "cmd /c exit 1", "ver"],
+        (script) =>
+          runner
+            .run({
+              command: "cmd.exe",
+              args: [ScheduledTaskService.windowsGateScript(script)],
+              shell: true,
+              ignoreStdio: true,
+            })
+            .pipe(Effect.map(({ code }) => code)),
+      );
+      expect(codes).toEqual([9009, 5, 1, 0]);
+    }).pipe(Effect.provide(ProcessRunner.layer.pipe(Layer.provide(NodeServices.layer)))),
+);
