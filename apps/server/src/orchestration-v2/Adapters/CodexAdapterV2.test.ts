@@ -7640,7 +7640,23 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         );
         const requests = new Map<string, unknown>();
         const harness = yield* makeCodexReplayHarness(
-          makeCodexReplayTranscript({ scenario, entries: preamble }),
+          makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...preamble,
+              {
+                type: "emit_inbound",
+                label: "complete",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: `turn-${scenario}`, status: "completed" }),
+                  },
+                },
+              },
+            ],
+          }),
           undefined,
           (method, params) => Effect.sync(() => requests.set(method, params)),
           undefined,
@@ -7696,6 +7712,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         };
         assert.equal(turnStart.effort, "medium");
         assert.equal(turnStart.collaborationMode?.settings?.reasoning_effort, "medium");
+        yield* harness.firstTerminal;
+        // Codex's reports replace the whole turn, so each one must carry the effort.
+        const turns = harness.events.flatMap((event) =>
+          event.type === "provider_turn.updated" ? [event.providerTurn] : [],
+        );
+        assert.deepEqual(
+          turns.map(({ status, effort }) => ({ status, effort })),
+          ["running", "completed"].map((status) => ({
+            status,
+            effort: { id: "reasoningEffort", value: "medium" },
+          })),
+        );
 
         const compactingScenario = `${scenario}-background-compaction`;
         const compactingRequests = new Map<string, unknown>();

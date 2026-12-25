@@ -1,11 +1,16 @@
 import type {
   ModelSelection,
+  OrchestrationV2Subagent,
   OrchestrationV2TurnItemStatus,
   OrchestrationV2ThreadShell,
   OrchestrationProjectShell,
   ServerProvider,
 } from "@t3tools/contracts";
-import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
+import {
+  formatModelSlugName,
+  reportsRequestedModel,
+  resolveSelectableModel,
+} from "@t3tools/shared/model";
 import { fileDisplayName } from "@t3tools/shared/path";
 import { graphemeCutIndex, trimCutPrefix } from "@t3tools/shared/String";
 import { resolveModelShortName } from "../providerClients.ts";
@@ -73,6 +78,41 @@ export function formatSubagentDisplayTitle(title: string): string {
 
   const name = path[1]!.replace(/[_\s]+/gu, " ").trim();
   return name.replace(/(^|\s)\S/gu, (letter) => letter.toUpperCase()) || displayTitle;
+}
+
+/**
+ * What a task in a linked environment ran with, from its record here: what its provider reported
+ * once it ended, else what was asked for. `provider` is that environment's, when this client has it.
+ */
+export function remoteSubagentExecution(
+  subagent: Pick<
+    OrchestrationV2Subagent,
+    "model" | "modelSelection" | "executedModel" | "executedEffort" | "providerInstanceId"
+  >,
+  provider?: Pick<ServerProvider, "driver" | "models"> | undefined,
+): { readonly model: string | null; readonly modelSelection: ModelSelection | undefined } {
+  const requested = subagent.model?.trim() || subagent.modelSelection?.model.trim();
+  const reported = subagent.executedModel?.trim();
+  const slugOf = (model: string | undefined) =>
+    (provider && resolveSelectableModel(provider.driver, model, provider.models)) ?? model;
+  const ranAnother =
+    !!reported &&
+    (requested === undefined ||
+      (!reportsRequestedModel(requested, reported) && slugOf(reported) !== slugOf(requested)));
+  const model = ranAnother ? reported : requested;
+  const selection = ranAnother ? undefined : subagent.modelSelection;
+  const effort = subagent.executedEffort;
+  if (model === undefined || effort === undefined) {
+    return { model: model ?? null, modelSelection: selection };
+  }
+  return {
+    model,
+    modelSelection: {
+      instanceId: subagent.providerInstanceId,
+      model,
+      options: [...(selection?.options ?? []).filter(({ id }) => id !== effort.id), effort],
+    },
+  };
 }
 
 export function resolveSubagentMetadata(
