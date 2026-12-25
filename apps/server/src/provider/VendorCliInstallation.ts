@@ -29,6 +29,13 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import {
+  captureCliOutput,
+  logCliFailure,
+  makeCliOutputTail,
+  withCliFailureReason,
+} from "./cliFailure.ts";
+
 export class VendorCliInstallationError extends Schema.TaggedError<VendorCliInstallationError>()(
   "VendorCliInstallationError",
   {
@@ -87,6 +94,7 @@ const DISPLAY_NAMES: Record<VendorCliInstallDriver, string> = {
   antigravity: "Antigravity",
 };
 const SCRIPT_TIMEOUT = "15 minutes";
+const OUTPUT_DRAIN_TIMEOUT = "1 second";
 const VERSION_TIMEOUT = "30 seconds";
 const VERSION_PATTERN = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/u;
 
@@ -216,7 +224,13 @@ export const make = Effect.fn("VendorCliInstallation.make")(function* (
         [collectUint8StreamText({ stream: child.all, maxBytes: 4_096 }), child.exitCode],
         { concurrency: "unbounded" },
       );
-      return Number(exitCode) === 0 ? text.text : null;
+      if (Number(exitCode) === 0) return text.text;
+      yield* logCliFailure("The installed CLI did not start.", {
+        output: text.text,
+        env,
+        annotations: { driver, exitCode: Number(exitCode) },
+      });
+      return null;
     }).pipe(
       Effect.scoped,
       Effect.timeoutOption(VERSION_TIMEOUT),
@@ -233,15 +247,22 @@ export const make = Effect.fn("VendorCliInstallation.make")(function* (
   });
 
   /**
-   * Runs the vendor script to the end and returns its exit code. The script's output is read and
-   * dropped: install status reaches every subscriber, so it never carries script text.
+   * Runs the vendor script to the end. Install status reaches every subscriber, so it never carries
+   * script text: a failure logs the end of the output and only names a known reason.
    */
   const runScript = Effect.fn("VendorCliInstallation.runScript")(function* (
     driver: VendorCliInstallDriver,
     env: NodeJS.ProcessEnv,
   ) {
     const script = scriptCommand(driver, platform);
-    return yield* Effect.gen(function* () {
+    const output = makeCliOutputTail();
+    const logFailure = (annotations: Readonly<Record<string, unknown>>) =>
+      logCliFailure("A CLI installer failed.", {
+        output: output.read(),
+        env,
+        annotations: { driver, ...annotations },
+      });
+    yield* Effect.gen(function* () {
       const child = yield* spawner.spawn(
         ChildProcess.make(script.command, script.args, {
           env,
@@ -253,18 +274,37 @@ export const make = Effect.fn("VendorCliInstallation.make")(function* (
           forceKillAfter: "5 seconds",
         }),
       );
-      yield* child.all.pipe(Stream.runDrain, Effect.ignore, Effect.forkScoped);
-      return Number(yield* child.exitCode);
+      const reading = yield* captureCliOutput(child.all, output).pipe(Effect.forkScoped);
+      const exitCode = Number(yield* child.exitCode);
+      if (exitCode === 0) return;
+      // A process the script left behind can hold the pipe open.
+      yield* Fiber.await(reading).pipe(Effect.timeoutOption(OUTPUT_DRAIN_TIMEOUT));
+      yield* logFailure({ exitCode });
+      return yield* failure(
+        driver,
+        "install",
+        withCliFailureReason(
+          `The ${DISPLAY_NAMES[driver]} installer failed (exit code ${exitCode}).`,
+          output.read(),
+        ),
+      );
     }).pipe(
       Effect.scoped,
       Effect.timeoutOrElse({
         duration: SCRIPT_TIMEOUT,
         orElse: () =>
-          Effect.fail(
-            failure(
-              driver,
-              "install",
-              `The ${DISPLAY_NAMES[driver]} installer took too long and was stopped.`,
+          logFailure({ timedOut: true }).pipe(
+            Effect.andThen(
+              Effect.fail(
+                failure(
+                  driver,
+                  "install",
+                  withCliFailureReason(
+                    `The ${DISPLAY_NAMES[driver]} installer took too long and was stopped.`,
+                    output.read(),
+                  ),
+                ),
+              ),
             ),
           ),
       }),
@@ -391,17 +431,7 @@ export const make = Effect.fn("VendorCliInstallation.make")(function* (
           if (Option.isSome(existing)) return yield* succeed(existing.value);
           yield* update({ phase: "downloading", message: `Running the ${name} installer.` });
           const script = yield* runScript(driver, input.env).pipe(Effect.result);
-          const scriptFailure =
-            script._tag === "Failure"
-              ? script.failure
-              : script.success !== 0
-                ? failure(
-                    driver,
-                    "install",
-                    `The ${name} installer failed (exit code ${script.success}).`,
-                  )
-                : undefined;
-          if (scriptFailure === undefined) {
+          if (script._tag === "Success") {
             // Lookups remember a missing command for a while; the CLI exists now.
             (yield* CommandResolutionCache).clear();
             yield* update({ phase: "verifying", message: `Checking the new ${name} CLI.` });
@@ -409,7 +439,7 @@ export const make = Effect.fn("VendorCliInstallation.make")(function* (
             if (installed._tag === "Success") return yield* succeed(installed.success);
             if (!input.fallback) return yield* installed.failure;
           } else if (!input.fallback) {
-            return yield* scriptFailure;
+            return yield* script.failure;
           }
           yield* Effect.logInfo(
             "Vendor CLI installer did not produce a usable CLI; using fallback.",

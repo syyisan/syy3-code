@@ -21,6 +21,13 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import {
+  captureCliOutput,
+  logCliFailure,
+  makeCliOutputTail,
+  withCliFailureReason,
+} from "./cliFailure.ts";
+
 /**
  * Sign-in runs the unmodified `claude auth login` and only passes the one-time code from claude.ai
  * to its stdin. The server never reads, stores, or sends Claude's credentials: success is the CLI's
@@ -47,6 +54,7 @@ const CLAUDE_AUTH_METHODS: ReadonlyArray<ProviderAuthMethod> = [
   },
 ];
 
+const OUTPUT_DRAIN_TIMEOUT = "1 second";
 const STATUS_TIMEOUT = "30 seconds";
 const OPENED_URL_FALLBACK_GRACE = "1 second";
 const MAX_URL_LENGTH = 16_384;
@@ -143,19 +151,20 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
     );
   });
 
-  /** Runs a short `claude auth` command to the end and returns its exit code and stdout. */
+  /** Runs a short `claude auth` command to the end and returns its exit code and output. */
   const runAuthCommand = Effect.fnUntraced(function* (args: ReadonlyArray<string>) {
     return yield* Effect.gen(function* () {
       const child = yield* spawnClaude(args, options.environment, home);
+      const stderr = makeCliOutputTail();
       const [stdout, , exitCode] = yield* Effect.all(
         [
           collectUint8StreamText({ stream: child.stdout, maxBytes: 64 * 1024 }),
-          Stream.runDrain(child.stderr),
+          captureCliOutput(child.stderr, stderr),
           child.exitCode,
         ],
         { concurrency: "unbounded" },
       );
-      return { exitCode: Number(exitCode), stdout: stdout.text };
+      return { exitCode: Number(exitCode), stdout: stdout.text, stderr: stderr.read() };
     }).pipe(Effect.scoped, Effect.timeoutOption(STATUS_TIMEOUT), Effect.map(Option.getOrUndefined));
   });
 
@@ -265,10 +274,13 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
       Effect.forkScoped,
     );
     const printedUrl = yield* Deferred.make<string>();
-    yield* child.stdout.pipe(
+    const output = makeCliOutputTail();
+    let pastedCode = "";
+    const readingStdout = yield* child.stdout.pipe(
       Stream.decodeText(),
       Stream.splitLines,
       Stream.runForEach((line) => {
+        output.push(`${line}\n`);
         const url = extractClaudeSignInUrl(line);
         return url === undefined
           ? Effect.void
@@ -277,11 +289,24 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
       Effect.ignore,
       Effect.forkScoped,
     );
-    yield* Stream.runDrain(child.stderr).pipe(Effect.ignore, Effect.forkScoped);
+    const readingStderr = yield* captureCliOutput(child.stderr, output).pipe(Effect.forkScoped);
 
+    const failWithOutput = Effect.fnUntraced(function* (detail: string, exitCode: number) {
+      yield* Fiber.awaitAll([readingStdout, readingStderr]).pipe(
+        Effect.timeoutOption(OUTPUT_DRAIN_TIMEOUT),
+      );
+      yield* logCliFailure("Claude Code sign-in failed.", {
+        output: output.read(),
+        env,
+        // The CLI can repeat a code it rejects, whole or as the parts around its `#`.
+        secrets: [pastedCode, ...pastedCode.split("#")],
+        annotations: { instanceId: options.instanceId, exitCode },
+      });
+      return yield* failure("start", withCliFailureReason(detail, output.read()));
+    });
     const stoppedEarly = Fiber.join(exited).pipe(
-      Effect.andThen(
-        Effect.fail(failure("start", "Claude Code stopped before it showed a sign-in link.")),
+      Effect.flatMap((exitCode) =>
+        failWithOutput("Claude Code stopped before it showed a sign-in link.", exitCode),
       ),
     );
     const useOpenedUrl = sameMachine && capturing;
@@ -343,6 +368,7 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
               );
             }
             submitted = true;
+            pastedCode = code;
             yield* Queue.offer(stdin, `${code}\n`);
             yield* context.verifying;
           })
@@ -354,7 +380,10 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
     // The CLI may have changed the sign-in even when a check below fails.
     yield* reportChange;
     if (exitCode !== 0) {
-      return yield* failure("start", "Claude Code could not finish sign-in. Start sign-in again.");
+      return yield* failWithOutput(
+        "Claude Code could not finish sign-in. Start sign-in again.",
+        exitCode,
+      );
     }
     if (!(yield* isSignedIn)) {
       return yield* failure(
@@ -370,6 +399,11 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
     );
     yield* options.onChanged;
     if (result?.exitCode !== 0) {
+      yield* logCliFailure("Claude Code sign-out failed.", {
+        output: result === undefined ? "" : `${result.stdout}\n${result.stderr}`,
+        env: options.environment,
+        annotations: { instanceId: options.instanceId, exitCode: result?.exitCode ?? "timeout" },
+      });
       return yield* failure("logout", "Could not sign out of Claude Code.");
     }
     return "Signed out of Claude Code.";
