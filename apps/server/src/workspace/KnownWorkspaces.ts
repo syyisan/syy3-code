@@ -15,6 +15,10 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isFilesystemRoot, managedWorktreesDirectories } from "../worktreesDirectory.ts";
+import {
+  absolutePathLeadsToForeignShare,
+  workspacePathLeadsToForeignShare,
+} from "./foreignShareLinks.ts";
 
 export class UnknownWorkspaceError extends Schema.TaggedError<UnknownWorkspaceError>()(
   "UnknownWorkspaceError",
@@ -142,6 +146,34 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  /** Whether `cwd` stays off shares no registered folder is on. Reads links without following them. */
+  const staysOnKnownShares = Effect.fnUntraced(
+    function* (cwd: string) {
+      if (!(yield* absolutePathLeadsToForeignShare(cwd))) return true;
+      const projects = yield* listProjects;
+      const folders = [
+        ...projects.flatMap((project) => [
+          project.workspaceRoot,
+          ...(project.trackedFolders ?? []).map((folder) => folder.path),
+        ]),
+        ...(yield* getManagedDirectories()),
+      ].map((folder) => path.resolve(folder));
+      for (const folder of folders) {
+        if (!isWithinRoot(path, cwd, folder)) continue;
+        const canonicalRoot = yield* resolveRoot(folder);
+        if (canonicalRoot === null) continue;
+        const leaves = yield* workspacePathLeadsToForeignShare({
+          target: cwd,
+          workspaceRoot: folder,
+          canonicalRoot,
+        });
+        if (!leaves) return true;
+      }
+      return false;
+    },
+    Effect.provideService(Path.Path, path),
+  );
+
   const assertContains: KnownWorkspaces["Service"]["assertContains"] = Effect.fn(
     "KnownWorkspaces.assertContains",
   )(function* (cwd) {
@@ -168,6 +200,7 @@ export const make = Effect.gen(function* () {
         return yield* new UnknownWorkspaceError({ cwd });
       }
     }
+    if (!(yield* staysOnKnownShares(resolvedCwd))) return yield* new UnknownWorkspaceError({ cwd });
     const realCwd = yield* fileSystem
       .realPath(resolvedCwd)
       .pipe(Effect.mapError((cause) => new UnknownWorkspaceError({ cwd, cause })));
