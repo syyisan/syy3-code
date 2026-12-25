@@ -333,6 +333,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1084 実機とシミュレーターの一覧、エディターの起動](upstream-ledger/syy3-1084.md)
 - [#1089 設定の画面とテーマ](upstream-ledger/syy3-1089.md)
 - [#1083 音声入力の言葉の直し、準備の画面、ショートカット](upstream-ledger/syy3-1083.md)
+- [#1069 サイドバーの選択、検索、戻る操作、行の見た目](upstream-ledger/syy3-1069.md)
 
 ## 台帳の書き方
 
