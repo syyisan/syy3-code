@@ -4533,31 +4533,43 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   );
 
   // A launch without a message prepares its worktree with no run to queue behind. A message
-  // waits for it, outside the thread lock the bind needs, rather than start in the checkout.
+  // waits for it, outside the thread lock the bind needs, rather than start in the checkout or
+  // in a worktree its blocking setup script has not finished.
   const awaitLaunchWorktree = Effect.fn("Orchestrator.awaitLaunchWorktree")(
     function* (threadId: ThreadId) {
-      if (!(yield* worktreeSetupTracker.workspaceIsHeld(threadId))) return;
-      const { thread, runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
-      if (thread.worktreePath !== null || runs.some(isActiveRun)) return;
+      if (!(yield* worktreeSetupTracker.workspaceIsHeld(threadId))) return false;
+      const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+      if (runs.some(isActiveRun)) return false;
       yield* worktreeSetupTracker.awaitWorkspaceRelease(threadId);
+      return true;
     },
-    (effect) => Effect.ignore(effect),
+    (effect) => Effect.orElseSucceed(effect, () => false),
   );
 
   const ensureLaunchWorktree = Effect.fn("Orchestrator.ensureLaunchWorktree")(function* (
     command: Extract<DispatchCommand, { readonly type: "message.dispatch" }>,
   ) {
-    yield* awaitLaunchWorktree(command.threadId);
+    const waited = yield* awaitLaunchWorktree(command.threadId);
     const failure = yield* worktreeSetupTracker.workspaceFailure(command.threadId);
-    if (failure === null) return;
-    const { thread } = yield* projectionStore
-      .getThreadRecords(command.threadId, [])
+    if (failure === null && !waited) return;
+    const { thread, runs } = yield* projectionStore
+      .getThreadRecords(command.threadId, ["runs"])
       .pipe(
         Effect.mapError(
           (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
         ),
       );
     if (thread.worktreePath !== null) return;
+    if (failure === null) {
+      // A run that lost its worktree holds the message in the queue instead.
+      if (runs.length > 0) return;
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause:
+          "This thread's worktree setup was cancelled, so the message was not sent. Send it again to run it in the project's own checkout.",
+      });
+    }
     return yield* new OrchestratorCommandRejectedError({
       commandId: command.commandId,
       commandType: command.type,
@@ -10187,12 +10199,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? latestRun
         : undefined;
     // A launch without a message prepares its worktree with no run to queue behind; a message
-    // now would start in the project checkout and lose its turn when the worktree is bound.
+    // now would start in the project checkout and lose its turn when the worktree is bound, or
+    // start in the bound worktree before its blocking setup script finishes.
     if (
       activeRun === undefined &&
       worktreeMissingRun === undefined &&
       (dispatchMode.type === "queue_after_active" || dispatchMode.type === "start_immediately") &&
-      projection.thread.worktreePath === null &&
       (yield* worktreeSetupTracker.workspaceIsHeld(command.threadId))
     ) {
       return yield* new OrchestratorDispatchError({

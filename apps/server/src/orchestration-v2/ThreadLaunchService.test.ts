@@ -2511,6 +2511,167 @@ it.effect("finishes an empty worktree launch retried after a server restart", ()
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+const heldSetup = (
+  setupStarted: Deferred.Deferred<void>,
+  finishSetup: Effect.Effect<{ exitCode: number; durationMs: number }>,
+): Parameters<typeof makeHarness>[0] => ({
+  runSetup: ({ worktreePath }) =>
+    Effect.succeed({
+      status: "started",
+      scriptId: "prepare",
+      scriptName: "Prepare",
+      scriptCommand: "node setup.cjs",
+      terminalId: "prepare-terminal",
+      cwd: worktreePath,
+      async: false,
+      completion: Deferred.succeed(setupStarted, undefined).pipe(Effect.andThen(finishSetup)),
+    }),
+});
+
+const heldSetupLaunch = {
+  ...launchInput({
+    command: "command:launch:held-setup",
+    thread: "thread:launch:held-setup",
+    workspace: { type: "worktree", baseRef: "main", branch: "feature/held" },
+  }),
+  createdBy: "agent" as const,
+  creationSource: "mcp" as const,
+};
+
+const sendDuringHeldSetup = Effect.gen(function* () {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  return yield* threads.sendToThread({
+    commandId: CommandId.make("command:send:held-setup"),
+    projectId,
+    threadId: heldSetupLaunch.threadId!,
+    messageId: MessageId.make("message:held-setup"),
+    text: "Use the files prepared by setup",
+    attachments: [],
+    mode: "queue",
+    createdBy: "user",
+    creationSource: "web",
+  });
+});
+
+/** Sends the first message, and returns once it either waits for the held workspace or settles. */
+const sendUntilHeld = Effect.gen(function* () {
+  const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+  const waiting = yield* Deferred.make<void>();
+  const awaitWorkspaceRelease = tracker.awaitWorkspaceRelease;
+  const spy = vi
+    .spyOn(tracker, "awaitWorkspaceRelease")
+    .mockImplementation((threadId) =>
+      Deferred.succeed(waiting, undefined).pipe(Effect.andThen(awaitWorkspaceRelease(threadId))),
+    );
+  const sent = yield* sendDuringHeldSetup.pipe(Effect.exit, Effect.forkChild);
+  yield* Effect.raceFirst(Deferred.await(waiting), Fiber.await(sent));
+  spy.mockRestore();
+  return sent;
+});
+
+it.effect.each([
+  { name: "finishes", exitCode: 0 },
+  // A failed script leaves its worktree, so the message still runs there.
+  { name: "fails", exitCode: 1 },
+])("starts the first message once after blocking worktree setup $name", ({ exitCode }) =>
+  Effect.gen(function* () {
+    const setupStarted = yield* Deferred.make<void>();
+    const finishSetup = yield* Deferred.make<void>();
+    const harness = makeHarness(
+      heldSetup(
+        setupStarted,
+        Deferred.await(finishSetup).pipe(Effect.as({ exitCode, durationMs: 0 })),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const { threadId } = yield* launches.launch(heldSetupLaunch);
+      yield* Deferred.await(setupStarted);
+      const sent = yield* sendUntilHeld;
+      // A client that reconnects while the first send still waits repeats the same command.
+      const repeated = yield* sendUntilHeld;
+      const during = yield* threads.getThreadProjection(threadId);
+      assert.isNotNull(during.thread.worktreePath);
+      assert.deepEqual(during.runs, []);
+
+      yield* Deferred.succeed(finishSetup, undefined);
+      assert.isTrue(Exit.isSuccess(yield* Fiber.join(sent)));
+      assert.isTrue(Exit.isSuccess(yield* Fiber.join(repeated)));
+      const after = yield* threads.getThreadProjection(threadId);
+      assert.equal(after.thread.worktreePath, during.thread.worktreePath);
+      assert.deepEqual(
+        after.runs.map((run) => run.status),
+        ["starting"],
+      );
+      assert.lengthOf(after.messages, 1);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("returns the waiting first message when its worktree setup is cancelled", () =>
+  Effect.gen(function* () {
+    const setupStarted = yield* Deferred.make<void>();
+    const harness = makeHarness(heldSetup(setupStarted, Effect.never));
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const { threadId } = yield* launches.launch(heldSetupLaunch);
+      yield* Deferred.await(setupStarted);
+      const sent = yield* sendUntilHeld;
+      assert.isTrue(yield* tracker.cancel(threadId));
+      const rejected = yield* Fiber.join(sent);
+      assert.isTrue(Exit.isFailure(rejected));
+      const cancelled = yield* threads.getThreadProjection(threadId);
+      assert.equal(cancelled.thread.worktreePath, null);
+      assert.deepEqual(cancelled.runs, []);
+      assert.deepEqual(cancelled.messages, []);
+
+      // Nothing was recorded for the returned message, so sending it again starts it.
+      yield* sendDuringHeldSetup;
+      const resent = yield* threads.getThreadProjection(threadId);
+      assert.lengthOf(resent.runs, 1);
+      assert.lengthOf(resent.messages, 1);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("starts a first message once when the server restarts during worktree setup", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "held-setup-restart-" });
+    const databaseLayer = SqlitePersistence.layerFromPath(
+      path.join(directory, "statev2.sqlite"),
+    ).pipe(Layer.provide(NodeServices.layer));
+    const setupStarted = yield* Deferred.make<void>();
+    const beforeRestart = makeHarness({
+      databaseLayer,
+      ...heldSetup(setupStarted, Effect.never),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const { threadId } = yield* launches.launch(heldSetupLaunch);
+      yield* Deferred.await(setupStarted);
+      yield* sendUntilHeld;
+      assert.deepEqual((yield* threads.getThreadProjection(threadId)).runs, []);
+    }).pipe(Effect.provide(beforeRestart.layer));
+
+    const afterRestart = makeHarness({ databaseLayer });
+    yield* Effect.gen(function* () {
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      // The client never got a receipt, so it repeats the command.
+      yield* sendDuringHeldSetup;
+      yield* sendDuringHeldSetup;
+      const { runs, messages } = yield* threads.getThreadProjection(heldSetupLaunch.threadId!);
+      assert.lengthOf(runs, 1);
+      assert.lengthOf(messages, 1);
+    }).pipe(Effect.provide(afterRestart.layer));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("does not run a message in the project root after an empty worktree launch fails", () => {
   const harness = makeHarness({
     createWorktree: (input) =>
