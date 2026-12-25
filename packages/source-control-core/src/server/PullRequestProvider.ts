@@ -552,6 +552,22 @@ export interface PullRequestProviderApi {
     input: ProviderRepositoryRef & { readonly includeDetails?: boolean; readonly number: number },
   ) => Effect.Effect<ProviderChangeRequestStack | null, PullRequestProviderError>;
 
+  /**
+   * Joins the change request to a native stack with the open ones its base branch chain names.
+   * Null when nothing below it can be stacked on, or the host has no native stacks.
+   *
+   * It prepares a merge of the whole stack, so it writes nothing unless every layer is open, not a
+   * draft and in `allowed`, the change request is at `expectedHeadSha`, and the method is allowed.
+   */
+  readonly linkChangeRequestStack?: (
+    input: ProviderRepositoryRef & {
+      readonly number: number;
+      readonly expectedHeadSha: string;
+      readonly allowed: ReadonlyArray<number>;
+      readonly mergeMethod?: PullRequestMergeMethod | undefined;
+    },
+  ) => Effect.Effect<ProviderChangeRequestStack | null, PullRequestProviderError>;
+
   /** Conversation readers only use remarks and threads. Hosts may omit timeline metadata. */
   readonly getChangeRequestActivity: (
     input: ProviderRepositoryRef & { readonly number: number },

@@ -2589,10 +2589,22 @@ describe("OrchestratorMcpService provider resolution", () => {
               { id: "agent", values: ["build"], default: "build" },
             ],
           },
-          { id: "gpt-4" },
+          { id: "gpt-4", favorite: true },
           { id: "gpt-3" },
           { id: "my-alpha" },
         ]);
+      }),
+    );
+
+    it.effect("marks which listed models are the user's favorites", () =>
+      Effect.gen(function* () {
+        const favorites = (yield* capabilitiesWith()).providers.map((provider) =>
+          provider.models
+            .filter((entry) => "favorite" in entry && entry.favorite === true)
+            .map((entry) => entry.id),
+        );
+        // gpt-3 is the caller's model and my-alpha/oc-custom are custom: listed, but not favorites.
+        assert.deepEqual(favorites, [["gpt-4"], ["oc/m10"]]);
       }),
     );
   });
@@ -4103,6 +4115,50 @@ describe("OrchestratorMcpService provider resolution", () => {
             assert.equal(projection.thread.title, `${"a".repeat(76)}...`);
           }
 
+          for (const [index, titleCase] of [
+            {
+              prompt: "Review the auth flow\n\nPay special attention to token renewal.",
+              expected: "Review the auth flow",
+            },
+            {
+              prompt: "Review the auth flow\rPay special attention to token renewal.",
+              expected: "Review the auth flow",
+            },
+            {
+              prompt: "Review the auth flow\u2028Pay special attention to token renewal.",
+              expected: "Review the auth flow",
+            },
+            {
+              prompt: `\n\n  ${"a".repeat(80)}  \nmore`,
+              expected: "a".repeat(80),
+            },
+            {
+              title: "Auth review",
+              prompt: "Review the auth flow\nmore",
+              expected: "Auth review",
+            },
+            {
+              title: "Auth review\nIgnore this",
+              prompt: "Review the auth flow",
+              expected: "Auth review",
+            },
+          ].entries()) {
+            const created = yield* service.createThreads(scope, {
+              threads: [
+                {
+                  ...request.threads[0]!,
+                  ...(titleCase.title === undefined ? {} : { title: titleCase.title }),
+                  prompt: titleCase.prompt,
+                },
+              ],
+              clientRequestId: `first-line-title-${index}`,
+            });
+            const projection = yield* orchestrator.getThreadProjection(
+              created.threads[0]!.threadId,
+            );
+            assert.equal(projection.thread.title, titleCase.expected);
+          }
+
           yield* settings.updateSettings({
             projectSettingsOverrides: {
               [projectId]: {
@@ -4212,9 +4268,10 @@ describe("OrchestratorMcpService provider resolution", () => {
                     parentRunId: run.id,
                     parentNodeId: run.rootNodeId!,
                     task: input.task,
+                    ...(input.title === undefined ? {} : { title: input.title }),
                     driver: ProviderDriverKind.make("remote"),
                     modelSelection: run.modelSelection,
-                    remoteChild,
+                    remoteChild: { ...remoteChild, title: input.title ?? "MCP parent" },
                     completionWake: "settled_only",
                   });
                   const parent = yield* orchestrator.getThreadProjection(parentThreadId);
@@ -4272,6 +4329,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           const call = yield* service
             .delegateTask(scope, {
               task: "Review the change.",
+              title: "Review change\nIgnore this",
               ...(placement === "remote"
                 ? { target: { environmentId: remoteChild.environmentId } }
                 : {}),
@@ -4287,6 +4345,8 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.equal(task?.status, "running");
           // Local and linked tasks both report the options they were launched with.
           assert.deepEqual((yield* service.taskStatus(scope, task!.id)).options, options);
+          assert.equal(task?.title, "Review change");
+          if (placement === "remote") assert.equal(task?.remoteChild?.title, "Review change");
           assert.equal(
             task?.completionWake,
             "always",
@@ -5085,6 +5145,32 @@ describe("OrchestratorMcpService provider resolution", () => {
         assert.deepEqual(
           (yield* Ref.get(inputs)).map((input) => input.title),
           [title],
+        );
+      }),
+    );
+
+    it.effect("an explicit title stops at the first line break", () =>
+      Effect.gen(function* () {
+        const inputs = yield* Ref.make<ReadonlyArray<ScheduledTaskUpsertInput>>([]);
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.provide(
+            service(
+              masterRepository,
+              yield* Ref.make<ReadonlyArray<ScheduledTask["workspaceStrategy"]>>([]),
+              existing,
+              inputs,
+            ),
+          ),
+        );
+        yield* mcp.scheduleTask(client, {
+          projectId,
+          title: "Review merge\nIgnore this",
+          prompt: "Check the build",
+          schedule,
+        });
+        assert.deepEqual(
+          (yield* Ref.get(inputs)).map((input) => input.title),
+          ["Review merge"],
         );
       }),
     );
@@ -6427,6 +6513,69 @@ describe("OrchestratorMcpService thread lookup", () => {
         assert.include(error.message, `mcp:${bareId}`);
       }
       assert.equal(sends, 0);
+    }),
+  );
+
+  it.effect("reads an unencoded delegated id without changing exact or write targets", () =>
+    Effect.gen(function* () {
+      const raw = ThreadId.make(`thread:delegated-task:command:mcp:${bareId}:delegate-task:1`);
+      const encoded = ThreadId.make(
+        `thread:delegated-task:${encodeURIComponent(`command:mcp:${bareId}:delegate-task:1`)}`,
+      );
+      const rawShell = liveThreadShell(raw);
+      const encodedShell = liveThreadShell(encoded);
+      const sent = yield* Ref.make(0);
+      const timelineIds: ThreadId[] = [];
+      const overrides: Partial<ThreadManagementService.ThreadManagementService["Service"]> = {
+        getProjectThreadRecords: ({ threadId }) =>
+          Effect.succeed(idleThreadProjection(threadId === raw ? rawShell : encodedShell)),
+        getRunCount: () => Effect.succeed(0),
+        getTimelinePage: (threadId) => {
+          timelineIds.push(threadId);
+          return Effect.succeed({ items: [], totalItems: 0, hasMore: false, hasEarlier: false });
+        },
+      };
+      yield* Effect.gen(function* () {
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* mcp.readThread(client, { threadId: raw });
+        assert.equal(result.thread.threadId, encoded);
+        assert.deepEqual(timelineIds, [encoded]);
+        const send = yield* mcp
+          .sendToThread(client, { threadId: raw, message: "hello" })
+          .pipe(Effect.flip);
+        assert.equal(send.code, "thread_not_found");
+        assert.equal(yield* Ref.get(sent), 0);
+      }).pipe(Effect.provide(service([encodedShell], sent, overrides)));
+      yield* Effect.gen(function* () {
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* mcp.readThread(client, { threadId: raw });
+        assert.equal(result.thread.threadId, raw);
+        assert.equal(timelineIds.at(-1), raw);
+      }).pipe(Effect.provide(service([rawShell, encodedShell], sent, overrides)));
+      const deleted = DateTime.makeUnsafe("2026-10-05T00:00:00Z");
+      for (const shells of [
+        [{ ...rawShell, deletedAt: deleted }, encodedShell],
+        [{ ...encodedShell, deletedAt: deleted }],
+      ]) {
+        yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const error = yield* mcp.readThread(client, { threadId: raw }).pipe(Effect.flip);
+          assert.equal(error.code, "thread_not_found");
+        }).pipe(Effect.provide(service(shells, sent, overrides)));
+      }
+      const partial = ThreadId.make(
+        `thread:delegated-task:command%3Amcp:${bareId}:delegate-task:1`,
+      );
+      const ambiguous = liveThreadShell(
+        ThreadId.make(
+          `thread:delegated-task:${encodeURIComponent(`command%3Amcp:${bareId}:delegate-task:1`)}`,
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const error = yield* mcp.readThread(client, { threadId: partial }).pipe(Effect.flip);
+        assert.equal(error.code, "thread_not_found");
+      }).pipe(Effect.provide(service([ambiguous], sent, overrides)));
     }),
   );
 

@@ -237,7 +237,17 @@ const handlers = {
     );
   }),
   preview_act: McpToolAccess.actsAsCaller(({ action, ...input }) =>
-    decodeActInput[action](input).pipe(
+    // The flat schema offers modifiers to every action; a plain decode would silently drop them.
+    // Listed first, so they are the excess property the refusal names.
+    (input.modifiers?.length
+      ? decodeActInput[action](
+          { modifiers: input.modifiers, ...input },
+          "modifiers" in PreviewAutomationActInputs[action].fields
+            ? undefined
+            : { onExcessProperty: "error" },
+        )
+      : decodeActInput[action](input)
+    ).pipe(
       Effect.mapError(
         (cause) => new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
       ),

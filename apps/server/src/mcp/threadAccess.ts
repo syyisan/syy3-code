@@ -34,8 +34,10 @@ import * as McpInvocationContext from "./McpInvocationContext.ts";
 
 const delegatedTaskPrefix = "thread:delegated-task:";
 
-const suggestedThreadId = (threadId: ThreadId) => {
-  if (!threadId.startsWith(delegatedTaskPrefix)) return ThreadId.make(`mcp:${threadId}`);
+const launchHash = /^[0-9a-f]{64}$/;
+
+const encodedDelegatedTaskId = (threadId: ThreadId) => {
+  if (!threadId.startsWith(delegatedTaskPrefix)) return null;
   const rest = threadId.slice(delegatedTaskPrefix.length);
   // encodeURIComponent throws on lone surrogates, which a JSON string can carry.
   if (!rest.isWellFormed()) return null;
@@ -43,12 +45,28 @@ const suggestedThreadId = (threadId: ThreadId) => {
   return encoded === rest ? null : ThreadId.make(`${delegatedTaskPrefix}${encoded}`);
 };
 
+// Reads only: a copied id with raw colons names the stored encoded id; a partly encoded one stays ambiguous.
+export const readableDelegatedTaskId = (threadId: ThreadId) => {
+  const rest = threadId.slice(delegatedTaskPrefix.length);
+  return rest.includes(":") && !rest.includes("%") ? encodedDelegatedTaskId(threadId) : null;
+};
+
+const suggestedThreadId = (threadId: ThreadId) => {
+  if (launchHash.test(threadId)) return ThreadId.make(`mcp:launch:${threadId}`);
+  if (!threadId.startsWith(delegatedTaskPrefix)) return ThreadId.make(`mcp:${threadId}`);
+  return encodedDelegatedTaskId(threadId);
+};
+
 // Attached-thread context ids are the thread id behind a `thread_` kind prefix.
 const attachedThreadContextPrefix = "thread_";
 
 // A pasted link (bare, Markdown, or hosted) names its thread; only this environment's can be read here.
-const candidateThreadIds = (threadId: ThreadId, environmentId: EnvironmentId) => {
-  if (!hasThreadLinks(threadId)) {
+const candidateThreadIds = (
+  threadId: ThreadId,
+  environmentId: EnvironmentId,
+  link: ReturnType<typeof parseThreadLinkHref>,
+) => {
+  if (link === null && !hasThreadLinks(threadId)) {
     const ids = [threadId];
     if (
       threadId.startsWith(attachedThreadContextPrefix) &&
@@ -62,7 +80,6 @@ const candidateThreadIds = (threadId: ThreadId, environmentId: EnvironmentId) =>
       return id === threadId ? candidates : [id, ...candidates];
     });
   }
-  const link = parseThreadLinkHref(threadId);
   const refs =
     link === null
       ? threadLinkRefs(threadId, environmentId)
@@ -71,7 +88,7 @@ const candidateThreadIds = (threadId: ThreadId, environmentId: EnvironmentId) =>
 };
 
 /**
- * Agents paste bare uuids for `mcp:<uuid>` threads, unencoded delegated-task ids, `thread_` attached-thread context ids, and thread links.
+ * Agents paste bare uuids for `mcp:<uuid>` threads, bare hashes for `mcp:launch:<hash>` threads, unencoded delegated-task ids, `thread_` attached-thread context ids, and thread links.
  * The id is never rewritten, so permission checks keyed on it still hold; the miss
  * only names a live thread the caller could read by its full id. Ids from another
  * machine miss here too. The link hint is static: listing links probes peers.
@@ -89,14 +106,19 @@ export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")
     });
   }
   let suggested: ThreadId | null = null;
-  for (const candidate of candidateThreadIds(threadId, scope.environmentId)) {
+  // An outside client's own thread links are on the address it reached (`threadLinkFor`).
+  const link = parseThreadLinkHref(
+    threadId,
+    scope.client?.hostedAppUrl === undefined ? [] : [scope.client.hostedAppUrl],
+  );
+  for (const candidate of candidateThreadIds(threadId, scope.environmentId, link)) {
     const shell = yield* threads.getThreadShell(candidate).pipe(Effect.orElseSucceed(() => null));
     if (shell !== null && shell.deletedAt === null) {
       suggested = candidate;
       break;
     }
   }
-  if (suggested !== null && hasThreadLinks(threadId)) {
+  if (suggested !== null && (link !== null || hasThreadLinks(threadId))) {
     return yield* new OrchestratorMcpFailure({
       code: "thread_not_found",
       message: `\`${threadId}\` is a thread link, not a thread id. Pass \`${suggested}\` instead.`,

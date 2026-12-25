@@ -6,6 +6,7 @@ import {
 import { removeAgentCredits } from "@t3tools/source-control-core/server/mergeMessage";
 import { KnownWorkflowRuns, makeChecksRevalidator } from "./gitHubConditionalChecks.ts";
 import { runGitHubStackAction, type GitHubStackActionError } from "./githubStackActions.ts";
+import { linkGitHubPullRequestStack } from "./githubStackLink.ts";
 import * as Cache from "effect/Cache";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
@@ -741,6 +742,17 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly repository: string;
       readonly host: string;
       readonly number: number;
+    }) => Effect.Effect<GitHubPullRequestStack | null, GitHubPullRequestApiError>;
+
+    /** Null when it cannot be stacked: nothing open sits below it, or the host has no stacks. */
+    readonly linkPullRequestStack: (input: {
+      readonly cwd: string;
+      readonly repository: string;
+      readonly host: string;
+      readonly number: number;
+      readonly expectedHeadSha: string;
+      readonly allowed: ReadonlyArray<number>;
+      readonly mergeMethod?: PullRequestMergeMethod | undefined;
     }) => Effect.Effect<GitHubPullRequestStack | null, GitHubPullRequestApiError>;
 
     readonly getPullRequestConversation: (
@@ -2702,6 +2714,21 @@ export const make = Effect.gen(function* () {
         }),
       );
     }),
+
+    linkPullRequestStack: Effect.fn("GitHubPullRequestApi.linkPullRequestStack")((input) =>
+      linkGitHubPullRequestStack({
+        ...input,
+        checkMergeMethod: (branch) =>
+          readBranchMergeCapabilities(
+            { ...input, operation: "linkPullRequestStack", allowReserve: true },
+            branch,
+          ).pipe(
+            Effect.flatMap((capabilities) =>
+              resolveGitHubMergeMethod(branch, capabilities, input.mergeMethod),
+            ),
+          ),
+      }).pipe(Effect.provideService(GitHubRest.GitHubRest, api)),
+    ),
 
     getPullRequestConversation: Effect.fn("GitHubPullRequestApi.getPullRequestConversation")(
       function* (input, cursor) {

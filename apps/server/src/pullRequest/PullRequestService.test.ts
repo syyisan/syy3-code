@@ -3858,6 +3858,104 @@ it.effect("a refused merge notifies readers so they re-read the conflicting stat
   }),
 );
 
+it.effect("linking a stack refreshes the held stack of every layer in it", () =>
+  Effect.gen(function* () {
+    let linked = false;
+    const lower = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const stack = {
+      id: "stack-1",
+      number: 7,
+      url: "https://github.com/acme/web/stack/7",
+      base: "main",
+      layers: [1, 2].map((number) => ({
+        number,
+        headBranch: `layer-${number}`,
+        state: "open" as const,
+      })),
+    };
+    const base = fakePullRequestProvider(SourceControlProviderKind.make("github"));
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        {
+          ...base,
+          capabilities: { ...base.capabilities, stacks: true, stackActions: true },
+          getChangeRequest: () =>
+            Effect.succeed({ ...hostedChangeRequest("Body"), headSha: "abc123" }),
+          getChangeRequestStack: () => Effect.sync(() => (linked ? stack : null)),
+          linkChangeRequestStack: () =>
+            Effect.sync(() => {
+              linked = true;
+              return stack;
+            }),
+        },
+      ],
+    });
+
+    assert.isNull(yield* service.stack(lower));
+    assert.isFalse(yield* service.mergeLandsStack(lower));
+    assert.strictEqual(
+      (yield* service.linkStack({
+        ...lower,
+        number: 2,
+        action: "merge",
+        expectedHeadSha: "abc123",
+        allowed: [1],
+      }))?.number,
+      7,
+    );
+    assert.strictEqual((yield* service.stack(lower))?.number, 7);
+  }),
+);
+
+it.effect.each([
+  { name: "a stale head", refused: { expectedHeadSha: "older" } },
+  { name: "an unsupported method", refused: { mergeMethod: "fast-forward" as const } },
+  { name: "unsupported stack auto-merge", refused: { action: "enable-auto-merge" as const } },
+  { name: "no permission to merge", refused: {}, actions: [] },
+])("linking a stack refuses $name before it asks the host", ({ refused, actions }) =>
+  Effect.gen(function* () {
+    let links = 0;
+    const base = fakePullRequestProvider(SourceControlProviderKind.make("github"));
+    const permissions = hostedChangeRequest("").viewerPermissions;
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        {
+          ...base,
+          capabilities: {
+            ...base.capabilities,
+            actions: ["merge", "enable-auto-merge"],
+            mergeMethods: ["squash"],
+            stacks: true,
+            stackActions: true,
+          },
+          getChangeRequest: () =>
+            Effect.succeed({ ...hostedChangeRequest("Body"), headSha: "abc123" }),
+          getViewerPermissions: () =>
+            Effect.succeed({ ...permissions, actions: actions ?? ["merge", "enable-auto-merge"] }),
+          linkChangeRequestStack: () => Effect.sync(() => (links++, null)),
+        },
+      ],
+    });
+    const input = {
+      projectId: "p1" as ProjectId,
+      repository: "acme/web",
+      number: 2,
+      action: "merge" as const,
+      expectedHeadSha: "abc123",
+      allowed: [1],
+    };
+    const error = yield* Effect.flip(service.linkStack({ ...input, ...refused }));
+    assert.strictEqual(error._tag, "PullRequestOperationError");
+    assert.strictEqual(links, 0);
+    if (actions === undefined) {
+      yield* service.linkStack(input);
+      assert.strictEqual(links, 1);
+    }
+  }),
+);
+
 it.effect("a label change that fails partway notifies readers so they re-read the labels", () =>
   Effect.gen(function* () {
     let labels = ["documentation", "needs review"];
