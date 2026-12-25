@@ -1941,7 +1941,8 @@ function askingScheduledSession(
 
 /**
  * Wakes and fresh starts act on the active session; a message continues the conversation, an
- * answer the scheduled session that asked, and a resumed run its own.
+ * answer the scheduled session that asked, and a resumed run its own. A delegated task's
+ * completion goes back to the session its dispatching run ran on.
  */
 function dispatchProviderThread(
   projection: Pick<
@@ -1955,28 +1956,27 @@ function dispatchProviderThread(
     Pick<OrchestrationV2Run, "manualContinuationOfRunId" | "usageLimitContinuationOfRunId">,
   freshContext: boolean,
 ): OrchestrationV2ProviderThread | undefined {
-  if (
-    freshContext ||
-    message.notification !== undefined ||
-    message.delegatedCompletion !== undefined
-  ) {
+  if (freshContext || message.notification !== undefined) {
     return projection.providerThreads.find(
       (candidate) => candidate.id === projection.thread.activeProviderThreadId,
     );
   }
   const asking = askingScheduledSession(projection, message.askingProviderThreadId);
   if (asking !== undefined) return asking;
-  const resumedRunId = message.manualContinuationOfRunId ?? message.usageLimitContinuationOfRunId;
-  const resumedProviderThreadId =
-    resumedRunId === undefined
+  const parentRunId =
+    message.delegatedCompletion?.parentRunId ??
+    message.manualContinuationOfRunId ??
+    message.usageLimitContinuationOfRunId;
+  const parentProviderThreadId =
+    parentRunId === undefined
       ? undefined
-      : projection.runs.find((run) => run.id === resumedRunId)?.providerThreadId;
-  const resumed = projection.providerThreads.find(
-    (candidate) => candidate.id === resumedProviderThreadId,
+      : projection.runs.find((run) => run.id === parentRunId)?.providerThreadId;
+  const parentProviderThread = projection.providerThreads.find(
+    (candidate) => candidate.id === parentProviderThreadId,
   );
-  return resumed !== undefined &&
-    !providerThreadPredatesBoundary(resumed, contextBoundaryOrdinal(projection))
-    ? resumed
+  return parentProviderThread !== undefined &&
+    !providerThreadPredatesBoundary(parentProviderThread, contextBoundaryOrdinal(projection))
+    ? parentProviderThread
     : conversationProviderThread(projection);
 }
 
