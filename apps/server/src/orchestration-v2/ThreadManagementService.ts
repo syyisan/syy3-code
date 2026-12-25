@@ -24,6 +24,10 @@ import {
   OrchestrationV2ForceStopThreadError,
   type OrchestrationV2ForceStopThreadInput,
   type OrchestrationV2ForceStopThreadResult,
+  OrchestrationV2UpdateThreadGroupError,
+  type OrchestrationV2UpdateThreadGroupInput,
+  type OrchestrationV2UpdateThreadGroupResult,
+  sameThreadGroup,
   type ModelSelection,
   type OrchestrationV2Actor,
   type OrchestrationV2Command,
@@ -82,6 +86,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { projectedRowEncodedBytes } from "./threadHistoryPaging.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
 import { isToolOutputExpired, projectTurnItemForDetail } from "./WireProjection.ts";
@@ -627,6 +632,10 @@ export interface ThreadManagementServiceShape {
   readonly stopWorkflow: (
     input: OrchestrationV2StopWorkflowInput,
   ) => Effect.Effect<void, OrchestrationV2StopWorkflowError>;
+  /** Renames or ends a group for all its members, settled and archived ones included. */
+  readonly updateThreadGroup: (
+    input: OrchestrationV2UpdateThreadGroupInput,
+  ) => Effect.Effect<OrchestrationV2UpdateThreadGroupResult, OrchestrationV2UpdateThreadGroupError>;
   /**
    * Kills the thread's agent for a provider that no longer responds, then ends
    * its turn as interrupted. Never kills a process other working threads share.
@@ -739,6 +748,8 @@ function latestSteerableRun(
 const AFTER_RUN_WAIT_MS = 24 * 60 * 60 * 1_000;
 const FORCE_STOP_REASON = "Force stopped by user";
 const FORCE_STOP_RELEASE_WAIT = "10 seconds";
+const GROUP_UPDATE_PASSES = 3;
+const isUpdateThreadGroupError = Schema.is(OrchestrationV2UpdateThreadGroupError);
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 const isRuntimeRequestId = Schema.is(RuntimeRequestId);
 
@@ -2058,6 +2069,50 @@ const make = Effect.gen(function* () {
     return { type: "interrupt_requested", run: interruptibleRun, dispatch } as const;
   });
 
+  const updateThreadGroup: ThreadManagementServiceShape["updateThreadGroup"] = Effect.fn(
+    "ThreadManagementService.updateThreadGroup",
+  )(
+    function* ({ commandId, groupId, group }) {
+      let updatedCount = 0;
+      // A member that changes group meanwhile is refused, so another pass reads where it is now.
+      for (let pass = 0; ; pass += 1) {
+        const shells = yield* orchestrator.getShellSnapshot({ groupId });
+        const members = [...shells.threads, ...shells.archivedThreads].filter(
+          (thread) => !sameThreadGroup(thread.group, group),
+        );
+        if (members.length === 0) return { updatedCount };
+        const failures = yield* Effect.forEach(members, (thread) =>
+          dispatch({
+            type: "thread.group.set",
+            commandId: CommandId.make(`${commandId}:${pass}:${thread.id}`),
+            threadId: thread.id,
+            group,
+            expectedGroup: thread.group ?? null,
+          }).pipe(Effect.match({ onFailure: (cause) => [cause], onSuccess: () => [] })),
+        ).pipe(Effect.map((results) => results.flat()));
+        updatedCount += members.length - failures.length;
+        const [cause] = failures;
+        if (cause !== undefined && pass === GROUP_UPDATE_PASSES - 1) {
+          const detail = userFacingDispatchErrorMessage(cause);
+          return yield* new OrchestrationV2UpdateThreadGroupError({
+            groupId,
+            ...(detail === undefined ? {} : { detail }),
+            cause,
+          });
+        }
+        if (cause === undefined) return { updatedCount };
+      }
+    },
+    (effect, { groupId }) =>
+      effect.pipe(
+        Effect.mapError((cause) =>
+          isUpdateThreadGroupError(cause)
+            ? cause
+            : new OrchestrationV2UpdateThreadGroupError({ groupId, cause }),
+        ),
+      ),
+  );
+
   const forceStopThread: ThreadManagementServiceShape["forceStopThread"] = Effect.fn(
     "ThreadManagementService.forceStopThread",
   )(
@@ -2688,6 +2743,7 @@ const make = Effect.gen(function* () {
     stopDelegatedTasks,
     stopWorkflow,
     forceStopThread,
+    updateThreadGroup,
     awaitBackgroundTasks,
     getThreadEventSequence: orchestrator.getThreadEventSequence,
     recoverDelegatedTask: orchestrator.recoverDelegatedTask,

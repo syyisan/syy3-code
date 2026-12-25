@@ -14238,5 +14238,9 @@
   "20878e48692d9775": "Aktualisiere den Server der Umgebung, um dies über eine Verbindung mit Ende-zu-Ende-Verschlüsselung zu tun.",
   "1b2128b7315ba534": "Nur ein Teil des Reviews wurde abgeschickt",
   "9e2b86a6ee438f8a": "Was bereits veröffentlicht wurde, ist aus deinem Entwurf entfernt.",
-  "3aa55a6ed2d036fe": "{environment} ist nicht verbunden. Die zuletzt bekannten Limits sind enthalten."
+  "3aa55a6ed2d036fe": "{environment} ist nicht verbunden. Die zuletzt bekannten Limits sind enthalten.",
+  "7f145af869b75fc3": "{count, plural, one {{count} Thread} other {{count} Threads}} aus der Gruppe entfernt",
+  "b4db2e80cb31a12c": "Entfernen von {count, plural, one {{count} Thread} other {{count} Threads}} aus der Gruppe rückgängig gemacht",
+  "79c933ab2af428a8": "{count, plural, =1 {Aus Gruppe entfernt,} other {{count} aus Gruppe entfernt,}}",
+  "01cc0939f22dd416": "Entfernen aus der Gruppe konnte nicht rückgängig gemacht werden"
 }

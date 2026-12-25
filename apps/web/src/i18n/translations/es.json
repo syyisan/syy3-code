@@ -14233,5 +14233,9 @@
   "20878e48692d9775": "Actualiza el servidor del entorno para hacer esto en una conexión con cifrado de extremo a extremo.",
   "1b2128b7315ba534": "Solo se envió una parte de la revisión",
   "9e2b86a6ee438f8a": "Lo que ya se publicó se ha quitado de tu borrador.",
-  "3aa55a6ed2d036fe": "{environment} no está conectado. Se incluyen sus últimos límites conocidos."
+  "3aa55a6ed2d036fe": "{environment} no está conectado. Se incluyen sus últimos límites conocidos.",
+  "7f145af869b75fc3": "{count, plural, one {Se quitó {count} hilo de su grupo} other {Se quitaron {count} hilos de sus grupos}}",
+  "b4db2e80cb31a12c": "{count, plural, one {Se devolvió {count} hilo a su grupo} other {Se devolvieron {count} hilos a sus grupos}}",
+  "79c933ab2af428a8": "{count, plural, =1 {Quitado del grupo,} other {{count} quitados del grupo,}}",
+  "01cc0939f22dd416": "No se pudo deshacer la retirada del grupo"
 }

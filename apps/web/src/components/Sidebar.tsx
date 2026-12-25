@@ -274,8 +274,8 @@ import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
 import {
   joinableGroups,
   openThreadGroupDialog,
-  ungrouped,
   useSetThreadGroups,
+  useUngroupThreads,
 } from "./ThreadGroupDialog";
 import { SidebarThreadGroup, useSidebarOutlines } from "./sidebar/SidebarThreadGroup";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
@@ -1577,6 +1577,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const showCardProviderIcons = cardProviderInstances.size > 1;
 
   const setThreadGroups = useSetThreadGroups();
+  const ungroupThreads = useUngroupThreads();
   const logicalProjectKeys = new Map(
     projectGroups.flatMap((project) =>
       project.memberProjectRefs.map(
@@ -2992,7 +2993,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           void setThreadGroups(selectedThreads.map((thread) => ({ thread, group: joined })));
         else if (clicked.value === "group")
           openThreadGroupDialog({ kind: "add", threads: selectedThreads });
-        else void setThreadGroups(ungrouped(selectedThreads));
+        else void ungroupThreads(selectedThreads);
         return;
       }
       if (clicked.value?.startsWith("snooze:")) {
@@ -3300,7 +3301,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             openThreadGroupDialog({ kind: "add", threads: [thread] });
             return;
           case "ungroup":
-            void setThreadGroups(ungrouped([thread]));
+            void ungroupThreads([thread]);
             return;
           case "filter-by-project":
             if (threadProjectGroup) {

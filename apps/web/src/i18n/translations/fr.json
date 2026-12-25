@@ -14237,5 +14237,9 @@
   "20878e48692d9775": "Mettez à jour le serveur de l’environnement pour effectuer cette action sur une connexion chiffrée de bout en bout.",
   "1b2128b7315ba534": "Seule une partie de la revue a été envoyée",
   "9e2b86a6ee438f8a": "Ce qui a déjà été publié a été retiré de votre brouillon.",
-  "3aa55a6ed2d036fe": "{environment} n’est pas connecté. Ses dernières limites connues sont incluses."
+  "3aa55a6ed2d036fe": "{environment} n’est pas connecté. Ses dernières limites connues sont incluses.",
+  "7f145af869b75fc3": "{count, plural, one {{count} fil retiré de son groupe} other {{count} fils retirés de leurs groupes}}",
+  "b4db2e80cb31a12c": "Retrait du groupe annulé pour {count, plural, one {{count} fil} other {{count} fils}}",
+  "79c933ab2af428a8": "{count, plural, =1 {Retiré du groupe,} other {{count} retirés du groupe,}}",
+  "01cc0939f22dd416": "Échec de l’annulation du retrait du groupe"
 }

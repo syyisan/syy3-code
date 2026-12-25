@@ -14257,5 +14257,9 @@
   "20878e48692d9775": "要在使用端到端加密的连接上执行此操作，请更新环境的服务器。",
   "1b2128b7315ba534": "仅提交了部分审查",
   "9e2b86a6ee438f8a": "已发布的内容已从草稿中移除。",
-  "3aa55a6ed2d036fe": "{environment} 未连接。已计入其上次已知的额度。"
+  "3aa55a6ed2d036fe": "{environment} 未连接。已计入其上次已知的额度。",
+  "7f145af869b75fc3": "已将 {count, plural, other {{count} 个会话}}移出分组",
+  "b4db2e80cb31a12c": "已将 {count, plural, other {{count} 个会话}}移回分组",
+  "79c933ab2af428a8": "{count, plural, =1 {已移出分组，} other {已移出分组 {count} 个，}}",
+  "01cc0939f22dd416": "无法撤销移出分组"
 }

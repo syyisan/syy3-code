@@ -14237,5 +14237,9 @@
   "20878e48692d9775": "Atualize o servidor do ambiente para fazer isso em uma conexão com criptografia de ponta a ponta.",
   "1b2128b7315ba534": "Apenas parte da revisão foi enviada",
   "9e2b86a6ee438f8a": "O que já foi publicado foi removido do seu rascunho.",
-  "3aa55a6ed2d036fe": "{environment} não está conectado. Os últimos limites conhecidos estão incluídos."
+  "3aa55a6ed2d036fe": "{environment} não está conectado. Os últimos limites conhecidos estão incluídos.",
+  "7f145af869b75fc3": "{count, plural, one {{count} thread removida do grupo} other {{count} threads removidas dos grupos}}",
+  "b4db2e80cb31a12c": "Remoção do grupo desfeita em {count, plural, one {{count} thread} other {{count} threads}}",
+  "79c933ab2af428a8": "{count, plural, =1 {Removida do grupo,} other {{count} removidas do grupo,}}",
+  "01cc0939f22dd416": "Falha ao desfazer a remoção do grupo"
 }

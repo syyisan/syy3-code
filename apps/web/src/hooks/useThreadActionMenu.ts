@@ -1,8 +1,8 @@
 import {
   joinableGroups,
   openThreadGroupDialog,
-  ungrouped,
   useSetThreadGroups,
+  useUngroupThreads,
 } from "../components/ThreadGroupDialog";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
@@ -119,6 +119,7 @@ export function useThreadActionMenu(input: {
     turnThreadIntoProject,
   } = useThreadActions();
   const setThreadGroups = useSetThreadGroups();
+  const ungroupThreads = useUngroupThreads();
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
@@ -242,7 +243,7 @@ export function useThreadActionMenu(input: {
           openThreadGroupDialog({ kind: "add", threads: [thread] });
           return;
         case "ungroup":
-          void setThreadGroups(ungrouped([thread]));
+          void ungroupThreads([thread]);
           return;
         case "find":
           onFind?.(threadRef);

@@ -14245,5 +14245,9 @@
   "20878e48692d9775": "Uppdatera miljöns server för att göra detta via en anslutning med end-to-end-kryptering.",
   "1b2128b7315ba534": "Bara en del av granskningen skickades",
   "9e2b86a6ee438f8a": "Det som redan har publicerats har tagits bort från ditt utkast.",
-  "3aa55a6ed2d036fe": "{environment} är inte ansluten. De senast kända gränserna ingår."
+  "3aa55a6ed2d036fe": "{environment} är inte ansluten. De senast kända gränserna ingår.",
+  "7f145af869b75fc3": "Tog bort {count, plural, one {{count} tråd från dess grupp} other {{count} trådar från deras grupper}}",
+  "b4db2e80cb31a12c": "Ångrade borttagning av {count, plural, one {{count} tråd} other {{count} trådar}} från grupp",
+  "79c933ab2af428a8": "{count, plural, =1 {Borttagen från grupp,} other {{count} borttagna från grupp,}}",
+  "01cc0939f22dd416": "Det gick inte att ångra borttagningen från gruppen"
 }
