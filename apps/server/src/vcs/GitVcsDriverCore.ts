@@ -9873,7 +9873,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const refreshNewWorktreeIndex = Effect.fn("refreshNewWorktreeIndex")(function* (
     worktreePath: string,
     // `later` leaves the whole refresh to the background; `started` only a second pass.
-    when: "started" | "later",
+    when: "now" | "started" | "later",
   ) {
     const indexPath = path.resolve(
       worktreePath,
@@ -9914,6 +9914,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const delay = (checkoutTime + 1) * 1000 + 50 - (yield* Clock.currentTimeMillis);
     if (delay >= 2_000) return;
     if (delay <= 0 && when !== "later") return yield* refresh();
+    if (when === "now") {
+      yield* Effect.sleep(Duration.millis(delay));
+      return yield* refresh();
+    }
     // Waiting here would hold up the thread's agent, and refreshing in place later would hold the
     // index lock while its setup script and agent run Git. So refresh a copy in the background and
     // take the lock only to swap it in, unless Git holds it or the index changed since the copy.
@@ -10684,7 +10688,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // A full checkout refreshes before the worktree is returned: a refresh holds index.lock, so
     // it would race the setup script's and the agent's own git commands.
     if (cloned?.wroteFiles !== false) {
-      yield* refreshNewWorktreeIndex(worktreePath, cloned ? "later" : "started").pipe(
+      yield* refreshNewWorktreeIndex(
+        worktreePath,
+        options?.refreshIndexBeforeReturning === true ? "now" : cloned ? "later" : "started",
+      ).pipe(
         Effect.catch((cause) =>
           Effect.logWarning(
             "worktree index refresh failed; Git keeps re-reading its files until the index is rewritten",
