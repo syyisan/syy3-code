@@ -11880,6 +11880,175 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    describe("a new branch that a killed server's creation left behind", () => {
+      const branch = "ho/wt1";
+      const alone = { id: "thread-1", isShared: () => Effect.succeed(false) };
+
+      /** Leaves what `kill -9` during a checkout does: the branch and a locked, half-filled worktree. */
+      const interruptedCreation = Effect.fnUntraced(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* writeTextFile(cwd, "large.txt", "first line\nsecond line\n");
+        yield* writeTextFile(cwd, "later.txt", "not written yet\n");
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "files"]);
+        const worktreesDirectory = yield* makeTmpDir("git-worktrees-");
+        const create = (owner: GitVcsDriver.CreateWorktreeOptions["owner"]) =>
+          driver.createWorktree(
+            { cwd, path: null, refName: initialBranch, newRefName: branch },
+            { worktreesDirectory, ...(owner === undefined ? {} : { owner }) },
+          );
+        // The hook runs while the lock is held, so it sees the reason this creation recorded.
+        const reasonFile = path.join(worktreesDirectory, "reason");
+        const hook = path.join(cwd, ".git/hooks/post-checkout");
+        yield* writeTextFile(
+          cwd,
+          ".git/hooks/post-checkout",
+          `#!/bin/sh\ncat "$(git rev-parse --absolute-git-dir)/locked" > "${reasonFile.replaceAll("\\", "/")}"\n`,
+        );
+        yield* fs.chmod(hook, 0o755);
+        const { worktree } = yield* create(alone);
+        yield* fs.remove(hook);
+        const reason = (yield* fs.readFileString(reasonFile)).trim();
+        yield* git(cwd, ["worktree", "lock", "--reason", reason, worktree.path]);
+        const adminDir = yield* git(worktree.path, ["rev-parse", "--absolute-git-dir"]);
+        yield* fs.remove(path.join(adminDir, "index"));
+        yield* fs.writeFileString(path.join(adminDir, "index.lock"), "");
+        yield* fs.writeFileString(path.join(worktree.path, "large.txt"), "first li");
+        yield* fs.remove(path.join(worktree.path, "later.txt"));
+        return { cwd, fs, path, create, left: worktree.path };
+      });
+
+      it.effect("is replaced when the same thread tries again", () =>
+        Effect.gen(function* () {
+          const { cwd, fs, path, create, left } = yield* interruptedCreation();
+          const { worktree } = yield* create(alone);
+          assert.equal(worktree.refName, branch);
+          // The killed server's Git may still be writing to the old folder.
+          assert.notEqual(worktree.path, left);
+          assert.isFalse(yield* fs.exists(left));
+          assert.equal(
+            yield* fs.readFileString(path.join(worktree.path, "large.txt")),
+            "first line\nsecond line\n",
+          );
+          assert.isTrue(yield* fs.exists(path.join(worktree.path, "later.txt")));
+          const worktrees = yield* git(cwd, ["worktree", "list", "--porcelain"]);
+          assert.notInclude(worktrees, "locked");
+          assert.notInclude(worktrees, `${gitPath(left)}\n`);
+        }),
+      );
+
+      it.effect("is replaced when its folder is already gone", () =>
+        Effect.gen(function* () {
+          const { fs, create, left } = yield* interruptedCreation();
+          yield* fs.remove(left, { recursive: true });
+          assert.equal((yield* create(alone)).worktree.refName, branch);
+        }),
+      );
+
+      it.effect.each<{
+        readonly name: string;
+        readonly owner?: GitVcsDriver.CreateWorktreeOptions["owner"];
+        readonly change?: (input: {
+          readonly cwd: string;
+          readonly left: string;
+        }) => Effect.Effect<
+          unknown,
+          GitCommandError | PlatformError.PlatformError,
+          GitVcsDriver.GitVcsDriver | FileSystem.FileSystem | Path.Path
+        >;
+        readonly says: RegExp;
+      }>([
+        {
+          name: "another thread asks",
+          owner: { id: "thread-2", isShared: () => Effect.succeed(false) },
+          says: /already exists and is checked out at .*Nothing shows/,
+        },
+        {
+          name: "another thread uses the worktree",
+          owner: { id: "thread-1", isShared: () => Effect.succeed(true) },
+          says: /Another thread uses the worktree/,
+        },
+        {
+          name: "the worktree is not locked, so its creation finished",
+          change: ({ cwd, left }) => git(cwd, ["worktree", "unlock", left]),
+          says: /already exists and is checked out at .*Nothing shows/,
+        },
+        {
+          name: "someone locked the worktree for their own reason",
+          change: ({ cwd, left }) =>
+            git(cwd, ["worktree", "unlock", left]).pipe(
+              Effect.andThen(git(cwd, ["worktree", "lock", "--reason", "keep", left])),
+            ),
+          says: /Nothing shows/,
+        },
+        {
+          name: "the worktree has a new file",
+          change: ({ left }) => writeTextFile(left, "notes.txt", "mine\n"),
+          says: /may hold files that are not in its commit/,
+        },
+        {
+          name: "the worktree has an ignored file",
+          change: ({ cwd, left }) =>
+            writeTextFile(cwd, ".git/info/exclude", ".env\n").pipe(
+              Effect.andThen(writeTextFile(left, ".env", "SECRET=1\n")),
+            ),
+          says: /may hold files that are not in its commit/,
+        },
+        {
+          name: "a file in the worktree was edited",
+          change: ({ left }) => writeTextFile(left, "large.txt", "first edit\n"),
+          says: /may hold files that are not in its commit/,
+        },
+        {
+          name: "the branch has a commit of its own",
+          change: ({ left }) =>
+            git(left, ["commit", "--allow-empty", "--only", "-m", "mine"], {
+              GIT_INDEX_FILE: `${left}-index`,
+            }),
+          says: /The branch may have moved/,
+        },
+      ])("is kept when $name", ({ owner, change, says }) =>
+        Effect.gen(function* () {
+          const { cwd, fs, create, left } = yield* interruptedCreation();
+          yield* change?.({ cwd, left }) ?? Effect.void;
+          const tip = yield* git(cwd, ["rev-parse", branch]);
+          const files = (yield* fs.readDirectory(left)).toSorted();
+          const registered = yield* git(cwd, ["worktree", "list", "--porcelain"]);
+
+          const error = yield* create(owner ?? alone).pipe(Effect.flip);
+
+          assert.equal(error.reason, "branch_already_exists");
+          assert.match(error.detail, says);
+          assert.include(error.detail, branch);
+          assert.include(error.detail, gitPath(left));
+          assert.equal(yield* git(cwd, ["rev-parse", branch]), tip);
+          assert.deepEqual((yield* fs.readDirectory(left)).toSorted(), files);
+          assert.equal(yield* git(cwd, ["worktree", "list", "--porcelain"]), registered);
+        }),
+      );
+
+      it.effect("keeps a branch of the user's that no worktree has", () =>
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir();
+          const { initialBranch } = yield* initRepoWithCommit(cwd);
+          yield* git(cwd, ["branch", branch]);
+          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const error = yield* driver
+            .createWorktree(
+              { cwd, path: null, refName: initialBranch, newRefName: branch },
+              { worktreesDirectory: yield* makeTmpDir("git-worktrees-"), owner: alone },
+            )
+            .pipe(Effect.flip);
+          assert.match(error.detail, /already exists\. Nothing shows/);
+          assert.equal(yield* git(cwd, ["branch", "--list", branch]), branch);
+        }),
+      );
+    });
+
     it.effect("uses parallel checkout without skipping filters or hooks", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

@@ -73,7 +73,11 @@ import {
   WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
 } from "./VcsProcess.ts";
 import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
-import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemoval.ts";
+import {
+  CREATION_LOCK_REASON,
+  removeLinkedWorktree,
+  WORKTREE_REMOVE_TIMEOUT_MS,
+} from "./worktreeRemoval.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
   parseRemoteNames,
@@ -9827,7 +9831,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const findLockedRegistrations = Effect.fnUntraced(function* (
     resolveCommonDir: ReturnType<typeof readGitCommonDir>,
-    reason: string,
+    matches: (reason: string) => boolean,
   ) {
     const commonDir = yield* resolveCommonDir;
     if (commonDir === null) return [];
@@ -9842,7 +9846,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       entries.map((entry) => path.join(registrations, entry)),
       (adminDir) =>
         fileSystem.readFileString(path.join(adminDir, "locked")).pipe(
-          Effect.map((locked) => locked.replace(/\r?\n$/, "") === reason),
+          Effect.map((locked) => matches(locked.replace(/\r?\n$/, ""))),
           Effect.orElseSucceed(() => false),
         ),
     );
@@ -9903,7 +9907,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     reason: string,
     remove: boolean,
   ) {
-    for (const adminDir of yield* findLockedRegistrations(resolveCommonDir, reason)) {
+    for (const adminDir of yield* findLockedRegistrations(
+      resolveCommonDir,
+      (locked) => locked === reason,
+    )) {
       const registered = yield* readRegisteredPath(adminDir);
       yield* runGit("GitVcsDriver.createWorktree.unlock", cwd, [
         "worktree",
@@ -10174,6 +10181,202 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return line?.slice(ref.length + 1) ?? "";
   });
 
+  const creationOwnerKey = (id: string) =>
+    digest
+      .digest(Digest.sha256, new TextEncoder().encode(id))
+      .pipe(Effect.map((hash) => Hex.encode(hash).slice(0, 16)));
+
+  /**
+   * Whether deleting the worktree loses nothing: every file in it is what Git checks out for its
+   * commit, or the start of one Git was still writing. Checked against a fresh index, because a
+   * checkout that was killed has none.
+   */
+  const holdsOnlyItsCommit = Effect.fn("GitVcsDriver.holdsOnlyItsCommit")(
+    function* (worktreePath: string, adminDir: string) {
+      const gitFile = yield* fileSystem.readFileString(path.join(worktreePath, ".git"));
+      const linked = path.resolve(worktreePath, gitFile.replace(/^gitdir: /, "").trim());
+      if ((yield* fileSystem.realPath(linked)) !== (yield* fileSystem.realPath(adminDir))) {
+        return false;
+      }
+      const scratch = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3code-interrupted-worktree-",
+      });
+      const git = (args: readonly string[], stdin?: string) =>
+        executeGit(
+          "GitVcsDriver.createWorktree.inspectInterrupted",
+          worktreePath,
+          [
+            ...WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
+            // Either setting makes status skip files that are there.
+            "-c",
+            "core.sparseCheckout=false",
+            "-c",
+            "core.ignoreStat=false",
+            ...args,
+          ],
+          {
+            env: {
+              GIT_DIR: adminDir,
+              GIT_WORK_TREE: worktreePath,
+              GIT_INDEX_FILE: path.join(scratch, "index"),
+            },
+            maxOutputBytes: 64 * 1024 * 1024,
+            timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS,
+            ...(stdin === undefined ? {} : { stdin }),
+          },
+        ).pipe(Effect.map((result) => result.stdout.split("\0").filter((entry) => entry !== "")));
+      yield* git(["read-tree", "HEAD"]);
+      // Status reports neither a clean submodule's own commits nor stray files in an empty one.
+      for (const entry of yield* git(["ls-files", "--stage", "-z"])) {
+        if (!entry.startsWith("160000 ")) continue;
+        const submodule = path.join(worktreePath, entry.slice(entry.indexOf("\t") + 1));
+        if (
+          (yield* fileSystem.exists(submodule)) &&
+          (yield* fileSystem.readDirectory(submodule)).length > 0
+        ) {
+          return false;
+        }
+      }
+      const changes = (yield* git([
+        "status",
+        "--porcelain",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+        "--ignored=matching",
+        "--ignore-submodules=none",
+      ])).filter((entry) => !entry.startsWith(" D "));
+      if (changes.length === 0) return true;
+      // Git writes one file per checkout worker, so more than a few differences are edits.
+      if (changes.length > 256 || !changes.every((entry) => entry.startsWith(" M "))) return false;
+      const partial = changes.map((entry) => entry.slice(3));
+      const complete = path.join(scratch, "files");
+      yield* git(
+        ["checkout-index", `--prefix=${complete}/`, "-z", "--stdin"],
+        partial.map((file) => `${file}\0`).join(""),
+      );
+      for (const file of partial) {
+        const written = path.join(worktreePath, file);
+        // Git makes a link in one step, so one that differs was changed.
+        if (yield* fileSystem.readLink(written).pipe(Effect.isSuccess)) return false;
+        const [found, expected] = yield* Effect.all([
+          fileSystem.readFile(written),
+          fileSystem.readFile(path.join(complete, file)),
+        ]);
+        if (
+          found.length >= expected.length ||
+          !Buffer.from(found).equals(expected.subarray(0, found.length))
+        ) {
+          return false;
+        }
+      }
+      return true;
+    },
+    Effect.scoped,
+    Effect.orElseSucceed(() => false),
+  );
+
+  /** Whether the branch still is where it was made. Without a reflog that is unknown, so false. */
+  const branchNeverMoved = (cwd: string, branch: string) =>
+    Effect.all([
+      runGitStdout("GitVcsDriver.createWorktree.interruptedBranch", cwd, [
+        "rev-parse",
+        "--verify",
+        `refs/heads/${branch}`,
+      ]),
+      runGitStdout("GitVcsDriver.createWorktree.interruptedBranch", cwd, [
+        "reflog",
+        "show",
+        "--format=%H",
+        `refs/heads/${branch}`,
+        "--",
+      ]),
+    ]).pipe(
+      Effect.map(([tip, moves]) => tip.trim() !== "" && moves.trim() === tip.trim()),
+      Effect.orElseSucceed(() => false),
+    );
+
+  /**
+   * Removes the branch and worktree that a killed server left of the same owner's earlier attempt,
+   * and returns the removed path. The lock reason proves the owner: Git records it as it registers
+   * the worktree, which is after this creation made the branch and before anyone can use either.
+   * Anything unproven stays, and the error names it.
+   */
+  const removeInterruptedCreation = Effect.fn("GitVcsDriver.removeInterruptedCreation")(function* (
+    cwd: string,
+    branch: string,
+    owner: NonNullable<GitVcsDriver.CreateWorktreeOptions["owner"]>,
+    ownerKey: string,
+    resolveCommonDir: ReturnType<typeof readGitCommonDir>,
+    taken: GitCommandError,
+  ) {
+    const refuse = (detail: string) =>
+      new GitCommandError({
+        operation: taken.operation,
+        command: taken.command,
+        cwd: taken.cwd,
+        reason: taken.reason,
+        detail,
+        cause: taken,
+      });
+    const candidates = yield* findLockedRegistrations(
+      resolveCommonDir,
+      (reason) => CREATION_LOCK_REASON.exec(reason)?.[1] === ownerKey,
+    ).pipe(Effect.orElseSucceed((): string[] => []));
+    const [adminDir] = yield* Effect.filter(candidates, (candidate) =>
+      fileSystem.readFileString(path.join(candidate, "HEAD")).pipe(
+        Effect.map((head) => head.trim() === `ref: refs/heads/${branch}`),
+        Effect.orElseSucceed(() => false),
+      ),
+    );
+    const worktreePath =
+      adminDir === undefined
+        ? null
+        : yield* readRegisteredPath(adminDir).pipe(Effect.orElseSucceed(() => null));
+    if (adminDir === undefined || worktreePath === null) {
+      const usedBy = yield* readBranchWorktree(cwd, branch).pipe(Effect.orElseSucceed(() => null));
+      return yield* refuse(
+        `Branch "${branch}" already exists${usedBy ? ` and is checked out at "${usedBy}"` : ""}. Nothing shows that this thread's own interrupted setup left it, so it was kept. Use another branch name, or remove the branch${usedBy ? " and its worktree" : ""} if you no longer need ${usedBy ? "them" : "it"}, then try again.`,
+      );
+    }
+    const kept = (why: string) =>
+      refuse(
+        `This thread's interrupted setup left branch "${branch}" and a locked worktree at "${worktreePath}". ${why}, so both were kept. Save what you need, unlock and remove the worktree, delete the branch, then try again.`,
+      );
+    // Only a confirmed absence means there are no files to lose.
+    const missing = yield* fileSystem.stat(worktreePath).pipe(
+      Effect.as(false),
+      Effect.catch((error) => Effect.succeed(error.reason._tag === "NotFound")),
+    );
+    if (yield* owner.isShared(worktreePath)) {
+      return yield* kept("Another thread uses the worktree");
+    }
+    if (!(yield* branchNeverMoved(cwd, branch))) {
+      return yield* kept("The branch may have moved since then");
+    }
+    if (!missing && !(yield* holdsOnlyItsCommit(worktreePath, adminDir))) {
+      return yield* kept("The worktree may hold files that are not in its commit");
+    }
+    const reason = yield* fileSystem.readFileString(path.join(adminDir, "locked")).pipe(
+      Effect.map((locked) => locked.replace(/\r?\n$/, "")),
+      Effect.mapError(() => kept("The worktree's lock could not be read")),
+    );
+    yield* releaseWorktreeRegistration(cwd, resolveCommonDir, reason, true).pipe(
+      Effect.andThen(deleteLocalBranch({ cwd, refName: branch, force: true })),
+      Effect.uninterruptible,
+      Effect.mapError((cause) =>
+        refuse(
+          `Could not remove what this thread's interrupted setup left: branch "${branch}" and the worktree at "${worktreePath}". Remove what is still there, then try again. ${cause._tag === "GitCommandError" ? cause.detail : cause.message}`,
+        ),
+      ),
+    );
+    yield* Effect.logInfo("removed what an interrupted worktree creation left", {
+      branch,
+      worktreePath,
+    });
+    return worktreePath;
+  });
+
   /** Where a worktree without a path of its own goes. Null when the setting is not a usable folder. */
   const worktreeParentDirectory = Effect.fnUntraced(function* (
     cwd: string,
@@ -10259,9 +10462,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       },
       { concurrency: "unbounded" },
     );
+    const owner = options?.owner;
+    const ownerKey = owner === undefined ? undefined : yield* creationOwnerKey(owner.id);
     const lockReason =
       addHelp && `${addHelp.stdout}\n${addHelp.stderr}`.includes("--reason")
-        ? `t3-create-${yield* random.uuidV4()}`
+        ? `t3-create-${yield* random.uuidV4()}${ownerKey === undefined ? "" : `-${ownerKey}`}`
         : undefined;
 
     const checkoutRef = newRefName ?? input.refName;
@@ -10307,13 +10512,36 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const { worktreePath, cloned } = yield* withWorktreeCreationLock(
       `${lockRepository}\0${targetBranch}`,
       Effect.gen(function* () {
+        let removedPath: string | null = null;
         if (newRefName) {
           // Kept apart from the checkout so the shared-config lock only covers the tracking write.
-          yield* createBranchAt(
+          const createBranch = createBranchAt(
             "GitVcsDriver.createWorktree.createBranch",
             { cwd: input.cwd, branch: newRefName, startPoint: input.refName },
             "git branch failed",
-          ).pipe(
+          );
+          yield* createBranch.pipe(
+            Effect.catchIf(
+              (error) => error.reason === "branch_already_exists",
+              (taken) =>
+                owner === undefined || ownerKey === undefined
+                  ? Effect.fail(taken)
+                  : removeInterruptedCreation(
+                      input.cwd,
+                      newRefName,
+                      owner,
+                      ownerKey,
+                      resolveCommonDir,
+                      taken,
+                    ).pipe(
+                      Effect.tap((removed) =>
+                        Effect.sync(() => {
+                          removedPath = removed;
+                        }),
+                      ),
+                      Effect.andThen(createBranch),
+                    ),
+            ),
             Effect.andThen(
               Effect.sync(() => {
                 createdBranch = true;
@@ -10329,9 +10557,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         if (input.path == null) {
           // The name is stable per branch, so a folder left by an earlier worktree must not block it.
           const basePath = worktreePath;
+          const removedName = removedPath === null ? null : path.basename(removedPath);
           for (
             let suffix = 2;
-            yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => false));
+            // The killed server's Git can outlive it and still write to the folder it was filling.
+            path.basename(worktreePath) === removedName ||
+            (yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => false)));
             suffix++
           ) {
             worktreePath = `${basePath}-${suffix}`;
@@ -11328,7 +11559,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ) {
         return yield* releaseWorktreeRegistration(cwd, readGitCommonDir(cwd), reason, false);
       }
-      for (const adminDir of yield* findLockedRegistrations(readGitCommonDir(cwd), reason)) {
+      for (const adminDir of yield* findLockedRegistrations(
+        readGitCommonDir(cwd),
+        (locked) => locked === reason,
+      )) {
         yield* fileSystem.remove(adminDir, { recursive: true });
       }
     },

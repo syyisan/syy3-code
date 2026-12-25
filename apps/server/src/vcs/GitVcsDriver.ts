@@ -212,6 +212,15 @@ export interface CreateWorktreeOptions {
   readonly fastCheckout?: boolean;
   /** From `prepareWorktreeCheckout`; its scope must stay open until the worktree exists. */
   readonly preparedCheckout?: PreparedCheckout | undefined;
+  /**
+   * Who asks for the worktree. When its new branch is already taken, whatever a server that was
+   * killed left of the same owner's earlier attempt is replaced, but only if that loses nothing.
+   */
+  readonly owner?: {
+    readonly id: string;
+    /** Whether anyone else uses the worktree the earlier attempt left. */
+    readonly isShared: (worktreePath: string) => Effect.Effect<boolean>;
+  };
 }
 
 export interface GitCommitProgress {

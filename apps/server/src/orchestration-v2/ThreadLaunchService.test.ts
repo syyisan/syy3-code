@@ -1969,6 +1969,57 @@ it.effect("names the missing base branch when a worktree cannot be created from 
   ),
 );
 
+it.effect("names the thread as the owner of its worktree on every attempt", () => {
+  const owners: Array<GitVcsDriver.CreateWorktreeOptions["owner"]> = [];
+  const harness = makeHarness({
+    createWorktree: (_input, options) => {
+      owners.push(options?.owner);
+      return Effect.fail(
+        new GitCommandError({
+          operation: "GitVcsDriver.createWorktree",
+          command: "git",
+          cwd: project.workspaceRoot,
+          detail: `attempt ${owners.length} failed`,
+        }),
+      );
+    },
+  });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const launched = yield* launches.launch(
+      launchInput({
+        command: "command:launch:owner",
+        thread: "thread:launch:owner",
+        message: "Work on the branch",
+        workspace: { type: "worktree", baseRef: "main", branch: "ho/wt1" },
+      }),
+    );
+    const failed = (attempt: number) =>
+      threads.streamStoredEventsFrom({ threadId: launched.threadId }).pipe(
+        Stream.filter(
+          (stored) =>
+            stored.event.type === "run.updated" && stored.event.payload.status === "failed",
+        ),
+        Stream.take(attempt),
+        Stream.runDrain,
+      );
+    yield* failed(1);
+    const [run] = (yield* threads.getThreadProjection(launched.threadId)).runs;
+    yield* launches.retryPreparation({
+      commandId: CommandId.make("command:launch:owner:retry"),
+      threadId: launched.threadId,
+      runId: run!.id,
+    });
+    yield* failed(2);
+    assert.deepEqual(
+      owners.map((owner) => owner?.id),
+      [launched.threadId, launched.threadId],
+    );
+    assert.isFalse(yield* owners[1]!.isShared("/worktrees/ho-wt1"));
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("rejects a preparation retry after the project disables its provider", () => {
   let fetchAttempts = 0;
   const harness = makeHarness({

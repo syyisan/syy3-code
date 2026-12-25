@@ -1190,7 +1190,18 @@ const make = Effect.gen(function* () {
                     baseRefName,
                     path: null,
                   },
-                  { progress, preparedCheckout },
+                  {
+                    progress,
+                    preparedCheckout,
+                    owner: {
+                      id: threadId,
+                      isShared: (path) =>
+                        worktreeIsShared(path, threadId).pipe(
+                          // Threads that cannot be read could be using it.
+                          Effect.catchCause(() => Effect.succeed(true)),
+                        ),
+                    },
+                  },
                 )
                 .pipe(
                   Effect.catchIf(
