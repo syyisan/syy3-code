@@ -395,7 +395,7 @@ export class OrchestratorThreadMovedError extends Schema.TaggedError<Orchestrato
     commandId: CommandId,
     threadId: ThreadId,
     label: Schema.String,
-    state: Schema.Literals(["departing", "departed"]),
+    state: Schema.Literals(["pending", "departing", "departed"]),
   },
 ) {
   override get message(): string {
@@ -12907,6 +12907,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (next === "departing" && projection.runs.length > 0) {
         return yield* reject("A thread moves only while no turn runs or waits on it.");
       }
+      if (
+        (next === "pending" || next === "departing") &&
+        (yield* pendingRollback(thread).pipe(mapDispatchError(command)))
+      ) {
+        return yield* reject("Wait for the thread to finish rewinding before moving it.");
+      }
       const now = yield* DateTime.now;
       if (command.acceptRequestId !== undefined) {
         const handoff = command.handoff;
@@ -17823,6 +17829,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Thread ${command.threadId} is archived.`,
         });
       }
+      const { handoff } = projection.thread;
+      // A pending move leaves when the turn ends, which this rewind would end.
+      if (handoff?.state === "pending") {
+        return yield* new OrchestratorThreadMovedError({
+          commandId: command.commandId,
+          threadId: command.threadId,
+          label: handoff.label,
+          state: handoff.state,
+        });
+      }
+      yield* refuseMovedThread(command, handoff);
       const providerThread = projection.providerThreads.find(
         (candidate) => candidate.id === projection.thread.activeProviderThreadId,
       );
