@@ -620,6 +620,9 @@ const RTF_CHARACTERS = new Map([
   ["rtlmark", "\u200f"],
 ]);
 
+const RTF_UNDERLINE_WORD =
+  /^(?:ul|uld|uldash|uldashd|uldashdd|uldb|ulhair|ulhwave|ulldash|ulth|ulthd|ulthdash|ulthdashd|ulthdashdd|ulthldash|ululdbwave|ulw|ulwave)$/;
+
 // LibreOffice saves ruby text as EQ \\o\\ad(\\s\\up 9(reading),base) with an empty result.
 // Only formatting, escapes and plain \u characters may be in it: breaks, notes and nested fields
 // would change the text around the field. No two alternatives may match the same text, or a field
@@ -673,7 +676,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
   let completedLength = 0;
   const finishPage = () => {
     if (pages.length >= 500) throw new PreviewError({ code: "rtf-too-many-pages" });
-    pages.push({ title: undefined, html: `<p>${html}</p>` });
+    pages.push({ title: undefined, html: `<p data-rtf-whitespace>${html}</p>` });
     completedLength += html.length;
     html = "";
   };
@@ -721,16 +724,34 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
   };
   // OpenOffice and StarWriter star the character style of a text run: {\*\cs7 text}.
   const keptOptionalDestination = /\*[\r\n]*\\(?:shpinst(?![A-Za-z])|cs-?\d)/y;
+  // \upr pairs an ANSI group with a {\*\ud} Unicode group; find where the Unicode text starts.
+  const rtfToken = /[{}]|\\(?:bin(\d+) ?|[^])/g;
+  const unicodeHeader = /[\r\n]*\{[\r\n]*\\\*[\r\n]*\\ud(?![A-Za-z]|-?\d) ?/y;
+  const unicodeBody = (start: number) => {
+    let depth = 0;
+    rtfToken.lastIndex = start;
+    for (let token; (token = rtfToken.exec(source)) && (depth || token[0] === "{");) {
+      if (token[0] === "{") depth++;
+      else if (token[1]) rtfToken.lastIndex += Number(token[1]);
+      else if (token[0] === "}" && !--depth) {
+        unicodeHeader.lastIndex = rtfToken.lastIndex;
+        return unicodeHeader.test(source) ? unicodeHeader.lastIndex : undefined;
+      }
+    }
+  };
+  const enterGroup = () => {
+    if (stack.length > 100) throw new PreviewError({ code: "rtf-too-deep" });
+    stack.push({ ...state });
+    state.definedStyle = undefined;
+    state.inheritedDeleted = state.styleDeleted;
+    state.inheritedHidden = state.styleHidden;
+  };
   for (let i = 0; i < source.length;) {
     const char = source[i++];
     if (char === "{") {
       flush();
       fallback = 0;
-      if (stack.length > 100) throw new PreviewError({ code: "rtf-too-deep" });
-      stack.push({ ...state });
-      state.definedStyle = undefined;
-      state.inheritedDeleted = state.styleDeleted;
-      state.inheritedHidden = state.styleHidden;
+      enterGroup();
     } else if (char === "}") {
       flush();
       fallback = 0;
@@ -806,7 +827,14 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
         if (fontDecoder) fontCharsets.set(state.font, fontDecoder);
         else if (arg === 1) fontCharsets.delete(state.font);
       } else if (word === "fontfile") state.fontFile = true;
-      else if (word === "cpg" && state.fontTable && !state.fontFile) {
+      else if (word === "upr") {
+        const body = unicodeBody(i);
+        // Skip the ANSI group and enter the Unicode group as if its header were read.
+        if (body !== undefined) {
+          enterGroup();
+          i = body;
+        }
+      } else if (word === "cpg" && state.fontTable && !state.fontFile) {
         // An unknown font code page leaves the font on its \fcharset.
         const fontDecoder = rtfCodePageDecoder(arg);
         if (fontDecoder) fontCodePages.set(state.font, fontDecoder);
@@ -868,7 +896,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
         state.decoder = documentDecoder;
       } else if (word === "b") state.bold = arg !== 0;
       else if (word === "i") state.italic = arg !== 0;
-      else if (word === "ul") state.underline = arg !== 0;
+      else if (RTF_UNDERLINE_WORD.test(word!)) state.underline = arg !== 0;
       else if (word === "ulnone") state.underline = false;
       else if (word === "deleted") (state.definedStyle ?? state).deleted = arg !== 0;
       else if (word === "v") (state.definedStyle ?? state).hiddenText = arg !== 0;
@@ -887,7 +915,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
           underline: false,
           font: defaultFont,
         };
-      } else if (word === "uc") state.uc = Math.max(0, Math.min(10, arg));
+      } else if (word === "uc") state.uc = Math.max(0, arg);
       else if (word === "u") {
         fallback = 0;
         // TextEdit writes a soft line break as U+2028, where Chromium does not break the line.
