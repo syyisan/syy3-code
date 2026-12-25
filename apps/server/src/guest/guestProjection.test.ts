@@ -191,6 +191,78 @@ describe("makeGuestProjection", () => {
     },
   );
 
+  it.each(["execute", "codemode"])("shows what a script run by %s made for the reader", (name) => {
+    const htmlRender = { attachmentId: "render:own", title: "Chart", height: 200 };
+    const result = {
+      threads: [{ title: SECRET }],
+      threadId: SECRET,
+      htmlRender,
+      sentMessage: "Look at this",
+    };
+    const call = (output: unknown) =>
+      item({
+        type: "dynamic_tool",
+        toolName: name,
+        title: SECRET,
+        input: { code: `tools.t3_thread_read("${SECRET}")` },
+        output,
+      });
+    for (const output of [
+      result,
+      JSON.stringify(result),
+      SECRET,
+      { isError: true, content: SECRET },
+    ])
+      expect(sent(call(output))).not.toContain(SECRET);
+    const shown = guest.turnItem(call(JSON.stringify(result)));
+    expect(shown).toMatchObject({
+      toolName: name,
+      output: { htmlRender, sentMessage: "Look at this" },
+    });
+    expect(guest.turnItem(call({ isError: true }))).toMatchObject({ output: { isError: true } });
+  });
+
+  it("names the T3 tool an approval is for, without its input", () => {
+    const approval = (prompt: string) =>
+      item({ type: "approval_request", requestId: "request:own", requestKind: "command", prompt });
+    for (const name of ["mcp__t3-code__t3_thread_send", "@t3-code/added_later", "t3-code: added"]) {
+      for (const rest of [`: {"message":"${SECRET}"}`, ` ${SECRET}`, `(${SECRET})`])
+        expect(guest.turnItem(approval(`${name}${rest}`))).toMatchObject({ prompt: name });
+    }
+    for (const prompt of ["Bash: ls /work", 'mcp__github__get: {"id":1}', "t3 code: run"])
+      expect(guest.turnItem(approval(prompt))).toMatchObject({ prompt });
+  });
+
+  it("names no other thread in what a request says", () => {
+    const link = `[Plan](t3-thread://v2/${SECRET}/${SECRET})`;
+    const event = guest.event({
+      id: EventId.make("event:1"),
+      type: "runtime-request.updated",
+      threadId: own,
+      occurredAt: now,
+      payload: {
+        id: "request:own",
+        nodeId: "node:own",
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "resolved",
+        responseCapability: { type: "not_resumable", reason: `See ${link}` },
+        createdAt: now,
+        resolvedAt: now,
+        feedback: `As in ${link}`,
+        answers: { plan: link },
+      },
+    } as never);
+    expect(event).toMatchObject({
+      payload: {
+        responseCapability: { reason: "See Plan" },
+        feedback: "As in Plan",
+        answers: { plan: "Plan" },
+      },
+    });
+  });
+
   it("keeps a pull request's review threads", () => {
     const feedback = { threads: [{ path: "a.ts", body: "Rename this" }], threadId: SECRET };
     const shown = guest.turnItem(tool("pull_request_read", { thread: 2 }, feedback));

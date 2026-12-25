@@ -512,9 +512,10 @@ function parseT3McpToolName(value: string): string | null {
  */
 export function isT3McpToolName(toolName: string | null | undefined): boolean {
   if (toolName == null) return false;
+  const label = normalizeT3McpToolLabel(toolName).replace(/^@/, "");
   return (
-    resolveT3McpToolName(toolName) !== null ||
-    /^(?:(?:mcp[-_]{1,2})?t3[-_ ]?code(?:__|[-_.:/ ])|t3_)/i.test(normalizeT3McpToolLabel(toolName))
+    resolveT3McpToolName(label) !== null ||
+    /^(?:(?:mcp[-_]{1,2})?t3[-_ ]?code(?:__|[-_.:/ ])|t3_)/i.test(label)
   );
 }
 
