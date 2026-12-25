@@ -628,7 +628,7 @@ it.effect("keeps both copies of a file written again after a full disk stopped i
 
 /** Fails one call of a `node:fs` function, or replaces its answer, until the test ends. */
 const spyOnFs = Effect.fn("spyOnFs")(function* (
-  name: "chmodSync" | "existsSync" | "readFileSync" | "renameSync",
+  name: "chmodSync" | "existsSync" | "linkSync" | "readFileSync" | "renameSync",
   answer: (target: string, ...rest: ReadonlyArray<unknown>) => unknown,
 ) {
   const fs = process.getBuiltinModule("node:fs");
@@ -824,6 +824,33 @@ it.effect("names itself in the mark, and puts a .git link whose target is gone b
     assert.equal(returned[0], ".git");
     assert.isTrue(NodeFS.lstatSync(gitFile).isSymbolicLink());
     assert.deepEqual(NodeFS.readdirSync(root).toSorted(), ["outside", "worktree"]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("keeps a file written just before the worker puts the older one back", () =>
+  Effect.gen(function* () {
+    const { root, worktreePath } = yield* makeFullDisk(() => false);
+    const readme = NodePath.join(worktreePath, "README.md");
+    let failed = false;
+    const writeNew = (to: unknown) => {
+      if (failed && to === readme && !NodeFS.existsSync(readme))
+        NodeFS.writeFileSync(readme, "new work");
+      return undefined;
+    };
+    yield* spyOnFs("linkSync", (_from, to) => writeNew(to));
+    yield* spyOnFs("renameSync", (from, to) => {
+      if (from === NodePath.join(worktreePath, ".git")) {
+        failed = true;
+        refuseWith("EXDEV");
+      }
+      return writeNew(to);
+    });
+
+    assert.throws(() => removeWorktreeContents(worktreePath), /could not put back/);
+
+    const aside = NodeFS.readdirSync(root).find((entry) => entry.includes(".removing-"))!;
+    assert.equal(NodeFS.readFileSync(readme, "utf8"), "new work");
+    assert.equal(NodeFS.readFileSync(NodePath.join(root, aside, "README.md"), "utf8"), "content");
   }).pipe(Effect.scoped),
 );
 

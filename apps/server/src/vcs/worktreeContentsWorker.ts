@@ -84,6 +84,18 @@ export function removeWorktreeContents(
     }
     return true;
   };
+  /** Puts a file back unless its path is taken, even since `isTaken` looked. */
+  const putBackFile = (source: string, target: string) => {
+    try {
+      fs.linkSync(source, target);
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code === "EEXIST") blocked.push(source);
+      // No hard links here.
+      else fs.renameSync(source, target);
+      return;
+    }
+    fs.unlinkSync(source);
+  };
   const moveTree = (from: string, to: string) => {
     const blockedBefore = blocked.length;
     const { mode } = fs.statSync(from);
@@ -99,6 +111,7 @@ export function removeWorktreeContents(
       if (restoring && entry.isDirectory() && putBackWhole(source, target)) continue;
       if (restoring && isTaken(entry, target)) blocked.push(source);
       else if (entry.isDirectory()) moveTree(source, target);
+      else if (restoring && entry.isFile()) putBackFile(source, target);
       else {
         fs.renameSync(source, target);
         if (entry.isSymbolicLink()) movedLinks.push(target);
