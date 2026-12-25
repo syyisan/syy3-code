@@ -12,7 +12,7 @@ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environ
 import { makeThreadRequestsResolvedAnnouncer } from "@t3tools/client-runtime/state/thread-requests";
 import { PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES } from "@t3tools/client-runtime/text-paste";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { resetConfirmDialogForTests } from "~/confirmDialog";
 import { imageContextReference } from "~/lib/composerContextRecords";
@@ -28,7 +28,10 @@ import {
 import { showThreadUndoNotice } from "../../hooks/showThreadUndoNotice";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { questionAttachmentDraftId } from "../../questionAttachments";
-import { type ComposerPromptEditorHandle } from "../ComposerPromptEditorTiptap";
+import {
+  type ComposerPromptEditorHandle,
+  ComposerPromptEditorTiptap,
+} from "../ComposerPromptEditorTiptap";
 import { ConfirmDialogHost } from "../ConfirmDialogHost";
 import { readComposerImageBytes } from "./composerAttachmentFiles";
 import { MAX_COMPRESSIBLE_SOURCE_BYTES } from "../../lib/imageCompression";
@@ -305,6 +308,107 @@ it("saves recovered image records alongside existing records and drops stale res
   await store.appendPersistedAttachments(target, images, [recovered, stale]);
 
   expect(store.getComposerDraft(target)?.persistedAttachments).toEqual([saved, recovered]);
+});
+
+it("adds a pasted image's chip after the text being composed beside it is committed", async () => {
+  const target = DraftId.make("intake-composition");
+  const store = useComposerDraftStore.getState();
+  using _draft = { [Symbol.dispose]: () => store.clearComposerContent(target) };
+  const compressed = deferred<void>();
+  compression.prepare.mockReset().mockImplementation(async (file: File) => {
+    await compressed.promise;
+    return compress(file);
+  });
+  const composerEditorRef: { current: ComposerPromptEditorHandle | null } = { current: null };
+  let prompt = "abc ";
+  function Editor() {
+    const [draft, setDraft] = useState({ value: prompt, cursor: prompt.length });
+    return (
+      <ComposerPromptEditorTiptap
+        editorRef={composerEditorRef}
+        value={draft.value}
+        cursor={draft.cursor}
+        richTextEnabled
+        contextRecords={new Map()}
+        skills={[]}
+        disabled={false}
+        placeholder=""
+        onChange={(value, cursor) => {
+          prompt = value;
+          setDraft({ value, cursor });
+        }}
+        onPaste={() => {}}
+        onCommandKeyDown={() => false}
+      />
+    );
+  }
+  const input = {
+    activeThreadId: ThreadId.make("thread"),
+    activePendingProgress: null,
+    activePendingIsResponding: false,
+    pendingUserInputs: [],
+    supportsQuestionAttachments: false,
+    isLiteralPendingAnswer: false,
+    projectSelectionRequired: false,
+    questionAttachmentTarget: null,
+    attachmentTargetKey: target,
+    attachmentDraftTarget: target,
+    fileStagingLimit: null,
+    indirectUploadRoute: false,
+    promptRef: { current: prompt },
+    composerImagesRef: { current: [] },
+    composerFilesRef: { current: [] },
+    composerEditorRef,
+    isRevertingCheckpointRef: { current: false },
+    setThreadError: () => {},
+    countReservedAttachments: () => 0,
+    addComposerImage: (image) => store.addImages(target, [image]),
+    addComposerImagesToDraft: () => [],
+    addComposerFilesToDraft: () => ({ addedIds: [], committedIds: [] }),
+    removeComposerImageFromDraft: () => {},
+    insertAttachmentReferences: (references, _selection, pendingInsertion) =>
+      pendingInsertion?.insert(references) ?? false,
+  } satisfies IntakeInput;
+  let intake!: Intake;
+  await using screen = await render(
+    <>
+      <Editor />
+      <Harness
+        input={input}
+        ready={(value) => {
+          intake = value;
+        }}
+      />
+    </>,
+  );
+  const dom = screen.container.querySelector<HTMLElement>(".tiptap")!;
+  await act(async () => composerEditorRef.current!.focusAt(prompt.length));
+  await vi.waitFor(() => expect(document.activeElement).toBe(dom));
+
+  const staged = intake.addComposerAttachments([pastedImage()]);
+  const compose = (text: string) =>
+    act(async () => {
+      await cdp().send("Input.imeSetComposition", {
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      });
+    });
+  await compose("にほ");
+  await vi.waitFor(() => expect(prompt).toBe("abc にほ"));
+  await act(async () => compressed.resolve());
+  await compose("にほんご");
+  await vi.waitFor(() => expect(prompt).toBe("abc にほんご"));
+  expect(visiblePreparing(target)).toHaveLength(1);
+
+  await act(async () => {
+    await cdp().send("Input.insertText", { text: "日本語" });
+    await staged;
+  });
+  const [image] = useComposerDraftStore.getState().getComposerDraft(target)!.images;
+  const chip = formatInlineContextReference(imageContextReference(image!));
+  await vi.waitFor(() => expect(prompt).toBe(`abc ${chip} 日本語`));
+  expect(visiblePreparing(target)).toHaveLength(0);
 });
 
 it("prepares a repeated paste without a tile, and still keeps a different image", async () => {
