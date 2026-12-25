@@ -247,10 +247,12 @@ it.layer(NodeServices.layer)("account usage polls", (it) => {
     readonly expiresAt: number;
     readonly organization?: string;
     readonly environment?: NodeJS.ProcessEnv;
+    readonly settings?: unknown;
     readonly platform?: NodeJS.Platform;
   }) {
     yield* TestClock.setTime(NOW);
     const configDir = yield* writeTemp({
+      ...(input.settings === undefined ? {} : { "settings.json": input.settings }),
       ".credentials.json": {
         claudeAiOauth: {
           accessToken: "access",
@@ -302,6 +304,10 @@ it.layer(NodeServices.layer)("account usage polls", (it) => {
     {
       name: "a token from the environment",
       input: { expiresAt: NOW + 1, environment: { CLAUDE_CODE_OAUTH_TOKEN: "x" } },
+    },
+    {
+      name: "a token from Claude's settings file",
+      input: { expiresAt: NOW + 1, settings: { env: { CLAUDE_CODE_OAUTH_TOKEN: "x" } } },
     },
     {
       name: "a macOS Keychain login",

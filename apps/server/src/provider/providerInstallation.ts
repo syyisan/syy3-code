@@ -125,8 +125,12 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
       installation.remove(protectedPaths).pipe(Effect.andThen(installation.state)),
   });
 
-  const vendorRoute = (driver: VendorCliInstallDriver, env: NodeJS.ProcessEnv): InstallRoute => ({
-    start: vendorInstallation.start({ driver, env }),
+  const vendorRoute = (
+    instanceId: ProviderInstanceId,
+    driver: VendorCliInstallDriver,
+    env: NodeJS.ProcessEnv,
+  ): InstallRoute => ({
+    start: vendorInstallation.start({ instanceId, driver, env }),
     cancel: (operationId) => vendorInstallation.cancel(driver, operationId),
     changes: vendorInstallation.changes(driver),
     checkForUpdate: Effect.void,
@@ -137,10 +141,14 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
   // when the script fails or its CLI cannot run here. Clients see one operation either way.
   // A managed runtime that is already there keeps its own updates and reinstalls, and a compatible
   // `agy` already on PATH means the user asked for the managed runtime (the script would stop there).
-  const antigravityRoute = (env: NodeJS.ProcessEnv): InstallRoute => {
+  const antigravityRoute = (
+    instanceId: ProviderInstanceId,
+    env: NodeJS.ProcessEnv,
+  ): InstallRoute => {
     const managed = managedRoute(antigravityInstallation);
     const compatiblePath = antigravityInstallation.resolveCompatiblePath(env);
     const vendorStart = vendorInstallation.start({
+      instanceId,
       driver: "antigravity",
       env,
       verify: compatiblePath.pipe(
@@ -239,7 +247,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
       // Managed setup keeps T3's private download; any other Codex uses OpenAI's script.
       return config.setupMode === "managed"
         ? { driver, route: managedRoute(codexInstallation) }
-        : { driver, route: vendorRoute("codex", env) };
+        : { driver, route: vendorRoute(instanceId, "codex", env) };
     }
     if (driver === CLAUDE) {
       const config = yield* decodeClaudeSettings(entry?.config ?? {}).pipe(
@@ -249,13 +257,13 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
       if (refuseCustomExecutable && binaryPath && binaryPath !== "claude") {
         return yield* customExecutable();
       }
-      return { driver, route: vendorRoute("claudeAgent", env) };
+      return { driver, route: vendorRoute(instanceId, "claudeAgent", env) };
     }
     const config = yield* decodeAntigravitySettings(entry?.config ?? {}).pipe(
       Effect.mapError(invalidConfig),
     );
     if (refuseCustomExecutable && config.binaryPath) return yield* customExecutable();
-    return { driver, route: antigravityRoute(env) };
+    return { driver, route: antigravityRoute(instanceId, env) };
   });
 
   const failure = (instanceId: ProviderInstanceId) => (error: InstallationError) =>

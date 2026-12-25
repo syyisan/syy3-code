@@ -330,7 +330,7 @@ const make = Effect.gen(function* () {
       let cursor: number | null = 0;
       while (cursor !== null) {
         const page: {
-          readonly projects: typeof found;
+          readonly projects: Readonly<typeof found>;
           readonly nextCursor: number | null;
         } = yield* forwarding
           .call(scope, ProjectToolkit.tools.t3_project_list, environmentId, { limit: 100, cursor })

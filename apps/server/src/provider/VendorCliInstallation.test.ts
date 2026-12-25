@@ -1,7 +1,11 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderDriverKind, type ProviderInstallState } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ProviderInstallState,
+} from "@t3tools/contracts";
 import { withVendorCliInstallPath } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { VendorCliInstallDriver } from "@t3tools/shared/vendorCliInstall";
@@ -17,9 +21,13 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
+import { fileInstallingMarker, withMachineLock } from "./providerMaintenanceCommandCoordinator.ts";
 import * as VendorCliInstallation from "./VendorCliInstallation.ts";
 
 const testLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+
+const instanceId = ProviderInstanceId.make("vendor-install");
 
 const isTerminal = (state: ProviderInstallState) =>
   state.phase === "succeeded" || state.phase === "failed" || state.phase === "cancelled";
@@ -29,17 +37,24 @@ const claudeCli = `#!/bin/sh\nprintf '%s\\n' '2.1.400 (Claude Code)'\n`;
 /** A temp HOME and a fake vendor script; the service runs `sh <script>` in place of the vendor's. */
 const makeHarness = Effect.fn("VendorCliInstallation.test.makeHarness")(function* (
   script: string,
-  options: { readonly vendorCommand?: boolean } = {},
+  options: { readonly vendorCommand?: boolean; readonly versionTimeout?: "200 millis" } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
   const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-vendor-install-" });
   const scriptPath = `${home}/install.sh`;
   yield* fs.writeFileString(scriptPath, script.replaceAll("$T3_TEST_HOME", home));
-  const service = yield* VendorCliInstallation.make(
-    options.vendorCommand
+  const locks = `${home}/locks`;
+  const installationGate = ProviderInstallationGate.make(fileInstallingMarker(locks));
+  const service = yield* VendorCliInstallation.make({
+    lockDirectory: locks,
+    ...(options.versionTimeout ? { versionTimeout: options.versionTimeout } : {}),
+    ...(options.vendorCommand
       ? {}
-      : { scriptCommand: () => ({ command: "/bin/sh", args: [scriptPath] }) },
-  ).pipe(Effect.provideService(HostProcess.HomeDirectory, home));
+      : { scriptCommand: () => ({ command: "/bin/sh", args: [scriptPath] }) }),
+  }).pipe(
+    Effect.provideService(HostProcess.HomeDirectory, home),
+    Effect.provideService(ProviderInstallationGate.ProviderInstallationGate, installationGate),
+  );
   // Only the tools the fixtures use, so a real CLI on this machine never answers the verify.
   const tools = `${home}/tools`;
   yield* fs.makeDirectory(tools);
@@ -56,7 +71,7 @@ const makeHarness = Effect.fn("VendorCliInstallation.test.makeHarness")(function
       Stream.runHead,
       Effect.map(Option.getOrThrow),
     );
-  return { fs, home, service, env, finished };
+  return { fs, home, locks, installationGate, service, env, finished };
 });
 
 // Every case runs a POSIX shell script.
@@ -80,7 +95,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("VendorCliInsta
         Effect.forkScoped,
       );
       yield* Deferred.await(subscribed);
-      const started = yield* service.start({ driver: "claudeAgent", env });
+      const started = yield* service.start({ instanceId, driver: "claudeAgent", env });
       const done = yield* Fiber.join(watching);
       assert.strictEqual(done.operationId, started.operationId);
       assert.deepInclude(done, {
@@ -101,7 +116,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("VendorCliInsta
       );
       yield* fs.makeDirectory(`${home}/.local/bin`, { recursive: true });
       yield* fs.writeFileString(`${home}/.local/bin/claude`, claudeCli, { mode: 0o755 });
-      const started = yield* service.start({ driver: "claudeAgent", env });
+      const started = yield* service.start({ instanceId, driver: "claudeAgent", env });
       assert.strictEqual((yield* finished("claudeAgent", started.operationId)).phase, "succeeded");
       assert.isFalse(yield* fs.exists(`${home}/script-ran`));
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
@@ -114,7 +129,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("VendorCliInsta
       const { service, env, finished } = yield* makeHarness(
         `echo "Downloading https://downloads.example/cli?token=hunter2"\necho "Proxy http://alice:hunter3@proxy.example:8080 refused"\necho "Unsupported platform" >&2\nexit 3\n`,
       );
-      const started = yield* service.start({ driver: "codex", env });
+      const started = yield* service.start({ instanceId, driver: "codex", env });
       const done = yield* finished("codex", started.operationId);
       assert.strictEqual(done.phase, "failed");
       // Every subscriber sees this message, so it never quotes the script.
@@ -133,7 +148,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("VendorCliInsta
       const { service, env, finished } = yield* makeHarness(
         `echo "curl: (6) Could not resolve host: claude.ai" >&2\nexit 6\n`,
       );
-      const started = yield* service.start({ driver: "claudeAgent", env });
+      const started = yield* service.start({ instanceId, driver: "claudeAgent", env });
       assert.match(
         (yield* finished("claudeAgent", started.operationId)).message ?? "",
         /exit code 6\)\. .*internet connection and DNS\.$/,
@@ -153,7 +168,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("VendorCliInsta
         yield* fs.writeFileString(`${home}/tools/curl`, `#!/bin/sh\n${curl}\n`, { mode: 0o755 });
       }
       for (const driver of ["claudeAgent", "codex", "antigravity"] as const) {
-        const started = yield* service.start({ driver, env });
+        const started = yield* service.start({ instanceId, driver, env });
         const done = yield* finished(driver, started.operationId);
         assert.strictEqual(done.phase, "failed");
         assert.match(done.message ?? "", /installer failed \(exit code/);
@@ -170,7 +185,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("VendorCliInsta
         `#!/bin/sh\ncat <<'SCRIPT'\nprintf '%s\\n' "it's 100% \\n" > "$HOME/ran"\nmkdir -p "$HOME/.local/bin"\ncat > "$HOME/.local/bin/claude" <<'EOF'\n${claudeCli}EOF\nchmod +x "$HOME/.local/bin/claude"\nSCRIPT\n`,
         { mode: 0o755 },
       );
-      const started = yield* service.start({ driver: "claudeAgent", env });
+      const started = yield* service.start({ instanceId, driver: "claudeAgent", env });
       assert.strictEqual((yield* finished("claudeAgent", started.operationId)).phase, "succeeded");
       assert.strictEqual(yield* fs.readFileString(`${home}/ran`), "it's 100% \\n\n");
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
@@ -184,7 +199,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("VendorCliInsta
       );
       // A FIFO, so the test reads the pid once the script wrote it, without polling.
       yield* spawner.exitCode(ChildProcess.make("mkfifo", [`${home}/ready`]));
-      const started = yield* service.start({ driver: "antigravity", env });
+      const started = yield* service.start({ instanceId, driver: "antigravity", env });
       const pid = Number((yield* fs.readFileString(`${home}/ready`)).trim());
       const cancelled = yield* service.cancel("antigravity", started.operationId!);
       assert.strictEqual(cancelled.phase, "cancelled");
@@ -229,6 +244,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("VendorCliInsta
         cancel: () => Effect.void,
       };
       const started = yield* service.start({
+        instanceId,
         driver: "antigravity",
         env,
         verify: Effect.fail(
@@ -277,6 +293,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("VendorCliInsta
       }));
       const verify = Effect.succeed({ executablePath: "/usr/local/bin/agy", version: "1.6.0" });
       const local = yield* service.start({
+        instanceId,
         driver: "antigravity",
         env: { ...env, RUN: "local" },
         verify,
@@ -288,6 +305,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("VendorCliInsta
         installedVersion: null,
       }));
       const checked = yield* service.start({
+        instanceId,
         driver: "antigravity",
         env: { ...env, RUN: "checked" },
         verify,
@@ -304,13 +322,15 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("VendorCliInsta
         `[ -e "$T3_TEST_HOME/ran" ] && exit 0\ntouch "$T3_TEST_HOME/ran"\necho ready > "$T3_TEST_HOME/ready"\nread _ < "$T3_TEST_HOME/gate"\nmkdir -p "$HOME/.local/bin"\ncat > "$HOME/.local/bin/claude" <<'EOF'\n${claudeCli}EOF\nchmod +x "$HOME/.local/bin/claude"\n`,
       );
       yield* spawner.exitCode(ChildProcess.make("mkfifo", [`${home}/gate`, `${home}/ready`]));
-      const first = yield* service.start({ driver: "claudeAgent", env });
+      const first = yield* service.start({ instanceId, driver: "claudeAgent", env });
       yield* fs.readFileString(`${home}/ready`);
-      const joined = yield* service.start({ driver: "claudeAgent", env });
+      const joined = yield* service.start({ instanceId, driver: "claudeAgent", env });
       assert.strictEqual(joined.operationId, first.operationId);
       // Without the vendor folder on PATH, the CLI the script installs stays out of reach.
       const other = { HOME: home, PATH: `${home}/empty` };
-      const refused = yield* Effect.flip(service.start({ driver: "claudeAgent", env: other }));
+      const refused = yield* Effect.flip(
+        service.start({ instanceId, driver: "claudeAgent", env: other }),
+      );
       assert.strictEqual(
         refused.message,
         "Another Claude Code install is running on this computer. Try again when it finishes.",
@@ -322,8 +342,113 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("VendorCliInsta
       yield* fs.writeFileString(`${home}/gate`, "go\n");
       assert.strictEqual((yield* Fiber.join(firstDone)).phase, "succeeded");
       // Afterwards it verifies on its own PATH; the first install's success never covers it.
-      const later = yield* service.start({ driver: "claudeAgent", env: other });
+      const later = yield* service.start({ instanceId, driver: "claudeAgent", env: other });
       assert.strictEqual((yield* finished("claudeAgent", later.operationId)).phase, "failed");
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  const installClaude = `touch "$T3_TEST_HOME/script-ran"\nmkdir -p "$HOME/.local/bin"\ncat > "$HOME/.local/bin/claude" <<'EOF'\n${claudeCli}EOF\nchmod +x "$HOME/.local/bin/claude"\n`;
+
+  it.live("waits for an update of the instance's CLI, then keeps what the update left", () =>
+    Effect.gen(function* () {
+      const { fs, home, installationGate, service, env, finished } =
+        yield* makeHarness(installClaude);
+      const updating = yield* Deferred.make<void>();
+      const replaced = yield* Deferred.make<void>();
+      const update = yield* installationGate
+        .update(
+          [instanceId],
+          Deferred.succeed(updating, undefined).pipe(Effect.andThen(Deferred.await(replaced))),
+        )
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(updating);
+      // The update has the CLI removed at this moment, so it looks missing.
+      const started = yield* service.start({ instanceId, driver: "claudeAgent", env });
+      const early = yield* finished("claudeAgent", started.operationId).pipe(
+        Effect.timeoutOption("300 millis"),
+      );
+      assert.isTrue(Option.isNone(early));
+      yield* fs.makeDirectory(`${home}/.local/bin`, { recursive: true });
+      yield* fs.writeFileString(`${home}/.local/bin/claude`, claudeCli, { mode: 0o755 });
+      yield* Deferred.succeed(replaced, undefined);
+      yield* Fiber.join(update);
+      assert.strictEqual((yield* finished("claudeAgent", started.operationId)).phase, "succeeded");
+      assert.isFalse(yield* fs.exists(`${home}/script-ran`));
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.live("waits for another server's native update, and can be cancelled meanwhile", () =>
+    Effect.gen(function* () {
+      const { fs, home, locks, service, env } = yield* makeHarness(installClaude);
+      const checked = yield* Deferred.make<void>();
+      const verify = Deferred.succeed(checked, undefined).pipe(
+        Effect.andThen(
+          Effect.fail(
+            new VendorCliInstallation.VendorCliInstallationError({
+              driver: "claudeAgent",
+              operation: "verify",
+              detail: "No CLI.",
+            }),
+          ),
+        ),
+      );
+      yield* withMachineLock(
+        "claudeAgent-native",
+        Effect.gen(function* () {
+          const started = yield* service.start({ instanceId, driver: "claudeAgent", env, verify });
+          yield* Deferred.await(checked);
+          const cancelled = yield* service.cancel("claudeAgent", started.operationId!);
+          assert.strictEqual(cancelled.phase, "cancelled");
+        }),
+        locks,
+      );
+      assert.isFalse(yield* fs.exists(`${home}/script-ran`));
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.live("installs while work that cannot be using the missing CLI keeps running", () =>
+    Effect.gen(function* () {
+      const { installationGate, service, env, finished } = yield* makeHarness(installClaude);
+      const working = yield* Deferred.make<void>();
+      yield* installationGate
+        .execute(
+          instanceId,
+          Deferred.succeed(working, undefined).pipe(Effect.andThen(Effect.never)),
+        )
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(working);
+      const started = yield* service.start({ instanceId, driver: "claudeAgent", env });
+      assert.strictEqual((yield* finished("claudeAgent", started.operationId)).phase, "succeeded");
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.live("does not reinstall a CLI that is there but does not answer", () =>
+    Effect.gen(function* () {
+      const { fs, home, service, env, finished } = yield* makeHarness(installClaude, {
+        versionTimeout: "200 millis",
+      });
+      yield* fs.makeDirectory(`${home}/.local/bin`, { recursive: true });
+      yield* fs.writeFileString(`${home}/.local/bin/claude`, "#!/bin/sh\nsleep 600\n", {
+        mode: 0o755,
+      });
+      const started = yield* service.start({ instanceId, driver: "claudeAgent", env });
+      const done = yield* finished("claudeAgent", started.operationId);
+      assert.strictEqual(done.phase, "failed");
+      assert.match(done.message ?? "", /is installed but did not respond/);
+      assert.isFalse(yield* fs.exists(`${home}/script-ran`));
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
+  it.live("replaces a CLI that cannot start", () =>
+    Effect.gen(function* () {
+      const { fs, home, service, env, finished } = yield* makeHarness(installClaude);
+      yield* fs.makeDirectory(`${home}/.local/bin`, { recursive: true });
+      yield* fs.writeFileString(`${home}/.local/bin/claude`, "#!/bin/sh\nexit 1\n", {
+        mode: 0o755,
+      });
+      const started = yield* service.start({ instanceId, driver: "claudeAgent", env });
+      assert.strictEqual((yield* finished("claudeAgent", started.operationId)).phase, "succeeded");
+      assert.isTrue(yield* fs.exists(`${home}/script-ran`));
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 });
