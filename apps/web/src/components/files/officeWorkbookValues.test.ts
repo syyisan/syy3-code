@@ -1,0 +1,127 @@
+import * as NodeFSP from "node:fs/promises";
+
+import { initWasm, openWorkbook } from "@betteroffice/xlsx";
+import JSZip from "jszip";
+import { beforeAll, describe, expect, it } from "vite-plus/test";
+
+import { prepareOffice } from "./officeArchive";
+
+// These read the values through the engine that draws the sheet, as it recalculates and formats what it is given.
+
+const OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const MAIN = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
+const RELATIONSHIPS = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"';
+const relationship = (id: string, type: string, target: string) =>
+  `<Relationship Id="${id}" Type="${OFFICE}/${type}" Target="${target}"/>`;
+
+beforeAll(async () => {
+  await initWasm(
+    await NodeFSP.readFile(
+      new URL(
+        "../../../node_modules/@betteroffice/xlsx/dist/generated/xlsx_wasm_bg.wasm",
+        import.meta.url,
+      ),
+    ),
+  );
+});
+
+async function openSheet(
+  sheet: string,
+  {
+    styles,
+    workbook = "",
+    before = "",
+  }: { styles?: string; workbook?: string; before?: string } = {},
+) {
+  const zip = new JSZip();
+  zip.file(
+    "[Content_Types].xml",
+    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>`,
+  );
+  zip.file(
+    "_rels/.rels",
+    `<Relationships ${RELATIONSHIPS}>${relationship("book", "officeDocument", "xl/workbook.xml")}</Relationships>`,
+  );
+  zip.file(
+    "xl/workbook.xml",
+    `<workbook ${MAIN} xmlns:r="${OFFICE}">${before}<sheets><sheet name="Sheet1" sheetId="1" r:id="sheet"/></sheets>${workbook}</workbook>`,
+  );
+  zip.file(
+    "xl/_rels/workbook.xml.rels",
+    `<Relationships ${RELATIONSHIPS}>${relationship("sheet", "worksheet", "worksheets/sheet1.xml")}${styles === undefined ? "" : relationship("styles", "styles", "styles.xml")}</Relationships>`,
+  );
+  zip.file("xl/worksheets/sheet1.xml", `<worksheet ${MAIN}>${sheet}</worksheet>`);
+  if (styles !== undefined) zip.file("xl/styles.xml", `<styleSheet ${MAIN}>${styles}</styleSheet>`);
+  const { bytes, truncated } = await prepareOffice(
+    await zip.generateAsync({ type: "arraybuffer", compression: "DEFLATE" }),
+    "xlsx",
+  );
+  const opened = openWorkbook(new Uint8Array(bytes));
+  const read = (a1: string) => {
+    const [, letters, row] = /^([A-Z]+)(\d+)$/.exec(a1)!;
+    let col = 0;
+    for (const letter of letters!) col = col * 26 + letter.charCodeAt(0) - 64;
+    const at = { row: Number(row) - 1, col: col - 1 };
+    const result = opened.readCells({
+      ranges: [
+        { sheetId: opened.sheetInfo().sheetIds[0]!, range: { kind: "rowCol", start: at, end: at } },
+      ],
+    });
+    if (!result.ok) throw new Error(`${a1} did not read`);
+    return result.ranges[0]!.cells[0]![0]!;
+  };
+  return { truncated, show: (...cells: string[]) => cells.map((cell) => read(cell).displayText) };
+}
+
+const rows = (...lines: string[]) =>
+  `<sheetData>${lines.map((line, index) => `<row r="${index + 1}">${line}</row>`).join("")}</sheetData>`;
+
+describe("results a workbook saved", () => {
+  it("shows a filtered sheet's saved subtotals, which the engine counts hidden rows into", async () => {
+    const sheet = await openSheet(
+      `<sheetData><row r="1"><c r="A1"><v>0</v></c><c r="B1"><f>SUBTOTAL(109,A2:A4)</f><v>6</v></c><c r="C1"><f>SUBTOTAL(3,A2:A4)</f><v>2</v></c><c r="D1"><f>B1+1</f></c></row><row r="2" hidden="1"><c r="A2"><v>1</v></c></row><row r="3"><c r="A3"><v>2</v></c></row><row r="4"><c r="A4"><v>4</v></c></row></sheetData><autoFilter ref="A1:A4"/>`,
+    );
+    expect(sheet.truncated).toBe(false);
+    // D1 has no result of its own, so it is calculated, from the saved one.
+    expect(sheet.show("B1", "C1", "D1")).toEqual(["6", "2", "7"]);
+  });
+
+  it("shows saved texts, booleans, errors and array results as they are", async () => {
+    const sheet = await openSheet(
+      rows(
+        `<c r="A1" t="str"><f>"x"&amp;1</f><v>令和5年</v></c><c r="B1" t="b"><f>1=1</f><v>0</v></c><c r="C1" t="e"><f>1+1</f><v>#VALUE!</v></c><c r="D1" t="str"><f>"x"</f><v></v></c><c r="E1"><f t="array" ref="E1:E2">A1:A2</f><v>5</v></c>`,
+        `<c r="E2"><v>6</v></c>`,
+      ),
+    );
+    expect(sheet.show("A1", "B1", "C1", "D1", "E1", "E2")).toEqual([
+      "令和5年",
+      "FALSE",
+      "#VALUE!",
+      "",
+      "5",
+      "6",
+    ]);
+  });
+
+  it("calculates formulas without a result, and all of them when the file asks for that", async () => {
+    const formulas = rows(
+      `<c r="A1"><v>2</v></c><c r="B1"><f>A1*2</f></c><c r="C1"><f>A1*3</f><v></v></c><c r="D1"><f>A1*4</f><v>0</v></c>`,
+    );
+    expect((await openSheet(formulas)).show("B1", "C1", "D1")).toEqual(["4", "6", "0"]);
+    const recalculated = await openSheet(formulas, {
+      workbook: '<calcPr calcId="124519" fullCalcOnLoad="1"/>',
+    });
+    expect(recalculated.show("B1", "C1", "D1")).toEqual(["4", "6", "8"]);
+  });
+
+  it("calculates a shared formula's cell without a result when the first cell has one", async () => {
+    const sheet = await openSheet(
+      rows(
+        `<c r="A1"><v>1</v></c><c r="B1"><f t="shared" ref="B1:B3" si="0">A1*10</f><v>10</v></c>`,
+        `<c r="A2"><v>2</v></c><c r="B2"><f t="shared" si="0"/></c>`,
+        `<c r="A3"><v>3</v></c><c r="B3"><f t="shared" si="0"/><v>31</v></c>`,
+      ),
+    );
+    expect(sheet.show("B1", "B2", "B3")).toEqual(["10", "20", "31"]);
+  });
+});

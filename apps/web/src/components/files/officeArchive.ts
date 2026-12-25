@@ -330,10 +330,16 @@ const escapeAttribute = (value: string) =>
 
 const cellGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
+/**
+ * A sheet within the limits. With `savedResults`, a formula whose result the file holds becomes that result: the engine
+ * recalculates every formula it reads, and where it differs from Excel (rows a filter hides, for one) it shows another
+ * number. A formula without a result stays for the engine to calculate.
+ */
 function boundedWorksheet(
   xml: string,
   strings: readonly string[],
   budget: { remaining: number; cells: number },
+  savedResults: boolean,
 ) {
   xml = engineMarkup(xml, SPREADSHEET_NAMESPACES, 64);
   const parser = xmlParser();
@@ -376,7 +382,12 @@ function boundedWorksheet(
     value: string;
     reading: string;
     shared: boolean;
+    formula: { start: number; end: number; group: string } | undefined;
+    saved: boolean;
   } | null = null;
+  // Shared formulas whose text went with their cell, and the ones a cell without a result still needs.
+  const sharedFormulas = new Map<string, () => void>();
+  const neededFormulas = new Set<string>();
   let truncated = false;
   const coordinate = (ref: string) => {
     const match = /^([A-Z]{1,3})([1-9]\d{0,6})$/.exec(ref);
@@ -488,8 +499,18 @@ function boundedWorksheet(
         value: "",
         reading: "",
         shared: type === "s",
+        formula: undefined,
+        saved: false,
       };
     }
+    if (cell && depth === 5 && tag.local === "f")
+      cell.formula = {
+        start: xml.lastIndexOf("<", parser.position - 1),
+        end: 0,
+        group: attribute("t") === "shared" ? (attribute("si") ?? "") : "",
+      };
+    // An empty text is a result too; without its type, an empty value means the writer left none.
+    if (cell && tag.local === "v" && /\st\s*=\s*["']str["']/.test(cell.opening)) cell.saved = true;
     // The engine joins the text around an element that stands inside a text.
     if (cell?.reading) throw new PreviewError({ code: "workbook-structure" });
     if (cell && (tag.local === "t" || tag.local === "v")) cell.reading = tag.local;
@@ -503,7 +524,21 @@ function boundedWorksheet(
   parser.on("closetag", (tag) => {
     if (depth === 4 && tag.local === "c" && cell) {
       const end = cell.selfClosing ? cell.start : xml.lastIndexOf("<", parser.position - 1);
-      const raw = cell.opening + xml.slice(cell.start, end) + `</${cell.name}>`;
+      const whole = cell.opening + xml.slice(cell.start, end) + `</${cell.name}>`;
+      let raw = whole;
+      const formula = cell.formula;
+      if (savedResults && formula && (cell.saved || cell.value || cell.text)) {
+        raw =
+          cell.opening +
+          xml.slice(cell.start, formula.start) +
+          xml.slice(formula.end, end) +
+          `</${cell.name}>`;
+        if (formula.group && !sharedFormulas.has(formula.group)) {
+          const at = column;
+          const line = cells;
+          sharedFormulas.set(formula.group, () => line.set(at, whole));
+        }
+      } else if (formula?.group) neededFormulas.add(formula.group);
       // Which one the engine shows depends on the type, so the longest counts.
       const shown = [
         cell.shared ? (strings[Number(cell.value)] ?? "") : "",
@@ -539,10 +574,12 @@ function boundedWorksheet(
       dataEnd = emptyData ? parser.position : xml.lastIndexOf("<", parser.position - 1);
       inData = false;
     }
+    if (cell?.formula && depth === 5 && tag.local === "f") cell.formula.end = parser.position;
     if (cell?.reading === tag.local) cell.reading = "";
     depth--;
   });
   parser.write(xml).close();
+  for (const group of neededFormulas) sharedFormulas.get(group)?.();
   if (!dataStart) throw new PreviewError({ code: "workbook-no-data" });
   const boundRange = (ref: string) => {
     const [a, b = a] = ref.split(":");
@@ -744,7 +781,11 @@ async function boundWorkbook(archive: JSZip) {
   // Every sheet in workbook order, as the engine indexes them; chart sheets have no worksheet path.
   const sheetOrder: (string | undefined)[] = [];
   const workbook = xmlParser();
+  // Writers that cannot calculate, such as XlsxWriter, save 0 for every formula and ask for this instead.
+  let recalculates = false;
   workbook.on("opentag", (tag) => {
+    if (tag.local === "calcPr")
+      recalculates = ["1", "true"].includes(tag.attributes.fullCalcOnLoad?.value ?? "");
     if (tag.local !== "sheet") return;
     const id = Object.values(tag.attributes).find((attribute) => attribute.local === "id")?.value;
     if (otherSheets.has(id ?? "")) {
@@ -804,7 +845,7 @@ async function boundWorkbook(archive: JSZip) {
   for (const path of new Set(sheetPaths)) {
     const file = archive.file(path);
     if (!file) throw new PreviewError({ code: "workbook-missing-sheet" });
-    const sheet = boundedWorksheet(await file.async("string"), strings, budget);
+    const sheet = boundedWorksheet(await file.async("string"), strings, budget, !recalculates);
     archive.file(path, sheet.xml);
     bounded.set(path, sheet);
   }
