@@ -274,6 +274,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#18 Effect の更新とプロセスの起動](upstream-ledger/syy3-18.md)
 - [#896 上流 12-24〜12-25 の修正（サーバーとプロバイダー）](upstream-ledger/syy3-896-server.md)
 - [#928 上流 12-25 の修正（区切り 1: Claude とサーバー）](upstream-ledger/syy3-928-1.md)
+- [#54 HTTP の圧縮、ETag、リンク先とゲストの読み取り](upstream-ledger/syy3-54-http.md)
 
 ## 台帳の書き方
 
