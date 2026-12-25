@@ -317,6 +317,7 @@ describe("searchSettings", () => {
       ["Source control providers", "source-control"],
       ["Shadow home path", "providers"],
       ["Third-party notices", "open-source-licenses"],
+      ["ChatGPT account", "providers"],
       ["Your dictionary", "speech-dictionary"],
     ] as const) {
       expect(searchSettings(title)[0]?.id, title).toBe(id);

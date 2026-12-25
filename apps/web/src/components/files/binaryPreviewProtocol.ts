@@ -10,6 +10,20 @@ export {
 export const BINARY_PREVIEW_MAX_BYTES = ARCHIVE_MAX_BYTES;
 export const SQLITE_PAGE_SIZE = 50;
 
+export function createArchiveModifiedDateFormatter(locales?: Intl.LocalesArgument) {
+  const localFormat = new Intl.DateTimeFormat(locales);
+  const wallClockFormat = new Intl.DateTimeFormat(locales, { timeZone: "UTC" });
+  return (modified: string | null) => {
+    if (!modified) return "-";
+    // ZIP times have no zone. UTC preserves the calendar date even when the viewer's
+    // time zone skips that hour for daylight saving time.
+    const wallClock = !modified.endsWith("Z");
+    const date = new Date(wallClock ? `${modified}Z` : modified);
+    if (Number.isNaN(date.getTime())) return "-";
+    return (wallClock ? wallClockFormat : localFormat).format(date);
+  };
+}
+
 export interface ArchiveEntry {
   path: string;
   size: number;

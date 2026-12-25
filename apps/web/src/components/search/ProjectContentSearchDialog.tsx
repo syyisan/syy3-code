@@ -261,15 +261,24 @@ function OpenContentSearchDialog(props: {
               <T>Invalid regular expression</T>
             </span>
           ) : search.truncated ? (
-            gt("{results}+ results in {files} files", {
-              results: formatCount(matches.length),
-              files: formatCount(fileCount),
-            })
+            gt(
+              "{results}+ results in {fileCount, plural, one {{files} file} other {{files} files}}",
+              {
+                results: formatCount(matches.length),
+                fileCount,
+                files: formatCount(fileCount),
+              },
+            )
           ) : (
-            gt("{results} results in {files} files", {
-              results: formatCount(matches.length),
-              files: formatCount(fileCount),
-            })
+            gt(
+              "{resultCount, plural, one {{results} result} other {{results} results}} in {fileCount, plural, one {{files} file} other {{files} files}}",
+              {
+                resultCount: matches.length,
+                results: formatCount(matches.length),
+                fileCount,
+                files: formatCount(fileCount),
+              },
+            )
           )}
         </div>
       ) : null}

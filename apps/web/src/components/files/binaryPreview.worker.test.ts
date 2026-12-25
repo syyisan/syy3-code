@@ -1,10 +1,28 @@
+import JSZip from "jszip";
 import { expect, it, vi } from "vite-plus/test";
 
 import {
   ARCHIVE_ENTRY_MAX_BYTES,
+  createArchiveModifiedDateFormatter,
   type BinaryWorkerRequest,
   type BinaryWorkerResult,
 } from "./binaryPreviewProtocol";
+
+async function startWorker() {
+  const worker = new EventTarget();
+  let receive = (_result: BinaryWorkerResult) => {};
+  vi.stubGlobal(
+    "self",
+    Object.assign(worker, { postMessage: (result: BinaryWorkerResult) => receive(result) }),
+  );
+  vi.resetModules();
+  await import("./binaryPreview.worker");
+  return (input: BinaryWorkerRequest) =>
+    new Promise<BinaryWorkerResult>((resolve) => {
+      receive = resolve;
+      worker.dispatchEvent(new MessageEvent("message", { data: input }));
+    });
+}
 
 it.each([ARCHIVE_ENTRY_MAX_BYTES, ARCHIVE_ENTRY_MAX_BYTES + 1])(
   "only copies previewable TAR payloads with a %i-byte entry",
@@ -47,20 +65,8 @@ it.each([ARCHIVE_ENTRY_MAX_BYTES, ARCHIVE_ENTRY_MAX_BYTES + 1])(
       offset += 512 + Math.ceil(entry.bytes.length / 512) * 512;
     }
 
-    const worker = new EventTarget();
-    let receive = (_result: BinaryWorkerResult) => {};
-    vi.stubGlobal(
-      "self",
-      Object.assign(worker, { postMessage: (result: BinaryWorkerResult) => receive(result) }),
-    );
     try {
-      vi.resetModules();
-      await import("./binaryPreview.worker");
-      const request = (input: BinaryWorkerRequest) =>
-        new Promise<BinaryWorkerResult>((resolve) => {
-          receive = resolve;
-          worker.dispatchEvent(new MessageEvent("message", { data: input }));
-        });
+      const request = await startWorker();
       using copies = vi.spyOn(Uint8Array.prototype, "slice");
       expect(
         await request({ type: "open", kind: "archive", name: "mixed.tar", bytes: bytes.buffer }),
@@ -104,3 +110,68 @@ it.each([ARCHIVE_ENTRY_MAX_BYTES, ARCHIVE_ENTRY_MAX_BYTES + 1])(
     }
   },
 );
+
+it.each([
+  { timeZone: "Asia/Tokyo", tarEvening: "11/26/2026", tarNight: "11/25/2026" },
+  { timeZone: "America/Chicago", tarEvening: "11/25/2026", tarNight: "11/24/2026" },
+  { timeZone: "America/Nuuk", tarEvening: "11/25/2026", tarNight: "11/24/2026" },
+])(
+  "formats archived ZIP dates and local TAR instants in $timeZone",
+  async ({ timeZone, tarEvening, tarNight }) => {
+    const zip = new JSZip();
+    // JSZip writes the UTC parts of these dates as the entries' DOS wall-clock fields.
+    zip.file("evening.txt", "a", { date: new Date(Date.UTC(2026, 10, 25, 20, 0)) });
+    zip.file("night.txt", "b", { date: new Date(Date.UTC(2026, 10, 25, 1, 30)) });
+    zip.file("dst-midnight.txt", "c", { date: new Date(Date.UTC(2026, 2, 28, 23, 30)) });
+    const bytes = await zip.generateAsync({ type: "arraybuffer" });
+    const previous = process.env.TZ;
+    process.env.TZ = timeZone;
+    try {
+      const request = await startWorker();
+      const result = await request({ type: "open", kind: "archive", name: "times.zip", bytes });
+      if (result.type !== "archive") throw new Error("Expected archive");
+      expect(result.entries.map(({ modified }) => modified)).toEqual([
+        "2026-11-25T20:00:00.000",
+        "2026-11-25T01:30:00.000",
+        "2026-03-28T23:30:00.000",
+      ]);
+      const format = createArchiveModifiedDateFormatter("en-US");
+      expect(result.entries.map(({ modified }) => format(modified))).toEqual([
+        "11/25/2026",
+        "11/25/2026",
+        "3/28/2026",
+      ]);
+      expect([
+        format("2026-11-25T20:00:00.000Z"),
+        format("2026-11-25T01:30:00.000Z"),
+        format(null),
+      ]).toEqual([tarEvening, tarNight, "-"]);
+    } finally {
+      if (previous === undefined) delete process.env.TZ;
+      else process.env.TZ = previous;
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+it("shows no date for a ZIP member whose stored date was never set", async () => {
+  // Written by Go's archive/zip with no Modified time, which leaves the DOS date and time at 0.
+  const goZip =
+    "UEsDBBQACAAIAAAAAAAAAAAAAAAAAAAAAAAFAAAAYS50eHQAAgD9/2hpAwBQSwcIrCqT2AkAAAACAAAAUEsBAhQAFAAIAAgAAAAAAKwqk9gJAAAAAgAAAAUAAAAAAAAAAAAAAAAAAAAAAGEudHh0UEsFBgAAAAABAAEAMwAAADwAAAAAAA==";
+  try {
+    const request = await startWorker();
+    expect(
+      await request({
+        type: "open",
+        kind: "archive",
+        name: "go.zip",
+        bytes: Uint8Array.from(atob(goZip), (char) => char.charCodeAt(0)).buffer,
+      }),
+    ).toEqual({
+      type: "archive",
+      entries: [{ path: "a.txt", size: 2, directory: false, modified: null }],
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

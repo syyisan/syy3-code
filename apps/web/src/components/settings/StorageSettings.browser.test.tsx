@@ -1,9 +1,12 @@
 import { act, fakeTimers, render, type Screen } from "../../../test/render";
 import { RegistryProvider } from "@effect/atom-react";
 import { DEFAULT_SERVER_SETTINGS, type StorageCleanupReport } from "@t3tools/contracts";
+import { getTranslationsSnapshot, GTProvider } from "gt-react";
 import { type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+
+import { initializeI18n } from "~/i18n/initializeI18n";
 
 import "~/index.css";
 
@@ -102,6 +105,8 @@ import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
 import { StorageCleanupSections, WorktreesDirectoryRow } from "./StorageSettings";
 
 function setup() {
+  // GTProvider leaves its locale in a cookie; this sets it back to English.
+  initializeI18n(() => {});
   state.settings = {
     ...DEFAULT_SERVER_SETTINGS,
     storageCleanup: {
@@ -175,6 +180,50 @@ const withSavedAge = (days: number) => {
     storageCleanup: { ...state.settings.storageCleanup, browserArtifactsAfterDays: days },
   };
 };
+
+it.each([
+  { locale: "en", one: "day", other: "days" },
+  { locale: "de", one: "Tag", other: "Tage" },
+])(
+  "labels retention ages of 1 and 8 as $one and $other in $locale",
+  async ({ locale, one, other }) => {
+    setup();
+    setRetentionValues([1], [8]);
+    const translations = await getTranslationsSnapshot(locale);
+    await using screen = await render(
+      <GTProvider locale={locale} translations={translations}>
+        {panel()}
+      </GTProvider>,
+    );
+
+    const unitBesideAge = (age: string) =>
+      Array.from(screen.container.querySelectorAll("input")).find((input) => input.value === age)
+        ?.nextElementSibling?.textContent;
+    await expect.poll(() => unitBesideAge("1")).toBe(one);
+    expect(unitBesideAge("8")).toBe(other);
+  },
+);
+
+it.each([
+  { omittedCount: 1, text: "env-a: 1 more result." },
+  { omittedCount: 2, text: "env-a: 2 more results." },
+])("reports $omittedCount omitted cleanup results", async ({ omittedCount, text }) => {
+  setup();
+  state.targets = state.targets.slice(0, 1);
+  state.report = {
+    trigger: "manual",
+    startedAt: "2026-11-25T12:00:00.000Z",
+    finishedAt: "2026-11-25T12:00:01.000Z",
+    entries: [],
+    counts: { removed: omittedCount, kept: 0, failed: 0 },
+    omittedCount,
+    bytesFreed: 0,
+  };
+  await using _screen = await render(panel());
+
+  await userEvent.click(page.getByRole("button", { name: /Last run/ }));
+  await expect.element(page.getByText(text, { exact: true })).toBeInTheDocument();
+});
 
 it("saves a newly enabled retention rule only once its age is committed", async () => {
   setup();
