@@ -130,7 +130,7 @@ describe("GitHub CLI commands", () => {
 describe("GitHub repository pages", () => {
   it("leaves the tree route on other hosts to them", () => {
     expect(
-      definition.repositoryUrlFromPage?.(new URL("https://scm.example.test/o/r/tree/main")),
+      definition.repositoryUrlFromPage?.(new URL("https://scm.example.test/o/r/tree/main"), false),
     ).toBeNull();
   });
 });
