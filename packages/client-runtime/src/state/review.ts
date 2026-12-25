@@ -1,17 +1,26 @@
 import {
+  REVIEW_FILE_GROUP_LIMIT,
   type EnvironmentId,
   type ReviewDiffFileStat,
   type ReviewDiffPreviewInput,
   type ReviewDiffPreviewResult,
+  type ReviewDiffPreviewSource,
   VcsUnsupportedOperationError,
   WS_METHODS,
 } from "@t3tools/contracts";
+import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
+import * as Request from "effect/Request";
+import * as RequestResolver from "effect/RequestResolver";
 import * as Semaphore from "effect/Semaphore";
-import { request } from "../rpc/client.ts";
-import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import { currentSession, request, requestInSession } from "../rpc/client.ts";
+import type { RpcSession } from "../rpc/session.ts";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import { projectFileWriteRevision } from "./projectCommands.ts";
 import {
@@ -24,6 +33,44 @@ import {
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 
 type ReviewFile = NonNullable<ReviewDiffPreviewInput["file"]>;
+
+// A group arrives in one message, so its first file waits for all of it. This many changed lines
+// keep that wait short on a slow link.
+const REVIEW_FILE_GROUP_MAX_LINES = 3_000;
+
+const answersFileGroups = (session: RpcSession) =>
+  session.initialConfig.pipe(
+    Effect.map((config) => config.environment.capabilities.reviewFileGroups === true),
+    Effect.orElseSucceed(() => false),
+  );
+
+/** How many of these files, from the first on, one read takes. A long file gets its own. */
+export function reviewFileGroupSize(
+  files: ReadonlyArray<Pick<ReviewDiffFileStat, "additions" | "deletions">>,
+) {
+  let lines = 0;
+  const end = files.findIndex((file, index) => {
+    lines += file.additions + file.deletions;
+    return index === REVIEW_FILE_GROUP_LIMIT || (index > 0 && lines > REVIEW_FILE_GROUP_MAX_LINES);
+  });
+  return end < 0 ? files.length : end;
+}
+
+class FilePatchRequest extends Request.Class<
+  {
+    readonly comparison: Omit<ReviewDiffPreviewInput, "file" | "files">;
+    readonly file: ReviewFile;
+    /** The changed lines that its preview counts. */
+    readonly stat: Parameters<typeof reviewFileGroupSize>[0][number];
+    readonly session: RpcSession;
+    readonly supervisor: EnvironmentSupervisor.EnvironmentSupervisor["Service"];
+    /** Done once nobody waits for this file any more. */
+    readonly abandoned: Deferred.Deferred<void>;
+  },
+  ReviewDiffPreviewSource,
+  | VcsUnsupportedOperationError
+  | Effect.Error<ReturnType<typeof requestInSession<typeof WS_METHODS.reviewGetDiffPreview>>>
+> {}
 
 interface ReviewFilePatchInput {
   readonly request: ReviewDiffPreviewInput & { readonly file: ReviewFile };
@@ -81,6 +128,31 @@ interface PreviewRevisionState {
   readonly revision: string | null;
 }
 
+// Built once per preview's file list; a refresh replaces the list, so the index follows it.
+const fileStatIndexes = new WeakMap<
+  NonNullable<ReviewDiffPreviewSource["files"]>,
+  Map<string, ReviewDiffFileStat>
+>();
+
+const fileKey = (path: string, previousPath: string | null) =>
+  previousPath === null ? path : `${path}\0${previousPath}`;
+
+/** What a preview source or a patch read says about a file. */
+const fileStat = (source: ReviewDiffPreviewSource | undefined, file: ReviewFile) => {
+  const files = source?.files;
+  if (files === undefined) return undefined;
+  let index = fileStatIndexes.get(files);
+  if (index === undefined) {
+    index = new Map();
+    for (const stat of files) {
+      const key = fileKey(stat.path, stat.previousPath);
+      if (!index.has(key)) index.set(key, stat);
+    }
+    fileStatIndexes.set(files, index);
+  }
+  return index.get(fileKey(file.path, file.previousPath));
+};
+
 export function createReviewEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
   options: {
@@ -91,6 +163,89 @@ export function createReviewEnvironmentAtoms<R, E>(
   } = {},
 ) {
   const patchReads = Semaphore.makeUnsafe(4);
+  const readPatches = (
+    { comparison, session, supervisor }: FilePatchRequest,
+    files: Pick<ReviewDiffPreviewInput, "file" | "files">,
+  ) =>
+    requestInSession(session, WS_METHODS.reviewGetDiffPreview, {
+      ...comparison,
+      ...files,
+    }).pipe(
+      Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      patchReads.withPermit,
+      Effect.map((result) => result.sources),
+    );
+  const readPatch = Effect.fnUntraced(function* (read: FilePatchRequest) {
+    const sources = yield* readPatches(read, { file: read.file });
+    return (
+      sources.find((source) => source.kind === read.file.sourceKind) ??
+      (yield* new VcsUnsupportedOperationError({
+        operation: "review.diffFilePatch",
+        kind: "git",
+        detail: "Diff no longer available. Refresh the comparison.",
+      }))
+    );
+  });
+  // A batch outlives the callers it was started for, so it stops by itself once they are all gone.
+  const untilAbandoned = (entries: ReadonlyArray<{ readonly request: FilePatchRequest }>) =>
+    Effect.forEach(entries, ({ request }) => Deferred.await(request.abandoned), { discard: true });
+  // The server reads a group with about the Git processes of one file, so files asked for together
+  // share a read. What an answer leaves out goes into the next one, or alone once a read gives none.
+  const patchResolver = RequestResolver.makeWith<FilePatchRequest>({
+    batchKey: ({ request }) => request.session,
+    delay: Effect.yieldNow,
+    collectWhile: () => true,
+    runAll: Effect.fnUntraced(function* (entries) {
+      const readsGroups =
+        entries.length > 1 && (yield* answersFileGroups(entries[0].request.session));
+      // A rename can take Git three times as long, so the other files do not wait for one.
+      const comparisons = Arr.groupBy(entries, ({ request: { comparison, file } }) =>
+        JSON.stringify([comparison, file.sourceKind, file.previousPath !== null]),
+      );
+      yield* Effect.forEach(
+        Object.values(comparisons).flatMap((same) =>
+          Arr.chop(same, (rest) =>
+            Arr.splitAtNonEmpty(
+              rest,
+              readsGroups ? reviewFileGroupSize(rest.map(({ request }) => request.stat)) : 1,
+            ),
+          ),
+        ),
+        Effect.fnUntraced(function* (group) {
+          const wanted = (entry: (typeof group)[number]) =>
+            !Deferred.isDoneUnsafe(entry.request.abandoned);
+          let rest: ReadonlyArray<(typeof group)[number]> = group.filter(wanted);
+          while (rest.length > 1) {
+            const sources = yield* readPatches(group[0].request, {
+              files: rest.map(({ request }) => request.file),
+            }).pipe(
+              Effect.orElseSucceed(() => []),
+              Effect.raceFirst(untilAbandoned(rest).pipe(Effect.as([]))),
+            );
+            const left: Array<(typeof group)[number]> = [];
+            for (const entry of rest) {
+              const source = sources.find((source) => fileStat(source, entry.request.file));
+              if (source) entry.completeUnsafe(Exit.succeed(source));
+              else left.push(entry);
+            }
+            const stuck = left.length === rest.length;
+            rest = left.filter(wanted);
+            if (stuck) break;
+          }
+          yield* Effect.forEach(
+            rest,
+            (entry) =>
+              Effect.exit(readPatch(entry.request)).pipe(
+                Effect.map((patch) => entry.completeUnsafe(patch)),
+                Effect.raceFirst(untilAbandoned([entry])),
+              ),
+            { concurrency: "unbounded", discard: true },
+          );
+        }),
+        { concurrency: "unbounded", discard: true },
+      );
+    }),
+  });
   const diffFileScheduler = createAtomCommandScheduler();
   const diffPreview = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:review:diff-preview",
@@ -130,6 +285,29 @@ export function createReviewEnvironmentAtoms<R, E>(
       return yield* request(WS_METHODS.reviewGetDiffPreview, input);
     }),
     ...(options.onDiffPreviewAnswer === undefined ? {} : { onAnswer: options.onDiffPreviewAnswer }),
+  });
+  const requestPatch = Effect.fnUntraced(function* (
+    { file, ...comparison }: ReviewDiffPreviewInput & { file: ReviewFile },
+    preview: ReviewDiffPreviewInput | undefined,
+  ) {
+    const registry = yield* AtomRegistry.AtomRegistry;
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    const session = yield* currentSession();
+    const { environmentId } = supervisor.target;
+    // `previewRevision` keeps this query mounted while the patch is read.
+    const listed = preview && registry.get(diffPreview({ environmentId, input: preview }));
+    const stat = fileStat(
+      listed &&
+        Option.getOrUndefined(AsyncResult.value(listed))?.sources.find(
+          (source) => source.kind === file.sourceKind,
+        ),
+      file,
+    ) ?? { additions: 0, deletions: 0 };
+    const abandoned = yield* Deferred.make<void>();
+    return yield* Effect.request(
+      new FilePatchRequest({ comparison, file, stat, session, supervisor, abandoned }),
+      patchResolver,
+    ).pipe(Effect.onInterrupt(() => Deferred.succeed(abandoned, undefined)));
   });
   // A file patch is a slice of the comparison its preview generated, so a preview revision
   // requested after the patch was read makes it stale. A read that overlaps the revision's own
@@ -181,24 +359,7 @@ export function createReviewEnvironmentAtoms<R, E>(
         input.preview === undefined
           ? undefined
           : previewRevision({ environmentId, input: input.preview }, patch),
-      execute: (input: ReviewFilePatchInput) =>
-        request(WS_METHODS.reviewGetDiffPreview, input.request).pipe(
-          patchReads.withPermit,
-          Effect.flatMap((result) => {
-            const source = result.sources.find(
-              (source) => source.kind === input.request.file.sourceKind,
-            );
-            return source
-              ? Effect.succeed(source)
-              : Effect.fail(
-                  new VcsUnsupportedOperationError({
-                    operation: "review.diffFilePatch",
-                    kind: "git",
-                    detail: "Diff no longer available. Refresh the comparison.",
-                  }),
-                );
-          }),
-        ),
+      execute: (input: ReviewFilePatchInput) => requestPatch(input.request, input.preview),
     }),
     diffFileContents: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:review:diff-file-contents",
