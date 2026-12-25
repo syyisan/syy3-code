@@ -1,3 +1,4 @@
+import { graphemeBounds } from "@t3tools/shared/graphemes";
 import { parse, type ParseError } from "jsonc-parser";
 import { msg } from "gt-react";
 
@@ -169,11 +170,17 @@ export function humanizeThemeName(raw: string): string {
     .join(" ");
 }
 
+// Empty when the first cluster alone is too long, so callers fall back to another name.
+export function truncateThemeName(value: string): string {
+  if (value.length <= 48) return value;
+  return value.slice(0, graphemeBounds(value, 48).start);
+}
+
 function resolveName(value: Record<string, unknown>): string {
   for (const candidate of [value.displayName, value.name]) {
     if (typeof candidate !== "string") continue;
-    const humanized = humanizeThemeName(candidate);
-    if (humanized.length > 0) return humanized.slice(0, 48);
+    const name = truncateThemeName(humanizeThemeName(candidate));
+    if (name.length > 0) return name;
   }
   return m(msg("VS Code theme"));
 }
@@ -501,13 +508,13 @@ export function pairVsCodeThemes(
 
 export function numberedThemeName(label: string, suffix: number): string {
   const suffixText = String(suffix);
-  const base = [...label];
-  let stem = base.join("").trimEnd();
+  let end = label.length;
+  let stem = label.trimEnd();
   let name = `${stem} ${suffixText}`;
   let id = themeIdFromName(name);
   while (name.length > 48 || id.split("-").at(-1) !== suffixText || id === themeIdFromName(stem)) {
-    base.pop();
-    stem = base.join("").trimEnd();
+    end = graphemeBounds(label, end - 1).start;
+    stem = label.slice(0, end).trimEnd();
     name = `${stem} ${suffixText}`;
     id = themeIdFromName(name);
   }
@@ -519,7 +526,7 @@ export function resolveThemeLabelCollisions(
 ): ReadonlyArray<ThemeDefinition> {
   const rename = (theme: ThemeDefinition, name: string): ThemeDefinition | null => {
     try {
-      return renameTheme(theme, name.slice(0, 48));
+      return renameTheme(theme, truncateThemeName(name));
     } catch {
       return null;
     }

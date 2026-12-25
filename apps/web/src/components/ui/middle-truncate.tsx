@@ -1,3 +1,4 @@
+import { graphemeBounds } from "@t3tools/shared/graphemes";
 import { type ClipboardEvent, type ComponentProps, useLayoutEffect, useRef } from "react";
 
 import { observeResize } from "~/lib/observeResize";
@@ -106,8 +107,11 @@ function fitPendingHeads() {
 function measureSlack(head: HTMLElement) {
   const text = head.firstChild as Text;
   const range = document.createRange();
-  const left = head.getBoundingClientRect().left;
-  const width = head.clientWidth;
+  // Range rects are visual, so an opening popup's scale shrinks them; measure in that
+  // space and convert the slack back to layout pixels, since the scale ends without a resize.
+  const { left, width } = head.getBoundingClientRect();
+  const scale = width / head.clientWidth;
+  if (!(scale > 0)) return 0;
   const widthTo = (end: number) => {
     range.setStart(text, 0);
     range.setEnd(text, end);
@@ -120,8 +124,8 @@ function measureSlack(head: HTMLElement) {
     if (widthTo(mid) <= width) fits = mid;
     else over = mid;
   }
-  if (/[\uD800-\uDBFF]/.test(text.data[fits - 1] ?? "")) fits -= 1;
-  return Math.max(0, width - widthTo(fits));
+  fits = snapToGraphemeStart(text.data, fits);
+  return Math.max(0, width - widthTo(fits)) / scale;
 }
 
 // The segments render pre so the space at the cut survives, so collapse here what CSS
@@ -175,5 +179,13 @@ export function splitForMiddleTruncate(
     }
     if (snapped > 0) cut = snapped;
   }
-  return { head: chars.slice(0, cut).join(""), tail: chars.slice(cut).join("") };
+  const boundary = snapToGraphemeStart(value, chars.slice(0, cut).join("").length);
+  if (boundary === 0) return null;
+  return { head: value.slice(0, boundary), tail: value.slice(boundary) };
+}
+
+function snapToGraphemeStart(text: string, index: number) {
+  // Printable ASCII has no multi-character clusters, so skip the segmenter for it.
+  if (!/[^\x20-\x7E]/.test(text)) return index;
+  return graphemeBounds(text, index).start;
 }

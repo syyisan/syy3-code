@@ -2,6 +2,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { DownloadIcon, PlusIcon } from "lucide-react";
 import type { ChangeEvent, DragEvent, UIEvent } from "react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { useEffect, useRef, useState } from "react";
 import { formatBytes } from "../../lib/formatBytes";
 import { cn } from "../../lib/utils";
@@ -19,6 +20,7 @@ import {
   pairVsCodeThemes,
   parseThemeImport,
   resolveThemeLabelCollisions,
+  truncateThemeName,
 } from "../../vscodeThemeImport";
 import { Alert } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -374,14 +376,15 @@ function ThemeImportBody({
     preferredName?: string | null,
   ): ThemeDefinition => {
     // renameTheme leaves the collection behind: updating a collection replaces every theme in it.
-    if (preferredName && preferredName.toLowerCase() !== theme.label.toLowerCase()) {
-      const candidate = renameTheme(theme, preferredName.slice(0, 48));
+    const name = truncateThemeName(preferredName ?? "").trimEnd();
+    if (name && name.toLowerCase() !== theme.label.toLowerCase()) {
+      const candidate = renameTheme(theme, name);
       if (!isCopyNameTaken(candidate)) return candidate;
     }
     for (let copy = 1; copy < 100; copy += 1) {
       const candidate = renameTheme(
         theme,
-        `${theme.label.slice(0, 48 - ` (${copy})`.length)} (${copy})`,
+        `${graphemePrefix(theme.label, 48 - ` (${copy})`.length)} (${copy})`,
       );
       if (!isCopyNameTaken(candidate)) return candidate;
     }
