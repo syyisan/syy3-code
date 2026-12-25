@@ -29,13 +29,13 @@ import {
 
 /** A saved key's file stays on its machine, so a draft leaving that machine drops the key. */
 function removeSavedKeys(draftId: DraftId, environmentLabel: string | null) {
+  // Undo in the moved draft must not bring a reference back, even one deleted before the move.
+  forgetComposerDraftEditorState(draftId);
   const drafts = useComposerDraftStore.getState();
   const prompt = drafts.getComposerDraft(draftId)?.prompt ?? "";
   const keys = pastedSecretReferenceFiles(prompt);
   if (keys.length === 0) return;
   drafts.setPrompt(draftId, removePastedSecretReferences(prompt));
-  // Undo in the moved draft must not bring the reference back.
-  forgetComposerDraftEditorState(draftId);
   const names = [...new Set(keys.map((key) => key.name))].join(", ");
   toastManager.add({
     type: "warning",
