@@ -19,7 +19,9 @@ type Entry<A> =
       readonly scannedAtNanos: bigint;
       /** The refresh in flight; it resolves to the kept value when the scan fails. */
       readonly refresh: Deferred.Deferred<A> | null;
-    };
+    }
+  /** The scope closed: `last` answers with the kept value, or interrupts when there is none. */
+  | { readonly _tag: "Closed"; readonly last: Effect.Effect<A> };
 
 // Shared scans survive caller cancellation; a monotonic TTL bounds the cache's age. `read` serves a
 // stale value while a scope-owned, bounded refresh runs, and `settled` waits for that refresh.
@@ -37,19 +39,21 @@ export const makeStaleWhileRevalidate = Effect.fn("StaleWhileRevalidate.make")(f
 
   const settle = Effect.fn("StaleWhileRevalidate.settle")(function* (exit: Exit.Exit<A>) {
     const now = yield* Clock.monotonicTimeNanos;
-    yield* Ref.update(state, (entry): Entry<A> =>
-      Exit.isSuccess(exit)
-        ? {
-            _tag: "Ready",
-            value: exit.value,
-            expiresAtNanos: now + ttlNanos,
-            scannedAtNanos: now,
-            refresh: null,
-          }
-        : entry._tag === "Ready"
-          ? { ...entry, scannedAtNanos: now, refresh: null }
-          : { _tag: "Empty" },
-    );
+    yield* Ref.update(state, (entry): Entry<A> => {
+      if (entry._tag === "Closed") return entry;
+      if (Exit.isSuccess(exit)) {
+        return {
+          _tag: "Ready",
+          value: exit.value,
+          expiresAtNanos: now + ttlNanos,
+          scannedAtNanos: now,
+          refresh: null,
+        };
+      }
+      return entry._tag === "Ready"
+        ? { ...entry, scannedAtNanos: now, refresh: null }
+        : { _tag: "Empty" };
+    });
   });
   const fork = (scan: Effect.Effect<unknown>) =>
     scan.pipe(Effect.ignoreCause({ log: true }), Effect.interruptible, Effect.forkIn(scope));
@@ -73,16 +77,24 @@ export const makeStaleWhileRevalidate = Effect.fn("StaleWhileRevalidate.make")(f
       ),
     );
 
-  // A refresh interrupted by scope close before it starts never settles; release its waiters.
+  // A scan interrupted by scope close before it starts never settles; release its waiters.
   yield* Scope.addFinalizer(
     scope,
-    Ref.get(state).pipe(
-      Effect.flatMap((entry) =>
-        entry._tag === "Ready" && entry.refresh !== null
-          ? Deferred.succeed(entry.refresh, entry.value)
-          : Effect.void,
-      ),
-    ),
+    Ref.modify(state, (entry): readonly [Effect.Effect<unknown>, Entry<A>] => {
+      switch (entry._tag) {
+        case "Empty":
+          return [Effect.void, { _tag: "Closed", last: Effect.interrupt }];
+        case "Scanning":
+          return [Deferred.interrupt(entry.scan), { _tag: "Closed", last: Effect.interrupt }];
+        case "Ready":
+          return [
+            entry.refresh === null ? Effect.void : Deferred.succeed(entry.refresh, entry.value),
+            { _tag: "Closed", last: Effect.succeed(entry.value) },
+          ];
+        case "Closed":
+          return [Effect.void, entry];
+      }
+    }).pipe(Effect.flatten),
   );
 
   // Untraced: a read is a cache lookup covered by its caller's span.
@@ -101,6 +113,8 @@ export const makeStaleWhileRevalidate = Effect.fn("StaleWhileRevalidate.make")(f
           }
           case "Scanning":
             return [[Effect.void, Deferred.await(entry.scan)], entry];
+          case "Closed":
+            return [[Effect.void, entry.last], entry];
           case "Ready": {
             const cached = Effect.succeed(entry.value);
             if (entry.refresh !== null) {

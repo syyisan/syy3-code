@@ -308,3 +308,38 @@ it.effect("closing the scope releases a settled read waiting on a refresh", () =
     assert.equal(yield* Fiber.join(waiting), 1);
   }),
 );
+
+it.effect("closing the scope releases callers of a first scan and starts no new one", () =>
+  Effect.gen(function* () {
+    const scope = yield* Scope.make();
+    const calls = yield* Ref.make(0);
+    const { read, settled } = yield* makeStaleWhileRevalidate(
+      Ref.updateAndGet(calls, (count) => count + 1).pipe(Effect.andThen(Effect.never)),
+      "60 seconds",
+    ).pipe(Scope.provide(scope));
+
+    const waiting = yield* read.pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Scope.close(scope, Exit.void);
+    assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(waiting)));
+    const scans = yield* Ref.get(calls);
+    assert.isTrue(Exit.hasInterrupts(yield* Effect.exit(settled)));
+    assert.equal(yield* Ref.get(calls), scans);
+  }),
+);
+
+it.effect("a settled read after the scope closed answers with the kept value", () =>
+  Effect.gen(function* () {
+    const scope = yield* Scope.make();
+    const calls = yield* Ref.make(0);
+    const { read, settled } = yield* makeStaleWhileRevalidate(
+      Ref.updateAndGet(calls, (count) => count + 1),
+      "60 seconds",
+    ).pipe(Scope.provide(scope));
+
+    assert.equal(yield* read, 1);
+    yield* Scope.close(scope, Exit.void);
+    yield* TestClock.adjust("61 seconds");
+    assert.equal(yield* settled, 1);
+    assert.equal(yield* Ref.get(calls), 1);
+  }),
+);
