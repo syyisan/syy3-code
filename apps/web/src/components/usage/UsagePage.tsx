@@ -297,7 +297,10 @@ export function UsagePage() {
                   input: { limitsOnly: true, fresh: !automatic },
                 }),
               automatic,
-            );
+            ).then((read) => {
+              // The next reconnect reads again.
+              if (read?._tag === "Failure") autoReadLimitsRef.current.delete(environmentId);
+            });
           }
         }),
       ),

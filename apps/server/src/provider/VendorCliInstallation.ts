@@ -1,4 +1,8 @@
-import { ProviderDriverKind, type ProviderInstallState } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  type ProviderInstallState,
+  type ProviderInstanceId,
+} from "@t3tools/contracts";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
@@ -15,6 +19,7 @@ import {
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -35,6 +40,8 @@ import {
   makeCliOutputTail,
   withCliFailureReason,
 } from "./cliFailure.ts";
+import { ProviderInstallationGate, type LocatedInstallation } from "./ProviderInstallationGate.ts";
+import { recordInstaller, withMachineLock } from "./providerMaintenanceCommandCoordinator.ts";
 
 export class VendorCliInstallationError extends Schema.TaggedError<VendorCliInstallationError>()(
   "VendorCliInstallationError",
@@ -42,6 +49,8 @@ export class VendorCliInstallationError extends Schema.TaggedError<VendorCliInst
     driver: Schema.String,
     operation: Schema.String,
     detail: Schema.String,
+    /** The CLI is there but gave no answer in time, so it may be busy rather than broken. */
+    unresponsive: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -65,6 +74,8 @@ export interface VendorCliFallback {
 }
 
 export interface VendorCliInstallInput {
+  /** The instance that asked. An update of its CLI finishes before the script runs. */
+  readonly instanceId: ProviderInstanceId;
   readonly driver: VendorCliInstallDriver;
   /** The provider instance's environment, with the vendor install folders on PATH. */
   readonly env: NodeJS.ProcessEnv;
@@ -96,6 +107,7 @@ const DISPLAY_NAMES: Record<VendorCliInstallDriver, string> = {
 const SCRIPT_TIMEOUT = "15 minutes";
 const OUTPUT_DRAIN_TIMEOUT = "1 second";
 const VERSION_TIMEOUT = "30 seconds";
+const DRAIN_TIMEOUT = "5 seconds";
 const VERSION_PATTERN = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/u;
 
 const isTerminal = (state: ProviderInstallState) =>
@@ -114,6 +126,9 @@ const sameEnvironment = (left: NodeJS.ProcessEnv, right: NodeJS.ProcessEnv) => {
 };
 
 export interface VendorCliInstallationOptions {
+  /** Where installs lock out other servers' updates. Tests keep theirs apart from real servers. */
+  readonly lockDirectory?: string;
+  readonly versionTimeout?: Duration.Input;
   /** The program that runs a vendor command. Tests replace it; the server runs the vendor's script. */
   readonly scriptCommand?: (
     driver: VendorCliInstallDriver,
@@ -152,6 +167,7 @@ export const make = Effect.fn("VendorCliInstallation.make")(function* (
   const home = yield* HostProcess.HomeDirectory;
   const serviceScope = yield* Effect.scope;
   const scriptCommand = options.scriptCommand ?? defaultScriptCommand;
+  const installationGate = yield* ProviderInstallationGate;
   const gate = yield* Semaphore.make(1);
 
   const idle = (driver: VendorCliInstallDriver): ProviderInstallState => ({
@@ -233,11 +249,18 @@ export const make = Effect.fn("VendorCliInstallation.make")(function* (
       return null;
     }).pipe(
       Effect.scoped,
-      Effect.timeoutOption(VERSION_TIMEOUT),
-      Effect.map(Option.flatMap(Option.fromNullishOr)),
-      Effect.orElseSucceed(() => Option.none<string>()),
+      Effect.orElseSucceed(() => null),
+      Effect.timeoutOption(options.versionTimeout ?? VERSION_TIMEOUT),
     );
     if (Option.isNone(output)) {
+      return yield* new VendorCliInstallationError({
+        driver,
+        operation: "verify",
+        detail: `The ${name} CLI is installed but did not respond. Try again in a moment.`,
+        unresponsive: true,
+      });
+    }
+    if (output.value === null) {
       return yield* failure(driver, "verify", `The ${name} CLI was installed but does not start.`);
     }
     return {
@@ -253,6 +276,7 @@ export const make = Effect.fn("VendorCliInstallation.make")(function* (
   const runScript = Effect.fn("VendorCliInstallation.runScript")(function* (
     driver: VendorCliInstallDriver,
     env: NodeJS.ProcessEnv,
+    installation: LocatedInstallation,
   ) {
     const script = scriptCommand(driver, platform);
     const output = makeCliOutputTail();
@@ -274,6 +298,12 @@ export const make = Effect.fn("VendorCliInstallation.make")(function* (
           forceKillAfter: "5 seconds",
         }),
       );
+      yield* recordInstaller({
+        pid: child.pid,
+        lockKey: installation.location,
+        installation,
+        ...(options.lockDirectory ? { directory: options.lockDirectory } : {}),
+      });
       const reading = yield* captureCliOutput(child.all, output).pipe(Effect.forkScoped);
       const exitCode = Number(yield* child.exitCode);
       if (exitCode === 0) return;
@@ -426,11 +456,43 @@ export const make = Effect.fn("VendorCliInstallation.make")(function* (
           );
         });
 
-        const run = Effect.gen(function* () {
-          const existing = yield* verify.pipe(Effect.option);
-          if (Option.isSome(existing)) return yield* succeed(existing.value);
+        const findExisting = verify.pipe(
+          Effect.asSome,
+          Effect.catchIf(
+            (error) => !error.unresponsive,
+            () => Effect.succeedNone,
+          ),
+        );
+        // The lock key and location a native update of this driver uses (maintenanceResolver).
+        const installation: LocatedInstallation = {
+          provider: driver,
+          location: `${driver}-native`,
+        };
+        // Null when an update that ran meanwhile left a usable CLI.
+        const install = Effect.gen(function* () {
+          (yield* CommandResolutionCache).clear();
+          const existing = yield* findExisting;
+          if (Option.isSome(existing)) {
+            yield* succeed(existing.value);
+            return null;
+          }
           yield* update({ phase: "downloading", message: `Running the ${name} installer.` });
-          const script = yield* runScript(driver, input.env).pipe(Effect.result);
+          return yield* runScript(driver, input.env, installation).pipe(Effect.result);
+        });
+
+        const run = Effect.gen(function* () {
+          const existing = yield* findExisting;
+          if (Option.isSome(existing)) return yield* succeed(existing.value);
+          const script = yield* withMachineLock(
+            installation.location,
+            installationGate.update([input.instanceId], install, installation, {
+              drainTimeout: DRAIN_TIMEOUT,
+              // Work still running cannot be using a CLI that is missing or does not start.
+              onTimeout: install,
+            }),
+            options.lockDirectory,
+          );
+          if (script === null) return;
           if (script._tag === "Success") {
             // Lookups remember a missing command for a while; the CLI exists now.
             (yield* CommandResolutionCache).clear();
@@ -492,7 +554,7 @@ export const make = Effect.fn("VendorCliInstallation.make")(function* (
           { uninterruptible: true },
         );
         running.set(driver, { operationId, env: input.env, fiber });
-        return next;
+        return { ...next, newlyStarted: true };
       }).pipe(Effect.uninterruptible),
     );
   });

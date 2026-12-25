@@ -40,6 +40,7 @@ const state = vi.hoisted(() => ({
   writeTerminal: vi.fn(),
   closeTerminal: vi.fn(),
   openExternal: vi.fn(),
+  onDone: vi.fn(),
 }));
 
 vi.mock(import("@t3tools/client-runtime/state/session"), async (original) => {
@@ -60,6 +61,10 @@ vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironmentIdentities: (() => [{ environmentId: "primary", label: "primary" }]) as never,
   usePrimaryEnvironmentId: (() => "primary") as never,
+}));
+vi.mock(import("../../onboarding/firstRun"), async (original) => ({
+  ...(await original()),
+  completeOnboarding: () => Promise.resolve(),
 }));
 vi.mock(import("../../localApi"), async (original) => ({
   ...(await original()),
@@ -279,9 +284,10 @@ function setup(
     .mockImplementation(async ({ input }: { input: { instanceId: string } }) => {
       const started = install({ operationId: `${input.instanceId}-install` });
       setInstall(input.instanceId, started);
-      return AsyncResult.success(started);
+      return AsyncResult.success({ ...started, newlyStarted: true });
     });
   state.startProviderAuth.mockReset();
+  state.onDone.mockReset();
   state.openExternal.mockReset().mockResolvedValue(undefined);
 }
 
@@ -291,7 +297,7 @@ function signInsStartWith(interactions: Record<string, Partial<ProviderAuthState
     async ({ input }: { input: { instanceId: string } }) => {
       const started = signIn(input.instanceId, interactions[input.instanceId] ?? {});
       setAuth(input.instanceId, started);
-      return AsyncResult.success(started);
+      return AsyncResult.success({ ...started, newlyStarted: true });
     },
   );
 }
@@ -299,7 +305,11 @@ function signInsStartWith(interactions: Record<string, Partial<ProviderAuthState
 async function mountWelcome(setupInstanceId?: ProviderInstanceId) {
   return render(
     <RegistryContext.Provider value={appAtomRegistry}>
-      <WelcomePage environmentId={primaryId} setupInstanceId={setupInstanceId} onDone={() => {}} />
+      <WelcomePage
+        environmentId={primaryId}
+        setupInstanceId={setupInstanceId}
+        onDone={state.onDone}
+      />
     </RegistryContext.Provider>,
   );
 }
@@ -643,6 +653,73 @@ it("stops an install that was still starting when setup is cancelled", async () 
       input: { instanceId: "claudeAgent", operationId: "claudeAgent-install" },
     }),
   );
+});
+
+it("stops the installs and the sign-in it started when the page is left before setup ends", async () => {
+  setup([
+    agent("claudeAgent", "Claude Code", signedOut),
+    agent("codex", "Codex", notInstalled),
+    agent("antigravity", "Antigravity", notInstalled),
+  ]);
+  signInsStartWith({ claudeAgent: claudeBrowser(true) });
+  {
+    await using _screen = await mountWelcome();
+    await click("Set up all");
+    await vi.waitFor(() => expect(state.startProviderInstall).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(state.startProviderAuth).toHaveBeenCalledOnce());
+    // This one ended before the page closed, so there is nothing to stop.
+    await act(async () =>
+      setInstall("antigravity", install({ operationId: "antigravity-install", phase: "failed" })),
+    );
+  }
+  await vi.waitFor(() => expect(state.cancelProviderInstall).toHaveBeenCalledOnce());
+  expect(state.cancelProviderInstall).toHaveBeenCalledWith({
+    environmentId: primaryId,
+    input: { instanceId: "codex", operationId: "codex-install" },
+  });
+  expect(state.cancelProviderAuth).toHaveBeenCalledExactlyOnceWith({
+    environmentId: primaryId,
+    input: { instanceId: "claudeAgent", flowId: "claudeAgent-flow" },
+  });
+});
+
+it("leaves running what it joined, such as an install Settings started", async () => {
+  setup([
+    agent("claudeAgent", "Claude Code", signedOut),
+    agent("codex", "Codex", notInstalled),
+    agent("antigravity", "Antigravity", notInstalled),
+  ]);
+  // Without the mark, the page joined this work or the server is too old to say.
+  state.startProviderInstall.mockResolvedValueOnce(
+    AsyncResult.success(install({ operationId: "codex-install", newlyStarted: false })),
+  );
+  state.startProviderInstall.mockResolvedValueOnce(
+    AsyncResult.success(install({ operationId: "antigravity-install" })),
+  );
+  state.startProviderAuth.mockResolvedValueOnce(
+    AsyncResult.success(signIn("claudeAgent", { newlyStarted: false })),
+  );
+  {
+    await using _screen = await mountWelcome();
+    await click("Set up all");
+    await vi.waitFor(() => expect(state.startProviderInstall).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(state.startProviderAuth).toHaveBeenCalledOnce());
+  }
+  await act(async () => {});
+  expect(state.cancelProviderInstall).not.toHaveBeenCalled();
+  expect(state.cancelProviderAuth).not.toHaveBeenCalled();
+});
+
+it("keeps the other agents' installs running when Start finishes setup", async () => {
+  setup([agent("claudeAgent", "Claude Code"), agent("codex", "Codex", notInstalled)]);
+  {
+    await using _screen = await mountWelcome();
+    await click("Set up Codex");
+    await vi.waitFor(() => expect(state.startProviderInstall).toHaveBeenCalledOnce());
+    await click("Start");
+    await vi.waitFor(() => expect(state.onDone).toHaveBeenCalledOnce());
+  }
+  expect(state.cancelProviderInstall).not.toHaveBeenCalled();
 });
 
 it("shows why an install could not start, and never treats or stops another instance's install as its own", async () => {

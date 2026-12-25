@@ -22,6 +22,7 @@ import {
   type ClaudeScopedLimitNames,
 } from "./claudeUsageLimits.ts";
 import { CODEX_CLIENT_NAME } from "./CodexProvider.ts";
+import { hasClaudeOauthTokenOverride } from "./Drivers/ClaudeSkills.ts";
 import {
   CODEX_USAGE_URL,
   CodexUsageApiResponse,
@@ -216,7 +217,9 @@ export const pollClaudeUsage = Effect.fn("pollClaudeUsage")(function* (input: {
   const published = snapshot.usageLimits;
   // Only the CLI knows whether turns spend this login's quota; its windows say they do.
   if (!published?.windows.length || !snapshot.version) return undefined;
-  if (input.environment.CLAUDE_CODE_OAUTH_TOKEN?.trim()) return undefined;
+  if (yield* hasClaudeOauthTokenOverride({ homePath: input.configDir }, input.environment)) {
+    return undefined;
+  }
   // macOS keeps the login in the Keychain, where a read can prompt the user.
   if ((yield* HostProcess.Platform) === "darwin") return undefined;
   const workspaceId = yield* ClaudeResetCredits.readClaudeOrganizationId(input.accountConfigPath);

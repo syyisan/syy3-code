@@ -312,7 +312,8 @@ export const makeProviderAuthService = Effect.gen(function* () {
             input.callbackMode,
           );
           // Starting again while a sign-in runs rejoins the same flow.
-          if (lastAttempts.get(input.instanceId)?.flowId !== state.flowId) {
+          const newlyStarted = lastAttempts.get(input.instanceId)?.flowId !== state.flowId;
+          if (newlyStarted) {
             lastAttempts.set(input.instanceId, {
               flowId: state.flowId,
               // Unknown is no proof: until the first check, the account may well be signed in.
@@ -334,7 +335,7 @@ export const makeProviderAuthService = Effect.gen(function* () {
               ),
             );
           }
-          return state;
+          return newlyStarted ? { ...state, newlyStarted } : state;
         }),
       );
     }),

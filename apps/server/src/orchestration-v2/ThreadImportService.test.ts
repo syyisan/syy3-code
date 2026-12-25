@@ -103,6 +103,7 @@ const layerService = (
               beforeLookup.pipe(
                 Effect.andThen(projections.getThreadShell(threadId).pipe(Effect.orDie)),
               ),
+            getShellSnapshot: () => projections.getShellSnapshot().pipe(Effect.orDie),
             dispatch: (command) =>
               Ref.update(dispatched, (seen) => [...seen, command.commandId]).pipe(
                 Effect.andThen(

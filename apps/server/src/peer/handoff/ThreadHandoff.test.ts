@@ -613,7 +613,7 @@ const threadId = ThreadId.make("thread:laptop-login");
 
 /** The laptop's thread: one finished turn about the bug, on the laptop's checkout. */
 const createThread = (
-  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  laptopEnv: Pick<Effect.Success<ReturnType<typeof makeLaptop>>, "orchestrator">,
   laptopRepo: string,
   id = threadId,
 ) =>
@@ -1910,6 +1910,96 @@ it.live("a move offers every checkout there that has the thread's repository", (
           ],
         },
       ]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a move of a repository without a shared remote offers every project there", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      yield* git(laptopRepo, ["remote", "remove", "origin"]);
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns, [
+        projectAt("project:box", boxRepo),
+        projectAt("project:notes", root),
+      ]);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+
+      expect(yield* a.handoff.options(threadId)).toMatchObject([
+        {
+          environmentId: box.environmentId,
+          projectId: null,
+          projectSelectionRequired: true,
+          projectChoices: [
+            { id: "project:box", workspaceRoot: boxRepo },
+            { id: "project:notes", workspaceRoot: root },
+          ],
+        },
+      ]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a thread that moves back takes the pin from the copy it left there", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+
+      // Two threads the box moved to the laptop earlier. One of them is the thread moving back.
+      const left = (name: string, continuesAs: ThreadId) =>
+        Effect.gen(function* () {
+          const id = ThreadId.make(`thread:box-${name}`);
+          yield* createThread(b, boxRepo, id);
+          yield* b.orchestrator.dispatch({
+            type: "thread.pin",
+            commandId: CommandId.make(`command:pin:${name}`),
+            threadId: id,
+            orderKey: "gm",
+          });
+          yield* b.orchestrator.dispatch({
+            type: "thread.handoff.update",
+            commandId: CommandId.make(`command:departed:${name}`),
+            threadId: id,
+            expected: null,
+            handoff: {
+              state: "departed",
+              handoffId: `earlier-${name}`,
+              environmentId: laptop.environmentId,
+              label: "Laptop",
+              threadId: continuesAs,
+            },
+          });
+          return id;
+        });
+      const copy = yield* left("login", threadId);
+      const other = yield* left("other", ThreadId.make("thread:laptop-other"));
+      yield* a.orchestrator.dispatch({
+        type: "thread.pin",
+        commandId: CommandId.make("command:pin:laptop-login"),
+        threadId,
+        orderKey: "gm",
+      });
+
+      const moved = yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+      expect(moved.state).toBe("departed");
+      if (moved.state !== "departed") return;
+
+      const pinned = (yield* b.orchestrator.getShellSnapshot()).threads
+        .filter((thread) => thread.pinnedAt != null)
+        .map((thread) => thread.id);
+      expect(pinned.toSorted()).toEqual([other, moved.threadId].toSorted());
+      const { thread } = yield* b.orchestrator.getThreadProjection(copy);
+      expect(thread.handoff?.state).toBe("departed");
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );

@@ -81,7 +81,8 @@ export interface VcsRestoreCheckpointInput {
   readonly recoverableFrom?: ReadonlyArray<CheckpointRef>;
   /**
    * The checkpoint of how the folder is now. Files that stay and that its `.gitignore`s hid stay
-   * hidden: the `.gitignore`s above them are left as they are instead of restored.
+   * hidden: the `.gitignore`s above them are left as they are instead of restored. Files the
+   * restore leaves as they were stay staged, and assume-unchanged and skip-worktree flags stay.
    */
   readonly keepIgnoreRulesOf?: CheckpointRef;
   /** Called for each submodule that keeps changes the restore should have undone. */
@@ -171,7 +172,7 @@ export interface VcsCheckpointOps {
   ) => Effect.Effect<boolean, VcsError>;
   /**
    * Copies what is staged in the folder and its submodules for the scope's lifetime, and returns
-   * how to stage it again. Checkpoints record files only, and restoring one unstages everything.
+   * how to stage it again. Checkpoints record files only, and putting a failed restore back unstages everything.
    * What is staged by then in the repository's other folders, `excludePaths` included, stays.
    */
   readonly snapshotIndex: (

@@ -337,34 +337,43 @@ const make = Effect.gen(function* () {
         : (yield* repositoryIdentities
             .resolve(here.workspaceRoot)
             .pipe(Effect.orElseSucceed(() => null)))?.canonicalKey;
+    const listProjects = Effect.gen(function* () {
+      const found: Array<
+        ThreadHandoffProjectChoice & {
+          readonly repositoryIdentity?: { readonly canonicalKey: string } | null | undefined;
+        }
+      > = [];
+      let cursor: number | null = 0;
+      while (cursor !== null) {
+        const page: {
+          readonly projects: Readonly<typeof found>;
+          readonly nextCursor: number | null;
+        } = yield* forwarding
+          .call(scope, ProjectToolkit.tools.t3_project_list, environmentId, { limit: 100, cursor })
+          .pipe(Effect.mapError(fromRemote));
+        found.push(...page.projects);
+        cursor = page.nextCursor;
+      }
+      return found;
+    });
+    const choices = (found: Effect.Success<typeof listProjects>) => [
+      ...new Map(
+        found.map(({ id, title, workspaceRoot }) => [id, { id, title, workspaceRoot }]),
+      ).values(),
+    ];
     if (key === undefined) {
+      // The client lists projects itself only where it has its own connection.
+      const projectChoices = choices(yield* listProjects.pipe(Effect.orElseSucceed(() => [])));
       return {
         projectId: null,
         projectSelectionRequired: true,
         reason: "Choose the destination project for this thread.",
+        ...(projectChoices.length > 0 ? { projectChoices } : {}),
       } as const;
     }
-    const matchesById = new Map<ProjectId, ThreadHandoffProjectChoice>();
-    let cursor: number | null = 0;
-    while (cursor !== null) {
-      const page: {
-        readonly projects: ReadonlyArray<
-          ThreadHandoffProjectChoice & {
-            readonly repositoryIdentity?: { readonly canonicalKey: string } | null | undefined;
-          }
-        >;
-        readonly nextCursor: number | null;
-      } = yield* forwarding
-        .call(scope, ProjectToolkit.tools.t3_project_list, environmentId, { limit: 100, cursor })
-        .pipe(Effect.mapError(fromRemote));
-      for (const { id, title, workspaceRoot, repositoryIdentity } of page.projects) {
-        if (repositoryIdentity?.canonicalKey === key) {
-          matchesById.set(id, { id, title, workspaceRoot });
-        }
-      }
-      cursor = page.nextCursor;
-    }
-    const matches = [...matchesById.values()];
+    const matches = choices(
+      (yield* listProjects).filter((project) => project.repositoryIdentity?.canonicalKey === key),
+    );
     if (matches.length === 1) return { projectId: matches[0]!.id, reason: null } as const;
     return {
       projectId: null,

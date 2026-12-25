@@ -21,7 +21,7 @@ import { vendorCliInstallCommand } from "@t3tools/shared/vendorCliInstall";
 import type { Atom } from "effect/reactivity";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { CheckIcon, CopyIcon } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 
 import { m } from "~/i18n/messages";
 import { isWebUrl } from "../../browser/webUrl";
@@ -153,12 +153,14 @@ export function useWelcomeSetup({
   turnOn,
   finished,
   onCancel,
+  setupFinishedRef,
 }: {
   readonly environmentId: EnvironmentId;
   readonly turnOn: (provider: ServerProvider) => Promise<boolean>;
   // Whether the agent's setup is done, which drops it from the queue.
   readonly finished: (instanceId: ProviderInstanceId) => boolean;
   readonly onCancel: (instanceId: ProviderInstanceId) => void;
+  readonly setupFinishedRef: { readonly current: boolean };
 }) {
   const gt = useGT();
   const startInstall = useAtomCommand(serverEnvironment.startProviderInstall, QUIET);
@@ -198,20 +200,12 @@ export function useWelcomeSetup({
   // The flow and operation ids each agent's current sign-in and install starts return.
   const heldFlowsRef = useRef(new Map<ProviderInstanceId, Promise<string | null>>());
   const heldInstallsRef = useRef(new Map<ProviderInstanceId, Promise<string | null>>());
+  // The flows and operations this page began. Others were already running for someone else.
+  const begunRef = useRef(new Set<string>());
   // Set once the page unmounts, so no sign-in starts on its behalf afterwards.
   const closedRef = useRef(false);
   // The sign-in method the user picked under Other ways to sign in.
   const [methods, setMethods] = useState<ReadonlyMap<ProviderInstanceId, string>>(() => new Map());
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ends the waits on server state when the page unmounts
-  useEffect(() => {
-    const controllers = controllersRef.current;
-    closedRef.current = false;
-    return () => {
-      closedRef.current = true;
-      for (const controller of controllers.values()) controller.abort();
-    };
-  }, []);
-
   const attemptOf = (instanceId: ProviderInstanceId) => attemptsRef.current.get(instanceId) ?? 0;
 
   const withId = <V,>(set: ReadonlySet<V>, id: V, on: boolean) => {
@@ -239,6 +233,46 @@ export function useWelcomeSetup({
     const result = appAtomRegistry.get(authAtom(instanceId));
     return result._tag === "Success" ? result.value : null;
   };
+
+  const noteBegun = (id: string | null, newlyStarted: boolean | undefined) => {
+    if (id !== null && newlyStarted) begunRef.current.add(id);
+    return id;
+  };
+
+  // Nobody is left to finish a sign-in once the page closes. An install that a finished setup
+  // leaves behind still ends by itself.
+  const stopStarted = useEffectEvent(() => {
+    for (const [instanceId, held] of heldFlowsRef.current) {
+      const ended = readAuth(instanceId);
+      void held.then((flowId) => {
+        if (flowId === null || !begunRef.current.has(flowId)) return;
+        if (ended?.flowId === flowId && !isAuthRunning(ended)) return;
+        void cancelAuth({ environmentId, input: { instanceId, flowId } });
+      });
+    }
+    heldFlowsRef.current.clear();
+    if (setupFinishedRef.current) return;
+    for (const [instanceId, held] of heldInstallsRef.current) {
+      const result = appAtomRegistry.get(installAtom(instanceId));
+      const ended = result._tag === "Success" ? result.value : null;
+      void held.then((operationId) => {
+        if (operationId === null || !begunRef.current.has(operationId)) return;
+        if (ended?.operationId === operationId && !isInstallRunning(ended)) return;
+        void cancelInstall({ environmentId, input: { instanceId, operationId } });
+      });
+    }
+    heldInstallsRef.current.clear();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ends the waits on server state, and what this page started there, when it unmounts
+  useEffect(() => {
+    const controllers = controllersRef.current;
+    closedRef.current = false;
+    return () => {
+      closedRef.current = true;
+      for (const controller of controllers.values()) controller.abort();
+      stopStarted();
+    };
+  }, []);
 
   const read = (instanceId: ProviderInstanceId) => {
     const provider = appAtomRegistry
@@ -286,7 +320,9 @@ export function useWelcomeSetup({
     const instanceId = provider.instanceId;
     const request = startInstall({ environmentId, input: { instanceId } });
     const runningId = (result: Awaited<typeof request>) =>
-      result._tag === "Success" && isInstallRunning(result.value) ? result.value.operationId : null;
+      result._tag === "Success" && isInstallRunning(result.value)
+        ? noteBegun(result.value.operationId, result.value.newlyStarted)
+        : null;
     heldInstallsRef.current.set(instanceId, request.then(runningId));
     setInstalls((current) => withEntry(current, instanceId, undefined));
     setInstallErrors((current) => withEntry(current, instanceId, undefined));
@@ -395,7 +431,9 @@ export function useWelcomeSetup({
       },
     });
     const runningId = (result: Awaited<typeof request>) =>
-      result._tag === "Success" && isAuthRunning(result.value) ? result.value.flowId : null;
+      result._tag === "Success" && isAuthRunning(result.value)
+        ? noteBegun(result.value.flowId, result.value.newlyStarted)
+        : null;
     heldFlowsRef.current.set(instanceId, request.then(runningId));
     const result = await request;
     setStartingSignIn((current) => withId(current, instanceId, false));

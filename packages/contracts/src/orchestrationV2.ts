@@ -4450,6 +4450,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getNativeChildWork: "orchestration.getNativeChildWork",
   stopWorkflow: "orchestration.stopWorkflow",
   forceStopThread: "orchestration.forceStopThread",
+  updateThreadGroup: "orchestration.updateThreadGroup",
   getTurnItem: "orchestration.getTurnItem",
   getThreadHistoryPage: "orchestration.getThreadHistoryPage",
   getThreadTranscript: "orchestration.getThreadTranscript",
@@ -4922,6 +4923,36 @@ export class OrchestrationV2StopWorkflowError extends Schema.TaggedError<Orchest
   }
 }
 
+/** Changes a whole group on one environment: settled and archived members too, which no client loads. */
+export const OrchestrationV2UpdateThreadGroupInput = Schema.Struct({
+  commandId: CommandId,
+  groupId: ThreadGroup.fields.id,
+  /** What every member gets: the group's new name and icon, or null to end the group here. */
+  group: Schema.NullOr(ThreadGroup),
+});
+export type OrchestrationV2UpdateThreadGroupInput =
+  typeof OrchestrationV2UpdateThreadGroupInput.Type;
+
+export const OrchestrationV2UpdateThreadGroupResult = Schema.Struct({
+  updatedCount: Schema.Int,
+});
+export type OrchestrationV2UpdateThreadGroupResult =
+  typeof OrchestrationV2UpdateThreadGroupResult.Type;
+
+/** Some members kept the old group. Sending the change again covers them. */
+export class OrchestrationV2UpdateThreadGroupError extends Schema.TaggedError<OrchestrationV2UpdateThreadGroupError>()(
+  "OrchestrationV2UpdateThreadGroupError",
+  {
+    groupId: Schema.String,
+    detail: Schema.optional(Schema.String),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return this.detail ?? "Could not update every thread in the group.";
+  }
+}
+
 export const OrchestrationV2ForceStopThreadInput = Schema.Struct({
   threadId: ThreadId,
   /** The run the user saw ignore Stop; Force stop refuses once a newer run has started. */
@@ -5240,6 +5271,10 @@ export const OrchestrationV2RpcSchemas = {
   stopWorkflow: {
     input: OrchestrationV2StopWorkflowInput,
     output: Schema.Void,
+  },
+  updateThreadGroup: {
+    input: OrchestrationV2UpdateThreadGroupInput,
+    output: OrchestrationV2UpdateThreadGroupResult,
   },
   forceStopThread: {
     input: OrchestrationV2ForceStopThreadInput,

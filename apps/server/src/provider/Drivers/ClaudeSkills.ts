@@ -983,6 +983,16 @@ export const readClaudeSettingsEnv = Effect.fn("readClaudeSettingsEnv")(function
   return settingsEnv;
 });
 
+/** Whether turns use a token from the environment or Claude's settings, not the saved login. */
+export const hasClaudeOauthTokenOverride = Effect.fn("hasClaudeOauthTokenOverride")(function* (
+  config: Pick<ClaudeSettings, "homePath">,
+  environment: NodeJS.ProcessEnv,
+) {
+  const settingsEnv = yield* readClaudeSettingsEnv(config, undefined, environment);
+  const token = settingsEnv.CLAUDE_CODE_OAUTH_TOKEN ?? environment.CLAUDE_CODE_OAUTH_TOKEN;
+  return Boolean(token?.trim());
+});
+
 const decodeSettingsRecord = Schema.decodeUnknownEffect(
   fromLenientJson(Schema.Record(Schema.String, Schema.Unknown)),
 );

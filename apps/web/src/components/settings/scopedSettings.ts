@@ -71,7 +71,9 @@ export function isConnectedWithConfig(
 
 /**
  * A server save shown before its environment pushes the new settings back. It applies while in
- * flight, and after success only until that environment's settings change from `settledOver`.
+ * flight, and after success only until that environment's settings change from `settledOver`, or
+ * it reconnects: the push can be lost with the connection, and settings another device changed
+ * back meanwhile arrive as the same object.
  */
 export interface PendingScopedWrite {
   readonly save: object;
@@ -81,7 +83,10 @@ export interface PendingScopedWrite {
   readonly plan?:
     | ((environments: readonly ScopedSettingsEnvironment[]) => ScopedSettingsPlan)
     | undefined;
-  readonly settledOver?: ServerSettings;
+  readonly settledOver?: {
+    readonly settings: ServerSettings;
+    readonly connection: ScopedSettingsEnvironment["connection"];
+  };
 }
 
 export const pendingScopedWritesAtom = Atom.make<readonly PendingScopedWrite[]>([]).pipe(
@@ -89,23 +94,34 @@ export const pendingScopedWritesAtom = Atom.make<readonly PendingScopedWrite[]>(
   Atom.withLabel("web-settings:pending-scoped-writes"),
 );
 
-const pendingWriteApplies = (write: PendingScopedWrite, settings: ServerSettings | undefined) =>
-  settings !== undefined && (write.settledOver === undefined || write.settledOver === settings);
+type WrittenEnvironment = Pick<ScopedSettingsEnvironment, "connection" | "serverConfig">;
+
+const pendingWriteApplies = (
+  write: PendingScopedWrite,
+  environment: WrittenEnvironment | null | undefined,
+) =>
+  environment?.serverConfig != null &&
+  (write.settledOver === undefined ||
+    (write.settledOver.settings === environment.serverConfig.settings &&
+      write.settledOver.connection === environment.connection));
 
 /** Settles one environment's write: a failure or an already-pushed result drops it. */
 export function settlePendingScopedWrites(
   writes: readonly PendingScopedWrite[],
   target: Pick<PendingScopedWrite, "save" | "environmentId">,
-  readSettings: (environmentId: EnvironmentId) => ServerSettings | undefined,
+  readEnvironment: (environmentId: EnvironmentId) => WrittenEnvironment | null | undefined,
   saved?: ServerSettings,
 ): readonly PendingScopedWrite[] {
   return writes.flatMap((write) => {
-    const current = readSettings(write.environmentId);
+    const environment = readEnvironment(write.environmentId);
     if (write.save !== target.save || write.environmentId !== target.environmentId) {
-      return pendingWriteApplies(write, current) ? [write] : [];
+      return pendingWriteApplies(write, environment) ? [write] : [];
     }
-    if (saved === undefined || current === undefined || Equal.equals(current, saved)) return [];
-    return [{ ...write, settledOver: current }];
+    const settings = environment?.serverConfig?.settings;
+    if (saved === undefined || !environment || !settings || Equal.equals(settings, saved)) {
+      return [];
+    }
+    return [{ ...write, settledOver: { settings, connection: environment.connection } }];
   });
 }
 
@@ -119,8 +135,7 @@ export function applyPendingScopedWrites<T extends ScopedSettingsEnvironment>(
     if (config === null) return environment;
     const settings = writes.reduce(
       (current, write) =>
-        write.environmentId === environment.environmentId &&
-        pendingWriteApplies(write, config.settings)
+        write.environmentId === environment.environmentId && pendingWriteApplies(write, environment)
           ? applyServerSettingsPatch(
               current,
               write

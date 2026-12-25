@@ -78,6 +78,7 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
   PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
   OrchestrationV2DispatchCommandError,
+  OrchestrationV2UpdateThreadGroupError,
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2GetThreadProjectionError,
   OrchestrationV2GetThreadTranscriptError,
@@ -2373,6 +2374,16 @@ export const layerWsRpc = (
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: (input) => threadManagement.stopWorkflow(input),
+        [ORCHESTRATION_V2_WS_METHODS.updateThreadGroup]: (input) =>
+          startup
+            .enqueueCommand(threadManagement.updateThreadGroup(input))
+            .pipe(
+              Effect.mapError((cause) =>
+                cause._tag === "OrchestrationV2UpdateThreadGroupError"
+                  ? cause
+                  : new OrchestrationV2UpdateThreadGroupError({ groupId: input.groupId, cause }),
+              ),
+            ),
         [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: (input) =>
           threadManagement.forceStopThread(input),
         [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: (input) =>

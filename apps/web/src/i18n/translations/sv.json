@@ -14274,5 +14274,11 @@
   "1b2128b7315ba534": "Bara en del av granskningen skickades",
   "9e2b86a6ee438f8a": "Det som redan har publicerats har tagits bort från ditt utkast.",
   "198e58a738ed670c": "{label} (valfritt)",
-  "7ece6d2802cec34c": "Windows reserverar namnet {name} för en enhet. Välj ett annat filnamn."
+  "7ece6d2802cec34c": "Windows reserverar namnet {name} för en enhet. Välj ett annat filnamn.",
+  "3aa55a6ed2d036fe": "{environment} är inte ansluten. De senast kända gränserna ingår.",
+  "7f145af869b75fc3": "Tog bort {count, plural, one {{count} tråd från dess grupp} other {{count} trådar från deras grupper}}",
+  "b4db2e80cb31a12c": "Ångrade borttagning av {count, plural, one {{count} tråd} other {{count} trådar}} från grupp",
+  "79c933ab2af428a8": "{count, plural, =1 {Borttagen från grupp,} other {{count} borttagna från grupp,}}",
+  "01cc0939f22dd416": "Det gick inte att ångra borttagningen från gruppen",
+  "b0db8192a3cf587f": "Gruppen finns inte längre."
 }

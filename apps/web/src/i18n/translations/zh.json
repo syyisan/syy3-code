@@ -14286,5 +14286,11 @@
   "1b2128b7315ba534": "仅提交了部分审查",
   "9e2b86a6ee438f8a": "已发布的内容已从草稿中移除。",
   "198e58a738ed670c": "{label}（可选）",
-  "7ece6d2802cec34c": "{name} 是 Windows 为设备保留的名称。请选择其他文件名。"
+  "7ece6d2802cec34c": "{name} 是 Windows 为设备保留的名称。请选择其他文件名。",
+  "3aa55a6ed2d036fe": "{environment} 未连接。已计入其上次已知的额度。",
+  "7f145af869b75fc3": "已将 {count, plural, other {{count} 个会话}}移出分组",
+  "b4db2e80cb31a12c": "已将 {count, plural, other {{count} 个会话}}移回分组",
+  "79c933ab2af428a8": "{count, plural, =1 {已移出分组，} other {已移出分组 {count} 个，}}",
+  "01cc0939f22dd416": "无法撤销移出分组",
+  "b0db8192a3cf587f": "该分组已不存在。"
 }

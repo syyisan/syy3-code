@@ -947,7 +947,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
           Layer.provide(layerServerSettings),
         ),
         CodexInstallation.CodexInstallation.layer,
-        VendorCliInstallation.layer,
+        VendorCliInstallation.layer.pipe(Layer.provide(ProviderInstallationGate.layer)),
       ),
     ),
   );

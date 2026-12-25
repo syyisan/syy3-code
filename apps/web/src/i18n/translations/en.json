@@ -14280,5 +14280,11 @@
   "1b2128b7315ba534": "Only part of the review was submitted",
   "9e2b86a6ee438f8a": "What was already posted has been removed from your draft.",
   "198e58a738ed670c": "{label} (optional)",
-  "7ece6d2802cec34c": "Windows reserves the name {name} for a device. Choose another file name."
+  "7ece6d2802cec34c": "Windows reserves the name {name} for a device. Choose another file name.",
+  "3aa55a6ed2d036fe": "{environment} is not connected. Its last known limits are included.",
+  "7f145af869b75fc3": "Removed {count, plural, one {{count} thread} other {{count} threads}} from {count, plural, one {its group} other {their groups}}",
+  "b4db2e80cb31a12c": "Undid ungroup of {count, plural, one {{count} thread} other {{count} threads}}",
+  "79c933ab2af428a8": "{count, plural, =1 {Ungrouped,} other {Ungrouped {count},}}",
+  "01cc0939f22dd416": "Failed to undo ungroup",
+  "b0db8192a3cf587f": "The group no longer exists."
 }
