@@ -2,7 +2,14 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { SecretStorePastedInput, secretRequestPageUrl } from "./secretRequest.ts";
+import {
+  SecretRequestAnswerInput,
+  SecretStorePastedInput,
+  secretRequestPageUrl,
+} from "./secretRequest.ts";
+
+const decodePasted = Schema.decodeUnknownExit(SecretStorePastedInput);
+const decodeAnswer = Schema.decodeUnknownExit(SecretRequestAnswerInput);
 
 describe("secretRequestPageUrl", () => {
   it("opens only http and https pages", () => {
@@ -16,11 +23,35 @@ describe("secretRequestPageUrl", () => {
 });
 
 it("keeps a pasted key's edges on the wire and refuses blank or oversized ones", () => {
-  const decode = Schema.decodeUnknownExit(SecretStorePastedInput);
   const value = "-----BEGIN FIXTURE-----\nZml4\n-----END FIXTURE-----\n";
-  expect(decode({ threadId: "thread", value })).toEqual(
+  expect(decodePasted({ threadId: "thread", value })).toEqual(
     Exit.succeed({ threadId: "thread", value }),
   );
   for (const refused of [" \n", "x".repeat(4097)])
-    expect(Exit.isFailure(decode({ threadId: "thread", value: refused }))).toBe(true);
+    expect(Exit.isFailure(decodePasted({ threadId: "thread", value: refused }))).toBe(true);
+});
+
+it("a refused payload's error never quotes the secret", () => {
+  const key = "sk-or-v1-FAKE0001";
+  const refusals: ReadonlyArray<Exit.Exit<unknown, unknown>> = [
+    decodePasted({ threadId: "", value: key }),
+    decodePasted({
+      threadId: "thread",
+      value: key.repeat(300),
+    }),
+    decodeAnswer({
+      threadId: "thread",
+      turnItemId: "item",
+      answer: { type: "save", values: { token: key, code: "" } },
+    }),
+    decodeAnswer({
+      threadId: "thread",
+      turnItemId: "item",
+      answer: { type: "unknown", secret: key },
+    }),
+  ];
+  for (const refusal of refusals) {
+    expect(Exit.isFailure(refusal)).toBe(true);
+    expect(String(refusal)).not.toContain(key);
+  }
 });
