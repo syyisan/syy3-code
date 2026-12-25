@@ -1747,6 +1747,7 @@ export default function ChatView(props: ChatViewProps) {
     backgroundSubmissionPending,
   } = useLocalDispatchState({
     environmentId,
+    threadKey: routeThreadKey,
     activeThread,
     activeLatestRun,
     latestUserMessageId:
@@ -2317,7 +2318,6 @@ export default function ChatView(props: ChatViewProps) {
   } = useProjectScriptEditing({
     environmentId,
     project: activeProject,
-    scripts: activeProjectScripts,
     settings,
   });
   const canOperatePreview = useEnvironmentScope(
@@ -2646,13 +2646,6 @@ export default function ChatView(props: ChatViewProps) {
     terminalUiState.terminalOpen,
     view,
   ]);
-
-  // Promotion drops draftId while a send may still be dispatching, so key by thread.
-  const [localDispatchThreadId, setLocalDispatchThreadId] = useState(threadId);
-  if (localDispatchThreadId !== threadId) {
-    setLocalDispatchThreadId(threadId);
-    resetLocalDispatch();
-  }
 
   const activeWorktreePath = activeThread?.worktreePath ?? null;
   const derivedEnvMode: DraftThreadEnvMode = resolveEffectiveEnvMode({

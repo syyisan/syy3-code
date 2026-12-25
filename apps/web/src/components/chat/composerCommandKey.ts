@@ -41,6 +41,7 @@ export function composerCommandKeyHandler(input: {
   readonly keybindings: ChatComposerProps["keybindings"];
   readonly getShortcutContext: ChatComposerProps["getShortcutContext"];
   readonly sendShortcut: ChatComposerProps["settings"]["sendShortcut"];
+  readonly composerRichTextEnabled: ChatComposerProps["settings"]["composerRichTextEnabled"];
   readonly routeKind: ChatComposerProps["routeKind"];
   readonly phase: ChatComposerProps["phase"];
   readonly canSteer: boolean;
@@ -99,6 +100,7 @@ export function composerCommandKeyHandler(input: {
     keybindings,
     getShortcutContext,
     sendShortcut,
+    composerRichTextEnabled,
     routeKind,
     phase,
     canSteer,
@@ -194,22 +196,19 @@ export function composerCommandKeyHandler(input: {
     const target = event.target;
     const request = { targetKey: promptHistoryTargetKey };
     pendingPromptHistoryRef.current = request;
+    const earlier = history.earlier;
     void (async () => {
-      let earlier = history.earlier;
-      while (earlier !== null) {
-        await earlier.load();
-        if (
-          pendingPromptHistoryRef.current !== request ||
-          promptHistoryPositionRef.current !== recalled ||
-          promptRef.current !== currentPrompt ||
-          !(target instanceof HTMLElement) ||
-          target.ownerDocument.activeElement !== target ||
-          !canRecallPromptHistory(promptHistoryTargetKey, edge)
-        )
-          break;
-        const next = readPromptHistory();
-        if (recallStep(next) || next.earlier?.cursor === earlier.cursor) break;
-        earlier = next.earlier;
+      // One page per press: a page with no typed prompt leaves the next press to load the one before it.
+      await earlier.load();
+      if (
+        pendingPromptHistoryRef.current === request &&
+        promptHistoryPositionRef.current === recalled &&
+        promptRef.current === currentPrompt &&
+        target instanceof HTMLElement &&
+        target.ownerDocument.activeElement === target &&
+        canRecallPromptHistory(promptHistoryTargetKey, edge)
+      ) {
+        recallStep(readPromptHistory());
       }
       if (pendingPromptHistoryRef.current === request) pendingPromptHistoryRef.current = null;
     })();
@@ -220,7 +219,7 @@ export function composerCommandKeyHandler(input: {
     event: KeyboardEvent,
     listEdit: (value: string, start: number, end: number) => ComposerListEdit | null,
   ): boolean => {
-    if (isLiteralPendingAnswer || event.isComposing) return false;
+    if (!composerRichTextEnabled || isLiteralPendingAnswer || event.isComposing) return false;
     const selection = composerEditorRef.current?.readSelectionRange();
     const snapshot = readComposerSnapshot();
     if (!selection || snapshot.value !== promptRef.current) {
