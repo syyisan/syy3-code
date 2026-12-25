@@ -263,6 +263,10 @@ describe("add project shared logic", () => {
         projects: [unidentified],
       }),
     ).toBe(page);
+    const inheritedName = "https://constructor/acme/web/tree/main";
+    expect(
+      normalizePastedCloneUrl(inheritedName, { ...unknown, settings: savedToken("••••••") }),
+    ).toBe(inheritedName);
   });
 
   it("clones the repository from any page of a Bitbucket repository", () => {
