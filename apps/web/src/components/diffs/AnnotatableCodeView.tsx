@@ -176,6 +176,8 @@ interface AnnotatableCodeViewProps {
   }>;
   pendingFiles: ReadonlyArray<FileDiffMetadata>;
   sectionId: string;
+  /** Another id that saved comments of this section can carry. */
+  legacySectionId?: string | undefined;
   sectionTitle: string;
   composerDraftTarget: ScopedThreadRef | DraftId;
   options: StyledDiffCodeViewOptions<DiffCommentAnnotationGroup>;
@@ -205,6 +207,7 @@ export function AnnotatableCodeView({
   files,
   pendingFiles,
   sectionId,
+  legacySectionId,
   sectionTitle,
   composerDraftTarget,
   options,
@@ -279,7 +282,7 @@ export function AnnotatableCodeView({
       const file = files.find((candidate) => candidate.filePath === comment.filePath);
       if (
         !file ||
-        comment.sectionId !== sectionId ||
+        (comment.sectionId !== sectionId && comment.sectionId !== legacySectionId) ||
         (comment.fenceLanguage ?? "diff") !== "diff"
       ) {
         return comment;
@@ -290,7 +293,7 @@ export function AnnotatableCodeView({
       return { ...comment, ...relocated };
     });
     if (moved) setReviewComments(composerDraftTarget, next);
-  }, [composerDraftTarget, files, reviewComments, sectionId, setReviewComments]);
+  }, [composerDraftTarget, files, legacySectionId, reviewComments, sectionId, setReviewComments]);
 
   const draftEntry = draft ? draftAnnotation(draft.comment) : null;
   const items: CodeViewDiffItem<DiffCommentAnnotationGroup>[] = files.map(
@@ -298,7 +301,7 @@ export function AnnotatableCodeView({
       const persisted = reviewComments
         .filter(
           (comment) =>
-            comment.sectionId === sectionId &&
+            (comment.sectionId === sectionId || comment.sectionId === legacySectionId) &&
             comment.filePath === filePath &&
             (comment.fenceLanguage ?? "diff") === "diff" &&
             comment.text.trim().length > 0,

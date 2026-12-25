@@ -498,7 +498,20 @@ export default function DiffPanel({
       ? `turn:${selectedTurn.runId}`
       : selectedCommitSha !== null
         ? `commit:${selectedCommitSha}`
-        : selectedGitScope;
+        : gitRepository !== null
+          ? `${selectedGitScope}:${gitRepository.repositoryPath}`
+          : selectedGitScope;
+  // Comments saved before the id named the repository. With one repository they can only be its own.
+  const legacyReviewSectionId =
+    isGitSelection &&
+    selectedCommitSha === null &&
+    gitRepository !== null &&
+    !threadFolderIsRepo &&
+    gitRepositories.length === 1 &&
+    repositoryStructure !== null &&
+    (!tracksFolders || taskFolderQuery.data !== null || projectFoldersQuery.data !== null)
+      ? selectedGitScope
+      : undefined;
   const collapseScopeKey = panelThreadRef
     ? `${panelThreadRef.environmentId}:${panelThreadRef.threadId}:${reviewSectionId}`
     : null;
@@ -1933,6 +1946,7 @@ export default function DiffPanel({
                     pendingFiles={pendingFiles}
                     renderCodeViewFooter={renderLoadingBoundary}
                     sectionId={reviewSectionId}
+                    legacySectionId={legacyReviewSectionId}
                     sectionTitle={reviewSectionTitle}
                     composerDraftTarget={composerDraftTarget}
                     renderHeaderFilenameSuffix={(fileDiff) => {

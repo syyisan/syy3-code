@@ -18,6 +18,7 @@ import {
   type VcsListRefsResult,
   type VcsStatusResult,
 } from "@t3tools/contracts";
+import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
@@ -34,6 +35,7 @@ const state = vi.hoisted(() => ({
   thread: null as ReturnType<typeof makeThreadFixture> | null,
   threadRef: null as ScopedThreadRef | null,
   previews: new Map<string | null, ResultAtom<ReviewDiffPreviewResult>>(),
+  previewByCwd: new Map<string, ResultAtom<ReviewDiffPreviewResult>>(),
   patch: null as unknown as ResultAtom<ReviewDiffPreviewSource>,
   patchByPath: new Map<string, ResultAtom<ReviewDiffPreviewSource>>(),
   diffFilesCollapsed: false,
@@ -61,8 +63,8 @@ vi.mock("~/state/server", () => ({
 }));
 vi.mock("~/state/review", () => ({
   reviewEnvironment: {
-    diffPreview: ({ input }: { input: { baseRef?: string } }) =>
-      state.previews.get(input.baseRef ?? null)!,
+    diffPreview: ({ input }: { input: { cwd: string; baseRef?: string } }) =>
+      state.previewByCwd.get(input.cwd) ?? state.previews.get(input.baseRef ?? null)!,
     branchCommits: () => state.commits,
     diffFilePatch: ({ input }: { input: { request: { file: { path: string } } } }) =>
       state.patchByPath.get(input.request.file.path) ?? state.patch,
@@ -135,6 +137,8 @@ vi.mock("./diffs/DiffFileTree", () => ({
 vi.mock("./DiffFilePathCopyButton", () => ({ DiffFilePathCopyButton: () => null }));
 
 import DiffPanel from "./DiffPanel";
+import { useComposerDraftStore } from "~/composerDraftStore";
+import { buildDiffReviewComment } from "~/reviewCommentContext";
 import {
   selectThreadDiffPanelSelection,
   useDiffPanelSessionStore,
@@ -207,6 +211,7 @@ function setup(failedBaseRef: string | null) {
     worktreePath: cwd,
   });
   state.previews.clear();
+  state.previewByCwd.clear();
   state.previews.set(null, Atom.make(AsyncResult.success(preview())));
   state.previews.set("main", Atom.make(AsyncResult.success(preview())));
   state.previews.set(failedBaseRef, Atom.make(AsyncResult.fail(new Error(errorMessage))));
@@ -382,6 +387,94 @@ it.each([
   expect(activeSurfaceId?.startsWith("file:") ? activeSurfaceId : null).toBe(surface);
   expect(state.editorOpens).toEqual(surface === null ? [`${repository}/${path}`] : []);
 });
+
+it.each([
+  { names: ["api"], selected: "api", moved: ["before repositories", "api"] },
+  { names: ["api", "web"], selected: "api", moved: ["api"] },
+  { names: ["api", "web"], selected: "web", moved: ["web"] },
+])(
+  "keeps saved comments with their repository: $selected of $names",
+  async ({ names, selected, moved }) => {
+    using context = setup(null);
+    const path = "package.json";
+    const diff = (body: string) =>
+      `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n${body}`;
+    const metadata = preview();
+    const repositories = names.map((name) => ({
+      repositoryPath: `${cwd}/${name}`,
+      name,
+      worktreePath: `${cwd}/${name}`,
+    }));
+    for (const { repositoryPath } of repositories) {
+      const source = {
+        ...metadata.sources[0]!,
+        kind: "working-tree" as const,
+        patchesDeferred: false,
+        files: [{ path, previousPath: null, additions: 2, deletions: 1 }],
+        diff: diff("@@ -1 +1,2 @@\n-old\n+inserted\n+new\n"),
+      };
+      state.previewByCwd.set(
+        repositoryPath,
+        Atom.make(AsyncResult.success({ ...metadata, sources: [source] })),
+      );
+    }
+    const folderStatus = AsyncResult.getOrThrow(context.registry.get(state.status));
+    state.status = Atom.make(AsyncResult.success({ ...folderStatus, isRepo: false }));
+    state.project = { ...state.project, trackedFolders: [{}] };
+    state.threadStructure = {
+      projection: { runs: [], subagents: [], checkpointScopes: [], checkpoints: [] },
+    };
+    state.taskFolder = Atom.make(AsyncResult.success({ taskFolder: { root: cwd, repositories } }));
+    useDiffPanelStore.getState().selectGitScope(context.threadRef, "unstaged");
+    useDiffPanelStore.getState().selectGitRepository(context.threadRef, `${cwd}/${selected}`);
+
+    const quoted = parsePatchFiles(diff("@@ -1 +1 @@\n-old\n+new\n"))[0]!.files[0]!;
+    const drafts = useComposerDraftStore.getState();
+    const saved = [
+      ["before repositories", "unstaged"],
+      ["api", `unstaged:${cwd}/api`],
+      ["web", `unstaged:${cwd}/web`],
+    ].map(([text, sectionId]) =>
+      buildDiffReviewComment({
+        id: text!,
+        sectionId: sectionId!,
+        sectionTitle: "Uncommitted",
+        filePath: path,
+        fileDiff: quoted,
+        range: { start: 1, end: 1, side: "additions" },
+        text: text!,
+      })!,
+    );
+    using stack = new DisposableStack();
+    stack.defer(() =>
+      useComposerDraftStore.setState(useComposerDraftStore.getInitialState(), true),
+    );
+    drafts.setReviewComments(context.threadRef, saved);
+
+    await using screen = await render(
+      <RegistryContext.Provider value={context.registry}>
+        <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+          <DiffPanel
+            threadRef={context.threadRef}
+            composerDraftTarget={context.threadRef}
+            workspaceMutationId={null}
+            visible
+          />
+        </div>
+      </RegistryContext.Provider>,
+    );
+    await expect.element(screen.getByText("inserted", { exact: true })).toBeVisible();
+    // The diff put a line above the quoted one, so the comments it takes for its own move down.
+    const comments = () =>
+      useComposerDraftStore.getState().getComposerDraft(context.threadRef)?.reviewComments ?? [];
+    await vi.waitFor(() =>
+      expect(
+        comments().flatMap((comment) => (comment.rangeLabel === "+2" ? [comment.text] : [])),
+      ).toEqual(moved),
+    );
+    expect(comments()).toHaveLength(saved.length);
+  },
+);
 
 // A repository the picker selects in a plain task folder has a status of its own.
 it.each([

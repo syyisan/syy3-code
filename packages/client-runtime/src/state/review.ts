@@ -66,6 +66,7 @@ class FilePatchRequest extends Request.Class<
     readonly supervisor: EnvironmentSupervisor.EnvironmentSupervisor["Service"];
     /** Done once nobody waits for this file any more. */
     readonly abandoned: Deferred.Deferred<void>;
+    readonly read: ReadStart;
   },
   ReviewDiffPreviewSource,
   | VcsUnsupportedOperationError
@@ -120,10 +121,19 @@ export function reviewFilePatchQueries<Query>(
   };
 }
 
+/** A query's latest read, by its place among all reads sent. Null while it waits to be sent. */
+interface ReadStart {
+  order: number | null;
+}
+const readStarts = () =>
+  Atom.family((_key: string): ReadStart => ({
+    order: null,
+  }));
+const readKey = (environmentId: EnvironmentId, input: unknown) =>
+  JSON.stringify([environmentId, input]);
+
 interface PreviewRevisionState {
   readonly key: string | null;
-  /** When the preview's pending read was first seen; set only while it waits. */
-  readonly requestedAt: number | undefined;
   /** The revision patches are read under. */
   readonly revision: string | null;
 }
@@ -163,20 +173,30 @@ export function createReviewEnvironmentAtoms<R, E>(
   } = {},
 ) {
   const patchReads = Semaphore.makeUnsafe(4);
+  const previewStarts = readStarts();
+  const patchStarts = readStarts();
+  let readsSent = 0;
+  const markSent = (reads: ReadonlyArray<ReadStart>) =>
+    Effect.sync(() => {
+      readsSent += 1;
+      for (const read of reads) read.order = readsSent;
+    });
   const readPatches = (
-    { comparison, session, supervisor }: FilePatchRequest,
+    requests: Arr.NonEmptyReadonlyArray<FilePatchRequest>,
     files: Pick<ReviewDiffPreviewInput, "file" | "files">,
-  ) =>
-    requestInSession(session, WS_METHODS.reviewGetDiffPreview, {
-      ...comparison,
-      ...files,
-    }).pipe(
+  ) => {
+    const { comparison, session, supervisor } = requests[0];
+    return markSent(requests.map(({ read }) => read)).pipe(
+      Effect.andThen(
+        requestInSession(session, WS_METHODS.reviewGetDiffPreview, { ...comparison, ...files }),
+      ),
       Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
       patchReads.withPermit,
       Effect.map((result) => result.sources),
     );
+  };
   const readPatch = Effect.fnUntraced(function* (read: FilePatchRequest) {
-    const sources = yield* readPatches(read, { file: read.file });
+    const sources = yield* readPatches([read], { file: read.file });
     return (
       sources.find((source) => source.kind === read.file.sourceKind) ??
       (yield* new VcsUnsupportedOperationError({
@@ -216,10 +236,13 @@ export function createReviewEnvironmentAtoms<R, E>(
           const wanted = (entry: (typeof group)[number]) =>
             !Deferred.isDoneUnsafe(entry.request.abandoned);
           let rest: ReadonlyArray<(typeof group)[number]> = group.filter(wanted);
-          while (rest.length > 1) {
-            const sources = yield* readPatches(group[0].request, {
-              files: rest.map(({ request }) => request.file),
-            }).pipe(
+          while (rest.length > 1 && Arr.isReadonlyArrayNonEmpty(rest)) {
+            const sources = yield* readPatches(
+              Arr.map(rest, ({ request }) => request),
+              {
+                files: rest.map(({ request }) => request.file),
+              },
+            ).pipe(
               // Also a defect or an interrupted read, which would end the reads of every other file.
               Effect.exit,
               Effect.map((read) => (Exit.isSuccess(read) ? read.value : [])),
@@ -263,6 +286,8 @@ export function createReviewEnvironmentAtoms<R, E>(
       emit: (value: ReviewDiffPreviewResult) => Effect.Effect<void>,
       previous: Option.Option<ReviewDiffPreviewResult>,
     ) {
+      const { target } = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+      yield* markSent([previewStarts(readKey(target.environmentId, input))]);
       const hasCompletePreview = Option.exists(previous, (preview) => !preview.incomplete);
       if (
         !hasCompletePreview &&
@@ -289,14 +314,15 @@ export function createReviewEnvironmentAtoms<R, E>(
     }),
     ...(options.onDiffPreviewAnswer === undefined ? {} : { onAnswer: options.onDiffPreviewAnswer }),
   });
-  const requestPatch = Effect.fnUntraced(function* (
-    { file, ...comparison }: ReviewDiffPreviewInput & { file: ReviewFile },
-    preview: ReviewDiffPreviewInput | undefined,
-  ) {
+  const requestPatch = Effect.fnUntraced(function* (input: ReviewFilePatchInput) {
+    const { preview } = input;
+    const { file, ...comparison } = input.request;
     const registry = yield* AtomRegistry.AtomRegistry;
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
     const session = yield* currentSession();
     const { environmentId } = supervisor.target;
+    const read = patchStarts(readKey(environmentId, input));
+    read.order = null;
     // `previewRevision` keeps this query mounted while the patch is read.
     const listed = preview && registry.get(diffPreview({ environmentId, input: preview }));
     const stat = fileStat(
@@ -308,17 +334,19 @@ export function createReviewEnvironmentAtoms<R, E>(
     ) ?? { additions: 0, deletions: 0 };
     const abandoned = yield* Deferred.make<void>();
     return yield* Effect.request(
-      new FilePatchRequest({ comparison, file, stat, session, supervisor, abandoned }),
+      new FilePatchRequest({ comparison, file, stat, session, supervisor, abandoned, read }),
       patchResolver,
     ).pipe(Effect.onInterrupt(() => Deferred.succeed(abandoned, undefined)));
   });
-  // A file patch is a slice of the comparison its preview generated, so a preview revision
-  // requested after the patch was read makes it stale. A read that overlaps the revision's own
-  // read, such as the Diff panel's patches requested as it revalidates on show, is as fresh as it.
+  // A file patch is a slice of the comparison its preview generated, so a preview read sent after
+  // the patch's own makes it stale, even one still on its way: the server may have read the file
+  // already. A patch read sent later, as the Diff panel revalidates on show, is as fresh.
   const previewRevision = (
     target: Parameters<typeof diffPreview>[0],
     patch: Atom.Atom<AsyncResult.AsyncResult<unknown, unknown>>,
+    patchStart: ReadStart,
   ) => {
+    const previewStart = previewStarts(readKey(target.environmentId, target.input));
     // Held outside the node so a swept and rebuilt node does not report a revision change.
     const states = new WeakMap<AtomRegistry.AtomRegistry, PreviewRevisionState>();
     return Atom.make((get) => {
@@ -330,21 +358,19 @@ export function createReviewEnvironmentAtoms<R, E>(
         onSome: (preview) => DateTime.formatIso(preview.generatedAt),
       });
       const previous = states.get(get.registry);
-      const requestedAt = result.waiting
-        ? // @effect-diagnostics-next-line globalDate:off - Compared with `AsyncResult` timestamps, which come from `Date.now`.
-          (previous?.requestedAt ?? Date.now())
-        : undefined;
       let revision = key;
       if (previous !== undefined && key === previous.key) revision = previous.revision;
       else if (previous !== undefined) {
-        const since = requestedAt ?? previous.requestedAt;
         const read = get.once(patch);
         const fresh =
-          since !== undefined &&
-          (read.waiting || (read._tag === "Success" && read.timestamp >= since));
+          patchStart.order === null
+            ? read.waiting
+            : (read.waiting || read._tag === "Success") &&
+              previewStart.order !== null &&
+              patchStart.order > previewStart.order;
         if (fresh) revision = previous.revision;
       }
-      states.set(get.registry, { key, requestedAt, revision });
+      states.set(get.registry, { key, revision });
       return revision;
     });
   };
@@ -361,8 +387,12 @@ export function createReviewEnvironmentAtoms<R, E>(
       refreshTrigger: ({ environmentId, input }, patch) =>
         input.preview === undefined
           ? undefined
-          : previewRevision({ environmentId, input: input.preview }, patch),
-      execute: (input: ReviewFilePatchInput) => requestPatch(input.request, input.preview),
+          : previewRevision(
+              { environmentId, input: input.preview },
+              patch,
+              patchStarts(readKey(environmentId, input)),
+            ),
+      execute: requestPatch,
     }),
     diffFileContents: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:review:diff-file-contents",
