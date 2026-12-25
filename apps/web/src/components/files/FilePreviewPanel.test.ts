@@ -1138,6 +1138,22 @@ Third}`;
                   text: ["\r 10%|#         |", "\r100%|##########|\n", "done\r\n", "🚀 ready\rX\n"],
                 },
                 { data: { "text/html": ["<b>Results</b>"], "text/plain": ["Results"] } },
+                { output_type: "display_data", data: { "text/markdown": ["| a |\n", "|---|"] } },
+                { data: { "text/plain": "plain wins", "text/markdown": "**markdown**" } },
+                { data: { "text/plain": "", "text/markdown": "**ready**" } },
+                {
+                  data: {
+                    "text/plain":
+                      "\u001b[0m\u001b[2K\u001b[?25l\u001b]0;title\u0007\u001b]0;title\u001b\\",
+                    "text/markdown": "ANSI fallback",
+                  },
+                },
+                ...["**saved markdown**", " ", "a".repeat(256_001)].map((markdown) => ({
+                  data: {
+                    "text/plain": "<IPython.core.display.Markdown object>",
+                    "text/markdown": markdown,
+                  },
+                })),
                 {
                   data: {
                     "image/svg+xml": ['<svg xmlns="http://www.w3.org/2000/svg">', "<g/></svg>"],
@@ -1178,6 +1194,13 @@ Third}`;
             { kind: "text", text: "42\n" },
             { kind: "text", text: "100%|##########|\ndone\nX  ready\n" },
             { kind: "html", text: "<b>Results</b>" },
+            { kind: "text", text: "| a |\n|---|" },
+            { kind: "text", text: "plain wins" },
+            { kind: "text", text: "**ready**" },
+            { kind: "text", text: "ANSI fallback" },
+            { kind: "text", text: "**saved markdown**" },
+            { kind: "text", text: "<IPython.core.display.Markdown object>" },
+            { kind: "text", text: "<IPython.core.display.Markdown object>" },
             {
               kind: "image",
               text: `data:image/svg+xml;charset=utf-8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>')}`,
@@ -1189,6 +1212,27 @@ Third}`;
         },
       ],
     });
+    for (const name of ["", "Питон"]) {
+      const blank = { nbformat: 4, metadata: { language_info: { name } }, cells: [] };
+      expect(openNotebook(bytes(JSON.stringify(blank)))).toMatchObject({ language: "text" });
+    }
+    const kernelspec = { name: "python3", display_name: "Python 3", language: "python" };
+    for (const [metadata, language] of [
+      [{ kernelspec }, "python"],
+      [{ language_info: { name: "" }, kernelspec }, "python"],
+      [{ language_info: { name: "python" }, kernelspec: { language: "r" } }, "python"],
+      [{ kernelspec: { name: "Python3" } }, "python"],
+      [{ kernelspec: { name: "julia-1.11", display_name: "Julia 1.11" } }, "julia"],
+      [{ kernelspec: { name: "Julia" } }, "julia"],
+      [{ language_info: { name: "python" }, kernelspec: { name: "julia-1.11" } }, "python"],
+      [{ kernelspec: { name: "juliaish-1.0" } }, "text"],
+      [{ kernelspec: { name: { toString: null } } }, "text"],
+      [{ language_info: { name: { toString: null } }, kernelspec: { language: "r" } }, "r"],
+    ] as const) {
+      expect(
+        openNotebook(bytes(JSON.stringify({ nbformat: 4, metadata, cells: [] }))),
+      ).toMatchObject({ language });
+    }
     // IPython traceback frames can omit trailing newlines or place ANSI resets after them.
     const failed = openNotebook(
       bytes(
@@ -1275,6 +1319,45 @@ Third}`;
         bytes(JSON.stringify({ nbformat: 4, cells: Array.from({ length: 501 }, () => ({})) })),
       ),
     ).toThrow(expect.objectContaining({ code: "notebook-unsupported" }));
+  });
+
+  it("shows notebook JPEGs whose size follows more than 256 KiB of metadata", () => {
+    const metadata = Buffer.alloc(65_537);
+    metadata.set([0xff, 0xe2, 0xff, 0xff]);
+    const image = (width: number) =>
+      Buffer.concat([
+        Buffer.from([0xff, 0xd8]),
+        ...Array.from({ length: 5 }, () => metadata),
+        Buffer.from([0xff, 0xc0, 0, 11, 8, width >> 8, width & 255, width >> 8, width & 255]),
+        Buffer.from([1, 1, 0x11, 0, 0xff, 0xd9]),
+      ]).toString("base64");
+    const outputs = (jpeg: string) => {
+      const result = openNotebook(
+        bytes(
+          JSON.stringify({
+            nbformat: 4,
+            cells: [
+              {
+                cell_type: "code",
+                source: "",
+                outputs: [
+                  {
+                    output_type: "display_data",
+                    data: { "image/jpeg": jpeg, "text/plain": "Photo" },
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      );
+      if (result.type !== "notebook") throw new Error("Expected notebook");
+      return result.cells[0]!.outputs;
+    };
+    expect(outputs(image(20))).toEqual([
+      { kind: "image", text: `data:image/jpeg;base64,${image(20)}` },
+    ]);
+    expect(outputs(image(60_000))).toEqual([{ kind: "text", text: "Photo" }]);
   });
 
   it("bounds repeated OpenDocument spreadsheet cells and keeps sheet names and values", async () => {

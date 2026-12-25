@@ -195,14 +195,9 @@ describe("bounded binary previews", () => {
         ["world.txt", 5, "1969-12-31T00:00:00.000Z"],
         ["short.txt", 3, "1969-12-30T00:00:00.000Z"],
         ["again.txt", 5, "1969-12-31T00:00:00.000Z"],
-        ...[
-          "original.txt",
-          "alias.txt",
-          "chain.txt",
-          "pax-link.txt",
-          "gnu-link.txt",
-          "original.txt",
-        ].map((path) => [path, 11, "1970-01-01T00:00:00.000Z"]),
+        ...["alias.txt", "chain.txt", "pax-link.txt", "gnu-link.txt", "original.txt"].map(
+          (path) => [path, 11, "1970-01-01T00:00:00.000Z"],
+        ),
       ]);
       const entry = await request({ type: "entry", path: "café\n9 size=1\nname.txt" });
       if (entry.type !== "entry") throw new Error("Expected entry");
@@ -240,11 +235,7 @@ describe("bounded binary previews", () => {
         bytes: unresolved.buffer,
       });
       if (skipped.type !== "archive") throw new Error("Expected archive");
-      expect(skipped.entries.map((entry) => entry.path)).toEqual([
-        "later.txt",
-        "folder/",
-        "replaced.txt",
-      ]);
+      expect(skipped.entries.map((entry) => entry.path)).toEqual(["later.txt", "folder/"]);
       expect(await request({ type: "entry", path: "replaced.txt" })).toEqual({
         type: "error",
         code: "archive-entry-unavailable",
@@ -255,15 +246,62 @@ describe("bounded binary previews", () => {
     }
   });
 
+  it("lists the payload of a gzip file named ..gz", async () => {
+    const gzip = new Blob(["sample\n"]).stream().pipeThrough(new CompressionStream("gzip"));
+    const src = URL.createObjectURL(await new Response(gzip).blob());
+    try {
+      await using screen = await render(<BinaryViewer src={src} name="..gz" kind="archive" />);
+      const buttons = () => [
+        ...screen.container.querySelectorAll<HTMLButtonElement>("tbody button"),
+      ];
+      await vi.waitFor(() => expect(buttons().map((b) => b.textContent)).toEqual(["."]), 10_000);
+      await act(() => buttons()[0]!.click());
+      await vi.waitFor(
+        () => expect(screen.container.querySelector("pre")?.textContent).toContain("sample"),
+        10_000,
+      );
+    } finally {
+      URL.revokeObjectURL(src);
+    }
+  });
+
+  it("lays out right-to-left archive entry names right to left", async () => {
+    const src = URL.createObjectURL(
+      await new JSZip()
+        .file("דוח שנתי מפורט לשנה הקודמת.txt", "שלום")
+        .file("readme.txt", "hello")
+        .generateAsync({ type: "blob" }),
+    );
+    try {
+      await using screen = await render(<BinaryViewer src={src} name="docs.zip" kind="archive" />);
+      const names = () => [
+        ...screen.container.querySelectorAll<HTMLSpanElement>("tbody button > span"),
+      ];
+      await vi.waitFor(() => expect(names()).toHaveLength(2), 10_000);
+      const hebrew = names().find((name) => name.textContent?.startsWith("דוח"))!;
+      expect(hebrew.getAttribute("dir")).toBe("rtl");
+      await act(() => hebrew.closest("button")!.click());
+      await vi.waitFor(() =>
+        expect(screen.container.querySelector("pre")?.textContent).toBe("שלום"),
+      );
+      const heading = [...screen.container.querySelectorAll("span")].find(
+        (span) => span.textContent === "דוח שנתי מפורט לשנה הקודמת.txt",
+      );
+      expect(heading?.getAttribute("dir")).toBe("rtl");
+    } finally {
+      URL.revokeObjectURL(src);
+    }
+  });
+
   it("names archive folders whose paths have leading slashes, repeated slashes or ./", async () => {
-    const bytes = new Uint8Array(3072);
+    const bytes = new Uint8Array(4608);
     const write = (offset: number, value: string) =>
       bytes.set(new TextEncoder().encode(value), offset);
-    const member = (offset: number, name: string, content: string) => {
+    const member = (offset: number, name: string, content: string, type = "0") => {
       write(offset, name);
       write(offset + 124, content.length.toString(8).padStart(11, "0") + "\0");
       bytes.fill(32, offset + 148, offset + 156);
-      write(offset + 156, "0");
+      write(offset + 156, type);
       write(
         offset + 148,
         bytes
@@ -276,8 +314,11 @@ describe("bounded binary previews", () => {
     };
     member(0, "/a//hello.txt", "nested hello");
     member(1024, "a/hello.txt", "plain hello");
-    // `tar cf x.tar .` names every member from "./".
-    member(2048, "./a/dot.txt", "dot hello");
+    // `tar cf x.tar .` names every member from "./"; `tar cf x.tar a/./dot.ipynb` keeps the inner one.
+    member(2048, "./a/./dot.ipynb", "dot hello");
+    // ...and starts with a directory member for the root itself, named ".".
+    member(3072, ".", "", "5");
+    member(3584, "a/notes.rtf", "{\\rtf1 rtf hello}");
     const src = URL.createObjectURL(new Blob([bytes]));
     try {
       await using screen = await render(<BinaryViewer src={src} name="paths.tar" kind="archive" />);
@@ -290,7 +331,9 @@ describe("bounded binary previews", () => {
       const preview = () => screen.container.querySelector("pre")?.textContent;
       await vi.waitFor(() => expect(rows()).toEqual(["a"]), 10_000);
       await act(() => buttons()[0]!.click());
-      await vi.waitFor(() => expect(rows()).toEqual(["dot.txt", "hello.txt", "hello.txt"]));
+      await vi.waitFor(() =>
+        expect(rows()).toEqual(["dot.ipynb", "hello.txt", "hello.txt", "notes.rtf"]),
+      );
       await act(() => buttons()[1]!.click());
       await vi.waitFor(() => expect(preview()).toContain("nested hello"), 10_000);
       await act(() => back().click());
@@ -300,7 +343,12 @@ describe("bounded binary previews", () => {
       await act(() => buttons()[0]!.click());
       await vi.waitFor(() => expect(preview()).toContain("dot hello"), 10_000);
       await act(() => back().click());
-      await vi.waitFor(() => expect(rows()).toEqual(["dot.txt", "hello.txt", "hello.txt"]));
+      await act(() => buttons()[3]!.click());
+      await vi.waitFor(() => expect(preview()).toContain("rtf hello"), 10_000);
+      await act(() => back().click());
+      await vi.waitFor(() =>
+        expect(rows()).toEqual(["dot.ipynb", "hello.txt", "hello.txt", "notes.rtf"]),
+      );
       const parent = () =>
         screen.container.querySelector<HTMLButtonElement>('[aria-label="Parent folder"]')!;
       await act(() => parent().click());
@@ -2171,27 +2219,53 @@ describe("document output sanitization", () => {
   });
 
   it("preserves table content and raster data while removing scripts and network resources", () => {
+    const wrapped = "data:image/png;base64,iVBORw0K\nGgo=\n";
     const html = sanitizeDocumentHtml(
-      '<script>alert(1)</script><style>@import "https://example.com/style.css";</style><iframe src="https://example.com"></iframe><img src="https://example.com/tracker.png" onerror="alert(1)"><img src="data:image/png;base64,iVBORw0KGgo="><table><tr><td>Research</td></tr></table><div hidden>Parameters</div><ruby>漢<rt>かん</rt></ruby><a href="https://example.com">Results</a>',
+      `<script>alert(1)</script><style>@import "https://example.com/style.css";</style><iframe src="https://example.com"></iframe><img src="https://example.com/tracker.png" onerror="alert(1)"><img src="data:image/svg+xml;base64,PHN2Zz4=\n"><img src="data:image/png;base64,iVBORw0KGgo\u00a0="><img src="data:image/png;base64,iVBORw0KGgo="><img src="${wrapped}"><table><tr><td>Research</td></tr></table><div hidden>Parameters</div><ruby>漢<rt>かん</rt></ruby><a href="https://example.com">Results</a>`,
     );
     const doc = new DOMParser().parseFromString(html, "text/html");
     expect(doc.querySelector("td")?.textContent).toBe("Research");
     expect(doc.querySelector("div[hidden]")?.textContent).toBe("Parameters");
     expect(doc.querySelector("ruby > rt")?.textContent).toBe("かん");
-    expect(doc.images).toHaveLength(1);
-    expect(doc.images[0]!.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+    expect([...doc.images].map((image) => image.getAttribute("src"))).toEqual([
+      "data:image/png;base64,iVBORw0KGgo=",
+      wrapped.trim(),
+    ]);
     expect(doc.querySelector("script,style,iframe,a,[onerror]")).toBeNull();
     expect(html).not.toContain("https://");
   });
 });
 
+it("grows a wide output by the horizontal scrollbar its frame paints", async () => {
+  const cells = "<td>wide column</td>".repeat(60);
+  await using screen = await render(
+    <div style={{ width: 900 }}>
+      <DocumentPages html={`<table><tr>${cells}</tr></table>`} name="Output" output />
+    </div>,
+  );
+  const frame = screen.container.querySelector("iframe")!;
+  const body = () => frame.contentDocument!.body;
+  const height = (scrollbar: number) =>
+    `${Math.ceil(body().getBoundingClientRect().height) + scrollbar}px`;
+  await vi.waitFor(() => expect(body().querySelector("table")).not.toBeNull());
+  await vi.waitFor(() => expect(frame.style.height).toBe(height(0)));
+  // Headless Chromium hides scrollbars; stand in for a classic one taking 10px of the frame.
+  const view = frame.contentWindow!;
+  Object.defineProperty(frame.contentDocument!.documentElement, "clientHeight", {
+    get: () => view.innerHeight - 10,
+  });
+  // Wider than the body's 860px cap, so only the root element resizes.
+  frame.parentElement!.style.width = "1000px";
+  await vi.waitFor(() => expect(frame.style.height).toBe(height(10)));
+});
+
 it("keeps list numbers, styles and markers of a document, and drops the type of other elements", () => {
   expect(
     sanitizeDocumentHtml(
-      '<ol start="5" type="i"><li value="4" data-odf-prefix="(" data-odf-suffix=")" data-odf-format="i">Step</li></ol><ul data-odf-unmarked=""><li type="a">Note</li></ul>',
+      '<ol start="5" reversed="" type="i"><li value="4" data-odf-prefix="(" data-odf-suffix=")" data-odf-format="i">Step</li></ol><ul data-odf-unmarked=""><li type="a">Note</li></ul>',
     ),
   ).toBe(
-    '<ol start="5" type="i"><li value="4" data-odf-prefix="(" data-odf-suffix=")" data-odf-format="i">Step</li></ol><ul data-odf-unmarked=""><li>Note</li></ul>',
+    '<ol start="5" reversed="" type="i"><li value="4" data-odf-prefix="(" data-odf-suffix=")" data-odf-format="i">Step</li></ol><ul data-odf-unmarked=""><li>Note</li></ul>',
   );
 });
 
@@ -3705,113 +3779,128 @@ it("renders EPUB publisher styles and follows an anchored link to a fixed-layout
   );
 });
 
-it.each(["epub", "odt", "ipynb", "html", "encoded-html"] as const)(
-  "bounds %s image pixels before returning browser markup",
-  async (kind) => {
-    const canvas = new OffscreenCanvas(2, 3);
-    canvas.getContext("2d");
-    const blob = await canvas.convertToBlob({ type: "image/png" });
-    for (const width of [2, 12000]) {
-      const image = await blob.arrayBuffer();
-      new DataView(image).setUint32(16, width);
-      new DataView(image).setUint32(20, width === 2 ? 3 : 12000);
-      const archive = new JSZip();
-      archive.file("cover.png", image);
-      if (kind === "epub") {
-        archive.file(
-          "META-INF/container.xml",
-          '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
-        );
-        archive.file(
-          "book.opf",
-          '<package><manifest><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="chapter"/></spine></package>',
-        );
-        archive.file(
-          "chapter.xhtml",
-          '<html><body><p>retained caption</p><img src="cover.png"/></body></html>',
-        );
-      } else
-        archive.file(
-          "content.xml",
-          '<office:document><office:text><text:p>retained caption</text:p><draw:image xlink:href="cover.png"/></office:text></office:document>',
-        );
-      const base64 = btoa(String.fromCharCode(...new Uint8Array(image)));
-      const bytes =
-        kind === "ipynb" || kind === "html" || kind === "encoded-html"
-          ? new TextEncoder().encode(
-              JSON.stringify({
-                nbformat: 4,
-                cells: [
-                  {
-                    cell_type: "code",
-                    source: "plot()",
-                    outputs: [
-                      {
-                        data: {
-                          ...(kind === "html" || kind === "encoded-html"
-                            ? {
-                                "text/html": `<table><tr><td>retained caption</td></tr></table><img src="${kind === "encoded-html" ? "&#100ata" : "data"}:image/png;base64,${base64}">`,
-                              }
-                            : { "image/png": base64 }),
-                          "text/plain": "retained caption",
-                        },
-                      },
-                    ],
-                  },
-                ],
-              }),
-            ).buffer
-          : await archive.generateAsync({ type: "arraybuffer" });
-      const worker = new Worker(new URL("./officePreview.worker.ts", import.meta.url), {
-        type: "module",
-      });
-      try {
-        const result = await officeWorkerReply(
-          worker,
-          {
-            type: "open",
-            kind: kind === "html" || kind === "encoded-html" ? "ipynb" : kind,
-            bytes,
-          },
-          [bytes],
-        );
-        if (result.type === "notebook") {
-          const output = result.cells[0]!.outputs[0]!;
-          expect(output.kind).toBe(
-            width === 2 ? (kind === "html" || kind === "encoded-html" ? "html" : "image") : "text",
-          );
-          if (output.kind === "html") {
-            const rendered = new DOMParser().parseFromString(
-              sanitizeDocumentHtml(output.text),
-              "text/html",
-            );
-            expect(rendered.images).toHaveLength(1);
-            expect(rendered.querySelector("td")!.textContent).toBe("retained caption");
-          }
-          if (width !== 2) expect(result.cells[0]!.outputs[0]!.text).toBe("retained caption");
-        } else {
-          let html: string;
-          if (result.type === "epub") {
-            const page = await officeWorkerReply(worker, {
-              type: "epub-page",
-              index: result.first,
-            });
-            if (page.type !== "epub-page" || !("html" in page.result))
-              throw new Error("Expected EPUB chapter");
-            html = page.result.html;
-          } else {
-            if (result.type !== "document") throw new Error("Expected document");
-            html = result.pages[0]!.html;
-          }
-          expect(html.includes("<img")).toBe(width === 2);
-          expect(html).toContain("retained caption");
-        }
-      } finally {
-        worker.terminate();
-      }
+it.each([
+  "epub",
+  "odt",
+  "ipynb",
+  "html",
+  "encoded-html",
+  "wrapped-jpeg-html",
+  "wrapped-jpg-html",
+  "unquoted",
+] as const)("bounds %s image pixels before returning browser markup", async (kind) => {
+  const isJpeg = kind.startsWith("wrapped-jp");
+  const bare = kind === "unquoted";
+  const isHtml = kind.endsWith("html") || bare;
+  const canvas = new OffscreenCanvas(2, 3);
+  canvas.getContext("2d");
+  const blob = await canvas.convertToBlob({ type: isJpeg ? "image/jpeg" : "image/png" });
+  for (const width of [2, 12000]) {
+    const image = await blob.arrayBuffer();
+    const view = new DataView(image);
+    if (isJpeg) {
+      let i = 2;
+      while (view.getUint8(i + 1) !== 0xc0) i += 2 + view.getUint16(i + 2);
+      view.setUint32(i + 5, ((width === 2 ? 3 : 12000) << 16) | width);
+    } else {
+      view.setUint32(16, width);
+      view.setUint32(20, width === 2 ? 3 : 12000);
     }
-  },
-);
+    const archive = new JSZip();
+    archive.file("cover.png", image);
+    if (kind === "epub") {
+      archive.file(
+        "META-INF/container.xml",
+        '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      );
+      archive.file(
+        "book.opf",
+        '<package><manifest><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="chapter"/></spine></package>',
+      );
+      archive.file(
+        "chapter.xhtml",
+        '<html><body><p>retained caption</p><img src="cover.png"/></body></html>',
+      );
+    } else
+      archive.file(
+        "content.xml",
+        '<office:document><office:text><text:p>retained caption</text:p><draw:image xlink:href="cover.png"/></office:text></office:document>',
+      );
+    let base64 = btoa(String.fromCharCode(...new Uint8Array(image, 0, bare ? 24 : undefined)));
+    if (isJpeg) base64 = `${base64.replace(/.{76}/g, "$&\n")}\n`;
+    const bytes =
+      kind === "ipynb" || isHtml
+        ? new TextEncoder().encode(
+            JSON.stringify({
+              nbformat: 4,
+              cells: [
+                {
+                  cell_type: "code",
+                  source: "plot()",
+                  outputs: [
+                    {
+                      data: {
+                        ...(isHtml
+                          ? {
+                              "text/html": `<table><tr><td>retained caption</td></tr></table>${bare ? `<p>"data:image/png;base64,${base64} chart</p>` : ""}<img src=${bare ? "" : '"'}${kind === "encoded-html" ? "&#100ata" : "data"}:image/${isJpeg ? (kind === "wrapped-jpg-html" ? "jpg" : "jpeg") : "png"};base64,${base64}${bare ? ` width=300 srcset="data:image/png;base64,${base64} 1.5x"` : '"'}>`,
+                            }
+                          : { "image/png": base64 }),
+                        "text/plain": "retained caption",
+                      },
+                    },
+                  ],
+                },
+              ],
+            }),
+          ).buffer
+        : await archive.generateAsync({ type: "arraybuffer" });
+    const worker = new Worker(new URL("./officePreview.worker.ts", import.meta.url), {
+      type: "module",
+    });
+    try {
+      const result = await officeWorkerReply(
+        worker,
+        {
+          type: "open",
+          kind: kind === "epub" || kind === "odt" ? kind : "ipynb",
+          bytes,
+        },
+        [bytes],
+      );
+      if (result.type === "notebook") {
+        const output = result.cells[0]!.outputs[0]!;
+        expect(output.kind).toBe(width === 2 ? (isHtml ? "html" : "image") : "text");
+        if (output.kind === "html") {
+          const rendered = new DOMParser().parseFromString(
+            sanitizeDocumentHtml(output.text),
+            "text/html",
+          );
+          expect(rendered.images).toHaveLength(1);
+          expect(rendered.querySelector("td")!.textContent).toBe("retained caption");
+        }
+        if (width !== 2) expect(result.cells[0]!.outputs[0]!.text).toBe("retained caption");
+      } else {
+        let html: string;
+        if (result.type === "epub") {
+          const page = await officeWorkerReply(worker, {
+            type: "epub-page",
+            index: result.first,
+          });
+          if (page.type !== "epub-page" || !("html" in page.result))
+            throw new Error("Expected EPUB chapter");
+          html = page.result.html;
+        } else {
+          if (result.type !== "document") throw new Error("Expected document");
+          html = result.pages[0]!.html;
+        }
+        expect(html.includes("<img")).toBe(width === 2);
+        expect(html).toContain("retained caption");
+      }
+    } finally {
+      worker.terminate();
+    }
+  }
+});
 
 it.each([
   ["standardFontDataUrl", "FoxitSerif.pfb", "standard_fonts"],
