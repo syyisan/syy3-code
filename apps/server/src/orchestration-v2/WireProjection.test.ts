@@ -33,6 +33,7 @@ import {
   projectTurnItemForDetail,
   projectDomainEventForWire,
   projectStoredEventForWire,
+  projectThreadHandoffForWire,
   projectThreadProjectionForWire,
 } from "./WireProjection.ts";
 import { threadShellFromProjection } from "./ProjectionStore.ts";
@@ -191,6 +192,8 @@ describe("orchestration V2 wire projection", () => {
       (projectDomainEventForWire(event) as typeof event).payload.handoff,
     ]).toEqual([departing, departing, departing]);
     expect(projection.thread.handoff).toEqual({ ...departing, sentBundle });
+    const scratchMove = { handoff: { ...departing, sentScratch: "pending-1" } };
+    expect(projectThreadHandoffForWire(scratchMove).handoff).toEqual(departing);
 
     expect(shell.latestVisibleMessage).toBeNull();
     expect(JSON.stringify(shell).length).toBeLessThan(2_000);

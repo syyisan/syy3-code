@@ -233,6 +233,15 @@ const unsettledImport = (error: OrchestratorMcpFailure) =>
     ? new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message })
     : error;
 
+const importFailure = (error: ThreadImportService.ThreadImportError) =>
+  new OrchestratorMcpFailure({
+    code: error._tag === "ThreadImportRefusedError" ? "thread_not_found" : "orchestration_error",
+    message:
+      error._tag === "ThreadImportRefusedError"
+        ? HandoffImport.refusedForGood(error.reason)
+        : error.message,
+  });
+
 const access = Effect.gen(function* () {
   yield* readCaller();
   return yield* Project.ProjectService;
@@ -827,9 +836,22 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               code: "invalid_request",
               message: "Every message needs a createdAt that is a date.",
             });
+          const imports = yield* ThreadImportService.ThreadImportService;
+          const handoffs = yield* HandoffImport.HandoffImport;
+          const uploadOwner = McpInvocationContext.pendingUploadOwner(scope);
+          const fenced = linkOrigin !== undefined && linkOriginIsFenced(linkOrigin);
+          const { projectId, workspace: scratch } = yield* handoffs
+            .destination(input, { uploadOwner, fenced })
+            .pipe(
+              Effect.catch((error) =>
+                imports
+                  .refuseImport(input.source, error.message)
+                  .pipe(Effect.mapError(importFailure)),
+              ),
+            );
           const projects = yield* access;
           const project = yield* projects
-            .getById(input.projectId)
+            .getById(projectId)
             .pipe(Effect.mapError(unavailable), Effect.map(Option.getOrUndefined));
           if (project === undefined)
             return yield* new OrchestratorMcpFailure({
@@ -886,31 +908,34 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             modelSelection: input.modelSelection,
             supportedRuntimeModes: provider?.supportedRuntimeModes,
           });
-          const imports = yield* ThreadImportService.ThreadImportService;
-          const handoffs = yield* HandoffImport.HandoffImport;
-          const fenced = linkOrigin !== undefined && linkOriginIsFenced(linkOrigin);
           const bundle = input.bundle;
           const workspace =
             refusedBranches !== undefined
-              ? Effect.fail(
-                  new OrchestratorMcpFailure({ code: "invalid_request", message: refusedBranches }),
-                )
+              ? () =>
+                  Effect.fail(
+                    new OrchestratorMcpFailure({
+                      code: "invalid_request",
+                      message: refusedBranches,
+                    }),
+                  )
               : bundle === undefined
-                ? undefined
-                : handoffs.applyBundle({
-                    projectId: input.projectId,
-                    repoRoot: project.workspaceRoot,
-                    handoffId: input.source.handoffId,
-                    fenced,
-                    bundle,
-                    subagentBranches,
-                    uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
-                  });
+                ? scratch
+                : () =>
+                    handoffs.applyBundle({
+                      projectId,
+                      repoRoot: project.workspaceRoot,
+                      handoffId: input.source.handoffId,
+                      fenced,
+                      bundle,
+                      subagentBranches,
+                      uploadOwner,
+                    });
           // A moved thread keeps its group only where Thread groups is on.
           const { group, toolOverrides, ...moved } = input;
           return yield* imports
             .importThread({
               ...moved,
+              projectId,
               ...(subagentBranches === undefined ? {} : { subagentBranches }),
               ...(scope.threadGroups === true && group !== undefined ? { group } : {}),
               // A fenced link may not start a server this environment has off, only leave tools out.
@@ -923,21 +948,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               linkOrigin,
               ...(workspace === undefined ? {} : { workspace }),
             })
-            .pipe(
-              Effect.mapError(
-                (error) =>
-                  new OrchestratorMcpFailure({
-                    code:
-                      error._tag === "ThreadImportRefusedError"
-                        ? "thread_not_found"
-                        : "orchestration_error",
-                    message:
-                      error._tag === "ThreadImportRefusedError"
-                        ? HandoffImport.refusedForGood(error.reason)
-                        : error.message,
-                  }),
-              ),
-            );
+            .pipe(Effect.mapError(importFailure));
         }).pipe(Effect.mapError(unsettledImport));
       }),
     // A moved thread carries the link that moved it, like a launch.

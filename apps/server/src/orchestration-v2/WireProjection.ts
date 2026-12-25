@@ -394,14 +394,17 @@ export function projectContextHandoffForWire(
   };
 }
 
-/** Only the server that sent a move's bundle reads it back, from the stored thread. */
+/** Only the server that sent a move's upload reads it back, from the stored thread. */
 export function projectThreadHandoffForWire<
   T extends { readonly handoff?: OrchestrationV2ThreadHandoff | null | undefined },
 >(thread: T): T {
-  if (thread.handoff?.state !== "departing" || thread.handoff.sentBundle === undefined) {
+  if (
+    thread.handoff?.state !== "departing" ||
+    (thread.handoff.sentBundle === undefined && thread.handoff.sentScratch === undefined)
+  ) {
     return thread;
   }
-  const { sentBundle: _, ...handoff } = thread.handoff;
+  const { sentBundle: _bundle, sentScratch: _scratch, ...handoff } = thread.handoff;
   return { ...thread, handoff };
 }
 
