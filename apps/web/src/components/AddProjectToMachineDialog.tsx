@@ -42,6 +42,7 @@ import { seedDraftModelSelection } from "../lib/seedDraftModelSelection";
 import { newProjectId } from "../lib/utils";
 import { readProject, subscribeProject, useProject } from "../state/entities";
 import { useEnvironments } from "../state/environments";
+import { holdProjectCloneToasts, silenceProjectCloneToasts } from "../state/projectClones";
 import { projectEnvironment } from "../state/projects";
 import { useDebouncedValue } from "../state/queries";
 import { useEnvironmentQuery } from "../state/query";
@@ -235,6 +236,13 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
     }
     setSubmitting(true);
     setError(null);
+    const requestedId = newProjectId();
+    const releaseToastHold = holdProjectCloneToasts(
+      scopeProjectRef(target.environmentId, requestedId),
+    );
+    const unsubscribe = useRequest.subscribe(({ request: current }) => {
+      if (current !== request) releaseToastHold();
+    });
     try {
       const projectId = await addProjectToMachine(
         {
@@ -244,7 +252,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
             project.workspaceRoot,
           ),
           target: { environmentId: target.environmentId, label: target.label },
-          projectId: newProjectId(),
+          projectId: requestedId,
           title: project.title,
           remoteUrl,
           destinationPath: destinationPath.trim(),
@@ -255,14 +263,19 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
       // A handoff waits for setup; closing the dialog meanwhile drops the move.
       if (useRequest.getState().request === request) {
         const targetRef = scopeProjectRef(target.environmentId, projectId);
+        silenceProjectCloneToasts(targetRef);
         close();
         if (request.onReady) request.onReady(targetRef);
         else openClonedProject(targetRef);
       }
     } catch (cause) {
-      setError(thrownErrorMessage(cause, m) ?? gt("Could not start the clone."));
-      setSubmitting(false);
+      if (useRequest.getState().request === request) {
+        setError(thrownErrorMessage(cause, m) ?? gt("Could not start the clone."));
+        setSubmitting(false);
+      }
     }
+    unsubscribe();
+    releaseToastHold();
   };
 
   return (

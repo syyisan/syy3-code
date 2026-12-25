@@ -17,7 +17,7 @@ import { create } from "zustand";
 import { m } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { suggestAppAccessForRemote } from "../components/sourceControlAppAccessToast";
-import { environmentProjectClonesAtom, silenceProjectCloneToasts } from "../state/projectClones";
+import { environmentProjectClonesAtom } from "../state/projectClones";
 import { projectEnvironment } from "../state/projects";
 import { sourceControlEnvironment } from "../state/sourceControl";
 
@@ -134,9 +134,8 @@ export function dismissProjectFileCopy(ref: ScopedProjectRef) {
 
 /**
  * Clones onto another machine, then relays the chosen ignored files, since the
- * two servers never talk. Resolves with the cloning project once it starts; the
- * caller opens it, and its composer shows progress, so nothing toasts.
- * A handoff waits for setup to finish before it uses the project.
+ * two servers never talk. The caller can open the project once cloning starts,
+ * or wait for setup to finish when handing off a thread.
  */
 export async function addProjectToMachine(
   input: AddProjectToMachineInput,
@@ -161,8 +160,6 @@ export async function addProjectToMachine(
 
   const requestedRef = { environmentId: input.target.environmentId, projectId: input.projectId };
   const requestedKey = scopedProjectKey(requestedRef);
-  // Marked before the start request, since the clone list can arrive before its reply.
-  silenceProjectCloneToasts(requestedRef);
   if (reads.length > 0) setFileCopy(requestedKey, { phase: "copying" });
   // A reused project's earlier clone can still be listed when the start reply arrives.
   const earlierClones = appAtomRegistry.get(
@@ -194,7 +191,6 @@ export async function addProjectToMachine(
   const targetRef = { environmentId: input.target.environmentId, projectId };
   const copyKey = scopedProjectKey(targetRef);
   if (projectId !== input.projectId) {
-    silenceProjectCloneToasts(targetRef);
     if (reads.length > 0) {
       setFileCopy(copyKey, { phase: "copying" });
       setFileCopy(requestedKey, null);
