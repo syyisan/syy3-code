@@ -218,10 +218,7 @@ function BackgroundActivityAdvancedDialog({
                   <T>Provider health interval</T>
                 </div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
-                  <T>
-                    Refresh provider availability, versions, and auth state. Model catalog updates
-                    follow Provider update checks.
-                  </T>
+                  <T>Refresh provider availability, versions, and auth state.</T>
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
