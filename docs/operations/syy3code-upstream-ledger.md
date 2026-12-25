@@ -341,6 +341,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1062 閉じた後のフォーカス、Escape、ショートカット](upstream-ledger/syy3-1062.md)
 - [#1068 翻訳と、言語ごとの日付・数の表示](upstream-ledger/syy3-1068.md)
 - [#1059 RTF・OpenDocument・Office のプレビュー](upstream-ledger/syy3-1059.md)
+- [#1060 書庫・ノートブックなどのプレビュー](upstream-ledger/syy3-1060.md)
 
 ## 台帳の書き方
 
