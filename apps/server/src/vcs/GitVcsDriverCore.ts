@@ -9877,6 +9877,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return line?.slice(ref.length + 1) ?? "";
   });
 
+  /** Where a worktree without a path of its own goes. Null when the setting is not a usable folder. */
+  const worktreeParentDirectory = Effect.fnUntraced(function* (
+    cwd: string,
+    setting: string | undefined,
+  ) {
+    const directory = resolveWorktreesDirectory(
+      setting ?? "",
+      worktreesDir,
+      path,
+      yield* HostProcess.HomeDirectory,
+    );
+    // Resolve sub/.. before taking the basename.
+    return directory === null ? null : path.join(directory, path.basename(path.resolve(cwd)));
+  });
+
   const createWorktree = Effect.fn("createWorktree")(function* (
     input: Parameters<GitVcsDriver.GitVcsDriver["Service"]["createWorktree"]>[0],
     options: Parameters<GitVcsDriver.GitVcsDriver["Service"]["createWorktree"]>[1],
@@ -9910,14 +9925,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const targetBranch = input.newRefName ?? input.refName;
     const resolveRawWorktreePath = Effect.gen(function* () {
       if (input.path != null) return input.path;
-      // Resolve sub/.. before taking the basename.
-      const repoName = path.basename(path.resolve(input.cwd));
-      const parentDir = resolveWorktreesDirectory(
-        options?.worktreesDirectory ?? "",
-        worktreesDir,
-        path,
-        yield* HostProcess.HomeDirectory,
-      );
+      const parentDir = yield* worktreeParentDirectory(input.cwd, options?.worktreesDirectory);
       if (parentDir === null) {
         return yield* new GitCommandError({
           operation: "GitVcsDriver.createWorktree",
@@ -9934,7 +9942,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         if (Buffer.byteLength(prefix + character) > 23) break;
         prefix += character;
       }
-      return path.join(parentDir, repoName, `${prefix}-${Hex.encode(hash).slice(0, 16)}`);
+      return path.join(parentDir, `${prefix}-${Hex.encode(hash).slice(0, 16)}`);
     });
     const newRefName = input.newRefName;
     // Read sparse patterns before the branch exists so a missing pattern file leaves nothing behind.
@@ -11535,7 +11543,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         Effect.ensuring(invalidateWorktreeCreationCaches(input.cwd, resolveCommonDir)),
       );
     }),
-    prepareWorktreeCheckout: checkoutCache?.prepare ?? (() => Effect.succeed(Effect.succeed(null))),
+    prepareWorktreeCheckout: Effect.fnUntraced(function* (cwd, refName, options) {
+      const parent = yield* worktreeParentDirectory(cwd, options?.worktreesDirectory);
+      return checkoutCache === undefined || parent === null
+        ? Effect.succeed(null)
+        : yield* checkoutCache.prepare(cwd, refName, parent);
+    }),
     updateWorktreeSubmodules,
     clearWorktreeCheckoutCache: checkoutCache?.clear ?? Effect.void,
     fetchRefIntoBranch: Effect.fnUntraced(function* (input) {

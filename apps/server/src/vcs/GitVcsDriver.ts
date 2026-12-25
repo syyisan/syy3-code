@@ -584,11 +584,13 @@ export class GitVcsDriver extends Context.Service<
     /**
      * Starts cloning the cached checkout nearest `refName`, so a caller that must first fetch the
      * worktree's commit has the files by then. Returns at once, and closing the scope deletes a
-     * clone no worktree took. The commit itself is still only read by `createWorktree`.
+     * clone no worktree took. Clones nothing when the worktrees folder is on another volume, where
+     * no worktree could take it. The commit itself is still only read by `createWorktree`.
      */
     readonly prepareWorktreeCheckout: (
       cwd: string,
       refName: string,
+      options?: Pick<CreateWorktreeOptions, "worktreesDirectory">,
     ) => Effect.Effect<PreparedCheckout, never, Scope.Scope>;
     /**
      * Checks out a worktree's submodules as worktree creation does, honoring the same setting.

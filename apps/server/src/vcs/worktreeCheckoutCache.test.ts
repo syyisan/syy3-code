@@ -12,8 +12,10 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as PlatformError from "effect/PlatformError";
 import * as Layer from "effect/Layer";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as CheckoutCloner from "./CheckoutCloner.ts";
@@ -81,8 +83,36 @@ const setup = Effect.gen(function* () {
       cloneHooks.count++;
       return cloneHooks.before.pipe(Effect.andThen(cloner(source, destination)));
     });
+  const { worktreeCheckoutCacheDir, worktreesDir } = yield* ServerConfig.ServerConfig;
+  const files = { worktreesOnOtherVolume: false, failRenameTo: "" };
+  const hookedFileSystem: typeof fileSystem = {
+    ...fileSystem,
+    stat: (target) =>
+      fileSystem.stat(target).pipe(
+        Effect.map((info) =>
+          // Also shifts the parents, which stand in for a worktrees folder not created yet.
+          files.worktreesOnOtherVolume &&
+          !target.startsWith(worktreeCheckoutCacheDir) &&
+          (target.startsWith(worktreesDir) || worktreesDir.startsWith(target))
+            ? { ...info, dev: BigInt(info.dev) + 1n }
+            : info,
+        ),
+      ),
+    rename: (from, to) =>
+      to === files.failRenameTo
+        ? Effect.fail(
+            PlatformError.systemError({
+              _tag: "PermissionDenied",
+              module: "FileSystem",
+              method: "rename",
+              pathOrDescriptor: to,
+            }),
+          )
+        : fileSystem.rename(from, to),
+  };
   const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
+      Effect.provideService(FileSystem.FileSystem, hookedFileSystem),
       Effect.provideService(CheckoutCloner.CheckoutCloner, clone),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(HostProcess.Environment, {
@@ -92,7 +122,6 @@ const setup = Effect.gen(function* () {
       }),
     );
   const driver = yield* provide(makeGitVcsDriverCore());
-  const { worktreeCheckoutCacheDir } = yield* ServerConfig.ServerConfig;
   const cache = (yield* provide(
     makeWorktreeCheckoutCache({ cacheDir: worktreeCheckoutCacheDir, execute: driver.execute }),
   ))!;
@@ -122,6 +151,7 @@ const setup = Effect.gen(function* () {
     create,
     prepare: provide(driver.prepareWorktreeCheckout(repo, "main")),
     cloneHooks,
+    files,
     checkedOutWithGit,
     cacheDir: worktreeCheckoutCacheDir,
     build: (worktreePath: string) => provide(cache.build(worktreePath, 0)),
@@ -236,6 +266,70 @@ describe.skipIf(!symlinksSupported || !posixModes)("worktree checkout cache", ()
       }).pipe(Effect.scoped);
       expectNoLeftoverClones(cacheDir);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("deletes what is left of the clone a worktree made for itself", () =>
+    Effect.gen(function* () {
+      const cacheDir = yield* Effect.gen(function* () {
+        const fixture = yield* setup;
+        yield* fixture.build(yield* fixture.create("stock", "main", false));
+        yield* fixture.create("fast");
+        assert.isFalse(fixture.checkedOutWithGit("fast"));
+        assert.equal(fixture.cloneHooks.count, 1);
+        return fixture.cacheDir;
+      }).pipe(Effect.scoped);
+      expectNoLeftoverClones(cacheDir);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("checks out with Git when the clone cannot be moved into place", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup;
+      const stock = yield* fixture.create("stock", "main", false);
+      yield* fixture.build(stock);
+      fixture.files.failRenameTo = NodePath.join(fixture.root, "fast");
+      const fast = yield* fixture.create("fast");
+      assert.isTrue(fixture.checkedOutWithGit("fast"));
+      assert.deepStrictEqual(snapshot(fast), snapshot(stock));
+      assert.equal(sh(fast, ["status", "--porcelain"]), "");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("prepares no clone for worktrees on another volume", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup;
+      yield* fixture.build(yield* fixture.create("stock", "main", false));
+      fixture.files.worktreesOnOtherVolume = true;
+      assert.isNull(yield* yield* fixture.prepare);
+      assert.equal(fixture.cloneHooks.count, 0);
+      fixture.files.worktreesOnOtherVolume = false;
+      assert.isNotNull(yield* yield* fixture.prepare);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "deletes clones a crash left behind, but not ones in use, when nothing new is cached",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* setup;
+        const stock = yield* fixture.create("stock", "main", false);
+        yield* fixture.build(stock);
+        const [bucket] = NodeFS.readdirSync(fixture.cacheDir);
+        const leftover = (name: string, ageHours: number) => {
+          const directory = NodePath.join(fixture.cacheDir, bucket!, name);
+          NodeFS.mkdirSync(directory);
+          const modified = 1_800_000_000 - ageHours * 60 * 60;
+          NodeFS.utimesSync(directory, modified, modified);
+          return directory;
+        };
+        const crashed = leftover(".staging-crashed", 25);
+        const inUse = leftover(".staging-in-use", 1);
+        yield* TestClock.setTime(1_800_000_000_000);
+        // The tree is cached already, so this build has nothing to do.
+        yield* fixture.build(stock);
+        assert.isFalse(NodeFS.existsSync(crashed));
+        assert.isTrue(NodeFS.existsSync(inUse));
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect("cancelling during the clone leaves no worktree, branch or clone behind", () =>

@@ -1219,10 +1219,10 @@ export const make = Effect.gen(function* () {
 
   const prepareWorktreeCheckout: GitManager["Service"]["prepareWorktreeCheckout"] = Effect.fn(
     "GitManager.prepareWorktreeCheckout",
-  )(function* (cwd, refName) {
-    const { fastCheckout } = yield* readWorktreeCreationSettings;
+  )(function* (cwd, refName, options) {
+    const { fastCheckout, ...creation } = yield* readWorktreeCreationSettings;
     return fastCheckout === true
-      ? yield* gitCore.prepareWorktreeCheckout(cwd, refName)
+      ? yield* gitCore.prepareWorktreeCheckout(cwd, refName, { ...creation, ...options })
       : Effect.succeed(null);
   });
 

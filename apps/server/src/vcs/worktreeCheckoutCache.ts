@@ -576,6 +576,28 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     return null;
   });
 
+  /** The volume `target` is on, or will be on once created. */
+  const volumeOf = (target: string): Effect.Effect<number | bigint | null> =>
+    fileSystem.stat(target).pipe(
+      Effect.map((info) => info.dev),
+      Effect.catch(() => {
+        const parent = path.dirname(target);
+        return parent === target ? Effect.succeed(null) : volumeOf(parent);
+      }),
+    );
+
+  // A clone only works within one volume.
+  const onOneVolume = Effect.fn("WorktreeCheckoutCache.onOneVolume")(function* (
+    bucket: string,
+    worktreeParent: string,
+  ) {
+    const [bucketVolume, parentVolume] = yield* Effect.all([
+      volumeOf(bucket),
+      volumeOf(worktreeParent),
+    ]);
+    return bucketVolume !== null && bucketVolume === parentVolume;
+  });
+
   /**
    * Starts cloning the cached checkout nearest `refName` in the background, for a caller that is
    * still fetching the commit its worktree starts from. Closing the scope deletes an unused clone.
@@ -583,6 +605,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
   const prepare = Effect.fn("WorktreeCheckoutCache.prepare")(function* (
     cwd: string,
     refName: string,
+    worktreeParent: string,
   ) {
     const staged = Effect.gen(function* () {
       if (!(yield* gitSupported)) return null;
@@ -590,6 +613,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       if (expected === null) return null;
       const entries = yield* listEntries(expected.bucket);
       if (entries.length === 0) return null;
+      if (!(yield* onOneVolume(expected.bucket, worktreeParent))) return null;
       const cwdFingerprint = yield* fingerprint(cwd, expected.commonDir);
       const compatible = entries.filter((entry) => entry.fingerprint === cwdFingerprint);
       const closest = yield* closestEntry(cwd, compatible, expected.tree);
@@ -647,16 +671,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     if (requested === null) return null;
     const entries = yield* listEntries(requested.bucket);
     if (entries.length === 0) return null;
-    // A clone only works within one volume.
-    const parent = path.dirname(worktreePath);
-    yield* fileSystem.makeDirectory(parent, { recursive: true }).pipe(Effect.ignore);
-    const [bucketInfo, parentInfo] = yield* Effect.all([
-      fileSystem.stat(requested.bucket),
-      fileSystem.stat(parent),
-    ]).pipe(Effect.orElseSucceed(() => [null, null] as const));
-    if (bucketInfo === null || parentInfo === null || bucketInfo.dev !== parentInfo.dev) {
-      return null;
-    }
+    if (!(yield* onOneVolume(requested.bucket, path.dirname(worktreePath)))) return null;
 
     const populate = Effect.gen(function* () {
       // What Git checked out, which can differ from `requested` when a tag shares the branch name.
@@ -827,6 +842,17 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     if (entryFingerprint === null) return;
     const entryName = `${target.tree}-${entryFingerprint}`;
     yield* fileSystem.makeDirectory(target.bucket, { recursive: true });
+    // Every creation can leave a clone behind, so this runs even when nothing new is cached. The
+    // age keeps clones that creations running now still use.
+    for (const name of yield* fileSystem.readDirectory(target.bucket)) {
+      if (!ENTRY_NAME.test(name)) {
+        const leftover = path.join(target.bucket, name);
+        yield* removeIfAbandoned(
+          leftover,
+          name.includes(".trash-") ? ABANDONED_TRASH_MS : ABANDONED_STAGING_MS,
+        );
+      }
+    }
     const entries = yield* listEntries(target.bucket);
     const compatible = entries.filter((entry) => entry.fingerprint === entryFingerprint);
     if (compatible.some((entry) => entry.tree === target.tree)) return;
@@ -840,15 +866,6 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     }
     if (yield* usesFilter(worktreePath, target.bucket, target.tree)) return;
 
-    for (const name of yield* fileSystem.readDirectory(target.bucket)) {
-      if (!ENTRY_NAME.test(name)) {
-        const leftover = path.join(target.bucket, name);
-        yield* removeIfAbandoned(
-          leftover,
-          name.includes(".trash-") ? ABANDONED_TRASH_MS : ABANDONED_STAGING_MS,
-        );
-      }
-    }
     const staging = path.join(target.bucket, `.staging-${NodeCrypto.randomUUID()}`);
     const stagingFiles = path.join(staging, "files");
     const stagingIndex = path.join(staging, "index");
