@@ -6,9 +6,12 @@ import * as NodePath from "node:path";
 const requireForFfi = NodeModule.createRequire(import.meta.url);
 
 const KERNEL32 = "t3-kernel32-process";
+const CREATE_SUSPENDED = 0x0004;
 const CREATE_NEW_PROCESS_GROUP = 0x0200;
 const CREATE_UNICODE_ENVIRONMENT = 0x0400;
+const EXTENDED_STARTUPINFO_PRESENT = 0x0008_0000;
 const CREATE_NO_WINDOW = 0x0800_0000;
+const PROC_THREAD_ATTRIBUTE_PARENT_PROCESS = 0x0002_0000;
 const STARTF_USESTDHANDLES = 0x0100;
 const GENERIC_READ = 0x8000_0000;
 const FILE_APPEND_DATA = 0x0004;
@@ -56,9 +59,9 @@ export const windowsEnvironmentBlock = (env: NodeJS.ProcessEnv) => {
 };
 
 /**
- * Starts a program with a console of its own that has no window, which its children share, and
- * outside libuv's job, so it outlives this process. Node offers only one or the other: a `detached`
- * child has no console, so each console program it starts opens a visible one.
+ * Starts a program with a windowless console that its children share, outside libuv's job, so it
+ * outlives this process; Node offers only one or the other. Its parent is a suspended copy that ends
+ * without having run, because `taskkill /T`, which stops the app's server, follows parent PIDs.
  */
 export function startWindowsHiddenProcess(command: WindowsHiddenCommand): WindowsHiddenProcess {
   if (!NodePath.win32.isAbsolute(command.file)) throw new Error("Expected an absolute path.");
@@ -98,9 +101,38 @@ export function startWindowsHiddenProcess(command: WindowsHiddenCommand): Window
     handles.push(handle);
     return handle;
   };
+  let attributes = 0n;
+  /** A PROC_THREAD_ATTRIBUTE_LIST that names the new process's parent. */
+  const parentAttribute = (parent: bigint) => {
+    const size = Buffer.alloc(8);
+    call("InitializeProcThreadAttributeList", [0n, 1, 0, size]);
+    // The list keeps a pointer to the handle, so both live in memory with a known address.
+    attributes = call("LocalAlloc", [0, 8n + size.readBigUInt64LE(0)], true) as bigint;
+    if (attributes === 0n) throw new Error("Could not allocate process attributes.");
+    const list = attributes + 8n;
+    const handle = Buffer.alloc(8);
+    handle.writeBigInt64LE(parent);
+    call("RtlMoveMemory", [attributes, handle, 8n]);
+    if (
+      call("InitializeProcThreadAttributeList", [list, 1, 0, size]) === 0 ||
+      call("UpdateProcThreadAttribute", [
+        list,
+        0,
+        BigInt(PROC_THREAD_ATTRIBUTE_PARENT_PROCESS),
+        attributes,
+        8n,
+        0n,
+        0n,
+      ]) === 0
+    ) {
+      throw new Error("Could not set process attributes.");
+    }
+    return list;
+  };
   try {
-    // STARTUPINFOW on 64-bit Windows: dwFlags at 60, the three standard handles from 80.
-    const startup = Buffer.alloc(104);
+    // STARTUPINFOEXW on 64-bit Windows: dwFlags at 60, the three standard handles from 80, and
+    // lpAttributeList at 104, which only the extended size and flag make Windows read.
+    const startup = Buffer.alloc(112);
     startup.writeUInt32LE(104, 0);
     startup.writeUInt32LE(STARTF_USESTDHANDLES, 60);
     startup.writeBigInt64LE(openInheritable("NUL", GENERIC_READ), 80);
@@ -112,26 +144,40 @@ export function startWindowsHiddenProcess(command: WindowsHiddenCommand): Window
       openInheritable(command.stderr, (FILE_APPEND_DATA | SYNCHRONIZE) >>> 0),
       96,
     );
-    // PROCESS_INFORMATION: hProcess, hThread, dwProcessId, dwThreadId.
-    const started = Buffer.alloc(24);
-    const ok = call("CreateProcessW", [
-      wide(command.file),
-      wide(`"${command.file}" ${command.commandLine}`),
-      0n,
-      0n,
-      1,
-      CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT,
-      windowsEnvironmentBlock(command.env),
-      0n,
-      startup,
-      started,
-    ]);
-    if (ok === 0) throw new Error(`Could not start ${command.file}.`);
-    const process = started.readBigInt64LE(0);
-    call("CloseHandle", [started.readBigInt64LE(8)]);
+    const create = (flags: number) => {
+      // PROCESS_INFORMATION: hProcess, hThread, dwProcessId, dwThreadId.
+      const started = Buffer.alloc(24);
+      const ok = call("CreateProcessW", [
+        wide(command.file),
+        wide(`"${command.file}" ${command.commandLine}`),
+        0n,
+        0n,
+        1,
+        (flags | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT) >>> 0,
+        windowsEnvironmentBlock(command.env),
+        0n,
+        startup,
+        started,
+      ]);
+      if (ok === 0) throw new Error(`Could not start ${command.file}.`);
+      call("CloseHandle", [started.readBigInt64LE(8)]);
+      return { process: started.readBigInt64LE(0), pid: started.readUInt32LE(16) };
+    };
+    // It inherits the standard handles under the same values, and the program takes them from it.
+    const parent = create(CREATE_SUSPENDED);
+    handles.push(parent.process);
+    let program: ReturnType<typeof create>;
+    try {
+      startup.writeUInt32LE(112, 0);
+      startup.writeBigInt64LE(parentAttribute(parent.process), 104);
+      program = create(EXTENDED_STARTUPINFO_PRESENT);
+    } finally {
+      call("TerminateProcess", [parent.process, 1]);
+    }
+    const { pid, process } = program;
     let exitCode: number | undefined;
     return {
-      pid: started.readUInt32LE(16),
+      pid,
       poll: () => {
         if (exitCode !== undefined) return exitCode;
         if (call("WaitForSingleObject", [process, 0]) === WAIT_TIMEOUT) return undefined;
@@ -143,5 +189,6 @@ export function startWindowsHiddenProcess(command: WindowsHiddenCommand): Window
     };
   } finally {
     for (const handle of handles) call("CloseHandle", [handle]);
+    if (attributes !== 0n) call("LocalFree", [attributes]);
   }
 }
