@@ -22,6 +22,27 @@ export function withPreviousProviderTurnUsage(
   return tokenUsage === undefined ? next : { ...next, tokenUsage };
 }
 
+interface SettledReply {
+  readonly text: string;
+  readonly streaming: boolean;
+  readonly attachments?: ReadonlyArray<unknown> | undefined;
+}
+
+export function isBlankSettledReply(reply: SettledReply): boolean {
+  return !reply.streaming && (reply.attachments?.length ?? 0) === 0 && !/\S/.test(reply.text);
+}
+
+/** Runs with a real reply. Chat and find both leave out a blank settled reply in one of these. */
+export function answeredReplyRunIds<Id>(
+  replies: Iterable<{ readonly runId: Id | null | undefined; readonly blank: boolean }>,
+): ReadonlySet<Id> {
+  const runIds = new Set<Id>();
+  for (const { runId, blank } of replies) {
+    if (runId != null && !blank) runIds.add(runId);
+  }
+  return runIds;
+}
+
 type TimelineRun = Pick<OrchestrationV2Run, "id" | "status"> &
   Partial<Pick<OrchestrationV2Run, "startedAt">>;
 type TimelineRunAttempt = Pick<OrchestrationV2RunAttempt, "runId" | "rootNodeId" | "status">;

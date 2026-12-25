@@ -14,6 +14,7 @@ import {
 } from "@t3tools/shared/threadSearch";
 import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
 import { questionAnswerEntries } from "@t3tools/shared/questionAnswers";
+import { answeredReplyRunIds, isBlankSettledReply } from "@t3tools/shared/orchestrationV2Timeline";
 import { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Cache from "effect/Cache";
 import * as Data from "effect/Data";
@@ -552,10 +553,25 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           )
             embeddedResultRunIds.add(item.runId);
         }
+        const blankReplies = new Set<FindPayload>();
+        for (const payload of payloads) {
+          if (payload.type !== "assistant_message" || !payload.emptyText) continue;
+          const { item } = yield* decode(payload);
+          if (item.type === "assistant_message" && isBlankSettledReply(item))
+            blankReplies.add(payload);
+        }
+        const answeredRunIds = answeredReplyRunIds(
+          payloads.flatMap((row) =>
+            row.type === "assistant_message"
+              ? [{ runId: row.runId, blank: blankReplies.has(row) }]
+              : [],
+          ),
+        );
         const rows =
           data.rendered ??
           payloads.filter(
             (row) =>
+              !(blankReplies.has(row) && row.runId !== null && answeredRunIds.has(row.runId)) &&
               (row.type !== "user_input_request" || answeredCards.has(row.position)) &&
               !(row.type === "user_message" && foldedAnswerRunIds.get(row.entryId) === row.runId),
           );

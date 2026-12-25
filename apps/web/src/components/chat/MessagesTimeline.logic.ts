@@ -14,6 +14,7 @@ import {
 } from "@t3tools/shared/turnFoldReplies";
 import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
+import { answeredReplyRunIds, isBlankSettledReply } from "@t3tools/shared/orchestrationV2Timeline";
 import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
 import {
   IDLE_COMPACTING_LABELS,
@@ -1162,33 +1163,22 @@ function failedTimelineRunIds(
   return failed;
 }
 
-function isBlankSettledReply(message: ChatMessage): boolean {
-  return (
-    message.role === "assistant" &&
-    !message.streaming &&
-    (message.attachments?.length ?? 0) === 0 &&
-    !/\S/.test(message.text)
-  );
-}
-
 /** A settled empty reply says nothing once its run has a real one. */
 function withoutSupersededBlankReplies(
   timelineEntries: ReadonlyArray<TimelineEntry>,
 ): ReadonlyArray<TimelineEntry> {
   const isBlank = (entry: TimelineEntry) =>
-    entry.kind === "message" && isBlankSettledReply(entry.message);
+    entry.kind === "message" &&
+    entry.message.role === "assistant" &&
+    isBlankSettledReply(entry.message);
   if (!timelineEntries.some(isBlank)) return timelineEntries;
-  const answeredRunIds = new Set<RunId>();
-  for (const entry of timelineEntries) {
-    if (
-      entry.kind === "message" &&
-      entry.message.role === "assistant" &&
-      entry.message.runId != null &&
-      !isBlank(entry)
-    ) {
-      answeredRunIds.add(entry.message.runId);
-    }
-  }
+  const answeredRunIds = answeredReplyRunIds(
+    timelineEntries.flatMap((entry) =>
+      entry.kind === "message" && entry.message.role === "assistant"
+        ? [{ runId: entry.message.runId, blank: isBlank(entry) }]
+        : [],
+    ),
+  );
   const kept = timelineEntries.filter(
     (entry) =>
       entry.kind !== "message" ||

@@ -670,6 +670,22 @@ describe("V2 thread find", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("skips a blank reply only when its run has a real one", () =>
+    Effect.gen(function* () {
+      const projection = yield* setup;
+      const blankRunId = RunId.make("run:blank");
+      yield* commit([run(threadId, blankRunId, 2)]);
+      yield* putItems([
+        item("real", 0, "Two PRs are duplicates."),
+        item("hidden", 1, " \n"),
+        { ...item("shown", 2, ""), runId: blankRunId },
+      ]);
+      const result = yield* projection.searchThread({ threadId, query: "empty response" });
+      assert.equal(result.totalMatches, 1);
+      assert.equal(result.match?.entryId, "shown");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("searches displayed skill labels and invalidates parsed text when labels change", () =>
     Effect.gen(function* () {
       const projection = yield* setup;
