@@ -262,21 +262,34 @@ export function isAutoSettlementCandidate(
 
 export const isSnoozed = ProjectionStore.isSnoozed;
 
+/** A thread archived unsettled never runs its settle script, so its children can't rely on it. */
+function runsOwnSettleScript(
+  thread: Pick<OrchestrationV2ThreadShell, "archivedAt" | "settledOverride">,
+): boolean {
+  return thread.archivedAt === null || thread.settledOverride === "settled";
+}
+
 /**
  * Another open thread in the worktree may still need what a settle script tears down, so only the
- * last one to leave runs it. Subagents that leave cleanup to a parent there, archived or not, don't
+ * last one to leave runs it. Subagents that leave cleanup to a parent there, open or settled, don't
  * hold it back; an open fork's user may still work there, so it does.
  */
 export function worktreeUsedByOtherThread(
   threadId: ThreadId,
   worktree: {
     readonly threads: ReadonlyArray<
-      Pick<OrchestrationV2ThreadShell, "id" | "settledOverride" | "lineage">
+      Pick<OrchestrationV2ThreadShell, "id" | "archivedAt" | "settledOverride" | "lineage">
     >;
-    readonly archivedThreads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id">>;
+    readonly archivedThreads: ReadonlyArray<
+      Pick<OrchestrationV2ThreadShell, "id" | "archivedAt" | "settledOverride">
+    >;
   },
 ): boolean {
-  const ids = new Set([...worktree.threads, ...worktree.archivedThreads].map(({ id }) => id));
+  const cleaningUp = new Set(
+    [...worktree.threads, ...worktree.archivedThreads]
+      .filter(runsOwnSettleScript)
+      .map(({ id }) => id),
+  );
   return worktree.threads.some(
     (other) =>
       other.id !== threadId &&
@@ -284,7 +297,7 @@ export function worktreeUsedByOtherThread(
       !(
         other.lineage.relationshipToParent === "subagent" &&
         other.lineage.parentThreadId !== null &&
-        ids.has(other.lineage.parentThreadId)
+        cleaningUp.has(other.lineage.parentThreadId)
       ),
   );
 }
@@ -949,11 +962,10 @@ export const make = Effect.gen(function* () {
             ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
           }),
         );
-        // A deleted parent, or one archived unsettled, never runs the script itself.
         if (
           parent?.worktreePath === worktreePath &&
           parent.deletedAt === null &&
-          (parent.archivedAt === null || parent.settledOverride === "settled")
+          runsOwnSettleScript(parent)
         ) {
           return yield* dequeue;
         }

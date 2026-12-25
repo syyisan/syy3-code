@@ -3297,6 +3297,63 @@ describe("ThreadSettlementServiceV2 terminals", () => {
       }),
   );
 
+  it.effect("waits for an open subagent whose parent was archived unsettled", () =>
+    Effect.gen(function* () {
+      const parent = {
+        ...appThread("archived-parent", null, "/worktrees/shared"),
+        archivedAt: DateTime.makeUnsafe(NOW),
+      };
+      const subagent = {
+        ...appThread("open-subagent", null, "/worktrees/shared"),
+        lineage: {
+          parentThreadId: parent.id,
+          relationshipToParent: "subagent" as const,
+          rootThreadId: parent.id,
+        },
+      };
+      const other = appThread("other-thread", "settled", "/worktrees/shared");
+      const marker = appThread("marker-thread", "settled", "/worktrees/marker");
+      const currentThreads = [parent, subagent, other, marker];
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([]),
+        currentThreads,
+        existingWorktreePaths: ["/worktrees/shared", "/worktrees/marker"],
+        onScriptRun: (input) =>
+          Effect.succeed({
+            status: "started",
+            scriptId: "clean",
+            scriptName: "Clean",
+            scriptCommand: "clean",
+            terminalId: `settle-${input.threadId}`,
+            cwd: input.worktreePath,
+            async: true,
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        yield* fixture.publishEvent(settledEvent(other));
+        yield* fixture.publishEvent(settledEvent(marker));
+        assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, marker.id);
+
+        const settled = {
+          ...subagent,
+          settledOverride: "settled" as const,
+          settledAt: other.settledAt,
+        };
+        currentThreads[1] = settled;
+        yield* fixture.publishEvent(settledEvent(settled));
+        assert.strictEqual(
+          (yield* Queue.take(fixture.scriptRuns)).worktreePath,
+          "/worktrees/shared",
+        );
+        yield* service.drain;
+        assert.isTrue(Option.isNone(yield* Queue.poll(fixture.scriptRuns)));
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect("runs the settle script once when a settlement is re-emitted", () =>
     Effect.gen(function* () {
       const repeated = appThread("repeated-thread", "settled", "/worktrees/repeated");
@@ -3679,7 +3736,12 @@ describe("worktreeUsedByOtherThread", () => {
         }),
       ]),
     ).toBe(true);
-    const archivedParent = sibling("archived-parent", { archivedAt: at(-1) });
+    const archivedParent = sibling("archived-parent", {
+      archivedAt: at(-1),
+      settledOverride: "settled",
+    });
     expect(used([childOf(archivedParent.id)], [archivedParent])).toBe(false);
+    const unsettledParent = { ...archivedParent, settledOverride: null };
+    expect(used([childOf(unsettledParent.id)], [unsettledParent])).toBe(true);
   });
 });
