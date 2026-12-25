@@ -130,6 +130,9 @@ continue a large batch, open the Welcome page again and pick the project in
 **Review all**. Completed conversations are not imported again. You can continue
 without the remaining history.
 
+If you continued an imported conversation outside syy3code, importing again adds
+the new messages, as long as you have not sent a message in that thread here.
+
 A thread you imported and then deleted stays deleted when you import the project
 again. To bring one back, select **Review all**, open **Deleted threads in** the
 project below the list, and select **Restore**. The thread returns with the

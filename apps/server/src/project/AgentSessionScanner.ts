@@ -10,6 +10,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   resolveProviderInstanceEnabled,
+  trimAsciiWhitespace,
   type AgentSessionProjectCandidate,
   type AgentSessionProjectGit,
   type AgentSessionScanResult,
@@ -48,6 +49,8 @@ import { piHome, resolvePiSessionsDir } from "@t3tools/provider-pi/server/usage"
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as ServerSettings from "../serverSettings.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
+import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
+import { parseGitfileTarget } from "./worktreeContainer.ts";
 import {
   createTranscriptJsonReader,
   createTranscriptJsonSelector,
@@ -387,14 +390,16 @@ function isTextContentBlock(block: typeof TranscriptContentBlock.Type): boolean 
   return block.type === "text" || block.type === "input_text" || block.type === "output_text";
 }
 
+const trimBlankLines = (text: string) => text.replace(/^\s*\n/, "").trimEnd();
+
 function extractText(
   content: string | ReadonlyArray<typeof TranscriptContentBlock.Type> | undefined,
 ): string {
-  if (typeof content === "string") return content.trim();
+  if (typeof content === "string") return trimBlankLines(content);
   if (content === undefined) return "";
   return content
     .filter(isTextContentBlock)
-    .map((block) => block.text?.trim() ?? "")
+    .map((block) => trimBlankLines(block.text ?? ""))
     .filter((text) => text.length > 0)
     .join("\n");
 }
@@ -774,7 +779,7 @@ function parseAgentSessionRecords(
         const turnId = codexTurnId(record.payload.internal_chat_message_metadata_passthrough);
         const text = extractText(record.payload.content);
         if (turnId !== null && text.length > 0) {
-          responseUsersInTurn.push({ index: recordIndex, turnId, text });
+          responseUsersInTurn.push({ index: recordIndex, turnId, text: text.trim() });
         }
       }
     }
@@ -1368,8 +1373,8 @@ export const make = Effect.gen(function* () {
     const pointerTexts = yield* readGitFiles(pointers.map(({ gitPath }) => gitPath));
     const linkedWorktrees: Array<{ directory: string; gitDir: string }> = [];
     for (const { directory, gitPath } of pointers) {
-      const target = /^gitdir:\s*(.+)$/m.exec(pointerTexts.get(gitPath) ?? "")?.[1]?.trim();
-      if (target === undefined || target.length === 0) {
+      const target = parseGitfileTarget(pointerTexts.get(gitPath) ?? "");
+      if (target === undefined) {
         identities.set(directory, { _tag: "NotGit" });
         continue;
       }
@@ -2600,10 +2605,29 @@ export const make = Effect.gen(function* () {
       if (gitDir !== null) {
         const headPath = path.join(gitDir, "HEAD");
         const head = (yield* readGitFiles([headPath])).get(headPath) ?? "";
-        worktree = {
-          path: resolved,
-          branch: /^ref: refs\/heads\/(.+)$/.exec(head.trim())?.[1] ?? null,
-        };
+        let branch = /^ref: refs\/heads\/(.+)$/.exec(trimAsciiWhitespace(head))?.[1] ?? null;
+        // Reftable repositories keep this placeholder in HEAD, so only Git knows the branch.
+        if (branch === ".invalid") {
+          const result = yield* processRunner
+            .run({
+              command: "git",
+              args: ["-C", resolved, "symbolic-ref", "--quiet", "HEAD"],
+              env: {
+                ...unsetInheritedRepositoryEnv(process.env, platform),
+                ...explicitBareRepositoryEnv(process.env, platform),
+              },
+              timeout: GIT_FILE_READ_DEADLINE,
+              timeoutBehavior: "timedOutResult",
+              maxOutputBytes: MAX_GIT_FILE_BYTES,
+              outputMode: "truncate",
+            })
+            .pipe(Effect.option);
+          branch =
+            Option.isSome(result) && result.value.code === 0
+              ? (/^refs\/heads\/(.+)$/.exec(trimAsciiWhitespace(result.value.stdout))?.[1] ?? null)
+              : null;
+        }
+        worktree = { path: resolved, branch };
       }
       worktreesByDirectory.set(resolved, worktree);
       return worktree;

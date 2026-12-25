@@ -14322,6 +14322,111 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       session_id: WAKE_NATIVE_SESSION,
       uuid: "usage-stream-frame",
     });
+  it.effect("shows a tool call while it is written, in a bounded number of updates", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarnessWithOptions({});
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("streamed-tool-calls"),
+          text: "Write the file.",
+          attachments: [],
+        }),
+      );
+      const start = (index: number, id: string, name: string) =>
+        harness.offerAndWait(
+          usageStreamFrame({
+            type: "content_block_start",
+            index,
+            content_block: { type: "tool_use", id, name, input: {} },
+          }),
+        );
+      const write = (index: number, json: string) =>
+        harness.offerAndWait(
+          usageStreamFrame({
+            type: "content_block_delta",
+            index,
+            delta: { type: "input_json_delta", partial_json: json },
+          }),
+        );
+      const messageStart = (id: string) =>
+        harness.offerAndWait(usageStreamFrame({ type: "message_start", message: { id } }));
+      const shown = (nativeId: string) =>
+        harness.events.flatMap((event) => {
+          if (event.type !== "turn_item.updated") return [];
+          const item = event.turnItem;
+          if (item.nativeItemRef?.nativeId !== nativeId) return [];
+          return [
+            item.type === "command_execution"
+              ? [item.status, item.input]
+              : item.type === "file_change"
+                ? [item.status, item.fileName]
+                : [item.status, item.type],
+          ];
+        });
+
+      yield* messageStart("streamed-message");
+      yield* start(0, "streamed-command", "Bash");
+      yield* harness.until(() => shown("streamed-command").length === 1);
+      yield* write(0, '{"command": "ls');
+      yield* write(0, ' -la", "description": "List');
+      yield* write(0, ' the files"}');
+      yield* start(1, "streamed-write", "Write");
+      yield* write(1, '{"file_path": "/w/a.ts", "content": "');
+      for (let line = 0; line < 50; line += 1) yield* write(1, `const line${line} = \\"x\\";\\n`);
+      yield* harness.until(() => shown("streamed-write").length >= 2);
+      assert.deepEqual(shown("streamed-write"), [
+        ["running", "file"],
+        ["running", "/w/a.ts"],
+      ]);
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "assistant",
+          uuid: "streamed-command-frame",
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          message: {
+            id: "streamed-message",
+            type: "message",
+            role: "assistant",
+            model: "claude-sonnet-4-6",
+            content: [
+              {
+                type: "tool_use",
+                id: "streamed-command",
+                name: "Bash",
+                input: { command: "ls -la", description: "List the files" },
+              },
+            ],
+          },
+        }),
+      );
+      yield* harness.until(() => shown("streamed-command").length >= 3);
+      assert.deepEqual(shown("streamed-command"), [
+        ["running", ""],
+        ["running", "ls -la"],
+        ["running", "ls -la"],
+      ]);
+
+      // The request is retried before the second call was finished.
+      yield* messageStart("retried-message");
+      yield* harness.until(() => shown("streamed-write").length >= 3);
+      assert.deepEqual(shown("streamed-write").at(-1), ["failed", "/w/a.ts"]);
+      assert.lengthOf(shown("streamed-command"), 3);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   const usageSnapshotFrame = (id: string, uuid: string, usage: unknown) =>
     claudeSdkFrame({
       type: "assistant",

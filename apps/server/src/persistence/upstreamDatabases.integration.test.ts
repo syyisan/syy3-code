@@ -1014,6 +1014,39 @@ describe("databases upstream releases created", () => {
   );
 
   it.effect(
+    "takes upstream 120 as recorded, and runs it again where adoption dropped its row",
+    () =>
+      Effect.gen(function* () {
+        const { file } = yield* upstreamDatabase(newest, (db) => {
+          db.exec(`
+            INSERT INTO peer_environment_links (
+              environment_id, secret_name, label, urls_json, access, linked_at, expires_at, last_error
+            ) VALUES (
+              'box', 'secret-box', 'Box', '[]', 'auto',
+              '2026-11-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'Box did not answer.'
+            )
+          `);
+        });
+        const lastErrors = Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          assert.isFalse(yield* hasPendingMigrations());
+          assert.deepEqual(
+            yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id = 197`,
+            [{ name: "PeerLinkReachabilityErrors" }],
+          );
+          return yield* sql`SELECT last_error FROM peer_environment_links`;
+        }).pipe(Effect.provide(SqlitePersistence.layerFromPath(file)));
+        assert.deepEqual(yield* lastErrors, [{ last_error: "Box did not answer." }]);
+
+        // An earlier build dropped upstream 120 as unused.
+        const db = new NodeSqlite.DatabaseSync(file);
+        db.exec("DELETE FROM effect_sql_migrations WHERE migration_id >= 197");
+        db.close();
+        assert.deepEqual(yield* lastErrors, [{ last_error: null }]);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
     "keeps the CLI releases upstream 177 recorded, also where adoption dropped its row",
     () =>
       Effect.gen(function* () {

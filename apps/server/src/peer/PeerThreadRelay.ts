@@ -187,10 +187,8 @@ const make = Effect.gen(function* () {
       .pipe(
         // Bounds the headers only: an open stream stays quiet for as long as the thread does.
         Effect.timeout(timeout),
+        // Not recorded: listing checks again whether the peer answers.
         Effect.mapError((error) => unreachable(label, error)),
-        Effect.tapError((error) =>
-          links.recordOutcome(input.environmentId, { error: error.message }),
-        ),
       );
     if (response.status !== 200) {
       // A refusal whose body never arrives is still the refusal its status names.
@@ -201,9 +199,12 @@ const make = Effect.gen(function* () {
       );
       const failure = fromStatus(response.status, Option.getOrUndefined(refusal)?.error, label);
       // A refusal is still an answer: the link reached the peer, except where it was turned away.
-      yield* links.recordOutcome(input.environmentId, {
-        error: failure.reason === "thread_not_found" ? null : failure.message,
-      });
+      // A status that is no refusal, as from a proxy, is not recorded, like no answer at all.
+      if (failure.reason !== "unreachable") {
+        yield* links.recordOutcome(input.environmentId, {
+          error: failure.reason === "thread_not_found" ? null : failure.message,
+        });
+      }
       return yield* failure;
     }
     yield* links.recordOutcome(input.environmentId, { error: null });

@@ -706,10 +706,10 @@ const seedUpstreamDatabase = Effect.fn("seedUpstreamDatabase")(function* (
 
 const forkOnlyIds = new Set([81, 82, 125]);
 // What an upstream ledger through migration 126 lacks: the fork-only ids, and the fork migrations
-// after 146 other than 196, which is upstream 122.
+// after 146 other than 196 and 197, which are upstream 122 and 120.
 const missingAfter126Ids = new Set([
   ...forkOnlyIds,
-  ...migrationManifest.flatMap(([id]) => (id > 146 && id !== 196 ? [id] : [])),
+  ...migrationManifest.flatMap(([id]) => (id > 146 && id !== 196 && id !== 197 ? [id] : [])),
 ]);
 // Through migration 128 it already holds 152 and 153 (upstream 127 and 128), so only earlier fork ids remain.
 const missingAfter128Ids = new Set(
@@ -847,7 +847,7 @@ describe("upstream T3 Code database", () => {
     {
       change: "an upstream-only name at a different id",
       id: 123,
-      name: "PeerLinkReachabilityErrors",
+      name: "AgentFeedbackErrorCode",
     },
     { change: "a different shared history", id: 30, name: "SiteLocalMigration" },
     { change: "a newer upstream migration", id: 200, name: "WorkflowRunReferenceSync" },

@@ -321,6 +321,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1065 設定とショートカットの保存と表示を直す](upstream-ledger/syy3-1065.md)
 - [#1046 ACP のフォーム、モードとモデルの選択、消したスレッドの再読み込みを直す](upstream-ledger/syy3-1046.md)
 - [#1040 ワークフローの見回りと監視が止まる、同じ依頼が二度走る不具合](upstream-ledger/syy3-1040.md)
+- [#1048 取り込んだセッションのブランチ、履歴、引き継ぎの表示](upstream-ledger/syy3-1048.md)
 - [#1041 GitHub の PR と Issue の修正](upstream-ledger/1041.md)
 
 ## 台帳の書き方
