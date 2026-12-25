@@ -14268,5 +14268,10 @@
   "b4db2e80cb31a12c": "{count, plural, one {Se devolvió {count} hilo a su grupo} other {Se devolvieron {count} hilos a sus grupos}}",
   "79c933ab2af428a8": "{count, plural, =1 {Quitado del grupo,} other {{count} quitados del grupo,}}",
   "01cc0939f22dd416": "No se pudo deshacer la retirada del grupo",
-  "b0db8192a3cf587f": "El grupo ya no existe."
+  "b0db8192a3cf587f": "El grupo ya no existe.",
+  "27554598ce033e3a": "No hay diffs en esta carpeta",
+  "f837248462bee092": "No es un repositorio Git, así que los cambios del agente no se pueden mostrar como diff ni revertir.",
+  "901adfa1a9592baa": "Descartar el aviso de diffs no disponibles",
+  "58f9ebe4452ec507": "El último turno no tiene diff",
+  "57acb9396978f789": "No se pudo registrar a tiempo el estado de los archivos, así que los cambios de este turno no se pueden mostrar ni revertir. Los archivos conservan sus cambios."
 }

@@ -14280,5 +14280,10 @@
   "b4db2e80cb31a12c": "Ångrade borttagning av {count, plural, one {{count} tråd} other {{count} trådar}} från grupp",
   "79c933ab2af428a8": "{count, plural, =1 {Borttagen från grupp,} other {{count} borttagna från grupp,}}",
   "01cc0939f22dd416": "Det gick inte att ångra borttagningen från gruppen",
-  "b0db8192a3cf587f": "Gruppen finns inte längre."
+  "b0db8192a3cf587f": "Gruppen finns inte längre.",
+  "27554598ce033e3a": "Inga diffar i den här mappen",
+  "f837248462bee092": "Den är inte ett Git-repo, så agentens ändringar kan varken visas som en diff eller återställas.",
+  "901adfa1a9592baa": "Stäng meddelandet om saknade diffar",
+  "58f9ebe4452ec507": "Den senaste omgången har ingen diff",
+  "57acb9396978f789": "Filernas tillstånd kunde inte sparas i tid, så ändringarna i den här omgången kan varken visas eller återställas. Filerna behåller sina ändringar."
 }
