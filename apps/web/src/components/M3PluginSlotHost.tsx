@@ -271,12 +271,11 @@ export function M3PluginSlotHost() {
         case "thread:create":
         case "prompt:inject":
         case "file:open":
-          window.dispatchEvent(
-            new CustomEvent(`m3-plugin:${msg.command}`, {
-              detail: { ...msg.payload, pluginId },
-            }),
-          );
-          reply({ ok: true, result: { dispatched: msg.command } });
+          reply({
+            ok: false,
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- read by the plugin's code, not shown here
+            error: `${msg.command} is not supported in this version of syy3code.`,
+          });
           break;
       }
     };
