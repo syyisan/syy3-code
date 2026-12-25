@@ -570,7 +570,7 @@ export function AttachmentFilePreview(props: {
             )}
           </FileSurfaceAction>
         ) : null}
-        {visibleContent || streamsText ? (
+        {failure === null && (visibleContent || streamsText) ? (
           <FileSurfaceAction
             label={
               isCopied
