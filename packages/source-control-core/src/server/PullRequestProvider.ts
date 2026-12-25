@@ -287,6 +287,7 @@ export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
 }
 
 export interface ProviderChangeRequestActivity {
+  readonly currentApprovers?: ReadonlyArray<PullRequestActor>;
   readonly author?: PullRequestActor | null;
   readonly reviewers?: ReadonlyArray<PullRequestActor>;
   readonly comments: ReadonlyArray<PullRequestComment>;
