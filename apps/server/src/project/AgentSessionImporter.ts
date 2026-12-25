@@ -606,40 +606,53 @@ const make = Effect.gen(function* () {
                   "runs",
                   "turnItems",
                 ]);
+                if (
+                  records.thread.deletedAt !== null ||
+                  records.thread.historyOrigin !== "v1_import"
+                ) {
+                  return "thread-diverged" as const;
+                }
                 const stored = records.messages;
+                // Threads continued in V1 have no runs either, but hold items of other origins.
+                const holdsOnlyImport =
+                  records.runs.length === 0 &&
+                  records.turnItems.every((item) => item.id.startsWith(IMPORT_EVENT_PREFIX));
+                // Messages are read back by time, so a slot left with an older message's time
+                // moves. Only a thread this import may rewrite can have its times put right.
+                const isStoredAs = (
+                  message: (typeof stored)[number] | undefined,
+                  wanted: (typeof thread.messages)[number] | undefined,
+                ) =>
+                  message !== undefined &&
+                  wanted !== undefined &&
+                  message.role === wanted.role &&
+                  message.text === wanted.text &&
+                  (!holdsOnlyImport ||
+                    DateTime.Equivalence(message.createdAt, dateTime(wanted.createdAt)));
                 const holdsTranscript =
                   stored.length === thread.messages.length &&
-                  stored.every(
-                    (message, index) =>
-                      message.role === thread.messages[index]?.role &&
-                      message.text === thread.messages[index]?.text,
-                  );
+                  stored.every((message, index) => isStoredAs(message, thread.messages[index]));
                 if (!holdsTranscript) {
-                  // Turns run here shift positions against a capped transcript window, so only
-                  // messages the thread lacks in that order count as skipped.
-                  let matched = 0;
-                  for (const { role, text } of stored) {
-                    const next = thread.messages[matched];
-                    if (next?.role === role && next.text === text) matched += 1;
-                  }
-                  if (matched === thread.messages.length) return "existing" as const;
-                  // Threads continued in V1 have no runs either, but hold items of other origins.
-                  const holdsOnlyImport =
-                    records.thread.deletedAt === null &&
-                    records.thread.historyOrigin === "v1_import" &&
-                    records.runs.length === 0 &&
-                    records.turnItems.every((item) => item.id.startsWith(IMPORT_EVENT_PREFIX));
                   if (!holdsOnlyImport || stored.length > thread.messages.length) {
-                    return "thread-diverged" as const;
+                    // Turns run here shift positions against a capped transcript window, so only
+                    // messages the thread lacks in that order count as skipped.
+                    let matched = 0;
+                    for (const { role, text } of stored) {
+                      const next = thread.messages[matched];
+                      if (next?.role === role && next.text === text) matched += 1;
+                    }
+                    return matched === thread.messages.length
+                      ? ("existing" as const)
+                      : ("thread-diverged" as const);
                   }
                   const storedById = new Map(stored.map((message) => [message.id, message]));
                   const changed = thread.messages.flatMap((message, index) => {
                     const events = messageEvents({ threadId, index, message });
-                    const isStored = events.some((event) => {
-                      if (event.type !== "message.updated") return false;
-                      const slot = storedById.get(event.payload.id);
-                      return slot?.role === message.role && slot.text === message.text;
-                    });
+                    const isStored = events.some(
+                      (event) =>
+                        event.type === "message.updated" &&
+                        isStoredAs(storedById.get(event.payload.id), message),
+                    );
                     return isStored ? [] : events;
                   });
                   const events = [
