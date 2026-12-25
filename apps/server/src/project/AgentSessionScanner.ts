@@ -49,6 +49,7 @@ import { piHome, resolvePiSessionsDir } from "@t3tools/provider-pi/server/usage"
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as ServerSettings from "../serverSettings.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
+import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 import { parseGitfileTarget } from "./worktreeContainer.ts";
 import {
   createTranscriptJsonReader,
@@ -2611,6 +2612,10 @@ export const make = Effect.gen(function* () {
             .run({
               command: "git",
               args: ["-C", resolved, "symbolic-ref", "--quiet", "HEAD"],
+              env: {
+                ...unsetInheritedRepositoryEnv(process.env, platform),
+                ...explicitBareRepositoryEnv(process.env, platform),
+              },
               timeout: GIT_FILE_READ_DEADLINE,
               timeoutBehavior: "timedOutResult",
               maxOutputBytes: MAX_GIT_FILE_BYTES,

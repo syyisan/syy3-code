@@ -6,7 +6,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeZlib from "node:zlib";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import {
   AgentSessionImportSource,
   type OrchestrationProjectShell,
@@ -1554,6 +1554,11 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
           })}\n`,
           mtimeMs: nowMs - 60 * 60 * 1000,
         });
+        // A server started from a Git hook inherits the hook's repository.
+        yield* Effect.acquireRelease(
+          Effect.sync(() => vi.stubEnv("GIT_DIR", "inherited")),
+          () => Effect.sync(() => vi.unstubAllEnvs()),
+        );
         const processRunner = Layer.effect(
           ProcessRunner.ProcessRunner,
           Effect.gen(function* () {
@@ -1564,7 +1569,10 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
                   ? runner.run({
                       ...input,
                       command: process.execPath,
-                      args: ["-e", 'console.log("refs/heads/feature")'],
+                      args: [
+                        "-e",
+                        'console.log("refs/heads/" + (process.env.GIT_DIR ?? "feature"))',
+                      ],
                     })
                   : runner.run(input),
             });
