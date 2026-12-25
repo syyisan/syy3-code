@@ -1,4 +1,8 @@
-import { stripDisplayedPlanMarkdown, proposedPlanTitle } from "@t3tools/shared/proposedPlanText";
+import {
+  planCodeFenceOpenAfterLine,
+  proposedPlanTitle,
+  stripDisplayedPlanMarkdown,
+} from "@t3tools/shared/proposedPlanText";
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "./i18n/messages";
@@ -11,10 +15,8 @@ export function buildCollapsedProposedPlanPreviewMarkdown(
   resolve: MessageResolver = m,
 ): string {
   const maxLines = options?.maxLines ?? 8;
-  const lines = stripDisplayedPlanMarkdown(planMarkdown)
-    .trimEnd()
-    .split(/\r\n?|\n/)
-    .map((line) => line.trimEnd());
+  const markdown = stripDisplayedPlanMarkdown(planMarkdown);
+  const lines = markdown.split("\n");
   const previewLines: string[] = [];
   let visibleLineCount = 0;
   let hasMoreContent = false;
@@ -40,6 +42,10 @@ export function buildCollapsedProposedPlanPreviewMarkdown(
   }
 
   if (hasMoreContent) {
+    if (previewLines.some((line) => line.includes("```") || line.includes("~~~"))) {
+      const closingFence = planCodeFenceOpenAfterLine(markdown, previewLines.length - 1);
+      if (closingFence !== null) previewLines.push(closingFence);
+    }
     previewLines.push("", "...");
   }
 

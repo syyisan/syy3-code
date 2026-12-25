@@ -11,7 +11,7 @@ import { CLAUDE_SYNTHETIC_MODEL } from "../provider/Drivers/claudeUsage.ts";
 import { mergeUsageCopies } from "./usageAggregation.ts";
 import { GUARD_LENGTH, type TranscriptParsePosition } from "./usageTranscriptReader.ts";
 
-const USAGE_SCAN_CACHE_VERSION = 17 as const;
+const USAGE_SCAN_CACHE_VERSION = 18 as const;
 const SPEED_COMPATIBLE_SINCE_VERSION = 4;
 
 /**
@@ -19,8 +19,9 @@ const SPEED_COMPATIBLE_SINCE_VERSION = 4;
  * replace it, dropping saved usage for deleted transcripts. Separate files keep
  * the newer one; older files are removed once it is saved.
  */
-export const SCAN_CACHE_FILE_NAME = "usage-scan-cache-v17.json";
+export const SCAN_CACHE_FILE_NAME = "usage-scan-cache-v18.json";
 export const LEGACY_SCAN_CACHE_FILE_NAMES = [
+  "usage-scan-cache-v17.json",
   "usage-scan-cache-v16.json",
   "usage-scan-cache-v15.json",
   "usage-scan-cache-v14.json",
@@ -67,6 +68,7 @@ type SerializedRecord = readonly [
   rateModelIndex?: number | null,
   unresolvedServiceTierTurnId?: string | null,
   cacheCreation1hTokens?: number,
+  modelCalls?: number,
 ];
 
 interface SerializedFile {
@@ -77,6 +79,7 @@ interface SerializedFile {
   readonly t: readonly SerializedRecord[];
   readonly mr: number;
   readonly mt?: readonly number[];
+  readonly fi?: string;
   readonly o: number;
   readonly gl: number;
   readonly gh: number;
@@ -129,11 +132,17 @@ function serializeFile(entry: CachedFile, tables: InternTables): SerializedFile 
     record.rateModel === undefined
       ? null
       : intern(tables.models, tables.modelIndex, record.rateModel),
-    ...(record.cacheCreation1hTokens !== undefined
-      ? ([record.unresolvedServiceTierTurnId ?? null, record.cacheCreation1hTokens] as const)
-      : record.unresolvedServiceTierTurnId !== undefined
-        ? ([record.unresolvedServiceTierTurnId] as const)
-        : ([] as const)),
+    ...(record.modelCalls !== undefined && record.modelCalls > 1
+      ? ([
+          record.unresolvedServiceTierTurnId ?? null,
+          record.cacheCreation1hTokens ?? 0,
+          record.modelCalls,
+        ] as const)
+      : record.cacheCreation1hTokens !== undefined
+        ? ([record.unresolvedServiceTierTurnId ?? null, record.cacheCreation1hTokens] as const)
+        : record.unresolvedServiceTierTurnId !== undefined
+          ? ([record.unresolvedServiceTierTurnId] as const)
+          : ([] as const)),
   ];
   return {
     s: entry.size,
@@ -143,6 +152,7 @@ function serializeFile(entry: CachedFile, tables: InternTables): SerializedFile 
     t: entry.tailRecords.map(serializeRecord),
     mr: entry.malformedRecords.length,
     ...(entry.malformedRecords.length === 0 ? {} : { mt: entry.malformedRecords }),
+    ...(entry.position.fileId === undefined ? {} : { fi: entry.position.fileId }),
     o: entry.position.resumeOffset,
     gl: entry.position.guardLength,
     gh: entry.position.guardHash,
@@ -229,6 +239,7 @@ export function decodeScanCache(
         rateModelIndex,
         unresolvedServiceTierTurnId,
         cacheCreation1h = 0,
+        modelCalls = 1,
       ] = row as SerializedRecord;
       const speed = typeof speedIndex === "number" ? SPEEDS[speedIndex] : undefined;
 
@@ -240,6 +251,9 @@ export function decodeScanCache(
         model === undefined ||
         (unresolvedServiceTierTurnId != null && typeof unresolvedServiceTierTurnId !== "string") ||
         !Number.isFinite(cacheCreation1h) ||
+        typeof modelCalls !== "number" ||
+        !Number.isFinite(modelCalls) ||
+        modelCalls < 0 ||
         (rateModelIndex != null && rateModel === undefined) ||
         !Number.isFinite(uncached) ||
         !Number.isFinite(cached) ||
@@ -256,6 +270,7 @@ export function decodeScanCache(
       if (provider === "claude" && model === CLAUDE_SYNTHETIC_MODEL) continue;
       if (provider === "pi" && model.startsWith(`${PI_FAUX_PROVIDER}/`)) continue;
 
+      const calls = Math.trunc(modelCalls);
       records.push({
         provider,
         timestampMs,
@@ -272,6 +287,7 @@ export function decodeScanCache(
         ...(cacheCreation1h > 0 ? { cacheCreation1hTokens: cacheCreation1h } : {}),
         reportedCostUsd: typeof reportedCostUsd === "number" ? reportedCostUsd : null,
         speed,
+        ...(calls > 1 ? { modelCalls: calls } : {}),
         ...(version >= 7 && unresolvedServiceTierTurnId != null
           ? { unresolvedServiceTierTurnId }
           : {}),
@@ -328,14 +344,14 @@ export function decodeScanCache(
     ) {
       continue;
     }
-    // Keep history for deleted rollouts, but re-parse incompatible reducer state: v13 Claude 1-hour
-    // writes, v14 Codex ledgers, v15 rewound Codex counters, v17 time-keyed Grok turns. Flags:
-    // `grokTurnFallback` all-zero Grok model counts, `grokCostOnce` negative Grok model costs,
-    // `piCacheWrite1h` Pi and OMP writes.
+    // Keep history for deleted rollouts, but re-parse incompatible reducer state: v13 Claude 1h writes,
+    // v14 Codex ledgers, v15 rewound Codex counters (clean v14 stays served), v17 time-keyed Grok turns,
+    // v18 Grok modelCalls, `grokTurnFallback` all-zero Grok model counts, `grokCostOnce` negative Grok
+    // model costs, `piCacheWrite1h` Pi and OMP writes.
     const legacy =
       (entry.p === "claude" && version < 13) ||
       (entry.p === "grok" &&
-        (version < 17 || root.grokTurnFallback !== true || root.grokCostOnce !== true)) ||
+        (version < 18 || root.grokTurnFallback !== true || root.grokCostOnce !== true)) ||
       ((entry.p === "pi" || entry.p === "omp") && root.piCacheWrite1h !== true) ||
       (format.state !== undefined &&
         (version < 6 ||
@@ -362,6 +378,7 @@ export function decodeScanCache(
       malformedRecords: malformedRecords ?? [],
       position: resumable
         ? {
+            ...(typeof entry.fi === "string" ? { fileId: entry.fi } : {}),
             resumeOffset: entry.o,
             guardLength: entry.gl,
             guardHash: entry.gh,

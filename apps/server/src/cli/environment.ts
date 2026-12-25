@@ -320,6 +320,7 @@ const environmentUnlinkCommand = Command.make("unlink", {
     Argument.withDescription(
       `The linked environment's id, from \`${APP_CLI_COMMAND} environment list\`.`,
     ),
+    Argument.withSchema(Schema.String.pipe(Schema.decodeTo(Schema.toType(EnvironmentId)))),
   ),
 }).pipe(
   Command.withDescription(
@@ -328,9 +329,7 @@ const environmentUnlinkCommand = Command.make("unlink", {
   Command.withHandler((flags) =>
     runWithPeerLinks(flags, (links, change) =>
       Effect.gen(function* () {
-        const { removed, endedThere } = yield* links
-          .unlink(EnvironmentId.make(flags.environmentId))
-          .pipe(change);
+        const { removed, endedThere } = yield* links.unlink(flags.environmentId).pipe(change);
         yield* Console.log(
           !removed
             ? `No linked environment ${flags.environmentId}.\n`

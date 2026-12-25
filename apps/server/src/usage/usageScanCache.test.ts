@@ -99,11 +99,16 @@ describe("scan cache round trip", () => {
       mtimeMs: 300,
       provider: "grok",
       records: [
-        record({ provider: "grok", model: "grok-4.5-build", dedupeKey: "s:p:grok-4.5-build" }),
+        record({
+          provider: "grok",
+          model: "grok-4.5-build",
+          modelCalls: 8,
+          dedupeKey: "s:p:grok-4.5-build",
+        }),
         record({ provider: "grok", model: "<synthetic>", dedupeKey: "s:p:<synthetic>" }),
       ],
       tailRecords: [record({ provider: "grok", model: "<synthetic>", dedupeKey: null })],
-      position: position({ resumeOffset: 30, guardLength: 30, guardHash: 123 }),
+      position: position({ fileId: "2049:131", resumeOffset: 30, guardLength: 30, guardHash: 123 }),
     });
     const state = initialCodexScanState();
     for (const line of [
@@ -362,10 +367,12 @@ describe("scan cache round trip", () => {
   });
 
   it.each([
-    [16, "s:p:grok-4.5", { grokTurnFallback: undefined }],
-    [16, "s:p:1786000000000:grok-4.5", { grokTurnFallback: undefined }],
-    [17, "s:p:1786000000000:grok-4.5", { grokTurnFallback: undefined }],
-    [17, "s:p:1786000000000:grok-4.5", { grokCostOnce: undefined }],
+    [16, "s:p:grok-4.5", {}],
+    [16, "s:p:1786000000000:grok-4.5", {}],
+    // v17 with both markers still lacks modelCalls; v18 re-parses only without a marker.
+    [17, "s:p:1786000000000:grok-4.5", {}],
+    [18, "s:p:1786000000000:grok-4.5", { grokTurnFallback: undefined }],
+    [18, "s:p:1786000000000:grok-4.5", { grokCostOnce: undefined }],
   ])("re-parses v%i Grok transcripts with key %s and %o", (version, dedupeKey, missing) => {
     const original = cacheWith([
       ["/grok/updates.jsonl", 100, [record({ provider: "grok", model: "grok-4.5", dedupeKey })]],
@@ -384,7 +391,7 @@ describe("scan cache round trip", () => {
         record({ provider: "grok", model: "grok-4.5", dedupeKey: "s:p:1786000000000:grok-4.5" }),
       ],
     });
-    if (version === 17) expect(decodeScanCache(encoded, TEST_FORMAT_MAP)).toEqual(original);
+    if (version === 18) expect(decodeScanCache(encoded, TEST_FORMAT_MAP)).toEqual(original);
   });
 
   it("rewrites only changed entries and still restores the whole cache", () => {
