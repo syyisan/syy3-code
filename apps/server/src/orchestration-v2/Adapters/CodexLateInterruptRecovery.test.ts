@@ -16,6 +16,7 @@ import { TestClock } from "effect/testing";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 
 import * as ServerSettings from "../../serverSettings.ts";
 import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
@@ -50,7 +51,7 @@ const openCodexHarness = Effect.fn("CodexAdapterV2.test.openCodexHarness")(funct
   readonly client: FakeCodexClientOptions;
 }) {
   const fake = yield* makeFakeCodexClient(options.client);
-  const continuationRequests: Array<ProviderAdapter.ProviderAdapterContinuationRequest> = [];
+  const continuationRequests: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
   const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
     instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
     settings: DEFAULT_CODEX_SETTINGS,
