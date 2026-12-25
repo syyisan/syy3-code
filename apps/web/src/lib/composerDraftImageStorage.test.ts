@@ -155,6 +155,36 @@ describe("composer draft image storage", () => {
     expect(entries[key!]).toBe(picture("a"));
   });
 
+  it("does not write text naming a new picture that storage has no room for", () => {
+    const { storage, entries } = makeStorage();
+    const tab = openTab(storage);
+    tab.save(picture("a"));
+    const before = { ...entries };
+    const { setItem } = storage;
+    const written: string[] = [];
+    storage.setItem = (key, value) => {
+      if (key !== NAME) throw new Error("full");
+      written.push(value);
+      setItem(key, value);
+    };
+    expect(() => tab.save(picture("a"), picture("b"))).toThrow("full");
+    expect(() => tab.save(picture("b"), picture("c"))).toThrow("full");
+    expect(written).toEqual([]);
+    expect(entries[NAME]).toBe(before[NAME]);
+  });
+
+  it("saves a picture again when another tab dropped it since the drafts were read", () => {
+    const { storage } = makeStorage();
+    openTab(storage).save(picture("a"));
+    const tab = openTab(storage);
+    const other = openTab(storage);
+    tab.load();
+    other.load();
+    other.save();
+    tab.save(picture("a"), picture("b"));
+    expect(openTab(storage).load()).toEqual([picture("a"), picture("b")]);
+  });
+
   it("writes nothing when storage already holds the same drafts", () => {
     const { storage } = makeStorage();
     const tab = openTab(storage);

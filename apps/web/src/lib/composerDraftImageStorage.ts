@@ -122,7 +122,12 @@ export function createComposerDraftImageStorage(storage: StateStorage) {
       const stored = storage.getItem(name);
       const previousText = typeof stored === "string" ? stored : null;
       const added = [...images].flatMap(([key, dataUrl]) =>
-        saved.has(key) && !lost.has(key) ? [] : [[key, null, dataUrl] as const],
+        saved.has(key) &&
+        !lost.has(key) &&
+        // Another tab can have dropped the picture since these drafts were read.
+        (previousText?.includes(key) || storage.getItem(key) !== null)
+          ? []
+          : [[key, null, dataUrl] as const],
       );
       const removed = [...saved].flatMap(([key, dataUrl]) =>
         images.has(key) ? [] : [[key, dataUrl, null] as const],
@@ -130,13 +135,23 @@ export function createComposerDraftImageStorage(storage: StateStorage) {
       const textChange = [name, previousText, text] as const;
       const changed = added.length > 0 || previousText !== text;
       if (changed) {
-        try {
+        const attempts = [
           // A crash or another tab's read in between must never find text naming a missing picture.
-          apply([...added, textChange]);
-        } catch (cause) {
-          if (added.length === 0 && removed.length === 0) throw cause;
-          // Moving pictures out of an old, nearly full value only fits when what shrinks goes first.
-          apply([...removed, textChange, ...added]);
+          [...added, textChange],
+          // Without room for both, what is no longer needed goes first.
+          ...(removed.length > 0 ? [[...removed, ...added, textChange]] : []),
+          // Moving pictures out of an old, nearly full value only fits once that value has shrunk.
+          ...(added.length > 0 && previousText !== null && text.length < previousText.length
+            ? [[...removed, textChange, ...added]]
+            : []),
+        ];
+        for (const [index, changes] of attempts.entries()) {
+          try {
+            apply(changes);
+            break;
+          } catch (cause) {
+            if (index === attempts.length - 1) throw cause;
+          }
         }
       }
       saved = images;
