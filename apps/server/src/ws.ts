@@ -140,6 +140,7 @@ import {
   isThreadTranscriptTooLargeError,
   readThreadHistoryPage,
   readThreadTranscript,
+  streamThreadTranscript,
 } from "./orchestration-v2/threadReads.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
@@ -2393,18 +2394,21 @@ export const layerWsRpc = (
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.getThreadTranscript]: (input) =>
-          Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-            Effect.andThen(
-              readThreadTranscript(threadManagement, environmentIdentity, input.threadId),
-            ),
-            Effect.mapError(
-              (cause) =>
-                new OrchestrationV2GetThreadTranscriptError({
-                  threadId: input.threadId,
-                  message: "Failed to load the thread transcript",
-                  reason: isThreadTranscriptTooLargeError(cause) ? "too-large" : "failed",
-                  cause,
-                }),
+          Stream.unwrap(
+            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+              Effect.andThen(
+                readThreadTranscript(threadManagement, environmentIdentity, input.threadId),
+              ),
+              Effect.map(streamThreadTranscript),
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationV2GetThreadTranscriptError({
+                    threadId: input.threadId,
+                    message: "Failed to load the thread transcript",
+                    reason: isThreadTranscriptTooLargeError(cause) ? "too-large" : "failed",
+                    cause,
+                  }),
+              ),
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.getTurnDiff]: (input) =>

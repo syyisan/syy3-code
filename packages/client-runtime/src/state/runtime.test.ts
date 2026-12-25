@@ -1902,7 +1902,7 @@ describe("environment query lifecycle", () => {
     { server: "older", config: {}, expected: "EncryptedConnectionHttpReadError" },
   ])("an encrypted connection to a $server server reads a transcript: $expected", (input) =>
     Effect.gen(function* () {
-      const transcript = { threadId: ThreadId.make("source"), title: "Source", items: [] };
+      const source = { threadId: ThreadId.make("source"), title: "Source" };
       const harness = yield* makeEnvironmentQueryHarness(Effect.void, {
         prepared: {
           environmentId: QUERY_ENVIRONMENT.environmentId,
@@ -1916,7 +1916,8 @@ describe("environment query lifecycle", () => {
         rpcSession: {
           initialConfig: Effect.succeed(input.config),
           client: {
-            [ORCHESTRATION_V2_WS_METHODS.getThreadTranscript]: () => Effect.succeed(transcript),
+            [ORCHESTRATION_V2_WS_METHODS.getThreadTranscript]: () =>
+              Stream.make({ ...source, items: ["a", "b"] }, { ...source, items: ["c"] }),
           },
         } as unknown as RpcSession.RpcSession,
       });
@@ -1928,10 +1929,11 @@ describe("environment query lifecycle", () => {
         AtomRegistry.make(),
         {
           environmentId: QUERY_ENVIRONMENT.environmentId,
-          input: { threadId: transcript.threadId },
+          input: { threadId: source.threadId },
         },
       );
-      if (input.expected === "transcript") expect(yield* read).toEqual(transcript);
+      if (input.expected === "transcript")
+        expect(yield* read).toEqual({ ...source, items: ["a", "b", "c"] });
       else expect(yield* Effect.flip(read)).toMatchObject({ _tag: input.expected });
     }),
   );

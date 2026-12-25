@@ -4800,7 +4800,9 @@ it.effect.each([
       deferWork: true,
       compactIds: true,
     });
-    const readTranscript = client[ORCHESTRATION_V2_WS_METHODS.getThreadTranscript]({ threadId });
+    const readTranscript = client[ORCHESTRATION_V2_WS_METHODS.getThreadTranscript]({
+      threadId,
+    }).pipe(Stream.runCollect);
     if (!testCase.allowed) {
       assert.equal((yield* Effect.flip(readPage))._tag, "EnvironmentAuthorizationError");
       assert.equal((yield* Effect.flip(readTranscript))._tag, "EnvironmentAuthorizationError");
@@ -4808,7 +4810,7 @@ it.effect.each([
       return;
     }
     assert.deepInclude(yield* readPage, page);
-    assert.deepEqual(yield* readTranscript, transcript);
+    assert.deepEqual(yield* readTranscript, [transcript]);
     yield* client[ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPage]({
       threadId,
       cursor,
