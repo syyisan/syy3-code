@@ -11,16 +11,16 @@ import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { render } from "../../../test/render";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { act, render } from "../../../test/render";
 import type { NewProjectScriptInput } from "../projectScriptEditor";
 
 const commands = vi.hoisted(() => ({
+  getSettings: vi.fn(),
   updateSettings: vi.fn(),
   upsertKeybinding: vi.fn(),
   removeKeybinding: vi.fn(),
 }));
-const atoms = vi.hoisted(() => ({ settings: undefined as unknown, config: undefined as unknown }));
+const atoms = vi.hoisted(() => ({ config: undefined as unknown }));
 
 vi.mock(import("../../state/session"), async (original) => ({
   ...(await original()),
@@ -36,8 +36,8 @@ vi.mock(import("../../state/server"), async (original) => {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
-      settingsValueAtom: () => atoms.settings,
       configValueAtom: () => atoms.config,
+      getSettings: "getSettings",
       updateSettings: "updateSettings",
       upsertKeybinding: "upsertKeybinding",
       removeKeybinding: "removeKeybinding",
@@ -49,11 +49,11 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
   useAtomCommand: ((command: keyof typeof commands) => commands[command]) as never,
 }));
 
+import { useProjectScriptSettings } from "../settings/useProjectScriptSettings";
 import { useProjectScriptEditing } from "./useProjectScriptEditing";
 
 const projectId = ProjectId.make("project");
 const project = { id: projectId, workspaceRoot: "/work", scripts: [] as readonly ProjectScript[] };
-const streamed = Atom.make<ServerSettings>(DEFAULT_SERVER_SETTINGS).pipe(Atom.keepAlive);
 
 let server: ServerSettings;
 
@@ -63,9 +63,19 @@ function Probe({ onResult }: { onResult: (editing: Editing) => void }) {
   const editing = useProjectScriptEditing({
     environmentId: EnvironmentId.make("remote"),
     project: project as never,
-    settings: DEFAULT_SERVER_SETTINGS as never,
   });
   onResult(editing);
+  return null;
+}
+
+type Settings = ReturnType<typeof useProjectScriptSettings>;
+
+function SettingsProbe({ onResult }: { onResult: (settings: Settings) => void }) {
+  onResult(
+    useProjectScriptSettings([
+      { environmentId: EnvironmentId.make("remote"), keybindings: [], project },
+    ]),
+  );
   return null;
 }
 
@@ -86,12 +96,11 @@ const savedNames = () =>
 async function setup() {
   vi.clearAllMocks();
   server = DEFAULT_SERVER_SETTINGS;
-  atoms.settings = streamed;
   atoms.config = Atom.make({
     keybindings: [],
     environment: { capabilities: { projectSettingsOverrides: true } },
   });
-  appAtomRegistry.set(streamed, DEFAULT_SERVER_SETTINGS);
+  commands.getSettings.mockImplementation(async () => AsyncResult.success(server));
   commands.updateSettings.mockImplementation(
     async ({ input }: { input: { patch: ServerSettingsPatch } }) =>
       AsyncResult.success((server = applyServerSettingsPatch(server, input.patch))),
@@ -115,32 +124,44 @@ describe("useProjectScriptEditing", () => {
     expect(savedNames()).toEqual(["Build", "Lint"]);
   });
 
-  it("keeps a saved action while the config stream still shows the save before it", async () => {
-    await using hook = await setup();
-    const { editing } = hook;
-    await editing.saveProjectScript(action("Build"));
-    const afterBuild = structuredClone(server);
-    await editing.saveProjectScript(action("Lint"));
-
-    appAtomRegistry.set(streamed, afterBuild);
-    await editing.saveProjectScript(action("Test"));
-
-    expect(savedNames()).toEqual(["Build", "Lint", "Test"]);
-  });
-
-  it("starts from another client's change once the stream shows it", async () => {
+  it("starts each save from the server's settings, including another client's change", async () => {
     await using hook = await setup();
     const { editing } = hook;
     await editing.saveProjectScript(action("Build"));
     await editing.saveProjectScript(action("Lint"));
+    expect(savedNames()).toEqual(["Build", "Lint"]);
 
     server = applyServerSettingsPatch(server, {
       projectSettingsOverrides: { [projectId]: { defaultProjectScripts: [] } },
     });
-    appAtomRegistry.set(streamed, structuredClone(server));
     await editing.saveProjectScript(action("Test"));
 
     expect(savedNames()).toEqual(["Test"]);
+  });
+
+  it("writes nothing when the server's settings cannot be read", async () => {
+    await using hook = await setup();
+    commands.getSettings.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Settings read failed"))),
+    );
+
+    expect((await hook.editing.saveProjectScript(action("Build")))._tag).toBe("Failure");
+    expect(commands.updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("keeps both actions when a Settings save overlaps one from the thread", async () => {
+    await using hook = await setup();
+    let settings: Settings | undefined;
+    await using _screen = await render(<SettingsProbe onResult={(next) => (settings = next)} />);
+
+    await act(async () => {
+      await Promise.all([
+        hook.editing.saveProjectScript(action("Build")),
+        settings!.submit(null, action("Lint")),
+      ]);
+    });
+
+    expect(savedNames()).toEqual(["Build", "Lint"]);
   });
 
   it("saves the next action after one fails", async () => {

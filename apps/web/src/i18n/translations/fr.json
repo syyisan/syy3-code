@@ -10848,7 +10848,7 @@
   "5aedadfc9fef7d3b": "Connectez les checkouts sélectionnés, ou mettez à jour leurs environnements, pour réinitialiser ce remplacement.",
   "7d0ff8d36a670261": "Connectez les environnements pour réinitialiser ces remplacements.",
   "1342d06aad0cd8a6": "Ce paramètre n'existe plus dans la version de {appName} de cet environnement.",
-  "0c0b4f6732fa1d1c": "This environment does not support this setting. Update {appName} on it.",
+  "0c0b4f6732fa1d1c": "Cet environnement ne prend pas en charge ce paramètre. Mettez-y à jour {appName}.",
   "af3bf76ebab013ff": "Secret enregistré, saisissez une nouvelle valeur pour le remplacer",
   "6d5cbb6a55929e77": "Non défini",
   "6855de06fd5c0e7f": "Saisissez un nom.",

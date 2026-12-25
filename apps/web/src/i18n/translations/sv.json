@@ -10857,7 +10857,7 @@
   "5aedadfc9fef7d3b": "Anslut de valda utcheckningarna, eller uppdatera deras miljöer, för att återställa åsidosättningen.",
   "7d0ff8d36a670261": "Anslut miljöerna för att återställa åsidosättningarna.",
   "1342d06aad0cd8a6": "Den här inställningen finns inte längre i den {appName}-version som den här miljön kör.",
-  "0c0b4f6732fa1d1c": "This environment does not support this setting. Update {appName} on it.",
+  "0c0b4f6732fa1d1c": "Den här miljön stöder inte den här inställningen. Uppdatera {appName} i den.",
   "af3bf76ebab013ff": "Sparad hemlighet, ange ett nytt värde för att ersätta den",
   "6d5cbb6a55929e77": "Inte angiven",
   "6855de06fd5c0e7f": "Ange ett namn.",

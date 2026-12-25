@@ -2312,11 +2312,7 @@ export default function ChatView(props: ChatViewProps) {
     saveProjectScript: saveProjectScriptStable,
     updateProjectScript: updateProjectScriptStable,
     deleteProjectScript: deleteProjectScriptStable,
-  } = useProjectScriptEditing({
-    environmentId,
-    project: activeProject,
-    settings,
-  });
+  } = useProjectScriptEditing({ environmentId, project: activeProject });
   const canOperatePreview = useEnvironmentScope(
     activeThreadRef?.environmentId ?? null,
     AuthPreviewOperateScope,

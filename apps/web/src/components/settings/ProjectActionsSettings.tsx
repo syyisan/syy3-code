@@ -70,7 +70,6 @@ export function ProjectActionsSettings() {
       return [
         {
           environmentId: candidate.environmentId,
-          settings: environment.serverConfig.settings,
           keybindings: environment.serverConfig.keybindings,
           ...(member ? { project: member } : {}),
         },

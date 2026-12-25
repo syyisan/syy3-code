@@ -9,7 +9,6 @@ import type {
   ServerSettings,
 } from "@t3tools/contracts";
 import { AuthSettingsWriteScope, EnvironmentAuthorizationError } from "@t3tools/contracts";
-import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import {
   isAtomCommandInterrupted,
   mapAtomCommandResult,
@@ -19,9 +18,7 @@ import {
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import * as Cause from "effect/Cause";
-import * as Equal from "effect/Equal";
 import { AsyncResult } from "effect/reactivity";
-import { useRef } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   decodeProjectScriptKeybindingRule,
@@ -37,6 +34,7 @@ import {
 } from "../../projectScripts";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { serverEnvironment } from "../../state/server";
+import { type LatestSettings, useProjectScriptChange } from "../../state/projectScriptChanges";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useProjects } from "../../state/entities";
@@ -47,42 +45,10 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 export function useProjectScriptEditing(input: {
   readonly environmentId: EnvironmentId;
   readonly project: EnvironmentProject | null;
-  readonly settings: UnifiedSettings;
 }) {
   const { environmentId, project } = input;
   const allProjects = useProjects();
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
-  const acknowledged = useRef<{
-    environmentId: EnvironmentId;
-    streamed: ServerSettings | null;
-    saves: readonly { readonly projectId: ProjectId; readonly settings: ServerSettings }[];
-  } | null>(null);
-  // Each change starts from the last one's saved list, so quick imports do not overwrite each other.
-  const enqueue = <A>(run: () => Promise<A>): Promise<A> => {
-    const next = queue.current.then(run);
-    queue.current = next.catch(() => undefined);
-    return next;
-  };
-  // The config stream reports each save separately and can lag its RPC reply, so it may still show
-  // an earlier save. Returns the saves it has not reached; none once it shows anything else.
-  const unstreamedSaves = (streamed: ServerSettings | null) => {
-    const held = acknowledged.current;
-    if (held?.environmentId !== environmentId) return [];
-    if (held.streamed === streamed) return held.saves;
-    const reached = held.saves.findLastIndex(({ projectId, settings }) =>
-      Equal.equals(
-        streamed?.projectSettingsOverrides[projectId],
-        settings.projectSettingsOverrides[projectId],
-      ),
-    );
-    return reached === -1 ? [] : held.saves.slice(reached + 1);
-  };
-  const latestSettings = () => {
-    const streamed = appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId));
-    const saves = unstreamedSaves(streamed);
-    acknowledged.current = { environmentId, streamed, saves };
-    return saves.at(-1)?.settings ?? streamed ?? input.settings;
-  };
+  const changeScripts = useProjectScriptChange();
   const updateProjectScriptSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
   });
@@ -151,17 +117,6 @@ export function useProjectScriptEditing(input: {
               },
       },
     });
-    if (settingsResult._tag === "Success") {
-      const streamed = appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId));
-      acknowledged.current = {
-        environmentId,
-        streamed,
-        saves: [
-          ...unstreamedSaves(streamed),
-          { projectId: input.projectId, settings: settingsResult.value },
-        ],
-      };
-    }
     const updateResult = mapAtomCommandResult(settingsResult, () => undefined);
     if (updateResult._tag === "Failure") {
       return updateResult;
@@ -239,13 +194,14 @@ export function useProjectScriptEditing(input: {
       : updateResult;
   };
   const saveProjectScript = async (
+    latest: LatestSettings,
     input: NewProjectScriptInput,
     onActionCreated?: (scriptId: string) => void,
   ): Promise<AtomCommandResult<void, unknown>> => {
     if (!project) {
       return AsyncResult.success(undefined);
     }
-    const settings = latestSettings();
+    const settings = latest(environmentId);
     const scripts = resolveProjectScripts(settings, project);
     const nextId = nextProjectScriptId(input.name, [
       ...scripts.map((script) => script.id),
@@ -273,6 +229,7 @@ export function useProjectScriptEditing(input: {
     });
   };
   const updateProjectScript = async (
+    latest: LatestSettings,
     scriptId: string,
     input: NewProjectScriptInput,
     retryingCreation = false,
@@ -280,7 +237,7 @@ export function useProjectScriptEditing(input: {
     if (!project) {
       return AsyncResult.success(undefined);
     }
-    const settings = latestSettings();
+    const settings = latest(environmentId);
     const scripts = resolveProjectScripts(settings, project);
     const hasScript = scripts.some((script) => script.id === scriptId);
     if (!hasScript && !retryingCreation) {
@@ -310,20 +267,20 @@ export function useProjectScriptEditing(input: {
     if (!project) {
       return AsyncResult.success(undefined);
     }
-    const settings = latestSettings();
-    const scripts = resolveProjectScripts(settings, project);
-    const nextScripts = scripts.filter((script) => script.id !== scriptId);
-
-    const deletedName = scripts.find((s) => s.id === scriptId)?.name;
-
-    const result = await persistProjectScripts({
-      settings,
-      projectId: project.id,
-      projectCwd: project.workspaceRoot,
-      previousScripts: scripts,
-      nextScripts,
-      keybinding: null,
-      keybindingCommand: commandForProjectScript(scriptId),
+    let deletedName: string | undefined;
+    const result = await changeScripts([environmentId], (latest) => {
+      const settings = latest(environmentId);
+      const scripts = resolveProjectScripts(settings, project);
+      deletedName = scripts.find((s) => s.id === scriptId)?.name;
+      return persistProjectScripts({
+        settings,
+        projectId: project.id,
+        projectCwd: project.workspaceRoot,
+        previousScripts: scripts,
+        nextScripts: scripts.filter((script) => script.id !== scriptId),
+        keybinding: null,
+        keybindingCommand: commandForProjectScript(scriptId),
+      });
     });
     if (result._tag === "Success") {
       toastManager.add({
@@ -348,14 +305,18 @@ export function useProjectScriptEditing(input: {
     return result;
   };
   return {
-    saveProjectScript: useStableCallback((...args: Parameters<typeof saveProjectScript>) =>
-      enqueue(() => saveProjectScript(...args)),
+    saveProjectScript: useStableCallback(
+      (input: NewProjectScriptInput, onActionCreated?: (scriptId: string) => void) =>
+        changeScripts([environmentId], (latest) =>
+          saveProjectScript(latest, input, onActionCreated),
+        ),
     ),
-    updateProjectScript: useStableCallback((...args: Parameters<typeof updateProjectScript>) =>
-      enqueue(() => updateProjectScript(...args)),
+    updateProjectScript: useStableCallback(
+      (scriptId: string, input: NewProjectScriptInput, retryingCreation?: boolean) =>
+        changeScripts([environmentId], (latest) =>
+          updateProjectScript(latest, scriptId, input, retryingCreation),
+        ),
     ),
-    deleteProjectScript: useStableCallback((...args: Parameters<typeof deleteProjectScript>) =>
-      enqueue(() => deleteProjectScript(...args)),
-    ),
+    deleteProjectScript: useStableCallback(deleteProjectScript),
   };
 }

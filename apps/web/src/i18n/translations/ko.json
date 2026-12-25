@@ -10819,7 +10819,7 @@
   "5aedadfc9fef7d3b": "이 재정의를 재설정하려면 선택한 체크아웃을 연결하거나 해당 환경을 업데이트하세요.",
   "7d0ff8d36a670261": "이 재정의를 재설정하려면 환경을 연결하세요.",
   "1342d06aad0cd8a6": "이 설정은 이 환경에서 실행 중인 {appName} 버전에 더 이상 없습니다.",
-  "0c0b4f6732fa1d1c": "This environment does not support this setting. Update {appName} on it.",
+  "0c0b4f6732fa1d1c": "이 환경은 이 설정을 지원하지 않습니다. 해당 환경의 {appName}을(를) 업데이트하세요.",
   "af3bf76ebab013ff": "저장된 시크릿입니다. 바꾸려면 새 값을 입력하세요",
   "6d5cbb6a55929e77": "설정되지 않음",
   "6855de06fd5c0e7f": "이름을 입력하세요.",
