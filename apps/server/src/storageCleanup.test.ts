@@ -5393,6 +5393,8 @@ describe("storage cleanup reports and local file policies", () => {
         yield* fs.copy(adminDir, forged);
         yield* fs.writeFileString(`${forged}/commondir`, commonDir);
         yield* fs.writeFileString(`${forged}/t3-removing`, aside);
+        // Git hides this file on Windows, which refuses to overwrite a hidden one.
+        yield* fs.remove(`${worktree}/.git`);
         yield* fs.writeFileString(`${worktree}/.git`, `gitdir: ${forged}\n`);
         yield* fs.makeDirectory(aside);
         yield* fs.rename(`${worktree}/tracked.txt`, `${aside}/tracked.txt`);

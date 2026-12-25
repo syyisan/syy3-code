@@ -1972,7 +1972,8 @@ process.disconnect();
       const path = yield* Path.Path;
       const plan = yield* service.install();
       const program = BootService.bootServiceProgramOf(yield* fs.readFileString(plan.unitPath));
-      const running = yield* fs.open(program ?? "", { flag: "r" });
+      // Only launchd uses the copy, and Windows refuses to rename over a file that is open.
+      const running = windowsHost ? undefined : yield* fs.open(program ?? "", { flag: "r" });
 
       const newer = yield* makeService(undefined, "1.2.4");
       const newerEntry = path.join(plan.baseDir, "runtime", "versions", "1.2.4", "t3");
@@ -1983,11 +1984,13 @@ process.disconnect();
         program,
       );
       expect(yield* fs.readFileString(program ?? "")).toBe("#!/bin/sh\n# 1.2.4\n");
-      expect((yield* fs.stat(program ?? "")).mode & 0o111).toBe(0o111);
-      // A running launcher keeps its own copy instead of being written into.
-      const buffer = new Uint8Array(64);
-      const read = yield* running.read(buffer);
-      expect(new TextDecoder().decode(buffer.subarray(0, Number(read)))).toBe("#!/bin/sh\n");
+      if (running !== undefined) {
+        expect((yield* fs.stat(program ?? "")).mode & 0o111).toBe(0o111);
+        // A running launcher keeps its own copy instead of being written into.
+        const buffer = new Uint8Array(64);
+        const read = yield* running.read(buffer);
+        expect(new TextDecoder().decode(buffer.subarray(0, Number(read)))).toBe("#!/bin/sh\n");
+      }
       expect((yield* newer.status).current).toBe(true);
     }),
   );

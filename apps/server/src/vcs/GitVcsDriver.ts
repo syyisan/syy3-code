@@ -1067,7 +1067,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       return yield* new VcsRepositoryDetectionError({
         operation: "GitVcsDriver.detectRepository",
         cwd,
-        detail: `Git's work tree for this repository is ${lines[1] ? `"${lines[1]}"` : "another folder"}, not this one. Correct or remove the core.worktree setting in the repository's Git config, then try again.`,
+        detail: `Git's work tree for this repository is ${lines[1] ? `"${path.normalize(lines[1])}"` : "another folder"}, not this one. Correct or remove the core.worktree setting in the repository's Git config, then try again.`,
       });
     }
     // A newline inside a path breaks the line framing; ask for each path on its own.

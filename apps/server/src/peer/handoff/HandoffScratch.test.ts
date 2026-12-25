@@ -18,6 +18,16 @@ import * as HandoffScratch from "./HandoffScratch.ts";
 const trusted = { fenced: false };
 const layer = VcsProcess.layer.pipe(Layer.provideMerge(NodeServices.layer));
 
+const windowsHost = HostProcess.Platform.defaultValue() === "win32";
+
+/** Everything below a folder, with the separators an archive has. */
+const listAll = Effect.fnUntraced(function* (folder: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const names = yield* fs.readDirectory(folder, { recursive: true });
+  return names.map((name) => name.replaceAll(path.sep, "/")).toSorted();
+});
+
 const makeRoot = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -92,7 +102,7 @@ describe("HandoffScratch", () => {
 
       const packed = yield* HandoffScratch.pack(scratch, folder, root);
       yield* HandoffScratch.unpack(packed.bundlePath, landing, trusted);
-      expect((yield* fs.readDirectory(landing, { recursive: true })).toSorted()).toEqual(
+      expect(yield* listAll(landing)).toEqual(
         [
           ".gitignore",
           "@日本語 メモ.md",
@@ -109,8 +119,8 @@ describe("HandoffScratch", () => {
         0,
       );
       const script = yield* fs.stat(path.join(landing, "run.sh"));
-      // A file only its owner could read is not opened to others.
-      expect(script.mode & 0o777).toBe(0o700);
+      // A file only its owner could read is not opened to others. Windows keeps no such mode.
+      if (!windowsHost) expect(script.mode & 0o777).toBe(0o700);
       expect(Option.getOrThrow(script.mtime).getTime()).toBe(1_700_000_000_000);
       // The source keeps everything.
       expect(yield* fs.readFileString(path.join(folder, ".env"))).toBe(".env");
@@ -212,6 +222,8 @@ describe("HandoffScratch", () => {
           failure: { message: expect.stringContaining("Windows") },
         });
         expect(refused.wrote).toEqual([]);
+        // A Windows disk cannot keep them, whatever system the code is told it runs on.
+        if (windowsHost) return;
         const kept = yield* unpackCrafted(archive).pipe(
           Effect.provideService(HostProcess.Platform, "linux"),
         );
@@ -410,11 +422,13 @@ describe("HandoffScratch", () => {
       yield* write("sub/.gitignore", "!public.key\nlocal\n");
       const left = [".ENV", ".Env.Local", "sub/.eNv", "Node_Modules/x.js"];
       const ignored = ["ab/secret.txt", "build/x", "own.key", "sub/local", "sub/deep/local/x"];
-      const kept = ["sub/build/x", "sub/public.key", ":(top)x".replaceAll(":", "_"), "*.txt"];
+      const kept = ["sub/build/x", "sub/public.key", ":(top)x".replaceAll(":", "_")];
+      // Git would read this name as a pattern. Windows has no such file.
+      if (!windowsHost) kept.push("*.txt");
       for (const name of [...left, ...ignored, ...kept]) yield* write(name);
       const packed = yield* HandoffScratch.pack(scratch, folder, root);
       yield* HandoffScratch.unpack(packed.bundlePath, landing, trusted);
-      const landed = yield* fs.readDirectory(landing, { recursive: true });
+      const landed = yield* listAll(landing);
       for (const name of [...left, ...ignored]) expect(landed).not.toContain(name);
       for (const name of kept) expect(landed).toContain(name);
       expect(yield* fs.exists(path.join(folder, ".git"))).toBe(false);

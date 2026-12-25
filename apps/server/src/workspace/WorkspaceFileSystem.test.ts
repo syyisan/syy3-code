@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - FileSystem cannot create a FIFO, and reads spy on native realpath.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodePath from "@effect/platform-node/NodePath";
@@ -1663,17 +1664,29 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       "lets nobody read the kept text who cannot read the file",
       () =>
         Effect.gen(function* () {
-          const { file, cwd, save, stopWrites } = yield* linkedFile();
+          const { path, file, cwd, save, stopWrites } = yield* linkedFile();
           const icacls = (...args: ReadonlyArray<string>) =>
             NodeChildProcess.execFileSync("icacls", args, { encoding: "utf8" });
           icacls(cwd, "/grant", "*S-1-1-0:(OI)(CI)(R)");
-          icacls(file, "/inheritance:d", "/remove", "*S-1-1-0");
+          // In one call, icacls leaves the entry that it turns from inherited into the file's own.
+          icacls(file, "/inheritance:d");
+          icacls(file, "/remove", "*S-1-1-0");
           stopWrites({ restores: false });
 
           const error = yield* Effect.flip(save("two\n"));
 
           const keptPath = "keptPath" in error ? String(error.keptPath) : "";
-          const list = (target: string) => icacls(target).replace(target, "");
+          // SDDL, since the listing indents by path length and names accounts in the system language.
+          const list = (target: string) => {
+            const saved = path.join(cwd, "rights.txt");
+            icacls(target, "/save", saved);
+            return NodeFS.readFileSync(saved, "utf16le").split(/\r?\n/)[1];
+          };
+          const everyone = /;;;WD\)/;
+          expect(list(cwd)).toMatch(everyone);
+          expect(list(file)).toMatch(/^D:P/);
+          expect(list(file)).not.toMatch(everyone);
+          expect(path.dirname(keptPath)).toBe(cwd);
           expect(list(keptPath)).toBe(list(file));
         }),
     );

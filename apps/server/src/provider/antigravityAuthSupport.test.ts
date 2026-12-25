@@ -831,7 +831,10 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
     }),
   );
 
-  it.effect.each(["linux", "win32"] as const)(
+  // Preparing runs this machine's Node.js, whose path on Windows holds a colon, and Linux separates
+  // browser commands by one.
+  const windowsHost = HostProcess.Platform.defaultValue() === "win32";
+  it.effect.each(windowsHost ? (["win32"] as const) : (["linux", "win32"] as const))(
     "copies the user's global MCP servers except the ones T3 configures on %s",
     (platform) =>
       Effect.gen(function* () {
@@ -898,7 +901,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
           prepareAntigravityProfile({
             profileDirectory,
             userHome,
-            platform: "linux",
+            platform: windowsHost ? "win32" : "linux",
             userMcpServersExcept,
           }),
         read: Effect.map(fs.readFileString(profileConfig), decodeJson),

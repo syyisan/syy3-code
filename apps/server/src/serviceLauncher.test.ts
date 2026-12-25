@@ -168,6 +168,8 @@ it("rejects contradictory service state", () => {
   );
 });
 
+const executableName = HostProcess.Platform.defaultValue() === "win32" ? "t3.exe" : "t3";
+
 const unitPlan = (root: string, version: string) => {
   // systemd rejects backslashes; forward slashes also address Windows fixture files.
   root = root.replaceAll("\\", "/");
@@ -186,8 +188,7 @@ const writeFakeRuntime = (
   childSource: string,
 ) =>
   Effect.gen(function* () {
-    const windows = (yield* HostProcess.Platform) === "win32";
-    const entryPath = path.join(versionDir, windows ? "t3.exe" : "t3");
+    const entryPath = path.join(versionDir, executableName);
     const scriptPath = path.join(versionDir, "runtime.js");
     yield* fs.makeDirectory(versionDir, { recursive: true });
     yield* fs.writeFileString(entryPath, "");
@@ -1605,12 +1606,15 @@ if (context.update?.status === "pending") {
       const { fs, root, unit, recover } = yield* commitUpdate(render);
       const expected = render({
         ...unitPlan(root, "1.1.0"),
-        program: [`${root}/runtime/launcher/t3`, "__service-launcher"],
+        program: [
+          unitPlan(root, "1.1.0").program[0]!.replace("versions/1.1.0", "launcher"),
+          "__service-launcher",
+        ],
       });
       assert.equal(yield* fs.readFileString(unit.path), expected);
       assert.equal(
-        yield* fs.readFileString(`${root}/runtime/launcher/t3`),
-        yield* fs.readFileString(`${root}/runtime/versions/1.1.0/t3`),
+        yield* fs.readFileString(`${root}/runtime/launcher/${executableName}`),
+        yield* fs.readFileString(`${root}/runtime/versions/1.1.0/${executableName}`),
       );
       assert.equal(
         yield* fs.readFileString(`${root}/runtime/launcher/.install-complete`),
@@ -1632,8 +1636,8 @@ if (context.update?.status === "pending") {
       const { fs, root, unit } = yield* commitUpdate(render);
       assert.equal(yield* fs.readFileString(unit.path), render(unitPlan(root, "1.0.0")));
       assert.equal(
-        yield* fs.readFileString(`${root}/runtime/launcher/t3`),
-        yield* fs.readFileString(`${root}/runtime/versions/1.1.0/t3`),
+        yield* fs.readFileString(`${root}/runtime/launcher/${executableName}`),
+        yield* fs.readFileString(`${root}/runtime/versions/1.1.0/${executableName}`),
       );
       assert.equal(
         yield* fs.readFileString(`${root}/runtime/launcher/.install-complete`),
