@@ -15101,9 +15101,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               }
               return;
             }
-            const preInitFailure =
-              status === "failed" && message.num_turns === 0 && !liveQuery.mayHaveSession;
-            if (preInitFailure) {
+            const endedBeforeInit =
+              status !== "completed" && message.num_turns === 0 && !liveQuery.mayHaveSession;
+            if (endedBeforeInit) {
               // The next turn starts a new process even if this one is slow to exit.
               liveQuery.stopping = true;
               yield* Ref.update(queryContext, (current) =>
@@ -15117,7 +15117,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               completedAt,
               result: message,
               ...(terminalFailure === null ? {} : { failure: terminalFailure }),
-              promptDropped: preInitFailure,
+              promptDropped: endedBeforeInit,
             });
           }
         });
@@ -16439,12 +16439,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   }),
                 );
             }
-            return existing;
+            // The process can exit or be replaced while the mode change waits.
+            if ((yield* Ref.get(queryContext)) === existing && !hasClaudeQueryEnded(existing)) {
+              return existing;
+            }
           }
 
           // Replacing this thread's process kills its background work, even with a new native identity.
           if (
             existing !== null &&
+            (yield* Ref.get(queryContext)) === existing &&
             (existing.nativeThreadId === nativeThreadId ||
               existing.lastTurn?.input.threadId === turnInput.threadId) &&
             !hasClaudeQueryEnded(existing) &&
@@ -17086,7 +17090,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const [querySession] = yield* Effect.all(
               [
                 openQuery(turnInput, nativeThreadId, queryPolicy),
-                promptUuid !== null && !needsSkillsBeforeMessage ? loadTurnSkills : Effect.void,
+                needsSkillsBeforeMessage ? Effect.void : loadTurnSkills,
               ],
               { concurrency: "unbounded" },
             );

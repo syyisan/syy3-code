@@ -6481,6 +6481,107 @@ it.effect(
     }),
 );
 
+it.effect.each([true, false])(
+  "a skill message parked before the turn was ready runs next once it is (behind another: %s)",
+  (behindAnother) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { started, steered, layer, startFirstTurn, send, read, events } = yield* goalHarness(
+          "own-turn-parked",
+          undefined,
+          ({ text }) => Effect.succeed(text.includes("$aso")),
+        );
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const threadId = yield* startFirstTurn;
+          const turn = (yield* orchestrator.getThreadProjection(threadId)).providerTurns[0]!;
+          if (behindAnother) yield* send("queued", "queued", "queue");
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [
+              {
+                id: EventId.make("turn-not-ready"),
+                type: "provider-turn.updated",
+                threadId,
+                occurredAt: yield* DateTime.now,
+                payload: { ...turn, status: "pending" },
+              },
+            ],
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("skill"),
+            threadId,
+            messageId: MessageId.make("message:skill"),
+            text: "list it using $aso",
+            attachments: [],
+            dispatchMode: { type: "steer_active", targetRunId: started[0]!.runId },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const parked = Effect.map(orchestrator.getThreadProjection(threadId), (projection) =>
+            projection.runs.find((run) => run.userMessageId === MessageId.make("message:skill")),
+          );
+          assert.equal((yield* parked)?.steerWhenReadyRunId, started[0]!.runId);
+
+          const moved = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "run.updated" &&
+                event.payload.userMessageId === MessageId.make("message:skill") &&
+                event.payload.steerWhenReadyRunId === undefined,
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* Queue.offer(events, { type: "provider_turn.updated", driver, providerTurn: turn });
+          yield* Fiber.join(moved);
+          yield* worker.drain();
+
+          assert.deepEqual(steered, []);
+          assert.isUndefined((yield* parked)?.steerWhenReadyRunId);
+          const rest = behindAnother ? ["queued"] : [];
+          assert.deepEqual((yield* read(threadId)).queue, ["list it using $aso", ...rest]);
+
+          const ended = yield* orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "run.updated" &&
+                event.payload.id === started[0]!.runId &&
+                event.payload.status === "completed",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* Queue.offer(events, {
+            type: "provider_turn.updated",
+            driver,
+            providerTurn: { ...turn, status: "completed", completedAt: yield* DateTime.now },
+          });
+          yield* Queue.offer(events, {
+            type: "turn.terminal",
+            driver,
+            providerThreadId: turn.providerThreadId,
+            providerTurnId: turn.id,
+            runOrdinal: started[0]!.runOrdinal,
+            status: "completed",
+            failure: null,
+            threadDisposition: "reusable",
+          });
+          yield* Fiber.join(ended);
+          yield* worker.drain();
+          yield* orchestrator.resumeQueuedRuns;
+          yield* worker.drain();
+          const settled = yield* read(threadId);
+          assert.deepEqual(settled.started, ["first", "list it using $aso"]);
+          assert.deepEqual(settled.queue, rest);
+        }).pipe(Effect.provide(layer));
+      }),
+    ),
+);
+
 it.effect("restarts the turn for a slash command sent as an explicit restart", () =>
   Effect.gen(function* () {
     const { started, steered, interrupted, layer, startFirstTurn } =

@@ -7219,6 +7219,59 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect("starts the turn on a new process when the old one exits while leaving plan mode", () =>
+    Effect.gen(function* () {
+      const queryExit = yield* makeQueryExitSignal;
+      const queues: Array<Queue.Queue<SDKMessage>> = [];
+      const harness = yield* makeWakeHarnessWithOptions({
+        close: Queue.shutdown,
+        freshQueueOnReopen: true,
+        setPermissionMode: () => Queue.shutdown(queues[0]!).pipe(Effect.andThen(queryExit.await)),
+      });
+      const now = yield* DateTime.now;
+      const start = (ordinal: number) =>
+        harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make(`attempt-plan-exit-${ordinal}`),
+            providerTurnOrdinal: ordinal,
+            text: `Turn ${ordinal}.`,
+            attachments: [],
+          }),
+        );
+      yield* start(1).pipe(queryExit.capture);
+      queues.push(harness.processQueues[0]!);
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "status",
+          status: null,
+          permissionMode: "plan",
+          uuid: "00000000-0000-4000-8000-000000000627",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* harness.offerAndWait(turnOneResult);
+      yield* Queue.take(harness.terminalReceipts);
+
+      yield* start(2);
+      assert.lengthOf(harness.permissionModeChanges, 1);
+      assert.lengthOf(harness.processQueues, 2);
+      assert.lengthOf(harness.offeredMessages, 2);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   // Claude Code holds a steer's `/skill` block until the turn ends
   it.effect("declines a steer that names an installed skill so it runs as the next turn", () =>
     Effect.gen(function* () {
@@ -7277,6 +7330,21 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
       yield* steer("plain-steer", "also check $HOME/cache and $unknown-skill");
       assert.equal(harness.offeredMessages[1]?.priority, "next");
+
+      // A turn that only reports finished background work declines the same steers.
+      yield* harness.offerAndWait(wakeTaskStarted);
+      yield* harness.offerAndWait(turnOneResult);
+      yield* Queue.take(harness.terminalReceipts);
+      assert.isFalse(yield* needsOwnTurn("then fix it with $full-send . Ask it"));
+      yield* harness.offerAndWait(wakeNotification);
+      yield* harness.offerAndWait(wakeAssistant);
+      yield* harness.runtime.startTurn({
+        ...input,
+        attemptId: RunAttemptId.make("skill-steer-continuation"),
+        providerTurnOrdinal: 2,
+        message: { ...input.message, createdBy: "agent", creationSource: "provider" },
+      });
+      assert.isTrue(yield* needsOwnTurn("then fix it with $full-send . Ask it"));
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
@@ -21091,7 +21159,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
   const openAttachedPreInitHarness = Effect.fnUntraced(function* (
     name: string,
-    options?: { readonly holdStreamOnClose?: boolean },
+    options?: { readonly holdStreamOnClose?: boolean; readonly stopResult?: SDKMessage },
   ) {
     const fileSystem = yield* FileSystem.FileSystem;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -21140,7 +21208,13 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
               listPermissionRules: Effect.die("unexpected permission rules read"),
               stopTask: () => Effect.void,
-              interrupt: Effect.void,
+              interrupt:
+                options?.stopResult === undefined
+                  ? Effect.void
+                  : Queue.offer(queue, options.stopResult).pipe(
+                      Effect.andThen(Queue.end(queue)),
+                      Effect.asVoid,
+                    ),
               close: options?.holdStreamOnClose === true ? Effect.void : Queue.shutdown(queue),
             };
           }),
@@ -21200,6 +21274,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       events,
       terminals,
       startTurn,
+      stopTurn: (ordinal: number) =>
+        runtime.interruptTurn({
+          providerThread,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            nativeTurnId: `turn:attempt-${name}-${ordinal}`,
+          }),
+        }),
     };
   });
 
@@ -21280,6 +21362,40 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             : undefined,
           true,
         );
+        yield* harness.startTurn(2);
+        assert.deepStrictEqual(harness.openedResumes, [false, false]);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "opens a fresh session after a turn stopped before init, even when Claude reports the stop",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* openAttachedPreInitHarness("pre-init-stop", {
+          stopResult: makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000626",
+            result: "",
+            subtype: "error_during_execution",
+            isError: true,
+            numTurns: 0,
+            errors: [],
+          }),
+        });
+        yield* harness.startTurn(1);
+        yield* harness.stopTurn(1);
+        const terminal = yield* Queue.take(harness.terminals);
+        assert.equal(terminal.status, "interrupted");
+        assert.equal(terminal.promptDropped, true);
+        assert.equal(lastProviderTurn(harness.events).promptDropped, true);
         yield* harness.startTurn(2);
         assert.deepStrictEqual(harness.openedResumes, [false, false]);
       }).pipe(

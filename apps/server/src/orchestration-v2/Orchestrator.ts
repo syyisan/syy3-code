@@ -14998,7 +14998,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         queuedRunsInDeliveryOrder(projection).find(
           (run) => !isAutomaticCompletionRun(projection, run),
         )?.id === queuedRun.id;
-      if (!stops && alreadyFirst) {
+      // A parked steer still has its mark to drop, or it would be offered to the turn again.
+      const { steerWhenReadyRunId: parkedFor, ...movedRun } = queuedRun;
+      if (!stops && alreadyFirst && parkedFor === undefined) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -15014,7 +15016,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: queuedRootNode.id,
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: { ...queuedRun, queuePosition: 1 },
+        payload: { ...movedRun, queuePosition: 1 },
       });
       return yield* stopRunForQueuedCommand({
         command,
