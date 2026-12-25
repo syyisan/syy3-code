@@ -24,6 +24,7 @@ import WorkflowRunTagsMigration from "../persistence/Migrations/138_WorkflowRunT
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/145_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/172_WorkflowRunResultPreviews.ts";
 import WorkflowStepMessageMigration from "../persistence/Migrations/191_WorkflowStepMessage.ts";
+import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/196_WorkflowOpenedRunReceipts.ts";
 import { type AgentResult, WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
@@ -66,6 +67,7 @@ const setup = Effect.fn("setup")(function* (
       Effect.andThen(WorkflowRunTagIndexMigration),
       Effect.andThen(WorkflowRunResultPreviewsMigration),
       Effect.andThen(WorkflowStepMessageMigration),
+      Effect.andThen(WorkflowOpenedRunReceiptsMigration),
     ),
     database,
   );
@@ -203,6 +205,15 @@ it.effect(
           changed: true,
           problems: [],
         });
+        yield* writeOutside("hold.ts", hold);
+        yield* told(false);
+        // A change outside the app that defines a version twice in one file is held back too.
+        yield* writeOutside("hold.ts", hold + hold);
+        yield* told(true);
+        assert.deepStrictEqual(
+          (yield* definitions.read).files.map((file) => file.workflows),
+          [["hold@1"]],
+        );
         yield* writeOutside("hold.ts", hold);
         yield* told(false);
 
@@ -1110,4 +1121,51 @@ it.effect(
         assert.equal(freed.result, "go on");
       }).pipe(Effect.scoped, Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("loads a workflow edited on disk after the folder watch recovers", () =>
+  Effect.gen(function* () {
+    const lost = yield* Deferred.make<void>();
+    let attempts = 0;
+    const { fileSystem, at, runtime } = yield* setup(
+      (real) => ({
+        ...real,
+        watch: (directory, options) =>
+          Stream.unwrap(
+            Effect.suspend(() => {
+              if (++attempts > 1)
+                return Effect.succeed(
+                  Stream.never.pipe(Stream.onStart(Effect.sync(() => options?.onReady?.()))),
+                );
+              return Effect.as(
+                Deferred.succeed(lost, undefined),
+                Stream.fail(
+                  PlatformError.systemError({
+                    _tag: "NotFound",
+                    module: "FileSystem",
+                    method: "watch",
+                    pathOrDescriptor: directory,
+                  }),
+                ),
+              );
+            }),
+          ),
+      }),
+      () => Layer.succeed(Workflows.Workflows, Workflows.disabled),
+    );
+    yield* Effect.gen(function* () {
+      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const workflows = yield* Workflows.Workflows;
+      const before = (yield* definitions.read).revision;
+      yield* Deferred.await(lost);
+      yield* fileSystem.writeFileString(at("greet.ts"), greet("hello"));
+      yield* TestClock.adjust("2 minutes");
+      yield* workflows.watch.pipe(
+        Stream.filter((snapshot) => (snapshot.definition?.revision ?? 0) > before),
+        Stream.runHead,
+      );
+      const loaded = (yield* definitions.read).files.find((file) => file.name === "greet.ts");
+      assert.deepStrictEqual(loaded?.workflows, ["greet@1"]);
+    }).pipe(Effect.provide(runtime), Effect.scoped);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

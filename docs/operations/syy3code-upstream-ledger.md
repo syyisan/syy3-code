@@ -318,6 +318,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1031 多くのスレッドを消した後の片付けで、待ち行列を毎回全部読み直さない（`65508`）](upstream-ledger/1031.md)
 - [#1065 設定とショートカットの保存と表示を直す](upstream-ledger/syy3-1065.md)
 - [#1046 ACP のフォーム、モードとモデルの選択、消したスレッドの再読み込みを直す](upstream-ledger/syy3-1046.md)
+- [#1040 ワークフローの見回りと監視が止まる、同じ依頼が二度走る不具合](upstream-ledger/syy3-1040.md)
 
 ## 台帳の書き方
 

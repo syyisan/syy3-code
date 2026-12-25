@@ -170,9 +170,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const resumesAt = (row: WorkflowStore.RunSummaryRow) => {
     if (row.status !== "paused" || Number(row.held) === 1) return undefined;
     const rest = definitionByTag.get(row.engine_tag)?.resumeAfter[Number(row.pauses) - 1];
-    return rest === undefined
-      ? undefined
-      : DateTime.addDuration(DateTime.makeUnsafe(row.updated_at), Duration.fromInputUnsafe(rest));
+    if (rest === undefined) return undefined;
+    const due = DateTime.addDuration(DateTime.makeUnsafe(row.updated_at), rest);
+    return Number.isNaN(DateTime.toDateUtc(due).getTime()) ? undefined : due;
   };
   const toRun = (row: WorkflowStore.RunSummaryRow): WorkflowStore.WorkflowRun => {
     const resumes = resumesAt(row);
@@ -358,6 +358,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       ) {
         return yield* other(earlier);
       }
+      // A pruned run has no row to answer with, and its work must not start again. A live row
+      // another start just wrote is not a receipt: it goes on to the holder check below.
+      if (earlier === undefined && (yield* store.runPruned(name, options.idempotencyKey))) {
+        return yield* new WorkflowInputError({
+          problem: `The run of ${name} under this key was skipped and has since been deleted, so it is not started again. Give the start a key of its own.`,
+        });
+      }
       const payloadCodec = Schema.toCodecJson(definition.payload);
       const encode = Schema.encodeUnknownEffect(payloadCodec);
       const encoded = yield* encode(input).pipe(
@@ -414,6 +421,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   );
   const slotCorrections = makeSlotCorrections();
   let schedulesSweptAt: DateTime.DateTime | undefined;
+  const unrepresentableSchedules = new Set<string>();
   /** Start what each schedule is due for, once, however long ago that was. */
   const fireSchedules = Effect.gen(function* () {
     const now = yield* localNow;
@@ -442,7 +450,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           const rezoned = rezonedFixedTimeSlot(trigger.schedule, dueAt, now);
           if (rezoned !== null) {
             // A crash can leave a time saved whose run has started: its new time is that same run.
-            if ((yield* store.runByKey(definition.name, `trigger:${id}:${due}`)) === undefined) {
+            if (!(yield* store.runSeen(definition.name, `trigger:${id}:${due}`))) {
               yield* store.triggerSet(id, DateTime.formatIso(rezoned));
               continue;
             }
@@ -455,11 +463,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           if (slot !== null) {
             const scheduledAt = missed ? DateTime.formatIso(slot) : due;
             // The key is the time it was due, so a crash before the next line starts no second run.
-            const started = yield* start(
-              definition.name,
-              { scheduledAt },
-              { idempotencyKey: `trigger:${id}:${scheduledAt}` },
-            ).pipe(
+            const idempotencyKey = `trigger:${id}:${scheduledAt}`;
+            const started = yield* start(definition.name, { scheduledAt }, { idempotencyKey }).pipe(
               Effect.as(true),
               Effect.catch((error) =>
                 Effect.as(
@@ -471,15 +476,25 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                 ),
               ),
             );
-            // Not moved past a time it has not started: the next sweep tries that one again.
-            if (!started) continue;
+            // Not moved past a time it has not started: the next sweep tries that one again. One
+            // whose skipped run was deleted can come due again after the clock steps back.
+            if (!started && !(yield* store.runPruned(definition.name, idempotencyKey))) continue;
           }
           if (!missed) intervalDueAt = dueAt;
         }
         const next = nextScheduledRunAt(trigger.schedule, nextAfter, intervalDueAt);
-        if (next !== null) {
-          yield* store.triggerSet(id, DateTime.formatIso(DateTime.toUtc(next)));
+        if (next === null) continue;
+        const nextAt = DateTime.toDateUtc(next);
+        if (Number.isNaN(nextAt.getTime())) {
+          if (!unrepresentableSchedules.has(id)) {
+            unrepresentableSchedules.add(id);
+            yield* Effect.logWarning("A scheduled workflow's next run time is out of range", {
+              trigger: id,
+            });
+          }
+          continue;
         }
+        yield* store.triggerSet(id, nextAt.toISOString());
       }
     }
     schedulesSweptAt = now;
@@ -491,6 +506,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const turnedDown = new Set<string>();
   const millisOf = (at: string) =>
     Option.match(DateTime.make(at), { onNone: () => undefined, onSome: DateTime.toEpochMillis });
+  const openedPoll = yield* Semaphore.make(1);
   /**
    * Pull request listings put the most recently updated first, so a new one can sit behind any
    * number of older ones updated since. One is never updated before it was created. A page merges
@@ -598,7 +614,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                 if (
                   !excludedByQuery?.has(entry) &&
                   !turnedDown.has(key) &&
-                  (yield* store.runByKey(definition.name, key)) === undefined
+                  !(yield* store.runSeen(definition.name, key))
                 ) {
                   yield* start(definition.name, entry, { idempotencyKey: key }).pipe(
                     // What started the run is the first thing it touched.
@@ -637,7 +653,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         );
       }
     }
-  }).pipe(Effect.withSpan("Workflows.fireOpened"));
+  }).pipe(openedPoll.withPermits(1), Effect.withSpan("Workflows.fireOpened"));
 
   const noChecksSince = new Map<string, number>();
   /** End each wait on a pull request that has got where the wait wanted it. */
@@ -729,7 +745,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         (yield* random.uuidV4());
       const idempotencyKey = `hook:${hook.hookId}:${key}`;
       // A retry of a run that exists starts nothing, so it takes none of the minute.
-      if ((yield* store.runByKey(hook.workflow, idempotencyKey)) === undefined) {
+      if (!(yield* store.runSeen(hook.workflow, idempotencyKey))) {
         const now = DateTime.toEpochMillis(yield* DateTime.now);
         const recent = (hookStarts.get(hook.hookId) ?? []).filter((at) => now - at < 60_000);
         if (recent.length >= HOOK_RUNS_PER_MINUTE) {
@@ -1005,9 +1021,12 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     if (trigger.schedule.type === "interval") {
       return `every ${Duration.format(Duration.millis(trigger.schedule.everyMs))}`;
     }
-    const days = trigger.schedule.weekdays;
+    // Read as the schedule does: repeats once, in order, and all seven are every day.
+    const days = [...new Set(trigger.schedule.weekdays)].toSorted();
     return `daily at ${trigger.schedule.timeOfDay}${
-      days === undefined ? "" : ` on ${days.map((day) => WEEKDAYS[day] ?? day).join(", ")}`
+      days.length > 0 && days.length < 7
+        ? ` on ${days.map((day) => WEEKDAYS[day] ?? day).join(", ")}`
+        : ""
     }`;
   };
   const summaries = [...new Set(registered.map(([definition]) => definition.name))].flatMap(
