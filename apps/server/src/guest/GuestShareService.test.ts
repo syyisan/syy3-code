@@ -793,6 +793,16 @@ it.effect("gives a fork's guest the commands the fork shows from its source thre
       input: "ls /work/src",
       output: "/work/src/auth.ts\n",
     });
+    const stop = yield* writeItem("item:stop", {
+      type: "run_interrupt_request",
+      status: "completed",
+      message: "Stopped",
+      stoppedBy: {
+        environmentId: EnvironmentId.make("PRIVATE-ELSEWHERE"),
+        threadId: ThreadId.make("PRIVATE-ELSEWHERE"),
+        title: "PRIVATE-ELSEWHERE",
+      },
+    });
     const { attachmentsDir } = yield* ServerConfig.ServerConfig;
     const page = createAttachmentId(threadId, "html")!;
     yield* (yield* FileSystem.FileSystem).writeFileString(
@@ -851,6 +861,19 @@ it.effect("gives a fork's guest the commands the fork shows from its source thre
     assert.deepEqual(frames, [
       { kind: "replace", text: "/work/src/auth.ts\n", truncated: false, running: false },
     ]);
+    // Inherited rows are in no list of the fork's own items, so they are cleaned on their own.
+    for (const options of [
+      undefined,
+      { compactTurnItems: true, dedupeBodies: true, compactIds: true },
+    ]) {
+      const opening = Array.from(
+        yield* Stream.runCollect(Stream.take(yield* guestShares.stream(session, options), 2)),
+      );
+      const wire = (yield* Effect.forEach(opening, (event) => encodeStreamEvent(event))).join("\n");
+      assert.include(wire, command);
+      assert.include(wire, stop);
+      assert.notInclude(wire, "PRIVATE-ELSEWHERE");
+    }
     assert.deepEqual(yield* guestShares.render(session, render), {
       path: resolveAttachmentPathById({ attachmentsDir, attachmentId: page })!,
       title: "Plan",
