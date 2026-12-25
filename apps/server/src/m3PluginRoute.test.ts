@@ -378,9 +378,15 @@ it("keeps a frame's credential out of traces", async () => {
 
 it("does not repeat an address's credentials when an install fails", async () => {
   const host = await fixture();
-  const response = await host.post("install", { source: "ftp://user:secret@example.test/a" });
+  // A path with an address in it: the error names it, with this system's separators.
+  const source = `${host.baseDir}/https://user:secret@example.test/a`;
+  const response = await host.post("install", { source });
   expect(response.status).toBe(500);
   const text = await response.text();
-  expect(text).toContain("example.test/a");
+  expect(text).toContain("example.test");
   expect(text).not.toContain("secret");
+
+  const address = await host.post("install", { source: "ftp://user:secret@example.test/a" });
+  expect(address.status).toBe(500);
+  expect(await address.text()).toContain("Use a local path");
 });
