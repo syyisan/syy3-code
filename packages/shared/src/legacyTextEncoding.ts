@@ -3,6 +3,7 @@ export type LegacyTextEncoding = "gb18030" | "euc-kr" | "shift_jis" | "euc-jp";
 let commonHangul: ReadonlySet<string> | undefined;
 let commonHanzi: ReadonlySet<string> | undefined;
 let commonKanji: ReadonlySet<string> | undefined;
+let nameKanji: ReadonlySet<string> | undefined;
 
 // Characters a text is likely to use, limited to the byte pairs GB2312 and KS X 1001 share (lead
 // 0xB0-0xC8), where the same bytes are a Chinese character in one and a Hangul syllable in the other.
@@ -14,6 +15,9 @@ const COMMON_HANGUL =
 // The kanji Japanese schools teach first (kyōiku kanji), then ones common in names, business and software.
 const COMMON_KANJI =
   "一右雨円王音下火花貝学気九休玉金空月犬見五口校左三山子四糸字耳七車手十出女小上森人水正生青夕石赤千川先早草足村大男竹中虫町天田土二日入年白八百文木本名目立力林六引羽雲園遠何科夏家歌画回会海絵外角楽活間丸岩顔汽記帰弓牛魚京強教近兄形計元言原戸古午後語工公広交光考行高黄合谷国黒今才細作算止市矢姉思紙寺自時室社弱首秋週春書少場色食心新親図数西声星晴切雪船線前組走多太体台地池知茶昼長鳥朝直通弟店点電刀冬当東答頭同道読内南肉馬売買麦半番父風分聞米歩母方北毎妹万明鳴毛門夜野友用曜来里理話悪安暗医委意育員院飲運泳駅央横屋温化荷界開階寒感漢館岸起期客究急級宮球去橋業曲局銀区苦具君係軽血決研県庫湖向幸港号根祭皿仕死使始指歯詩次事持式実写者主守取酒受州拾終習集住重宿所暑助昭消商章勝乗植申身神真深進世整昔全相送想息速族他打対待代第題炭短談着注柱丁帳調追定庭笛鉄転都度投豆島湯登等動童農波配倍箱畑発反坂板皮悲美鼻筆氷表秒病品負部服福物平返勉放味命面問役薬由油有遊予羊洋葉陽様落流旅両緑礼列練路和愛案以衣位茨印英栄媛塩岡億加果貨課芽賀改械害街各覚潟完官管関観願岐希季旗器機議求泣給挙漁共協鏡競極熊訓軍郡群径景芸欠結建健験固功好香候康佐差菜最埼材崎昨札刷察参産散残氏司試児治滋辞鹿失借種周祝順初松笑唱焼照城縄臣信井成省清静席積折節説浅戦選然争倉巣束側続卒孫帯隊達単置仲沖兆低底的典伝徒努灯働特徳栃奈梨熱念敗梅博阪飯飛必票標不夫付府阜富副兵別辺変便包法望牧末満未民無約勇要養浴利陸良料量輪類令冷例連老労録圧囲移因永営衛易益液演応往桜可仮価河過快解格確額刊幹慣眼紀基寄規喜技義逆久旧救居許境均禁句型経潔件険検限現減故個護効厚耕航鉱構興講告混査再災妻採際在財罪殺雑酸賛士支史志枝師資飼示似識質舎謝授修述術準序招証象賞条状常情織職制性政勢精製税責績接設絶祖素総造像増則測属率損貸態団断築貯張停提程適統堂銅導得毒独任燃能破犯判版比肥非費備評貧布婦武復複仏粉編弁保墓報豊防貿暴脈務夢迷綿輸余容略留領歴胃異遺域宇映延沿恩我灰拡革閣割株干巻看簡危机揮貴疑吸供胸郷勤筋系敬警劇激穴券絹権憲源厳己呼誤后孝皇紅降鋼刻穀骨困砂座済裁策冊蚕至私姿視詞誌磁射捨尺若樹収宗就衆従縦縮熟純処署諸除承将傷障蒸針仁垂推寸盛聖誠舌宣専泉洗染銭善奏窓創装層操蔵臓存尊退宅担探誕段暖値宙忠著庁頂腸潮賃痛敵展討党糖届難乳認納脳派拝背肺俳班晩否批秘俵腹奮並陛閉片補暮宝訪亡忘棒枚幕密盟模訳郵優預幼欲翌乱卵覧裏律臨朗論丈与丘亀了互亜介企伊依僚凍到削剰占即却卸及双含哉塗塚壊契奥奨寿履岳峠巡幅彦彩彰影御循徴恵慮戻払扱把抜択押抽拒拠括振挿掛控掲描換握携摘撮敦斉斎斜施既昇普更替杉杯析枠柴栓栗桁梱棄概榊榎橘欄沢沼況浜浩涼淳添渋渡滅滞獲環監瞬称稿符笹箇範籍索絞絡継維網緊緒締縁繰罰翻翼聡聴肢致般荻菅菱萩蒲藤触訂診詰詳誉誰請謄譜譲販貼購超越跡軌較載込透途遅違避郎釈釣鍋鎌閲隅隆隔隠雅離需靖響項須頻頼駐齢";
+// Kanji of names. Traditional Chinese uses many too, so they are no evidence of Japanese, nor against it.
+const NAME_KANJI =
+  "鈴吉智也嵐辻樋堀稲尾荒篠菊翔輔拓哲亮雄裕慎悠蓮湊颯咲葵凛莉紗舞麻瞳遥萌沙綾尋茜楓杏桃佳俊圭潤剛茂弘稔瑞穂梓柚琴琢磨匠駿諒祐晃蒼朔宏之乃嘉敏伸秀寛凌渉隼斗駆怜玲瑠璃那菫桂槙柳椿藍紫虎龍竜彬泰毅猛勲薫馨忍恒庄允丹播讃瀬渕淵窪堤畠峰嶺湧芝芦葦鷹鷲鶴鴨鳩蛭鯨鮎釜釘錦鎮隈雫霞靱鞍舘筑箕簗粕絢綺緋翠耀胡脇膳臼艶芥芳芙苅苑茅茉荏荘蒔蓑蓬蕨薗蘭蛯蝦袴裟豪貞赳辰邑邦郁采鈍鉢銚鋒雁雛飾餅饗馳駒騨魁麓麿黎伽佑侑俣倭倖倫偲傑儀兎其冴凪凰刈劉勅勘匡卯吾呂哀唄喬噌圃坪垣垰埴堰塙墨壱壮奄姫娃嬉孟宍宥寅寵尚尭岬岱峻峯嵩嵯嶽巌巳巴巽帆幌庵庸廉廣弥彗彪徹恢恰惇惟惣慧慶憧戒扇抄拳挺捷掘斐斑於旦旭旺昂昌昏昴晏晋晟晨暁暉暢曙曽朋朽杖杜杭杵枇枕柊柏柑柾栞栖桐桑桔桶梢梶梧梯棟棲椋椎椛楊楠楯楢榛槍槌樫樺橿檀櫂櫛欣欽殿毬汀汐汰沓洲洵洸浄浦涌淀淡渓渚渥湘溝滉滝漣澄澪瀧瀞灘灸烏烈焚煌熙燦燎燿爽牟牡犀狛狩狭猪猿獅玄玖珂珈珊珠琉琥琳瑚瑛瑶瑳甚甥畔畿疋皐皓盃眉眞矩砥硯碧磐磯祇祢祥禄禅禎稀稜穣窯竣竪笙筈筏箔箸篤簾粟紋紘紬絃絆綜綸緯罫肇胤脩臥舜舟艇苔苺茄茸菖菩菰萄葛葡董葺蒋蒙蓉蔦蔭蕉蕎蕗薩薪藁蘇蛍蜜蝉蝶螺衿袖裡襟詢詮誓諏諭謙豹貫賑赫輿轟迦迪逗逢遙遼邸酉醇醍醐錆錐錘鍬鏑鐘閏阿陀雀霜鞠韻頌飴駕駈魯鯉鯛鯵鰐鰭鱒鱗鴻鵜鵬鷺麒麟黛鼎";
 
 const isKana = (code: number) => code >= 0x3041 && code <= 0x30ff;
 const isIdeographOrPrivate = (code: number) =>
@@ -22,6 +26,7 @@ const isIdeographOrPrivate = (code: number) =>
 /** Reads bytes in one Japanese encoding, counting the characters Japanese text uses and the ones it hardly does. */
 function japaneseReading(encoding: "shift_jis" | "euc-jp") {
   const kanjiSet = (commonKanji ??= new Set(COMMON_KANJI));
+  const nameSet = (nameKanji ??= new Set(NAME_KANJI));
   let decoder = (() => {
     try {
       return new TextDecoder(encoding, { fatal: true });
@@ -48,7 +53,7 @@ function japaneseReading(encoding: "shift_jis" | "euc-jp") {
         if (isKana(code)) reading.kana++;
         else if (kanjiSet.has(text[index]!)) reading.common++;
         // Half-width kana says nothing: most Chinese and Korean bytes read as that in Shift_JIS.
-        else if (isIdeographOrPrivate(code)) reading.rare++;
+        else if (isIdeographOrPrivate(code) && !nameSet.has(text[index]!)) reading.rare++;
       }
     },
   };
@@ -77,8 +82,11 @@ export function createLegacyTextEncodingDetector() {
   let shared = 0;
   let lead = 0;
   // Mostly right, as names and terms use kanji past the list.
-  const isJapanese = ({ valid, kana, common, rare }: typeof eucJp.reading, least: number) =>
-    valid && kana + common >= least && kana + common >= rare * 9;
+  const isJapanese = (
+    { valid, kana, common, rare }: typeof eucJp.reading,
+    least: number,
+    ratio = 9,
+  ) => valid && kana + common >= least && kana + common >= rare * ratio;
   return {
     push(bytes: Uint8Array) {
       shiftJis.push(bytes);
@@ -108,7 +116,8 @@ export function createLegacyTextEncodingDetector() {
     },
     encoding(): LegacyTextEncoding {
       // Shift_JIS puts kana and common kanji on lead bytes that Chinese and Korean leave to rare characters.
-      if (isJapanese(shiftJis.reading, 2)) return "shift_jis";
+      if (isJapanese(shiftJis.reading, 2) || isJapanese(shiftJis.reading, 40, 4))
+        return "shift_jis";
       // EUC-JP shares its lead bytes with both, so without kana it must also read as uncommon Chinese and Korean.
       const { kana, common, rare } = eucJp.reading;
       if (

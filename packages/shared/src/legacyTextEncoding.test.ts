@@ -47,6 +47,20 @@ describe("createLegacyTextEncodingDetector", () => {
     }
   });
 
+  it.each(["shift_jis", "euc-jp"])("reads a list of Japanese names in %s", (encoding) => {
+    const names =
+      "鈴木智也\n佐藤翔太\n伊藤彩香\n斎藤哲也\n吉田達也\n岡崎綾\n篠原遥\n菅原涼\n五十嵐聡\n辻萌";
+    expect(detect(encode(names, encoding))).toBe(encoding);
+  });
+
+  it("reads a long Shift_JIS text with many kanji past the lists", () => {
+    const text =
+      "源氏の君は御簾の傍らに佇み、朧月の翳る庭を眺めて嘆息し、几帳の蔭で琵琶を弾く女房の声に耳を欹てた。";
+    // One line of it is not enough to be sure.
+    expect(detect(encode(text, "shift_jis"))).toBe("gb18030");
+    expect(detect(encode(text.repeat(2), "shift_jis"))).toBe("shift_jis");
+  });
+
   it("reads a bank's Shift_JIS table, whose half-width kana alone would read as Chinese", () => {
     expect(
       guess("8ee688f893fa2c934597762c8e638d820a303331352cccd8bad020d4cfc0debcd6b3bcde2c3130300a"),
@@ -71,7 +85,14 @@ describe("createLegacyTextEncodingDetector", () => {
     ],
     [
       "gb18030",
-      ["個人資料", "請輸入檔案名稱", "訂單編號,客戶名稱,數量,單價", "數值過大", "會議記錄與預算"],
+      [
+        "個人資料",
+        "請輸入檔案名稱",
+        "訂單編號,客戶名稱,數量,單價",
+        "數值過大",
+        "導覽路徑",
+        "會議記錄與預算",
+      ],
     ],
     [
       "euc-kr",
