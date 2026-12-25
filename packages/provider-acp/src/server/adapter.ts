@@ -4207,6 +4207,32 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               yield* emitTool(owner, tool, terminalStatus);
           }
         });
+        // The process that ran the listed work is gone, so no thread waits for it any more.
+        const clearPendingBackgroundThreads = Effect.fnUntraced(function* () {
+          // The settled turn's snapshot is still cached as active; without a turn none runs now.
+          const active = yield* Ref.get(activeTurn);
+          const idle = active === null || active.finalized;
+          const terminatedAt = yield* DateTime.now;
+          const threadsWithPending = [...(yield* Ref.get(providerThreadByNativeSessionId))].filter(
+            ([, thread]) => (thread.pendingBackgroundTasks?.length ?? 0) > 0,
+          );
+          for (const [nativeSessionId, thread] of threadsWithPending) {
+            const cleared: OrchestrationV2ProviderThread = {
+              ...thread,
+              ...(idle && thread.status === "active" ? { status: "idle" as const } : {}),
+              pendingBackgroundTasks: [],
+              updatedAt: terminatedAt,
+            };
+            yield* Ref.update(providerThreadByNativeSessionId, (current) =>
+              new Map(current).set(nativeSessionId, cleared),
+            );
+            yield* emitProviderEvent({
+              type: "provider_thread.updated",
+              driver,
+              providerThread: cleared,
+            });
+          }
+        });
         const clearTerminatedBackgroundWork = Effect.fnUntraced(function* () {
           pendingWirePrompts.clear();
           yield* endReleasedTools("failed");
@@ -4238,29 +4264,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             }),
           );
           yield* terminalizeCarryoverSubagents(previousCarryover, "failed");
-          // The settled turn's snapshot is still cached as active; without a turn none runs now.
-          const active = yield* Ref.get(activeTurn);
-          const idle = active === null || active.finalized;
-          const terminatedAt = yield* DateTime.now;
-          const threadsWithPending = [...(yield* Ref.get(providerThreadByNativeSessionId))].filter(
-            ([, thread]) => (thread.pendingBackgroundTasks?.length ?? 0) > 0,
-          );
-          for (const [nativeSessionId, thread] of threadsWithPending) {
-            const cleared: OrchestrationV2ProviderThread = {
-              ...thread,
-              ...(idle && thread.status === "active" ? { status: "idle" as const } : {}),
-              pendingBackgroundTasks: [],
-              updatedAt: terminatedAt,
-            };
-            yield* Ref.update(providerThreadByNativeSessionId, (current) =>
-              new Map(current).set(nativeSessionId, cleared),
-            );
-            yield* emitProviderEvent({
-              type: "provider_thread.updated",
-              driver,
-              providerThread: cleared,
-            });
-          }
+          yield* clearPendingBackgroundThreads();
         });
         const handleRuntimeTerminationAtGeneration = (runtimeGeneration: number) =>
           runRuntimeCallbackAtGeneration(
@@ -11499,6 +11503,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         });
         const quarantineStoppedRun = Effect.fnUntraced(function* () {
           for (const pending of pendingWirePrompts) pending.stopped = true;
+          // Their owners settled earlier, so stopping this run is the last chance to end their rows.
+          for (const [toolCallId, owner] of yield* Ref.getAndSet(
+            detachedUnawaitedTools,
+            new Map(),
+          )) {
+            const tool = owner.tools.get(toolCallId);
+            const status = tool === undefined ? undefined : toolStatus(tool.status);
+            if (tool !== undefined && (status === "pending" || status === "running"))
+              yield* emitTool(owner, tool, "interrupted");
+          }
           yield* continuationPermit.withPermit(
             Effect.gen(function* () {
               yield* Ref.update(continuationGeneration, (value) => value + 1);
@@ -14330,7 +14344,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           context === null &&
                           !hardRestart &&
                           turnInput.requestRuntimeRestart === true &&
-                          (yield* sessionHasPendingBackgroundWork);
+                          ((yield* sessionHasPendingBackgroundWork) ||
+                            (yield* hasRunningDetachedOutlivingCommands(null)));
                         yield* Effect.logWarning(
                           containOrphanRuntime
                             ? "ACP Stop raced a soft interrupt that cleared the turn; containing the orphan runtime"
@@ -14416,6 +14431,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           yield* quarantineStoppedRun();
                           yield* cancelPendingRuntimeRequests();
                           yield* terminalizeCarryoverSubagents(orphanCarryover, "interrupted");
+                          yield* clearPendingBackgroundThreads();
                         }
                         return undefined;
                       }

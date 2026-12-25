@@ -2892,6 +2892,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     spawns: () => spawns,
     prompts,
     releaseSteer: Deferred.succeed(releaseSteer, undefined),
+    secondPromptSent: Deferred.await(steered),
     runtimeDies: Effect.suspend(
       () =>
         terminate?.(
@@ -3085,7 +3086,123 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         yield* session.hasPendingBackgroundWork!,
         "an exit that may never come must not pin the session",
       );
+      assert.isTrue(yield* session.hasRunningDetachedCommand!);
     }).pipe(Effect.provide(layerSession)),
+  );
+
+  /** One settled run whose silent commands outlived the hold. */
+  const openHoldExpired = Effect.fn("openHoldExpired")(function* (
+    initialToolCalls?: ReadonlyArray<EffectAcpSchema.SessionUpdate>,
+  ) {
+    const agy = yield* openSessionWithRunningCommand(
+      { WaitMsBeforeAsync: 10000 },
+      undefined,
+      undefined,
+      initialToolCalls === undefined ? undefined : { initialToolCalls },
+    );
+    yield* agy.startTurn(1, false);
+    yield* agy.throughPromptSettled;
+    yield* TestClock.adjust("31 minutes");
+    const terminal = (yield* agy.throughTerminal).at(-1);
+    const firstTurnId = terminal?.type === "turn.terminal" ? terminal.providerTurnId : undefined;
+    const startSecondTurn = Effect.gen(function* () {
+      yield* agy.startTurn(2, false).pipe(Effect.forkScoped);
+      const started = (yield* agy.until((event) => event.type === "provider_turn.updated")).at(-1);
+      yield* agy.secondPromptSent;
+      return started?.type === "provider_turn.updated" ? started.providerTurn.id : undefined;
+    });
+    const exited = {
+      sessionUpdate: "tool_call_update",
+      ...agy.command,
+      status: "completed",
+      rawOutput: { output: "Command exited with code 0.", exit_code: 0 },
+    } as const;
+    /** The command rows sent since the last read, as `run:id:status`. */
+    const rows = Effect.gen(function* () {
+      yield* TestClock.adjust("1 millis");
+      return (yield* Queue.clear(agy.events)).flatMap((event) =>
+        event.type === "turn_item.updated" && event.turnItem.type === "command_execution"
+          ? [
+              `${event.turnItem.runId?.split("-").at(-1)}:${event.turnItem.nativeItemRef?.nativeId}:${event.turnItem.status}`,
+            ]
+          : [],
+      );
+    });
+    return { ...agy, exited, rows, firstTurnId: firstTurnId!, startSecondTurn };
+  });
+
+  it.effect("reports a command that exits after its hold expired once, on its own row", () =>
+    Effect.gen(function* () {
+      const agy = yield* openHoldExpired();
+      yield* agy.send(agy.exited);
+      assert.deepEqual(yield* agy.rows, ["1:call_fetch:completed"]);
+      assert.isFalse(yield* agy.session.hasRunningDetachedCommand!);
+      yield* agy.send(agy.exited);
+      yield* agy.rows;
+      assert.lengthOf(agy.offers, 1, "one exit is one wake");
+
+      yield* agy.offers[0]!.dispatchIfCurrent!(Effect.void);
+      yield* agy.startTurn(2, true);
+      // The model answers after the short finalize debounce.
+      yield* TestClock.adjust("10 seconds");
+      yield* agy.send({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Here is the chart." },
+      });
+      yield* agy.send(agy.usage);
+      yield* TestClock.adjust("3 seconds");
+      const wake = yield* agy.throughTerminal;
+      assert.include(JSON.stringify(wake), "Here is the chart.", "the reply is part of the wake");
+      assert.isFalse(
+        wake.some(
+          (event) =>
+            event.type === "turn_item.updated" && event.turnItem.type === "command_execution",
+        ),
+        "the wake must not list the command again",
+      );
+      assert.lengthOf(agy.offers, 1);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("keeps a late exit off the turn that runs when it arrives", () =>
+    Effect.gen(function* () {
+      const agy = yield* openHoldExpired();
+      yield* agy.startSecondTurn;
+      yield* agy.send(agy.exited);
+      assert.deepEqual(yield* agy.rows, ["1:call_fetch:completed"]);
+      assert.lengthOf(agy.offers, 0, "the running turn hears about the exit");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each(["Stop", "a later turn's Stop", "agent exit"] as const)(
+    "ends the row of a command that never reports back on %s",
+    (ending) =>
+      Effect.gen(function* () {
+        const agy = yield* openHoldExpired();
+        const stop = (providerTurnId: typeof agy.firstTurnId) =>
+          agy.session.interruptTurn({
+            providerThread: agy.providerThread,
+            providerTurnId,
+            requestRuntimeRestart: true,
+          });
+        if (ending === "Stop") {
+          yield* stop(agy.firstTurnId);
+        } else if (ending === "a later turn's Stop") {
+          const stopping = yield* stop((yield* agy.startSecondTurn)!).pipe(
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          yield* agy.releaseSteer;
+          yield* Fiber.join(stopping);
+        } else {
+          yield* agy.runtimeDies;
+        }
+        assert.deepEqual(yield* agy.rows, [
+          `1:call_fetch:${ending === "agent exit" ? "failed" : "interrupted"}`,
+        ]);
+        assert.isFalse(yield* agy.session.hasRunningDetachedCommand!);
+        yield* agy.send(agy.exited);
+        assert.deepEqual(yield* agy.rows, [], "a report after the end changes nothing");
+      }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("keeps a silent scheduled wake in its run past the command hold bound", () =>
@@ -9286,9 +9403,11 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
     writePlannerStep(databasePath, 0, { status: 3 });
     yield* agy.send(agy.usage);
     yield* TestClock.adjust("11 seconds");
-    const settled = (yield* agy.throughTerminal).findLast(
-      (event) => event.type === "provider_thread.updated",
-    );
+    const run = yield* agy.throughTerminal;
+    const settled = run.findLast((event) => event.type === "provider_thread.updated");
+    const terminal = run.at(-1);
+    const settledTurnId =
+      terminal?.type === "turn.terminal" ? terminal.providerTurnId : assert.fail("no terminal");
     assert.lengthOf(
       settled?.type === "provider_thread.updated"
         ? (settled.providerThread.pendingBackgroundTasks ?? [])
@@ -9317,7 +9436,7 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
         event.type === "provider_thread.updated" ? [event.providerThread] : [],
       );
     });
-    return { ...agy, databasePath, commandExits, threads };
+    return { ...agy, databasePath, settledTurnId, commandExits, threads };
   });
 
   // regression: the wake turn must not keep advertising the command that woke it
@@ -9418,6 +9537,37 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
         yield* TestClock.adjust("11 seconds");
         assert.equal(agy.spawns(), 1, "agy was restarted while the long build still ran");
       }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("Stop on a settled turn ends the command it still awaits", () =>
+    Effect.gen(function* () {
+      const agy = yield* openDetachedCommand();
+      yield* Queue.clear(agy.events);
+      yield* agy.session.interruptTurn({
+        providerThread: agy.providerThread,
+        providerTurnId: agy.settledTurnId,
+        requestRuntimeRestart: true,
+      });
+      yield* TestClock.adjust("1 millis");
+      const stopped = yield* Queue.clear(agy.events);
+      assert.deepEqual(
+        stopped.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "command_execution"
+            ? [event.turnItem.status]
+            : [],
+        ),
+        ["interrupted"],
+      );
+      const thread = stopped.findLast((event) => event.type === "provider_thread.updated");
+      assert.deepEqual(
+        thread?.type === "provider_thread.updated" && [
+          thread.providerThread.status,
+          thread.providerThread.pendingBackgroundTasks,
+        ],
+        ["idle", []],
+      );
+      assert.isFalse(yield* agy.session.hasPendingBackgroundWork!);
+    }).pipe(Effect.provide(layerSession)),
   );
 
   // Guard: do not detach a running command when the native log still records pending tool calls.
