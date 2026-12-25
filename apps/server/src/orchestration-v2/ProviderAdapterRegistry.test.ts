@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
 import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
@@ -91,6 +92,27 @@ it.effect("routes two configured instances of the same driver independently", ()
     assert.strictEqual((yield* registry.get(workId)).instanceId, workId);
     assert.deepEqual(yield* registry.list(), [personalId, workId]);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("returns the same adapter until the instance is rebuilt", () =>
+  Effect.gen(function* () {
+    const current = yield* Ref.make(makeInstance(personalId, personalAdapter));
+    const registry = yield* Effect.service(ProviderAdapterRegistry.ProviderAdapterRegistryV2).pipe(
+      Effect.provide(
+        layerRegistry.pipe(
+          Layer.provide(
+            Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+              getInstance: () => Ref.get(current),
+            }),
+          ),
+        ),
+      ),
+    );
+    const adapter = yield* registry.get(personalId);
+    assert.strictEqual(yield* registry.get(personalId), adapter);
+    yield* Ref.set(current, makeInstance(personalId, makeAdapter(personalId)));
+    assert.notStrictEqual(yield* registry.get(personalId), adapter);
+  }),
 );
 
 const openOn = Effect.fn("openOn")(function* (instance: ProviderInstance) {
