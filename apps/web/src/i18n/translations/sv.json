@@ -3746,7 +3746,7 @@
   "d226ee7c6afacac0": "Vänta tills bilagorna är förberedda innan du spolar tillbaka.",
   "164ccef2f6f8f0e0": "Gör plats för meddelandets bilagor i inmatningsfältet innan du spolar tillbaka.",
   "a1a6c1ef08a738c3": "Vissa repon spolades inte tillbaka",
-  "a2bc145cd8bf6c29": "{count, plural, one {{repositories} hade ingen ögonblicksbild från före de här omgångarna och behåller därför ändringarna. Kontrollera de ej committade ändringarna där.} other {{repositories} hade inga ögonblicksbilder från före de här omgångarna och behåller därför ändringarna. Kontrollera de ej committade ändringarna där.}}",
+  "4715a999372050e7": "{count, plural, one {{repositories} kunde inte spolas tillbaka och behåller därför ändringarna. Kontrollera de ej committade ändringarna där.} other {{repositories} kunde inte spolas tillbaka och behåller därför ändringarna. Kontrollera de ej committade ändringarna där.}}",
   "52d1d17102318779": "Det gick inte att återställa trådens tillstånd.",
   "08160f331ed1531c": "Leverantören för {model} är inte tillgänglig.",
   "59362fd6489ab5f9": "Bilagan ''{name}'' kunde inte laddas upp.",

@@ -9,6 +9,7 @@ import type { CheckpointStoreError } from "./Errors.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import type {
   VcsCaptureCheckpointInput,
+  VcsSubmoduleLeft,
   VcsCheckpointOps,
   VcsCheckpointRange,
 } from "../vcs/VcsDriver.ts";
@@ -41,6 +42,7 @@ export interface RestoreCheckpointInput {
   readonly recoverableFrom?: ReadonlyArray<CheckpointRef>;
   /** The checkpoint whose `.gitignore`s keep hiding the files that stay. */
   readonly keepIgnoreRulesOf?: CheckpointRef;
+  readonly onSubmoduleLeft?: (left: VcsSubmoduleLeft) => void;
 }
 
 export interface DiffCheckpointsInput {

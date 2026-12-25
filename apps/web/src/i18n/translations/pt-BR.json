@@ -3746,7 +3746,7 @@
   "d226ee7c6afacac0": "Aguarde a preparação dos anexos antes de voltar.",
   "164ccef2f6f8f0e0": "Abra espaço para os anexos desta mensagem no editor de mensagens antes de voltar.",
   "a1a6c1ef08a738c3": "Alguns repositórios não foram revertidos",
-  "a2bc145cd8bf6c29": "{count, plural, one {{repositories} não tinha snapshot de antes destes turnos, então mantém as alterações. Verifique as alterações sem commit lá.} other {{repositories} não tinham snapshot de antes destes turnos, então mantêm as alterações. Verifique as alterações sem commit lá.}}",
+  "4715a999372050e7": "{count, plural, one {Não foi possível reverter {repositories}, então as alterações foram mantidas. Verifique as alterações sem commit lá.} other {Não foi possível reverter {repositories}, então as alterações foram mantidas. Verifique as alterações sem commit lá.}}",
   "52d1d17102318779": "Falha ao reverter o estado da thread.",
   "08160f331ed1531c": "O provedor de {model} não está disponível.",
   "59362fd6489ab5f9": "Falha ao enviar o anexo ''{name}''.",

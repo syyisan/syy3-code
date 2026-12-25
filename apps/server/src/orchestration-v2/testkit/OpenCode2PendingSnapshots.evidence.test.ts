@@ -62,24 +62,33 @@ const tappedHarness = (
       ProviderAdapterRegistry.ProviderAdapterRegistryV2,
       Effect.gen(function* () {
         const registry = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
+        // The session manager reopens a session when the registry returns another adapter.
+        const tapped = new WeakMap<
+          ProviderAdapter.ProviderAdapterV2["Service"],
+          ProviderAdapter.ProviderAdapterV2["Service"]
+        >();
+        const tap = (adapter: ProviderAdapter.ProviderAdapterV2["Service"]) =>
+          ProviderAdapter.ProviderAdapterV2.of({
+            ...adapter,
+            openSession: (input) =>
+              adapter.openSession(input).pipe(
+                Effect.map((runtime) => ({
+                  ...runtime,
+                  events: runtime.events.pipe(
+                    Stream.tap((event) => Effect.sync(() => record(event))),
+                  ),
+                })),
+              ),
+          });
         return ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
           ...registry,
           get: (instanceId: ProviderInstanceId) =>
             registry.get(instanceId).pipe(
-              Effect.map((adapter) =>
-                ProviderAdapter.ProviderAdapterV2.of({
-                  ...adapter,
-                  openSession: (input) =>
-                    adapter.openSession(input).pipe(
-                      Effect.map((runtime) => ({
-                        ...runtime,
-                        events: runtime.events.pipe(
-                          Stream.tap((event) => Effect.sync(() => record(event))),
-                        ),
-                      })),
-                    ),
-                }),
-              ),
+              Effect.map((adapter) => {
+                const known = tapped.get(adapter) ?? tap(adapter);
+                tapped.set(adapter, known);
+                return known;
+              }),
             ),
         });
       }),

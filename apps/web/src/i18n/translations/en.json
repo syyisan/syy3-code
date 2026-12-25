@@ -3746,7 +3746,7 @@
   "d226ee7c6afacac0": "Wait for attachments to finish preparing before rewinding.",
   "164ccef2f6f8f0e0": "Make room for this message's attachments in the composer before rewinding.",
   "a1a6c1ef08a738c3": "Some repositories were not rewound",
-  "a2bc145cd8bf6c29": "{count, plural, one {{repositories} had no snapshot from before these turns, so it keeps the changes. Check the uncommitted changes there.} other {{repositories} had no snapshot from before these turns, so they keep the changes. Check the uncommitted changes there.}}",
+  "4715a999372050e7": "{count, plural, one {{repositories} could not be rewound, so it keeps the changes. Check the uncommitted changes there.} other {{repositories} could not be rewound, so they keep the changes. Check the uncommitted changes there.}}",
   "52d1d17102318779": "Failed to revert thread state.",
   "08160f331ed1531c": "Provider for {model} is unavailable.",
   "59362fd6489ab5f9": "Attachment ''{name}'' failed to upload.",
