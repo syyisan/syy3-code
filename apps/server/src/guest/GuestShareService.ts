@@ -265,13 +265,23 @@ const guestMessage = (
   const { threads: _threads, ...notification } = message.notification;
   return { ...message, notification };
 };
-/** What a guest gets of an event, whose item or message may name other threads. */
+const guestThread = (thread: OrchestrationV2AppThread): OrchestrationV2AppThread => {
+  const { delegatedFrom: _delegatedFrom, ...shown } = thread;
+  return shown;
+};
+/** What a guest gets of an event, whose item, message or thread may name other threads. */
 const guestEvent = (event: OrchestrationV2DomainEvent): OrchestrationV2DomainEvent => {
   switch (event.type) {
     case "turn-item.updated":
       return { ...event, payload: guestTurnItem(event.payload) };
     case "message.updated":
       return { ...event, payload: guestMessage(event.payload) };
+    case "thread.created":
+    case "thread.guest-share-updated":
+    case "thread.metadata-updated":
+    case "thread.model-selection-updated":
+    case "thread.provider-switched":
+      return { ...event, payload: guestThread(event.payload) };
     default:
       return event;
   }
@@ -648,6 +658,7 @@ const make = Effect.gen(function* () {
       snapshotSequence: snapshot.snapshotSequence,
       projection: {
         ...snapshot.projection,
+        thread: guestThread(snapshot.projection.thread),
         messages: snapshot.projection.messages.map(guestMessage),
         turnItems: snapshot.projection.turnItems.map(guestTurnItem),
         visibleTurnItems: snapshot.projection.visibleTurnItems.map(guestTurnItemRow),

@@ -554,6 +554,51 @@ it.effect("gives the guest a command's detail and output, but no file diffs", ()
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("tells the guest nothing about the thread that delegated this one", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, credential } = yield* shareThread;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const events = yield* EventSink.EventSinkV2;
+    const { thread } = yield* orchestrator.getThreadProjection(threadId);
+    const secret = "PRIVATE-ELSEWHERE";
+    const rename = (title: string) =>
+      Effect.gen(function* () {
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make(`rename:${title}`),
+              type: "thread.metadata-updated",
+              threadId,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                ...thread,
+                guestShare: (yield* orchestrator.getThreadProjection(threadId)).thread.guestShare,
+                title,
+                delegatedFrom: {
+                  environmentId: EnvironmentId.make(secret),
+                  threadId: ThreadId.make(secret),
+                  title: secret,
+                },
+              },
+            },
+          ],
+        });
+      });
+    yield* rename("Renamed before");
+    const stream = yield* guestShares.stream(session);
+    yield* rename("Renamed during");
+    yield* orchestrator.dispatch({
+      type: "thread.guest-share.close",
+      commandId: CommandId.make("close-delegated"),
+      threadId,
+    });
+    const sent = JSON.stringify(Array.from(yield* Stream.runCollect(stream)));
+    assert.include(sent, "Renamed before");
+    assert.include(sent, "Renamed during");
+    assert.notInclude(sent, secret);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("tells the guest nothing about the other threads that acted here", () =>
   Effect.gen(function* () {
     const { orchestrator, guestShares, credential } = yield* shareThread;
