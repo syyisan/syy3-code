@@ -4209,7 +4209,7 @@ describe("orchestration v2 provider switching", () => {
         );
         yield* ask(3);
         const sent = (turns: ReadonlyArray<CapturedTurn>) =>
-          turns.map((turn) => turn.text.includes(taskId));
+          turns.map((turn) => turn.text.includes(`(…${taskId.slice(-4)})`));
         assert.deepEqual(sent(yield* Ref.get(capturedTurns)), [false, false]);
         const retried = yield* wake(4);
         assert.equal(retried.runs.at(-1)?.status, "completed");
