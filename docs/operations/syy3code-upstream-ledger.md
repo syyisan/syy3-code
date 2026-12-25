@@ -305,6 +305,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1067 入力欄・候補・添付・モデルの選択の修正](upstream-ledger/syy3-1067.md)
 - [#1050 使用量の集計と上限の表示](upstream-ledger/syy3-1050.md)
 - [#1052 アイコン探しと、テーマ・キー割り当ての監視](upstream-ledger/syy3-1052.md)
+- [#1082 Forgejo・GitCafe・Azure DevOps・Bitbucket・GitLab の修正](upstream-ledger/syy3-1082.md)
 - [#1031 多くのスレッドを消した後の片付けで、待ち行列を毎回全部読み直さない（`65508`）](upstream-ledger/1031.md)
 
 ## 台帳の書き方
