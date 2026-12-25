@@ -204,6 +204,27 @@ it.each([
   },
 );
 
+it.each([
+  { omittedCount: 1, text: "env-a: 1 more result." },
+  { omittedCount: 2, text: "env-a: 2 more results." },
+])("reports $omittedCount omitted cleanup results", async ({ omittedCount, text }) => {
+  setup();
+  state.targets = state.targets.slice(0, 1);
+  state.report = {
+    trigger: "manual",
+    startedAt: "2026-11-25T12:00:00.000Z",
+    finishedAt: "2026-11-25T12:00:01.000Z",
+    entries: [],
+    counts: { removed: omittedCount, kept: 0, failed: 0 },
+    omittedCount,
+    bytesFreed: 0,
+  };
+  await using _screen = await render(panel());
+
+  await userEvent.click(page.getByRole("button", { name: /Last run/ }));
+  await expect.element(page.getByText(text, { exact: true })).toBeInTheDocument();
+});
+
 it("saves a newly enabled retention rule only once its age is committed", async () => {
   setup();
   await using screen = await render(panel());

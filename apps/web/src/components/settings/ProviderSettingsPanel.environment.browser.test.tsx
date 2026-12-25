@@ -884,10 +884,8 @@ describe("EnvironmentProviderSettings health check interval", () => {
       ...state.settings,
       backgroundActivity: {
         ...state.settings.backgroundActivity,
-        overrides: {
-          ...state.settings.backgroundActivity.overrides,
-          providerHealthRefreshInterval: Duration.seconds(seconds),
-        },
+        profile: "custom",
+        overrides: { providerHealthRefreshInterval: Duration.seconds(seconds) },
       },
     };
     await using _screen = await render(panel());
