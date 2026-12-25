@@ -1489,11 +1489,15 @@ export const layer: Layer.Layer<
       const recreateResult = yield* Effect.result(restoreMissingWorktree(projection.thread));
       if (recreateResult._tag === "Failure") {
         if (input.willRetry === true) return yield* recreateResult.failure;
+        // Git can refuse the checkout, e.g. while the branch is checked out in the project folder.
+        // While something is still missing, the code offers the recovery of a missing workspace.
+        const stillMissing = Option.isSome(yield* findRemovedWorktree(projection.thread));
         yield* settleStartFailure({
           signal: "worktree-recreate-failure",
           title: "Couldn't recreate thread workspace",
           error: recreateResult.failure,
           message: recreateResult.failure.message,
+          ...(stillMissing ? { code: WORKSPACE_MISSING_ERROR_CODE } : {}),
         });
         return;
       }

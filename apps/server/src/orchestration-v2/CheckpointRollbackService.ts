@@ -641,17 +641,24 @@ export const layer: Layer.Layer<
           (yield* isManagedWorktreePath(worktreePath))
         ) {
           if (Option.isSome(project)) {
-            const recreate = gitWorkflow
-              .pruneWorktrees({ cwd: project.value.workspaceRoot, path: worktreePath, branch })
-              .pipe(
-                Effect.andThen(
-                  gitWorkflow.createWorktree({
-                    cwd: project.value.workspaceRoot,
-                    refName: branch,
-                    path: worktreePath,
-                  }),
-                ),
-              );
+            const recreate = TaskFolders.makeWorktreeParent(worktreePath).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.andThen(
+                gitWorkflow.pruneWorktrees({
+                  cwd: project.value.workspaceRoot,
+                  path: worktreePath,
+                  branch,
+                }),
+              ),
+              Effect.andThen(
+                gitWorkflow.createWorktree({
+                  cwd: project.value.workspaceRoot,
+                  refName: branch,
+                  path: worktreePath,
+                }),
+              ),
+            );
             if (leftover) {
               if (!(yield* isolated)) return yield* sharedWorkspace();
               yield* Effect.uninterruptible(

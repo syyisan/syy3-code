@@ -154,7 +154,7 @@ const setup = Effect.gen(function* () {
     files,
     checkedOutWithGit,
     cacheDir: worktreeCheckoutCacheDir,
-    build: (worktreePath: string) => provide(cache.build(worktreePath, 0)),
+    build: (worktreePath: string) => provide(cache.build(worktreePath, 0, "0")),
   };
 });
 
@@ -190,22 +190,24 @@ const indexMatchesFiles = (worktreePath: string) => {
 // oxlint-disable-next-line t3code/no-global-process-runtime -- chosen when the suite is defined
 const posixModes = process.platform !== "win32";
 describe.skipIf(!symlinksSupported || !posixModes)("worktree checkout cache", () => {
-  it.effect("clones a cached checkout that matches what git worktree add writes", () =>
-    Effect.gen(function* () {
-      const fixture = yield* setup;
-      const stock = yield* fixture.create("stock", "main", false);
-      yield* fixture.build(stock);
+  it.effect.each(["fast", "fast\u00a0"])(
+    "clones a cached checkout that matches what git worktree add writes (%s)",
+    (branch) =>
+      Effect.gen(function* () {
+        const fixture = yield* setup;
+        const stock = yield* fixture.create("stock", "main", false);
+        yield* fixture.build(stock);
 
-      const fast = yield* fixture.create("fast");
-      assert.isFalse(fixture.checkedOutWithGit("fast"));
-      assert.deepStrictEqual(snapshot(fast), snapshot(stock));
-      assert.equal(sh(fast, ["status", "--porcelain"]), "");
-      assert.equal(sh(fast, ["rev-parse", "--abbrev-ref", "HEAD"]), "fast");
-      assert.isTrue(indexMatchesFiles(fast));
-      // The clone has its own files: editing one leaves the cache and the other worktree alone.
-      NodeFS.writeFileSync(NodePath.join(fast, "README.md"), "changed\n");
-      assert.equal(sh(stock, ["status", "--porcelain"]), "");
-    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+        const fast = yield* fixture.create(branch);
+        assert.isFalse(fixture.checkedOutWithGit(branch));
+        assert.deepStrictEqual(snapshot(fast), snapshot(stock));
+        assert.equal(sh(fast, ["status", "--porcelain"]), "");
+        assert.equal(sh(fast, ["rev-parse", "--abbrev-ref", "HEAD"]), branch);
+        assert.isTrue(indexMatchesFiles(fast));
+        // The clone has its own files: editing one leaves the cache and the other worktree alone.
+        NodeFS.writeFileSync(NodePath.join(fast, "README.md"), "changed\n");
+        assert.equal(sh(stock, ["status", "--porcelain"]), "");
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect.each(["with", "without"])(

@@ -2701,6 +2701,13 @@ export const layerWsRpc = (
                         message: cause.message,
                         cause,
                       }),
+                    ThreadLaunchRepositoryUnusableError: (cause) =>
+                      new OrchestrationV2ThreadLaunchError({
+                        commandId: input.commandId,
+                        projectId: input.projectId,
+                        message: cause.message,
+                        cause,
+                      }),
                     ThreadLaunchNestedRepositoriesError: (cause) =>
                       new OrchestrationV2ThreadLaunchError({
                         commandId: input.commandId,

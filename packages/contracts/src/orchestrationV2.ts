@@ -629,6 +629,13 @@ const OrchestrationV2LastTitleRegeneration = Schema.Struct({
 
 export const WORKSPACE_MISSING_ERROR_CODE = "t3_workspace_missing";
 
+const WORKTREE_PLACE_TAKEN_MESSAGE = " already holds files, so no worktree can go there.";
+export const worktreePlaceTakenMessage = (worktreePath: string) =>
+  worktreePath + WORKTREE_PLACE_TAKEN_MESSAGE;
+/** Whether a thread's worktree could not be recreated because of what is in its place. */
+export const isWorktreePlaceTaken = (message: string) =>
+  message.endsWith(WORKTREE_PLACE_TAKEN_MESSAGE);
+
 const MISSING_WORKSPACE_MESSAGE_PREFIX =
   "This thread's workspace folder no longer exists or is not a directory: ";
 const LEGACY_MISSING_WORKSPACE_MESSAGE_SUFFIX =
