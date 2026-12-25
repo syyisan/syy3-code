@@ -295,6 +295,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#975 上流 12-25 午後の修正（その 3: サーバーとプロバイダー）](upstream-ledger/975.md)
 - [上流 12-25 午後の調査（残り）](upstream-ledger/survey-1225b.md)
 - [上流 12-25 夜の調査](upstream-ledger/survey-1225c.md)
+- [#1053 質問に答えた後の「元に戻す」で下書きを消さない](upstream-ledger/syy3-1053.md)
 - [#962 引用へのコメントを失わない、音声で書く](upstream-ledger/962.md)
 - [#957 No project のスレッドを、フォルダーの中身ごと別の機械へ移す](upstream-ledger/syy3-957.md)
 - [#959 Antigravity の途中の指示と、再起動の後の続き](upstream-ledger/syy3-959.md)
