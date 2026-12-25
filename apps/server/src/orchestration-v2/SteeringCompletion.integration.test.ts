@@ -699,7 +699,12 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
             ),
           respondToRuntimeRequest: () => Effect.void,
           readThreadSnapshot: () => Effect.die("unused"),
-          rollbackThread: () => Effect.die("unused"),
+          rollbackThread: ({ providerThread }) =>
+            Effect.succeed({
+              providerThread,
+              messages: [],
+              runtimeRequests: [],
+            }),
           forkThread: () => Effect.die("unused"),
         };
       }),
@@ -7570,6 +7575,33 @@ it.effect("a slash command restart on another provider leaves the dropped steer 
   }),
 );
 
+it.effect("history a slash command deferred does not repeat the steers that run next", () =>
+  Effect.gen(function* () {
+    const harness = yield* droppedSteerHarness("restart-other-provider-two-steers");
+    yield* Effect.gen(function* () {
+      const threadId = yield* harness.startFirstTurn;
+      yield* harness.send(threadId, "one", "steer_active");
+      yield* harness.send(threadId, "two", "steer_active");
+      yield* harness.send(threadId, "/review", "restart_active", { instanceId: otherInstanceId });
+      yield* harness.end(threadId, "completed");
+      yield* harness.end(threadId, "completed");
+      yield* harness.end(threadId, "completed");
+      const prompts = harness.started.slice(1).map((turn) => turn.message.text);
+      assert.lengthOf(prompts, 3);
+      assert.include(prompts[1], "first");
+      assert.deepEqual(
+        ["one", "two"].map((text) =>
+          prompts.map((prompt) => prompt.match(new RegExp(`^${text}$`, "gm"))?.length ?? 0),
+        ),
+        [
+          [0, 1, 0],
+          [0, 0, 1],
+        ],
+      );
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
 it.effect("a steer a failed turn dropped waits in the held queue, once", () =>
   Effect.gen(function* () {
     const harness = yield* droppedSteerHarness("failed-turn-drops-steer");
@@ -7657,6 +7689,94 @@ it.effect("an edit that rewinds a turn does not send the steer the turn dropped"
         ],
       );
       assert.deepEqual(steerStatuses(after), [["one", "cancelled"]]);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("rewinding a failed turn discards its steer and keeps what the user queued", () =>
+  Effect.gen(function* () {
+    const harness = yield* droppedSteerHarness("rewind-failed-turn");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* harness.startFirstTurn;
+      const send = (text: string, type: "queue_after_active" | "start_immediately") =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(text),
+          threadId,
+          messageId: MessageId.make(`message:${text}`),
+          text,
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode: { type },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      yield* harness.send(threadId, "one", "steer_active");
+      yield* send("later", "queue_after_active");
+      yield* harness.report(harness.started[0]!, [MessageId.make("message:one")], "pending");
+      yield* harness.end(threadId, "failed");
+
+      const failed = yield* orchestrator.getThreadProjection(threadId);
+      const statusOf = (projection: typeof failed, text: string) =>
+        projection.runs.find((run) => run.userMessageId === `message:${text}`)?.status;
+      assert.equal(statusOf(failed, "one"), "queued");
+      const start = failed.checkpoints.find((checkpoint) => checkpoint.ordinalWithinScope === 0)!;
+      yield* orchestrator.dispatch({
+        type: "checkpoint.rollback",
+        commandId: CommandId.make("rewind"),
+        threadId,
+        scopeId: start.scopeId,
+        checkpointId: start.id,
+      });
+      yield* worker.drain();
+      const rewound = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        ["first", "one", "later"].map((text) => statusOf(rewound, text)),
+        ["rolled_back", "cancelled", "queued"],
+      );
+
+      yield* send("edited", "start_immediately");
+      yield* worker.drain();
+      yield* harness.end(threadId, "completed");
+      yield* harness.end(threadId, "completed");
+      assert.deepEqual(harness.sent(), ["first", "edited", "later"]);
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("a launch notice a rewound turn never read still reaches the caller", () =>
+  Effect.gen(function* () {
+    const harness = yield* launchNoticeHarness("launch-notice-rewound");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = yield* harness.startFirstTurn;
+      yield* harness.sendNotice(threadId);
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      // The rewind commits before anything has placed the notice.
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("event:rewind:run"),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "rolled_back", completedAt: now },
+          },
+        ],
+      });
+      yield* orchestrator.recoverDelegatedTasks;
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      const resent = after.runs.find((candidate) => candidate.userMessageId === launchNoticeId);
+      assert.isDefined(resent);
+      assert.notEqual(resent.status, "cancelled");
+      assert.notEqual(
+        after.turnItems.find((item) => item.id === launchNoticeItemId)?.status,
+        "cancelled",
+      );
     }).pipe(Effect.provide(harness.layer));
   }),
 );

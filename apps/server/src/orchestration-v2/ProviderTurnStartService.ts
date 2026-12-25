@@ -95,6 +95,7 @@ import {
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { isUnreadSteer } from "./NotificationMailbox.ts";
 import { restartSteerPrompt, steersCoveredByHandoff } from "./restartSteerPrompt.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
@@ -1850,6 +1851,25 @@ export const layer: Layer.Layer<
           ),
         });
       }
+      // Input still waiting for its own turn. A handoff can hold it from before it went unread, and
+      // giving it to this turn too would run it twice.
+      const waitingRunIds = new Set(
+        projection.runs.filter((other) => other.status === "queued").map((other) => other.id),
+      );
+      const waitingItemIds =
+        waitingRunIds.size === 0 && attempt.reason !== "steering_restart"
+          ? []
+          : (yield* projectionStore.getThreadRecords(input.threadId, ["turnItems"], {
+              turnItemTypes: ["user_message", "notification"],
+              turnItemStatuses: ["pending"],
+            })).turnItems
+              .filter(
+                (item) =>
+                  isUnreadSteer(item) || (item.runId !== null && waitingRunIds.has(item.runId)),
+              )
+              .map((item) => item.id);
+      const skipInHandoff = (deliveredItemIds: ReadonlySet<string>) =>
+        new Set([...deliveredItemIds, ...waitingItemIds]);
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const userText =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
@@ -2708,7 +2728,7 @@ export const layer: Layer.Layer<
             providerThread: { ...resumed.success, id: providerThread.id },
             budget: context.budget,
             deferInline: slashCommand,
-            alreadyDeliveredItemIds: context.deliveredItemIds,
+            alreadyDeliveredItemIds: skipInHandoff(context.deliveredItemIds),
             persist: () => Effect.void,
           }).pipe(
             Effect.as(true),
@@ -2722,7 +2742,7 @@ export const layer: Layer.Layer<
             handoffs: withRecoveryHandoff(handoff),
             providerThread: freshThread,
             budget: freshContext.budget,
-            alreadyDeliveredItemIds: freshContext.deliveredItemIds,
+            alreadyDeliveredItemIds: skipInHandoff(freshContext.deliveredItemIds),
             persist: () => Effect.void,
           }).pipe(
             Effect.as(true),
@@ -3221,7 +3241,7 @@ export const layer: Layer.Layer<
             providerThread: targetThread,
             runId: run.id,
             budget: deliveryTarget.budget,
-            alreadyDeliveredItemIds: deliveryTarget.deliveredItemIds,
+            alreadyDeliveredItemIds: skipInHandoff(deliveryTarget.deliveredItemIds),
             ...(session.injectHistory === undefined
               ? {}
               : {
