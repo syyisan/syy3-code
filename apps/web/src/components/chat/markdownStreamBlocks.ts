@@ -6,7 +6,7 @@ const DOCUMENT_WIDE_SYNTAX = /^ {0,3}(?::::|\$\$|\\\[)|\[\^/m;
 const HTML_BLOCK_PATTERN = /^ {0,3}<[A-Za-z!?/]/m;
 // Link definitions apply document-wide, even inside quotes or list items and with multiline labels.
 const REFERENCE_DEFINITION_PATTERN =
-  /^[ \t]*(?:(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t]))[ \t]*)*\[(?:\\[\s\S]|[^[\]\\])+\]:/m;
+  /^[ \t]*(?:(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t]))[ \t]*)*\[(?:\\[\s\S]|[^[\]\\])+\]:/gm;
 // A backtick fence's info string cannot contain a backtick, so "```a``` is inline" is a code span.
 // A fence inside a list can also open on the marker line or past column three.
 const FENCE_PATTERN = /^([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(`{3,}(?![^`\n]*`)|~{3,})/;
@@ -97,6 +97,36 @@ function stripCodeSpans(line: string): string {
   return kept + line.slice(from);
 }
 
+// Whether text shaped like a link definition may be one. Only an unindented fence with a matching
+// closer, or none yet, is sure to hold code: such a line ends every list and quote. From any other
+// line with a fence marker or an insight on, the shape counts as a definition.
+function mayDefineReference(source: string): boolean {
+  const definitions = source.matchAll(REFERENCE_DEFINITION_PATTERN);
+  let next = definitions.next();
+  if (next.done) return false;
+  let fence: string | null = null;
+  let lineStart = 0;
+  let definitionEnd = 0;
+  for (const line of source.split("\n")) {
+    if (next.done && definitionEnd <= lineStart) return false;
+    const lineEnd = lineStart + line.length;
+    if (/`{3}|~{3}|★ Insight/.test(line)) {
+      const [, marker, info] = /^(`{3,}|~{3,})([^`~]*)$/.exec(line) ?? [];
+      if (marker === undefined || definitionEnd > lineStart) return true;
+      if (fence === null) fence = marker;
+      else if (marker.startsWith(fence) && BLANK_LINE_PATTERN.test(info!)) fence = null;
+      else return true;
+    }
+    while (!next.done && next.value.index <= lineEnd) {
+      if (fence === null) return true;
+      definitionEnd = next.value.index + next.value[0].length;
+      next = definitions.next();
+    }
+    lineStart = lineEnd + 1;
+  }
+  return false;
+}
+
 interface ScanResult {
   readonly blocks: MarkdownStreamBlocks;
   readonly checkpoint: StreamBlockCheckpoint | null;
@@ -110,7 +140,7 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
     (startOffset === 0 && source.startsWith("\ufeff")) ||
     source.includes("\r") ||
     DOCUMENT_WIDE_SYNTAX.test(source) ||
-    REFERENCE_DEFINITION_PATTERN.test(source)
+    mayDefineReference(source)
   ) {
     return null;
   }
