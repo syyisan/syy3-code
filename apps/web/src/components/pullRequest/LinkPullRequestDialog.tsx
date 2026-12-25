@@ -141,6 +141,7 @@ function LinkPullRequestPreview({
 
 function LinkPullRequestDialog({ open, threadRef, onOpenChange }: LinkPullRequestDialogProps) {
   const gt = useGT();
+  const resolveMessage = useMessages();
   const inputRef = useRef<HTMLInputElement>(null);
   const [reference, setReference] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -165,11 +166,14 @@ function LinkPullRequestDialog({ open, threadRef, onOpenChange }: LinkPullReques
     }
   }
 
-  const resolved = resolveLinkPullRequestInput({
-    reference,
-    project: ownProject,
-    hasProject: (reference) => linking.canLink(reference.url),
-  });
+  const resolved = resolveLinkPullRequestInput(
+    {
+      reference,
+      project: ownProject,
+      hasProject: (reference) => linking.canLink(reference.url),
+    },
+    resolveMessage,
+  );
 
   const submit = async () => {
     setDirty(true);

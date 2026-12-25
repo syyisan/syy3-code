@@ -1852,6 +1852,7 @@ export function PullRequestDetailPanel({
                         reference={reference}
                         additions={detail.additions}
                         deletions={detail.deletions}
+                        formatCount={formatCount}
                         className="shrink-0 font-mono text-2xs"
                         eager
                       />
@@ -1966,6 +1967,7 @@ export function PullRequestDetailPanel({
                       reference={reference}
                       additions={detail.additions}
                       deletions={detail.deletions}
+                      formatCount={formatCount}
                       className="shrink-0 font-mono text-xs"
                       eager
                     />
