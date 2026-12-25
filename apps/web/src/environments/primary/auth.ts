@@ -12,6 +12,7 @@ import { EnvironmentHttpCommonError, PRIMARY_LOCAL_ENVIRONMENT_ID } from "@t3too
 import type { EnvironmentHttpCommonError as EnvironmentHttpCommonErrorType } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { decodeIdentityKey } from "@t3tools/shared/socketE2ee";
 import { HttpClientError } from "effect/http";
 
 import {
@@ -22,7 +23,11 @@ import {
 } from "@t3tools/shared/remote";
 
 import { PrimaryEnvironmentHttpClient } from "./httpClient";
-import { readPrimaryServerIdentityKey, writePrimaryServerIdentityKey } from "./serverIdentityKey";
+import {
+  assertCanKeepPrimaryServerIdentityKey,
+  readPrimaryServerIdentityKey,
+  writePrimaryServerIdentityKey,
+} from "./serverIdentityKey";
 import { runPrimaryHttp } from "../../lib/runtime";
 import { msg } from "gt-react";
 import { m } from "../../i18n/messages";
@@ -113,6 +118,21 @@ export class PrimaryEnvironmentPairingCredentialRequiredError extends Schema.Tag
   }
 }
 
+export class PrimaryEnvironmentPairingLinkKeyInvalidError extends Schema.TaggedError<PrimaryEnvironmentPairingLinkKeyInvalidError>()(
+  "PrimaryEnvironmentPairingLinkKeyInvalidError",
+  {
+    providedLength: Schema.Number,
+  },
+) {
+  override get message(): string {
+    return m(
+      msg(
+        "This pairing link's encryption key is damaged. Copy the whole link again, or create a new one on the host.",
+      ),
+    );
+  }
+}
+
 const isEnvironmentHttpCommonError = Schema.is(EnvironmentHttpCommonError);
 
 export interface ServerPairingLinkRecord {
@@ -149,9 +169,9 @@ type ServerAuthGateState =
 let bootstrapPromise: Promise<ServerAuthGateState> | null = null;
 let resolvedAuthenticatedGateState: ServerAuthGateState | null = null;
 let explicitPairingRequested = false;
-// The server key of the pairing link this page opened. Undefined until it opens one, because a
-// token typed by hand says nothing about the key and must not drop a saved one.
-let linkServerKey: string | null | undefined;
+// The pairing link this page opened. Its key counts only for its own token: another token, such as
+// one typed by hand, says nothing about the key and must not replace or drop a saved one.
+let openedLink: { readonly token: string; readonly serverKey: string | null } | null = null;
 const AUTH_SESSION_ESTABLISH_TIMEOUT_MS = 2_000;
 const AUTH_SESSION_ESTABLISH_STEP_MS = 100;
 
@@ -159,9 +179,20 @@ export function peekPairingTokenFromUrl(): string | null {
   return getPairingTokenFromUrl(new URL(window.location.href));
 }
 
+/** Whether pairing with the link in the URL would stop encrypting a browser that saved a key. */
+export function pairingLinkDropsSavedKey(): boolean {
+  const url = new URL(window.location.href);
+  return (
+    getPairingTokenFromUrl(url) !== null &&
+    getPairingServerKeyFromUrl(url) === null &&
+    readPrimaryServerIdentityKey() !== null
+  );
+}
+
 export function stripPairingTokenFromUrl() {
   const url = new URL(window.location.href);
-  if (getPairingTokenFromUrl(url) !== null) linkServerKey = getPairingServerKeyFromUrl(url);
+  const token = getPairingTokenFromUrl(url);
+  if (token !== null) openedLink = { token, serverKey: getPairingServerKeyFromUrl(url) };
   const next = stripPairingServerKeyFromUrl(stripPairingTokenUrl(url));
   if (next.toString() === url.toString()) {
     return;
@@ -257,19 +288,26 @@ async function exchangeBootstrapCredential(credential: string): Promise<AuthBrow
   });
 }
 
-/** Saves the link's key first: a browser that cannot keep it must not pair without encryption. */
-async function exchangeLinkCredential(credential: string): Promise<void> {
-  if (linkServerKey === undefined) {
-    await exchangeBootstrapCredential(credential);
-    return;
+/**
+ * Checks the link's key before its one-time token is used, and saves it only once the host accepted
+ * the token: closing the page in between must not leave a key no host vouched for.
+ */
+async function exchangeLinkCredential(
+  credential: string,
+  options: { readonly mayDropSavedKey: boolean },
+): Promise<void> {
+  const link = openedLink?.token === credential ? openedLink : null;
+  const serverKey = link?.serverKey ?? null;
+  if (serverKey !== null) {
+    if (decodeIdentityKey(serverKey) === undefined) {
+      throw new PrimaryEnvironmentPairingLinkKeyInvalidError({ providedLength: serverKey.length });
+    }
+    assertCanKeepPrimaryServerIdentityKey(serverKey);
   }
-  const previous = readPrimaryServerIdentityKey();
-  if (linkServerKey !== previous) writePrimaryServerIdentityKey(linkServerKey);
-  try {
-    await exchangeBootstrapCredential(credential);
-  } catch (error) {
-    if (linkServerKey !== previous) writePrimaryServerIdentityKey(previous);
-    throw error;
+  await exchangeBootstrapCredential(credential);
+  const decidesKey = serverKey !== null || (link !== null && options.mayDropSavedKey);
+  if (decidesKey && serverKey !== readPrimaryServerIdentityKey()) {
+    writePrimaryServerIdentityKey(serverKey);
   }
 }
 
@@ -354,9 +392,10 @@ async function bootstrapServerAuth(urlCredential: string | null): Promise<Server
   }
 
   try {
-    await (urlCredential ? exchangeLinkCredential : exchangeBootstrapCredential)(
-      bootstrapCredential,
-    );
+    // Only the pairing page can warn first, so a link opened anywhere else keeps a saved key.
+    await (urlCredential
+      ? exchangeLinkCredential(urlCredential, { mayDropSavedKey: false })
+      : exchangeBootstrapCredential(bootstrapCredential));
     await waitForAuthenticatedSessionAfterBootstrap();
     return { status: "authenticated" };
   } catch (error) {
@@ -377,7 +416,7 @@ export async function submitServerAuthCredential(credential: string): Promise<vo
   }
 
   resolvedAuthenticatedGateState = null;
-  await exchangeLinkCredential(trimmedCredential);
+  await exchangeLinkCredential(trimmedCredential, { mayDropSavedKey: true });
   await waitForAuthenticatedSessionAfterBootstrap();
   resolvedAuthenticatedGateState = { status: "authenticated" };
   bootstrapPromise = null;
@@ -438,5 +477,5 @@ export function __resetServerAuthBootstrapForTests() {
   bootstrapPromise = null;
   resolvedAuthenticatedGateState = null;
   explicitPairingRequested = false;
-  linkServerKey = undefined;
+  openedLink = null;
 }

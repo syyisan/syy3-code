@@ -78,6 +78,9 @@ function installTestBrowser(url: string) {
   return testWindow;
 }
 
+/** 32 bytes, as `encodeIdentityKey` writes them. */
+const NEW_KEY = "A".repeat(43);
+
 function installTestStorage(testWindow: TestWindow, beforeSet: () => void = () => {}) {
   const items = new Map<string, string>();
   testWindow.localStorage = {
@@ -374,15 +377,15 @@ describe("resolveInitialServerAuthGateState", () => {
   it.each([
     {
       name: "keeps the key of the opened link",
-      hash: "#token=t&pk=new-key",
+      hash: `#token=t&pk=${NEW_KEY}`,
       saved: null,
-      after: "new-key",
+      after: NEW_KEY,
     },
     {
       name: "replaces an older key",
-      hash: "#token=t&pk=new-key",
+      hash: `#token=t&pk=${NEW_KEY}`,
       saved: "old-key",
-      after: "new-key",
+      after: NEW_KEY,
     },
     {
       name: "drops the key for a link without one",
@@ -392,7 +395,7 @@ describe("resolveInitialServerAuthGateState", () => {
     },
     {
       name: "keeps the saved key when the link is rejected",
-      hash: "#token=t&pk=new-key",
+      hash: `#token=t&pk=${NEW_KEY}`,
       saved: "old-key",
       rejected: true,
       after: "old-key",
@@ -400,6 +403,18 @@ describe("resolveInitialServerAuthGateState", () => {
     {
       name: "keeps the saved key for a token typed by hand",
       hash: "",
+      saved: "old-key",
+      after: "old-key",
+    },
+    {
+      name: "does not give an opened link's key to another token",
+      hash: `#token=other&pk=${NEW_KEY}`,
+      saved: "old-key",
+      after: "old-key",
+    },
+    {
+      name: "does not drop the key for another token than the opened link's",
+      hash: "#token=other",
       saved: "old-key",
       after: "old-key",
     },
@@ -436,12 +451,72 @@ describe("resolveInitialServerAuthGateState", () => {
     expect(storage.size).toBe(after === null ? 0 : 1);
   });
 
+  it("saves the link's key only after the host accepts its token", async () => {
+    const exchangeStarted = createSignal();
+    const finishExchange = createSignal();
+    await installAuthApi({
+      session: () => authenticatedSession(LOOPBACK_AUTH),
+      browserSession: () =>
+        Effect.promise(async () => {
+          exchangeStarted.resolve();
+          await finishExchange.promise;
+          return browserSession(["orchestration:read"]);
+        }),
+    });
+    const testWindow = installTestBrowser(`http://localhost/pair#token=t&pk=${NEW_KEY}`);
+    const storage = installTestStorage(testWindow);
+    const { stripPairingTokenFromUrl, submitServerAuthCredential } =
+      await import("./environments/primary");
+
+    stripPairingTokenFromUrl();
+    const submitted = submitServerAuthCredential("t");
+    await exchangeStarted.promise;
+    expect([...storage.values()]).toEqual([]);
+    finishExchange.resolve();
+    await submitted;
+    expect([...storage.values()]).toEqual([NEW_KEY]);
+  });
+
+  it("does not use up a link whose key is damaged", async () => {
+    const testApi = await installAuthApi({
+      session: () => authenticatedSession(LOOPBACK_AUTH),
+      browserSession: () => Effect.succeed(browserSession(["orchestration:read"])),
+    });
+    const testWindow = installTestBrowser("http://localhost/pair#token=t&pk=!");
+    const storage = installTestStorage(testWindow);
+    const { stripPairingTokenFromUrl, submitServerAuthCredential } =
+      await import("./environments/primary");
+
+    stripPairingTokenFromUrl();
+    await expect(submitServerAuthCredential("t")).rejects.toMatchObject({
+      _tag: "PrimaryEnvironmentPairingLinkKeyInvalidError",
+    });
+    expect(testApi.calls.browserSession).toEqual([]);
+    expect(storage.size).toBe(0);
+  });
+
+  it("keeps the saved key when a link without one opens outside the pairing page", async () => {
+    const testApi = await installAuthApi({
+      session: () => authenticatedSession(LOOPBACK_AUTH),
+      browserSession: () => Effect.succeed(browserSession(["orchestration:read"])),
+    });
+    installTestStorage(installTestBrowser("http://localhost/#token=t"));
+    const { resolveInitialServerAuthGateState } = await import("./environments/primary");
+    const { readPrimaryServerIdentityKey, writePrimaryServerIdentityKey } =
+      await import("./environments/primary/serverIdentityKey");
+    writePrimaryServerIdentityKey("old-key");
+
+    await expect(resolveInitialServerAuthGateState()).resolves.toEqual({ status: "authenticated" });
+    expect(testApi.calls.browserSession).toEqual([{ credential: "t" }]);
+    expect(readPrimaryServerIdentityKey()).toBe("old-key");
+  });
+
   it("does not use up the link when the browser cannot keep its key", async () => {
     const testApi = await installAuthApi({
       session: () => authenticatedSession(LOOPBACK_AUTH),
       browserSession: () => Effect.succeed(browserSession(["orchestration:read"])),
     });
-    const testWindow = installTestBrowser("http://localhost/pair#token=t&pk=new-key");
+    const testWindow = installTestBrowser(`http://localhost/pair#token=t&pk=${NEW_KEY}`);
     installTestStorage(testWindow, () => {
       throw new Error("Storage is full.");
     });

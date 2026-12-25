@@ -1,4 +1,5 @@
 export {
+  pairingLinkDropsSavedKey,
   peekPairingTokenFromUrl,
   PrimaryEnvironmentPairingCredentialRejectedError,
   PrimaryEnvironmentRequestError,

@@ -1045,6 +1045,26 @@ describe("EnvironmentSupervisor", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("names the saved key as a possible reason when a pinned host never answers", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ prepare: () => Effect.never });
+      const supervisor = yield* EnvironmentSupervisor.make(
+        {
+          ...TARGET_ENTRY,
+          target: new PrimaryConnectionTarget({ ...TARGET, serverIdentityKey: "pinned-key" }),
+        },
+        { initiallyDesired: true },
+      ).pipe(Effect.provide(harness.dependencies));
+
+      yield* awaitState(supervisor.state, (state) => state.phase === "connecting");
+      yield* TestClock.adjust("15 seconds");
+      const retrying = yield* awaitState(supervisor.state, (state) => state.phase === "backoff");
+
+      expect(retrying.lastFailure).toMatchObject({ reason: "timeout", savedKey: "browser" });
+      expect(retrying.lastFailure?.message).toContain("open it in this browser");
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("reports a slow SSH preparation failure instead of the setup timeout", () =>
     Effect.gen(function* () {
       const preparationFailure = new ConnectionTransientError({

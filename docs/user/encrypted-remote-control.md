@@ -43,12 +43,21 @@ SSH. Some requests also travel outside the session; see **Not covered** below.
 - **Browsers paired earlier.** A browser that opened its link before you updated the host did not
   save the key. Open a fresh link in it.
 - **Use Create link.** Links from `syy3code pair` and the headless startup URL do not carry the key
-  yet, so a device paired that way is not encrypted.
-- **It cannot fail open.** A device with a saved key either encrypts or does not connect. If you
-  see "identity changed", the host's key changed. Re-pair only if you expected that, for
-  example after reinstalling the host.
-- **Turning it off.** Flip the same switch. Devices that saved the key stop connecting until
-  you pair them again, and the app warns you about this.
+  yet, so a device paired that way is not encrypted. If a browser that saved the key opens such a
+  link, the pairing page warns you first. Press **Continue** only if you want that browser to
+  connect without encryption.
+- **It cannot fail open.** A device with a saved key either encrypts or does not connect.
+- **A different key.** If you see that the host "showed a different encryption key than the saved
+  one", its key changed or something else answered in its place. Pair again only if you expected
+  that, for example after reinstalling the host.
+- **It stopped connecting.** When a device with a saved key cannot open a session, the message also
+  says what to do if encryption is the reason. The host may have the setting off, have a new key, or
+  run a version without it. Create a new link on the host. Open it in the browser, or add the
+  environment again with it in the app. If the host is only restarting, wait; the device keeps
+  retrying.
+- **Turning it off.** Flip the same switch. Devices and browsers that saved the key do not connect
+  again until you pair them again. That includes the one you are using, if it saved the key, so
+  create a new link while you are still connected and open it on each of them.
 - **Require it.** Set `"e2eeMode": "require"` in the host's `settings.json`. Devices that do not
   encrypt can then neither open a live session nor load your threads. Connections from the host
   itself, including SSH port forwarding, still work. The official T3 Code mobile app cannot

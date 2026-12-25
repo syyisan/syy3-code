@@ -14,6 +14,7 @@ import {
   mapManagedRelayError,
   mapRemoteDpopEnvironmentError,
   mapRemoteEnvironmentError,
+  serverKeyMismatchError,
 } from "./errors.ts";
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -63,6 +64,30 @@ const results = (state: SupervisorConnectionState, via?: "relay" | "direct") =>
   diagnose(state, via)?.hops.map((hop) => `${hop.hop}:${hop.result}`);
 
 describe("presentConnectionDiagnosis", () => {
+  it("adds the saved key to the steps only when it can explain the failure", () => {
+    const silent = { reason: "transport", detail: "No answer.", hop: "server" } as const;
+    expect(diagnose(backoff(new ConnectionTransientError(silent)), "direct")?.keyHelp).toBeNull();
+
+    const pinned = diagnose(
+      backoff(new ConnectionTransientError({ ...silent, savedKey: "app" })),
+      "direct",
+    );
+    expect(pinned?.headline).toBe(`${APP_NAME} on Mac mini did not answer`);
+    expect(pinned?.keyHelp).toContain("add the environment again with it in this app");
+    expect(pinned?.steps).toContain(`Make sure ${APP_NAME} is running on Mac mini.`);
+    expect(pinned?.steps.at(-1)).toBe(pinned?.keyHelp);
+
+    const mismatch = diagnose(
+      backoff(serverKeyMismatchError({ host: "Mac mini", holder: "browser" })),
+      "direct",
+    );
+    expect(mismatch?.headline).toBe(
+      "Mac mini showed a different encryption key than the saved one",
+    );
+    expect(mismatch?.keyHelp).toContain("Only if you expected its key to change");
+    expect(mismatch?.steps).toEqual([mismatch?.keyHelp]);
+  });
+
   it(`tells a working tunnel apart from ${APP_NAME} not answering`, () => {
     expect(diagnose(backoff(unavailable("origin_unreachable")))?.headline).toBe(
       `Tunnel works, but ${APP_NAME} on Mac mini did not answer`,

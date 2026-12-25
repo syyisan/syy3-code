@@ -18,6 +18,7 @@ import {
 import {
   ConnectionBlockedError,
   type ConnectionAttemptError,
+  type ConnectionTarget,
   ConnectionTransientError,
 } from "./model.ts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
@@ -64,6 +65,56 @@ export function environmentMismatchError(input: {
         { appName: APP_NAME, actual: input.actual, expected: input.expected },
       ),
     ),
+  });
+}
+
+/** The server that serves this page is paired by opening a link, any other by adding it here. */
+export function savedKeyHolder(target: ConnectionTarget): "browser" | "app" {
+  return target._tag === "PrimaryConnectionTarget" ? "browser" : "app";
+}
+
+/** What to do when the saved encryption key can explain a failure. Conditional unless it is known to. */
+export function savedKeyHelp(
+  host: string,
+  holder: "browser" | "app",
+  keyMismatch: boolean,
+): string {
+  if (keyMismatch) {
+    return holder === "browser"
+      ? msg(
+          "Only if you expected its key to change, create a new link on {host} and open it in this browser.",
+          { host },
+        )
+      : msg(
+          "Only if you expected its key to change, create a new link on {host} and add the environment again with it in this app.",
+          { host },
+        );
+  }
+  return holder === "browser"
+    ? msg(
+        "If {host} no longer offers end-to-end encryption or its key changed, create a new link on {host} and open it in this browser.",
+        { host },
+      )
+    : msg(
+        "If {host} no longer offers end-to-end encryption or its key changed, create a new link on {host} and add the environment again with it in this app.",
+        { host },
+      );
+}
+
+export function serverKeyMismatchError(input: {
+  readonly host: string;
+  readonly holder: "browser" | "app";
+}): ConnectionBlockedError {
+  return new ConnectionBlockedError({
+    reason: "configuration",
+    ...translatableDetail(
+      msg("{host} showed a different encryption key than the saved one.", { host: input.host }),
+      savedKeyHelp(input.host, input.holder, true),
+    ),
+    hop: "server",
+    via: "direct",
+    failureCause: "server_key_mismatch",
+    savedKey: input.holder,
   });
 }
 

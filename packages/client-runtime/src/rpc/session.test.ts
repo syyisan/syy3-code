@@ -12,6 +12,12 @@ import {
 } from "@t3tools/contracts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 import { DEFAULT_SOCKET_ACK_WINDOW, splitSocketFrame } from "@t3tools/shared/socketFrameParts";
+import {
+  encodeIdentityKey,
+  generateIdentityKeypair,
+  layerE2eeCrypto,
+  wrapServerSocketWithE2ee,
+} from "@t3tools/shared/socketE2ee";
 import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -24,13 +30,16 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import type { Aead, SecureRandom } from "effect/crypto";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Socket from "effect/socket/Socket";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
   AVAILABLE_CONNECTION_STATE,
+  BearerConnectionTarget,
   ConnectionBlockedError,
   ConnectionTransientError,
   PrimaryConnectionTarget,
@@ -97,7 +106,7 @@ class TestWebSocket {
     this.emit("open", { type: "open" });
   }
 
-  serverMessage(data: string) {
+  serverMessage(data: string | ArrayBuffer) {
     this.emit("message", { data, type: "message" });
   }
 
@@ -355,6 +364,107 @@ describe("RpcSessionFactory", () => {
           });
         }
       }).pipe(Effect.scoped),
+  );
+
+  /** Connects with `pinnedKey` saved, runs `host` on the socket, and returns why it failed. */
+  const failPinnedConnection = Effect.fn(function* (
+    pinnedKey: string,
+    target: PreparedConnection["target"],
+    host: (socket: TestWebSocket) => Effect.Effect<void, never, Scope.Scope>,
+  ) {
+    const { factory, sockets } = yield* makeFactory();
+    const session = yield* factory.connect({
+      ...PREPARED,
+      target,
+      e2eeServerIdentityKey: pinnedKey,
+    });
+    const ready = yield* Effect.forkChild(Effect.flip(session.ready));
+    const closed = yield* Effect.forkChild(Effect.flip(session.closed));
+    yield* host(yield* awaitSocket(sockets));
+    const error = yield* Fiber.join(ready);
+    expect(yield* Fiber.join(closed)).toEqual(error);
+    return error;
+  });
+
+  const APP_TARGET = new BearerConnectionTarget({
+    environmentId: TARGET.environmentId,
+    label: TARGET.label,
+    connectionId: "bearer:environment-1",
+  });
+
+  it.effect.each([
+    { name: "refuses the socket", opens: false },
+    { name: "never answers the handshake", opens: true },
+  ])("names the saved key as a possible reason when the host $name", ({ opens }) =>
+    Effect.gen(function* () {
+      const { publicKey } = yield* generateIdentityKeypair();
+      const pinnedKey = encodeIdentityKey(publicKey);
+      const host = (socket: TestWebSocket) =>
+        Effect.gen(function* () {
+          if (!opens) return socket.close(1006);
+          socket.open();
+          yield* Queue.take(socket.sentChanges);
+          yield* TestClock.adjust("15 seconds");
+        });
+
+      const inBrowser = yield* failPinnedConnection(pinnedKey, TARGET, host);
+      expect(inBrowser).toMatchObject({
+        _tag: "ConnectionTransientError",
+        reason: "transport",
+        savedKey: "browser",
+      });
+      expect(inBrowser.message).toContain("could not establish a WebSocket connection. If ");
+      expect(inBrowser.message).toContain("open it in this browser");
+
+      const inApp = yield* failPinnedConnection(pinnedKey, APP_TARGET, host);
+      expect(inApp).toMatchObject({ _tag: "ConnectionTransientError", savedKey: "app" });
+      expect(inApp.message).toContain("add the environment again");
+    }).pipe(Effect.scoped, Effect.provide(layerE2eeCrypto)),
+  );
+
+  it.effect("stops and says so when the host shows a different key than the saved one", () =>
+    Effect.gen(function* () {
+      const saved = yield* generateIdentityKeypair();
+      const actual = yield* generateIdentityKeypair();
+      const crypto = yield* Effect.context<Aead.Aead | SecureRandom.SecureRandom>();
+
+      const error = yield* failPinnedConnection(
+        encodeIdentityKey(saved.publicKey),
+        TARGET,
+        (socket) =>
+          Effect.gen(function* () {
+            let read = 0;
+            const write = (chunk: unknown) =>
+              Effect.sync(() => socket.serverMessage(Uint8Array.from(chunk as Uint8Array).buffer));
+            const server = yield* wrapServerSocketWithE2ee(
+              Socket.make({
+                reader: Effect.succeed({
+                  upgrade: () => Effect.die("unused"),
+                  pull: Effect.map(
+                    Queue.take(socket.sentChanges),
+                    () => [socket.sent[read++] as unknown as Uint8Array] as const,
+                  ),
+                }),
+                writer: Effect.succeed({
+                  write,
+                  writeAll: (chunks) => Effect.forEach(chunks, write, { discard: true }),
+                }),
+              }),
+              { environmentId: PREPARED.environmentId, identitySeed: actual.seed },
+            );
+            yield* Effect.forkScoped(server.reader);
+            socket.open();
+          }).pipe(Effect.provide(crypto)),
+      );
+
+      expect(error).toMatchObject({
+        _tag: "ConnectionBlockedError",
+        reason: "configuration",
+        failureCause: "server_key_mismatch",
+        savedKey: "browser",
+      });
+      expect(error.message).toContain("different encryption key than the saved one. Only if");
+    }).pipe(Effect.scoped, Effect.provide(layerE2eeCrypto)),
   );
 
   it.effect("connects while a large config snapshot downloads at 4000 bytes per second", () =>

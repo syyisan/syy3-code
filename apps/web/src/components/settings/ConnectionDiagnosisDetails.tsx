@@ -56,13 +56,23 @@ export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
   return { diagnosis, state, relayOnly };
 }
 
-/** The failure headline alone, for banners outside Settings. */
+/** The failure in a sentence or two, for banners outside Settings. */
 export function ConnectionDiagnosisHeadline({
   environment,
 }: {
   readonly environment: EnvironmentPresentation;
 }) {
-  return useConnectionDiagnosis(environment).diagnosis?.headline ?? null;
+  const { diagnosis } = useConnectionDiagnosis(environment);
+  if (diagnosis === null) return null;
+  return diagnosis.keyHelp === null ? (
+    diagnosis.headline
+  ) : (
+    <>
+      {diagnosis.headline}
+      <br />
+      {diagnosis.keyHelp}
+    </>
+  );
 }
 
 const HOP_MARK = { ok: "✓", failed: "✕", unchecked: "–" } as const;
@@ -101,6 +111,7 @@ export function ConnectionDiagnosisSummary({
   return (
     <div className="text-xs">
       <p className="text-destructive">{diagnosis.headline}</p>
+      {diagnosis.keyHelp !== null ? <p>{diagnosis.keyHelp}</p> : null}
       <p className="flex flex-wrap items-center gap-1 text-muted-foreground">
         {retryAt !== null ? <RetryCountdown retryAt={retryAt} /> : null}
         {retryAt !== null && attempt > 0 ? <span aria-hidden>·</span> : null}

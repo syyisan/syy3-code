@@ -6,6 +6,7 @@ import React, { startTransition, useEffect, useEffectEvent, useRef, useState } f
 
 import { connectPairing } from "../../connection/onboarding";
 import {
+  pairingLinkDropsSavedKey,
   peekPairingTokenFromUrl,
   stripPairingTokenFromUrl,
   submitServerAuthCredential,
@@ -42,6 +43,8 @@ export function PairingRouteSurface({
   const gt = useGT();
   const messages = useMessages();
   const [autoPairToken] = useState(peekPairingTokenFromUrl);
+  // Read before the effect below strips the link from the URL.
+  const [dropsSavedKey] = useState(pairingLinkDropsSavedKey);
   const [credential, setCredential] = useState(autoPairToken ?? "");
   const [errorMessage, setErrorMessage] = useState(initialErrorMessage ?? "");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -74,7 +77,7 @@ export function PairingRouteSurface({
   };
 
   const autoSubmit = useEffectEvent((token: string) => {
-    void submitCredential(token);
+    if (!dropsSavedKey) void submitCredential(token);
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- strips the pairing token from the URL and submits it once when the route carries one
@@ -114,6 +117,19 @@ export function PairingRouteSurface({
             value={credential}
           />
         </div>
+
+        {dropsSavedKey && credential.trim() === autoPairToken ? (
+          <Alert variant="warning">
+            <AlertDescription>
+              <T>
+                This browser connects with end-to-end encryption, but this link has no encryption
+                key. If you continue, this browser connects without it. To keep it, turn on
+                End-to-end encryption on the host, press Create link there and open that link
+                instead.
+              </T>
+            </AlertDescription>
+          </Alert>
+        ) : null}
 
         {errorMessage ? (
           <Alert variant="error">
