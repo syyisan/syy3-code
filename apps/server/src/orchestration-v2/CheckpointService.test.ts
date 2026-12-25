@@ -1312,6 +1312,8 @@ it.live("a rewind deletes its snapshot once another Git command lets go of the r
 );
 
 const windowsHost = HostProcess.Platform.defaultValue() === "win32";
+// Windows cannot hold a quote in a name; elsewhere it makes Git print the path escaped.
+const ODD_FOLDER = windowsHost ? "\u65e5\u672c x" : '\u65e5\u672c "x';
 
 it.effect.skipIf(windowsHost || process.getuid?.() === 0)(
   "a rewind keeps untracked files its snapshot could not read, whatever their names",
@@ -1403,13 +1405,13 @@ it.effect.each<{
     before: { "other/.gitignore": "old\n" },
     turn: {
       "other/.gitignore": "new\n",
-      '\u65e5\u672c "x/.gitignore': "cache/\n",
+      [`${ODD_FOLDER}/.gitignore`]: "cache/\n",
       "third/.gitignore": "unused\n",
     },
-    kept: '\u65e5\u672c "x/cache/entry',
+    kept: `${ODD_FOLDER}/cache/entry`,
     rules: {
       "other/.gitignore": "old\n",
-      '\u65e5\u672c "x/.gitignore': "cache/\n",
+      [`${ODD_FOLDER}/.gitignore`]: "cache/\n",
       "third/.gitignore": "gone",
     },
   },
