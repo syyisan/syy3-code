@@ -1553,7 +1553,7 @@ export default function DiffPanel({
                 <ComboboxEmpty>
                   <T>No matching refs.</T>
                 </ComboboxEmpty>
-                <ComboboxList className="max-h-64 min-w-0 overflow-x-hidden">
+                <ComboboxList className="min-w-0 overflow-x-hidden" scrollAreaClassName="max-h-64">
                   {(item: string) => {
                     if (item === AUTOMATIC_BASE_REF) {
                       return (
