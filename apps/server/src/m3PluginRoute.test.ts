@@ -23,7 +23,7 @@ import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
-import { afterEach, expect, it } from "vite-plus/test";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { layerAuthenticatedAuth } from "./auth/http.ts";
@@ -319,9 +319,11 @@ it("does not start other plugins' sidecars when a frame loads", async () => {
   expect((await host.request(`${base}stop`)).status).toBe(502);
   expect((await host.request(notes)).status).toBe(200);
   expect(await starts()).toBe(1);
-  // Its own frame starts it again, once.
-  const again = await Promise.all([host.request(tool), host.request(tool)]);
-  expect(again.map((response) => response.status)).toEqual([200, 200]);
+  // Its own frame starts it again, once. Until the host sees the exit, requests go to the old port.
+  await vi.waitFor(async () => {
+    const again = await Promise.all([host.request(tool), host.request(tool)]);
+    expect(again.map((response) => response.status)).toEqual([200, 200]);
+  }, 10_000);
   expect(await starts()).toBe(2);
 });
 
