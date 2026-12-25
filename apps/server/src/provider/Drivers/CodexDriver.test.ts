@@ -1121,65 +1121,76 @@ it.layer(layerTest)("CodexDriver", (it) => {
     { skip: windowsHost },
   );
 
-  it.effect("probes again when auth.json changes, reading usage only for another login", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-auth-watch-" });
-      const watchedPath = yield* Deferred.make<string>();
-      const homeEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
-      const probes = yield* Queue.unbounded<boolean>();
-      const saveLogin = (accountId: string, accessToken: string) =>
-        fs.writeFileString(
-          NodePath.join(codexHome, "auth.json"),
-          `{"tokens":{"account_id":"${accountId}","access_token":"${accessToken}"}}`,
-        );
-      yield* saveLogin("account-a", "first");
-      yield* CodexDriver.create({
-        instanceId: ProviderInstanceId.make("codex-auth-watch"),
-        displayName: "Codex auth watch",
-        enabled: true,
-        environment: [],
-        config: { ...CodexDriver.defaultConfig(), homePath: codexHome },
-      }).pipe(
-        // OS watchers can miss events written right after they start, so the test supplies them.
-        Effect.provideService(FileSystem.FileSystem, {
-          ...fs,
-          watch: (path) =>
-            Stream.unwrap(
-              Deferred.succeed(watchedPath, path).pipe(Effect.as(Stream.fromQueue(homeEvents))),
-            ),
-        }),
-        Effect.provideService(
-          ChildProcessSpawner.ChildProcessSpawner,
-          ChildProcessSpawner.make((command) =>
-            (ChildProcess.isStandardCommand(command) && command.args.includes("app-server")
-              ? Effect.flatMap(SkipUsageRead, (skip) => Queue.offer(probes, skip))
-              : Effect.void
-            ).pipe(
-              Effect.andThen(
-                PlatformError.badArgument({
-                  module: "ChildProcessSpawner",
-                  method: "spawn",
-                  description: "The fixture has no Codex executable",
-                }),
+  it.effect(
+    "probes again when auth.json changes, ending idle retention only for another login",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const codexHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-auth-watch-" });
+        const watchedPath = yield* Deferred.make<string>();
+        const homeEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
+        const probes = yield* Queue.unbounded<boolean>();
+        const saveLogin = (accountId: string, accessToken: string) =>
+          fs.writeFileString(
+            NodePath.join(codexHome, "auth.json"),
+            `{"tokens":{"account_id":"${accountId}","access_token":"${accessToken}"}}`,
+          );
+        yield* saveLogin("account-a", "first");
+        const instance = yield* CodexDriver.create({
+          instanceId: ProviderInstanceId.make("codex-auth-watch"),
+          displayName: "Codex auth watch",
+          enabled: true,
+          environment: [],
+          config: { ...CodexDriver.defaultConfig(), homePath: codexHome },
+        }).pipe(
+          // OS watchers can miss events written right after they start, so the test supplies them.
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            watch: (path) =>
+              Stream.unwrap(
+                Deferred.succeed(watchedPath, path).pipe(Effect.as(Stream.fromQueue(homeEvents))),
+              ),
+          }),
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) =>
+              (ChildProcess.isStandardCommand(command) && command.args.includes("app-server")
+                ? Effect.flatMap(SkipUsageRead, (skip) => Queue.offer(probes, skip))
+                : Effect.void
+              ).pipe(
+                Effect.andThen(
+                  PlatformError.badArgument({
+                    module: "ChildProcessSpawner",
+                    method: "spawn",
+                    description: "The fixture has no Codex executable",
+                  }),
+                ),
               ),
             ),
           ),
-        ),
-      );
-      expect(yield* Deferred.await(watchedPath)).toBe(codexHome);
-      expect(yield* Queue.take(probes)).toBe(false);
+        );
+        expect(yield* Deferred.await(watchedPath)).toBe(codexHome);
+        expect(yield* Queue.take(probes)).toBe(false);
 
-      const changeLogin = Effect.fnUntraced(function* (accountId: string, accessToken: string) {
-        yield* saveLogin(accountId, accessToken);
-        yield* fromTimer(Queue.offer(homeEvents, { _tag: "Update", path: "auth.json" }));
-        yield* TestClock.adjust("251 millis");
-        return yield* Queue.take(probes);
-      });
-      expect(yield* changeLogin("account-a", "renewed")).toBe(true);
-      expect(yield* changeLogin("account-b", "second")).toBe(false);
-      expect(yield* changeLogin("account-b", "second-renewed")).toBe(true);
-    }),
+        const changeLogin = Effect.fnUntraced(function* (accountId: string, accessToken: string) {
+          yield* saveLogin(accountId, accessToken);
+          yield* fromTimer(Queue.offer(homeEvents, { _tag: "Update", path: "auth.json" }));
+          yield* TestClock.adjust("251 millis");
+          return yield* Queue.take(probes);
+        });
+        const retention = () =>
+          Effect.forkScoped(instance.orchestrationAdapter.viewedIdlePolicy!().invalidated, {
+            startImmediately: true,
+          });
+        const first = yield* retention();
+        expect(yield* changeLogin("account-a", "renewed")).toBe(true);
+        expect(first.pollUnsafe()).toBeUndefined();
+        expect(yield* changeLogin("account-b", "second")).toBe(false);
+        expect(first.pollUnsafe()).toEqual(Exit.void);
+        const second = yield* retention();
+        expect(yield* changeLogin("account-b", "second-renewed")).toBe(true);
+        expect(second.pollUnsafe()).toBeUndefined();
+      }),
   );
 
   it.effect("probes again and rewatches when the Codex home is replaced", () =>

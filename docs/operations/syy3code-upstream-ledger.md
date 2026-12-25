@@ -40,6 +40,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#112 経路が切れたときに、直接接続を別の経路へ移す（区切り 2）](upstream-ledger/syy3-112-2.md)
 - [#112 SSH の経路の探し方、クローン先の URL、リンク画面の再接続（区切り 3）](upstream-ledger/syy3-112-3.md)
 - [#113 プロバイダーの修正 129 件](upstream-ledger/113.md)
+- [#113 Codex と OpenCode の残りの不具合](upstream-ledger/syy3-113-codex-opencode.md)
 - [#253 #246 で見送った修正と前提機能](upstream-ledger/253.md)
 - [#267 再開したサブエージェントの作業中表示と、利用上限からの再開](upstream-ledger/267.md)
 - [#268 Claude の裏の子スレッド](upstream-ledger/268.md)

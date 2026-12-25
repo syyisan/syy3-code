@@ -715,8 +715,9 @@ const make = Effect.gen(function* () {
   const item = Effect.fn("GuestShareService.item")(function* (session: string, itemId: string) {
     const { thread, share, item } = yield* threadItem(session, itemId);
     if (isToolOutputExpired(item)) return yield* unavailable;
+    const live = yield* commandOutputs.withLiveOutput(item);
     const guest = yield* guestProjection(share.id, thread.id);
-    return { item: projectTurnItemForDetail(guest.turnItem(item)) };
+    return { item: projectTurnItemForDetail(guest.turnItem(live)) };
   });
 
   const history = Effect.fn("GuestShareService.history")(function* (

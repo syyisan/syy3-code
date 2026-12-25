@@ -4762,8 +4762,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         continue;
       }
       // Recovery can find a steer long after its turn. Sent then, it would start work out of place.
+      // A rewind discarded its run's steers along with the turn.
       if (
         threadClosed ||
+        run.status === "rolled_back" ||
         (item.type === "user_message" &&
           ((recovery && supersededByLaterRun(run, projection.runs)) ||
             DateTime.toEpochMillis(now) -

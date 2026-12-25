@@ -504,6 +504,17 @@ it.effect("gives the guest a command's detail and output, but no file diffs", ()
       output: "/work/src/auth.ts\n",
     });
     assert.notProperty(detail, "savedOutputPath");
+    const serving = yield* writeItem("item:serving", {
+      type: "command_execution",
+      status: "running",
+      input: "serve",
+      output: "starting\n",
+    });
+    const hub = yield* CommandOutputHub.CommandOutputHub;
+    yield* hub.append({ threadId, itemId: serving, chunk: "starting\nready\n" });
+    assert.deepInclude((yield* guestShares.item(session, serving)).item, {
+      output: "starting\nready\n",
+    });
     const edit = yield* writeItem("item:edit", {
       type: "file_change",
       status: "completed",

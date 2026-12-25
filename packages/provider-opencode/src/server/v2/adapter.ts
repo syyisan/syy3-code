@@ -1256,6 +1256,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         startedAt?: DateTime.Utc;
         recoveredRunId?: RunId | null;
         published?: boolean;
+        outputPublished?: boolean;
       }
     >();
 
@@ -2168,6 +2169,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       settled = false,
     ) {
       let { cursor, output } = snapshot;
+      let delta = "";
       // Bound each read and retained UI text; the native byte cursor must never use JS string lengths.
       for (let page = 0; page < (settled ? 5 : 4); page++) {
         const { data } = yield* client.shell.output({
@@ -2177,24 +2179,38 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           limit: 65536,
         });
         output = (output + data.output).slice(-262144);
+        delta += data.output;
         const previous = cursor;
         cursor = data.cursor;
         if (data.cursor >= data.size || data.cursor <= previous) break;
         if (settled && data.size - data.cursor > 262144) {
           cursor = data.size - 262144;
           output = "";
+          delta = "";
         }
       }
-      return { cursor, output };
+      return { cursor, output, delta };
     }, Effect.timeout(INVENTORY_TIMEOUT));
+
+    type TrackedShell = NonNullable<ReturnType<typeof shells.get>>;
+
+    const commitShellOutput = (
+      shell: TrackedShell,
+      next: { readonly cursor: number; readonly output: string; readonly delta: string },
+    ) => {
+      if (next.cursor <= shell.cursor) return "";
+      shell.cursor = next.cursor;
+      shell.output = next.output;
+      return next.delta;
+    };
 
     const readShellOutput = Effect.fn("OpenCode2Adapter.readShellOutput")(function* (
       id: string,
       settled = false,
     ) {
       const shell = shells.get(id);
-      if (shell === undefined) return;
-      const output = yield* fetchShellOutput(
+      if (shell === undefined) return "";
+      const next = yield* fetchShellOutput(
         id,
         {
           directory: shell.state.directory,
@@ -2203,8 +2219,44 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         },
         settled,
       );
-      Object.assign(shell, output);
+      return commitShellOutput(shell, next);
     });
+
+    // Matches the wire's outputOmitted test, so whitespace cannot spend the one running row.
+    const needsOutputRow = (shell: TrackedShell) =>
+      shell.outputPublished !== true && shell.output.trim().length > 0;
+
+    const readShellDelta = (id: string, settled = false) =>
+      readShellOutput(id, settled).pipe(
+        Effect.tapCause((cause) => Effect.logDebug("Could not read OpenCode shell output.", cause)),
+        Effect.orElseSucceed(() => ""),
+      );
+
+    const shellOutputTarget = (id: string, shell: TrackedShell) =>
+      shell.turn === undefined || shell.toolId === undefined || shell.tool === undefined
+        ? {
+            threadId: shell.state.providerThread.appThreadId ?? input.threadId,
+            itemId: idAllocator.derive.turnItemFromProviderItem({ driver, nativeItemId: id }),
+          }
+        : {
+            threadId: shell.turn.input.threadId,
+            itemId: idAllocator.derive.turnItemFromProviderItem({
+              driver,
+              nativeItemId: `${shell.turn.scope}${shell.toolId}`,
+            }),
+          };
+
+    const emitShellOutputDelta = (id: string, chunk: string, replace = false) => {
+      const shell = shells.get(id);
+      if (chunk.length === 0 || shell === undefined) return Effect.void;
+      return emit({
+        type: "command_output.delta",
+        driver,
+        ...shellOutputTarget(id, shell),
+        chunk,
+        ...(replace ? { replace: true } : {}),
+      });
+    };
 
     const emitShell = Effect.fnUntraced(function* (
       id: string,
@@ -2213,15 +2265,20 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     ) {
       const shell = shells.get(id);
       if (shell === undefined) return;
+      // Live output streams via command_output.delta. A running row stores output once so the wire
+      // flags it fetchable (the fetch reads the live tail); settlement stores the bounded tail.
+      const output = status !== "running" || needsOutputRow(shell) ? shell.output : undefined;
+      if (output !== undefined) shell.outputPublished = true;
       if (shell.turn === undefined || shell.toolId === undefined || shell.tool === undefined) {
         const updatedAt = yield* DateTime.now;
+        const { threadId, itemId } = shellOutputTarget(id, shell);
         yield* emit({
           type: "turn_item.updated",
           driver,
           sessionScoped: true,
           turnItem: {
-            id: idAllocator.derive.turnItemFromProviderItem({ driver, nativeItemId: id }),
-            threadId: shell.state.providerThread.appThreadId ?? input.threadId,
+            id: itemId,
+            threadId,
             runId: shell.recoveredRunId ?? null,
             nodeId: null,
             providerThreadId: shell.state.providerThread.id,
@@ -2236,7 +2293,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             updatedAt,
             type: "command_execution",
             input: shell.command,
-            output: shell.output,
+            ...(output === undefined ? {} : { output }),
             ...(exit === undefined ? {} : { exitCode: exit }),
           },
         });
@@ -2245,7 +2302,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }
       shell.turn.tools.set(shell.toolId, shell.tool);
       yield* emitTool(shell.state, shell.turn, shell.toolId, status, {
-        output: shell.output,
+        output,
         nativeTaskId: id,
         metadata: { shellID: id, exit },
       });
@@ -2269,7 +2326,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     const stopShell = Effect.fn("OpenCode2Adapter.stopShell")(function* (id: string) {
       const shell = shells.get(id);
       if (shell === undefined || !shell.running) return;
-      yield* readShellOutput(id, true).pipe(Effect.ignore({ log: true }));
+      const fromStart = shell.cursor === 0;
+      const delta = yield* readShellDelta(id, true);
+      // A read past 256 KiB skips ahead, and then the delta is the whole tail.
+      yield* emitShellOutputDelta(id, delta, fromStart || delta.length === shell.output.length);
       shell.stopping = true;
       yield* client.shell
         .remove({
@@ -2373,26 +2433,24 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             }
             const info = found.data;
             shell.startedAt = DateTime.makeUnsafe(info.time.started);
-            yield* readShellOutput(id, info.status !== "running").pipe(
-              Effect.ignore({ log: true }),
-            );
+            const fromStart = shell.cursor === 0;
+            const delta = yield* readShellDelta(id, info.status !== "running");
             shell.running = info.status === "running";
-            yield* emitShell(
-              id,
-              shell.running
-                ? "running"
-                : info.status === "killed"
-                  ? "interrupted"
-                  : info.exit === 0
-                    ? "completed"
-                    : "failed",
-              info.exit,
-            );
-            if (!shell.running) shells.delete(id);
+            if (!shell.running) {
+              yield* emitShell(
+                id,
+                info.status === "killed" ? "interrupted" : info.exit === 0 ? "completed" : "failed",
+                info.exit,
+              );
+              shells.delete(id);
+              return;
+            }
+            if (shell.published !== true || needsOutputRow(shell)) yield* emitShell(id, "running");
+            yield* emitShellOutputDelta(id, delta, fromStart);
           }).pipe(
             Effect.catch((cause) =>
               Effect.logWarning("Could not recover an OpenCode shell.", cause).pipe(
-                Effect.andThen(emitShell(id, "running")),
+                Effect.andThen(shell.published === true ? Effect.void : emitShell(id, "running")),
               ),
             ),
           );
@@ -3454,7 +3512,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             const tracked = shells.get(shellId)!;
             tracked.running =
               ended === undefined && (known === undefined || known.status === "running");
-            yield* readShellOutput(shellId, !tracked.running).pipe(Effect.ignore({ log: true }));
+            const delta = yield* readShellDelta(shellId, !tracked.running);
             yield* emitShell(
               shellId,
               tracked.running
@@ -3467,6 +3525,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                         : "failed")),
               ended?.exit ?? known?.exit,
             );
+            if (tracked.running) yield* emitShellOutputDelta(shellId, delta, true);
             if (ended !== undefined) shells.delete(shellId);
             yield* syncRosterAncestors(state);
             return;
@@ -4423,6 +4482,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               }
               if (part.type !== "tool") continue;
               turn.closingText = undefined;
+              // Background shell launches record as completed in history while the shell still runs.
+              if (
+                [...shells.values()].some(
+                  (shell) => shell.running && shell.turn === turn && shell.toolId === part.id,
+                )
+              ) {
+                continue;
+              }
               if (!turn.tools.has(part.id)) {
                 turn.tools.set(part.id, { name: part.name, input: {} });
                 turn.startedAt.set(part.id, yield* DateTime.now);
@@ -4830,9 +4897,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                     shell.cursor !== snapshot.cursor
                   )
                     return;
-                  if (next.cursor <= shell.cursor) return;
-                  Object.assign(shell, next);
-                  yield* emitShell(snapshot.id, "running");
+                  const delta = commitShellOutput(shell, next);
+                  if (needsOutputRow(shell)) yield* emitShell(snapshot.id, "running");
+                  yield* emitShellOutputDelta(snapshot.id, delta, snapshot.cursor === 0);
                 }),
               ),
             ),

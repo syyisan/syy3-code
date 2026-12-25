@@ -44,6 +44,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
+import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
@@ -375,6 +376,9 @@ it.effect.each([
         ensureTranscript: () => Effect.succeed({ importedThreadCount: 0, importedMessageCount: 0 }),
       }),
     ),
+    Layer.provide(
+      Layer.mock(CommandOutputHub.CommandOutputHub)({ withLiveOutput: Effect.succeed }),
+    ),
     Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
     Layer.provide(
       Layer.mock(Orchestrator.OrchestratorV2)({
@@ -518,6 +522,97 @@ it.effect("a thread attachment does not carry the deleted-output mark", () => {
   }).pipe(
     Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, {
       getEnvironmentId: Effect.succeed(EnvironmentId.make("environment:export")),
+    }),
+    Effect.provide(layerTest),
+  );
+});
+
+it.effect("item, timeline and transcript reads carry only a running command's live output", () => {
+  const threadId = ThreadId.make("thread:live-output");
+  const now = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+  const command = (id: string, status: "running" | "completed") =>
+    ({
+      id: TurnItemId.make(id),
+      type: "command_execution",
+      threadId,
+      runId: null,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status,
+      title: null,
+      input: "serve",
+      output: "starting\n",
+      startedAt: now,
+      completedAt: status === "running" ? null : now,
+      updatedAt: now,
+    }) satisfies OrchestrationV2TurnItem;
+  const items = [command("item:running", "running"), command("item:saved", "completed")];
+  const rows = items.map((item, position) => ({
+    position,
+    visibility: "local" as const,
+    sourceThreadId: threadId,
+    sourceItemId: item.id,
+    item,
+  }));
+  const layerHub = CommandOutputHub.layer.pipe(
+    Layer.provide(Layer.mock(EventSink.EventSinkV2)({})),
+    Layer.provide(Layer.mock(ProjectionStore.ProjectionStoreV2)({})),
+  );
+  const layerTest = ThreadManagementService.layerWithLegacyImporter.pipe(
+    Layer.provide(Layer.mock(ThreadWorktreeRestore)({})),
+    Layer.provide(
+      Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({
+        ensureTranscript: () => Effect.succeed({ importedThreadCount: 0, importedMessageCount: 0 }),
+      }),
+    ),
+    Layer.provideMerge(layerHub),
+    Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+    Layer.provide(
+      Layer.mock(Orchestrator.OrchestratorV2)({
+        getTurnItem: ({ itemId }) =>
+          Effect.succeed(items.find((item) => item.id === itemId) ?? null),
+        getTimelinePage: () => Effect.succeed({ items: rows } as never),
+        getTranscriptByteFloor: () => Effect.succeed(0),
+        getThreadSnapshot: () =>
+          Effect.succeed({
+            schemaVersion: 1,
+            snapshotSequence: 1,
+            projection: {
+              thread: { id: threadId, title: "Live output" },
+              updatedAt: now,
+              visibleTurnItems: rows,
+            } as unknown as OrchestrationV2ThreadProjection,
+          }),
+      }),
+    ),
+    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(layerReceiptsTest),
+  );
+  return Effect.gen(function* () {
+    const hub = yield* CommandOutputHub.CommandOutputHub;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    for (const { id } of items) {
+      yield* hub.append({ threadId, itemId: id, chunk: "starting\nready\n" });
+    }
+    const outputs = (read: ReadonlyArray<OrchestrationV2TurnItem | null>) =>
+      read.map((item) => (item?.type === "command_execution" ? item.output : undefined));
+    const expected = ["starting\nready\n", "starting\n"];
+
+    const details = yield* Effect.forEach(items, ({ id }) =>
+      threads.getTurnItem({ threadId, itemId: id }),
+    );
+    expect(outputs(details.map(({ item }) => item))).toEqual(expected);
+    const page = yield* threads.getTimelinePage(threadId, { view: "activity", limit: 10 });
+    expect(outputs(page.items.map(({ item }) => item))).toEqual(expected);
+    const transcript = yield* threads.getThreadTranscript(threadId);
+    expect(outputs(transcript.items.map(({ item }) => item))).toEqual(expected);
+  }).pipe(
+    Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, {
+      getEnvironmentId: Effect.succeed(EnvironmentId.make("environment:live-output")),
     }),
     Effect.provide(layerTest),
   );
