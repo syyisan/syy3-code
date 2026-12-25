@@ -233,6 +233,7 @@ const provideMutableSshd =
             Layer.mergeAll(
               Layer.succeed(NetService.NetService, {
                 canListenOnHost: () => Effect.succeed(true),
+                probeListenOnHost: () => Effect.succeed(true),
                 isPortAvailableOnLoopback: () => Effect.succeed(true),
                 hasListenerOnHost: (_port, host) =>
                   Effect.sync(() => host === LAN_ADDRESS && sshd.listening),

@@ -314,7 +314,7 @@ const openFxSession = Effect.fn("openFxSession")(function* (input: {
       // Stop has returned: fx must already have been told to end the subagent's work.
       yield* makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript);
       assert.isTrue(session.closeSessionOnStop);
-      return;
+      return session.providerSession.capabilities;
     }
     yield* session.events.pipe(
       Stream.takeUntil((event) => event.type === "turn.terminal"),

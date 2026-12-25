@@ -298,6 +298,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1081 OpenCode で、質問で固まる、引き継ぎの後に返事が止まるなどを直す](upstream-ledger/syy3-1081.md)
 - [#1053 質問に答えた後の「元に戻す」で下書きを消さない](upstream-ledger/syy3-1053.md)
 - [#1080 Pi・Cursor・Grok・ACP の再開、巻き戻し、使用量を直す](upstream-ledger/syy3-1080.md)
+- [#1076 Codex・fx・ACP・端末の道具・使用量と、共通の処理を直す](upstream-ledger/syy3-1076.md)
 - [#962 引用へのコメントを失わない、音声で書く](upstream-ledger/962.md)
 - [#957 No project のスレッドを、フォルダーの中身ごと別の機械へ移す](upstream-ledger/syy3-957.md)
 - [#959 Antigravity の途中の指示と、再起動の後の続き](upstream-ledger/syy3-959.md)
