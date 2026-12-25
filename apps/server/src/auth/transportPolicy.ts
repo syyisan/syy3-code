@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { WEBHOOK_ROUTE_PREFIX } from "../scheduledTasks/ScheduledTaskService.ts";
+import { HTTP_ROUTER_CONFIG } from "../httpRouterConfig.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   classifyRequestTransport,
@@ -12,8 +13,10 @@ import {
   transportAllowedByPolicy,
 } from "./transportSecurity.ts";
 
-// Matched on the raw URL, so any other spelling of these paths is held to the policy.
-const WEBHOOK_URL_PATTERN = new RegExp(`^${WEBHOOK_ROUTE_PREFIX}/[^/?#;]+/[^/?#;]+(?:\\?|$)`);
+// Matched on the raw URL, so any other spelling of these paths is held to the policy. The lengths
+// are the router's, so what matches here always reaches the webhook route.
+const PARAM = `[^/?#;]{1,${HTTP_ROUTER_CONFIG.maxParamLength}}`;
+const WEBHOOK_URL_PATTERN = new RegExp(`^${WEBHOOK_ROUTE_PREFIX}/${PARAM}/${PARAM}(?:\\?|$)`);
 
 /** The routes that answer on every transport. Keep docs/user/encrypted-remote-control.md in step. */
 const answersOnEveryTransport = ({ url }: HttpServerRequest.HttpServerRequest): boolean =>

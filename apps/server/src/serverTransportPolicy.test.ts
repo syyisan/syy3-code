@@ -19,6 +19,7 @@ import { ASSET_ROUTE_PREFIX } from "./assets/AssetAccess.ts";
 import { ATTACHMENT_UPLOAD_ROUTE_PREFIX } from "./assets/AttachmentUpload.ts";
 import { DEVICE_HUB_ROUTE_PREFIX } from "./device/DeviceService.ts";
 import { MCP_HTTP_PATH } from "./httpCors.ts";
+import { HTTP_ROUTER_CONFIG } from "./httpRouterConfig.ts";
 import { M3_PLUGIN_FRAME_ROUTE_PREFIX } from "./m3PluginFramePath.ts";
 import { WEBHOOK_ROUTE_PREFIX } from "./scheduledTasks/ScheduledTaskService.ts";
 
@@ -56,7 +57,9 @@ const send = (
   Effect.promise(
     () =>
       new Promise<{ status: number; body: unknown }>((resolve, reject) => {
-        const request = NodeHttp.request({ host: "127.0.0.1", port, method, path, headers });
+        // The server closes a socket after it refuses an upgrade, so none is reused.
+        const agent = false;
+        const request = NodeHttp.request({ host: "127.0.0.1", port, method, path, headers, agent });
         request.on("upgrade", (_response, socket) => {
           socket.destroy();
           resolve({ status: 101, body: undefined });
@@ -150,6 +153,21 @@ it.live("a server that takes only private transports holds each of its routes to
     );
     expect(answers.filter(({ open, refused }) => open === refused)).toEqual([]);
     expect(answers.filter(({ open }) => open).length).toBeGreaterThanOrEqual(2);
+
+    const longest = "x".repeat(HTTP_ROUTER_CONFIG.maxParamLength);
+    const webhook = (method: string, hookId: string, token: string) =>
+      send(port, { method, path: `${WEBHOOK_ROUTE_PREFIX}/${hookId}/${token}` }, TUNNEL);
+    // The webhook route's own answer, so the exemption leads to no other route.
+    const unknownWebhook = yield* webhook("POST", "x", "x");
+    expect(unknownWebhook).toEqual({ status: 404, body: { error: "hook_not_found" } });
+    for (const method of ["GET", "POST", "PUT", "PATCH"]) {
+      expect(yield* webhook(method, "x", longest), method).toEqual(unknownWebhook);
+      expect(yield* webhook(method, longest, "x"), method).toEqual(unknownWebhook);
+    }
+    for (const method of ["GET", "HEAD", "POST", "DELETE"]) {
+      expect((yield* webhook(method, "x", `${longest}x`)).status, method).toBe(403);
+      expect((yield* webhook(method, `${longest}x`, "x")).status, method).toBe(403);
+    }
 
     for (const socketPath of ["/ws", SPEECH_STREAM_PATH, "/api/preview/tunnel?port=1"]) {
       const route = { method: "GET", path: socketPath };

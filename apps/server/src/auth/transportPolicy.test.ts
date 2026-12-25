@@ -74,6 +74,9 @@ it.effect("passes every transport while the setting is off, and follows a change
 it.effect.each([
   ["/api/hooks/task-1/token", 200],
   ["/api/hooks/task-1/token?source=ci", 200],
+  [`/api/hooks/task-1/${"x".repeat(512)}`, 200],
+  [`/api/hooks/task-1/${"x".repeat(513)}`, 403],
+  [`/api/hooks/${"x".repeat(513)}/token`, 403],
   ["/api/hooks/task-1", 403],
   ["/api/hooks/task-1/token/more", 403],
   ["/api/hooks//token", 403],
