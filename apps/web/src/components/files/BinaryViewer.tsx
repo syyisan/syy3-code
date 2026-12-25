@@ -24,6 +24,7 @@ import {
   FileSurfaceNotice,
 } from "./fileSurfaceChrome";
 import {
+  createArchiveModifiedDateFormatter,
   SQLITE_PAGE_SIZE,
   type BinaryWorkerRequest,
   type BinaryWorkerResult,
@@ -213,7 +214,7 @@ export default function BinaryViewer(props: {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- One worker owns this keyed file and its message stream.
   }, [props.src, props.kind, props.name]);
   const numberFormat = new Intl.NumberFormat(locale);
-  const dateFormat = new Intl.DateTimeFormat(locale);
+  const formatModified = createArchiveModifiedDateFormatter(locale);
   const table = database?.tables.find((item) => item.name === selectedTable);
   const selectPage = (next: number, name = selectedTable) => {
     setSelectedTable(name);
@@ -236,8 +237,10 @@ export default function BinaryViewer(props: {
     // Files stay keyed by their raw name so `/a.txt` and `a.txt` remain two openable rows.
     const key = directory ? `d:${path}` : `f:${item.path}`;
     const previous = children.get(key);
-    if (previous && directory) previous.size += item.size;
-    else
+    if (previous && directory) {
+      previous.size += item.size;
+      if (slash < 0 && item.directory) previous.modified = item.modified;
+    } else
       children.set(key, {
         path,
         entryPath: item.path,
@@ -446,7 +449,7 @@ export default function BinaryViewer(props: {
                       {formatAttachmentSize(item.size, messages, locale)}
                     </td>
                     <td className="w-28 border-b border-border/60 px-3 py-2 text-right whitespace-nowrap text-muted-foreground">
-                      {item.modified ? dateFormat.format(new Date(item.modified)) : "-"}
+                      {formatModified(item.modified)}
                     </td>
                   </tr>
                 ))}

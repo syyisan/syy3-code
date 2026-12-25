@@ -251,7 +251,13 @@ async function handle(input: Exclude<BinaryWorkerRequest, { type: "unlock" }>, p
           path,
           size: file.bytes.length,
           directory: file.directory,
-          modified: Number.isNaN(file.date.getTime()) ? null : file.date.toISOString(),
+          // ZIP stores wall-clock time without a zone, while boundedZip reads those fields as UTC.
+          // Omitting "Z" marks the timestamp as wall-clock so the viewer formats its calendar date.
+          // DOS dates start in 1980; an unset (all zero) field reads as 30 Nov 1979, so it has none.
+          modified:
+            Number.isNaN(file.date.getTime()) || file.date.getUTCFullYear() < 1980
+              ? null
+              : file.date.toISOString().slice(0, -1),
         };
       });
     } else if (/\.(gz|tgz)$/i.test(input.name) || new Uint8Array(input.bytes)[0] === 0x1f) {
