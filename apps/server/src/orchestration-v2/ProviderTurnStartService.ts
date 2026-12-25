@@ -1724,7 +1724,12 @@ export const layer: Layer.Layer<
       const requireExistingSession =
         importedProviderThreadId !== undefined &&
         providerThread.forkedFrom === null &&
-        providerThread.id === importedProviderThreadId &&
+        (providerThread.id === importedProviderThreadId ||
+          providerThread.id ===
+            IdAllocator.deriveReimportedProviderThread(
+              importedProviderThreadId,
+              projection.thread.id,
+            )) &&
         projection.thread.historyOrigin !== "v1_import" &&
         !hasDeliveredTurn;
       // Opened without the broken native id, a session that was not live starts fresh.

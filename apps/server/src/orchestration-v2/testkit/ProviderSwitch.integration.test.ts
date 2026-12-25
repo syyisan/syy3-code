@@ -2192,82 +2192,98 @@ describe("orchestration v2 provider switching", () => {
   it.live("recovers an imported native session's history when its resume fails", () =>
     importedNativeSessionScenario("resume-fails"),
   );
-  it.live("starts no other session when an import with no copied history fails to load", () =>
-    Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace("imported-uncopied-session");
-      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-      const runtimeStarts = yield* Ref.make<ReadonlyArray<string>>([]);
-      const ref = {
-        driver: CLAUDE_DRIVER,
-        nativeId: "native-session",
-        strength: "strong",
-      } as const;
-      const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
-        makeTestAdapter({
-          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+  it.live.each([
+    ["an import", false],
+    ["a repeated import", true],
+  ] as const)(
+    "starts no other session when %s with no copied history fails to load",
+    ([, reimported]) =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("imported-uncopied-session");
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const runtimeStarts = yield* Ref.make<ReadonlyArray<string>>([]);
+        const ref = {
           driver: CLAUDE_DRIVER,
-          capabilities: ClaudeProviderCapabilitiesV2,
-          modelSelection: CLAUDE_MODEL_SELECTION,
-          responseByRunOrdinal: {},
-          capturedTurns,
-          runtimeStarts,
-          failResume: true,
-        }),
-      ]);
-      yield* Effect.gen(function* () {
-        const orchestrator = yield* Orchestrator.OrchestratorV2;
-        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        const origin = { createdBy: "user", creationSource: "web" } as const;
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make("imported-uncopied:create"),
-          threadId,
-          projectId,
-          ...origin,
-          title: "Imported session",
-          modelSelection: CLAUDE_MODEL_SELECTION,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          importedNativeThread: { ref },
-        });
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make("imported-uncopied:send"),
-          threadId,
-          messageId: MessageId.make("imported-uncopied:send"),
-          ...origin,
-          text: "Continue here",
-          attachments: [],
-          modelSelection: CLAUDE_MODEL_SELECTION,
-          dispatchMode: { type: "start_immediately" },
-        });
-        yield* worker.drain();
+          nativeId: "native-session",
+          strength: "strong",
+        } as const;
+        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+          makeTestAdapter({
+            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+            driver: CLAUDE_DRIVER,
+            capabilities: ClaudeProviderCapabilitiesV2,
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            responseByRunOrdinal: {},
+            capturedTurns,
+            runtimeStarts,
+            failResume: true,
+          }),
+        ]);
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const origin = { createdBy: "user", creationSource: "web" } as const;
+          const importInto = (target: ThreadId) =>
+            orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`imported-uncopied:create:${target}`),
+              threadId: target,
+              projectId,
+              ...origin,
+              title: "Imported session",
+              modelSelection: CLAUDE_MODEL_SELECTION,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              importedNativeThread: { ref },
+            });
+          if (reimported) {
+            const deleted = ThreadId.make("thread:imported-uncopied:deleted");
+            yield* importInto(deleted);
+            yield* orchestrator.dispatch({
+              type: "thread.delete",
+              commandId: CommandId.make("imported-uncopied:delete"),
+              threadId: deleted,
+            });
+          }
+          yield* importInto(threadId);
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("imported-uncopied:send"),
+            threadId,
+            messageId: MessageId.make("imported-uncopied:send"),
+            ...origin,
+            text: "Continue here",
+            attachments: [],
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* worker.drain();
 
-        assert.deepEqual([...new Set(yield* Ref.get(runtimeStarts))], ["native-session"]);
-        assert.deepEqual(yield* Ref.get(capturedTurns), []);
-        const projection = yield* orchestrator.getThreadProjection(threadId);
-        assert.deepEqual(
-          projection.providerThreads.map((item) => item.nativeThreadRef),
-          [ref],
-        );
-      }).pipe(
-        Effect.provide(
-          ProviderReplayHarness.layerWithRegistry(
-            {
-              name: "imported-uncopied-session",
-              runtimePolicyOverride: {
-                cwd,
-                approvalPolicy: "never",
-                sandboxPolicy: { type: "readOnly" },
+          assert.deepEqual([...new Set(yield* Ref.get(runtimeStarts))], ["native-session"]);
+          assert.deepEqual(yield* Ref.get(capturedTurns), []);
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          assert.deepEqual(
+            projection.providerThreads.map((item) => item.nativeThreadRef),
+            [ref],
+          );
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              {
+                name: "imported-uncopied-session",
+                runtimePolicyOverride: {
+                  cwd,
+                  approvalPolicy: "never",
+                  sandboxPolicy: { type: "readOnly" },
+                },
               },
-            },
-            layerRegistry,
+              layerRegistry,
+            ),
           ),
-        ),
-      );
-    }),
+        );
+      }),
   );
 
   it.live.each([

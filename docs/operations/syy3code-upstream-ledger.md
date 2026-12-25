@@ -317,6 +317,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1082 Forgejo・GitCafe・Azure DevOps・Bitbucket・GitLab の修正](upstream-ledger/syy3-1082.md)
 - [#1031 多くのスレッドを消した後の片付けで、待ち行列を毎回全部読み直さない（`65508`）](upstream-ledger/1031.md)
 - [#1065 設定とショートカットの保存と表示を直す](upstream-ledger/syy3-1065.md)
+- [#1046 ACP のフォーム、モードとモデルの選択、消したスレッドの再読み込みを直す](upstream-ledger/syy3-1046.md)
 
 ## 台帳の書き方
 
@@ -398,5 +399,3 @@ git log --oneline --no-merges <基準>..FETCH_HEAD -- packages/contracts/src/orc
 
 履歴をまとめる前に、基準より後で新たに取り込んだ SHA を `imported` に追記する。週次レポートは基準以降を調べ、記録済みの SHA と現在のデフォルトブランチに取り込まれている変更を除く。
 台帳に残る移行前の PR 番号から当時の変更を確認するときは、旧リポジトリを参照する。
-
-- [#1046 ACP のフォーム、モードとモデルの選択、消したスレッドの再読み込みを直す](upstream-ledger/syy3-1046.md)
