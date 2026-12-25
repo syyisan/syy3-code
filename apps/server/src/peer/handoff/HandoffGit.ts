@@ -685,6 +685,7 @@ const make = Effect.gen(function* () {
       const staged = new Map<string, string>();
       const unmerged = new Set<string>();
       const unmergedFiles = new Set<string>();
+      const skipped: Array<{ readonly entryPath: string; readonly info: string }> = [];
       let flagged = false;
       return streamNullRecords(
         repoRoot,
@@ -700,6 +701,7 @@ const make = Effect.gen(function* () {
           const stage = header[2];
           const entryPath = entry.slice(tab + 1);
           if (!sha || !entryPath) return;
+          if (record[0] === "S" || record[0] === "s") skipped.push({ entryPath, info: entry });
           if (header[0] !== "160000") {
             if (stage !== "0") unmergedFiles.add(entryPath);
             return;
@@ -713,6 +715,7 @@ const make = Effect.gen(function* () {
           staged,
           unmerged: [...unmerged].sort(),
           unmergedFiles: [...unmergedFiles].sort(),
+          skipped,
           flagged,
         })),
       );
@@ -1459,6 +1462,35 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  /** The entries with nothing on disk. Most of a sparse checkout shares a few missing folders. */
+  const notOnDisk = Effect.fn("HandoffGit.notOnDisk")(function* <
+    T extends { readonly entryPath: string },
+  >(topLevel: string, entries: ReadonlyArray<T>) {
+    const found = new Map<string, boolean>();
+    return yield* Effect.filter(
+      entries,
+      Effect.fnUntraced(function* ({ entryPath }) {
+        for (let end = entryPath.indexOf("/"); ; end = entryPath.indexOf("/", end + 1)) {
+          const prefix = end === -1 ? entryPath : entryPath.slice(0, end);
+          let here = found.get(prefix);
+          if (here === undefined) {
+            here = yield* fileSystem.lstat(path.join(topLevel, prefix)).pipe(
+              Effect.as(true),
+              Effect.catchIf(
+                // A parent that is a file now reports the path under it as a bad resource.
+                ({ reason }) => reason._tag === "NotFound" || reason._tag === "BadResource",
+                () => Effect.succeed(false),
+              ),
+              Effect.mapError((cause) => new HandoffGitStepError({ step: "status", cause })),
+            );
+            found.set(prefix, here);
+          }
+          if (!here || end === -1) return !here;
+        }
+      }),
+    );
+  });
+
   /**
    * `topLevel`'s working tree as a commit on top of `tip`, in a private index so the user's
    * staging is untouched. Ignored files stay behind unless the index tracks them.
@@ -1547,12 +1579,51 @@ const make = Effect.gen(function* () {
               env,
               stdin: `${stagedModes.map(({ info }) => info).join("\0")}\0`,
             });
+      const sparse = yield* git(
+        topLevel,
+        ["config", "--type=bool", "--get", "core.sparseCheckout"],
+        { allowNonZeroExit: true },
+      ).pipe(Effect.map(({ stdout }) => stdout.trim() === "true"));
+      if (sparse && !stat) {
+        return yield* new HandoffGitStepError({
+          step: "status",
+          detail:
+            "This sparse checkout has no Git index, so files it leaves out cannot be told from deleted ones. Run git reset, then move again.",
+        });
+      }
+      // What a sparse checkout left out is as the index has it, not deleted. The skip bit says so to
+      // `add`, which can then take in every other change, whatever the sparse patterns say.
+      const leftOut = sparse ? yield* notOnDisk(topLevel, indexGitlinks.skipped) : [];
+      const seedLeftOut =
+        leftOut.length === 0
+          ? Effect.void
+          : git(topLevel, [...NO_HOOKS_ARGS, "update-index", "--replace", "-z", "--index-info"], {
+              env,
+              stdin: `${leftOut.map(({ info }) => info).join("\0")}\0`,
+            }).pipe(
+              Effect.andThen(
+                git(
+                  topLevel,
+                  [...NO_HOOKS_ARGS, "update-index", "--skip-worktree", "-z", "--stdin"],
+                  { env, stdin: `${leftOut.map(({ entryPath }) => entryPath).join("\0")}\0` },
+                ),
+              ),
+            );
+      // Before Git 2.34 `add` had no such option, and took in files outside the patterns anyway.
+      const addSparse =
+        sparse &&
+        (yield* git(topLevel, ["add", "-h"], { allowNonZeroExit: true }).pipe(
+          Effect.map(({ stdout, stderr }) => /--(?:\[no-\])?sparse\b/.test(`${stdout}${stderr}`)),
+        ))
+          ? ["--sparse"]
+          : [];
       const mtime = stat && Option.getOrUndefined(stat.mtime);
       if (mtime && !indexGitlinks.flagged) {
         // Keep unchanged entries' stat cache so add need not clean every large LFS asset.
         // Preserve Git's racy-file check even if copying or read-tree advanced the timestamp.
         yield* git(topLevel, [...NO_HOOKS_ARGS, "read-tree", "--reset", tip], { env });
         yield* seedStagedModes;
+        yield* seedLeftOut;
         const seconds = (mtime.getTime() - 1) / 1000;
         yield* fileSystem
           .utimes(indexPath, seconds, seconds)
@@ -1560,9 +1631,10 @@ const make = Effect.gen(function* () {
       } else {
         yield* git(topLevel, [...NO_HOOKS_ARGS, "read-tree", tip], { env });
         yield* seedStagedModes;
+        yield* seedLeftOut;
       }
       // `:/` is the whole working tree, wherever in it the thread's checkout sits.
-      yield* git(topLevel, [...NO_HOOKS_ARGS, "add", "--all", "--", ":/"], { env });
+      yield* git(topLevel, [...NO_HOOKS_ARGS, "add", "--all", ...addSparse, "--", ":/"], { env });
       // `add --all` skips ignored paths that HEAD lacks, even when the user force-added them.
       // A directory now at a force-added path would pull in every ignored file beneath it.
       // A link is carried as itself, so it is not followed.
@@ -1582,11 +1654,28 @@ const make = Effect.gen(function* () {
             ...NO_HOOKS_ARGS,
             "add",
             "--force",
+            ...addSparse,
             `--pathspec-from-file=${forceAddedPathsFile}`,
             "--pathspec-file-nul",
           ],
           { env: { ...env, GIT_LITERAL_PATHSPECS: "1" } },
         );
+      }
+      if (leftOut.length > 0) {
+        // Git drops an entry when something new on disk takes the place of its folder.
+        const kept = new Set(
+          (yield* listIndexGitlinks(topLevel, env)).skipped.map(({ info }) => info),
+        );
+        const dropped = leftOut.filter(({ info }) => !kept.has(info));
+        if (dropped.length > 0) {
+          const names = dropped.slice(0, 5).map(({ entryPath }) => entryPath.slice(0, 200));
+          const more =
+            dropped.length > names.length ? ` and ${dropped.length - names.length} more` : "";
+          return yield* new HandoffGitStepError({
+            step: "add",
+            detail: `Files this sparse checkout leaves out are in the way of new ones: ${names.join(", ")}${more}. Rename the new files, or delete the ones left out with git rm --sparse, then move again.`,
+          });
+        }
       }
       const tree = (yield* git(topLevel, [...NO_HOOKS_ARGS, "write-tree"], { env })).stdout.trim();
       const snapshotGitlinks = yield* listTreeGitlinks(topLevel, tree);
@@ -2797,7 +2886,9 @@ const make = Effect.gen(function* () {
         input.worktreePath,
         [
           ...NO_HOOKS_ARGS,
-          ...(snapshotHasFiles ? [] : ["-c", "core.sparseCheckout=false"]),
+          // With sparse patterns, reset would hide a handed-off deletion outside them.
+          "-c",
+          "core.sparseCheckout=false",
           "reset",
           "--quiet",
           stagedCommit ?? input.tip,

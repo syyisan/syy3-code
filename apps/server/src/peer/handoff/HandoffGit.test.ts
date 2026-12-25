@@ -285,6 +285,133 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  /** The laptop's clone with folders `b` and `c` committed and pushed, showing only `a`. */
+  const sparseLaptop = (laptop: string, mode: "--cone" | "--no-cone") =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const write = (file: string, content: string) =>
+        fileSystem
+          .makeDirectory(path.dirname(path.join(laptop, file)), { recursive: true })
+          .pipe(Effect.andThen(fileSystem.writeFileString(path.join(laptop, file), content)));
+      for (const file of ["a/x", "b/edited", "b/gone", "b/left", "b/moved", "b/staged", "c/left"]) {
+        yield* write(file, `${file}\n`);
+      }
+      yield* write("b/d/rm-staged", "rm\n");
+      yield* write("b/日本 [x]", "odd\n");
+      yield* sh(laptop, ["add", "."]);
+      yield* sh(laptop, ["commit", "--quiet", "-m", "folders"]);
+      yield* sh(laptop, ["push", "--quiet", "origin", "main"]);
+      yield* sh(laptop, ["checkout", "--quiet", "-b", "sparse-work"]);
+      yield* sh(laptop, ["sparse-checkout", "set", mode, mode === "--cone" ? "a" : "/a/"]);
+      assert.isFalse(yield* fileSystem.exists(path.join(laptop, "b")));
+      return write;
+    });
+
+  it.effect.each([
+    { mode: "--cone", box: "whole" },
+    { mode: "--no-cone", box: "whole" },
+    { mode: "--no-cone", box: "sparse" },
+  ] as const)("carries changes outside sparse patterns ($mode to a $box checkout)", (setup) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, box, outDir, root } = yield* repos;
+        const write = yield* sparseLaptop(laptop, setup.mode);
+        yield* sh(box, ["pull", "--quiet"]);
+        if (setup.box === "sparse") yield* sh(box, ["sparse-checkout", "set", "--no-cone", "/a/"]);
+
+        yield* write("a/x", "edited in view\n");
+        yield* write("b/edited", "edited out of view\n");
+        yield* write("b/日本 [x]", "odd, edited\n");
+        yield* write("b/new 日本 [*]", "new\n");
+        yield* write("b/-n", "looks like an option\n");
+        // Restored by hand, then deleted without staging that.
+        yield* write("b/gone", "b/gone\n");
+        yield* sh(laptop, ["add", "--sparse", "b/gone"]);
+        yield* fileSystem.remove(path.join(laptop, "b/gone"));
+        yield* sh(laptop, ["rm", "--quiet", "--sparse", "b/d/rm-staged", "b/moved"]);
+        yield* write("b/renamed", "b/moved\n");
+        yield* sh(laptop, ["add", "--sparse", "b/renamed"]);
+        // Staged, then taken out of view again: only the index has it.
+        yield* write("b/staged", "only staged\n");
+        yield* sh(laptop, ["add", "--sparse", "b/staged"]);
+        yield* sh(laptop, ["update-index", "--skip-worktree", "b/staged"]);
+        yield* fileSystem.remove(path.join(laptop, "b/staged"));
+        for (let index = 0; index < 1200; index++) yield* write(`b/many/${index}`, `${index}\n`);
+
+        const before = yield* status(laptop);
+        const flagsBefore = yield* sh(laptop, ["ls-files", "-t", "--stage"]);
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "out", outDir });
+        assert.deepEqual(yield* status(laptop), before);
+        assert.equal(yield* sh(laptop, ["ls-files", "-t", "--stage"]), flagsBefore);
+
+        const worktree = path.join(root, "box-worktree");
+        yield* handoff.apply({
+          repoRoot: box,
+          worktreePath: worktree,
+          handoffId: "out",
+          bundlePath: packed.bundlePath,
+          branch: packed.branch,
+          tip: packed.tip,
+          snapshot: packed.snapshot,
+        });
+        // The same changes, staged and not, and nothing the laptop left out shows as deleted.
+        assert.deepEqual(yield* status(worktree), before);
+        assert.include(before, " D b/gone");
+        assert.include(before, "M  b/staged");
+        const read = (file: string) => fileSystem.readFileString(path.join(worktree, file));
+        assert.equal(yield* read("a/x"), "edited in view\n");
+        assert.equal(yield* read("b/edited"), "edited out of view\n");
+        assert.equal(yield* read("b/日本 [x]"), "odd, edited\n");
+        assert.equal(yield* read("b/new 日本 [*]"), "new\n");
+        assert.equal(yield* read("b/-n"), "looks like an option\n");
+        assert.equal(yield* read("b/renamed"), "b/moved\n");
+        assert.equal(yield* read("b/staged"), "only staged\n");
+        assert.equal(yield* read("b/left"), "b/left\n");
+        assert.equal(yield* read("c/left"), "c/left\n");
+        assert.equal(yield* read("b/many/1199"), "1199\n");
+        for (const file of ["b/gone", "b/moved", "b/d/rm-staged"]) {
+          assert.isFalse(yield* fileSystem.exists(path.join(worktree, file)), file);
+        }
+      }),
+    ),
+  );
+
+  it.effect("names the files a sparse checkout left out when a new file takes their place", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, outDir } = yield* repos;
+        const write = yield* sparseLaptop(laptop, "--no-cone");
+        yield* write("c", "a file where a folder was left out\n");
+        const refused = yield* handoff
+          .pack({ cwd: laptop, handoffId: "taken", outDir })
+          .pipe(Effect.flip);
+        assert.include(refused.message, "in the way of new ones: c/left.");
+      }),
+    ),
+  );
+
+  it.effect("refuses a sparse checkout that has no index to tell deleted files by", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, outDir } = yield* repos;
+        yield* sparseLaptop(laptop, "--no-cone");
+        yield* fileSystem.remove(path.join(laptop, ".git", "index"));
+        const refused = yield* handoff
+          .pack({ cwd: laptop, handoffId: "bare", outDir })
+          .pipe(Effect.flip);
+        assert.include(refused.message, "has no Git index");
+      }),
+    ),
+  );
+
   it.effect("refuses to move a thread mid-merge and keeps the conflict", () =>
     Effect.scoped(
       Effect.gen(function* () {
