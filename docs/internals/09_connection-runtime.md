@@ -16,6 +16,12 @@ consume the runtime. Keeping retry and session ownership here prevents competing
   socket that died during sleep can give no close event, and a desktop window can stay visible
   across sleep, so desktop reports Electron's resume event as a long suspension. Ordinary
   visibility changes still give a busy host time to answer.
+- A client that sends `ackWindow` may answer several stream chunks with one Ack, but only after this
+  socket's own server config advertises `wsAckWindow`: a descriptor read earlier can describe a
+  server that was since rolled back, and a server that expects every Ack would stall. Terminal
+  streams keep one Ack per chunk. Released clients and servers both rely on which streams those are
+  ([`SOCKET_BYTE_WINDOWED_STREAMS`](../../packages/shared/src/socketFrameParts.ts)), so changing the
+  set needs a new negotiation.
 - The [registry](../../packages/client-runtime/src/connection/registry.ts) scopes connections by
   environment. An involuntary disconnect keeps the registration and cached projections; explicit
   removal closes the scope and clears credentials, caches, and drafts. Cloud-account changes apply
