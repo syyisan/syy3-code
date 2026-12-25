@@ -1,6 +1,7 @@
 import { afterEach, assert, expect, it, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import { LOG_TAIL_MAX_CHARS } from "@t3tools/source-control-core/server/PullRequestProvider";
 
 import * as BitbucketApi from "./BitbucketApi.ts";
 import * as BitbucketPullRequestApi from "./BitbucketPullRequestApi.ts";
@@ -719,6 +720,43 @@ layer("BitbucketPullRequestApi.layer", (it) => {
         ["Denied", null, expect.stringContaining("read:pipeline:bitbucket")],
       ]);
       assert.strictEqual(limited._tag, "BitbucketResponseError");
+    }),
+  );
+
+  it.effect("keeps the joined logs of several failed steps within one check's size", () =>
+    Effect.gen(function* () {
+      const steps = "/repositories/acme/web/pipelines/%7Bpipe%7D/steps";
+      const names = ["Lint", "Test", "Types"];
+      replyByUrl({
+        "/repositories/acme/web/pipelines/183": pipelineJson(),
+        [`${steps}?pagelen=100`]: valuePage(
+          names.map((name) => ({
+            uuid: `{${name}}`,
+            name,
+            started_on: "2026-06-16T05:04:32+00:00",
+            state: { result: { name: "FAILED" } },
+          })),
+        ),
+        ...Object.fromEntries(
+          names.map((name) => [
+            `${steps}/%7B${name}%7D/log`,
+            `${"x".repeat(LOG_TAIL_MAX_CHARS)}${name} failed\n`,
+          ]),
+        ),
+      });
+      const api = yield* BitbucketPullRequestApi.BitbucketPullRequestApi;
+      const [read] = yield* api.readCheckLogs({
+        repository: "acme/web",
+        checks: [pipelineCheck("Pipeline", 183)],
+        tailLines: 30,
+      });
+
+      expect(read?.log?.length).toBeLessThanOrEqual(LOG_TAIL_MAX_CHARS);
+      assert.isTrue(read?.truncated);
+      for (const name of names) {
+        expect(read?.log).toContain(`Step: ${name}\n`);
+        expect(read?.log).toContain(`${name} failed`);
+      }
     }),
   );
 

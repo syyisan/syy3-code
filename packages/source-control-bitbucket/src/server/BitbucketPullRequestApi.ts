@@ -48,6 +48,7 @@ import {
   type BitbucketRawComment,
 } from "./bitbucketPullRequestJson.ts";
 import {
+  LOG_TAIL_MAX_CHARS,
   tailLogLines,
   type ProviderCheck,
   type ProviderCheckLog,
@@ -151,6 +152,7 @@ const encodeRevisionKey = Schema.encodeSync(
 const PIPELINE_STEPS_PAGE_SIZE = 100;
 /** A pipeline keeps one log per step; these many failed ones fit a reply. */
 const MAX_STEP_LOGS = 3;
+const STEP_LOG_SEPARATOR = "\n\n";
 const CHECK_LOG_MAX_BYTES = 16 * 1024 * 1024;
 const PIPELINE_RESULT_ORIGIN = "https://bitbucket.org";
 /** Bitbucket links a run by its path, or in the fragment of `addon/pipelines/home`. */
@@ -753,6 +755,8 @@ export const make = Effect.gen(function* () {
         : listed.success.filter((step) => step.ran).slice(-1);
     if (shown.length === 0) return noLog("No step of this pipeline has run.");
     const lines = Math.floor(tailLines / shown.length);
+    // The joined steps share the size one check's log may have.
+    const chars = Math.floor(LOG_TAIL_MAX_CHARS / shown.length);
     const logs: Array<string> = [];
     const notes: Array<string> = [];
     let truncated = false;
@@ -774,8 +778,10 @@ export const make = Effect.gen(function* () {
         continue;
       }
       // Bitbucket ends a finished step's log with a blank line, which would take a line of the tail.
-      const tail = tailLogLines(read.success.body.trimEnd(), lines);
-      logs.push(`Step: ${step.name}\n${tail.log}`);
+      const heading = `Step: ${step.name}\n`;
+      const room = Math.max(1, chars - heading.length - STEP_LOG_SEPARATOR.length);
+      const tail = tailLogLines(read.success.body.trimEnd(), lines, room);
+      logs.push(`${heading}${tail.log}`);
       truncated ||= tail.truncated || read.success.truncated;
       if (read.success.truncated) {
         notes.push(`${step.name}: The log is too large; this is from its start.`);
@@ -784,7 +790,7 @@ export const make = Effect.gen(function* () {
     const unshown = failed.slice(shown.length).map((step) => step.name);
     if (unshown.length > 0) notes.push(`Failed steps not shown: ${unshown.join(", ")}.`);
     return {
-      log: logs.length === 0 ? null : logs.join("\n\n"),
+      log: logs.length === 0 ? null : logs.join(STEP_LOG_SEPARATOR),
       truncated,
       detail: notes.length === 0 ? null : notes.join(" "),
     };

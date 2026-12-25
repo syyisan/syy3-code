@@ -139,7 +139,8 @@ const fastForwardOnlySettings = {
 const fastForwardOnlyProvider = (
   writes: Array<{ path: string; body: unknown; method?: string }>,
   mergeSettings: object = fastForwardOnlySettings,
-  timeline: ReadonlyArray<{ type: string } | null> = [],
+  timeline: ReadonlyArray<{ id?: number; type: string } | null> = [],
+  missing: ReadonlySet<string> = new Set(),
 ) =>
   ForgejoPullRequestProvider.make.pipe(
     Effect.provide(
@@ -148,6 +149,16 @@ const fastForwardOnlyProvider = (
           const [path, query] = input.path.split("?");
           const reply = (value: unknown) =>
             Effect.succeed(TestSourceControlHost.processOutput(JSON.stringify(value)));
+          if (missing.has(`${input.method ?? "GET"} ${path}`)) {
+            return Effect.fail(
+              new ForgejoCli.ForgejoCliError({
+                command: "fj",
+                cwd: input.cwd,
+                reason: "not-found",
+                detail: "Not found.",
+              }),
+            );
+          }
           if (input.method === "POST") {
             writes.push({ path: input.path, body: input.body });
             return reply("");
@@ -260,6 +271,29 @@ it.effect("cancels a scheduled merge", () =>
       { path: "repos/maria/project/pulls/3/merge", body: undefined, method: "DELETE" },
     ]);
   }),
+);
+
+it.effect(
+  "clears a scheduled merge that Forgejo already dropped, so it can be scheduled again",
+  () =>
+    Effect.gen(function* () {
+      // Forgejo drops a schedule whose merge failed without telling the timeline.
+      const timeline = [{ id: 1, type: "pull_scheduled_merge" }];
+      const missing = new Set(["DELETE repos/maria/project/pulls/3/merge"]);
+      const provider = yield* fastForwardOnlyProvider([], {}, timeline, missing);
+      const scheduled = provider
+        .getChangeRequest(fastForwardOnly)
+        .pipe(Effect.map((detail) => detail.autoMergeEnabled));
+      const cancel = provider.runAction({ ...fastForwardOnly, action: "disable-auto-merge" });
+      assert.strictEqual(yield* scheduled, true);
+      yield* cancel;
+      assert.strictEqual(yield* scheduled, false);
+      timeline.push({ id: 2, type: "pull_scheduled_merge" });
+      assert.strictEqual(yield* scheduled, true);
+
+      missing.add("GET repos/maria/project/issues/3/timeline");
+      assert.strictEqual((yield* Effect.flip(cancel)).reason, "not-found");
+    }),
 );
 
 it.effect("reads auto-merge state from the latest timeline schedule event", () =>

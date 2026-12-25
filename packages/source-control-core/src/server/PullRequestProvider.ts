@@ -286,17 +286,18 @@ export function gitHubActionsJobId(url: string | null): string | null {
 }
 
 /** Keeps one minified or progress-bar line from filling the agent's context. */
-const LOG_TAIL_MAX_CHARS = 32_000;
+export const LOG_TAIL_MAX_CHARS = 32_000;
 
 /** The last `lines` lines of a log, where a failure usually is. */
 export function tailLogLines(
   text: string,
   lines: number,
+  maxChars = LOG_TAIL_MAX_CHARS,
 ): { readonly log: string; readonly truncated: boolean } {
   const all = text.replace(/\n$/, "").split("\n");
   const log = all.slice(-lines).join("\n");
-  return log.length > LOG_TAIL_MAX_CHARS
-    ? { log: log.slice(-LOG_TAIL_MAX_CHARS), truncated: true }
+  return log.length > maxChars
+    ? { log: log.slice(-maxChars), truncated: true }
     : { log, truncated: all.length > lines };
 }
 
