@@ -5,17 +5,32 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 const environmentId = EnvironmentId.make("primary");
 const projectId = ProjectId.make("project");
+const switchRef = vi.hoisted(() => vi.fn());
 
 vi.mock(import("../state/entities"), async (original) => ({
   ...(await original()),
-  useProject: () => ({ id: "project", environmentId: "primary", workspaceRoot: "/repo" }) as never,
+  useProject: (ref) =>
+    ({ id: ref?.projectId, environmentId: "primary", workspaceRoot: "/repo" }) as never,
   useQuietThreadShell: () => null,
   readThreadShell: () => null,
 }));
 vi.mock(import("../state/session"), async (original) => ({
   ...(await original()),
   useEnvironmentScope: () => true,
+  readEnvironmentScope: () => true,
 }));
+vi.mock(import("../state/use-atom-command"), async () => {
+  const { vcsEnvironment } = await import("../state/vcs");
+  return {
+    useAtomCommand: ((command: unknown) =>
+      command === vcsEnvironment.switchRef
+        ? switchRef
+        : () =>
+            Promise.resolve({
+              _tag: "Success",
+            })) as typeof import("../state/use-atom-command").useAtomCommand,
+  };
+});
 vi.mock(import("../state/query"), async (original) => ({
   ...(await original()),
   useEnvironmentQuery: () => ({ data: null, error: null, isPending: false }) as never,
@@ -45,7 +60,7 @@ vi.mock(import("../state/queries"), async (original) => ({
 }));
 
 import "~/index.css";
-import { render } from "../../test/render";
+import { act, render } from "../../test/render";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
 import { BranchToolbarBranchSelector } from "./BranchToolbarBranchSelector";
@@ -86,3 +101,57 @@ it.each([
     expect(getDraftSession(draftId)?.environmentSelection).toBe(after);
   },
 );
+
+it("keeps a draft in its new project when an earlier checkout completes", async () => {
+  const draftId = DraftId.make("moved-draft");
+  const threadId = ThreadId.make("moved-thread");
+  const newProjectId = ProjectId.make("new-project");
+  const store = useComposerDraftStore.getState();
+  const started = Promise.withResolvers<void>();
+  const checkedOut = Promise.withResolvers<{ _tag: "Success"; value: { refName: string } }>();
+  switchRef.mockReset().mockImplementationOnce(() => {
+    started.resolve();
+    return checkedOut.promise;
+  });
+  store.setLogicalProjectDraftThreadId(
+    "original-repo",
+    scopeProjectRef(environmentId, projectId),
+    draftId,
+    {
+      threadId,
+      envMode: "local",
+      branch: "main",
+    },
+  );
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <BranchToolbarBranchSelector
+        environmentId={environmentId}
+        threadId={threadId}
+        draftId={draftId}
+        envLocked={false}
+        startFromOrigin={false}
+        onStartFromOriginChange={() => {}}
+      />
+    </AppAtomRegistryProvider>,
+  );
+  await userEvent.click(screen.getByRole("combobox"));
+  await userEvent.click(page.getByRole("option", { name: "release", exact: true }));
+  await started.promise;
+  await act(() => {
+    store.setLogicalProjectDraftThreadId(
+      "new-repo",
+      scopeProjectRef(environmentId, newProjectId),
+      draftId,
+      { threadId, envMode: "local", branch: "new-main" },
+    );
+  });
+  await act(() => {
+    checkedOut.resolve({ _tag: "Success", value: { refName: "release" } });
+  });
+  await expect.element(screen.getByRole("combobox")).toBeEnabled();
+  expect(store.getDraftSession(draftId)).toMatchObject({
+    projectId: newProjectId,
+    branch: "new-main",
+  });
+});
