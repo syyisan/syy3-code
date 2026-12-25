@@ -14,6 +14,37 @@ setCustomExtension("luau", "lua");
 setCustomExtension("xsl", "xml");
 setCustomExtension("xslt", "xml");
 
+// Pierre maps these to no language, though Highlights bundles a lexer for each.
+setCustomExtension("cu", "cuda");
+setCustomExtension("cuh", "cuda");
+for (const extension of ["hxx", "ipp", "tpp", "inl"]) {
+  setCustomExtension(extension, "cpp");
+}
+setCustomExtension("gradle", "groovy");
+setCustomExtension("edn", "clojure");
+setCustomExtension("mustache", "handlebars");
+setCustomExtension("csx", "csharp");
+for (const extension of [
+  "svg",
+  "csproj",
+  "fsproj",
+  "vbproj",
+  "props",
+  "targets",
+  "nuspec",
+  "resx",
+  "xaml",
+  "plist",
+  "storyboard",
+  "xib",
+  "xsd",
+  "wsdl",
+  "kml",
+  "gpx",
+]) {
+  setCustomExtension(extension, "xml");
+}
+
 /**
  * Highlights' hand-written WASM lexers tokenize large files 10-40x faster than
  * Shiki and never backtrack like Shiki's JS regex engine. Only one highlighter
