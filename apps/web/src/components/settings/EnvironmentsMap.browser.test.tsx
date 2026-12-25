@@ -250,4 +250,73 @@ describe("EnvironmentsMap", () => {
     await userEvent.keyboard("{Escape}");
     await expect.element(settings).not.toBeInTheDocument();
   });
+
+  it("clears a stack's filter on Esc before Settings closes", async () => {
+    const links = Array.from({ length: 10 }, (_, index) => ({
+      ...vmLink,
+      environmentId: EnvironmentId.make(`vm-${index + 1}`),
+      label: `vm-${index + 1}`,
+      urls: [],
+    }));
+    const graph = buildFleetGraph({
+      clientLabel: "This browser",
+      environments: [{ ...hub, outgoing: { state: "loaded", links } }],
+      connectMachines: [],
+      now: linkedAt,
+    });
+    const [stack] = fleetStacks(graph, new Set());
+    const onSelect = vi.fn();
+    await using _screen = await render(
+      <AppRouteModal label="Settings">
+        <FleetDetails
+          graph={graph}
+          stacks={[stack!]}
+          environments={[]}
+          connectProblem={null}
+          selection={{ kind: "stack", id: stack!.id }}
+          found={null}
+          onSelect={onSelect}
+          onLinkFrom={() => {}}
+          onLinkBack={() => {}}
+          onToggleStack={() => {}}
+          renderSavedEnvironment={() => null}
+          renderConnectMachine={() => null}
+          onAddEnvironment={() => {}}
+        />
+      </AppRouteModal>,
+      { router: "/settings/connections" },
+    );
+    const settings = page.getByRole("dialog", { name: "Settings" });
+    const filter = page.getByRole("searchbox", { name: "Filter these machines by name" });
+
+    await filter.fill("vm-1");
+    await expect.element(page.getByRole("status")).toHaveTextContent("2 of 10");
+    await userEvent.keyboard("{Escape}");
+
+    await expect.element(filter).toHaveValue("");
+    expect(settings.element()).toHaveAttribute("data-open");
+    expect(onSelect).not.toHaveBeenCalled();
+
+    await filter.fill("vm-1");
+    // An Escape that cancels an IME composition (Safari reports keyCode 229) belongs to the IME.
+    for (const composition of [
+      { isComposing: true, keyCode: 27 },
+      { isComposing: false, keyCode: 229 },
+    ]) {
+      await act(() => {
+        filter
+          .element()
+          .dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Escape", ...composition, bubbles: true }),
+          );
+      });
+      await expect.element(filter).toHaveValue("vm-1");
+      expect(settings.element()).toHaveAttribute("data-open");
+    }
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(filter).toHaveValue("");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(settings).not.toBeInTheDocument();
+  });
 });

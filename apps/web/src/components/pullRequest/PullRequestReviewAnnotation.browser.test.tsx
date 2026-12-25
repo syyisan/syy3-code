@@ -1,9 +1,10 @@
 import { EnvironmentId, ProjectId, type PullRequestReviewThread } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { registerCommands } from "~/shortcuts/dispatcher";
 import { act, render } from "../../../test/render";
+import { RightPanelSheet } from "../RightPanelSheet";
 import { ReviewThreadCard } from "./PullRequestReviewAnnotation";
 
 const thread: PullRequestReviewThread = {
@@ -80,7 +81,7 @@ it("leaves IME keys in a review reply to the composition", async () => {
 
   await userEvent.keyboard("{Escape}");
   await expect.element(reply()).not.toBeInTheDocument();
-  expect(heard).toEqual([{ key: "Escape", consumed: true }]);
+  expect(heard).toEqual([]);
 
   await screen.getByRole("button", { name: "Reply", exact: true }).click();
   await reply().fill("Draft");
@@ -278,4 +279,42 @@ it("still reports a comment changed on the host after a refresh remounts its ope
   await screen.rerender(card("third", "Changed on the host"));
   await expect.element(field).toHaveValue("My draft");
   await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+});
+
+it("Escape cancels a review reply without closing the right panel sheet", async () => {
+  const onCloseSheet = vi.fn();
+  await using _screen = await render(
+    <RightPanelSheet animationDurationMs={0} open onClose={onCloseSheet}>
+      <ReviewThreadCard
+        thread={thread}
+        workspaceRoot="/workspace"
+        canReply
+        canResolve={false}
+        canReact={false}
+        environmentId={EnvironmentId.make("environment")}
+        reference={{ projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 }}
+        completionScope={null}
+        pending={false}
+        onReply={async () => true}
+        onLoadMore={async () => null}
+        canEditComment={() => false}
+        onEditComment={async () => false}
+        onToggleResolved={() => {}}
+        onReacted={() => {}}
+      />
+    </RightPanelSheet>,
+  );
+  await act(() =>
+    (page.getByRole("button", { name: "Reply", exact: true }).element() as HTMLElement).focus(),
+  );
+  await userEvent.keyboard("{Enter}");
+  const reply = page.getByRole("textbox", { name: "Reply to this conversation" });
+  await reply.fill("Draft");
+
+  await userEvent.keyboard("{Escape}");
+  await expect.element(reply).not.toBeInTheDocument();
+  expect(onCloseSheet).not.toHaveBeenCalled();
+
+  await userEvent.keyboard("{Escape}");
+  expect(onCloseSheet).toHaveBeenCalledOnce();
 });

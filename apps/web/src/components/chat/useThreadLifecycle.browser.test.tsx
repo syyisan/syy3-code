@@ -575,3 +575,47 @@ it.each([
     expect(resetLocalDispatch).toHaveBeenCalledTimes(resets);
   },
 );
+
+it.each(["thread.settle", "thread.pin"] as const)(
+  "does not toggle back when the %s shortcut is held down",
+  async (command) => {
+    setup();
+    const unsettle = vi.fn(async () => ({ _tag: "Success", value: undefined }));
+    state.switchRef = unsettle;
+    const settleThread = vi.fn(async () => ({ _tag: "Success", value: undefined }));
+    const pinThread = vi.fn(async () => ({ _tag: "Success", value: undefined }));
+    const confirmAndUnpinThread = vi.fn(async () => ({ _tag: "Success", value: undefined }));
+    state.threadActions = { settleThread, pinThread, confirmAndUnpinThread };
+    const thread = threadInput("thread:a", "main");
+    let shortcuts: Shortcuts | undefined;
+    const harness = (shell: Partial<EnvironmentThreadShell>) => (
+      <RestoreBranchHarness
+        thread={thread}
+        currentRouteThreadKeyRef={{ current: thread.routeThreadKey }}
+        refreshGitStatus={() => undefined}
+        focusComposer={() => undefined}
+        shell={{ id: thread.activeThreadId, environmentId, ...shell } as EnvironmentThreadShell}
+        onShortcuts={(latest) => (shortcuts = latest)}
+      />
+    );
+    await using screen = await render(harness({}));
+    const press = (repeat: boolean) =>
+      shortcuts![command]({
+        event: new KeyboardEvent("keydown", { key: "s", shiftKey: true, repeat }),
+        terminalFocusOwner: null,
+      });
+    expect(press(false)).toBeUndefined();
+    await screen.rerender(
+      harness(
+        command === "thread.settle"
+          ? { settledOverride: "settled" }
+          : { pinnedAt: "2026-01-01T00:00:00.000Z" },
+      ),
+    );
+    // The key is still held, so the browser keeps sending repeats; they are consumed only.
+    expect(press(true)).toBeUndefined();
+    expect(command === "thread.settle" ? settleThread : pinThread).toHaveBeenCalledOnce();
+    expect(unsettle).not.toHaveBeenCalled();
+    expect(confirmAndUnpinThread).not.toHaveBeenCalled();
+  },
+);
