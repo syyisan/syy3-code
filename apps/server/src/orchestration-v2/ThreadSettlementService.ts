@@ -265,7 +265,7 @@ export const isSnoozed = ProjectionStore.isSnoozed;
 /**
  * Another open thread in the worktree may still need what a settle script tears down, so only the
  * last one to leave runs it. Subagents that leave cleanup to a parent there, archived or not, don't
- * hold it back; a fork runs its own script, so it does.
+ * hold it back; an open fork's user may still work there, so it does.
  */
 export function worktreeUsedByOtherThread(
   threadId: ThreadId,
@@ -949,7 +949,14 @@ export const make = Effect.gen(function* () {
             ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
           }),
         );
-        if (parent?.worktreePath === worktreePath) return yield* dequeue;
+        // A deleted parent, or one archived unsettled, never runs the script itself.
+        if (
+          parent?.worktreePath === worktreePath &&
+          parent.deletedAt === null &&
+          (parent.archivedAt === null || parent.settledOverride === "settled")
+        ) {
+          return yield* dequeue;
+        }
       }
       const worktree = yield* projections.getShellSnapshot({ worktreePath });
       // Stays queued: the last thread to leave the worktree retries it.

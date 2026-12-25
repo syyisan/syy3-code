@@ -3264,6 +3264,39 @@ describe("ThreadSettlementServiceV2 terminals", () => {
     }),
   );
 
+  it.effect.each(["deletedAt", "archivedAt"] as const)(
+    "runs a fork's settle script when its source left the shared worktree (%s)",
+    (left) =>
+      Effect.gen(function* () {
+        const source = {
+          ...appThread("fork-source", null, "/worktrees/source"),
+          [left]: DateTime.makeUnsafe(NOW),
+        };
+        const fork = {
+          ...appThread("fork-shared", "settled", "/worktrees/source"),
+          lineage: {
+            parentThreadId: source.id,
+            relationshipToParent: "fork" as const,
+            rootThreadId: source.id,
+          },
+        };
+        const marker = appThread("marker-thread", "settled", "/worktrees/marker");
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          currentThreads: [source, fork, marker],
+          existingWorktreePaths: ["/worktrees/source", "/worktrees/marker"],
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+          yield* fixture.publishEvent(settledEvent(fork));
+          yield* fixture.publishEvent(settledEvent(marker));
+          assert.strictEqual((yield* Queue.take(fixture.scriptRuns)).threadId, fork.id);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
+
   it.effect("runs the settle script once when a settlement is re-emitted", () =>
     Effect.gen(function* () {
       const repeated = appThread("repeated-thread", "settled", "/worktrees/repeated");
