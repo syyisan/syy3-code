@@ -1,3 +1,5 @@
+import { recordServerClock } from "@t3tools/client-runtime/clock";
+import { EnvironmentId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -12,12 +14,15 @@ vi.mock(import("../i18n/I18nProvider"), async (original) => ({
 }));
 
 import { CustomSnoozeDialogHost, requestCustomSnooze } from "./CustomSnoozeDialog";
+import { resolveSnoozePresets } from "./Sidebar.snooze";
+
+const environmentId = EnvironmentId.make("local");
 
 async function openDuration(locale: string) {
   state.locale = locale;
   const screen = await render(<CustomSnoozeDialogHost />);
   const answered = vi.fn<(until: string | null) => void>();
-  void requestCustomSnooze().then((choice) => answered(choice?.snoozedUntil ?? null));
+  void requestCustomSnooze(environmentId).then((choice) => answered(choice?.snoozedUntil ?? null));
   await userEvent.click(page.getByRole("button", { name: "Duration" }));
   return {
     answered,
@@ -48,4 +53,37 @@ it("reads a decimal comma in a language that writes one", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+const DAY_MS = 86_400_000;
+function machineClockAhead(aheadMs: number | undefined) {
+  recordServerClock(environmentId, {
+    serverTimeMs: aheadMs,
+    requestedAtMs: 0,
+    receivedAtMs: 0,
+  });
+}
+
+it("counts a snooze from the machine's clock", async () => {
+  machineClockAhead(DAY_MS);
+  const menuOpenedAt = new Date("2026-04-10T12:00:00.000Z");
+  vi.setSystemTime(menuOpenedAt);
+  using _clock = {
+    [Symbol.dispose]: () => {
+      vi.useRealTimers();
+      machineClockAhead(undefined);
+    },
+  };
+  const wakeTimes = resolveSnoozePresets(menuOpenedAt, "24-hour", environmentId).map(
+    (preset) => preset.snoozedUntil,
+  );
+  expect(wakeTimes.every((until) => Date.parse(until) > menuOpenedAt.getTime() + DAY_MS)).toBe(
+    true,
+  );
+
+  await using dialog = await openDuration("en-US");
+  await userEvent.click(dialog.submit);
+  await vi.waitFor(() => expect(dialog.answered).toHaveBeenCalledOnce());
+  // The dialog offers two hours.
+  expect(dialog.answered.mock.lastCall![0]).toMatch(/^2026-04-11T14:00:00/);
 });

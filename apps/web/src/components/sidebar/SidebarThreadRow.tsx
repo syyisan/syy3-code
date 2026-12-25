@@ -492,7 +492,7 @@ function SnoozeMenuButton(props: {
         <MenuItem
           onClick={async (event) => {
             event.stopPropagation();
-            const choice = await requestCustomSnooze();
+            const choice = await requestCustomSnooze(environmentId);
             if (choice) onSnooze(choice);
           }}
         >

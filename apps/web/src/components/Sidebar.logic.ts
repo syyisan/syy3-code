@@ -57,7 +57,12 @@ import { normalizeSearchText } from "../lib/utils";
 import { isLatestRunSettled } from "../session-logic";
 import { THREAD_STATUS_TEXT } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import { observeIntersection } from "../lib/observeIntersection";
-import { deadlineAfter, deadlineStore, type ClockStore } from "@t3tools/client-runtime/clock";
+import {
+  deadlineAfter,
+  deadlineStore,
+  fromServerClock,
+  type ClockStore,
+} from "@t3tools/client-runtime/clock";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { legacyProjectCwdPreferenceKey } from "../uiStateStore";
 import { isElectron } from "../env";
@@ -157,13 +162,19 @@ export function setFileDragActive(setActive: (active: boolean) => void, active: 
  * thread leaves the shelf on time without a per-second clock.
  */
 export function useSnoozeWakeClock(
-  threads: ReadonlyArray<{ readonly snoozedUntil?: string | null | undefined }>,
+  threads: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly snoozedUntil?: string | null | undefined;
+  }>,
 ): number {
   const [clockMs, setClockMs] = React.useState(() => Date.now());
   const wakeTimes: number[] = [];
   let nextWakeAt: number | null = null;
   for (const thread of threads) {
-    const wakeAt = thread.snoozedUntil == null ? Number.NaN : Date.parse(thread.snoozedUntil);
+    const wakeAt =
+      thread.snoozedUntil == null
+        ? Number.NaN
+        : fromServerClock(thread.environmentId, Date.parse(thread.snoozedUntil));
     if (!(wakeAt > clockMs)) continue;
     wakeTimes.push(wakeAt);
     if (nextWakeAt === null || wakeAt < nextWakeAt) nextWakeAt = wakeAt;

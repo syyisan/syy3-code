@@ -267,6 +267,7 @@ import {
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { titleRegenerationToast } from "./threadTitleRegenerationToast";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { toServerClockIso } from "@t3tools/client-runtime/clock";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { isInsideConfirmation } from "../shortcuts/dispatcher";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
@@ -2997,7 +2998,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (clicked.value?.startsWith("snooze:")) {
         const preset =
           clicked.value === "snooze:custom"
-            ? await requestCustomSnooze()
+            ? await requestCustomSnooze(selectedThreads[0]!.environmentId)
             : pickSnoozePreset(
                 snoozePresets,
                 clicked.value.slice("snooze:".length),
@@ -3279,7 +3280,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         if (clicked.value?.startsWith("snooze:")) {
           const preset =
             clicked.value === "snooze:custom"
-              ? await requestCustomSnooze()
+              ? await requestCustomSnooze(thread.environmentId)
               : pickSnoozePreset(
                   snoozePresets,
                   clicked.value.slice("snooze:".length),
@@ -4051,7 +4052,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               thread.snoozedUntil != null
                                 ? snoozeWakeLabel(
                                     thread.snoozedUntil,
-                                    { now: new Date().toISOString() },
+                                    {
+                                      now: toServerClockIso(
+                                        thread.environmentId,
+                                        new Date().toISOString(),
+                                      ),
+                                    },
                                     messages,
                                   )
                                 : null
