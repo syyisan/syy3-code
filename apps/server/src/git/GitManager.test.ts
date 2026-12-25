@@ -8709,6 +8709,31 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
     );
 
+    it.effect("asks the host about no other remote when the head is in this checkout's own", () =>
+      Effect.gen(function* () {
+        const { repoDir, manager, providerCalls, ourHead } = yield* setUp({
+          origin: "git@github.com-work:acme/app.git",
+          pullRequest: {
+            isCrossRepository: true,
+            headRepositoryNameWithOwner: "acme/app",
+            headRepositoryOwnerLogin: "acme",
+          },
+        });
+        for (const name of ["one", "two", "three"]) {
+          yield* runGit(repoDir, ["remote", "add", name, `https://github.com/${name}/lib.git`]);
+        }
+        const result = yield* preparePullRequestThread(manager, {
+          cwd: repoDir,
+          reference: `${THEIRS}/pull/7`,
+          mode: "local",
+        });
+        expect(result.branch).toBe("develop");
+        const asked = providerCalls.filter((call) => call.operation === "getRepositoryCloneUrls");
+        expect(asked.map((call) => call.repository)).not.toContain("one/lib");
+        expect((yield* runGit(repoDir, ["rev-parse", "develop"])).stdout.trim()).toBe(ourHead);
+      }),
+    );
+
     it.effect.each([
       { origin: "https://github.com/ACME/App.git", name: "another case" },
       { origin: "https://github.com/acme/old-app.git", name: "its old name" },

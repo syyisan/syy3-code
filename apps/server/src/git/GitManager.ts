@@ -1514,7 +1514,7 @@ export const make = Effect.gen(function* () {
       ) ??
       keyed([repositoryKey]) ??
       named(link.repository);
-    if (remote === undefined) {
+    if (remote === undefined && headRemote?.name !== primaryRemote) {
       const current = [
         repositoryKey,
         ...(yield* hostRepositoryKeys(cwd, pullRequest.url, link.repository)),
