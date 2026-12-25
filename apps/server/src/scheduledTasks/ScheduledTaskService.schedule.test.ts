@@ -1233,6 +1233,13 @@ it.effect("a dispatch that never returns does not stop other due tasks", () =>
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+const hostZone = () => process.env.TZ;
+// Node reads its zone again on any write to TZ.
+function setHostZone(zone: string | undefined) {
+  if (zone === undefined) delete process.env.TZ;
+  else process.env.TZ = zone;
+}
+
 it.effect(
   "open task lists name the new time zone after it changes, even with no task to move",
   () =>
