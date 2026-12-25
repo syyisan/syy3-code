@@ -8,6 +8,7 @@ import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
 import { renewDeviceHubAccess, useDeviceHubAccess } from "~/state/device";
 import { resolveDeviceShape } from "@t3tools/client-runtime/device/shape-profile";
+import { resolveDeviceModelId } from "@t3tools/client-runtime/device/model";
 import { deviceKeyboard, deviceModel } from "./deviceModels";
 import { fitDeviceFrame } from "./deviceFrameLayout";
 import { DeviceDuoViewport } from "./DeviceDuoViewport";
@@ -101,7 +102,12 @@ export function DeviceStreamView(props: {
   const model = deviceModel(props.platform, props.deviceName ?? "");
   const isDuo = model?.id === "iphone-duo";
   const gt = useGT();
-  const [presentation, setPresentation] = useState<"phone" | "flat">("phone");
+  // The model ID is available even when the fork has no bundled mesh.
+  const [presentation, setPresentation] = useState<"phone" | "flat">(
+    resolveDeviceModelId(props.platform, props.deviceName ?? "") === "iphone-duo"
+      ? "phone"
+      : "flat",
+  );
   const [keyboardAttached, setKeyboardAttached] = useState(false);
   const cancelPhoneInputRef = useRef<(() => void) | null>(null);
   const cancelPhoneInput = () => cancelPhoneInputRef.current?.();
@@ -152,6 +158,8 @@ export function DeviceStreamView(props: {
 
   const retainingFrame =
     status === "connecting" && hasFrame && inputState.connected && screen !== null;
+  // MJPEG draws into an <img> that goes blank while it reconnects, so only a canvas is kept.
+  const retainingCanvasFrame = retainingFrame && !mjpegUrl;
   const showPhone =
     props.allowPhoneView &&
     (status === "streaming" || retainingFrame) &&
@@ -483,7 +491,7 @@ export function DeviceStreamView(props: {
             </span>
           </div>
         ) : null}
-        {retainingFrame && showPhone ? (
+        {retainingCanvasFrame ? (
           // Shown only once the device has been silent for two seconds.
           <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center p-2 transition-opacity delay-2000 duration-0 starting:opacity-0">
             <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground">
@@ -491,7 +499,7 @@ export function DeviceStreamView(props: {
             </span>
           </div>
         ) : null}
-        {status !== "streaming" && !(retainingFrame && showPhone) ? (
+        {status !== "streaming" && !retainingCanvasFrame ? (
           <div className="absolute inset-0">
             <DeviceLoadingView
               name={props.deviceName ?? gt("Device")}

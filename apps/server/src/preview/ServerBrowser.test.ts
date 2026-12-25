@@ -453,6 +453,7 @@ const shownDesktopTabs = new (class extends Set<string> {
 })();
 const recordedDesktopTabs = new Set<string>();
 const releasedDesktopTabs: Array<string> = [];
+const desktopViewerSizes: Array<{ width: number; height: number } | null> = [];
 const desktopLoadFailures = new Map<string, PreviewAutomationLoadError>();
 const desktopTurns = new NodeEvents.EventEmitter();
 const desktopConnections: Array<{
@@ -490,6 +491,10 @@ const dependencies = Layer.mergeAll(
   }),
   Layer.succeed(DesktopChannel.DesktopBrowserChannel, {
     available: true,
+    viewerSize: (_key: unknown, size: { width: number; height: number } | null) =>
+      Effect.sync(() => {
+        desktopViewerSizes.push(size);
+      }),
     awaitAttached: (key, timeout) =>
       !desktopAttachesLate || desktopRenders(key.tabId)
         ? Effect.sync(() => desktopRenders(key.tabId))
@@ -649,8 +654,21 @@ beforeEach(() => {
   desktopDetachReady = Promise.withResolvers<void>();
   desktopReleased = Promise.withResolvers<void>();
   releasedDesktopTabs.length = 0;
+  desktopViewerSizes.length = 0;
   desktopConnections.length = 0;
 });
+
+it.effect("uses the remote viewer size for a desktop tab until the viewer releases control", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { viewer } = yield* openDesktopViewer;
+      yield* viewer.input({ type: "resize", width: 1200, height: 900 });
+      expect(desktopViewerSizes).toEqual([{ width: 1200, height: 900 }]);
+      yield* viewer.input({ type: "releaseControl" });
+      expect(desktopViewerSizes).toEqual([{ width: 1200, height: 900 }, null]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
 
 it.effect("a viewer closes without waiting for a desktop that stopped answering", () =>
   Effect.gen(function* () {

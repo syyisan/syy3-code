@@ -92,6 +92,22 @@ export function pullRequestsSearchForRestore<S extends PullRequestsSearchLike>(
   } as S & PullRequestListPreferences;
 }
 
+export function issuesSearchForRestore<S extends object>(
+  preferences: S,
+  selected: RightPanelSurface | null,
+) {
+  if (selected?.kind !== "issue") return preferences;
+  return {
+    ...preferences,
+    selectedEnvironmentId: selected.environmentId as EnvironmentId | undefined,
+    selectedProjectId: selected.projectId as ProjectId,
+    selectedHost: selected.host,
+    tracker: selected.tracker,
+    scope: selected.scope,
+    key: selected.key,
+  };
+}
+
 /** Opens the view where it was and leaves the user in place: going there is the caller's. */
 export async function reopenClosedView(
   view: ClosedView,

@@ -3341,6 +3341,59 @@ it.effect("imports a native ACP session again after its T3 thread is deleted", (
   }).pipe(Effect.provide(importLayer));
 });
 
+it.effect("does not report a native ACP session as imported when its history read fails", () => {
+  const instanceId = ProviderInstanceId.make("acpRegistry");
+  const driver = ProviderDriverKind.make("acpRegistry");
+  const harness = makeHarness({
+    adapters: [{ ...adapter, instanceId, driver }],
+    serverSettings: { providerInstances: { [instanceId]: { driver, enabled: true } } },
+  });
+  const instance = {
+    driverKind: driver,
+    snapshot: { getSnapshot: Effect.succeed({ nativeSessions: { canLoad: true } }) },
+    acpSessionManagement: {},
+  } as unknown as ProviderInstance;
+  let historyReads = 0;
+  const importLayer = AcpRegistrySessions.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        harness.layer,
+        NodeCrypto.layer,
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          getInstance: () => Effect.succeed(instance),
+        }),
+        Layer.mock(AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator)({
+          withSessionMutation: (effect) => effect,
+        }),
+        Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({
+          enqueueCommand: (effect) => effect,
+        }),
+        Layer.mock(AgentSessionImporter.AgentSessionImporter)({
+          importNativeHistory: () =>
+            ++historyReads <= 2
+              ? Effect.fail(new Cause.TimeoutError("History temporarily unavailable"))
+              : Effect.succeed(1),
+        }),
+      ),
+    ),
+  );
+
+  return Effect.gen(function* () {
+    const sessions = yield* AcpRegistrySessions.AcpRegistrySessions;
+    const input = { projectId, instanceId, sessionId: "native-session-unreadable-history" };
+    const reported = yield* Effect.flip(sessions.importSession(input));
+    assert.strictEqual(reported.reason, "session_import_failed");
+    const owner = yield* sessions.findOwner({ driver, instanceId, sessionId: input.sessionId });
+    assert.isNotNull(owner);
+    assert.strictEqual(reported.threadId, owner);
+    const failedRetry = yield* Effect.flip(sessions.importSession(input));
+    assert.strictEqual(failedRetry.threadId, owner);
+
+    assert.deepEqual(yield* sessions.importSession(input), { threadId: owner, imported: true });
+    assert.strictEqual(historyReads, 3);
+  }).pipe(Effect.provide(importLayer));
+});
+
 it.effect("shared intake preserves durable attachment bytes after a lost launch result", () => {
   const harness = makeHarness();
   const layerFiles = ServerConfig.layerTest(process.cwd(), { prefix: "t3-message-intake-" }).pipe(

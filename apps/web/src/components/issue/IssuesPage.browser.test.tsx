@@ -3,16 +3,18 @@ import {
   EnvironmentId,
   IssueTrackerKind,
   ProjectId,
+  type IssueDetail,
   type IssueListInput,
   type IssueListResult,
 } from "@t3tools/contracts";
 import type { EnvironmentConnectionSummary } from "@t3tools/client-runtime/state/presentation";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
+import { Profiler } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 
 const selectedIssue = {
   who: "all",
@@ -33,6 +35,7 @@ const state = vi.hoisted(() => ({
   search: null as Record<string, string> | null,
   listError: null as string | null,
   connection: { phase: "connected", error: null as string | null },
+  detailAtom: null as Atom.Atom<AsyncResult.AsyncResult<IssueDetail, Error>> | null,
 }));
 const environmentId = EnvironmentId.make("env-1");
 const answers = Atom.make<ReadonlyArray<readonly [EnvironmentId, IssueListResult]>>([]);
@@ -73,19 +76,26 @@ vi.mock(import("~/state/entities"), async (original) => ({
   ...(await original()),
   useProjects: () => [],
 }));
-vi.mock(import("~/state/issues"), async (original) => ({
-  ...(await original()),
-  useIssueList: () => ({
-    answers: useAtomValue(answers),
-    readAnswers: () => state.registry.get(answers),
-    isPending: false,
-    awaitingFirstAnswer: false,
-    error: state.listError,
-    refresh: () => {},
-    reload: () => {},
-    retry: () => {},
-  }),
-}));
+vi.mock(import("~/state/issues"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    issueEnvironment: {
+      ...actual.issueEnvironment,
+      detail: (input) => state.detailAtom ?? actual.issueEnvironment.detail(input),
+    },
+    useIssueList: () => ({
+      answers: useAtomValue(answers),
+      readAnswers: () => state.registry.get(answers),
+      isPending: false,
+      awaitingFirstAnswer: false,
+      error: state.listError,
+      refresh: () => {},
+      reload: () => {},
+      retry: () => {},
+    }),
+  };
+});
 vi.mock(import("~/state/use-atom-command"), async (original) => {
   const { useAtomCommand } = await original();
   const { issueEnvironment } = await import("~/state/issues");
@@ -112,6 +122,7 @@ function setup() {
   state.search = null;
   state.listError = null;
   state.connection = { phase: "connected", error: null };
+  state.detailAtom = null;
   const registry = AtomRegistry.make();
   state.registry = registry;
   useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} });
@@ -365,6 +376,35 @@ it("shows Load more as loading while a refresh reads the loaded pages again", as
 });
 
 describe("IssuesPage selection", () => {
+  it("prefetches a focused issue without rendering the page when the detail loads", async () => {
+    using setupState = setup();
+    state.search = { who: "all", status: "open" };
+    const list = issuePage("7", "First issue", "next");
+    setupState.registry.set(answers, [[environmentId, list]]);
+    const detailAtom = Atom.make<AsyncResult.AsyncResult<IssueDetail, Error>>(
+      AsyncResult.initial(true),
+    );
+    state.detailAtom = detailAtom;
+    const onRender = vi.fn();
+    await using screen = await render(
+      <RegistryContext value={setupState.registry}>
+        <Profiler id="issues-page" onRender={onRender}>
+          <IssuesPage />
+        </Profiler>
+      </RegistryContext>,
+    );
+    using _timers = fakeTimers();
+    const row = screen.getByRole("button", { name: /First issue/ }).element() as HTMLButtonElement;
+    await act(() => row.focus());
+    await act(() => vi.advanceTimersByTime(150));
+    expect(setupState.registry.getNodes().has(detailAtom)).toBe(true);
+
+    const beforeAnswer = onRender.mock.calls.length;
+    const detail = { ...list.entries[0]!, comments: [], events: [] } as unknown as IssueDetail;
+    await act(() => setupState.registry.set(detailAtom, AsyncResult.success(detail)));
+    expect(onRender).toHaveBeenCalledTimes(beforeAnswer);
+  });
+
   it("groups the digits of a row's comment count", async () => {
     using setupState = setup();
     const page = issuePage("7", "Busy issue", "next");

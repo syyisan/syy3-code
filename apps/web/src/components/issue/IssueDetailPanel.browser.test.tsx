@@ -110,6 +110,19 @@ function setComments(comments: IssueDetail["comments"]) {
 }
 
 describe("IssueDetailPanel", () => {
+  it("opens the issue number through the configured link handler", async () => {
+    setComments([]);
+    await using screen = await render(
+      <IssueDetailPanel environmentId={"env-1" as never} reference={reference} />,
+    );
+    const link = screen.getByRole("link", { name: "Open #7 on GitHub" });
+    await act(() => (link.element() as HTMLAnchorElement).click());
+    expect(state.openLink).toHaveBeenCalledWith(
+      link.element().getAttribute("href"),
+      expect.objectContaining({ event: expect.anything() }),
+    );
+  });
+
   it("keeps the age of a comment current while the panel stays open", async () => {
     const createdAt = "2026-10-01T00:00:00.000Z";
     using _timers = fakeTimers({ now: Date.parse(createdAt) + 60_000 });
