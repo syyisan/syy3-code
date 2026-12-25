@@ -151,6 +151,22 @@ describe("narrowPullRequestMentions", () => {
 });
 
 describe("narrowPullRequestReferences", () => {
+  it("does not let a looser accent match take the place of one that matches as typed", () => {
+    const titles = ["Jose one", "Jose two", "José three"];
+    const candidates = titles.map((title, index) => ({
+      reference: `#${index + 1}`,
+      number: index + 1,
+      title,
+    }));
+    expect(
+      narrowPullRequestReferences(candidates, { sigil: "#", query: "josé" }, 2).map((c) => c.title),
+    ).toEqual(["José three", "Jose one"]);
+    const users = titles.map((name, index) => ({ login: `user-${index}`, name }));
+    expect(narrowPullRequestMentions(users, "Jose\u0301", 1).map((u) => u.name)).toEqual([
+      "José three",
+    ]);
+  });
+
   it("keeps the sigil's kind and matches a number prefix or the title", () => {
     const candidates = [
       { reference: "#12", number: 12, title: "Crash on start" },
