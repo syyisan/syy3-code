@@ -712,6 +712,10 @@ export const makeGuestProjection = (key: string, threadId: ThreadId) => {
     });
 
   const guestText = (text: string) => withoutThreadLinks(contextText(text));
+  const streamingGuestText = (text: string) =>
+    withoutThreadLinks(contextText(text), { streaming: true });
+  const guestTextOf = (record: object) =>
+    "streaming" in record && record.streaming === true ? streamingGuestText : guestText;
 
   /** The message says who sent it, by a name that opens nothing. */
   const linkedSender = (message: {
@@ -849,7 +853,7 @@ export const makeGuestProjection = (key: string, threadId: ThreadId) => {
   const turnItem = (item: OrchestrationV2TurnItem): OrchestrationV2TurnItem => {
     let shown = turnItems.get(item);
     if (shown === undefined) {
-      shown = mapStrings(guestTurnItem(item), guestText);
+      shown = mapStrings(guestTurnItem(item), guestTextOf(item));
       turnItems.set(item, shown);
     }
     return shown;
@@ -952,7 +956,7 @@ export const makeGuestProjection = (key: string, threadId: ThreadId) => {
         text: messageText(record),
         ...(record.context === undefined ? {} : { context: context(record.context) }),
       },
-      guestText,
+      guestTextOf(record),
     );
   /** What a notice tells the agent names threads and tools to call. Its row shows the summary. */
   const messageText = (record: OrchestrationV2ConversationMessage) =>

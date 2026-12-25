@@ -7,6 +7,28 @@ import {
 } from "./proposedPlan";
 
 describe("buildCollapsedProposedPlanPreviewMarkdown", () => {
+  it.each(["node smoke-check.mjs", "[0]: <>"])(
+    "keeps an exact-fit preview with %s in the code example",
+    (example) => {
+      const body = Array.from({ length: 7 }, (_, index) => `Step ${index + 1}`).join("\n");
+      const plan = ["```sh", example, "```", "", "# Release plan", "", body].join("\n");
+      const displayed = stripDisplayedPlanMarkdown(plan);
+      expect(buildCollapsedProposedPlanPreviewMarkdown(plan, { maxLines: 10 })).toBe(displayed);
+      expect(
+        buildCollapsedProposedPlanPreviewMarkdown(`${plan}\nAnother step`, { maxLines: 10 }),
+      ).toBe(`${displayed}\n\n...`);
+    },
+  );
+
+  it("keeps trailing code spaces when the plan title is the last block", () => {
+    const plan = "Example:\n\n    value  \n\n# Rollout";
+    expect(buildCollapsedProposedPlanPreviewMarkdown(plan)).toBe("Example:\n\n    value  ");
+  });
+
+  it("falls back to the title as authored, since the preview renders Markdown", () => {
+    expect(buildCollapsedProposedPlanPreviewMarkdown("# Fix \\*.ts\n")).toBe("Fix \\*.ts");
+  });
+
   it.each([
     {
       name: "closes an indented code block it cuts through",

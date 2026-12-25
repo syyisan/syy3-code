@@ -1,7 +1,12 @@
 import type { Element, Root } from "hast";
 import { toHtml } from "hast-util-to-html";
 import { describe, expect, it } from "vite-plus/test";
-import { extractMarkdownLinkHrefs, isMarkdownFileLinkLabel } from "@t3tools/shared/markdownLinks";
+import {
+  encodeMarkdownLinkBoundaryWhitespace,
+  extractMarkdownLinkHrefs,
+  isMarkdownFileLinkLabel,
+} from "@t3tools/shared/markdownLinks";
+import { searchableMessageSegments } from "@t3tools/shared/threadFindText";
 
 import {
   decodeMarkdownLinkEscapes,
@@ -18,7 +23,6 @@ import {
   type WordsHastOptions,
 } from "./wordsHast";
 import { splitMarkdown } from "@t3tools/shared/markdownChunks";
-import { searchableMessageSegments } from "@t3tools/shared/threadFindText";
 
 const ASSISTANT: WordsHastOptions = {
   math: false,
@@ -42,6 +46,20 @@ it.each([
   const anchor = paragraph.children[0] as Element;
   expect(decodeURIComponent(String(anchor.properties.href))).toBe(expected);
   expect(decodeMarkdownLinkEscapes(extractMarkdownLinkHrefs(markdown)[0]!)).toBe(expected);
+});
+
+it.each([
+  "</tmp/one/a.ts >",
+  "</tmp/one/a&amp;.ts\t>",
+  "< /tmp/one/b.ts >",
+  "</tmp/one/a% é[😀] b.ts >",
+])("keys angle destination %s by the href the renderer writes", (destination) => {
+  const markdown = `[a](${destination})`;
+  const anchor = (markdownTree(markdown).children[0] as Element).children[0] as Element;
+  const href = extractMarkdownLinkHrefs(markdown)[0]!;
+  expect(encodeMarkdownLinkBoundaryWhitespace(decodeMarkdownLinkEscapes(href), false)).toBe(
+    anchor.properties.href,
+  );
 });
 
 // The chat's syntax in the shapes agents and review bots write it, and raw HTML, with the HTML
@@ -222,7 +240,11 @@ const CASES: ReadonlyArray<readonly [markdown: string, html: string]> = [
   ],
   [
     '<picture><source media="(prefers-color-scheme: dark)" srcset="d.png"><source media="(prefers-color-scheme: light)" srcset="l.png"><img src="l.png" alt="x"></picture>',
-    '<p><picture><img src="l.png" alt="x" data-dark-src="d.png" data-light-src="l.png"></picture></p>',
+    '<p><picture><img src="l.png" alt="x" data-dark-src="d.png" data-light-src="l.png" data-standalone></picture></p>',
+  ],
+  [
+    '# H\n\n<picture>\n<source media="(prefers-color-scheme: dark)" srcset="d.png">\n<img src="l.png" alt="x">\n</picture>\n\nP',
+    '<h1 id="user-content-h" dir="ltr">H</h1>\n<picture>\n\n<img src="l.png" alt="x" data-dark-src="d.png" data-standalone>\n</picture>\n<p dir="ltr">P</p>',
   ],
   [
     "<details>\n<summary>⚠️ Outside diff (3)</summary><blockquote>\n\n**a**\n\n</blockquote></details>",
@@ -439,6 +461,36 @@ describe("wordsHast", () => {
     expect(wordsHtml("-\r       code")).toContain("<pre><code>");
     expect(wordsHtml("-      a\r\r-      b")).toBe(wordsHtml("-      a\n\n-      b"));
     expect(wordsHtml("-      a\r\n-      b")).toBe(wordsHtml("-      a\n-      b"));
+  });
+
+  it("uses document reference definitions in recovered items and search text", () => {
+    const markdown = "-       Read [the guide][guide].\n\n[guide]: https://example.com/guide";
+    const normal = markdown.replace("-       ", "- ");
+    expect(wordsHtml(markdown)).toBe(wordsHtml(normal));
+    expect(wordsHtml(markdown)).toContain('<a href="https://example.com/guide">the guide</a>');
+    const segments = (text: string) =>
+      searchableMessageSegments({ role: "assistant", text, streaming: false });
+    expect(segments(markdown)).toEqual(segments(normal));
+    expect(segments(markdown)?.join("")).toBe("Read the guide.");
+  });
+
+  it("keeps Setext headings in wide-indented items in rendered and searchable text", () => {
+    const markdown = "-       **bold**\n        ---";
+    const html = wordsHtml(markdown);
+    expect({
+      html,
+      segments: searchableMessageSegments({ role: "assistant", text: markdown, streaming: false }),
+    }).toEqual({
+      html: wordsHtml("- **bold**\n  ---"),
+      segments: ["bold"],
+    });
+    expect(html).toMatch(/<h2\b[^>]*><strong>bold<\/strong><\/h2>/);
+  });
+
+  it("keeps a recovered item's own reference definition ahead of the document's", () => {
+    const markdown =
+      "-       Read [the guide][guide].\n\n        [guide]: https://example.com/local\n\n[guide]: https://example.com/document";
+    expect(wordsHtml(markdown)).toContain('<a href="https://example.com/local">the guide</a>');
   });
 
   it("breaks soft lines as remark-breaks did", () => {
@@ -825,6 +877,16 @@ describe("wordsHast", () => {
       "**Label**\n[![shot](https://x.dev/b.png)](https://x.dev)\ncontinues",
       '<p dir="ltr"><strong>Label</strong><br>\n<a href="https://x.dev"><img src="https://x.dev/b.png" alt="shot"></a><br>\ncontinues</p>',
       '<p dir="ltr"><strong>Label</strong><br>\n<a href="https://x.dev"><img src="https://x.dev/b.png" alt="shot"></a><br>\ncontinues</p>',
+    ],
+    [
+      "**Shot** (dark) ![a](https://x.dev/a.png) ![b](https://x.dev/b.png)",
+      '<p dir="ltr"><strong>Shot</strong> (dark)<br>\n<img src="https://x.dev/a.png" alt="a"> <img src="https://x.dev/b.png" alt="b"></p>',
+      '<p dir="ltr"><strong>Shot</strong> (dark)<br>\n<img src="https://x.dev/a.png" alt="a"> <img src="https://x.dev/b.png" alt="b"></p>',
+    ],
+    [
+      "**A favicon ![i](https://x.dev/i.png)** stays inline",
+      '<p dir="ltr"><strong>A favicon <img src="https://x.dev/i.png" alt="i"></strong> stays inline</p>',
+      '<p dir="ltr"><strong>A favicon <img src="https://x.dev/i.png" alt="i"></strong> stays inline</p>',
     ],
     [
       'Status\n<img src="https://x.dev/b.png" />\ncontinues',

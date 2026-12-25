@@ -4,7 +4,8 @@ import { replaceThreadLinks } from "@t3tools/shared/threadLinks";
 
 // JSON may write a slash as `\/`.
 const SLASH = String.raw`\\?\/`;
-const ID = String.raw`[^\s<>()"'\`\\\]]+(?:\\\/[^\s<>()"'\`\\\]]+)*`;
+// Markdown may escape an id's punctuation, which JSON never does.
+const ID = String.raw`[^\s<>()"'\`\\\]]+(?:(?:\\\/|(?:\\[-._~:%])+)[^\s<>()"'\`\\\]]+)*`;
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const HOSTED = DEFAULT_HOSTED_APP_URL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll("/", SLASH);
 // Any server's own address opens a thread too. There the ids tell it from other URLs.
@@ -34,16 +35,30 @@ function parseJson(text: string): unknown {
   }
 }
 
-/** The text with each link to a thread as its label, and each quote as the words it quotes. */
-export function withoutThreadLinks(text: string): string {
+/** The latest text and its result: a message and its turn item carry the same text. */
+let latest: { readonly text: string; readonly shown: string } | undefined;
+
+/**
+ * The text with each link to a thread as its label, and each quote as the words it quotes.
+ * `streaming` text is read whole again for each chunk, so it is only scanned, not parsed. That can
+ * leave a link's label unfinished, but the last passes still replace every address.
+ */
+export function withoutThreadLinks(text: string, { streaming = false } = {}): string {
   if (!text.includes("://") && !text.includes(":\\/\\/")) return text;
+  if (streaming) return replaceLinks(text, true);
+  if (latest?.text !== text) latest = { text, shown: replaceLinks(text, false) };
+  return latest.shown;
+}
+
+function replaceLinks(text: string, scanOnly: boolean): string {
   let quoted = renderAssistantCitationsAsText(text);
   if (quoted !== text) {
     const value = parseJson(text);
-    if (value !== text) quoted = JSON.stringify(mapStrings(value, withoutThreadLinks));
+    if (value !== text)
+      quoted = JSON.stringify(mapStrings(value, (entry) => replaceLinks(entry, scanOnly)));
   }
   // Code is literal to the first pass, so the later ones find what it left.
-  return replaceThreadLinks(quoted, (_link, label) => named(label))
+  return replaceThreadLinks(quoted, (_link, label) => named(label), { scanOnly })
     .replace(LABELLED, (_source, label: string) => named(label))
     .replace(BARE, NAME)
     .replace(CITATION, "quote");

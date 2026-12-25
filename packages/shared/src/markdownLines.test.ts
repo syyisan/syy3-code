@@ -23,4 +23,12 @@ describe("visitMarkdownLines", () => {
   ])("tells the code lines of %s", (_name, text, expected) => {
     expect(codeLines(text)).toEqual(expected);
   });
+
+  it.each(["- ", "> ", "1. "])(
+    "reads what is nested deeper than 100 levels of %j as text",
+    (marker) => {
+      const at = (depth: number) => codeLines(`${marker.repeat(depth)}***`).length;
+      expect([at(99), at(100), at(20_000)]).toEqual([1, 0, 0]);
+    },
+  );
 });

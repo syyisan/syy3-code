@@ -310,6 +310,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1038 短くした文字列が、絵文字や結合文字の途中で切れないようにする（サーバー側）](upstream-ledger/syy3-1038.md)
 - [#1057 画面の短くした文字列が、絵文字や結合文字の途中で切れないようにする](upstream-ledger/syy3-1057.md)
 - [#1049 内蔵ブラウザーの録画、タブの一覧、準備の案内を直す](upstream-ledger/syy3-1049.md)
+- [#1072 スレッドとファイルのリンク、入力欄の札、Markdown の読み取り](upstream-ledger/syy3-1072.md)
 - [#1050 使用量の集計と上限の表示](upstream-ledger/syy3-1050.md)
 - [#1052 アイコン探しと、テーマ・キー割り当ての監視](upstream-ledger/syy3-1052.md)
 - [#1051 CLI、サービス、更新の古い修正](upstream-ledger/syy3-1051.md)

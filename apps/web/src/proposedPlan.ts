@@ -1,7 +1,8 @@
 import {
+  displayedPlanMarkdown,
   planCodeFenceOpenAfterLine,
   proposedPlanTitle,
-  stripDisplayedPlanMarkdown,
+  proposedPlanTitleMarkdown,
 } from "@t3tools/shared/proposedPlanText";
 import { msg } from "gt-react";
 
@@ -15,14 +16,14 @@ export function buildCollapsedProposedPlanPreviewMarkdown(
   resolve: MessageResolver = m,
 ): string {
   const maxLines = options?.maxLines ?? 8;
-  const markdown = stripDisplayedPlanMarkdown(planMarkdown);
+  const { markdown, separatorLine } = displayedPlanMarkdown(planMarkdown);
   const lines = markdown.split("\n");
   const previewLines: string[] = [];
   let visibleLineCount = 0;
   let hasMoreContent = false;
 
-  for (const line of lines) {
-    const isVisibleLine = line.trim().length > 0;
+  for (const [index, line] of lines.entries()) {
+    const isVisibleLine = index !== separatorLine && line.trim().length > 0;
     if (isVisibleLine && visibleLineCount >= maxLines) {
       hasMoreContent = true;
       break;
@@ -38,7 +39,7 @@ export function buildCollapsedProposedPlanPreviewMarkdown(
   }
 
   if (previewLines.length === 0) {
-    return proposedPlanTitle(planMarkdown) ?? resolve(msg("Plan preview unavailable."));
+    return proposedPlanTitleMarkdown(planMarkdown) ?? resolve(msg("Plan preview unavailable."));
   }
 
   if (hasMoreContent) {

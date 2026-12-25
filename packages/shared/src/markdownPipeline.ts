@@ -276,11 +276,36 @@ const isImageNode = (node: PhrasingContent | undefined): boolean =>
 const endsLine = (node: PhrasingContent | undefined) =>
   node === undefined ||
   node.type === "break" ||
-  (node.type === "text" && /\n[ \t]*$/.test(node.value));
+  (node.type === "text" && /(?:\r\n|\r|\n)[ \t]*$/.test(node.value));
 const startsLine = (node: PhrasingContent | undefined) =>
   node === undefined ||
   node.type === "break" ||
-  (node.type === "text" && /^[ \t]*\n/.test(node.value));
+  (node.type === "text" && /^[ \t]*(?:\r\n|\r|\n)/.test(node.value));
+
+// A caption line ending in a screenshot reads as a figure, so the trailing images get a line.
+function trailingImagesStart(children: readonly PhrasingContent[]): number | undefined {
+  let start: number | undefined;
+  for (let index = children.length - 1; index >= 0; index--) {
+    const child = children[index]!;
+    if (isImageNode(child)) start = index;
+    else if (child.type !== "break" && !(child.type === "text" && !child.value.trim()))
+      return start;
+  }
+  return undefined;
+}
+
+/** Where the text before a final line ending ends. Scans back, as `/[ \t]*$/` is quadratic. */
+function lineContentEnd(value: string): number {
+  let end = value.length;
+  const skipBlanks = () => {
+    while (value[end - 1] === " " || value[end - 1] === "\t") end -= 1;
+  };
+  skipBlanks();
+  const lineEnding = value.endsWith("\r\n", end) ? 2 : /[\r\n]/.test(value[end - 1] ?? "") ? 1 : 0;
+  end -= lineEnding;
+  if (lineEnding > 0) skipBlanks();
+  return end;
+}
 
 function breakLinesAroundImages(paragraph: Paragraph) {
   const children = paragraph.children;
@@ -289,19 +314,26 @@ function breakLinesAroundImages(paragraph: Paragraph) {
     isImageNode(children[index]) &&
     endsLine(children[index - 1]) &&
     startsLine(children[index + 1]);
+  const trailingStart = trailingImagesStart(children);
   paragraph.children = children.flatMap((child, index): PhrasingContent[] => {
-    if (child.type !== "text") return [child];
+    // Kept indentation after a line ending already sits on a line of its own.
+    const beforeTrailing =
+      index + 1 === trailingStart &&
+      !(child.type === "text" && !child.value.trim() && endsLine(children[index - 1]));
+    if (child.type !== "text") {
+      return beforeTrailing && child.type !== "break" ? [child, { type: "break" }] : [child];
+    }
     const afterImage = ownsLine(index - 1);
     const beforeImage = ownsLine(index + 1);
-    if (!afterImage && !beforeImage) return [child];
+    if (!afterImage && !beforeImage && !beforeTrailing) return [child];
     const parts: PhrasingContent[] = [];
     let value = child.value;
     if (afterImage) {
-      value = value.replace(/^[ \t]*\n/, "");
+      value = value.replace(/^[ \t]*(?:\r\n|\r|\n)/, "");
       parts.push({ type: "break" });
     }
-    const breakAfter = beforeImage && /\n[ \t]*$/.test(value);
-    if (breakAfter) value = value.replace(/[ \t]*\n[ \t]*$/, "");
+    const breakAfter = (beforeImage && /(?:\r\n|\r|\n)[ \t]*$/.test(value)) || beforeTrailing;
+    if (breakAfter) value = value.slice(0, lineContentEnd(value));
     if (value) parts.push({ type: "text", value });
     if (breakAfter) parts.push({ type: "break" });
     return parts;
@@ -437,12 +469,11 @@ function remarkPreserveCodeMeta() {
 function remarkNormalizeLinksAndTagInlineCode() {
   return (tree: MarkdownAstNode) => {
     const visit = (node: MarkdownAstNode, insideLink: boolean) => {
-      if (
-        (node.type === "link" || node.type === "definition") &&
-        typeof node.url === "string" &&
-        /^[A-Za-z]:[\\/]/.test(node.url)
-      ) {
-        node.url = `file:///${node.url.replaceAll("\\", "/")}`;
+      if ((node.type === "link" || node.type === "definition") && typeof node.url === "string") {
+        const path = node.url.replace(/%5C/gi, "\\");
+        if (/^[A-Za-z]:[\\/]/.test(path)) {
+          node.url = `file:///${path.replaceAll("\\", "/")}`;
+        }
       }
       if (node.type === "inlineCode" && !insideLink) {
         node.data = {

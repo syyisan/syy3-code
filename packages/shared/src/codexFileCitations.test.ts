@@ -219,6 +219,23 @@ describe("codexFileCitationMarkdown", () => {
     );
   });
 
+  it.each([
+    [
+      ':codex-file-citation{path="/tmp/first&#10;&#10;second.md"}',
+      "first\n\nsecond.md",
+      "/tmp/first%0A%0Asecond.md",
+    ],
+    [':codex-file-citation{path="/tmp/^x"}\n\n[^x]: details', "^x", "/tmp/^x"],
+  ])("keeps line breaks and carets in filenames inside one link: %s", (source, label, url) => {
+    const tree = parseMarkdownWithMath(renderCodexInlineDirectivesAsMarkdown(source));
+    const link = tree.children[0]?.type === "paragraph" ? tree.children[0].children[0] : undefined;
+    expect(link).toMatchObject({
+      type: "link",
+      url,
+      children: [{ type: "text", value: label }],
+    });
+  });
+
   it.each(["/project/config", "file:///project/config", "/project/a b#1"])(
     "opens an extensionless absolute citation without a line: %s",
     (path) => {
