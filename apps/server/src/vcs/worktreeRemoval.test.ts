@@ -20,7 +20,11 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
-import { removeWorktreeContents, WORKTREE_IN_USE_EXIT_CODE } from "./worktreeContentsWorker.ts";
+import {
+  removeWorktreeContents,
+  runWorktreeContentsRemoval,
+  WORKTREE_IN_USE_EXIT_CODE,
+} from "./worktreeContentsWorker.ts";
 import { removeLinkedWorktree, worktreeIdentity } from "./worktreeRemoval.ts";
 
 const layerTest = GitVcsDriver.layer.pipe(
@@ -618,6 +622,198 @@ it.effect("keeps both copies of a file written again after a full disk stopped i
     assert.equal(
       NodeFS.readFileSync(NodePath.join(worktreePath, "src/index.ts"), "utf8"),
       "content",
+    );
+  }).pipe(Effect.scoped),
+);
+
+/** Fails one call of a `node:fs` function, or replaces its answer, until the test ends. */
+const spyOnFs = Effect.fn("spyOnFs")(function* (
+  name: "chmodSync" | "existsSync" | "readFileSync" | "renameSync",
+  answer: (target: string, ...rest: ReadonlyArray<unknown>) => unknown,
+) {
+  const fs = process.getBuiltinModule("node:fs");
+  const real = fs[name] as (...args: ReadonlyArray<unknown>) => unknown;
+  const spy = vi
+    .spyOn(fs, name)
+    .mockImplementation(
+      ((...args: ReadonlyArray<unknown>) =>
+        answer(String(args[0]), ...args.slice(1)) ?? real(...args)) as never,
+    );
+  yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+});
+const refuseWith = (code: string) => {
+  throw Object.assign(new Error(`${code}: refused`), { code });
+};
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || !holdsFolders)(
+  "puts a whole worktree back, modes too, however early the disk filled",
+  () =>
+    Effect.gen(function* () {
+      const root = NodeFS.realpathSync(
+        yield* Effect.acquireRelease(
+          Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "worktree-full-"))),
+          (folder) => Effect.sync(() => NodeFS.rmSync(folder, { recursive: true, force: true })),
+        ),
+      );
+      const fs = process.getBuiltinModule("node:fs");
+      const { mkdirSync, rmdirSync } = fs;
+      let free = Infinity;
+      const spies = [
+        vi.spyOn(fs, "mkdirSync").mockImplementation((folder, options) => {
+          if (!NodeFS.existsSync(folder) && --free < 0) {
+            free = 0;
+            refuseWith("ENOSPC");
+          }
+          return mkdirSync(folder, options);
+        }),
+        vi.spyOn(fs, "rmdirSync").mockImplementation((folder) => {
+          rmdirSync(folder);
+          free += 1;
+        }),
+      ];
+      const { exitCode } = process;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          for (const spy of spies) spy.mockRestore();
+          process.exitCode = exitCode;
+        }),
+      );
+      const modes: Record<string, number> = {
+        a: 0o750,
+        "a/deep": 0o700,
+        "a/deep/er": 0o755,
+        b: 0o711,
+        empty: 0o555,
+        // Moves last and is the deepest, so the disk can fill once all the others have left.
+        ".git/1/2/3/4/held": 0o555,
+      };
+      const list = (folder: string) =>
+        NodeFS.readdirSync(folder, { recursive: true })
+          .map(String)
+          .toSorted()
+          .map((name) => {
+            const stat = NodeFS.statSync(NodePath.join(folder, name));
+            return `${name} ${(stat.mode & 0o777).toString(8)}`;
+          });
+      for (let blocks = 0; blocks <= 8; blocks++) {
+        free = Infinity;
+        const worktreePath = NodePath.join(root, `worktree-${blocks}`);
+        for (const folder of Object.keys(modes)) {
+          NodeFS.mkdirSync(NodePath.join(worktreePath, folder), { recursive: true });
+          if (folder !== "empty")
+            NodeFS.writeFileSync(NodePath.join(worktreePath, folder, "file"), folder);
+        }
+        for (const [folder, mode] of Object.entries(modes))
+          NodeFS.chmodSync(NodePath.join(worktreePath, folder), mode);
+        const before = list(worktreePath);
+        free = blocks;
+        process.exitCode = undefined;
+
+        removeWorktreeContents(worktreePath);
+
+        assert.equal(process.exitCode, WORKTREE_IN_USE_EXIT_CODE, `${blocks} free`);
+        assert.deepEqual(list(worktreePath), before, `${blocks} free`);
+        NodeFS.chmodSync(NodePath.join(worktreePath, ".git/1/2/3/4/held"), 0o755);
+      }
+      assert.isFalse(NodeFS.readdirSync(root).some((entry) => entry.includes(".removing-")));
+    }).pipe(Effect.scoped),
+);
+
+it.effect("keeps both copies when a folder is made again as its old one is put back", () =>
+  Effect.gen(function* () {
+    const { root, worktreePath } = yield* makeFullDisk(() => false);
+    const source = NodePath.join(worktreePath, "src");
+    const moved = NodePath.join("src", "index.ts");
+    yield* spyOnFs("renameSync", (from, to) => {
+      // `.git` goes last, so `src` has left by now.
+      if (from === NodePath.join(worktreePath, ".git")) refuseWith("EXDEV");
+      if (to === source) {
+        NodeFS.mkdirSync(source);
+        NodeFS.writeFileSync(NodePath.join(source, "index.ts"), "new work");
+      }
+      return undefined;
+    });
+
+    assert.throws(() => removeWorktreeContents(worktreePath), /could not put back/);
+
+    const aside = NodeFS.readdirSync(root).find((entry) => entry.includes(".removing-"))!;
+    assert.equal(NodeFS.readFileSync(NodePath.join(worktreePath, moved), "utf8"), "new work");
+    assert.equal(NodeFS.readFileSync(NodePath.join(root, aside, moved), "utf8"), "content");
+    assert.isTrue(NodeFS.existsSync(NodePath.join(worktreePath, "README.md")));
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each(["EBUSY", "EACCES", "EXDEV"])(
+  "never moves a worktree as one piece when a file refuses with %s",
+  (code) =>
+    Effect.gen(function* () {
+      const { worktreePath, assertUntouched } = yield* makeFullDisk(() => false);
+      yield* spyOnFs("renameSync", (from) =>
+        from === NodePath.join(worktreePath, "src", "index.ts") ? refuseWith(code) : undefined,
+      );
+
+      if (code === "EXDEV") assert.throws(() => removeWorktreeContents(worktreePath), /EXDEV/);
+      else removeWorktreeContents(worktreePath);
+
+      assertUntouched();
+    }).pipe(Effect.scoped),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "keeps a worktree on a full disk that has something mounted in it",
+  () =>
+    Effect.gen(function* () {
+      const { worktreePath, assertUntouched } = yield* makeFullDisk(() => true);
+      const mounts = "/proc/self/mountinfo";
+      yield* spyOnFs("existsSync", (target) => (target === mounts ? true : undefined));
+      yield* spyOnFs("readFileSync", (target) =>
+        target === mounts
+          ? `36 35 98:0 / ${worktreePath}/my\\040data rw - ext4 /dev/root rw\n`
+          : undefined,
+      );
+
+      assert.throws(() => removeWorktreeContents(worktreePath), /my data' is a mount point/);
+
+      assertUntouched();
+    }).pipe(Effect.scoped),
+);
+
+it.effect("keeps a worktree on a full disk that has a protected file", () =>
+  Effect.gen(function* () {
+    const { worktreePath, assertUntouched } = yield* makeFullDisk(() => true);
+    yield* spyOnFs("chmodSync", (target) =>
+      target === NodePath.join(worktreePath, "src", "index.ts") ? refuseWith("EPERM") : undefined,
+    );
+
+    removeWorktreeContents(worktreePath);
+
+    assert.equal(process.exitCode, WORKTREE_IN_USE_EXIT_CODE);
+    assertUntouched();
+  }).pipe(Effect.scoped),
+);
+
+it.effect("ends its error with where the files it could not put back are", () =>
+  Effect.gen(function* () {
+    const { root, worktreePath } = yield* makeFullDisk(() => false);
+    yield* spyOnFs("renameSync", (from) => {
+      if (from !== NodePath.join(worktreePath, ".git")) return undefined;
+      NodeFS.writeFileSync(NodePath.join(worktreePath, "README.md"), "new work");
+      throw new Error("long ".repeat(1000));
+    });
+    let stderr = "";
+    const write = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      stderr += String(chunk);
+      return true;
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => write.mockRestore()));
+
+    runWorktreeContentsRemoval(worktreePath);
+
+    const aside = NodeFS.readdirSync(root).find((entry) => entry.includes(".removing-"))!;
+    assert.equal(process.exitCode, 1);
+    assert.equal(
+      stderr.trim().split("\n").at(-1),
+      `Files of this worktree are still in: ${NodePath.join(root, aside)}`,
     );
   }).pipe(Effect.scoped),
 );

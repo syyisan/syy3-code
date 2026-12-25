@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- isolated CLI worker; no server runtime is loaded here.
 import type * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 
 /** The folder is as it was, and another process had something in it open. */
 export const WORKTREE_IN_USE_EXIT_CODE = 75;
@@ -14,7 +15,8 @@ const isInUse = (cause: unknown) =>
  * emptied directory removed. A file that cannot move, or a directory a running process keeps
  * writing into, stops that, and everything moves back. Only a folder that is gone is deleted.
  */
-export function removeWorktreeContents(worktreePath: string) {
+export function removeWorktreeContents(worktreePath: string, made: string[] = []) {
+  // `made` receives every folder this makes beside the worktree, for the caller to report.
   // Electron's `node:fs` never unlinks `.asar` files; `original-fs` is its unpatched fs.
   const fs =
     (process.getBuiltinModule("original-fs") as typeof NodeFS | undefined) ??
@@ -30,6 +32,24 @@ export function removeWorktreeContents(worktreePath: string) {
     const present = fs.lstatSync(target, { throwIfNoEntry: false });
     return present !== undefined && !(entry.isDirectory() && present.isDirectory());
   };
+  /** Puts a folder back as one piece, which needs no room. False when it has to go file by file. */
+  const putBackWhole = (from: string, to: string) => {
+    if (fs.lstatSync(to, { throwIfNoEntry: false }) !== undefined) return false;
+    const { mode } = fs.statSync(from);
+    // Changing a folder's parent needs write access to the folder itself.
+    const readOnly = (mode & 0o200) === 0;
+    let at = from;
+    try {
+      if (readOnly) fs.chmodSync(from, mode | 0o200);
+      fs.renameSync(from, to);
+      at = to;
+    } catch {
+      return false;
+    } finally {
+      if (readOnly) fs.chmodSync(at, mode);
+    }
+    return true;
+  };
   const moveTree = (from: string, to: string) => {
     const blockedBefore = blocked.length;
     const { mode } = fs.statSync(from);
@@ -41,6 +61,7 @@ export function removeWorktreeContents(worktreePath: string) {
     for (const entry of entries) {
       const source = NodePath.join(from, entry.name);
       const target = NodePath.join(to, entry.name);
+      if (restoring && entry.isDirectory() && putBackWhole(source, target)) continue;
       if (restoring && isTaken(entry, target)) blocked.push(source);
       else if (entry.isDirectory()) moveTree(source, target);
       else {
@@ -119,10 +140,12 @@ export function removeWorktreeContents(worktreePath: string) {
   try {
     try {
       asides.push(fs.mkdtempSync(prefix));
+      made.push(asides[0]!);
       moveTree(worktreePath, asides[0]!);
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== "ENOSPC") throw cause;
       const rest = `${prefix}${process.getBuiltinModule("node:crypto").randomUUID()}`;
+      made.push(rest);
       moveWhole(rest);
       asides.push(rest);
     }
@@ -152,5 +175,19 @@ export function removeWorktreeContents(worktreePath: string) {
   for (const aside of asides) {
     fs.rmSync(aside, { recursive: true, force: true, maxRetries: 3 });
     if (fs.existsSync(aside)) throw new Error(`'${aside}' is still there after deleting it`);
+  }
+}
+
+/** Runs in the child process. Its caller keeps only the end of stderr, so where files are goes last. */
+export function runWorktreeContentsRemoval(worktreePath: string) {
+  const made: string[] = [];
+  try {
+    removeWorktreeContents(worktreePath, made);
+  } catch (cause) {
+    process.stderr.write(`${NodeUtil.inspect(cause)}\n`);
+    const left = made.filter((folder) => process.getBuiltinModule("node:fs").existsSync(folder));
+    if (left.length > 0)
+      process.stderr.write(`Files of this worktree are still in: ${left.join(", ")}\n`);
+    process.exitCode = 1;
   }
 }
