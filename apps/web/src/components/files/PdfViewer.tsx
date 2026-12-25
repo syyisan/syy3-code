@@ -79,7 +79,6 @@ function PdfPage(props: {
   width: number;
   query: string;
   onSize: (index: number, ratio: number) => void;
-  onError: (error: string) => void;
   onPageLink: (index: number) => void;
   onOpenLink: ((url: string, event: MouseEvent) => void) | undefined;
 }) {
@@ -88,7 +87,9 @@ function PdfPage(props: {
   const canvas = useRef<HTMLCanvasElement>(null);
   const text = useRef<HTMLDivElement>(null);
   const painted = useRef<PDFDocumentProxy>(null);
-  const { document: pdf, index, width, onSize, onError } = props;
+  // A broken page fails alone; the pages around it stay readable.
+  const [failed, setFailed] = useState(false);
+  const { document: pdf, index, width, onSize } = props;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Render the PDF page canvas and text layer, cancelling tasks and releasing pdf.js page resources on cleanup.
   useEffect(() => {
     let cancelled = false;
@@ -164,9 +165,9 @@ function PdfPage(props: {
       // A page whose annotations cannot be read still renders, without links.
       const linkedOrNone = linked.catch(() => undefined);
       await Promise.all([shown, layer.render(), linkedOrNone]);
-    })().catch((cause: unknown) => {
-      if (!cancelled)
-        onError(thrownErrorMessage(cause, m) ?? m(msg("This PDF page could not render.")));
+      if (!cancelled) setFailed(false);
+    })().catch(() => {
+      if (!cancelled) setFailed(true);
     });
     return () => {
       cancelled = true;
@@ -176,7 +177,7 @@ function PdfPage(props: {
       // Release operator lists when virtual pages leave the viewport.
       void Promise.allSettled([paint?.promise]).then(() => loadedPage?.cleanup());
     };
-  }, [pdf, index, width, onSize, onError]);
+  }, [pdf, index, width, onSize]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Highlight pdf.js-owned text nodes and observe asynchronous text layer mutations for the current search query.
   useEffect(() => {
     const node = text.current;
@@ -207,6 +208,11 @@ function PdfPage(props: {
         className="block h-full w-full"
       />
       <div ref={text} data-pdf-text-layer />
+      {failed ? (
+        <div className="absolute inset-0 flex bg-background">
+          <FileSurfaceFailure message={gt("This PDF page could not render.")} />
+        </div>
+      ) : null}
       {links.length ? (
         <div className="pointer-events-none absolute inset-0">
           {links.map((link) => {
@@ -374,22 +380,25 @@ export default function PdfViewer(props: {
           throw new Error(
             m(msg("Preview limited to 2,000 pages. Save this PDF to read it in full.")),
           );
-        const first = (await document.getPage(1)).getViewport({ scale: 1 });
         const sizes = await Promise.all(
-          Array.from({ length: Math.min(initialPage + 1, document.numPages) }, async (_, index) => {
-            const size = (await document.getPage(index + 1)).getViewport({ scale: 1 });
-            return size.height / size.width;
-          }),
+          Array.from({ length: Math.min(initialPage + 1, document.numPages) }, (_, index) =>
+            document.getPage(index + 1).then(
+              (page) => page.getViewport({ scale: 1 }),
+              () => undefined,
+            ),
+          ),
         );
         if (controller.signal.aborted) return;
+        // A broken first page takes the size of one that opened, or of US Letter.
+        const first = sizes.find((size) => size !== undefined) ?? { width: 612, height: 792 };
         setPageWidth(first.width);
         setRatios(
           savedPosition?.ratios.length === document.numPages
             ? savedPosition.ratios
-            : Array.from(
-                { length: document.numPages },
-                (_, index) => sizes[index] ?? first.height / first.width,
-              ),
+            : Array.from({ length: document.numPages }, (_, index) => {
+                const { width, height } = sizes[index] ?? first;
+                return height / width;
+              }),
         );
         earlyPassword.current = null;
         // The reload can bring a file without a password while the form for the old one is open.
@@ -615,16 +624,20 @@ export default function PdfViewer(props: {
         if (findText.current?.pdf !== pdf) findText.current = { pdf, pages: [] };
         const { pages } = findText.current;
         const found: number[] = [];
-        const sizes: number[] = [];
+        const sizes: (number | undefined)[] = [];
+        const measured = (old: readonly number[]) =>
+          old.map((ratio, index) => sizes[index] ?? ratio);
         let size = 0;
         for (let index = 0; index < pdf.numPages; index++) {
-          const page = await pdf.getPage(index + 1);
-          const pageSize = page.getViewport({ scale: 1 });
-          sizes.push(pageSize.height / pageSize.width);
+          // A page that cannot be read has nothing to find and keeps its place.
+          const page = await pdf.getPage(index + 1).catch(() => undefined);
+          const pageSize = page?.getViewport({ scale: 1 });
+          sizes.push(pageSize && pageSize.height / pageSize.width);
           if (cancelled) return;
           let text = pages[index];
           if (!text) {
-            const extracted = pdfPageText((await page.getTextContent()).items);
+            const content = await page?.getTextContent().catch(() => undefined);
+            const extracted = content ? pdfPageText(content.items) : "";
             if (cancelled) return;
             text = { extractedLength: extracted.length, folded: foldPdfPageText(extracted) };
           }
@@ -638,11 +651,11 @@ export default function PdfViewer(props: {
           found.push(index);
           if (found.length > 1) continue;
           // Pages up to the first hit are measured, so its jump lands before the scan finishes.
-          setRatios((old) => [...sizes, ...old.slice(sizes.length)]);
+          setRatios(measured);
           setMatches([index]);
         }
         if (cancelled) return;
-        setRatios(sizes);
+        setRatios(measured);
         setMatches(found);
       })()
         .catch((cause: unknown) => {
@@ -836,7 +849,6 @@ export default function PdfViewer(props: {
                   width={width}
                   query={query}
                   onSize={onSize}
-                  onError={setError}
                   onPageLink={showPage}
                   onOpenLink={props.onOpenLink}
                 />
