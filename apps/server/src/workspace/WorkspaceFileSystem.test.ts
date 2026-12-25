@@ -1415,10 +1415,9 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
 
         const clock = yield* Clock.Clock;
         // A clock ahead of the drive's does not make the new one look old.
-        const aheadOfDrive = {
-          ...clock,
+        const aheadOfDrive: Clock.Clock = Object.assign(Object.create(clock), {
           currentTimeMillis: Effect.map(clock.currentTimeMillis, (time) => time + 172_800_000),
-        };
+        });
         yield* workspaceFileSystem
           .writeFile({ cwd, relativePath: "notes.md", contents: "one\n" })
           .pipe(Effect.provideService(Clock.Clock, aheadOfDrive));
