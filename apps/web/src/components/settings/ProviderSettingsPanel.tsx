@@ -78,6 +78,7 @@ import {
   connectionPhasePingClassName,
 } from "../ConnectionStatusDot";
 import {
+  isProviderReinstallCandidate,
   isProviderSettingsUpdateCandidate,
   isProviderUpdateActive,
   type ProviderSettingsUpdateCandidate,
@@ -1389,7 +1390,8 @@ function ProviderInstanceRow({
   const instance = explicitInstance ?? { driver };
   const driverOption = providerClients.get(driver);
   const updateCandidate =
-    liveProvider !== undefined && isProviderSettingsUpdateCandidate(liveProvider)
+    liveProvider !== undefined &&
+    (isProviderSettingsUpdateCandidate(liveProvider) || isProviderReinstallCandidate(liveProvider))
       ? liveProvider
       : undefined;
   const isInstanceUpdateRunning =

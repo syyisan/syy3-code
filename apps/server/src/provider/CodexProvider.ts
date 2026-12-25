@@ -43,7 +43,7 @@ import {
   createModelCapabilities,
   formatCodexModelName,
 } from "@t3tools/shared/model";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import { resolveCommandPath, resolveSpawnCommand } from "@t3tools/shared/shell";
 import {
   codexAppServerArgs,
   codexUsesStrictConfig,
@@ -1297,7 +1297,12 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
 
   if (Result.isFailure(probeResult)) {
     const error = probeResult.failure;
-    const installed = !isCodexAppServerSpawnError(error);
+    // cmd.exe starts for a shim that is gone, so on Windows no spawn error reports it.
+    const missingShim =
+      (yield* HostProcess.isWindows) &&
+      /[\\/]/.test(codexSettings.binaryPath) &&
+      (yield* resolveCommandPath(codexSettings.binaryPath, { env: resolvedEnvironment })) === null;
+    const installed = !missingShim && !isCodexAppServerSpawnError(error);
     const version = installed
       ? yield* probeCodexCliVersion({
           binaryPath: codexSettings.binaryPath,

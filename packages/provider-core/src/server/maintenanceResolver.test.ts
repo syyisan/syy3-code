@@ -1576,6 +1576,35 @@ it.layer(
     }),
   );
 
+  it.effect("reinstalls into the npm prefix whose shim a killed install took away", () =>
+    Effect.gen(function* () {
+      const prefix = yield* makeTempDir("t3-npm-killed-");
+      NodeFS.mkdirSync(prefix, { recursive: true });
+      const shim = NodePath.join(prefix, "package-tool.cmd");
+      const resolveShim = resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
+        binaryPath: shim,
+        env: { PATH: "" },
+      }).pipe(
+        Effect.provideService(HostProcess.Platform, "win32"),
+        Effect.map((capabilities) => capabilities.update),
+      );
+      const retire = (packageName: string) =>
+        NodeFS.writeFileSync(
+          NodePath.join(prefix, ".package-tool.cmd-RbB0WlOs"),
+          `"%dp0%\\node_modules\\${packageName.replace("/", "\\")}\\bin\\tool.js" %*\r\n`,
+        );
+
+      expect(yield* resolveShim).toBeNull();
+      retire("@other/package-tool");
+      expect(yield* resolveShim).not.toMatchObject({ executable: "npm" });
+      retire("@example/package-tool");
+      expect(yield* resolveShim).toMatchObject({
+        executable: "npm",
+        args: ["install", "-g", "--prefix", prefix, expect.any(String), expect.any(String)],
+      });
+    }),
+  );
+
   it.effect.skipIf(!symlinksSupported || windowsHost)(
     "switches to pnpm updates when the real path lives in pnpm's global store",
     () =>

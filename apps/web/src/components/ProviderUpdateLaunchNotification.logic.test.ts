@@ -13,6 +13,7 @@ import {
   getProviderUpdateRunToastView,
   getProviderUpdateSidebarPillView,
   hasOneClickUpdateProviderCandidate,
+  isProviderReinstallCandidate,
   isProviderUpdateCandidate,
   isProviderSettingsUpdateCandidate,
   reuseProviderUpdateCandidates,
@@ -373,6 +374,28 @@ describe("provider update launch notification logic", () => {
       }),
     ).toBeNull();
   });
+});
+
+it("offers to reinstall only a CLI that does not start and that a package manager can put back", () => {
+  const base = provider({ driver: driver("codex"), advisoryStatus: "unknown" });
+  const broken: ServerProvider = {
+    ...base,
+    installed: false,
+    version: null,
+    status: "error",
+    auth: { status: "unknown" },
+    versionAdvisory: { ...base.versionAdvisory!, canInstallVersion: true },
+  };
+  expect(isProviderReinstallCandidate(broken)).toBe(true);
+  for (const change of [
+    { enabled: false },
+    { version: "1.0.0" },
+    { status: "ready" },
+    { auth: { status: "unauthenticated" } },
+    { versionAdvisory: { ...broken.versionAdvisory!, canInstallVersion: false } },
+  ] satisfies ReadonlyArray<Partial<ServerProvider>>) {
+    expect(isProviderReinstallCandidate({ ...broken, ...change })).toBe(false);
+  }
 });
 
 it("does not offer incompatible latest versions and restores suggestions after policy relaxation", () => {
