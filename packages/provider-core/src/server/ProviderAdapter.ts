@@ -1044,7 +1044,7 @@ export class ProviderAdapterV2 extends Context.Service<
       readonly mcpServers: boolean;
       readonly skills: boolean;
     }>;
-    /** Captured before opening each shared runtime. */
+    /** Captured before opening each runtime. */
     readonly viewedIdlePolicy?: () => ViewedIdlePolicy;
     readonly getCapabilities: () => Effect.Effect<
       OrchestrationV2ProviderCapabilities,

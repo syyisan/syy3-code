@@ -90,6 +90,8 @@ import * as ThreadViewers from "./ThreadViewers.ts";
 import { pullRequestWatchWillWake } from "./pullRequestWatch.ts";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
+/** Each holds hundreds of MB, and several clients can view many threads at once. */
+const MAX_VIEWED_IDLE_OWN_PROCESSES = 4;
 // Without native resume, a released session comes back as a summary of the thread, so it stays longer.
 const NO_NATIVE_RESUME_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
@@ -728,6 +730,7 @@ export const layerWithOptions = (
         const loaded = entry.loadedProviderThreadKeyByThread.get(pending.threadId);
         return loaded !== undefined && isLoadKeyFor(loaded, pending.providerThread);
       };
+      const ownProcessPermits = yield* Semaphore.make(MAX_VIEWED_IDLE_OWN_PROCESSES);
       const checkWhenIdle = Effect.fnUntraced(function* (
         runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
         check: Effect.Effect<void | "retry">,
@@ -750,10 +753,17 @@ export const layerWithOptions = (
             if (startedAt === undefined || !policy || !isViewed(entry, providerThreadId)) break;
             const remaining = startedAt + policy.timeoutMs - (yield* Clock.currentTimeMillis);
             if (remaining <= 0) break;
-            const invalidated = yield* policy.invalidated.pipe(
+            const wait = policy.invalidated.pipe(
               Effect.timeoutOption(Math.min(timeout, remaining)),
+              Effect.map(Option.isNone),
             );
-            if (Option.isSome(invalidated)) break;
+            const keep = entry.supportsMultipleProviderThreads
+              ? yield* wait
+              : Option.getOrElse(
+                  yield* ownProcessPermits.withPermitsIfAvailable(1)(wait),
+                  () => false,
+                );
+            if (!keep) break;
           }
         } while ((yield* check) === "retry");
       });
@@ -4164,7 +4174,7 @@ export const layerWithOptions = (
                     ? new Map()
                     : new Map([[input.threadId, mcpCredentialId]]),
                 supportsMultipleProviderThreads: shared,
-                viewedIdlePolicy: shared ? viewedIdlePolicy : undefined,
+                viewedIdlePolicy,
                 runtime,
                 exposedRuntime,
                 eventSubscribers,

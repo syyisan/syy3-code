@@ -2317,6 +2317,44 @@ describe("ClaudeAdapterV2 executable path", () => {
   );
 });
 
+it.effect("lets a viewed Claude thread wait 8 minutes, without starting or asking Claude", () =>
+  Effect.gen(function* () {
+    const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+      instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+      settings: DEFAULT_CLAUDE_SETTINGS,
+      environment: {},
+      attachmentsDir: "/attachments",
+      fileSystem: yield* FileSystem.FileSystem,
+      path: yield* Path.Path,
+      random: yield* SecureRandom.SecureRandom,
+      idAllocator: yield* IdAllocator.IdAllocatorV2,
+      queryRunner: {
+        allocateSessionId: Effect.die("unexpected Claude session"),
+        open: () => Effect.die("unexpected Claude process"),
+        forkSession: () => Effect.die("unused"),
+        subagentLaunchToolUseId: () => Effect.succeed(null),
+        subagentModel: () => Effect.succeed(null),
+        assertComplete: Effect.void,
+      },
+    });
+    const policy = adapter.viewedIdlePolicy?.();
+    assert.equal(policy?.timeoutMs, 8 * 60_000);
+    const waiting = yield* Effect.forkChild(policy!.invalidated, { startImmediately: true });
+    yield* TestClock.adjust("8 minutes");
+    assert.isUndefined(waiting.pollUnsafe());
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        IdAllocator.layer,
+        McpProviderSessions.layer,
+        NodeServices.layer,
+        NodeCrypto.layer,
+      ),
+    ),
+  ),
+);
+
 describe("ClaudeAdapterV2 resumeThread", () => {
   it.effect("fails for a transcript without messages so a fresh session replaces it", () =>
     Effect.scoped(

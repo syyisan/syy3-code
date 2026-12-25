@@ -3612,6 +3612,128 @@ it.effect("an update closes a Codex process that only a viewer keeps", () =>
   ),
 );
 
+/** Threads that each just finished a turn in a process of their own, as Claude runs them. */
+const withOwnProcesses = <E>(
+  threads: number,
+  body: (runtime: {
+    /** The threads whose process still runs, counted from 0. */
+    readonly live: Effect.Effect<ReadonlyArray<number>>;
+    /** Shows the thread until the returned effect runs. */
+    readonly view: (index: number) => Effect.Effect<Effect.Effect<void>>;
+  }) => Effect.Effect<void, E>,
+) =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const viewers = yield* ThreadViewers.ThreadViewers;
+      const now = yield* DateTime.now;
+      const threadIdOf = (index: number) => ThreadId.make(`own-process-${index}`);
+      const sessions = yield* Effect.forEach(
+        Array.from({ length: threads }, (_, index) => index),
+        Effect.fnUntraced(function* (index) {
+          const threadId = threadIdOf(index);
+          const providerSessionId = yield* idAllocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+          });
+          yield* eventSink.write({
+            events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+          });
+          const runtime = yield* Effect.scoped(
+            manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy }),
+          );
+          const providerThread = makeProviderThread({
+            idAllocator,
+            threadId,
+            providerSessionId,
+            now,
+            nativeThreadId: `native-own-${index}`,
+          });
+          yield* runtime.resumeThread({ providerThread, threadId, modelSelection, runtimePolicy });
+          yield* manager.holdForTurnStart(
+            { providerSessionId, providerThreadId: providerThread.id, runOrdinal: 1 },
+            Effect.void,
+          );
+          return { index, providerSessionId };
+        }),
+      );
+      yield* body({
+        live: Effect.filter(sessions, (session) => manager.isLive(session.providerSessionId)).pipe(
+          Effect.map((live) => live.map((session) => session.index)),
+        ),
+        view: Effect.fnUntraced(function* (index: number) {
+          const scope = yield* Scope.make();
+          yield* viewers.view(threadIdOf(index)).pipe(Effect.provideService(Scope.Scope, scope));
+          return Scope.close(scope, Exit.void);
+        }),
+      });
+      // Waiting never starts a process again.
+      assert.equal((yield* Ref.get(state)).openCount, threads);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          capabilities: {
+            ...CodexCapabilities,
+            sessions: {
+              ...CodexCapabilities.sessions,
+              supportsMultipleProviderThreadsPerSession: false,
+            },
+          },
+        }),
+      ),
+    );
+  });
+
+it.effect("keeps a viewed thread's own process for 8 minutes, and an unviewed one for 2", () =>
+  withOwnProcesses(2, ({ live, view }) =>
+    Effect.gen(function* () {
+      void (yield* view(0));
+      yield* TestClock.adjust(2 * 60_000 - 1_000);
+      assert.deepEqual(yield* live, [0, 1]);
+      yield* TestClock.adjust("1 second");
+      assert.deepEqual(yield* live, [0]);
+      yield* TestClock.adjust(6 * 60_000 - 1_000);
+      assert.deepEqual(yield* live, [0]);
+      yield* TestClock.adjust("1 second");
+      assert.deepEqual(yield* live, []);
+    }),
+  ),
+);
+
+it.effect("stops a thread's own process once its last viewer leaves", () =>
+  withOwnProcesses(1, ({ live, view }) =>
+    Effect.gen(function* () {
+      const leaveOnPhone = yield* view(0);
+      const leaveOnDesktop = yield* view(0);
+      yield* TestClock.adjust("3 minutes");
+      yield* leaveOnPhone;
+      yield* TestClock.adjust("2 minutes");
+      assert.deepEqual(yield* live, [0]);
+      yield* leaveOnDesktop;
+      yield* TestClock.adjust("1 minute");
+      assert.deepEqual(yield* live, []);
+    }),
+  ),
+);
+
+it.effect("keeps at most 4 processes of viewed threads past the usual time", () =>
+  withOwnProcesses(6, ({ live, view }) =>
+    Effect.gen(function* () {
+      for (let index = 0; index < 6; index++) void (yield* view(index));
+      yield* TestClock.adjust(2 * 60_000 - 1_000);
+      assert.lengthOf(yield* live, 6);
+      yield* TestClock.adjust("1 second");
+      assert.lengthOf(yield* live, 4);
+      yield* TestClock.adjust("6 minutes");
+      assert.deepEqual(yield* live, []);
+    }),
+  ),
+);
+
 const idleReleaseAroundRun = (start: "compactThread" | "resumeTurn") =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
