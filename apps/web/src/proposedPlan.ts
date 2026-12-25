@@ -1,4 +1,9 @@
-import { stripDisplayedPlanMarkdown, proposedPlanTitle } from "@t3tools/shared/proposedPlanText";
+import {
+  displayedPlanMarkdown,
+  planCodeFenceOpenAfterLine,
+  proposedPlanTitle,
+  proposedPlanTitleMarkdown,
+} from "@t3tools/shared/proposedPlanText";
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "./i18n/messages";
@@ -11,16 +16,14 @@ export function buildCollapsedProposedPlanPreviewMarkdown(
   resolve: MessageResolver = m,
 ): string {
   const maxLines = options?.maxLines ?? 8;
-  const lines = stripDisplayedPlanMarkdown(planMarkdown)
-    .trimEnd()
-    .split(/\r\n?|\n/)
-    .map((line) => line.trimEnd());
+  const { markdown, separatorLine } = displayedPlanMarkdown(planMarkdown);
+  const lines = markdown.split("\n");
   const previewLines: string[] = [];
   let visibleLineCount = 0;
   let hasMoreContent = false;
 
-  for (const line of lines) {
-    const isVisibleLine = line.trim().length > 0;
+  for (const [index, line] of lines.entries()) {
+    const isVisibleLine = index !== separatorLine && line.trim().length > 0;
     if (isVisibleLine && visibleLineCount >= maxLines) {
       hasMoreContent = true;
       break;
@@ -36,10 +39,14 @@ export function buildCollapsedProposedPlanPreviewMarkdown(
   }
 
   if (previewLines.length === 0) {
-    return proposedPlanTitle(planMarkdown) ?? resolve(msg("Plan preview unavailable."));
+    return proposedPlanTitleMarkdown(planMarkdown) ?? resolve(msg("Plan preview unavailable."));
   }
 
   if (hasMoreContent) {
+    if (previewLines.some((line) => line.includes("```") || line.includes("~~~"))) {
+      const closingFence = planCodeFenceOpenAfterLine(markdown, previewLines.length - 1);
+      if (closingFence !== null) previewLines.push(closingFence);
+    }
     previewLines.push("", "...");
   }
 

@@ -7,6 +7,8 @@ import {
   findProviderHandoffAtRewindBoundary,
   type OrchestrationV2ProviderTurn,
   type RunAttemptId,
+  missingWorkspacePath,
+  WORKSPACE_MISSING_ERROR_CODE,
 } from "@t3tools/contracts";
 import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { turnChanges } from "@t3tools/client-runtime/state/thread-repositories";
@@ -27,6 +29,7 @@ import { getProviderModelCapabilities } from "../providerModels";
 import { sanitizeThreadErrorMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type {
   EnvironmentThread,
+  EnvironmentThreadShell,
   ThreadOutline,
   ThreadRunSummary,
   ThreadStructure,
@@ -1746,12 +1749,29 @@ export function presentThreadShellFromProjection(
 const LIVE_RUN_STATUSES = new Set(["queued", "preparing", "starting", "running"]);
 
 /**
+ * The shell's roster, or null when the detail has to tell. The shell tracks work outside the
+ * loaded history but suppresses the roster during a live run.
+ */
+export function shellPendingBackgroundTasks(
+  shell: Pick<EnvironmentThreadShell, "pendingBackgroundTasks" | "runtime"> | null,
+) {
+  return shell !== null && shell.runtime?.activeRunId == null && shell.runtime?.status !== "queued"
+    ? shell.pendingBackgroundTasks
+    : null;
+}
+
+/**
  * Background work the provider still runs after an earlier run ended. It
  * stays listed while a later run is live; that live run's own items are its
  * foreground work, so they never count as background. The provider roster is
  * not run-tied, so it drops entries naming a live run's item by native id.
  */
-export function deriveThreadPendingBackgroundTasks(projection: ThreadStructure | null) {
+export function deriveThreadPendingBackgroundTasks(
+  projection: ThreadStructure | null,
+  shell: Pick<EnvironmentThreadShell, "pendingBackgroundTasks" | "runtime"> | null = null,
+) {
+  const tracked = shellPendingBackgroundTasks(shell);
+  if (tracked !== null) return tracked;
   if (projection === null) return [];
   const sessionError =
     projection.providerSessions.findLast(
@@ -1768,24 +1788,22 @@ export function deriveThreadPendingBackgroundTasks(projection: ThreadStructure |
   const latestRun =
     usageLimitRunPresentedAsLatest(projection.runs, projection.turnItems, sessionError) ??
     latestUnheldRun(projection.runs.filter((run) => !liveRunIds.has(run.id)));
-  return [
-    ...derivePendingBackgroundWork({
-      latestRun,
-      providerThreads: projection.providerThreads.map((thread) => ({
-        ...thread,
-        pendingBackgroundTasks: thread.pendingBackgroundTasks?.filter(
-          (task) => !foregroundTaskIds.has(task.taskId),
-        ),
-      })),
-      turnItems: projection.turnItems.filter(
-        (item) => item.runId === null || !liveRunIds.has(item.runId),
+  return derivePendingBackgroundWork({
+    latestRun,
+    providerThreads: projection.providerThreads.map((thread) => ({
+      ...thread,
+      pendingBackgroundTasks: thread.pendingBackgroundTasks?.filter(
+        (task) => !foregroundTaskIds.has(task.taskId),
       ),
-      activeProviderThreadId: projection.thread.activeProviderThreadId,
-      hasActiveRun: false,
-      runs: projection.runs,
-      pullRequests: projection.thread.pullRequests,
-    }),
-  ];
+    })),
+    turnItems: projection.turnItems.filter(
+      (item) => item.runId === null || !liveRunIds.has(item.runId),
+    ),
+    activeProviderThreadId: projection.thread.activeProviderThreadId,
+    hasActiveRun: false,
+    runs: projection.runs,
+    pullRequests: projection.thread.pullRequests,
+  });
 }
 
 export function hasThreadStartCheckpoint(
@@ -1867,6 +1885,41 @@ export function isThreadEnvironmentLocked(input: {
   readonly activeProviderThreadId: ProviderThreadId | null;
 }): boolean {
   return input.messageCount > 0 || input.hasRuntime || input.activeProviderThreadId !== null;
+}
+
+/**
+ * The folder the last error says is missing, when it is still this thread's. `reason` is why the
+ * server could not recreate the thread's worktree, and null for a folder nothing recreates.
+ */
+export function missingWorkspaceFailure(input: {
+  readonly workspacePath: string | undefined;
+  readonly worktreePath: string | null;
+  readonly lastError: string | null;
+  readonly lastErrorCode: string | null;
+}): { readonly path: string; readonly reason: string | null } | null {
+  const { workspacePath, worktreePath, lastError, lastErrorCode } = input;
+  if (workspacePath === undefined || lastError === null) return null;
+  const missingPath = missingWorkspacePath(lastError);
+  if (missingPath !== undefined) {
+    return missingPath === workspacePath ? { path: workspacePath, reason: null } : null;
+  }
+  return worktreePath !== null && lastErrorCode === WORKSPACE_MISSING_ERROR_CODE
+    ? { path: worktreePath, reason: lastError }
+    : null;
+}
+
+/** Whether the check of the folder leaves it missing, so its repair card shows. */
+export function showsWorkspaceRecovery(
+  failure: { readonly reason: string | null },
+  check: {
+    readonly error: string | null;
+    readonly entries: ReadonlyArray<{ readonly kind: string } | null> | undefined;
+  },
+): boolean {
+  // A failed check, such as on a connection without filesystem read, must not block sending.
+  if (check.error !== null || check.entries?.[0]?.kind === "directory") return false;
+  // A failed worktree's error can be about a folder this thread has since left.
+  return failure.reason === null || check.entries !== undefined;
 }
 
 // The repair card replaces the missing-folder banner only when it is actually rendered. A failed

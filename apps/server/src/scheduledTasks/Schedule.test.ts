@@ -122,6 +122,36 @@ describe("scheduled task schedule calculation", () => {
     );
   });
 
+  it.each([
+    { name: "the clock returns to where it was", uptimeHours: 0, slot: "2026-12-26" },
+    { name: "the machine sleeps through a day", uptimeHours: 24, slot: null },
+  ])("a corrected slot comes back only when $name", ({ uptimeHours, slot }) => {
+    const corrections = makeSlotCorrections();
+    const daily = { type: "fixed_time", timeOfDay: "22:13" } as const;
+    const at = (time: string) => DateTime.makeZonedUnsafe(time, { timeZone: "UTC" });
+    const ahead = at("2026-12-25T23:13:00.000Z");
+    const right = at("2026-12-24T23:13:10.000Z");
+    const later = at("2026-12-25T23:13:20.000Z");
+    corrections.observe(DateTime.toEpochMillis(ahead), 0);
+    corrections.observe(DateTime.toEpochMillis(right), 10_000);
+    const corrected = corrections.correct(
+      "daily",
+      daily,
+      at("2026-12-26T22:13:00.000Z"),
+      right,
+      ahead,
+    );
+    if (corrected === null) return expect.fail("the slot was not corrected");
+
+    const { returned } = corrections.observe(
+      DateTime.toEpochMillis(later),
+      20_000 + uptimeHours * 60 * 60_000,
+    );
+    expect(returned).toBe(slot !== null);
+    const restored = corrections.correct("daily", daily, corrected, later, right);
+    expect(restored ? DateTime.formatIsoDateUtc(restored) : null).toBe(slot);
+  });
+
   it("compares schedules structurally", () => {
     expect(
       isSameSchedule(

@@ -15,6 +15,7 @@ import {
   type RuntimeMode,
   type OrchestrationV2ThreadShell,
   ThreadId,
+  VcsRepositoryDetectionError,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -1869,7 +1870,7 @@ it.effect(
       const launchFrom = Effect.fn("test.launchFrom")(function* (options: {
         readonly linked: boolean;
         readonly delegated: boolean;
-        readonly refusal?: "commit" | "timeout" | "repository" | "nested";
+        readonly refusal?: "commit" | "timeout" | "repository" | "unusable" | "nested";
       }) {
         const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
         const exact: Array<boolean | undefined> = [];
@@ -1893,6 +1894,16 @@ it.effect(
                   ...refused,
                   projectId,
                   repositoryCount: 2,
+                });
+              if (options.refusal === "unusable")
+                return yield* new ThreadLaunch.ThreadLaunchRepositoryUnusableError({
+                  ...refused,
+                  projectId,
+                  cause: new VcsRepositoryDetectionError({
+                    operation: "test",
+                    cwd: refused.workspaceRoot,
+                    detail: "Git's work tree is elsewhere.",
+                  }),
                 });
               if (options.refusal === "repository")
                 return yield* new ThreadLaunch.ThreadLaunchNotRepositoryError({
@@ -1957,6 +1968,11 @@ it.effect(
       const plain = yield* launchFrom({ linked: true, delegated: true, refusal: "repository" });
       expect(plain.launched).toEqual([]);
       expect(plain.result).toMatchObject({ message: expect.stringContaining("Omit isolation") });
+      const unusable = yield* launchFrom({ linked: true, delegated: true, refusal: "unusable" });
+      expect(unusable.launched).toEqual([]);
+      expect(unusable.result).toMatchObject({
+        message: expect.stringMatching(/ is not a Git repository\. .*Omit isolation/),
+      });
     }),
 );
 

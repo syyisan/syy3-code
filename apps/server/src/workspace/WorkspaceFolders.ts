@@ -11,7 +11,6 @@ import {
   type WorkspaceScanFoldersResult,
 } from "@t3tools/contracts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
@@ -20,6 +19,7 @@ import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -96,11 +96,7 @@ const probePermits = Semaphore.makeUnsafe(2);
 const probe = probePermits.withPermits(1);
 // What `ProjectTrackedFolder.name` allows.
 const FOLDER_NAME_MAX = 128;
-const boundedName = (name: string) => {
-  const trimmed = name.trimStart();
-  const end = splitsSurrogatePair(trimmed, FOLDER_NAME_MAX) ? FOLDER_NAME_MAX - 1 : FOLDER_NAME_MAX;
-  return trimmed.slice(0, end).trimEnd();
-};
+const boundedName = (name: string) => graphemePrefix(name.trim(), FOLDER_NAME_MAX).trimEnd();
 const CODE_WORKSPACE_EXTENSION = ".code-workspace";
 
 const decodeCodeWorkspace = Schema.decodeUnknownEffect(

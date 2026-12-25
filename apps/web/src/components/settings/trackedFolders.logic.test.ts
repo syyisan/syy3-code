@@ -15,7 +15,7 @@ describe("trackedFolderDisplayPath", () => {
 });
 
 describe("resolveTrackedFolderInput", () => {
-  const overflowingPath = `/srv/${"a".repeat(127)}🚀`;
+  const overflowingPath = `/srv/${"a".repeat(126)}🇯🇵`;
   const paddedPath = `/srv/${" ".repeat(127)}🚀`;
 
   it.each([
@@ -39,9 +39,9 @@ describe("resolveTrackedFolderInput", () => {
       { path: "/home/me/code/tools", name: "tools" },
     ],
     [
-      "an emoji crossing the name limit",
+      "a flag crossing the name limit",
       { query: overflowingPath, listedDirectoryPath: null, exactEntryPath: null },
-      { path: overflowingPath, name: "a".repeat(127) },
+      { path: overflowingPath, name: "a".repeat(126) },
     ],
     [
       "an emoji after leading whitespace at the name limit",

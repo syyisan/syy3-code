@@ -4571,6 +4571,67 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       }).pipe(Effect.provide(layerSession)),
     );
 
+    it.effect("keeps a long reply final when a background wakeup runs tools before replying", () =>
+      Effect.gen(function* () {
+        const usage = { sessionUpdate: "usage_update", used: 9000, size: 1048576 } as const;
+        const encode = {
+          toolCallId: "call_encode",
+          kind: "execute",
+          title: "node encode.mjs",
+          rawInput: { CommandLine: "node encode.mjs" },
+        } as const;
+        const text = (value: string) =>
+          ({
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: value },
+          }) as const;
+        const check = (toolCallId: string, command: string) =>
+          ({
+            sessionUpdate: "tool_call",
+            toolCallId,
+            kind: "execute",
+            title: command,
+            status: "completed",
+            rawInput: { CommandLine: command },
+            rawOutput: { output: "ok", exit_code: 0 },
+          }) as const;
+        const narration = `The log has the encode's result. ${"Reading it and its size tells whether every frame was written. ".repeat(3)}`;
+        const analysis = `## Codec tradeoffs\n\n${"AV1 keeps screen text sharp at the lowest bitrate. ".repeat(12)}`;
+        const agy = yield* openSessionWithRunningCommand({}, undefined, undefined, {
+          skipInitialReply: true,
+          skipInitialUsage: true,
+          initialToolCalls: [
+            { sessionUpdate: "tool_call", ...encode, status: "in_progress" },
+            text(analysis),
+            usage,
+            // agy reports a model step's usage before that step's tool calls.
+            usage,
+            check("call_ls", "ls -la"),
+            check("call_ps", "ps -ef"),
+            text("The encode is still running."),
+            usage,
+            {
+              sessionUpdate: "tool_call_update",
+              ...encode,
+              status: "completed",
+              rawOutput: { output: "done", exit_code: 0 },
+            },
+            text(narration),
+            usage,
+            check("call_cat", "cat encode.log"),
+            check("call_stat", "stat encode.log"),
+            text("The encode finished with no errors."),
+            usage,
+          ],
+        });
+        yield* agy.startTurn(1, false);
+
+        const finals = finalAssistantTexts(yield* agy.throughTerminal);
+        assert.include(finals, analysis);
+        assert.notInclude(finals, narration);
+      }).pipe(Effect.provide(layerSession)),
+    );
+
     it.effect("marks a steer read at the next model step when no assistant text preceded it", () =>
       Effect.gen(function* () {
         const opened = yield* openSessionWithRunningCommand(
@@ -7170,6 +7231,51 @@ describe("AntigravityAdapterV2 Stop-hook continuations", () => {
       assert.equal(postHook?.text, "I'll render once the fetch finishes.");
       assert.equal(preHook?.phase, "final_answer");
     }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "does not promote short pre-reasoning narration to final_answer before a much longer reply",
+    () =>
+      Effect.gen(function* () {
+        const narration = "I'm checking the updated render metrics before wrapping up.";
+        const { startTurn, throughTerminal } = yield* openSessionWithRunningCommand(
+          {},
+          undefined,
+          undefined,
+          {
+            initialToolCalls: [
+              { sessionUpdate: "agent_message_chunk", content: { type: "text", text: narration } },
+              {
+                sessionUpdate: "agent_thought_chunk",
+                content: { type: "text", text: "Preparing the full summary." },
+              },
+              {
+                sessionUpdate: "agent_message_chunk",
+                content: {
+                  type: "text",
+                  text: "Audited every virtualized surface across the web app and replaced DOM-unmounting lists with plain flow layout. ",
+                },
+              },
+            ],
+          },
+        );
+        yield* startTurn(1, false);
+        const run = yield* throughTerminal;
+        const replies = new Map<string, { readonly text: string; readonly phase: unknown }>();
+        for (const event of run) {
+          if (event.type !== "turn_item.updated" || event.turnItem.type !== "assistant_message") {
+            continue;
+          }
+          replies.set(event.turnItem.id, {
+            text: event.turnItem.text,
+            phase: event.turnItem.phase,
+          });
+        }
+        const [first] = [...replies.values()];
+        assert.equal(replies.size, 2);
+        assert.equal(first?.text, narration);
+        assert.equal(first?.phase, undefined);
+      }).pipe(Effect.provide(layerSession)),
   );
 });
 

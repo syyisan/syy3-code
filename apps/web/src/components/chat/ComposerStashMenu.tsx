@@ -11,6 +11,7 @@ import { memo, useEffect, useEffectEvent, useRef, useState, type RefObject } fro
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import { RelativeTime } from "../RelativeTime";
 import { m, type MessageResolver } from "~/i18n/messages";
@@ -86,10 +87,7 @@ export function stashEntrySnippet(
     .replace(/\s+/g, " ");
   if (trimmed.length > 0) {
     if (trimmed.length <= SNIPPET_MAX_CHARS) return trimmed;
-    // Never end on a lone high surrogate, the first half of an emoji.
-    const last = trimmed.charCodeAt(SNIPPET_MAX_CHARS - 1);
-    const end = last >= 0xd800 && last <= 0xdbff ? SNIPPET_MAX_CHARS - 1 : SNIPPET_MAX_CHARS;
-    return `${trimmed.slice(0, end)}…`;
+    return `${graphemePrefix(trimmed, SNIPPET_MAX_CHARS).trimEnd()}…`;
   }
   const imageCount = entry.attachments.length + entry.droppedImageNames.length;
   const fileCount = entry.files?.length ?? 0;
@@ -204,6 +202,13 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       return;
     }
     if (event.key === "Enter") {
+      if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) {
+        // A focused restore button would otherwise fire its native click.
+        if (drawer.contains(target) && target.closest("[data-stash-restore]")) {
+          event.preventDefault();
+        }
+        return;
+      }
       // Enter on a restore button follows the highlight, which can move without focus.
       if (
         drawer.contains(target) &&

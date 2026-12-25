@@ -18,6 +18,7 @@ import { DEV_PROXIED_PATH_PREFIXES } from "@t3tools/shared/devProxy";
 
 import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
+import { deleteLiveServerEnv } from "../../packages/shared/src/testing/liveServerEnv";
 import { testWorkerLimit } from "../../packages/shared/src/testing/workerLimit";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
 import { tailwindPlugins } from "./vite/tailwind";
@@ -25,6 +26,13 @@ import { warmBundledDevPlugin } from "./vite/warmBundledDev";
 import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.logic";
 
 const repoEnv = loadRepoEnv();
+if (process.env.VITEST) {
+  // Tests bring their own fake environment. HOST would aim the page's HMR socket at a dev server.
+  for (const env of [repoEnv, process.env]) {
+    deleteLiveServerEnv(env);
+    delete env.HOST;
+  }
+}
 Object.assign(process.env, repoEnv);
 
 // Signal single-origin dev explicitly; loadRepoEnv can restore deleted URL keys from .env.

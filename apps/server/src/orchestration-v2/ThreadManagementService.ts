@@ -1324,6 +1324,11 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         cause,
       });
+    const startedAt = yield* Clock.monotonicTimeNanos;
+    const remainingMs = Effect.map(
+      Clock.monotonicTimeNanos,
+      (now) => input.timeoutMs - Number(now - startedAt) / 1_000_000,
+    );
     // Taken before the first read, so a run update between that read and
     // the subscription below still replays.
     const afterSequence = yield* orchestrator
@@ -1463,7 +1468,7 @@ const make = Effect.gen(function* () {
     const delegatedWorkResult = Effect.fnUntraced(function* (answeringRun: OrchestrationV2Run) {
       // A named run removed before it started has no work; another run's reply is not its answer.
       if (input.runId !== undefined && neverStarted(answeringRun)) {
-        return { resultRun: answeringRun, runs: [] };
+        return { resultRun: answeringRun, runs: [], allRuns: [] };
       }
       const all = yield* getProjectThreadRecords(
         input,
@@ -1663,7 +1668,7 @@ const make = Effect.gen(function* () {
         progress.resultRun === undefined &&
         records.runs.every((run) => isTerminalRunStatus(run.status))
       ) {
-        return { resultRun: latestRun(records), runs: records.runs };
+        return { resultRun: latestRun(records), runs: records.runs, allRuns: all.runs };
       }
       // A restart ends the run that asked, but its question still waits for an answer.
       const questionRun =
@@ -1675,10 +1680,10 @@ const make = Effect.gen(function* () {
           : undefined;
       if (questionRun !== undefined) {
         watchRunInterrupt(questionRun);
-        return { resultRun: undefined, runs: records.runs, questionRun };
+        return { resultRun: undefined, runs: records.runs, allRuns: all.runs, questionRun };
       }
       if (progress.state !== "result_available" || progress.resultRun === undefined)
-        return { resultRun: undefined, runs: records.runs };
+        return { resultRun: undefined, runs: records.runs, allRuns: all.runs };
       // The thread-wide check would count the runs left out above, so check the kept runs from
       // the result on, as that check does.
       const resultRun = progress.resultRun;
@@ -1689,6 +1694,7 @@ const make = Effect.gen(function* () {
         return {
           resultRun: pending ? undefined : yield* reportingRun(resultRun),
           runs: records.runs,
+          allRuns: all.runs,
         };
       }
       const pending = yield* Effect.findFirst(
@@ -1703,6 +1709,7 @@ const make = Effect.gen(function* () {
       return {
         resultRun: Option.isSome(pending) ? undefined : yield* reportingRun(resultRun),
         runs: records.runs,
+        allRuns: all.runs,
       };
     });
     const blockingQuestions = Effect.fnUntraced(function* (
@@ -1768,6 +1775,7 @@ const make = Effect.gen(function* () {
         // pending for a run that is no longer the answer. Read again and follow the new run.
         snapshot = yield* readRuns;
         const seen = new Set(work?.runs.map((run) => run.id));
+        const considered = new Set(work?.allRuns.map((run) => run.id));
         // Following a moved message, the answering run and its continuation are read by its own ID.
         const chain =
           input.runId === undefined || snapshot.some((run) => run.id === current.run.id)
@@ -1779,14 +1787,16 @@ const make = Effect.gen(function* () {
         const continued =
           current.continuedIn(chain) ||
           latest.some((run) => {
-            if (run.restartContinuationOfRunId === undefined || seen.has(run.id)) return false;
+            if (run.restartContinuationOfRunId === undefined || considered.has(run.id))
+              return false;
             const source = latestById.get(run.restartContinuationOfRunId);
-            // The rerun of other runs' work is left out of this wait, so reading again changes nothing.
+            // A rerun of other runs' work, or one the last read left out, changes nothing if read again.
             return source === undefined
               ? seen.has(run.restartContinuationOfRunId)
               : restartContinuedRunIds(source).some((runId) => seen.has(runId));
           });
         if (!continued) return { ...current, resultRun: work?.resultRun };
+        if ((yield* remainingMs) <= 0) return { ...current, settled: false, resultRun: undefined };
       }
     });
     const settledResult = (current: Effect.Success<ReturnType<typeof evaluate>>) => ({
@@ -1887,7 +1897,7 @@ const make = Effect.gen(function* () {
       Stream.map((evaluated) => evaluated.value),
       Stream.filter((current) => current.settled),
       Stream.runHead,
-      Effect.timeoutOption(Duration.millis(Math.max(1, input.timeoutMs))),
+      Effect.timeoutOption(Duration.millis(Math.max(1, yield* remainingMs))),
     );
     const waited = Option.flatten(yield* wait);
     if (Option.isSome(waited)) return settledResult(waited.value);

@@ -153,9 +153,30 @@ describe("turnDetail", () => {
     expect(turnDetail(entries, undefined, null).activity).toBe(activity);
   });
 
+  it("keeps a joined emoji whole when announcing a long activity label", () => {
+    const path = "a".repeat(110);
+    const edit = work("edit", { itemType: "file_change", changedFiles: [`${path}👩‍💻.ts`] });
+    expect(turnDetail([prompt, edit], undefined, null).activity).toBe(`Editing ${path}…`);
+  });
+
   it("cuts a long step without splitting an emoji", () => {
     const edit = work("edit", { itemType: "file_change", changedFiles: [`${"a".repeat(111)}😀z`] });
     expect(turnDetail([prompt, edit], undefined, null).activity).not.toMatch(/[\uD800-\uDFFF]/u);
+  });
+
+  it("cuts a long step without splitting a combining mark from its base", () => {
+    const accented = work("edit", {
+      itemType: "file_change",
+      changedFiles: [`${"a".repeat(111)}e\u0301z`],
+    });
+    expect(turnDetail([prompt, accented], undefined, null).activity).toBe(
+      `Editing ${"a".repeat(111)}…`,
+    );
+
+    const thai = work("edit", { itemType: "file_change", changedFiles: [`${"a".repeat(110)}ที่z`] });
+    expect(turnDetail([prompt, thai], undefined, null).activity).toBe(
+      `Editing ${"a".repeat(110)}…`,
+    );
   });
 
   it.each<{

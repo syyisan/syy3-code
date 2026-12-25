@@ -1,3 +1,4 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import type {
   EventId,
   MessageId,
@@ -18,6 +19,7 @@ import type {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { reportsRequestedModel } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
@@ -41,14 +43,7 @@ export function subagentThreadTitle(input: {
   if (detail === undefined) {
     return `${input.parentTitle} subagent ${input.ordinal}`;
   }
-  if (detail.length <= 72) return detail;
-  let end = 69;
-  const previous = detail.charCodeAt(end - 1);
-  const next = detail.charCodeAt(end);
-  if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
-    end -= 1;
-  }
-  return `${detail.slice(0, end)}...`;
+  return detail.length <= 72 ? detail : `${graphemePrefix(detail, 69)}...`;
 }
 
 export function makeSubagentChildThread(input: {
@@ -186,18 +181,6 @@ export function makeSubagentConversationArtifacts(input: {
           streaming: false,
         };
   return { message, turnItem };
-}
-
-const THINKING_LEVEL_SUFFIXES = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
-
-/** Some agents (e.g. Antigravity) report the model ID with its thinking level appended. */
-function reportsRequestedModel(requestedModel: string, executedModel: string): boolean {
-  if (executedModel === requestedModel) return true;
-  const prefix = `${requestedModel}-`;
-  return (
-    executedModel.startsWith(prefix) &&
-    THINKING_LEVEL_SUFFIXES.has(executedModel.slice(prefix.length))
-  );
 }
 
 /** A delegated result, led by a note when the provider reported running another model than requested. */

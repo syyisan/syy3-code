@@ -26,6 +26,7 @@ import { normalizeAcpRegistryAuthMethods, normalizeAcpRegistryWebUrl } from "./p
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
+import { graphemePrefix, graphemeSuffix } from "@t3tools/shared/graphemes";
 
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
 
@@ -34,7 +35,7 @@ const MAX_ERROR_MESSAGE_LENGTH = 500;
 const appendDetail = (detail: string, reason: string): string => {
   let message = reason.trim();
   if (message.length > MAX_ERROR_MESSAGE_LENGTH) {
-    message = `${message.slice(0, MAX_ERROR_MESSAGE_LENGTH).trimEnd()}…`;
+    message = `${graphemePrefix(message, MAX_ERROR_MESSAGE_LENGTH).trimEnd()}…`;
   }
   if (message.length === 0) return detail;
   const trimmed = detail.trimEnd();
@@ -77,7 +78,7 @@ const lastPrintedLines = (output: string): string => {
     .slice(-MAX_LOGIN_OUTPUT_LINES)
     .join(" ");
   return lines.length > MAX_ERROR_MESSAGE_LENGTH
-    ? `…${lines.slice(-MAX_ERROR_MESSAGE_LENGTH).trimStart()}`
+    ? `…${graphemeSuffix(lines, MAX_ERROR_MESSAGE_LENGTH).trimStart()}`
     : lines;
 };
 

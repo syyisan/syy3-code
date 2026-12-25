@@ -729,7 +729,7 @@ fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
     if (method === "Browser.close") quit();
     reply({ id, sessionId, result: results[method] ?? {} });
     if (method === "Page.navigate") {
-      const value = "x" + "\u{1F600}".repeat(300);
+      const value = "x" + "\u{1F1EF}\u{1F1F5}".repeat(150);
       const params = { type: "log", args: [{ type: "string", value }] };
       reply({ sessionId, method: "Runtime.consoleAPICalled", params });
       reply({ sessionId, method: "Page.loadEventFired", params: {} });
@@ -744,8 +744,7 @@ fs.createReadStream(null, { fd: 3 }).on("end", quit).on("data", (chunk) => {
             htmlRender.preview({ localImages: true, html: "<p>x</p>" }),
           ).pipe(Effect.provide(layerHtmlRender(executable)));
           const logged = preview.consoleMessages[0]?.text ?? "";
-          expect(logged.isWellFormed()).toBe(true);
-          expect(logged).toHaveLength(500);
+          expect(logged).toBe(`x${"🇯🇵".repeat(124)}…`);
 
           const exitedBy = yield* fileSystem.readFileString(exitRecord).pipe(Effect.option);
           expect(Option.getOrElse(exitedBy, () => "killed by a signal")).toBe("asked to close");

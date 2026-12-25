@@ -1,3 +1,4 @@
+import { collectComposerContextReferences } from "./composerContextReferences.ts";
 import { composerFileLinkPath } from "./composerTrigger.ts";
 import { SCRIPT_PUNCTUATION } from "./markdownLinks.ts";
 import { fileBasename } from "./path.ts";
@@ -203,22 +204,23 @@ function collectMentionTokens(text: string): ComposerInlineToken[] {
 }
 
 /**
- * Formulas in composer text, ignoring `$` and `\[` inside file links such as `posts.$postId.tsx`.
- * Links are masked with letters, not spaces, so a leading link cannot become an indented code
- * block. Bare `@path` mentions stay unmasked so `@README.md$` can still close a formula.
+ * Formulas in composer text, ignoring `$` and `\[` inside file links such as `posts.$postId.tsx`
+ * and `t3-context://` references. Links are masked with letters, not spaces, so a leading link
+ * cannot become an indented code block. Bare `@path` mentions stay unmasked so `@README.md$` can
+ * still close a formula.
  */
 export function composerMathRanges(
   text: string,
   findMath: FindMathRanges,
   mentions: ReadonlyArray<ComposerInlineToken> = collectMentionTokens(text),
 ) {
+  const links = [
+    ...mentions.filter((mention) => mention.type === "mention" && mention.source.startsWith("[")),
+    ...collectComposerContextReferences(text),
+  ];
   let masked = text;
-  for (const mention of mentions) {
-    if (mention.type !== "mention" || !mention.source.startsWith("[")) continue;
-    masked =
-      masked.slice(0, mention.start) +
-      "x".repeat(mention.end - mention.start) +
-      masked.slice(mention.end);
+  for (const { start, end } of links) {
+    masked = masked.slice(0, start) + "x".repeat(end - start) + masked.slice(end);
   }
   // CJK writes `$a，$b` without an ASCII space; after a `$` on the same line, read the mark as one
   // so the skill's `$` cannot close a formula (the earlier `$` keeps the line from indenting).
@@ -348,11 +350,19 @@ export function collectComposerInlineTokens(
     matches.length > 0 && options.findMath
       ? composerMathRanges(text, options.findMath, matches)
       : [];
-  return matches
+  const sorted = matches
     .filter(
       (match) => !math.some((formula) => match.start < formula.end && match.end > formula.start),
     )
-    .sort((left, right) => left.start - right.start);
+    .sort((left, right) => left.start - right.start || right.end - left.end);
+  const resolved: ComposerInlineToken[] = [];
+  let cursor = 0;
+  for (const token of sorted) {
+    if (token.start < cursor) continue;
+    resolved.push(token);
+    cursor = token.end;
+  }
+  return resolved;
 }
 
 /**

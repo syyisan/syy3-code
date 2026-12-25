@@ -47,6 +47,20 @@ function withUsageLimits(
   return usageLimits ? { ...rest, usageLimits } : rest;
 }
 
+// A probe cannot know the latest version, so until enrichment looks it up again, keep the last
+// answer for the same installed version. Otherwise known updates blink out on every recheck.
+function keepKnownLatestVersion(previous: ServerProvider, probed: ServerProvider): ServerProvider {
+  const known = previous.versionAdvisory;
+  const currentVersion =
+    probed.installedVersion !== undefined ? probed.installedVersion : probed.version;
+  return probed.enabled &&
+    known?.latestVersion &&
+    !probed.versionAdvisory?.latestVersion &&
+    known.currentVersion === currentVersion
+    ? { ...probed, versionAdvisory: known }
+    : probed;
+}
+
 const FAILED_CHECK_RECHECK_DELAY = "30 seconds";
 
 const USAGE_STALE_AFTER_MS = Duration.toMillis("10 minutes");
@@ -376,7 +390,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       // Naming the account can fail where the usage it belongs to is kept.
       const email = keepsUsage && !probedSnapshot.auth.email ? previous.email : undefined;
       const restoredWorkspaceId = probedSnapshot.auth.workspaceId ? undefined : workspaceId;
-      const snapshot = withUsageLimits(
+      const usageSnapshot = withUsageLimits(
         email || restoredWorkspaceId
           ? {
               ...labeledProbe,
@@ -389,6 +403,9 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
           : labeledProbe,
         usageLimits,
       );
+      const snapshot = input.enrichSnapshot
+        ? keepKnownLatestVersion(state.snapshot, usageSnapshot)
+        : usageSnapshot;
       return [
         { snapshot, generation, switchedAccount },
         { snapshot, enrichmentGeneration: generation, usageAuthLabel, checked: true },

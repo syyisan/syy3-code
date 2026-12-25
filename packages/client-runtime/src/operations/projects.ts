@@ -11,7 +11,11 @@ import type {
   SourceControlRepositoryInfo,
 } from "@t3tools/contracts";
 import { SourceControlProviderKind } from "@t3tools/contracts";
-import { cloneUrlRepositoryPath, isScpLikeCloneUrl } from "@t3tools/shared/cloneUrl";
+import {
+  cloneUrlRepositoryPath,
+  isScpLikeCloneUrl,
+  withoutScpQuery,
+} from "@t3tools/shared/cloneUrl";
 import {
   isAbsolutePath,
   isExplicitRelativePath,
@@ -165,10 +169,11 @@ function knownProviderKind(
         Option.getOrNull(auth.host) === host || auth.accounts?.some((entry) => entry.host === host),
     )?.kind ??
     // Discovery does not report a token saved for a self-hosted server.
-    sourceControlClients.definitions.find(
-      ({ kind, credentials }) =>
-        credentials && settings && readHostCredentialSettings(settings, kind).tokens[host],
-    )?.kind ??
+    sourceControlClients.definitions.find(({ kind, credentials }) => {
+      if (!credentials || !settings) return false;
+      const { tokens } = readHostCredentialSettings(settings, kind);
+      return Object.hasOwn(tokens, host) && tokens[host];
+    })?.kind ??
     projects.find(
       ({ repositoryIdentity: identity }) =>
         identity?.provider !== undefined &&
@@ -297,9 +302,13 @@ export function getCloneDirectoryName(repositoryOrRemoteUrl: string | null | und
     !trimmed.includes("://") && (isHostPath(trimmed) || isExplicitRelativePath(trimmed));
   const withoutQuery = isLocalPath
     ? trimmed
-    : trimmed.split(isScpLikeCloneUrl(trimmed) ? "?" : /[?#]/, 1)[0]!;
+    : isScpLikeCloneUrl(trimmed)
+      ? withoutScpQuery(trimmed)
+      : trimmed.split(/[?#]/, 1)[0]!;
   const schemeIndex = withoutQuery.indexOf("://");
-  const hasHost = schemeIndex >= 0 || /^[^/\\:]+@[^/\\:]+:/.test(withoutQuery);
+  const hasHost =
+    (schemeIndex >= 0 && !/^file:\/\/\//i.test(withoutQuery)) ||
+    /^[^/\\:]+@[^/\\:]+:/.test(withoutQuery);
   const pathPart = schemeIndex >= 0 ? withoutQuery.slice(schemeIndex + "://".length) : withoutQuery;
   const segments = pathPart.split(/[/\\:]+/).filter((segment) => segment.trim().length > 0);
   if (hasHost && segments.length < 2) {

@@ -847,7 +847,7 @@ export async function importOpenVsxThemeExtension(
       return theme;
     }
     for (let suffix = 2; suffix < 100; suffix += 1) {
-      const label = numberedThemeName(theme.label, suffix);
+      const label = numberedThemeName(theme.label, ` ${suffix}`);
       const candidateId = themeIdFromName(label);
       if (!inputLabelIds.has(candidateId) && !seenLabelIds.has(candidateId)) {
         seenLabelIds.add(candidateId);

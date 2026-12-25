@@ -40,3 +40,8 @@ it("offers more pages when the pages read so far have no match", async () => {
   await screen.getByRole("button", { name: "Load more pull requests" }).click();
   expect(onLoadMore).toHaveBeenCalledOnce();
 });
+
+it("shortens a long query without splitting a flag", async () => {
+  await using screen = await search({ query: `${"q".repeat(46)}🇯🇵 rest` });
+  await expect.element(screen.getByText(`Nothing matches “${"q".repeat(46)}…”`)).toBeVisible();
+});

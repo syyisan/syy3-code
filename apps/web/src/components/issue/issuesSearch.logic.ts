@@ -6,9 +6,9 @@ import {
   type IssueListInput,
   type ProjectId,
 } from "@t3tools/contracts";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 
 import type { IssueListTarget } from "@t3tools/client-runtime/state/issues";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import type { IssuesSearch } from "./IssuesPage";
 
@@ -16,7 +16,7 @@ import type { IssuesSearch } from "./IssuesPage";
 const bounded = (value: unknown): string | undefined => {
   const text = typeof value === "number" ? String(value) : value;
   const trimmed = typeof text === "string" ? text.trim() : "";
-  return trimmed ? trimmed.slice(0, splitsSurrogatePair(trimmed, 200) ? 199 : 200) : undefined;
+  return trimmed ? graphemePrefix(trimmed, 200) : undefined;
 };
 
 const labels = (raw: unknown): ReadonlyArray<string> | undefined => {

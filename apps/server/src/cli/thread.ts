@@ -44,6 +44,7 @@ import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 /**
  * Short enough that a run which stops to ask the user something is noticed
@@ -398,7 +399,8 @@ const listGitCheckouts = Effect.fn("cli.thread.listGitCheckouts")(function* (dir
   const stdout = (yield* list(["-z"])) ?? (yield* list([]))?.replaceAll("\n", "\0") ?? "";
   return stdout.split("\0\0").flatMap((record) => {
     const [first = "", ...attributes] = record.split("\0");
-    return first.startsWith("worktree ") && !attributes.includes("bare")
+    const prunable = attributes.some((attribute) => attribute.startsWith("prunable"));
+    return first.startsWith("worktree ") && !attributes.includes("bare") && !prunable
       ? [first.slice("worktree ".length)]
       : [];
   });
@@ -948,13 +950,7 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
 export const titleFromMessage = (message: string) => {
   const firstLine = message.trim().split("\n")[0]?.trim() ?? "";
   if (firstLine.length <= TITLE_MAX_CHARS) return firstLine;
-  let end = TITLE_MAX_CHARS - 1;
-  const previous = firstLine.charCodeAt(end - 1);
-  const next = firstLine.charCodeAt(end);
-  if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
-    end -= 1;
-  }
-  return `${firstLine.slice(0, end).trimEnd()}…`;
+  return `${graphemePrefix(firstLine, TITLE_MAX_CHARS - 1).trimEnd()}…`;
 };
 
 /** A title read off a `/compact` message was not chosen, so the next real message names the thread. */

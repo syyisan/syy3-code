@@ -109,7 +109,9 @@ import {
   TurnItemId,
   NodeId,
   ProjectId,
+  ModelSelection,
   ProviderInstanceId,
+  ProviderOptionSelection,
 } from "@t3tools/contracts";
 import {
   createOrchestrationV2TurnItemVisibility,
@@ -1925,6 +1927,8 @@ const decodeSettledDelegationRow = Schema.decodeUnknownResult(
     completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
     updatedAt: Schema.DateTimeUtcFromString,
     remoteChild: Schema.optional(Schema.fromJsonString(OrchestrationV2RemoteTaskChild)),
+    modelSelection: Schema.optional(Schema.fromJsonString(ModelSelection)),
+    executedEffort: Schema.optional(Schema.fromJsonString(ProviderOptionSelection)),
   })),
 );
 
@@ -2348,22 +2352,22 @@ function secretRequestAsPendingInput(
 /**
  * A secret card is answered while its agent waits in the run. A link card's
  * agent asked without waiting, so the card waits on the user after its run,
- * until the user writes in the thread again and so has moved past it.
+ * until the user writes in the thread again or a later run completes, either of
+ * which moves past it. The shell SQL checks the later run in its link queries.
  */
 const waitsOnUser = (
   item: OrchestrationV2TurnItem,
   liveRunIds: ReadonlySet<RunId>,
   latestUserAuthoredMessageAt: DateTime.Utc | null,
+  latestCompletedRunRequestedAt: DateTime.Utc | null,
 ) =>
-  (item.type === "link_request" && linkCardStillAsks(item, latestUserAuthoredMessageAt)) ||
+  (item.type === "link_request" &&
+    linkCardStillAsks(item, latestUserAuthoredMessageAt) &&
+    linkCardStillAsks(item, latestCompletedRunRequestedAt)) ||
   (item.type === "secret_request" && item.runId !== null && liveRunIds.has(item.runId));
 
-const linkCardStillAsks = (
-  item: OrchestrationV2TurnItem,
-  latestUserAuthoredMessageAt: DateTime.Utc | null,
-) =>
-  latestUserAuthoredMessageAt === null ||
-  !DateTime.isGreaterThan(latestUserAuthoredMessageAt, item.startedAt ?? item.updatedAt);
+const linkCardStillAsks = (item: OrchestrationV2TurnItem, movedOnAt: DateTime.Utc | null) =>
+  movedOnAt === null || !DateTime.isGreaterThan(movedOnAt, item.startedAt ?? item.updatedAt);
 
 /**
  * A provider-native subagent thread never gets runs; its work is a runless root turn whose status
@@ -2425,12 +2429,25 @@ export function threadShellFromProjection(
     );
   const latestUserAuthoredMessageAt =
     userMessages.find((message) => message.createdBy === "user")?.updatedAt ?? null;
+  const latestCompletedRunRequestedAt =
+    runs
+      .filter((run) => run.status === "completed")
+      .toSorted(
+        (left, right) =>
+          DateTime.toEpochMillis(right.requestedAt) - DateTime.toEpochMillis(left.requestedAt),
+      )[0]?.requestedAt ?? null;
   if (pendingRuntimeRequest === null || pendingRuntimeRequest.kind === "user_input") {
     const waitingCard = secretRequestAsPendingInput(
       projection.turnItems
         .filter(
           (item) =>
-            item.status === "waiting" && waitsOnUser(item, liveRunIds, latestUserAuthoredMessageAt),
+            item.status === "waiting" &&
+            waitsOnUser(
+              item,
+              liveRunIds,
+              latestUserAuthoredMessageAt,
+              latestCompletedRunRequestedAt,
+            ),
         )
         .toSorted(
           (left, right) =>
@@ -10965,6 +10982,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   INDEXED BY orchestration_v2_projection_turn_items_waiting_link_idx
                 WHERE link.thread_id = t.thread_id
                   AND link.type = 'link_request' AND link.status = 'waiting'
+                  -- linkCardStillAsks: a later completed run has moved past the card.
+                  AND NOT EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runs later
+                    WHERE later.thread_id = t.thread_id AND later.status = 'completed'
+                      AND later.requested_at > COALESCE(
+                        json_extract(link.payload_json, '$.startedAt'), link.updated_at
+                      )
+                      AND NOT ${isSilentShellRun("later")}
+                  )
                 ORDER BY link.updated_at DESC, link.turn_item_id DESC
                 LIMIT 1
               ) AS pending_link_request_payload_json,
@@ -11511,7 +11537,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   INDEXED BY orchestration_v2_projection_turn_items_waiting_link_idx
                 WHERE link.thread_id = t.thread_id
                   AND link.type = 'link_request' AND link.status = 'waiting'
-                  -- linkCardStillAsks: once the user writes after the card, it stops asking.
+                  -- linkCardStillAsks: once the user writes or a later run completes after the
+                  -- card, it stops asking.
+                  AND NOT EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runs later
+                    WHERE later.thread_id = t.thread_id AND later.status = 'completed'
+                      AND later.requested_at > COALESCE(
+                        json_extract(link.payload_json, '$.startedAt'), link.updated_at
+                      )
+                      AND NOT ${isSilentShellRun("later")}
+                  )
                   AND NOT EXISTS (
                     SELECT 1 FROM orchestration_v2_projection_messages message
                     WHERE message.thread_id = t.thread_id AND message.role = 'user'
@@ -12429,6 +12464,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const rows = yield* sql<{
         readonly id: string;
         readonly remote_child_json: string | null;
+        readonly model_selection_json: string | null;
+        readonly executed_model: string | null;
+        readonly executed_effort_json: string | null;
       }>`
         SELECT task.subagent_id AS id, task.run_id AS runId, task.parent_node_id AS parentNodeId,
           task.origin, task.driver, task.provider_instance_id AS providerInstanceId,
@@ -12436,7 +12474,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           json_extract(task.payload_json, '$.model') AS model,
           task.status, task.started_at AS startedAt, task.completed_at AS completedAt,
           task.updated_at AS updatedAt,
-          json_extract(task.payload_json, '$.remoteChild') AS remote_child_json
+          json_extract(task.payload_json, '$.remoteChild') AS remote_child_json,
+          json_extract(task.payload_json, '$.modelSelection') AS model_selection_json,
+          json_extract(task.payload_json, '$.executedModel') AS executed_model,
+          json_extract(task.payload_json, '$.executedEffort') AS executed_effort_json
         -- Pinned: this index is in the returned order, so payloads past the limit stay unread.
         FROM orchestration_v2_projection_subagents task
           INDEXED BY orchestration_v2_projection_subagents_thread_idx
@@ -12448,13 +12489,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ORDER BY task.started_at DESC, task.subagent_id DESC
         LIMIT ${SETTLED_DELEGATION_LIMIT}
       `;
-      const delegations = rows.flatMap(({ remote_child_json, ...row }) => {
-        const decoded = decodeSettledDelegationRow({
-          ...row,
-          ...(remote_child_json === null ? {} : { remoteChild: remote_child_json }),
-        });
-        return Result.isSuccess(decoded) ? [decoded.success] : [];
-      });
+      const delegations = rows.flatMap(
+        ({
+          remote_child_json,
+          model_selection_json,
+          executed_model,
+          executed_effort_json,
+          ...row
+        }) => {
+          const decoded = decodeSettledDelegationRow({
+            ...row,
+            ...(remote_child_json === null ? {} : { remoteChild: remote_child_json }),
+            ...(model_selection_json === null ? {} : { modelSelection: model_selection_json }),
+            ...(executed_model === null ? {} : { executedModel: executed_model }),
+            ...(executed_effort_json === null ? {} : { executedEffort: executed_effort_json }),
+          });
+          return Result.isSuccess(decoded) ? [decoded.success] : [];
+        },
+      );
       if (delegations.length < rows.length) {
         yield* Effect.logWarning("Skipped unreadable settled delegations", {
           threadId,

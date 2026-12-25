@@ -9,6 +9,7 @@ import {
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   formatSubagentDisplayTitle,
+  remoteSubagentExecution,
   resolveSubagentMetadata,
   subagentCardDetail,
   subagentDetailPreview,
@@ -363,6 +364,7 @@ function RemoteSubagentRow(props: {
 }) {
   const ctx = use(PanelCtx)!;
   const gt = useGT();
+  const m = useMessages();
   const trigger = useSideThreadTrigger();
   const { row, subagent } = props;
   const { remoteChild } = subagent;
@@ -384,10 +386,13 @@ function RemoteSubagentRow(props: {
       gt("Subagent"),
   );
   const opener = useLinkedThreadOpener(ctx.threadRef, remoteChild, title);
-  const provider = ctx.providersByEnvironment
-    .get(remoteChild.environmentId)
-    ?.find((entry) => entry.instanceId === subagent.providerInstanceId);
+  const providers = ctx.providersByEnvironment.get(remoteChild.environmentId);
+  const provider = providers?.find((entry) => entry.instanceId === subagent.providerInstanceId);
+  const execution = remoteSubagentExecution(subagent, provider);
+  const metadata = resolveSubagentMetadata({ ...execution, provider }, m);
+  const modelLabel = metadata.modelSlug !== null ? metadata.modelLabel : null;
   const preview = formatCompactPreview(subagentDetailPreview(subagent));
+  const timing = toSubagentElapsedInput(row);
 
   return (
     <div role="listitem">
@@ -411,36 +416,51 @@ function RemoteSubagentRow(props: {
             </T>
           </span>
         }
-        trailing={
-          <SubagentRowTrailing
-            status={row.status}
-            active={row.active}
-            timing={toSubagentElapsedInput(row)}
-          />
-        }
+        trailing={<SubagentRowTrailing status={row.status} active={row.active} timing={timing} />}
         meta={
-          preview ? (
-            <span
-              className={cn(
-                "min-w-0 flex-1 truncate",
-                row.status === "failed" ? "text-destructive/90" : "text-muted-foreground/85",
-              )}
-            >
-              {preview}
-            </span>
+          modelLabel || preview ? (
+            <>
+              {modelLabel ? <span className="shrink-0">{modelLabel}</span> : null}
+              {preview ? (
+                <span
+                  className={cn(
+                    "min-w-0 flex-1 truncate",
+                    row.status === "failed" ? "text-destructive/90" : "text-muted-foreground/85",
+                  )}
+                >
+                  {modelLabel ? `· ${preview}` : preview}
+                </span>
+              ) : null}
+            </>
           ) : null
         }
         updatedAt={!row.active && row.updatedAt ? DateTime.formatIso(row.updatedAt) : null}
         triggerProps={opener ? trigger(opener.open, { panel: opener.mode === "linked" }) : null}
         tooltip={
-          <TooltipPopup side="left">
-            <span className="block font-medium">{title}</span>
-            <span className="block text-muted-foreground">
-              {opener?.mode === "linked"
-                ? gt("Read the thread on {label}", { label: remoteChild.label })
-                : gt("Open on {label}", { label: remoteChild.label })}
-            </span>
-          </TooltipPopup>
+          <ThreadHoverCardPopup side="left">
+            <SubagentTooltipContent
+              title={title}
+              model={execution.model}
+              providerInstanceId={subagent.providerInstanceId}
+              origin={subagent.origin}
+              modelSelection={execution.modelSelection}
+              provider={provider}
+              providers={providers}
+              // The task's own driver here is only a "remote" label.
+              driver={provider?.driver}
+              elapsed={
+                deriveSubagentElapsedMs(timing, 0) !== null ? <AgentElapsed agent={timing} /> : null
+              }
+              status={row.status}
+              result={subagent.result}
+              progress={subagent.progress}
+              hint={
+                opener?.mode === "linked"
+                  ? gt("Read the thread on {label}", { label: remoteChild.label })
+                  : gt("Open on {label}", { label: remoteChild.label })
+              }
+            />
+          </ThreadHoverCardPopup>
         }
       />
     </div>

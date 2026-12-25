@@ -1,6 +1,7 @@
 import type { RunId, ScreenReaderAnnouncements } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { workEntryFileAction } from "@t3tools/client-runtime/work-log/presentation";
+import { graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
 import { searchToolLabelParts } from "@t3tools/shared/toolActivity";
 import { msg } from "gt-react";
 
@@ -39,11 +40,10 @@ const ACTIVITY_MAX_LENGTH = 120;
 // Parsing is synchronous, and nobody listens to a longer message through a live region.
 const MESSAGE_MAX_LENGTH = 2_000;
 
-/** The first `maxLength` code points of `text`, or null when it has no more than that. */
+/** `text` cut to `maxLength` code points, or null when it fits. */
 function cutText(text: string, maxLength: number): string | null {
-  if (text.length <= maxLength) return null;
-  const characters = Array.from(text);
-  return characters.length > maxLength ? characters.slice(0, maxLength).join("") : null;
+  const kept = graphemePrefixByCodePoints(text, maxLength);
+  return kept.length < text.length ? kept : null;
 }
 
 // The app builds these labels as a whole "Searched ..." sentence: a web search from its search

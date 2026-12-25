@@ -15,6 +15,7 @@ import {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -290,6 +291,114 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );
 
+it.effect.skipIf(!symlinksSupported)(
+  "changes a project that already tracks folders under two names each",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sql = yield* SqlClient.SqlClient;
+      const work = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const at = (name: string) => path.join(work, name);
+      const folder = (name: string) => ({ path: at(name), name });
+      for (const name of ["app/web", "api", "docs", "new", "moved"])
+        yield* fs.makeDirectory(at(name), { recursive: true });
+      yield* fs.symlink(at("api"), at("api-link"));
+      yield* fs.symlink(at("docs"), at("docs-link"));
+      // Leads to the folder that holds the project.
+      yield* fs.symlink(at("app"), at("app-link"));
+      yield* fs.symlink(at("new"), at("new-link"));
+      const service = yield* ProjectService.make;
+      const projectId = ProjectId.make("project:old-aliases");
+      yield* service.create({
+        commandId: CommandId.make("command:old-aliases"),
+        projectId,
+        title: "Aliases",
+        workspaceRoot: at("app/web"),
+      });
+      const names = ["api", "api-link", "docs", "docs-link", "app-link"];
+      // Saved before links were followed.
+      yield* sql`UPDATE projection_projects
+        SET tracked_folders_json = ${JSON.stringify(names.map(folder))}
+        WHERE project_id = ${projectId}`;
+      let updates = 0;
+      const update = (change: Partial<ProjectService.ProjectUpdateInput>) =>
+        service
+          .update({
+            commandId: CommandId.make(`command:old-aliases:${++updates}`),
+            projectId,
+            ...change,
+          })
+          .pipe(Effect.map(({ trackedFolders }) => trackedFolders?.map(({ name }) => name)));
+
+      assert.deepEqual(yield* update({ trackFolders: [folder("new")] }), [...names, "new"]);
+      for (const alias of ["api", "new"]) {
+        const refused = yield* update({
+          trackFolders: [{ path: at(`${alias}-link`), name: "again" }],
+          untrackFolders: [at(`${alias}-link`)],
+        }).pipe(Effect.result);
+        // Untracking and tracking one path again is not a new folder.
+        assert.equal(refused._tag, alias === "api" ? "Success" : "Failure");
+      }
+      yield* update({ workspaceRoot: at("moved") });
+      assert.deepEqual(yield* update({ untrackFolders: [at("docs-link")] }), [
+        "api",
+        "docs",
+        "app-link",
+        "new",
+        "again",
+      ]);
+    }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "compares a tracked folder that leads onto another share without opening it",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const at = (name: string) => path.join(root, name);
+      yield* fs.makeDirectory(at("api"));
+      yield* fs.makeDirectory(at("project"));
+      yield* fs.symlink(at("api"), at("api-link"));
+      yield* fs.symlink(String.raw`\??\UNC\server\share\repo`, at("shared"));
+      const resolved: Array<string> = [];
+      const service = yield* ProjectService.make.pipe(
+        Effect.provideService(
+          FileSystem.FileSystem,
+          FileSystem.FileSystem.of({
+            ...fs,
+            realPath: (target) =>
+              Effect.suspend(() => (resolved.push(target), fs.realPath(target))),
+            // The link leads nowhere here, so adding it needs a folder's answer.
+            stat: (target) => fs.stat(target === at("shared") ? root : target),
+          }),
+        ),
+      );
+      const projectId = ProjectId.make("project:tracked-share");
+      const folder = (name: string) => ({ path: at(name), name });
+      const create = (key: string, trackedFolders: ReadonlyArray<ProjectTrackedFolder>) =>
+        service
+          .create({
+            commandId: CommandId.make(`command:tracked-share:${key}`),
+            projectId,
+            title: "Shared",
+            workspaceRoot: at("project"),
+            trackedFolders,
+          })
+          .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+
+      const twice = yield* create("twice", [folder("shared"), folder("shared")]).pipe(Effect.flip);
+      assert.include(twice.message, "listed twice");
+      const alias = yield* create("alias", [folder("api"), folder("api-link")]).pipe(Effect.flip);
+      assert.include(alias.message, "listed twice");
+      yield* create("valid", [folder("shared"), folder("api")]);
+      assert.include(resolved, at("api"));
+      assert.notInclude(resolved, at("shared"));
+    }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
 it.effect("a retry finishes saving project actions after a settings write failure", () =>
   Effect.gen(function* () {
     const settings = yield* ServerSettings.ServerSettingsService;
@@ -393,6 +502,13 @@ it.layer(layerTest)("ProjectService", (it) => {
         ],
       });
       assert.equal(created.workspaceRoot, "/work/project");
+      assert.deepEqual(created.defaultModelSelection, modelSelection);
+      assert.deepEqual(
+        (yield* (yield* ServerSettings.ServerSettingsService).getSettings).projectSettingsOverrides[
+          projectId
+        ]?.defaultModelSelection,
+        modelSelection,
+      );
       assert.isNull(created.repositoryIdentity);
       assert.isNull(created.faviconPath);
 
@@ -566,6 +682,56 @@ it.layer(layerTest)("ProjectService", (it) => {
         { path: path.join(moved, "web"), name: "web", discovered: true },
       ]);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "checks tracked folder containment and duplicates across symlinks",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ProjectService.ProjectService;
+        const projectId = ProjectId.make("project:tracked-folders-symlink");
+        const fileSystem = yield* FileSystem.FileSystem;
+        const work = yield* fileSystem.realPath(
+          yield* fileSystem.makeTempDirectoryScoped({ prefix: "project-tracked-symlink-" }),
+        );
+        yield* fileSystem.makeDirectory(`${work}/parent/child`, { recursive: true });
+        yield* fileSystem.makeDirectory(`${work}/api`);
+        yield* fileSystem.symlink(`${work}/parent/child`, `${work}/project-link`);
+        yield* fileSystem.symlink(`${work}/api`, `${work}/api-link`);
+        const folder = (folderPath: string) => ({ path: folderPath, name: "Folder" });
+        const expectInvalid = (error: ProjectService.ProjectServiceError, detail: string) => {
+          assert.equal(error._tag, "ProjectInvalidError");
+          assert.include(error.message, detail);
+        };
+        const create = (key: string, trackedFolders: ReadonlyArray<ProjectTrackedFolder>) =>
+          service.create({
+            commandId: CommandId.make(`command:tracked-symlink:create:${key}`),
+            projectId,
+            title: "Symlinked",
+            workspaceRoot: `${work}/project-link`,
+            trackedFolders,
+          });
+
+        for (const [key, trackedFolders, detail] of [
+          ["own-folder", [folder(`${work}/parent/child`)], "always part of it"],
+          ["parent", [folder(`${work}/parent`)], "contains the project's own folder"],
+          ["duplicate", [folder(`${work}/api`), folder(`${work}/api-link`)], "listed twice"],
+        ] as const) {
+          expectInvalid(yield* create(key, trackedFolders).pipe(Effect.flip), detail);
+        }
+
+        yield* create("valid", [folder(`${work}/api-link`)]);
+        expectInvalid(
+          yield* service
+            .update({
+              commandId: CommandId.make("command:tracked-symlink:update"),
+              projectId,
+              trackFolders: [folder(`${work}/api`)],
+            })
+            .pipe(Effect.flip),
+          "listed twice",
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect("a finished clone opens at its subfolder when the checkout has it", () =>
@@ -1324,6 +1490,69 @@ it.effect("serializes two projects claiming the same workspace root", () =>
     yield* Deferred.succeed(releaseFirst, undefined);
     assert.equal((yield* Fiber.join(first)).id, "project:race:first");
     assert.equal((yield* Fiber.join(second))._tag, "ProjectConflictError");
+  }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
+it.effect("only starts one background folder scan per root while discovery is blocked", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const blocked = ProjectId.make("project:blocked");
+    const healthy = ProjectId.make("project:healthy");
+    const root = yield* fs.makeTempDirectoryScoped();
+    const rows = Arr.map([blocked, healthy] as const, (id) => ({
+      project_id: id,
+      title: id,
+      workspace_root: path.join(root, id === blocked ? "blocked" : "healthy"),
+      scripts_json: "[]",
+      created_at: "2026-10-01T00:00:00.000Z",
+      updated_at: "2026-10-01T00:00:00.000Z",
+    }));
+    for (const { workspace_root } of rows) {
+      yield* fs.makeDirectory(workspace_root);
+      yield* fs.writeFileString(path.join(workspace_root, "t3.json"), "{}");
+    }
+    yield* sql`INSERT INTO projection_projects ${sql.insert(rows)}`;
+    const entered = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const healthyScan = yield* Deferred.make<void>();
+    const restarted = yield* Deferred.make<void>();
+    let starts = 0;
+    const service = yield* ProjectService.make.pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        readFileString: Effect.fnUntraced(function* (file) {
+          if (file === path.join(root, "blocked", "t3.json")) {
+            starts++;
+            if (starts > 1) {
+              yield* Deferred.succeed(restarted, undefined);
+            } else {
+              yield* Deferred.succeed(entered, undefined);
+              yield* Deferred.await(release);
+            }
+          } else if (file === path.join(root, "healthy", "t3.json")) {
+            yield* Deferred.succeed(healthyScan, undefined);
+          }
+          return '{"ignoreRepositories":["."]}';
+        }),
+      }),
+    );
+    yield* service.getById(blocked);
+    yield* Deferred.await(entered);
+    yield* TestClock.adjust("31 seconds");
+    yield* service.getById(blocked);
+    yield* service.getById(healthy);
+    // Lets the forked syncs decide while the first scan still holds its folder.
+    yield* TestClock.adjust("1 second");
+    // Scans run one at a time in order, so a repeated one would come before the healthy one.
+    yield* Deferred.succeed(release, undefined);
+    yield* Deferred.await(healthyScan);
+    assert.equal(starts, 1);
+    yield* TestClock.adjust("31 seconds");
+    yield* service.getById(blocked);
+    yield* Deferred.await(restarted);
+    assert.equal(starts, 2);
   }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );
 

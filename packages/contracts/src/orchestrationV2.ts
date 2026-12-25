@@ -61,6 +61,7 @@ import {
   OrchestrationGetTurnDiffInput,
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
+import { ProviderOptionSelection } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
 import {
@@ -627,6 +628,13 @@ const OrchestrationV2LastTitleRegeneration = Schema.Struct({
 });
 
 export const WORKSPACE_MISSING_ERROR_CODE = "t3_workspace_missing";
+
+const WORKTREE_PLACE_TAKEN_MESSAGE = " already holds files, so no worktree can go there.";
+export const worktreePlaceTakenMessage = (worktreePath: string) =>
+  worktreePath + WORKTREE_PLACE_TAKEN_MESSAGE;
+/** Whether a thread's worktree could not be recreated because of what is in its place. */
+export const isWorktreePlaceTaken = (message: string) =>
+  message.endsWith(WORKTREE_PLACE_TAKEN_MESSAGE);
 
 const MISSING_WORKSPACE_MESSAGE_PREFIX =
   "This thread's workspace folder no longer exists or is not a directory: ";
@@ -1260,6 +1268,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   model: Schema.NullOr(Schema.String),
   modelSelection: Schema.optional(ModelSelection),
   executedModel: Schema.optional(Schema.String),
+  /** The effort a linked environment reported its run used; absent from older ones. */
+  executedEffort: Schema.optional(ProviderOptionSelection),
   completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
   // The run whose unfinished task was cancelled, committed with its Stop.
@@ -1627,6 +1637,8 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
   turnTokenUsage: Schema.optional(TurnTokenUsage),
   /** The model the provider reported running this turn's root agent, which can differ from the requested one. */
   model: Schema.optional(TrimmedNonEmptyString),
+  /** The effort this turn was sent with, named or not in the run's selection. Absent when unknown. */
+  effort: Schema.optional(ProviderOptionSelection),
   /** True when the provider dropped this turn's request before persisting it to native history. */
   promptDropped: Schema.optional(Schema.Literal(true)),
 });
@@ -4303,6 +4315,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
     result: Schema.String,
     executedModel: Schema.optional(Schema.String),
+    executedEffort: Schema.optional(ProviderOptionSelection),
     remoteResultRunId: Schema.optional(RunId),
     /**
      * `ran-out`: the run there ended by itself; `stopped`: a stop from here reached it. Either
@@ -4618,6 +4631,9 @@ export const OrchestrationV2SettledDelegation = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   title: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
+  modelSelection: OrchestrationV2Subagent.fields.modelSelection,
+  executedModel: OrchestrationV2Subagent.fields.executedModel,
+  executedEffort: OrchestrationV2Subagent.fields.executedEffort,
   status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),

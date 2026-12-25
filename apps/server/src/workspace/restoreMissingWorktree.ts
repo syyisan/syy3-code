@@ -21,7 +21,12 @@ import * as Schema from "effect/Schema";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { linkedAdminDir, REMOVAL_MARK, undoStoppedRemoval } from "../vcs/worktreeRemoval.ts";
+import {
+  isRegisteredAdminDir,
+  linkedAdminDir,
+  REMOVAL_MARK,
+  undoStoppedRemoval,
+} from "../vcs/worktreeRemoval.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import { commonGitDirectory } from "../project/worktreeContainer.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -307,7 +312,9 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
         const target = path.join(adminDir, mark);
         if (yield* agentPathLeadsToForeignShare({ target, folders })) return null;
       }
-      return adminDir;
+      return (yield* isRegisteredAdminDir({ adminDir, worktreePath, repository: cwd }))
+        ? adminDir
+        : null;
     },
     Effect.orElseSucceed(() => null),
     Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -390,6 +397,10 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     createWorktreeOptions: GitVcsDriver.CreateWorktreeOptions,
   ) {
     const { cwd, worktreePath, branch } = input;
+    yield* TaskFolders.makeWorktreeParent(worktreePath).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
     yield* gitWorkflow.pruneWorktrees({ cwd, path: worktreePath, branch });
     const localBranchNames = yield* gitWorkflow.listLocalBranchNames(cwd);
     if (localBranchNames.includes(branch)) {
@@ -500,6 +511,15 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
                   branch,
                 }),
               ),
+              Effect.mapError((cause) =>
+                cause._tag === "WorktreeRecreateNoBaseError"
+                  ? cause
+                  : new WorktreeRecreateError({
+                      worktreePath: checkout.worktreePath,
+                      branch,
+                      cause,
+                    }),
+              ),
             ),
         })
         .pipe(
@@ -520,7 +540,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
           ),
           Effect.tapError(() => (removed ? markRetainedCheckout(worktreePath) : Effect.void)),
           Effect.mapError((cause) =>
-            cause._tag === "WorktreeRecreateNoBaseError"
+            cause._tag === "WorktreeRecreateError" || cause._tag === "WorktreeRecreateNoBaseError"
               ? cause
               : new WorktreeRecreateError({ worktreePath, branch, cause }),
           ),
@@ -549,7 +569,19 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
       );
     }
     const pending = interrupted?.submodules === true;
-    if ((exists && !leftover && !pending) || !(yield* isManagedWorktreePath(worktreePath))) return;
+    if (!(yield* isManagedWorktreePath(worktreePath))) return;
+    if (exists && !leftover && !pending) {
+      const isFile = yield* fileSystem.stat(worktreePath).pipe(
+        Effect.map(({ type }) => type === "File"),
+        Effect.orElseSucceed(() => false),
+      );
+      if (!isFile) return;
+      return yield* new WorktreeRecreateError({
+        worktreePath,
+        branch,
+        cause: TaskFolders.placeTakenRefusal(worktreePath),
+      });
+    }
     if (pending) {
       yield* finishInterrupted({ cwd: project.workspaceRoot, worktreePath }).pipe(
         Effect.mapError((cause) => new WorktreeRecreateError({ worktreePath, branch, cause })),

@@ -30,6 +30,7 @@ import {
   ProjectId,
   EnvironmentId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+  WORKSPACE_MISSING_ERROR_CODE,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
@@ -125,6 +126,7 @@ function startWithMissingWorktree(
     [managedWorktreesDir]: managedWorktreesDir,
     [`${managedWorktreesDir}/project`]: `${managedWorktreesDir}/project`,
   },
+  createWorktreeFailure?: GitCommandError,
 ) {
   const threadId = ThreadId.make("thread_provider_turn_start_projection_failure");
   const runId = RunId.make("run_provider_turn_start_projection_failure");
@@ -177,10 +179,12 @@ function startWithMissingWorktree(
   const pruneWorktrees = vi.fn(() => Effect.void);
   let worktreeExists = false;
   const createWorktree = vi.fn(() =>
-    Effect.sync(() => {
-      worktreeExists = true;
-      return {} as never;
-    }),
+    createWorktreeFailure === undefined
+      ? Effect.sync(() => {
+          worktreeExists = true;
+          return {} as never;
+        })
+      : Effect.fail(createWorktreeFailure),
   );
   const listLocalBranchNames = vi.fn(() => Effect.succeed(["feature/restore"]));
   const layer = ProviderTurnStart.layer.pipe(
@@ -201,6 +205,7 @@ function startWithMissingWorktree(
         BackgroundCompactionService.layer,
         Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
         FileSystem.layerNoop({
+          makeDirectory: () => Effect.void,
           exists: () => Effect.succeed(worktreeExists),
           realPath: (target: string) => {
             const resolved = realPaths[normalize(target)];
@@ -269,8 +274,12 @@ function startWithMissingWorktree(
       .start({ threadId, runId, willRetry: true })
       .pipe(Effect.flip);
   }).pipe(Effect.provide(layer), Effect.runPromise);
+  const startOnce = Effect.gen(function* () {
+    return yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({ threadId, runId });
+  }).pipe(Effect.provide(layer), Effect.runPromiseExit);
   return {
     start,
+    startOnce,
     pruneWorktrees,
     createWorktree,
     writeIfRunCurrent,
@@ -332,6 +341,35 @@ it.each([
   const harness = startWithMissingWorktree(input.worktreePath, input.realPaths);
   await harness.start;
   expect(harness.createWorktree).toHaveBeenCalledTimes(input.recreated ? 1 : 0);
+});
+
+it("offers a recovery when the thread's branch is checked out in the project folder", async () => {
+  const harness = startWithMissingWorktree(
+    `${managedWorktreesDir}/project/feature-restore`,
+    undefined,
+    new GitCommandError({
+      operation: "GitVcsDriver.createWorktree",
+      command: "git",
+      cwd: "/tmp/provider-turn-start-project",
+      reason: "branch_checked_out_in_worktree",
+      detail: "git worktree add failed",
+    }),
+  );
+  await harness.startOnce;
+  const settled = harness.writeIfRunCurrent.mock.calls
+    .flatMap((call) => (call as unknown as [{ events: OrchestrationV2DomainEvent[] }])[0].events)
+    .flatMap((event) =>
+      event.type === "turn-item.updated" && event.payload.type === "error"
+        ? [event.payload.failure]
+        : [],
+    );
+  // The code offers the recovery; the message keeps why Git refused.
+  expect(settled).toEqual([
+    expect.objectContaining({
+      code: WORKSPACE_MISSING_ERROR_CODE,
+      message: expect.stringContaining("Could not recreate the worktree for branch"),
+    }),
+  ]);
 });
 
 const restoreLeaseExists = vi.fn(() => Effect.succeed(false));
@@ -602,6 +640,7 @@ effectIt.effect("hands a checkout left by a failed recreate to the next restore 
                     pathOrDescriptor: target,
                   }),
                 ),
+              stat: () => Effect.succeed({ type: "Directory" }),
               makeDirectory: () => Effect.void,
               writeFileString: (target: string) =>
                 Effect.sync(() => pendingSetupMarkers.add(target)),
@@ -2890,6 +2929,7 @@ effectIt.effect(
         {
           type: "error",
           failure: {
+            code: WORKSPACE_MISSING_ERROR_CODE,
             message: `Could not recreate the worktree for branch 'feature/restore' at ${worktreePath}.`,
           },
         },
@@ -2998,11 +3038,13 @@ effectIt.effect.each([
         prefix: "t3-recreate-stop-",
       });
       const worktreePath = path.join(worktreesDir, "project", "restore");
-      const adminDir = path.join(worktreesDir, "admin");
+      const workspaceRoot = path.join(worktreesDir, "repository");
+      const adminDir = path.join(workspaceRoot, ".git", "worktrees", "restore");
       const runSetup = vi.fn(() => Effect.succeed({ status: "no-script" as const }));
       const harness = makeLocalCommandHarness({
         text: "Continue",
         worktreesDir,
+        workspaceRoot,
         worktreePath,
         path,
         fileSystem,
@@ -3018,6 +3060,10 @@ effectIt.effect.each([
           yield* fileSystem.writeFileString(
             path.join(worktreePath, ".git"),
             `gitdir: ${adminDir}\n`,
+          );
+          yield* fileSystem.writeFileString(
+            path.join(adminDir, "gitdir"),
+            path.join(worktreePath, ".git"),
           );
           if (claimed)
             yield* (
@@ -3040,21 +3086,21 @@ effectIt.effect.each([
 
       const stopped = yield* Effect.exit(harness.start);
       expect(stopped._tag === "Failure" && Cause.hasInterruptsOnly(stopped.cause)).toBe(true);
-      expect(yield* fileSystem.readDirectory(adminDir)).toHaveLength(1);
+      expect(yield* fileSystem.readDirectory(adminDir)).toHaveLength(2);
 
       const failed = yield* Effect.result(harness.startWithRetry);
       expect(failed._tag).toBe("Failure");
-      expect(yield* fileSystem.readDirectory(adminDir)).toHaveLength(1);
+      expect(yield* fileSystem.readDirectory(adminDir)).toHaveLength(2);
       expect(runSetup).not.toHaveBeenCalled();
 
       yield* harness.start;
       expect(harness.updateWorktreeSubmodules).toHaveBeenCalledTimes(2);
       expect(harness.updateWorktreeSubmodules).toHaveBeenLastCalledWith({
-        cwd: "/tmp/native-account-project",
+        cwd: workspaceRoot,
         worktreePath,
       });
       expect(harness.createWorktree).toHaveBeenCalledOnce();
-      expect(yield* fileSystem.readDirectory(adminDir)).toEqual([]);
+      expect(yield* fileSystem.readDirectory(adminDir)).toEqual(["gitdir"]);
       expect(runSetup).toHaveBeenCalledWith(expect.objectContaining({ worktreePath }));
       expect(harness.open).toHaveBeenCalledTimes(1);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

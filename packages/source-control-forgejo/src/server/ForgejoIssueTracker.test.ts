@@ -214,6 +214,32 @@ describe("ForgejoIssueTracker", () => {
     }),
   );
 
+  // Forgejo answers `null` for a timeline event whose referenced issue or comment is gone.
+  it.effect("reads an issue whose timeline holds a null entry", () =>
+    Effect.gen(function* () {
+      const api = yield* tracker((input) =>
+        input.path.startsWith("repos/acme/web/issues/42/timeline?")
+          ? {
+              stdout: input.path.endsWith("page=1")
+                ? encode([
+                    null,
+                    {
+                      id: 2,
+                      type: "comment",
+                      body: "Repro attached.",
+                      user: { login: "julius" },
+                      created_at: "2026-07-02T00:00:00Z",
+                    },
+                  ])
+                : "[]",
+            }
+          : answer(input.path),
+      );
+      const issue = yield* api.getIssue(TARGET);
+      expect(issue.key).toBe("42");
+    }),
+  );
+
   it.effect("joins the issue, timeline and conversation into the neutral issue shape", () =>
     Effect.gen(function* () {
       const hosts = new Set<string | undefined>();
@@ -528,6 +554,52 @@ describe("ForgejoIssueTracker", () => {
       const afterClose = yield* limitedApi.listIssues({ ...resume, limit: 2 });
       expect(afterClose.items.map((item) => item.key)).toEqual(["43", "45"]);
       expect(afterClose.nextCursor).toBeNull();
+    }),
+  );
+
+  it.effect("does not call a repository with an external issue tracker missing", () =>
+    Effect.gen(function* () {
+      // Forgejo answers the issue listing with 404 while the repository itself answers 200.
+      const api = yield* tracker((input) => {
+        const [route] = input.path.split("?");
+        if (route === "repos/acme/web") {
+          return {
+            stdout: encode({
+              full_name: "acme/web",
+              has_issues: true,
+              external_tracker: {
+                external_tracker_url: "https://linear.app/acme",
+                external_tracker_format: "https://linear.app/acme/issue/{index}",
+                external_tracker_style: "alphanumeric",
+              },
+            }),
+          };
+        }
+        return new ForgejoCli.ForgejoCliError({
+          command: "fj",
+          cwd: "/w",
+          reason: "not-found",
+          httpStatus: 404,
+          detail: "Forgejo repository or pull request was not found.",
+        });
+      });
+      const result = yield* Effect.result(
+        api.listIssues({
+          cwd: "/w",
+          host: "forgejo.test:3000",
+          scope: "acme/web",
+          state: "open",
+          involvement: "all",
+          sort: "updated",
+          limit: 50,
+        }),
+      );
+      if (result._tag === "Failure") {
+        expect(result.failure.detail).not.toBe("Forgejo repository or pull request was not found.");
+        expect(result.failure.reason).not.toBe("not-found");
+      } else {
+        expect(result.success.items).toEqual([]);
+      }
     }),
   );
 

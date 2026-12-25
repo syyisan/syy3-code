@@ -12,6 +12,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as NodePath from "node:path";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
+import { VcsProcessExitError } from "@t3tools/contracts";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
@@ -22,6 +23,7 @@ import type { SourceControlProviderContext } from "@t3tools/source-control-core/
 const API_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 const encodeApiBody = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const isVcsProcessExitError = Schema.is(VcsProcessExitError);
 
 export class ForgejoCliError extends Schema.TaggedError<ForgejoCliError>()("ForgejoCliError", {
   command: Schema.Literals(["fj", "gt"]),
@@ -31,6 +33,8 @@ export class ForgejoCliError extends Schema.TaggedError<ForgejoCliError>()("Forg
   reason: Schema.optional(
     Schema.Literals([
       "missing-cli",
+      // The executable on PATH is another program of the CLI's name.
+      "wrong-cli",
       "authentication",
       "forbidden",
       "not-found",
@@ -181,6 +185,22 @@ export class ForgejoCli extends Context.Service<
     ) => Effect.Effect<SourceControlHost.SourceControlProcessOutput, ForgejoCliError>;
   }
 >()("@t3tools/source-control-forgejo/server/ForgejoCli") {}
+
+export const NO_DEFAULT_GT_SERVER =
+  "Several gt servers are signed in and gt's default server has no account. Choose one with `gt config set default_host <server-url>`.";
+
+/**
+ * The gt login a repository named without its server goes to: an account on gt's default
+ * instance, else on the only instance signed in.
+ */
+export function defaultGtLogin(logins: ReadonlyArray<ForgejoLogin>, defaultHost: string) {
+  const server = (url: string) => url.replace(/\/+$/, "").toLowerCase();
+  const onDefault = logins.filter((login) => server(login.url) === server(defaultHost));
+  const candidates = onDefault.length > 0 ? onDefault : logins;
+  return new Set(candidates.map((login) => server(login.url))).size === 1
+    ? (candidates.find((login) => login.default) ?? candidates[0])
+    : undefined;
+}
 
 export function parseForgejoRemote(value: string) {
   if (/^(?:https?|ssh):\/\//i.test(value)) {
@@ -374,12 +394,32 @@ export const make = Effect.gen(function* () {
       }
       return publicLogins(keys.success, input.remoteUrl);
     }
-    return parseForgejoLogins(
-      (yield* execute({
+    const accounts = yield* execute({
+      cwd: input.cwd,
+      args: ["auth", "status", "--json", "host,user,active,credential_available"],
+      allowNonZeroExit: true,
+    });
+    if (Number(accounts.exitCode) !== 0) {
+      // With --json gt exits 0 even signed out. One that also rejects `version` is another
+      // program of that name, such as Graphite's CLI; a Gitea CLI that answers it is broken.
+      const version = yield* execute({ cwd: input.cwd, args: ["version"] }).pipe(Effect.result);
+      if (Result.isSuccess(version))
+        return yield* new ForgejoCliError({
+          command: "gt",
+          cwd: input.cwd,
+          detail: "`gt auth status` failed. Run it on the syy3code server to see what gt reports.",
+        });
+      // Only a rejected command says so; a gt that could not be asked fails as it did.
+      if (!isVcsProcessExitError(version.failure.cause)) return yield* version.failure;
+      return yield* new ForgejoCliError({
+        command: "gt",
         cwd: input.cwd,
-        args: ["auth", "status", "--json", "host,user,active,credential_available"],
-      })).stdout,
-    );
+        reason: "wrong-cli",
+        detail:
+          "The `gt` on this server's PATH is not the Gitea CLI. Install Forgejo CLI (`fj` 0.6 or later) or Gitea CLI (`gt`) and retry.",
+      });
+    }
+    return parseForgejoLogins(accounts.stdout);
   });
 
   const requestFj = Effect.fn("ForgejoCli.requestFj")(
@@ -676,7 +716,25 @@ export const make = Effect.gen(function* () {
     }
     if (!login) {
       command = "gt";
-      login = selectLogin(yield* listLogins({ cwd: input.cwd, command: "gt" }));
+      const gtLogins = yield* listLogins({ cwd: input.cwd, command: "gt" });
+      login = selectLogin(gtLogins);
+      // Publishing a new repository names no server. One server answers for itself above;
+      // with several, gt's default instance decides.
+      if (!login && !remote && gtLogins.length > 0) {
+        const answer = yield* execute({
+          cwd: input.cwd,
+          args: ["config", "get", "default_host"],
+          allowNonZeroExit: true,
+        });
+        login = defaultGtLogin(gtLogins, Number(answer.exitCode) === 0 ? answer.stdout.trim() : "");
+        if (!login)
+          return yield* new ForgejoCliError({
+            command: "gt",
+            cwd: input.cwd,
+            reason: "authentication",
+            detail: NO_DEFAULT_GT_SERVER,
+          });
+      }
     }
     if (!login)
       return yield* new ForgejoCliError({

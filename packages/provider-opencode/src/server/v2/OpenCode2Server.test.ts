@@ -2,12 +2,14 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
+import { MaxOpsBeforeYield } from "effect/Scheduler";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
@@ -190,6 +192,76 @@ describe("OpenCode2Server external server", () => {
         ),
       );
       assert.deepStrictEqual(versions, ["2.2.4", "2.2.4", "2.2.5"]);
+    }),
+  );
+});
+
+describe("OpenCode2Server replaced server", () => {
+  it.effect("lends a borrowed server its own connection while another one starts", () =>
+    Effect.gen(function* () {
+      const layerHttp = layerServerReplying({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ version: "2.2.4", pid: 1, urls: [], paths: { tmp: "/tmp" } }),
+      });
+      let starts = 0;
+      // What happens while a borrow checks the first server, in order.
+      const duringChecks: Array<Effect.Effect<unknown>> = [];
+      const layerRuntime = Layer.mock(OpenCodeRuntime.OpenCodeRuntime)({
+        createOpenCodeSdkClient: () => ({}) as never,
+        startOpenCodeServerProcess: ({ verify }) =>
+          Effect.gen(function* () {
+            const url = `http://127.0.0.1:${++starts}`;
+            return {
+              url,
+              version: verify === undefined ? "" : yield* verify(url),
+              isRunning: Effect.suspend(() => duringChecks.shift() ?? Effect.void).pipe(
+                Effect.as(true),
+              ),
+              exitCode: Effect.never,
+            };
+          }),
+      });
+      const urls = yield* Effect.gen(function* () {
+        const server = yield* OpenCode2Server.make({
+          binaryPath: "opencode",
+          serverUrl: "",
+          serverPassword: "",
+          directory: "/project",
+          environment: {},
+        });
+        const borrow = server.withConnection(({ url }) => Effect.succeed(url));
+        return yield* server.withConnection((first) =>
+          Effect.gen(function* () {
+            const third = yield* Deferred.make<string>();
+            const scope = yield* Effect.scope;
+            // The third borrow queues behind the second, then finds the server retired.
+            duringChecks.push(
+              borrow.pipe(
+                Effect.flatMap((url) => Deferred.succeed(third, url)),
+                Effect.provideService(MaxOpsBeforeYield, 2048),
+                Effect.forkIn(scope, { startImmediately: true }),
+              ),
+              first.retire ?? Effect.void,
+            );
+            // Yields after every step, so the replacement starts between this borrow and its use.
+            const second = yield* borrow.pipe(Effect.provideService(MaxOpsBeforeYield, 1));
+            return [first.url, second, yield* Deferred.await(third)];
+          }),
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(OpenCode2Client.layer.pipe(Layer.provide(layerHttp)), layerRuntime).pipe(
+            Layer.provideMerge(NodeCrypto.layer),
+          ),
+        ),
+      );
+      assert.deepStrictEqual(urls, [
+        "http://127.0.0.1:1",
+        "http://127.0.0.1:1",
+        "http://127.0.0.1:2",
+      ]);
     }),
   );
 });

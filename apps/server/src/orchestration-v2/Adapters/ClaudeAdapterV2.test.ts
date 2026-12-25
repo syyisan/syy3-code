@@ -19594,6 +19594,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       yield* harness.awaitTerminal(2);
       assert.lengthOf(harness.liveSelectionChanges, 2);
       assert.equal(lastReportedTurnModel(harness), "claude-sonnet-4-6");
+      // Neither selection names an effort, so each turn records the one its model was sent with.
+      const turn = harness.events.findLast((event) => event.type === "provider_turn.updated");
+      assert.deepEqual(turn?.providerTurn.effort, { id: "effort", value: "high" });
     }).pipe(Effect.provide(wakeModelChangeLayer)),
   );
 

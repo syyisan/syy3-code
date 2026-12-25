@@ -33,6 +33,7 @@ import {
   TaskFolderError,
   ThreadId,
   TurnItemId,
+  VcsRepositoryDetectionError,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -281,6 +282,25 @@ export class ThreadLaunchNotRepositoryError extends Schema.TaggedError<ThreadLau
   }
 }
 
+const isRepositoryDetectionError = Schema.is(VcsRepositoryDetectionError);
+
+export class ThreadLaunchRepositoryUnusableError extends Schema.TaggedError<ThreadLaunchRepositoryUnusableError>()(
+  "ThreadLaunchRepositoryUnusableError",
+  {
+    projectId: ProjectId,
+    projectTitle: Schema.String,
+    workspaceRoot: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    const reason = isRepositoryDetectionError(this.cause)
+      ? this.cause.detail
+      : "Check the repository's Git configuration, such as its core.worktree setting, then try again.";
+    return `Git cannot use the repository of project "${this.projectTitle}" (${this.workspaceRoot}), so it cannot get a worktree. ${reason}`;
+  }
+}
+
 /** Repositories inside the project cannot start from the commit a delegated worktree must. */
 export class ThreadLaunchNestedRepositoriesError extends Schema.TaggedError<ThreadLaunchNestedRepositoriesError>()(
   "ThreadLaunchNestedRepositoriesError",
@@ -339,6 +359,7 @@ export class ThreadLaunchService extends Context.Service<
       | ThreadLaunchBranchExistsError
       | ThreadLaunchBranchConflictError
       | ThreadLaunchNotRepositoryError
+      | ThreadLaunchRepositoryUnusableError
       | ThreadLaunchNestedRepositoriesError
       | TaskFolderError
     >;
@@ -765,7 +786,18 @@ const make = Effect.gen(function* () {
       ],
       { concurrency: "unbounded" },
     );
-    if (repositoryRoot === null) return yield* notRepository;
+    if (repositoryRoot === null) {
+      // The registry reports a repository Git cannot read as none; ask Git whether it is one.
+      const unusable = yield* checkpointStore.isGitRepository(cwd).pipe(Effect.flip, Effect.option);
+      return yield* Option.isSome(unusable)
+        ? new ThreadLaunchRepositoryUnusableError({
+            projectId: project.id,
+            projectTitle: project.title,
+            workspaceRoot: cwd,
+            cause: unusable.value,
+          })
+        : notRepository;
+    }
     if (exactCommit) {
       // A name such as `HEAD` would resolve here to this machine's own commit.
       const found = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(baseRef)
@@ -1727,11 +1759,9 @@ const make = Effect.gen(function* () {
                   worktreeRemoved: true,
                 });
             }).pipe(
-              // An in-flight repository add must record its checkout before removal reads the folder.
-              (cleanup) =>
-                removedTaskFolder === null
-                  ? cleanup
-                  : withWorkspaceLease(path.resolve(removedPath), cleanup),
+              // An in-flight repository add must record its checkout before removal reads the folder,
+              // and a turn or terminal opening the worktree must not run while its files move out.
+              (cleanup) => withWorkspaceLease(path.resolve(removedPath), cleanup),
               Effect.catchCause((removeCause) =>
                 Effect.logWarning("Failed to remove an abandoned thread worktree", {
                   commandId: input.commandId,

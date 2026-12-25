@@ -4,7 +4,7 @@ import {
   withAssistantCitationComment,
 } from "@t3tools/shared/assistantCitations";
 import { createRef, useState } from "react";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -187,9 +187,57 @@ it.each(["blocked", "refusedLater"] as const)(
 
     await expect
       .element(screen.getByRole("status"))
-      .toHaveAttribute("data-prompt", `See ${serializeAssistantCitation(citation)}x `);
+      .toHaveAttribute("data-prompt", `See ${serializeAssistantCitation(citation)} x`);
   },
 );
+
+it("keeps the following word whole when typing after a citation saved mid-text", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  const promptMidText = `See ${serializeAssistantCitation(citation)} world`;
+  await using screen = await render(
+    <Composer question={false} editorRef={editorRef} initialPrompt={promptMidText} />,
+  );
+
+  const sourceAnchor = findAssistantCitationSourceAnchor(document, citation);
+  if (!sourceAnchor) throw new Error("Citation source did not resolve");
+  await act(async () =>
+    editorRef.current?.requestCitationComment({
+      previousValue: "See world",
+      value: promptMidText,
+      citationStart: "See ".length,
+      sourceAnchor,
+      insertedSpaces: { before: false, after: true },
+    }),
+  );
+  const comment = page.getByLabelText("Comment on selected text");
+  await expect.element(comment).toHaveFocus();
+  await userEvent.keyboard("note{Enter}");
+  await expect.element(comment).not.toBeInTheDocument();
+  await userEvent.keyboard("x");
+
+  await expect
+    .element(screen.getByRole("status"))
+    .toHaveAttribute(
+      "data-prompt",
+      `See ${serializeAssistantCitation(withAssistantCitationComment(citation, "note"))}x world`,
+    );
+});
+
+it("keeps the citation when typing after its link opens the cited text", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  await using screen = await render(<Composer question={false} editorRef={editorRef} />);
+
+  await act(async () => editorRef.current?.focusAtEnd());
+  const link = page.getByRole("link", { name: "View cited assistant text: hello" });
+  await link.click();
+  await userEvent.keyboard("x");
+
+  await expect.element(link).toHaveFocus();
+  expect(screen.container.querySelector("output")?.dataset.prompt).toBe(promptBefore);
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe("/environment/thread"),
+  );
+});
 
 it("cancels a new citation while dictation makes the composer read-only", async () => {
   const editorRef = createRef<ComposerPromptEditorHandle>();
@@ -253,4 +301,19 @@ it("keeps the citation comment open and draft intact when undoing past the comme
   // Redo in the comment field still restores the undone comment text.
   await userEvent.keyboard("{ControlOrMeta>}{Shift>}z{/Shift}{/ControlOrMeta}");
   await expect.element(comment).toHaveValue("ab");
+});
+
+it("focuses the citation comment button on Shift+Tab after saving a citation comment", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  await using screen = await render(<Composer question={false} editorRef={editorRef} />);
+  const comment = page.getByLabelText("Comment on selected text");
+
+  await screen.getByRole("button", { name: "Add comment to citation" }).click();
+  await expect.element(comment).toHaveFocus();
+  await userEvent.keyboard("check{Enter}");
+  await expect.element(comment).not.toBeInTheDocument();
+  await expect.element(screen.getByTestId("composer-editor")).toHaveFocus();
+  await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+
+  await expect.element(screen.getByRole("button", { name: "Edit citation comment" })).toHaveFocus();
 });

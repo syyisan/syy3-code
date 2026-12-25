@@ -9,6 +9,7 @@ import {
 } from "effect/http";
 
 import { APP_NAME } from "@t3tools/shared/appIdentity";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 /** Where a text generator is reached, with its key already read from wherever settings keep it. */
 export interface TextGeneratorConnection {
   readonly baseUrl: string;
@@ -57,7 +58,7 @@ const describeStatus = (label: string, status: number, message: string | undefin
         : status === 429
           ? "is rate-limiting requests"
           : `returned HTTP ${status}`;
-  const detail = message?.trim().slice(0, 300);
+  const detail = graphemePrefix(message?.trim() ?? "", 300);
   return `${label} ${reason}${detail ? `: ${detail}` : "."}`;
 };
 
@@ -127,8 +128,8 @@ const readModel = (entry: { readonly id: string; readonly name?: string | null |
 const ChatCompletion = Schema.Struct({
   choices: Schema.Array(
     Schema.Struct({
-      finish_reason: Schema.NullOr(Schema.String),
-      message: Schema.Struct({ content: Schema.NullOr(Schema.String) }),
+      finish_reason: Schema.optional(Schema.NullOr(Schema.String)),
+      message: Schema.Struct({ content: Schema.optional(Schema.NullOr(Schema.String)) }),
     }),
   ),
 });
@@ -175,7 +176,7 @@ const openAICompatible: TextGeneratorDriver = {
 
 const ANTHROPIC_VERSION = "2023-06-01";
 const AnthropicMessage = Schema.Struct({
-  stop_reason: Schema.NullOr(Schema.String),
+  stop_reason: Schema.optional(Schema.NullOr(Schema.String)),
   content: Schema.Array(
     Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.NullOr(Schema.String)) }),
   ),

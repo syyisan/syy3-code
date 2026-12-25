@@ -11,6 +11,7 @@ import type {
   SourceControlRepositoryCloneUrls,
   SourceControlRepositoryVisibility,
 } from "@t3tools/contracts";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 export interface SourceControlLinkSubject {
   readonly title: string;
@@ -73,7 +74,7 @@ export function transportSafeSourceControlErrorValue(value: string): string {
     safe = url.toString();
   } catch {}
 
-  return safe.slice(0, MAX_ERROR_TRANSPORT_VALUE_LENGTH);
+  return graphemePrefix(safe, MAX_ERROR_TRANSPORT_VALUE_LENGTH);
 }
 
 export function parseSourceControlOwnerRef(

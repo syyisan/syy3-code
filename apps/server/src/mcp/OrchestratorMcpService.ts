@@ -70,7 +70,10 @@ import {
   type ServerSettings as ServerSettingsValues,
 } from "@t3tools/contracts";
 import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
-import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
+import {
+  expandAssistantCitationsForProvider,
+  splitsSurrogatePair,
+} from "@t3tools/shared/assistantCitations";
 import {
   getProviderOptionCurrentValue,
   selectableProviderOptionChoices,
@@ -110,6 +113,7 @@ import {
   delegatedTaskReportRuns,
   monitorUpdateRunIds,
 } from "@t3tools/provider-core/server/subagentProjection";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -954,25 +958,6 @@ function stableOperationMessageId(input: {
   );
 }
 
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
-function graphemePrefix(text: string, maxLength: number): string {
-  const kept: string[] = [];
-  let length = 0;
-  let next = "";
-  for (const { segment } of graphemes.segment(text)) {
-    if (length + segment.length > maxLength) {
-      next = segment;
-      break;
-    }
-    kept.push(segment);
-    length += segment.length;
-  }
-  // Segmenter splits some dependent vowel signs (Myanmar ါ) off their letter; drop the letter too.
-  while (kept.length > 0 && /^\p{M}/u.test(next)) next = kept.pop() ?? "";
-  return kept.join("");
-}
-
 function threadTitle(input: {
   readonly parentTitle: string;
   readonly prompt: string | undefined;
@@ -1216,10 +1201,16 @@ function runExecutedModel(
 }
 
 function threadRun(
+  scope: Pick<McpInvocationScope, "client">,
   projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
   run: OrchestrationV2Run,
 ): OrchestratorMcpThreadRun {
   const executedModel = runExecutedModel(projection, run);
+  // Agents here have no use for it; a linked environment records it on its task.
+  const executedEffort =
+    scope.client?.senderThread === undefined
+      ? undefined
+      : latestProviderTurnForAttempt(projection.providerTurns, run.activeAttemptId)?.effort;
   return {
     runId: run.id,
     ordinal: run.ordinal,
@@ -1227,6 +1218,7 @@ function threadRun(
     providerInstanceId: run.modelSelection.instanceId,
     model: run.modelSelection.model,
     ...(executedModel === null ? {} : { executedModel }),
+    ...(executedEffort === undefined ? {} : { executedEffort }),
     requestedAt: DateTime.formatIso(run.requestedAt),
     startedAt: run.startedAt === null ? null : DateTime.formatIso(run.startedAt),
     completedAt: run.completedAt === null ? null : DateTime.formatIso(run.completedAt),
@@ -1337,6 +1329,11 @@ function textPageEnd(text: string | null, offset: number, maxChars: number): num
   return end - 1 > offset ? end - 1 : end + 1;
 }
 
+/** An offset inside a surrogate pair reads from the pair's start, so no half character is sent. */
+function textPageStart(text: string | null, offset: number): number {
+  return text !== null && splitsSurrogatePair(text, offset) ? offset - 1 : offset;
+}
+
 function timelineItem(input: {
   readonly row: OrchestrationV2ThreadProjection["visibleTurnItems"][number];
   readonly maxChars: number;
@@ -1345,7 +1342,7 @@ function timelineItem(input: {
 }): OrchestratorMcpThreadTimelineItem {
   const itemText = turnItemText(input.row.item);
   const text = itemText === null ? null : withoutWebhookUrlToken(itemText);
-  const offset = input.textOffset ?? 0;
+  const offset = textPageStart(text, input.textOffset ?? 0);
   const end = textPageEnd(text, offset, input.maxChars);
   const textTruncated = text !== null && text.length > end;
   const messageId =
@@ -4031,7 +4028,7 @@ const make = Effect.gen(function* () {
       const recentRuns = target.runs
         .toSorted((left, right) => right.ordinal - left.ordinal)
         .slice(0, effectiveRunLimit)
-        .map((run) => threadRun(target, run));
+        .map((run) => threadRun(scope, target, run));
       const { items, start } = timelineItemsWithinBudget(
         {
           thread,
