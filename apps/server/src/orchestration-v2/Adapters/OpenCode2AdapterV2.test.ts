@@ -10123,6 +10123,86 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect("sends MCP app notes once with a turn or steer, and again after a compaction", () =>
+    Effect.gen(function* () {
+      const prompts: Array<unknown> = [];
+      const steerId = "msg_recorded_steer_note";
+      const { runtime, thread } = yield* resumed(
+        [
+          ...promptSeq(),
+          event("session.execution.started", { sessionID: SESSION }),
+          ...reqData(
+            "session.prompt",
+            { sessionID: SESSION, id: steerId, delivery: "steer" },
+            {
+              id: steerId,
+              sessionID: SESSION,
+              time: { created: 1790656601500 },
+              type: "user",
+              payload: { text: "follow up" },
+              delivery: "steer",
+            },
+          ),
+          event("session.inbox.delivered", { sessionID: SESSION, inboxID: steerId }),
+          execOk(),
+          ...promptSeq(),
+          event("session.execution.started", { sessionID: SESSION }),
+          event("session.compaction.ended", {
+            sessionID: SESSION,
+            reason: "auto",
+            text: "",
+            recent: "",
+          }),
+          execOk(),
+          ...promptSeq(),
+          event("session.execution.started", { sessionID: SESSION }),
+          execOk(),
+        ],
+        { onPrompt: (input) => prompts.push(input) },
+      );
+      const input = turnInput(thread);
+      const blue = { key: "mcp_app_item-1", text: "The user picked BLUE" };
+      const appContext = [blue, { key: "mcp_app_item-2", text: "The user picked RED" }];
+      const first = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn({ ...input, appContext: [blue] });
+      yield* runtime.steerTurn({
+        threadId,
+        runId: input.runId,
+        providerThread: thread,
+        providerTurnId: yield* providerTurnId,
+        message: {
+          ...input.message,
+          messageId: MessageId.make("message:opencode2-adapter:steer"),
+          text: "follow up",
+        },
+        appContext,
+      });
+      assert.equal((yield* Fiber.join(first))?.status, "completed");
+      for (const ordinal of [2, 3]) {
+        const next = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+        yield* runtime.startTurn({
+          ...input,
+          runId: RunId.make(`run:opencode2-adapter:${ordinal}`),
+          runOrdinal: ordinal,
+          providerTurnOrdinal: ordinal,
+          attemptId: RunAttemptId.make(`attempt:opencode2-adapter:${ordinal}`),
+          appContext,
+        });
+        assert.equal((yield* Fiber.join(next))?.status, "completed");
+      }
+      const sent = prompts.map((prompt) => JSON.stringify(prompt));
+      assert.deepEqual(
+        sent.map((prompt) => [prompt.includes("picked BLUE"), prompt.includes("picked RED")]),
+        [
+          [true, false],
+          [false, true],
+          [false, false],
+          [true, true],
+        ],
+      );
+    }),
+  );
+
   it.effect("sends a prompt under a new ID when a restored database repeats its attempt", () =>
     Effect.gen(function* () {
       const prompts: Array<{ readonly id?: unknown }> = [];
