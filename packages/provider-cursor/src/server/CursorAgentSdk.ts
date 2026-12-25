@@ -113,6 +113,9 @@ export function blockedInlineMcpServers(cause: unknown): ReadonlyArray<string> {
   return [];
 }
 
+// Below the worker's close grace, so the agent is still closed when a run does not stop.
+const RUN_CANCEL_GRACE = "1 second";
+
 const GENERIC_SDK_ERROR_CODES = new Set(["", "error", "unknown"]);
 
 function sdkErrorReason(cause: unknown): string | undefined {
@@ -779,6 +782,7 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
         });
         return { storePlatform: resolvedStorePlatform, agent: openedAgent };
       }).pipe(Effect.onExit((exit) => (Exit.isFailure(exit) ? disposeOwnedStore : Effect.void)));
+      let latestRun: Run | undefined;
       let shellListener: ((event: CursorBackgroundShellEvent) => void) | undefined;
 
       const runOptions = {
@@ -950,6 +954,7 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
           );
           abandonedRunRecoveryAvailable = false;
           runId = run.id;
+          latestRun = run;
           yield* log({
             direction: "incoming",
             stage: "decoded",
@@ -1178,6 +1183,15 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
             agentId: agent.agentId,
           },
         }).pipe(
+          // Closing the agent leaves its run going, and other threads keep this process alive.
+          Effect.andThen(
+            Effect.tryPromise({
+              try: async () => {
+                if (latestRun?.status === "running") await latestRun.cancel();
+              },
+              catch: (cause) => runnerError(cause, "run.cancel"),
+            }).pipe(Effect.timeoutOption(RUN_CANCEL_GRACE), Effect.ignore),
+          ),
           Effect.andThen(
             Effect.try({
               try: () => {

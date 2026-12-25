@@ -245,6 +245,18 @@ describe("the patched Cursor SDK against a scripted backend", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.live("stops a turn still running when its session closes", () =>
+    Effect.gen(function* () {
+      const home = yield* cursorTestHome("cursor-live-close-");
+      const backend = yield* fakeCursorBackend;
+      const session = yield* openLiveSession(agentOptions(home, { runtimeMode: "full-access" }));
+      const run = yield* session.send({ message: "Keep going." });
+      yield* Queue.take(backend.runs);
+      yield* session.close;
+      assert.strictEqual((yield* run.wait).status, "cancelled");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.live("names the refusal when a finished turn has nothing to continue", () =>
     Effect.gen(function* () {
       const home = yield* cursorTestHome("cursor-live-answered-");
