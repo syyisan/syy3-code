@@ -14204,5 +14204,6 @@
   "60721d7d37bab7b8": "Not enough disk space to save {path}. Free some space on that machine and try again.",
   "857fb9b5ba834f05": "This device does not have permission to manage plugins in this environment.",
   "117eacdd336124ba": "Update this environment's server to open its plugins.",
-  "cc5d2f5ce8ee576e": "Environment"
+  "cc5d2f5ce8ee576e": "Environment",
+  "97742470514c9b45": "This is not available over a connection that uses end-to-end encryption."
 }

@@ -29,7 +29,11 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import { observeServerTime } from "../clock.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
-import { connectionProjectionPhase, type PreparedConnection } from "../connection/model.ts";
+import {
+  connectionProjectionPhase,
+  readsConversationOverSocketOnly,
+  type PreparedConnection,
+} from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
@@ -668,15 +672,15 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     } satisfies HttpShellOutcome;
   });
 
-  // A server whose descriptor names its shell flags is asked for the shell as soon as the
-  // connection is prepared, while the socket opens and the config downloads. When the supervisor
-  // exposes an opening socket on a direct route, the socket pipelines the shell subscription
-  // directly alongside initial config instead of racing a second HTTP snapshot on the same host.
-  const canPipelineDirectSocket = (prepared: PreparedConnection | null) =>
-    supervisor.openingSession !== undefined &&
+  // A server whose descriptor names its shell flags is asked for the shell while the socket
+  // opens. An opening socket on a direct route pipelines the subscription alongside the config
+  // instead of racing a second HTTP snapshot, and a pinned connection never asks HTTP.
+  const readsShellOverSocket = (prepared: PreparedConnection | null) =>
     prepared !== null &&
-    prepared.target._tag !== "RelayConnectionTarget" &&
-    descriptorShellIdentity(prepared.descriptor) !== null;
+    (readsConversationOverSocketOnly(prepared) ||
+      (supervisor.openingSession !== undefined &&
+        prepared.target._tag !== "RelayConnectionTarget" &&
+        descriptorShellIdentity(prepared.descriptor) !== null));
   const earlyLoad = yield* SynchronizedRef.make<EarlyShellLoad | null>(null);
   const useEarlyLoad = (prepared: PreparedConnection | null, claim: boolean) =>
     SynchronizedRef.modifyEffect(
@@ -692,7 +696,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         }
         if (current !== null) yield* Fiber.interrupt(current.fiber);
         const identity = descriptorShellIdentity(prepared?.descriptor);
-        if (prepared === null || identity === null || canPipelineDirectSocket(prepared)) {
+        if (prepared === null || identity === null || readsShellOverSocket(prepared)) {
           return [null, null] as const;
         }
         // Items a closed session still has in flight must not land on the rows this loads.
@@ -898,7 +902,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           loaded?.kind !== "snapshot" &&
           Option.isSome((yield* SubscriptionRef.get(state)).snapshot) &&
           canResumeFrom(yield* Ref.get(origin), identity, yield* Clock.currentTimeMillis);
-        if (!resumingHeldRows && loaded === null && !canPipelineDirectSocket(currentPrepared)) {
+        if (!resumingHeldRows && loaded === null && !readsShellOverSocket(currentPrepared)) {
           const prepared = yield* SubscriptionRef.get(supervisor.prepared).pipe(
             Effect.flatMap(
               Option.match({
@@ -931,7 +935,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
             : { eventLogId: current.snapshot.value.eventLogId }),
           // Only rows the client already held may be refused; a cursor from the snapshot just
           // loaded falls back to the socket snapshot, so a refusal cannot loop.
-          ...(resumingHeldRows ? { httpSnapshotFallback: true as const } : {}),
+          ...(resumingHeldRows &&
+          !(currentPrepared !== null && readsConversationOverSocketOnly(currentPrepared))
+            ? { httpSnapshotFallback: true as const }
+            : {}),
           // No stream item has touched the snapshot just loaded, so its identities still hold.
           ...(loaded?.kind === "snapshot" && loaded.projectIdentities !== undefined
             ? { knownProjectIdentities: loaded.projectIdentities }

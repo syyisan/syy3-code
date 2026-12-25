@@ -14198,5 +14198,6 @@
   "60721d7d37bab7b8": "Det finns inte tillräckligt med diskutrymme för att spara {path}. Frigör utrymme på den datorn och försök igen.",
   "857fb9b5ba834f05": "Den här enheten har inte behörighet att hantera plugins i den här miljön.",
   "117eacdd336124ba": "Uppdatera den här miljöns server för att öppna dess plugins.",
-  "cc5d2f5ce8ee576e": "Miljö"
+  "cc5d2f5ce8ee576e": "Miljö",
+  "97742470514c9b45": "Det här är inte tillgängligt via en anslutning med end-to-end-kryptering."
 }

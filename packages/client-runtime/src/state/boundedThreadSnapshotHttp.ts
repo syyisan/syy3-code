@@ -10,7 +10,7 @@ import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
-  executeAuthenticatedEnvironmentHttpRequest,
+  executeConversationHttpRequest,
   withOrchestrationProtocolHeader,
 } from "./environmentHttpAuth.ts";
 import * as ThreadSnapshotLoader from "./threadSnapshotHttp.ts";
@@ -37,7 +37,7 @@ export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
       deferWork: "1",
     },
   };
-  return yield* executeAuthenticatedEnvironmentHttpRequest({
+  return yield* executeConversationHttpRequest({
     ...input,
     group: "orchestration",
     method: "GET",

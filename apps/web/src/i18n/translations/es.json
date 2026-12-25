@@ -14186,5 +14186,6 @@
   "60721d7d37bab7b8": "No hay suficiente espacio en disco para guardar {path}. Libera espacio en ese equipo e inténtalo de nuevo.",
   "857fb9b5ba834f05": "Este dispositivo no tiene permiso para gestionar plugins en este entorno.",
   "117eacdd336124ba": "Actualiza el servidor de este entorno para abrir sus plugins.",
-  "cc5d2f5ce8ee576e": "Entorno"
+  "cc5d2f5ce8ee576e": "Entorno",
+  "97742470514c9b45": "Esto no está disponible en una conexión con cifrado de extremo a extremo."
 }

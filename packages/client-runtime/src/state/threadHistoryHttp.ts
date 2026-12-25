@@ -6,7 +6,7 @@ import type { RemoteEnvironmentAuthorization } from "../authorization/service.ts
 import type { PreparedConnection } from "../connection/model.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
-  executeAuthenticatedEnvironmentHttpRequest,
+  executeConversationHttpRequest,
   withOrchestrationProtocolHeader,
 } from "./environmentHttpAuth.ts";
 
@@ -40,7 +40,7 @@ export const fetchEnvironmentThreadHistoryPage = Effect.fn(
       ...(input.throughStart === true ? { throughStart: "1" as const } : {}),
     },
   };
-  return yield* executeAuthenticatedEnvironmentHttpRequest({
+  return yield* executeConversationHttpRequest({
     ...input,
     group: "orchestration",
     method: "GET",

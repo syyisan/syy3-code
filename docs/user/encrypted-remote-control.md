@@ -14,8 +14,10 @@ Turn it on and off from the same switch. A connection that is already open stays
 
 ## End-to-end encryption
 
-Encrypts the session itself, so a tunnel or an untrusted network only sees opaque data. The
-client also checks the host's identity, so someone in the middle cannot pose as your host.
+Encrypts the live session, so a tunnel or an untrusted network cannot read your prompts, the
+agent's output, your thread list or earlier history. Some requests travel outside that session; see
+**Not covered** below. The client also checks the host's identity, so someone in the middle cannot
+open a live session as your host.
 
 ### Turn it on
 
@@ -25,7 +27,7 @@ client also checks the host's identity, so someone in the middle cannot pose as 
    The row shows the host's fingerprint, for example `AB12-CD34-EF56-7890`.
 2. Still on the host, press **Create link** and pair each device from that link (or its QR code).
    Links made while the setting is on carry the host's key, and the device saves it.
-3. Connect as usual. A device that saved the key encrypts the whole session and refuses a host
+3. Connect as usual. A device that saved the key encrypts the live session and refuses a host
    that presents a different key.
 
 ### Good to know
@@ -39,17 +41,28 @@ client also checks the host's identity, so someone in the middle cannot pose as 
   example after reinstalling the host.
 - **Turning it off.** Flip the same switch. Devices that saved the key stop connecting until
   you pair them again, and the app warns you about this.
-- **Require it.** To also refuse devices that do not encrypt, set `"e2eeMode": "require"` in the
-  host's `settings.json`. The official T3 Code mobile app cannot connect then.
+- **Require it.** To also refuse the live session of a device that does not encrypt, set
+  `"e2eeMode": "require"` in the host's `settings.json`. The official T3 Code mobile app cannot
+  connect then.
 - **New key.** Stop the host, delete the `e2ee-identity-seed-v1` secret, start it again and
   re-pair every device.
-- **Not covered.** Only the live session is encrypted. File and image uploads and downloads
-  rely on the connection itself, so use **Private transports only** with it if they matter.
+- **Earlier history loads in one go.** On an encrypted connection, opening earlier activity in a
+  long thread loads the rest of that thread at once, so the first time can take longer.
+- **Attaching a thread as context.** You cannot attach a thread from a host you reach over an
+  encrypted connection. The app says so instead of reading it unencrypted.
+- **Not covered.** These rely on the connection itself, so use **Private transports only** if they
+  matter:
+  - file and image uploads and downloads, including attachments
+  - pull request diffs
+  - voice input: the recording, its text and any API key you save for it
+  - browser and device previews, and plugins
+  - guest links: the thread someone reads through one
+  - pairing and sign-in, including the device's access token
 
 ## Which one do I want?
 
-| Situation                                                  | Use                                                                |
-| ---------------------------------------------------------- | ------------------------------------------------------------------ |
-| Only your own devices over Tailscale or SSH                | **Private transports only** is enough.                             |
-| Reaching the host through a tunnel or an untrusted network | **End-to-end encryption**, paired from a fresh link.               |
-| Both                                                       | Turn both on. Tunnels are then refused, and the rest is encrypted. |
+| Situation                                                  | Use                                                                        |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Only your own devices over Tailscale or SSH                | **Private transports only** is enough.                                     |
+| Reaching the host through a tunnel or an untrusted network | **End-to-end encryption**, paired from a fresh link.                       |
+| Both                                                       | Turn both on. Tunnels are then refused, and the live session is encrypted. |
