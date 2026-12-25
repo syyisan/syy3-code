@@ -53,6 +53,10 @@ import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { IssueDetailPanel } from "~/components/issue/IssueDetailPanel";
 import { IssueRow, type IssueRowTarget } from "~/components/issue/IssueRow";
 import {
+  issuePanelReference,
+  useIssueIntentPrefetch,
+} from "~/components/issue/useIssueIntentPrefetch";
+import {
   issueListPreferences,
   writeIssueListPreferences,
   type IssueListPreferences,
@@ -483,6 +487,17 @@ export function IssuesPage() {
         : clearedSelection,
     );
 
+  const prefetchEntry = useIssueIntentPrefetch(
+    (target) =>
+      !("saved" in (held.get(target.environmentId)?.answer ?? {})) &&
+      groups.some((group) =>
+        group.rows.some(
+          (row) =>
+            row.environmentId === target.environmentId &&
+            issueEntryKey(row) === issueEntryKey(target),
+        ),
+      ),
+  );
   const selectEntry = (entry: Omit<IssueRowTarget, "host"> & { readonly host?: string }) => {
     if (rightPanelRef === null) return;
     useRightPanelStore.getState().openIssue(rightPanelRef, entry);
@@ -713,6 +728,7 @@ export function IssuesPage() {
                       ? { environmentLabel: environmentLabels.get(row.environmentId) }
                       : {})}
                     onSelect={selectEntry}
+                    onIntent={prefetchEntry}
                   />
                 </Fragment>
               );
@@ -945,13 +961,13 @@ export function IssuesPage() {
                   key={`${panelEnvironmentId}:${renderedSurface.id}`}
                   environmentId={panelEnvironmentId}
                   listEntry={panelListEntry}
-                  reference={{
+                  reference={issuePanelReference({
                     projectId: renderedSurface.projectId as ProjectId,
                     tracker: renderedSurface.tracker as IssueTrackerKind,
-                    ...(renderedSurface.host ? { host: renderedSurface.host } : {}),
+                    host: renderedSurface.host,
                     scope: renderedSurface.scope,
                     key: renderedSurface.key,
-                  }}
+                  })}
                   url={renderedSurface.url}
                   onSelectPullRequest={(reference) => {
                     useRightPanelStore.getState().openPullRequest(rightPanelRef, {
