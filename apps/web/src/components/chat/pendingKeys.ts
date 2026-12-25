@@ -33,14 +33,18 @@ export function appendPendingKeys(current: Keys, incoming: readonly Omit<PastedK
   return [...current, ...incoming.map((key, index) => ({ ...key, id: firstId + index }))];
 }
 
-/** Where a pasted line belongs now, while the text on one side of its gap is unchanged. */
+/** Where a pasted line belongs now, while the text on one side of its gap is unchanged; never inside a word. */
 export function pastedKeyOffset(place: PastedKeyPlace | undefined, prompt: string): number | null {
   if (place === undefined) return null;
   const { before, after } = place;
-  if (prompt === before + after) return before.length;
-  if (before !== "" && prompt.startsWith(before)) return before.length;
-  if (after !== "" && prompt.endsWith(after)) return prompt.length - after.length;
-  return before === "" && after !== "" && prompt.startsWith(after) ? 0 : null;
+  const gaps = [
+    ...(prompt === before + after || (before !== "" && prompt.startsWith(before))
+      ? [before.length]
+      : []),
+    ...(after !== "" && prompt.endsWith(after) ? [prompt.length - after.length] : []),
+    ...(before === "" && after !== "" && prompt.startsWith(after) ? [0] : []),
+  ];
+  return gaps.find((at) => !/^\S\S$/.test(prompt.slice(Math.max(at - 1, 0), at + 1))) ?? null;
 }
 
 /** Keeps the other keys' gaps, and their order, after one key's line went back into the draft. */

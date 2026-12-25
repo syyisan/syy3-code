@@ -23,6 +23,16 @@ describe("pastedKeyOffset", () => {
     expect(pastedKeyOffset(place, prompt)).toBe(offset);
   });
 
+  it.each([
+    ["the text before it grew into a longer word", "fix", "", "fixed the bug", null],
+    ["the text after it grew into a longer word", "", "bug", "debug", null],
+    ["the line was pasted into a word", "de", "bug", "debug", null],
+    ["only the text after it still marks a gap", "fix", "\nb", "fixed\nb", 5],
+    ["a space follows", "fix", "", "fix the bug", 3],
+  ])("does not split a word: %s", (_, before, after, prompt, offset) => {
+    expect(pastedKeyOffset({ before, after, ending: "" }, prompt)).toBe(offset);
+  });
+
   it("goes back to the start of a draft that only grew", () => {
     expect(pastedKeyOffset({ before: "", after: "b", ending: "\n" }, "b more")).toBe(0);
   });
