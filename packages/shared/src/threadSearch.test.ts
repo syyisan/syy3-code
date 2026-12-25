@@ -15,8 +15,8 @@ it("finds non-overlapping occurrences without invalidating Unicode offsets", () 
   expect(findThreadSearchOccurrences("한 하 ế ê".normalize("NFD"), "하")).toEqual([4]);
   expect(findThreadSearchOccurrences("한 하 ế ê".normalize("NFD"), "ê")).toEqual([11]);
   const decomposed = "café cafe cafétéria cafeteria".normalize("NFD");
-  expect(findThreadSearchOccurrences(decomposed, "cafe")).toEqual([6, 23]);
-  expect(findThreadSearchOccurrences("le café".normalize("NFD"), "le cafe")).toEqual([]);
+  expect(findThreadSearchOccurrences(decomposed, "cafe")).toEqual([0, 6, 11, 23]);
+  expect(findThreadSearchOccurrences("le café".normalize("NFD"), "le cafe")).toEqual([0]);
   const mixedLengths: number[] = [];
   expect(findThreadSearchOccurrences("x é e\u0301 ê\u0301", "é é ế", mixedLengths)).toEqual([2]);
   expect(mixedLengths).toEqual([7]);
@@ -32,7 +32,7 @@ it("finds non-overlapping occurrences without invalidating Unicode offsets", () 
   expect(findThreadSearchOccurrences("I\u0307zmir şehri", "izmir şehri")).toEqual([0]);
   expect(findThreadSearchOccurrences("I\u0307z iz", "iz")).toEqual([0, 4]);
   // A rejected hit must not swallow a valid match that overlaps it.
-  expect(findThreadSearchOccurrences("ée\u0301e", "ée")).toEqual([1]);
+  expect(findThreadSearchOccurrences("йи\u0306и", "йи")).toEqual([1]);
   const marked = "กิน नमस्ते ❤\uFE0F";
   expect(["ก", "नमस", "❤"].map((query) => findThreadSearchOccurrences(marked, query))).toEqual([
     [0],
@@ -86,4 +86,19 @@ it("finds Japanese text by its exact characters, in either kana spelling", () =>
   expect(lengths).toEqual([4, 2]);
   // "ハ" is another letter than "バ", so it does not match inside its decomposed form.
   expect(findThreadSearchOccurrences("バグ".normalize("NFD"), "ハ")).toEqual([]);
+});
+
+it("finds accented words from plain letters, with the whole accented match", () => {
+  const text = "résumé, Re\u0301sume\u0301, RESUME, résume";
+  const lengths: number[] = [];
+  expect(findThreadSearchOccurrences(text, "resume", lengths)).toEqual([0, 8, 18, 26]);
+  expect(lengths).toEqual([6, 8, 6, 6]);
+  expect(findThreadSearchOccurrences("Tiếng Việt", "viet")).toEqual([6]);
+  expect(findThreadSearchOccurrences("mon  re\u0301sumé (fr)", "mon resume (")).toEqual([0]);
+  // Short queries and queries with another non-ASCII character take other paths.
+  expect(findThreadSearchOccurrences("où ou", "ou")).toEqual([0, 3]);
+  expect(findThreadSearchOccurrences("日本語 résumé", "語 resume")).toEqual([2]);
+  // A typed accent asks for that letter.
+  expect(findThreadSearchOccurrences("resume résumé", "résumé")).toEqual([7]);
+  expect(findThreadSearchOccurrences("resume résumé rèsumè", "résume")).toEqual([7]);
 });

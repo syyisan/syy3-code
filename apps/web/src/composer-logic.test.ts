@@ -68,6 +68,13 @@ describe("isPathSuggestionCurrent", () => {
     ).toBe(true);
   });
 
+  it("allows a name found before the query went on past a space", () => {
+    const trigger = { kind: "path", query: "alpha two", rangeStart: 0, rangeEnd: 10 } as const;
+    const { environmentId, cwd } = searchedTarget;
+    expect(isPathSuggestionCurrent(searchedTarget, trigger, environmentId, cwd)).toBe(true);
+    expect(isPathSuggestionCurrent(searchedTarget, trigger, environmentId, "/other")).toBe(false);
+  });
+
   it.each([
     ["query", { ...searchedTarget, query: "beta" }],
     ["cwd", { ...searchedTarget, cwd: "/other-repo" }],
