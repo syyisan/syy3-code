@@ -1602,11 +1602,64 @@ describe("environment query lifecycle", () => {
     }),
   );
 
+  it.effect("shares one request between the thread lookups made together", () =>
+    Effect.gen(function* () {
+      const requested: Array<ReadonlyArray<ThreadId>> = [];
+      const projectId = ProjectId.make("project");
+      const harness = yield* makeEnvironmentQueryHarness(Effect.void, {
+        rpcSession: {
+          initialConfig: Effect.succeed({ threadLinkMetadata: true }),
+          client: {
+            [ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata]: ({
+              threadIds,
+            }: {
+              readonly threadIds: ReadonlyArray<ThreadId>;
+            }) =>
+              Effect.sync(() => {
+                requested.push(threadIds);
+                return Object.fromEntries(
+                  threadIds
+                    .filter((id) => id !== "deleted")
+                    .map((id) => [id, { title: `Title of ${id}`, projectId }]),
+                );
+              }),
+          },
+        } as unknown as RpcSession.RpcSession,
+      });
+      const runtime = harness.runtime as unknown as Atom.AtomRuntime<
+        EnvironmentRegistry.EnvironmentRegistry | HttpClient.HttpClient
+      >;
+      const { threadLinkMetadata, threadTitles } = createOrchestrationEnvironmentAtoms(runtime);
+      const target = (id: string) => ({
+        environmentId: QUERY_ENVIRONMENT.environmentId,
+        input: { threadIds: [ThreadId.make(id)] },
+      });
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      const links = ["one", "two", "deleted"].map((id) => threadLinkMetadata(target(id)));
+      const row = threadTitles(target("one"));
+      for (const atom of [...links, row]) registry.mount(atom);
+
+      expect(
+        yield* Effect.forEach(links, (atom) => readEnvironmentQuery(registry, atom), {
+          concurrency: "unbounded",
+        }),
+      ).toEqual([
+        { one: { title: "Title of one", projectId } },
+        { two: { title: "Title of two", projectId } },
+        {},
+      ]);
+      expect(yield* readEnvironmentQuery(registry, row)).toEqual({ one: "Title of one" });
+      expect(requested).toEqual([["one", "two", "deleted"]]);
+    }),
+  );
+
   it.effect("re-checks thread titles when one of their threads leaves the shell", () =>
     Effect.gen(function* () {
       const requests = yield* Queue.unbounded<Deferred.Deferred<Record<string, string>>>();
       const harness = yield* makeEnvironmentQueryHarness(Effect.void, {
         rpcSession: {
+          initialConfig: Effect.succeed({}),
           client: {
             [ORCHESTRATION_V2_WS_METHODS.getThreadTitles]: () =>
               Effect.gen(function* () {
