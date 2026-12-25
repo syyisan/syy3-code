@@ -651,6 +651,64 @@ Third}`;
     ]);
   });
 
+  it.each([
+    ["text after a break", String.raw`A\par B\sect C`, "A<br>B<br>C"],
+    ["a held line", String.raw`A\line\sect B\line C\column D`, "A<br>B<br>C<br>D"],
+    ["a line held in a table", String.raw`\intbl A\line\sect B`, "A <br>B"],
+    ["an encoded line break", String.raw`A\'0a\sect B`, "A\n<br>B"],
+    [
+      "a text box",
+      String.raw`A\line{\shptxt\sect B\sect\sect C\line}\column D`,
+      "A<br>B<br>C<br>D",
+    ],
+    ["a nested row", String.raw`A\nestrow\cell\row\sect B`, "A<br>B"],
+    [
+      "an equation that is left out",
+      String.raw`A\par{\field{\*\fldinst { EQ \\f(1,2)}}{\fldrslt }}\sect B`,
+      "A<br>B",
+    ],
+    ["text as long as the last line", String.raw`A\par\line AAAAA\sect B`, "A<br><br>AAAAA<br>B"],
+  ])("breaks RTF text once at a section or column break after %s", (_name, source, expected) => {
+    const result = openRtf(bytes(String.raw`{\rtf1 ` + source + "}"));
+    if (result.type !== "document") throw new Error("Expected document");
+    expect(result.pages[0]!.html).toBe(`<p data-rtf-whitespace>${expected}</p>`);
+  });
+
+  // The engine copies a string built from pieces each time its characters are read, so reading the
+  // page for each break or field makes the time grow with the square of the file size.
+  it.each([
+    ["section breaks", String.raw`word\sect `],
+    ["column breaks", String.raw`word\column `],
+    ["nested rows", String.raw`\nestrow a\cell\row `],
+    ["equations", String.raw`word{\field{\*\fldinst { EQ \\f(1,2)}}{\fldrslt }}\par `],
+  ])("does not read the RTF page again for its %s", (_name, unit) => {
+    const count = 50;
+    const source = String.raw`{\rtf1 ` + unit.repeat(count) + "}";
+    const read: number[] = [];
+    const spies = (["endsWith", "slice", "substring", "replaceAll", "at"] as const).map(
+      (method) => {
+        const original = String.prototype[method] as (...args: unknown[]) => unknown;
+        return vi.spyOn(String.prototype, method).mockImplementation(function (
+          this: string,
+          ...args: unknown[]
+        ) {
+          const value = String(this);
+          if (!source.includes(value)) read.push(value.length);
+          return original.apply(value, args);
+        } as never);
+      },
+    );
+    let result;
+    try {
+      result = openRtf(bytes(source));
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    if (result.type !== "document") throw new Error("Expected document");
+    expect(result.pages[0]!.html.length).toBeGreaterThan(count * 5);
+    expect(Math.max(0, ...read)).toBeLessThan(count * 2);
+  });
+
   it("separates text at Word's position tabs in rich text", () => {
     const tabs = ["pmartabql", "pmartabqc", "pmartabqr", "pindtabql", "pindtabqc", "pindtabqr"];
     const result = openRtf(bytes(String.raw`{\rtf1 A${tabs.map((tab) => `\\${tab} B`).join("")}}`));

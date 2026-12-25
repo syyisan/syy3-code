@@ -676,8 +676,8 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
     fontFile: false,
     listText: false,
     decoder: new TextDecoder("windows-1252") as RtfDecoder,
-    // Where the html of an open EQ field's code starts.
-    equationStart: undefined as number | undefined,
+    // The html before an open EQ field, whose code is collected in html on its own.
+    beforeEquation: undefined as string | undefined,
   };
   // A font's \cpg, else its \fcharset, encodes the bytes written in that font. A \cpg inside
   // \fontfile encodes the font's file name instead.
@@ -696,8 +696,18 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
   let html = "";
   const pages: { title: undefined; html: string }[] = [];
   let completedLength = 0;
+  // The length of html when it last ended in <br>, or -1. Reading the end of html instead would copy
+  // the whole page for every break.
+  let breakEnd = -1;
+  const addBreak = () => {
+    html += "<br>";
+    breakEnd = html.length;
+  };
   // A table cell's lines share its column, so the row stays on one line.
-  const lineBreak = () => (state.paragraph.inTable ? " " : "<br>");
+  const breakLine = () => {
+    if (state.paragraph.inTable) html += " ";
+    else addBreak();
+  };
   // \pard and \intbl can follow the text they format, so the text before each \line or encoded
   // line break waits here until its paragraph ends.
   const heldLines: { html: string; end: string; paragraph: RtfParagraph }[] = [];
@@ -706,6 +716,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
     // Count each break as a space until its paragraph ends.
     completedLength += html.length + 1;
     html = "";
+    breakEnd = -1;
   };
   const checkLength = () => {
     if (completedLength + html.length + run.length > 8 * 1024 * 1024)
@@ -714,11 +725,15 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
   const resolveLines = () => {
     if (heldLines.length <= state.lineStart) return;
     let resolved = "";
+    let end = "";
     for (let i = state.lineStart; i < heldLines.length; i++) {
       const line = heldLines[i]!;
-      resolved += line.html + (isRtfTableParagraph(line.paragraph) ? " " : line.end);
+      end = isRtfTableParagraph(line.paragraph) ? " " : line.end;
+      resolved += line.html + end;
       completedLength -= line.html.length + 1;
     }
+    if (html ? html.length === breakEnd : end === "<br>") breakEnd = resolved.length + html.length;
+    else breakEnd = -1;
     html = resolved + html;
     heldLines.length = state.lineStart;
     checkLength();
@@ -737,6 +752,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
     pages.push({ title: undefined, html: `<p data-rtf-whitespace>${html}</p>` });
     completedLength += html.length;
     html = "";
+    breakEnd = -1;
     nestedRow = undefined;
   };
   let run = "";
@@ -841,11 +857,11 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
       if (!parent) throw new PreviewError({ code: "rtf-damaged" });
       if (state.paragraph.textBox) resolveLines();
       closeRtfParagraph(state.paragraph, parent.paragraph);
-      const { equationStart } = state;
+      const { beforeEquation } = state;
       state = parent;
-      if (equationStart !== undefined && state.equationStart === undefined) {
-        const ruby = RTF_RUBY.exec(html.slice(equationStart).replaceAll(/<[^>]*>/g, ""));
-        html = html.slice(0, equationStart);
+      if (beforeEquation !== undefined && state.beforeEquation === undefined) {
+        const ruby = RTF_RUBY.exec(html.replaceAll(/<[^>]*>/g, ""));
+        html = beforeEquation;
         if (ruby) run = `<ruby>${ruby[2]}<rt>${ruby[1]}</rt></ruby>`;
       }
     } else if (char === "\\") {
@@ -880,7 +896,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
         else if (next === "\n" || next === "\r") {
           if (fallback > 0) fallback--;
           else if (!hidden()) {
-            html += lineBreak();
+            breakLine();
             resolveLines();
           }
         }
@@ -944,7 +960,8 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
           const glyph = rtfSymbolField(source, i);
           if (glyph) emit(glyph, false);
           else if (RTF_EMPTY_EQ_FIELD.test(source.slice(i, i + 4096))) {
-            state.equationStart = html.length;
+            state.beforeEquation = html;
+            html = "";
             state.skip = false;
           }
         }
@@ -1041,7 +1058,7 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
           flush();
           if (code === 0x2028) holdLine();
           else {
-            html += lineBreak();
+            breakLine();
             resolveLines();
           }
         }
@@ -1049,22 +1066,23 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
       } else if (!hidden() && word === "page") finishPage();
       else if (word === "cell" || word === "nestcell") emit("\t", state.skip);
       else if (word === "nestrow" && (!state.skip || state.nestedTableProperties)) {
-        html += "<br>";
+        addBreak();
         nestedRow = { html, tabs: 0 };
       } else if (!state.skip && word === "row") {
         // A cell holding only a nested table ends after the nested row's break; skip its empty line.
-        if (nestedRow && html.length === nestedRow.html.length + nestedRow.tabs)
+        if (nestedRow && html.length === nestedRow.html.length + nestedRow.tabs) {
           html = nestedRow.html;
-        else html += "<br>";
+          breakEnd = html.length;
+        } else addBreak();
         nestedRow = undefined;
       } else if (!hidden() && word === "line") holdLine();
       else if (!hidden() && word === "par") {
-        html += lineBreak();
+        breakLine();
         resolveLines();
       }
       // Writers usually end the paragraph before these breaks; a second break would add a blank line.
       else if (!hidden() && (word === "sect" || word === "column")) {
-        if (html && !html.endsWith("<br>")) html += "<br>";
+        if (html && html.length !== breakEnd) addBreak();
       } else {
         const character = RTF_CHARACTERS.get(word!);
         if (character) emit(character);
