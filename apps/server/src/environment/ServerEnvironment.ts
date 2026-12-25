@@ -239,6 +239,7 @@ export const make = Effect.gen(function* () {
       issues: true,
       linkedThreadRefreshes: true,
       issueLinkedThreads: true,
+      reviewFileGroups: true,
       issueTrackerAccounts: true,
       sideChats: true,
       promoteSideChat: true,

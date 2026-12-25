@@ -12,6 +12,10 @@ const state = vi.hoisted(() => ({
   patches: new Map<string, PatchAtom>(),
   cached: new Map<string, ReviewDiffPreviewSource>(),
   lookups: 0,
+  readsGroups: false,
+}));
+vi.mock("~/state/entities", () => ({
+  useEnvironmentSupportsReviewFileGroups: () => state.readsGroups,
 }));
 vi.mock("~/state/review", () => ({
   reviewEnvironment: {
@@ -54,11 +58,15 @@ function Probe({
   source,
   restore,
   theme = "dark",
+  startsFolded = true,
+  unfolded,
   onFiles,
 }: {
   source: ReviewDiffPreviewSource;
   restore?: boolean;
   theme?: "light" | "dark";
+  startsFolded?: boolean;
+  unfolded?: ReadonlySet<string>;
   onFiles?: (files: ReadonlyArray<{ readonly hunks: ReadonlyArray<unknown> }>) => void;
 }) {
   const files = useReviewFilePatches({
@@ -70,6 +78,7 @@ function Probe({
     theme,
     previewInput: { cwd: "/project", metadataOnly: true },
     preview: null,
+    startsFolded,
   });
   if (restore) {
     // Like a post-render scroll restore whose position is beyond the patches loaded so far.
@@ -88,6 +97,7 @@ function Probe({
     <>
       <button onClick={() => files.requestFile("f.txt")}>Open f</button>
       <button onClick={() => files.loadNextFiles()}>Load next</button>
+      <button onClick={() => files.requestFile("20.txt", unfolded)}>Reach 20</button>
       <output>Pending files: {files.remainingFileCount}</output>
       {files.renderableFiles.map((file) => (
         <div key={`${file.name}:${file.type}`}>
@@ -248,3 +258,48 @@ it("loads a long diff batch by batch with one patch lookup and one placeholder p
   expect(state.lookups, "diffFilePatch lookups").toBe(paths.length);
   expect(placeholders.size, "pending placeholder objects").toBe(paths.length);
 });
+
+const numberedPaths = Array.from({ length: 40 }, (_, index) => `${index}.txt`);
+const requestedPaths = () =>
+  [...state.patches.keys()].map((key) => (JSON.parse(key) as [string, string])[1]);
+
+it.each([
+  { server: "that reads groups", readsGroups: true, folded: 32, scrolled: 36, reached: 19 },
+  { server: "without groups", readsGroups: false, folded: 4, scrolled: 8, reached: 5 },
+])(
+  "asks a server $server for as many files as one read takes",
+  async ({ readsGroups, folded, scrolled, reached }) => {
+    state.readsGroups = readsGroups;
+    using _groups = { [Symbol.dispose]: () => (state.readsGroups = false) };
+    const requestedAfter = async (
+      props: Omit<Parameters<typeof Probe>[0], "source">,
+      paths: string[],
+      click?: string,
+    ) => {
+      state.patches.clear();
+      const registry = AtomRegistry.make();
+      using _registry = { [Symbol.dispose]: () => registry.dispose() };
+      for (const path of paths.slice(0, 4)) state.cached.set(path, source([path], path));
+      using _cached = { [Symbol.dispose]: () => state.cached.clear() };
+      await using screen = await render(
+        <RegistryContext.Provider value={registry}>
+          <Probe source={source(paths, "tracked")} {...props} />
+        </RegistryContext.Provider>,
+      );
+      if (click) await userEvent.click(screen.getByRole("button", { name: click }));
+      return requestedPaths();
+    };
+    // A folded list that fits one read loads at once; a longer or unfolded one starts small.
+    expect(await requestedAfter({}, numberedPaths.slice(0, 32))).toHaveLength(folded);
+    expect(await requestedAfter({}, numberedPaths)).toHaveLength(4);
+    expect(await requestedAfter({ startsFolded: false }, numberedPaths.slice(0, 32))).toHaveLength(
+      4,
+    );
+    expect(await requestedAfter({}, numberedPaths, "Load next")).toHaveLength(scrolled);
+    // A reader ahead of the loads gets the unfolded files below in the same read.
+    const unfolded = new Set(numberedPaths.slice(20, 40).filter((path) => path !== "25.txt"));
+    const loaded = await requestedAfter({ unfolded }, numberedPaths, "Reach 20");
+    expect(loaded).not.toContain("25.txt");
+    expect(loaded.length).toBe(readsGroups ? 4 + reached : reached);
+  },
+);
