@@ -128,6 +128,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#343 の区切り 1: ワークフローの一覧と定義の編集を直す](upstream-ledger/syy3-343-1.md)
 - [#343 の区切り 2: ワークフローの実行の状態と、ステップの概要を直す](upstream-ledger/syy3-343-2.md)
 - [#343 の区切り 3: 予約タスクの設定を保存して実行先を選べるようにする](upstream-ledger/syy3-343-3.md)
+- [#342 ほか、取り込み issue の棚卸し（その 2）で見つけた小さい残り](upstream-ledger/syy3-audit-small-2.md)
 - [#344 ワークフローの一覧のプレビューと質問待ちを軽く読む](upstream-ledger/syy3-344.md)
 - [#345 の区切り 1: 音声の辞書・モデルの取得・ストリーミングの結果を直す](upstream-ledger/syy3-345-1.md)
 - [#345 の区切り 2: 録音・マイク・下書きへの挿入を直す](upstream-ledger/syy3-345-2.md)
