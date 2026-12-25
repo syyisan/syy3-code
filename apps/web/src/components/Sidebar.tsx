@@ -1597,6 +1597,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     settledThreads,
     loadedThreads: threads,
   });
+  // A row that leaves the list takes its editor with it without a blur, so end the rename here. Kept
+  // open, the editor would later return, take focus and save its text over a newer title.
+  if (
+    renamingThreadKey !== null &&
+    (isSearchingThreads || !orderedThreadKeys.includes(renamingThreadKey))
+  )
+    setRenamingThreadRef(null);
   // Unpin group also covers pinned members the outline hides (other projects, snoozed, settled),
   // since any of them would bring the group back to Pinned.
   const pinnedThreadsByGroup = threadGroups(
@@ -1732,6 +1739,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const threadByKeyRef = useRef(threadByKey);
   const settledThreadKeysRef = useRef(settledThreadKeys);
   const snoozedThreadKeysRef = useRef(snoozedThreadKeys);
+
+  // A selected thread keeps its place in the selection while a collapsed group, shelf or folder
+  // hides its row, but an action takes only the rows the user sees selected.
+  const shownSelectedThreadKeys = () => {
+    const shown = new Set(orderedThreadKeysRef.current);
+    return [...useThreadSelectionStore.getState().selectedThreadKeys].filter((key) =>
+      shown.has(key),
+    );
+  };
 
   const { draftIds, routeDraftComposer } = useSidebarDrafts(
     scopedProjectKeys,
@@ -2144,8 +2160,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const contextDragThreads = (): ReadonlyArray<ScopedThreadRef> => {
     const key = contextDragKeyRef.current;
     if (key === null) return [];
-    const selected = useThreadSelectionStore.getState().selectedThreadKeys;
-    const keys = selected.has(key) ? [...selected] : [key];
+    // Search results are not selectable rows, so a dragged one goes alone.
+    const selected = isSearchingThreads ? [] : shownSelectedThreadKeys();
+    const keys = selected.includes(key) ? selected : [key];
     return keys.flatMap((candidate) => {
       const ref = parseScopedThreadKey(candidate);
       return ref ? [ref] : [];
@@ -2828,10 +2845,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     async (position: { x: number; y: number }, source: ContextMenuSource) => {
       const api = readLocalApi();
       if (!api) return;
-      const selectedThreadKeys = [...useThreadSelectionStore.getState().selectedThreadKeys];
-      const threadKeys = selectedThreadKeys.filter((threadKey) =>
-        threadByKeyRef.current.has(threadKey),
-      );
+      const threadKeys = shownSelectedThreadKeys();
       if (threadKeys.length === 0) return;
       const count = threadKeys.length;
       const selectionNow = new Date();
@@ -3082,10 +3096,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
       }
       removeFromSelection(
-        getThreadKeysToDeselectAfterDelete(selectedThreadKeys, deletedThreadKeys, (threadKey) => {
-          const threadRef = parseScopedThreadKey(threadKey);
-          return threadRef !== null && readThreadShell(threadRef) !== null;
-        }),
+        getThreadKeysToDeselectAfterDelete(
+          [...useThreadSelectionStore.getState().selectedThreadKeys],
+          deletedThreadKeys,
+          (threadKey) => {
+            const threadRef = parseScopedThreadKey(threadKey);
+            return threadRef !== null && readThreadShell(threadRef) !== null;
+          },
+        ),
       );
     },
   );
