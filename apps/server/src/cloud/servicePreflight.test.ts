@@ -352,7 +352,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
 
       // The fork numbers this migration differently from upstream.
       expect(new Map(migrationManifest).get(LATEST_DEADLINE_BREAKING_MIGRATION_ID)).toBe(
-        "ThreadMessageCjkSearch",
+        "TimelineHistoryReadIndexes",
       );
       // The migrations after it fit the deadline on a large database.
       const largeTrial = (latest: number) => {
