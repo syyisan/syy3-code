@@ -3049,25 +3049,32 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     replacedValue: string,
     savedValue: string,
     draftKey: string,
+    applyTo: (rewrittenValue: string) => string | null,
   ) => {
+    // The prompt may already hold another edit, such as a finished image's reference. Keep both.
+    const withComment = (stored: string) =>
+      stored === replacedValue ? savedValue : applyTo(stored);
     // The editor's layout effect runs before this component's, so the refs still hold what is being left.
     const previousQuestion = committedQuestionVoiceDraftRef.current;
     if (previousQuestion && previousQuestion.draftKey === draftKey) {
-      if (previousQuestion.draft.readStoredText() !== replacedValue) return;
-      previousQuestion.draft.commitStoredText(savedValue);
+      const stored = previousQuestion.draft.readStoredText();
+      const next = stored === null ? null : withComment(stored);
+      if (next !== null) previousQuestion.draft.commitStoredText(next);
       return;
     }
     if (draftKey !== composerDraftTargetKey) {
       const previousTarget = committedComposerDraftTargetRef.current;
       if (composerTargetKey(previousTarget) !== draftKey) return;
       const live = resolveLiveComposerDraftTarget(previousTarget);
-      if (live === null || readComposerDraftPrompt(live) !== replacedValue) return;
-      setComposerDraftPrompt(live, savedValue);
+      const stored = live === null ? null : readComposerDraftPrompt(live);
+      const next = stored === null ? null : withComment(stored);
+      if (live !== null && next !== null) setComposerDraftPrompt(live, next);
       return;
     }
-    if (replacedValue !== prompt) return;
-    if (promptRef.current === replacedValue) promptRef.current = savedValue;
-    setPrompt(savedValue);
+    const next = withComment(prompt);
+    if (next === null || next === prompt) return;
+    if (promptRef.current === prompt) promptRef.current = next;
+    setPrompt(next);
   };
   const saveCitationDraftToPromptStable = useStableCallback(saveCitationDraftToPrompt);
   const compactThreadContext = () => {

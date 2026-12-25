@@ -251,7 +251,13 @@ export interface ComposerPromptEditorProps {
   onPageScrollRelease?: () => void;
   onCitationSubmitAndSend?: () => boolean;
   /** Saves unsaved citation text into draftKey's replacedValue when a rewrite or draft switch replaces the document. */
-  onCitationDraftSave?: (replacedValue: string, savedValue: string, draftKey: string) => void;
+  onCitationDraftSave?: (
+    replacedValue: string,
+    savedValue: string,
+    draftKey: string,
+    /** Applies the comment to a prompt that was already rewritten; null once its citation is gone. */
+    applyTo: (rewrittenValue: string) => string | null,
+  ) => void;
   /** Stored draft accessors so citation-comment dictation survives switching threads. */
   citationVoiceDraft?: ComposerCitationVoiceDraft | undefined;
   onPaste: (
@@ -2061,6 +2067,7 @@ function ComposerPromptEditorTiptapInner(
         savedComment: citation.comment,
       });
       if (dismissal.kind !== "commit") return current.state;
+      const occurrence = resolveAssistantCitationOccurrence(current.state.doc, draft.key);
       const next = withAssistantCitationComment(citation, dismissal.comment);
       const tr = current.state.tr
         .setNodeMarkup(pos, undefined, {
@@ -2071,7 +2078,11 @@ function ComposerPromptEditorTiptapInner(
         .setMeta("addToHistory", false);
       const nextState = applyMode === "state" ? current.state.apply(tr) : current.state;
       if (applyMode === "view") current.view.dispatch(tr);
-      onCitationDraftSave(replaced, serializeEditorDoc(tr.doc).value, key);
+      onCitationDraftSave(replaced, serializeEditorDoc(tr.doc).value, key, (rewritten) =>
+        occurrence
+          ? writeStoredAssistantCitationComment(rewritten, occurrence, dismissal.comment)
+          : null,
+      );
       return applyMode === "view" ? current.state : nextState;
     },
   );
