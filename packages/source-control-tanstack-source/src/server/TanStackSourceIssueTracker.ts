@@ -6,6 +6,7 @@ import {
   type IssueState,
 } from "@t3tools/contracts";
 import {
+  finishCreatedIssue,
   IssueTrackerError,
   type IssueScopeTarget,
   type IssueTrackerApi,
@@ -353,19 +354,19 @@ export const make = Effect.gen(function* () {
       );
       const key = String(created.number);
       // Source takes labels and assignees on their own routes.
-      if (input.labels.length > 0)
-        yield* send("create", input, {
-          method: "PUT",
-          path: `${path}/issues/${key}/labels`,
-          body: { labels: input.labels },
-        });
-      if (input.assignees.length > 0)
-        yield* send("create", input, {
-          method: "PUT",
-          path: `${path}/issues/${key}/assignees`,
-          body: { assignees: input.assignees },
-        });
-      return { key, displayKey: `#${key}`, url: issueUrl(input.host, input.scope, key) };
+      return yield* finishCreatedIssue(
+        { key, displayKey: `#${key}`, url: issueUrl(input.host, input.scope, key) },
+        (["labels", "assignees"] as const)
+          .filter((field) => input[field].length > 0)
+          .map((field) => ({
+            field,
+            write: send("create", input, {
+              method: "PUT",
+              path: `${path}/issues/${key}/${field}`,
+              body: { [field]: input[field] },
+            }),
+          })),
+      );
     }),
 
     comment: Effect.fn("TanStackSourceIssueTracker.comment")(function* (input) {

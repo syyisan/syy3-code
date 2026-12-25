@@ -331,6 +331,7 @@ describe("issue toolkit handlers", () => {
               key: `${scope}-1`,
               url: `https://linear.app/acme/issue/${scope}-1`,
               displayKey: `${scope}-1`,
+              ...(scope === "ENG" ? { warning: "The labels could not be set." } : {}),
             }),
           ),
       };
@@ -360,6 +361,7 @@ describe("issue toolkit handlers", () => {
       expect(yield* harness.call("create_issue", { title: "Label typo" })).toMatchObject({
         scope: "ENG",
         key: "ENG-1",
+        warning: "The labels could not be set.",
       });
       const unbound = yield* harness
         .call("create_issue", { title: "Flaky test", scope: "QA" })

@@ -6,14 +6,29 @@ import * as TanStackSourceIssueTracker from "./TanStackSourceIssueTracker.ts";
 
 const target = { cwd: "/repo", host: "source.tanstack.com", scope: "TanStack/ai" };
 
-function withApi(routes: Readonly<Record<string, unknown>>) {
+function withApi(
+  routes: Readonly<Record<string, unknown>>,
+  refusedWrites: ReadonlyArray<string> = [],
+) {
   const paths: Array<string> = [];
   const writes: Array<readonly [string, string, unknown]> = [];
-  const request = (input: TanStackSourceApi.TanStackSourceApiRequest) => {
+  const request = (
+    input: TanStackSourceApi.TanStackSourceApiRequest,
+  ): Effect.Effect<string, TanStackSourceApi.TanStackSourceApiError> => {
     paths.push(input.path);
     if (input.method !== undefined && input.method !== "GET") {
       writes.push([input.method, input.path, input.body]);
-      return Effect.succeed("{}");
+      if (refusedWrites.some((path) => input.path.endsWith(path)))
+        return Effect.fail(
+          new TanStackSourceApi.TanStackSourceApiError({
+            host: input.host,
+            operation: input.operation,
+            status: 422,
+            reason: "failed",
+            detail: "That is not allowed.",
+          }),
+        );
+      return Effect.succeed('{"number":7}');
     }
     const body = routes[input.path];
     return body === undefined
@@ -195,6 +210,34 @@ describe("TanStackSourceIssueTracker", () => {
         ["PUT", "/repos/TanStack/ai/issues/7/assignees", { assignees: [] }],
         ["PATCH", "/repos/TanStack/ai/issues/7", { state: "closed" }],
       ]);
+    });
+  });
+
+  it.effect("names a created issue even when its labels are refused", () => {
+    const { tracker, writes } = withApi({}, ["/labels"]);
+    return Effect.gen(function* () {
+      const issues = yield* tracker;
+      const created = yield* issues.create!({
+        ...target,
+        title: "Title",
+        body: "",
+        labels: ["bug"],
+        assignees: ["bob"],
+      });
+      assert.deepStrictEqual(created, {
+        key: "7",
+        displayKey: "#7",
+        url: "https://source.tanstack.com/@TanStack/ai/issues/7",
+        warning: "#7 was created, but these could not be set: its labels (That is not allowed.)",
+      });
+      assert.deepStrictEqual(
+        writes.map(([, path]) => path),
+        [
+          "/repos/TanStack/ai/issues",
+          "/repos/TanStack/ai/issues/7/labels",
+          "/repos/TanStack/ai/issues/7/assignees",
+        ],
+      );
     });
   });
 

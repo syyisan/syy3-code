@@ -204,6 +204,7 @@ export type ReadIssueResult = typeof ReadIssueResult.Type;
 export const CreateIssueResult = Schema.Struct({
   ...IssueIdentity,
   displayKey: Schema.String,
+  warning: Schema.optional(Schema.String),
 });
 export type CreateIssueResult = typeof CreateIssueResult.Type;
 

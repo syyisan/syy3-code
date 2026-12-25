@@ -17,6 +17,7 @@ import {
   type StandaloneIssueTrackerDescriptor,
 } from "@t3tools/contracts";
 import {
+  finishCreatedIssue,
   IssueTrackerError,
   type IssueInvolvementFilter,
   type StandaloneIssueTrackerApi,
@@ -546,18 +547,32 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, VikunjaApi.Vi
           title: input.title,
           description: input.body,
         });
-        if (labelIds.length > 0) {
-          yield* vikunja.setTaskLabels(created.id, labelIds);
-        }
-        if (assigneeIds.length > 0) {
-          yield* vikunja.setTaskAssignees(created.id, assigneeIds);
-        }
         const identifier = created.identifier?.trim();
-        return {
-          key: String(created.id),
-          displayKey: identifier && identifier.length > 0 ? identifier : `#${created.id}`,
-          url: vikunjaTaskUrl(baseUrl, created.id),
-        };
+        return yield* finishCreatedIssue(
+          {
+            key: String(created.id),
+            displayKey: identifier && identifier.length > 0 ? identifier : `#${created.id}`,
+            url: vikunjaTaskUrl(baseUrl, created.id),
+          },
+          [
+            ...(labelIds.length > 0
+              ? [
+                  {
+                    field: "labels" as const,
+                    write: vikunja.setTaskLabels(created.id, labelIds),
+                  },
+                ]
+              : []),
+            ...(assigneeIds.length > 0
+              ? [
+                  {
+                    field: "assignees" as const,
+                    write: vikunja.setTaskAssignees(created.id, assigneeIds),
+                  },
+                ]
+              : []),
+          ],
+        );
       }),
 
       comment: Effect.fn("VikunjaIssueTracker.comment")(function* (input) {

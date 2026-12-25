@@ -255,6 +255,7 @@ const make = Effect.gen(function* () {
           key: created.key,
           url: created.url,
           displayKey: created.displayKey,
+          ...(created.warning === undefined ? {} : { warning: created.warning }),
         };
       }),
     ),

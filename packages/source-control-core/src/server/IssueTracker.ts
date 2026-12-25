@@ -3,7 +3,7 @@
  * declares what it cannot do in `capabilities`; the service refuses a call outside them.
  */
 import * as Schema from "effect/Schema";
-import type * as Effect from "effect/Effect";
+import * as Effect from "effect/Effect";
 import type {
   IssueState,
   IssueCandidates,
@@ -102,6 +102,35 @@ export interface TrackerIssueDetail extends TrackerIssueSummary {
 export type IssueInvolvementFilter =
   | { readonly involvement: "all" }
   | { readonly involvement: Exclude<IssueInvolvement, "all">; readonly viewer: string };
+
+/**
+ * For a tracker that sets labels and assignees on their own routes after filing the issue. The
+ * issue exists by then, so what fails is named beside it: an error would have it filed twice.
+ */
+export const finishCreatedIssue = Effect.fn("IssueTracker.finishCreatedIssue")(function* (
+  issue: IssueCreateResult,
+  writes: ReadonlyArray<{
+    readonly field: "labels" | "assignees";
+    readonly write: Effect.Effect<unknown, IssueTrackerError>;
+  }>,
+): Effect.fn.Return<IssueCreateResult> {
+  const failures: Array<string> = [];
+  for (const { field, write } of writes) {
+    yield* write.pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("A filed issue could not be completed", { field, cause: error }).pipe(
+          Effect.andThen(Effect.sync(() => failures.push(`its ${field} (${error.detail})`))),
+        ),
+      ),
+    );
+  }
+  return failures.length === 0
+    ? issue
+    : {
+        ...issue,
+        warning: `${issue.displayKey} was created, but these could not be set: ${failures.join(", ")}`,
+      };
+});
 
 export interface IssueTrackerApi {
   readonly kind: IssueTrackerKind;
