@@ -27,7 +27,6 @@ import {
   escape,
   find,
   imageFits,
-  previewImageSize,
   parseXml,
   repeat,
   text,
@@ -104,7 +103,7 @@ function base64ImageFits(base64: string) {
     prefix.length < base64.length &&
     header[0] === 0xff &&
     header[1] === 0xd8 &&
-    previewImageSize(base64Bytes(base64)) !== null
+    imageFits(base64Bytes(base64))
   );
 }
 function htmlImagesFit(html: string) {

@@ -10,6 +10,8 @@ import { ProjectReadFileError } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { isBrowserPreviewFile } from "~/browser/openFileInPreview";
+import { isPdfPreviewFile } from "./BrowserDocumentFrame";
 import { buildFileReviewComment } from "~/reviewCommentContext";
 import {
   promptFileCommentEntries,
@@ -156,6 +158,16 @@ describe("isMarkdownPreviewFile", () => {
     expect(isMarkdownPreviewFile("docs/guide.MARKDOWN")).toBe(true);
     expect(isMarkdownPreviewFile("docs/guide.mdown")).toBe(true);
     expect(isMarkdownPreviewFile("docs/guide.mkd")).toBe(true);
+  });
+});
+
+describe("browser document file detection", () => {
+  it("treats hash and question marks in workspace paths as filename characters", () => {
+    expect(isPdfPreviewFile("spec.pdf#notes.txt")).toBe(false);
+    expect(isPdfPreviewFile("Q#4/report.pdf")).toBe(true);
+    expect(isPdfPreviewFile("why?.pdf")).toBe(true);
+    expect(isBrowserPreviewFile("page.html#notes.txt")).toBe(false);
+    expect(isBrowserPreviewFile("Q#4/index.html")).toBe(true);
   });
 });
 
@@ -1319,6 +1331,39 @@ Third}`;
         bytes(JSON.stringify({ nbformat: 4, cells: Array.from({ length: 501 }, () => ({})) })),
       ),
     ).toThrow(expect.objectContaining({ code: "notebook-unsupported" }));
+  });
+
+  it("renders ODT and ODP JPEGs with metadata larger than 256 KiB", async () => {
+    const metadata = Buffer.alloc(65_537);
+    metadata.set([0xff, 0xe2, 0xff, 0xff]);
+    const jpeg = Buffer.concat([
+      Buffer.from([0xff, 0xd8]),
+      ...Array.from({ length: 5 }, () => metadata),
+      Buffer.from([0xff, 0xc0, 0, 11, 8, 0, 35, 0, 33]),
+    ]);
+    for (const [kind, body] of [
+      [
+        "odt",
+        '<office:text><text:p><draw:frame><draw:image l:href="photo.jpg"/><s:title>Photo</s:title></draw:frame></text:p></office:text>',
+      ],
+      [
+        "odp",
+        '<office:presentation><draw:page><draw:frame><draw:image l:href="photo.jpg"/><s:title>Photo</s:title></draw:frame></draw:page></office:presentation>',
+      ],
+    ] as const) {
+      const archive = new JSZip()
+        .file(
+          "content.xml",
+          '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:l="http://www.w3.org/1999/xlink" xmlns:s="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0">' +
+            `<office:body>${body}</office:body></office:document-content>`,
+        )
+        .file("photo.jpg", jpeg);
+      const result = await openDocument(archive, kind);
+      if (result.type !== "document") throw new Error("Expected document");
+      expect(result.pages[0]!.html).toMatch(
+        /<img src="data:image\/jpeg;base64,[^"]+" alt="Photo">/,
+      );
+    }
   });
 
   it("shows notebook JPEGs whose size follows more than 256 KiB of metadata", () => {

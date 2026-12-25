@@ -96,8 +96,25 @@ describe("buildCollapsedProposedPlanPreviewMarkdown", () => {
 
 describe("buildProposedPlanMarkdownFilename", () => {
   it.each([
+    ["# Café Résumé Plan\n", "cafe-resume-plan.md"],
+    ["# 修复登录问题\n", "修复登录问题.md"],
+    ["# ログイン画面の修正\n", "ログイン画面の修正.md"],
+    ["# Исправить вход\n", "исправить-вход.md"],
+    ["# Σχέδιο για τον Κόσμος\n", "σχέδιο-για-τον-κόσμος.md"],
+  ])("keeps the readable title of %j", (markdown, filename) => {
+    expect(buildProposedPlanMarkdownFilename(markdown)).toBe(filename);
+  });
+
+  it("caps long titles by UTF-8 bytes without splitting a character", () => {
+    expect(buildProposedPlanMarkdownFilename(`# ${"a".repeat(237)}𠮷b\n`)).toBe(
+      `${"a".repeat(237)}.md`,
+    );
+  });
+
+  it.each([
     ["# CON\n", "con-plan.md"],
     ["# LPT1\n", "lpt1-plan.md"],
+    ["# COM³\n", "com³-plan.md"],
     ["# Console\n", "console.md"],
   ])("avoids Windows device names for %j", (markdown, filename) => {
     expect(buildProposedPlanMarkdownFilename(markdown)).toBe(filename);

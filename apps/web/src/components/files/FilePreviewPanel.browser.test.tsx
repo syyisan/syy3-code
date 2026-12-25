@@ -27,16 +27,21 @@ import {
 
 const state = vi.hoisted(() => ({
   file: null as ProjectReadFileResult | null,
+  fileRefresh: vi.fn(),
   optimistic: null as ProjectReadFileResult | null,
   unsaved: { replaces: [] as ReadonlyArray<string> | null, changedOnDisk: false },
   optimisticListeners: new Set<() => void>(),
   readError: null as import("@t3tools/contracts").ProjectReadFileError | null,
   writeFile: vi.fn(),
   assetUrl: { _tag: "Loading" } as import("~/assets/assetUrls").AssetUrlState,
+  assetUrlForRevision: null as
+    | ((revision: string | null) => import("~/assets/assetUrls").AssetUrlState)
+    | null,
   assetResources: [] as Array<import("@t3tools/contracts").AssetResource>,
   assetRevisions: [] as Array<string | null>,
   mintUrl: vi.fn<() => Promise<string | null>>(),
   browserAssetMints: 0,
+  crumbWidths: null as { folder: number; file: number } | null,
   openedBrowserUrls: [] as string[],
   diffWorkersReady: true,
 }));
@@ -93,7 +98,7 @@ vi.mock(import("~/assets/assetUrls"), async (original) => ({
       state.assetResources.push(resource);
       state.assetRevisions.push(revision ?? null);
     }
-    return state.assetUrl;
+    return state.assetUrlForRevision?.(revision ?? null) ?? state.assetUrl;
   },
 }));
 vi.mock(import("~/browser/previewRuntime"), async (original) => ({
@@ -150,7 +155,23 @@ vi.mock(import("~/browser/openFileInPreview"), async (original) => {
 vi.mock(import("./OfficeFilePreview"), () => ({
   OfficeFilePreview: ({ src }: { src: string }) => <div data-testid="office-preview">{src}</div>,
 }));
-vi.mock(import("./FileBreadcrumbs"), () => ({ FileBreadcrumbs: () => <></> }));
+vi.mock(import("./FileBreadcrumbs"), () => ({
+  FileBreadcrumbs: ({ relativePath }) =>
+    state.crumbWidths === null ? (
+      <></>
+    ) : (
+      <>
+        <span data-file-crumb style={{ width: state.crumbWidths.folder, flexShrink: 0 }} />
+        <span
+          data-file-crumb
+          data-current-file-crumb
+          style={{ width: state.crumbWidths.file, flexShrink: 0 }}
+        >
+          {relativePath}
+        </span>
+      </>
+    ),
+}));
 vi.mock(import("./FileBrowserPanel"), () => ({
   default: ({ onRefreshSelectedFile }) => (
     <div role="tree">
@@ -190,7 +211,7 @@ vi.mock(import("./projectFilesQueryState"), async (original) => ({
       isFile: true,
       changedOnDisk: state.unsaved.changedOnDisk,
       isOverwriting: state.unsaved.replaces === null,
-      refresh: vi.fn(),
+      refresh: state.fileRefresh,
     };
   },
   getOptimisticProjectFileQueryData: () => state.optimistic,
@@ -231,6 +252,8 @@ import { initializeI18n } from "~/i18n/initializeI18n";
 import { startI18n, whenLocaleReady } from "~/i18n/runtime";
 import { ensureLocalApi } from "~/localApi";
 import FilePreviewPanel from "./FilePreviewPanel";
+import BinaryViewer from "./BinaryViewer";
+import Presentation from "./office/Presentation";
 import OpenXmlOfficeViewer from "./OpenXmlOfficeViewer";
 import type { WordPageSize, WordSpan } from "./office/word-protocol";
 import { ChunkedMarkdown } from "./ChunkedMarkdown";
@@ -245,6 +268,8 @@ function setup() {
   localStorage.setItem(keys[0]!, "false");
   localStorage.setItem(keys[1]!, "true");
   state.file = null;
+  state.fileRefresh.mockReset();
+  state.assetUrlForRevision = null;
   state.readError = null;
   state.optimistic = null;
   state.unsaved = { replaces: [], changedOnDisk: false };
@@ -253,6 +278,7 @@ function setup() {
   state.assetResources = [];
   state.assetRevisions = [];
   state.openedBrowserUrls = [];
+  state.crumbWidths = null;
   state.diffWorkersReady = true;
   let mints = 0;
   state.mintUrl.mockReset().mockImplementation(async () => `/assets/report.docx?mint=${++mints}`);
@@ -1381,6 +1407,48 @@ describe("rendered Markdown image refresh", () => {
   });
 });
 
+describe("workspace preview refresh", () => {
+  it.each([
+    { relativePath: "page.html", withFileRevision: true },
+    { relativePath: "page.html", withFileRevision: false },
+    { relativePath: "report.pdf", withFileRevision: true },
+    { relativePath: "clip.mp4", withFileRevision: true },
+    { relativePath: "speech.mp3", withFileRevision: true },
+  ])(
+    "reloads an open $relativePath on refresh (file revision: $withFileRevision)",
+    async ({ relativePath, withFileRevision }) => {
+      using _settings = setup();
+      localStorage.setItem("t3code.fileExplorerOpen", "true");
+      const isHtml = relativePath.endsWith(".html");
+      if (isHtml) {
+        state.file = { relativePath, contents: "<h1>v1</h1>", byteLength: 11, truncated: false };
+      }
+      state.assetUrlForRevision = (revision) => {
+        const version = revision === "mutation-1" ? "v1" : "v2";
+        return {
+          _tag: "Success",
+          url: `data:text/html,${version}`,
+          expiresAt: Number.MAX_SAFE_INTEGER,
+          ...(withFileRevision ? { fileRevision: version } : {}),
+        };
+      };
+      await using screen = await render(filePreview(relativePath, "mutation-1"));
+      await vi.waitFor(() => expect(state.assetRevisions.at(-1)).toBe("mutation-1"));
+      const frame = () => screen.container.querySelector('iframe:not([aria-hidden="true"])');
+      if (isHtml) await vi.waitFor(() => expect(frame()?.getAttribute("src")).toContain(",v1"));
+
+      await userEvent.click(screen.getByRole("button", { name: "Refresh workspace files" }));
+
+      await vi.waitFor(() => {
+        expect(state.assetRevisions.at(-1)).toEqual(expect.any(String));
+        expect(state.assetRevisions.at(-1)).not.toBe("mutation-1");
+      });
+      if (isHtml) await vi.waitFor(() => expect(frame()?.getAttribute("src")).toContain(",v2"));
+      expect(state.fileRefresh).toHaveBeenCalledTimes(isHtml ? 1 : 0);
+    },
+  );
+});
+
 describe("open file in preview browser", () => {
   it("mints a fresh asset URL on every click so the browser cannot reuse cached bytes", async () => {
     using _settings = setup();
@@ -1401,6 +1469,55 @@ describe("open file in preview browser", () => {
     expect(state.openedBrowserUrls[1], "the second click reused the first signed URL").not.toBe(
       state.openedBrowserUrls[0],
     );
+  });
+});
+
+describe("document preview header", () => {
+  it("shows a document's actions in the panel's one header row", async () => {
+    using _settings = setup();
+    await using screen = await render(documentPreview("mutation-1", "revision-1"));
+    await expect.element(screen.getByTestId("office-preview")).toBeVisible();
+    const headers = screen.container.querySelectorAll("[data-surface-subheader]");
+    expect(headers).toHaveLength(1);
+    const save = screen.getByRole("button", { name: "Save file", exact: true });
+    await expect.element(save).toBeVisible();
+    expect(headers[0]!.contains(save.element())).toBe(true);
+  });
+
+  it("keeps the actions of hidden documents out of the header", async () => {
+    using _settings = setup();
+    const kept = ["report.docx", "plan.docx"];
+    const panel = (shown: string) => {
+      documentPreview("mutation-1", "revision-1");
+      return <FilePreviewPanel {...filePreview(shown).props} keptDocumentPaths={kept} />;
+    };
+    await using screen = await render(panel("report.docx"));
+    await vi.waitFor(() =>
+      expect(screen.container.querySelectorAll('[data-testid="office-preview"]')).toHaveLength(2),
+    );
+    const saves = () => screen.container.querySelectorAll('button[aria-label="Save file"]').length;
+    await vi.waitFor(() => expect(saves()).toBe(1));
+    await screen.rerender(panel("plan.docx"));
+    await vi.waitFor(() => expect(saves()).toBe(1));
+    expect(screen.container.querySelectorAll("[data-surface-subheader]")).toHaveLength(1);
+  });
+
+  it("keeps the file name in view when Save file appears beside it", async () => {
+    using _settings = setup();
+    using _style = withAppCss();
+    state.crumbWidths = { folder: 600, file: 120 };
+    const minted = Promise.withResolvers<string | null>();
+    state.mintUrl.mockReset().mockReturnValue(minted.promise);
+    await using screen = await render(sized(documentPreview("mutation-1", "revision-1")));
+    const crumb = () => screen.container.querySelector('[data-current-file-crumb="true"]')!;
+    const hidden = () =>
+      crumb().getBoundingClientRect().right -
+      crumb().closest('[data-slot="scroll-area-viewport"]')!.getBoundingClientRect().right;
+    await vi.waitFor(() => expect(hidden()).toBeLessThanOrEqual(1));
+
+    await act(() => minted.resolve("/assets/report.docx"));
+    await expect.element(screen.getByRole("button", { name: "Save file" })).toBeVisible();
+    await vi.waitFor(() => expect(hidden()).toBeLessThanOrEqual(1));
   });
 });
 
@@ -1690,6 +1807,86 @@ describe("table preview select all", () => {
     expect(selection).toContain("London");
     expect(selection).not.toContain("Transcript text from the chat thread.");
   });
+
+  it("selects only the table, headers included, in archive and SQLite previews", async () => {
+    using _style = withAppCss();
+    const selectAll = isMacPlatform(navigator.platform)
+      ? "{Meta>}a{/Meta}"
+      : "{Control>}a{/Control}";
+    const archiveSrc = URL.createObjectURL(
+      new Blob([
+        await new JSZip().file("readme.txt", "hello").generateAsync({ type: "arraybuffer" }),
+      ]),
+    );
+    const [{ default: initSqlJs }, { default: wasmUrl }] = await Promise.all([
+      import("sql.js"),
+      import("sql.js/dist/sql-wasm.wasm?url"),
+    ]);
+    const SQL = await initSqlJs({ locateFile: () => wasmUrl });
+    const database = new SQL.Database();
+    database.run(
+      "CREATE TABLE products (name TEXT, price INTEGER); INSERT INTO products VALUES ('Widget Alpha', 29)",
+    );
+    const sqliteSrc = URL.createObjectURL(new Blob([new Uint8Array(database.export())]));
+    database.close();
+    try {
+      {
+        await using screen = await render(
+          <>
+            <p>Transcript text from the chat thread.</p>
+            {sized(<BinaryViewer src={archiveSrc} name="bundle.zip" kind="archive" />)}
+          </>,
+        );
+        await expect.element(screen.getByText("readme.txt")).toBeVisible();
+        await userEvent.click(screen.getByText("1 KB"));
+        await userEvent.keyboard(selectAll);
+        const selection = window.getSelection()?.toString() ?? "";
+        expect(selection).toContain("Name");
+        expect(selection).toContain("readme.txt");
+        expect(selection).not.toContain("Archive contents");
+        expect(document.activeElement?.getAttribute("aria-keyshortcuts")).toBe("Space Shift+Space");
+        expect(selection).not.toContain("Transcript text from the chat thread.");
+      }
+
+      {
+        await using screen = await render(
+          <>
+            <p>Transcript text from the chat thread.</p>
+            {sized(<BinaryViewer src={sqliteSrc} name="catalog.sqlite" kind="sqlite" />)}
+          </>,
+        );
+        await expect.element(screen.getByText("Widget Alpha")).toBeVisible();
+        await userEvent.click(screen.getByText("Widget Alpha"));
+        await userEvent.keyboard(selectAll);
+        const selection = window.getSelection()?.toString() ?? "";
+        expect(selection).toContain("price");
+        expect(selection).toContain("Widget Alpha");
+        expect(selection).not.toContain("Read-only.");
+        expect(selection).not.toContain("Transcript text from the chat thread.");
+
+        window.getSelection()?.removeAllRanges();
+        const scroller = screen
+          .getByRole("table", { name: "catalog.sqlite: products" })
+          .element().parentElement;
+        await act(() =>
+          screen.container.querySelector<HTMLButtonElement>('[aria-label="Next rows"]')!.focus(),
+        );
+        await userEvent.tab();
+        expect(document.activeElement).toBe(scroller);
+        // Space scrolls the focused region instead of moving focus to the composer.
+        expect(scroller?.getAttribute("aria-keyshortcuts")).toBe("Space Shift+Space");
+        await userEvent.keyboard(selectAll);
+        const tabSelection = window.getSelection()?.toString() ?? "";
+        expect(tabSelection).toContain("price");
+        expect(tabSelection).toContain("Widget Alpha");
+        expect(tabSelection).not.toContain("Read-only.");
+        expect(tabSelection).not.toContain("Transcript text from the chat thread.");
+      }
+    } finally {
+      URL.revokeObjectURL(archiveSrc);
+      URL.revokeObjectURL(sqliteSrc);
+    }
+  });
 });
 
 function stubWordDocumentWorker(pages: readonly WordPageSize[], spans: readonly WordSpan[]) {
@@ -1803,6 +2000,56 @@ describe("Word document preview select all", () => {
     expect(selection).toContain("Throughput improved after worker migration.");
     expect(selection).not.toContain("Transcript text from the chat thread.");
     expect(selection).not.toContain("Fit to width");
+  });
+});
+
+describe("PowerPoint preview select all", () => {
+  it("selects only the slides and speaker notes, excluding surrounding UI and subheader", async () => {
+    using _settings = setup();
+    using _style = withAppCss();
+    const RealWorker = globalThis.Worker;
+    class StubSlideWorker extends EventTarget {
+      postMessage(message: { id?: number; method?: string }) {
+        if (typeof message.id !== "number") return;
+        const value =
+          message.method === "open"
+            ? [{ width: 960, height: 540, hidden: false, notes: "Mention the hiring plan." }]
+            : { kind: "cancelled" };
+        queueMicrotask(() =>
+          this.dispatchEvent(
+            new MessageEvent("message", {
+              data: { id: message.id, ok: true, value, transferred: [] },
+            }),
+          ),
+        );
+      }
+      terminate() {}
+    }
+    using _worker = stubGlobal(
+      "Worker",
+      function WorkerStub(scriptURL: string | URL, options?: WorkerOptions) {
+        if (String(scriptURL).includes("presentation.worker")) return new StubSlideWorker();
+        return new RealWorker(scriptURL, options);
+      },
+    );
+    const noop = () => {};
+    await using screen = await render(
+      <>
+        <p>Transcript text from the chat thread.</p>
+        {sized(<Presentation bytes={new ArrayBuffer(8)} onDetails={noop} onError={noop} />)}
+      </>,
+    );
+    await expect.element(screen.getByText("Mention the hiring plan.")).toBeVisible();
+
+    await userEvent.click(screen.getByText("Mention the hiring plan."));
+    await userEvent.keyboard(
+      isMacPlatform(navigator.platform) ? "{Meta>}a{/Meta}" : "{Control>}a{/Control}",
+    );
+    const selection = window.getSelection()?.toString() ?? "";
+    window.getSelection()?.removeAllRanges();
+    expect(selection).toContain("Mention the hiring plan.");
+    expect(selection).not.toContain("Transcript text from the chat thread.");
+    expect(selection).not.toContain("Slide 1 of 1");
   });
 });
 
