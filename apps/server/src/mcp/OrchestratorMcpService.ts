@@ -1216,10 +1216,16 @@ function runExecutedModel(
 }
 
 function threadRun(
+  scope: Pick<McpInvocationScope, "client">,
   projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
   run: OrchestrationV2Run,
 ): OrchestratorMcpThreadRun {
   const executedModel = runExecutedModel(projection, run);
+  // Agents here have no use for it; a linked environment records it on its task.
+  const executedEffort =
+    scope.client?.senderThread === undefined
+      ? undefined
+      : latestProviderTurnForAttempt(projection.providerTurns, run.activeAttemptId)?.effort;
   return {
     runId: run.id,
     ordinal: run.ordinal,
@@ -1227,6 +1233,7 @@ function threadRun(
     providerInstanceId: run.modelSelection.instanceId,
     model: run.modelSelection.model,
     ...(executedModel === null ? {} : { executedModel }),
+    ...(executedEffort === undefined ? {} : { executedEffort }),
     requestedAt: DateTime.formatIso(run.requestedAt),
     startedAt: run.startedAt === null ? null : DateTime.formatIso(run.startedAt),
     completedAt: run.completedAt === null ? null : DateTime.formatIso(run.completedAt),
@@ -4031,7 +4038,7 @@ const make = Effect.gen(function* () {
       const recentRuns = target.runs
         .toSorted((left, right) => right.ordinal - left.ordinal)
         .slice(0, effectiveRunLimit)
-        .map((run) => threadRun(target, run));
+        .map((run) => threadRun(scope, target, run));
       const { items, start } = timelineItemsWithinBudget(
         {
           thread,

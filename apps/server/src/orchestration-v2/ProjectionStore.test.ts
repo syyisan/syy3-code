@@ -4093,7 +4093,21 @@ it.effect("finished tasks without a thread here are summarized without their his
     yield* applyTask("running", 1, { status: "running", completedAt: null });
     assert.notProperty(yield* shellOf("parent"), "hasSettledSubagents");
     yield* applyTask("native", 2, { title: "n".repeat(1_000) });
-    yield* applyTask("remote", 3, { origin: "app_owned", status: "failed", remoteChild });
+    const execution = {
+      modelSelection: {
+        instanceId: providerInstanceId,
+        model: "gpt-5.4",
+        options: [{ id: "serviceTier", value: "fast" }],
+      },
+      executedModel: "gpt-5.4-mini",
+      executedEffort: { id: "reasoningEffort", value: "high" },
+    };
+    yield* applyTask("remote", 3, {
+      origin: "app_owned",
+      status: "failed",
+      remoteChild,
+      ...execution,
+    });
     yield* applyTask("local", 4, { childThreadId: id("child") });
     yield* applyTask("rolled-back", 5, { runId: rolledBackRunId });
 
@@ -4129,6 +4143,7 @@ it.effect("finished tasks without a thread here are summarized without their his
         completedAt: at(4),
         updatedAt: at(4),
         remoteChild,
+        ...execution,
       },
       {
         id: taskId("native"),

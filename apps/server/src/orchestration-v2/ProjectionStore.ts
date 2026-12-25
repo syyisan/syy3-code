@@ -109,7 +109,9 @@ import {
   TurnItemId,
   NodeId,
   ProjectId,
+  ModelSelection,
   ProviderInstanceId,
+  ProviderOptionSelection,
 } from "@t3tools/contracts";
 import {
   createOrchestrationV2TurnItemVisibility,
@@ -1925,6 +1927,8 @@ const decodeSettledDelegationRow = Schema.decodeUnknownResult(
     completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
     updatedAt: Schema.DateTimeUtcFromString,
     remoteChild: Schema.optional(Schema.fromJsonString(OrchestrationV2RemoteTaskChild)),
+    modelSelection: Schema.optional(Schema.fromJsonString(ModelSelection)),
+    executedEffort: Schema.optional(Schema.fromJsonString(ProviderOptionSelection)),
   })),
 );
 
@@ -12429,6 +12433,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const rows = yield* sql<{
         readonly id: string;
         readonly remote_child_json: string | null;
+        readonly model_selection_json: string | null;
+        readonly executed_model: string | null;
+        readonly executed_effort_json: string | null;
       }>`
         SELECT task.subagent_id AS id, task.run_id AS runId, task.parent_node_id AS parentNodeId,
           task.origin, task.driver, task.provider_instance_id AS providerInstanceId,
@@ -12436,7 +12443,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           json_extract(task.payload_json, '$.model') AS model,
           task.status, task.started_at AS startedAt, task.completed_at AS completedAt,
           task.updated_at AS updatedAt,
-          json_extract(task.payload_json, '$.remoteChild') AS remote_child_json
+          json_extract(task.payload_json, '$.remoteChild') AS remote_child_json,
+          json_extract(task.payload_json, '$.modelSelection') AS model_selection_json,
+          json_extract(task.payload_json, '$.executedModel') AS executed_model,
+          json_extract(task.payload_json, '$.executedEffort') AS executed_effort_json
         -- Pinned: this index is in the returned order, so payloads past the limit stay unread.
         FROM orchestration_v2_projection_subagents task
           INDEXED BY orchestration_v2_projection_subagents_thread_idx
@@ -12448,13 +12458,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ORDER BY task.started_at DESC, task.subagent_id DESC
         LIMIT ${SETTLED_DELEGATION_LIMIT}
       `;
-      const delegations = rows.flatMap(({ remote_child_json, ...row }) => {
-        const decoded = decodeSettledDelegationRow({
-          ...row,
-          ...(remote_child_json === null ? {} : { remoteChild: remote_child_json }),
-        });
-        return Result.isSuccess(decoded) ? [decoded.success] : [];
-      });
+      const delegations = rows.flatMap(
+        ({
+          remote_child_json,
+          model_selection_json,
+          executed_model,
+          executed_effort_json,
+          ...row
+        }) => {
+          const decoded = decodeSettledDelegationRow({
+            ...row,
+            ...(remote_child_json === null ? {} : { remoteChild: remote_child_json }),
+            ...(model_selection_json === null ? {} : { modelSelection: model_selection_json }),
+            ...(executed_model === null ? {} : { executedModel: executed_model }),
+            ...(executed_effort_json === null ? {} : { executedEffort: executed_effort_json }),
+          });
+          return Result.isSuccess(decoded) ? [decoded.success] : [];
+        },
+      );
       if (delegations.length < rows.length) {
         yield* Effect.logWarning("Skipped unreadable settled delegations", {
           threadId,
