@@ -458,7 +458,10 @@ export const make = Effect.fn("VendorCliInstallation.make")(function* (
 
         const findExisting = verify.pipe(
           Effect.asSome,
-          Effect.catch((error) => (error.unresponsive ? Effect.fail(error) : Effect.succeedNone)),
+          Effect.catchIf(
+            (error) => !error.unresponsive,
+            () => Effect.succeedNone,
+          ),
         );
         // The lock key and location a native update of this driver uses (maintenanceResolver).
         const installation: LocatedInstallation = {

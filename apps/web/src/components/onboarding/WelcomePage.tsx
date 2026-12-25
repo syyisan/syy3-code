@@ -1610,13 +1610,13 @@ function useProjectImport({
   const selectedKeys = new Set(selected.map((candidate) => candidate.key));
   const setSelectedKeys = (
     keys: ReadonlySet<string>,
-    { optedOut = false, importing = importSelection?.importing ?? false } = {},
+    { optedOut = false, importing }: { optedOut?: boolean; importing?: boolean } = {},
   ) =>
     onImportSelectionChange({
       knownKeys: candidates.map((candidate) => candidate.key),
       keys: [...keys],
       optedOut,
-      ...(importing ? { importing } : {}),
+      ...((importing ?? importSelection?.importing) ? { importing: true } : {}),
     });
 
   const canWrite = scans.every((scan) => writableEnvironments.has(scan.environmentId));

@@ -144,9 +144,10 @@ export function useUngroupThreads() {
   return async (threads: readonly Thread[]) => {
     const changes = ungrouped(threads);
     const failed = new Set((await setGroups(changes)).map((failure) => failure.index));
-    for (const [index, { thread }] of changes.entries()) {
+    const removed = changes.filter((_, index) => !failed.has(index));
+    for (const { thread } of removed) {
       const { group } = thread;
-      if (failed.has(index) || !group) continue;
+      if (!group) continue;
       showThreadUndoNotice({
         action: "Ungrouped",
         claim: ThreadUndo.begin("group", groupUndoKey(thread)),
