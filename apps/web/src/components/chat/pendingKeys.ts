@@ -98,3 +98,28 @@ export function clearPendingKeysWhere(matches: (draft: string, owner: string) =>
       true,
     );
 }
+
+/** Runs `discard` and holds the keys it removed, in memory only, until one of the two is called. */
+export function holdDiscardedKeys(discard: () => void) {
+  const previous = useKeys.getState();
+  discard();
+  const kept = useKeys.getState();
+  let removed = [...previous].filter(([owner]) => !kept.has(owner));
+  return {
+    restore: () => {
+      if (removed.length === 0) return;
+      const next = new Map(useKeys.getState());
+      for (const [owner, entry] of removed) {
+        next.set(owner, {
+          ...entry,
+          keys: appendPendingKeys(entry.keys, next.get(owner)?.keys ?? empty),
+        });
+      }
+      removed = [];
+      useKeys.setState(next, true);
+    },
+    forget: () => {
+      removed = [];
+    },
+  };
+}

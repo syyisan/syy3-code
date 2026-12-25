@@ -2,6 +2,7 @@ import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-react";
 
 import { cancelPreparingComposerImages } from "../components/chat/preparingComposerImages";
+import { holdDiscardedKeys } from "../components/chat/pendingKeys";
 import {
   type ComposerThreadTarget,
   composerDraftHasUserContent,
@@ -47,13 +48,16 @@ export function discardComposerDraft(target: ComposerThreadTarget): void {
   // compression under either would recreate the draft.
   cancelPreparingComposerImages(composerTargetKey(target));
   cancelPreparingComposerImages(key);
-  if (discardsSession) {
-    store.clearDraftThread(target);
-  } else {
-    store.clearComposerContent(target);
-  }
+  const discardedKeys = holdDiscardedKeys(() => {
+    if (discardsSession) {
+      store.clearDraftThread(target);
+    } else {
+      store.clearComposerContent(target);
+    }
+  });
 
   const releaseDiscardedDraft = () => {
+    discardedKeys.forget();
     if (!draft) return;
     releaseDraftAttachments([...draft.images, ...draft.files]);
     // Draft-session removal already revoked these previews.
@@ -102,6 +106,7 @@ export function discardComposerDraft(target: ComposerThreadTarget): void {
           logicalProjectDraftThreadKeyByLogicalProjectKey,
         };
       });
+      discardedKeys.restore();
       return AsyncResult.success(undefined);
     },
     commit: releaseDiscardedDraft,
