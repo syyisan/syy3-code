@@ -6573,6 +6573,162 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         }),
     );
 
+    it.effect.each([
+      { wake: "delegated", resumes: true },
+      { wake: "notice", resumes: true },
+      // Nothing would release a queued wake, so it still starts at once.
+      { wake: "delegated", resumes: false },
+    ] as const)(
+      "a $wake wake lets a limited thread wait for its reset: resumes $resumes",
+      ({ wake, resumes }) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const now = yield* DateTime.now;
+          const name = `limited-${wake}-${resumes}`;
+          const threadId = ThreadId.make(`thread:${name}`);
+          const runId = RunId.make(`run:${name}`);
+          const rootNodeId = NodeId.make(`node:${name}`);
+          const taskId = NodeId.make(`node:${name}-task`);
+          const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 1 }));
+          yield* seedParentWithTerminalTask({
+            threadId,
+            projectId: ProjectId.make(`project:${name}`),
+            runId,
+            rootNodeId,
+            taskId,
+            deliveryState: "pending",
+            deliveryTaskIds: [taskId],
+            now,
+          });
+          const readRun = (messageId: MessageId) =>
+            Effect.map(orchestrator.getThreadProjection(threadId), ({ runs }) =>
+              runs.find((run) => run.userMessageId === messageId)!,
+            );
+          const limited = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+          yield* eventSink.write({
+            commandId: reconcileCommandId(`${name}-limited`),
+            events: [
+              {
+                id: EventId.make(`event:${name}-error`),
+                type: "turn-item.updated",
+                threadId,
+                runId,
+                occurredAt: now,
+                payload: {
+                  id: TurnItemId.make(`turn-item:${name}-error`),
+                  type: "error",
+                  threadId,
+                  runId,
+                  nodeId: rootNodeId,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 1,
+                  status: "failed",
+                  title: null,
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                  failure: {
+                    class: "usage_limit",
+                    message: "Plan limit reached.",
+                    code: "usageLimitExceeded",
+                    retryable: null,
+                    resetAt,
+                  },
+                },
+              },
+              {
+                id: EventId.make(`event:${name}-failed`),
+                type: "run.updated",
+                threadId,
+                runId,
+                occurredAt: now,
+                payload: { ...limited, status: "failed", completedAt: now },
+              },
+            ],
+          });
+          if (resumes) {
+            yield* orchestrator.dispatch({
+              type: "thread.metadata.update",
+              commandId: CommandId.make(`command:${name}-arm`),
+              threadId,
+              limitRecovery: { runId, resetAt, autoResume: true, snooze: false },
+            });
+          }
+
+          const messageId = MessageId.make(`message:delegated-delivery:${threadId}`);
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`command:${name}-wake`),
+            threadId,
+            messageId,
+            text: "Work finished.",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent",
+            creationSource: "server",
+            ...(wake === "delegated"
+              ? { delegatedCompletion: { parentRunId: runId, generation: 1, taskIds: [taskId] } }
+              : {
+                  notification: {
+                    source: { kind: "background_task" as const },
+                    outcome: "updated" as const,
+                    summary: "Background activity updated",
+                  },
+                }),
+          });
+          if (!resumes) {
+            assert.notEqual((yield* readRun(messageId)).status, "queued");
+            return;
+          }
+          assert.equal((yield* readRun(messageId)).status, "queued");
+          yield* orchestrator.resumeQueuedRuns;
+          assert.equal((yield* readRun(messageId)).status, "queued");
+
+          yield* TestClock.adjust("1 minute");
+          const shell = (yield* orchestrator.getShellSnapshot()).threads.find(
+            (thread) => thread.id === threadId,
+          )!;
+          const resume = limitRecoveryCommand(
+            shell,
+            false,
+            DateTime.toEpochMillis(yield* DateTime.now),
+          );
+          assert(resume?.type === "message.dispatch");
+          yield* orchestrator.dispatch(resume);
+          const resumed = yield* readRun(resume.messageId);
+          assert.notEqual(resumed.status, "queued");
+          assert.equal((yield* readRun(messageId)).status, "queued");
+
+          const afterSequence = yield* eventSink.latestSequence();
+          const endedAt = yield* DateTime.now;
+          yield* eventSink.write({
+            commandId: CommandId.make(`command:${name}-resumed-ended`),
+            events: [
+              {
+                id: EventId.make(`event:${name}-resumed-ended`),
+                type: "run.updated",
+                threadId,
+                runId: resumed.id,
+                occurredAt: endedAt,
+                payload: {
+                  ...resumed,
+                  status: "completed",
+                  startedAt: endedAt,
+                  completedAt: endedAt,
+                },
+              },
+            ],
+          });
+          const started = yield* awaitStartedRun(threadId, messageId, afterSequence);
+          assert.notEqual(started.status, "queued");
+          assert.notEqual(started.queueHeld, true);
+        }),
+    );
+
     it.effect("tracks a child's usage-limit auto-resume as a follow-up", () =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;

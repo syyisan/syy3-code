@@ -725,6 +725,23 @@ describe("review comment context parsing", () => {
     ).toEqual({ start: 2, side: "additions", end: 4, endSide: "additions" });
   });
 
+  // The composer finds a restored comment's diff by this id, which ends in the repository's path.
+  it("keeps the whole diff scope of a comment in a deeply nested repository", () => {
+    const repositoryPath = `/repos/${"nested/".repeat(60)}`;
+    const comment = buildFileReviewComment({
+      id: "comment-deep",
+      filePath: "src/app.ts",
+      startLine: 1,
+      endLine: 1,
+      text: "check this",
+      contents: "alpha",
+    });
+    const restore = (sectionId: string) =>
+      reviewCommentFromRecord(reviewCommentContextRecord({ ...comment, sectionId })).sectionId;
+    expect(restore(`unstaged:${repositoryPath}a`)).toBe(`unstaged:${repositoryPath}a`);
+    expect(restore(`unstaged:${repositoryPath}b`)).toBe(`unstaged:${repositoryPath}b`);
+  });
+
   it("distinguishes user-typed PR Code-tab comments from generated PR context and imported findings", () => {
     const [fileDiff] = parsePatchFiles(
       [

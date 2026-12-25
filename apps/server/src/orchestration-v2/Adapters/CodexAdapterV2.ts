@@ -4026,6 +4026,29 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             return false;
           });
 
+        // Untraced: the run's event stream calls this once per provider event.
+        const threadHasBackgroundWork = Effect.fnUntraced(function* (providerThreadId: string) {
+          const contexts = [
+            ...(yield* Ref.get(activeTurns)).values(),
+            ...(yield* Ref.get(settledTurns)).values(),
+          ];
+          for (const context of contexts) {
+            // A parent turn that ended is in neither list while its subagent still runs.
+            if (
+              context.providerThread.id !== providerThreadId &&
+              !isSubagentOfProviderThread(context, providerThreadId)
+            )
+              continue;
+            if (yield* turnHasRetainedBackgroundWork(context.nativeTurnId)) return true;
+            if (
+              context.subagent !== null &&
+              (yield* Ref.get(activeTurns)).has(context.nativeTurnId)
+            )
+              return true;
+          }
+          return false;
+        });
+
         // Threads whose failed Stop left work running after its turn ended. That turn's items already
         // read as interrupted, so the thread lists the work itself for the next Stop to reach.
         const stopLeftovers = new Map<string, OrchestrationV2ProviderThread>();
@@ -4270,6 +4293,38 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               cursor = page.nextCursor;
             }
             return liveProcessIds;
+          },
+        );
+
+        /**
+         * The live terminals of a thread that no tracked command claims, and the turns with a
+         * command whose process id Codex never sent: any of those terminals may be theirs.
+         */
+        const listUnclaimedTerminals = Effect.fn("CodexAdapterV2.listUnclaimedTerminals")(
+          function* (nativeThreadId: string) {
+            const processIds = yield* listBackgroundTerminals(nativeThreadId).pipe(
+              // An older Codex cannot list terminals, so there is nothing more to try.
+              Effect.catchIf(
+                (error) =>
+                  isCodexThreadNotFoundError(error) || isCodexMethodUnsupportedError(error),
+                () => Effect.succeed(new Set<string>()),
+              ),
+              Effect.timeout("10 seconds"),
+            );
+            const contexts = new Map([
+              ...(yield* Ref.get(settledTurns)),
+              ...(yield* Ref.get(activeTurns)),
+            ]);
+            const unidentifiedTurnIds = new Set<string>();
+            for (const [turnId, items] of yield* Ref.get(runningCommandItemsByTurn)) {
+              const owner = contexts.get(turnId)?.providerThread.nativeThreadRef?.nativeId;
+              if (owner !== undefined && owner !== nativeThreadId) continue;
+              for (const item of items.values()) {
+                if (item.processId !== undefined) processIds.delete(item.processId);
+                else unidentifiedTurnIds.add(turnId);
+              }
+            }
+            return { processIds, unidentifiedTurnIds };
           },
         );
 
@@ -9792,8 +9847,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (
               pinned !== undefined &&
               stdioMcpServers !== undefined &&
-              (pinned.backgroundCompaction !== asyncCompaction ||
-                [...pinned.stdioServers].some((name) => !stdioMcpServers.byName.has(name)))
+              ([...pinned.stdioServers].some((name) => !stdioMcpServers.byName.has(name)) ||
+                // Unloading ends the thread's background work, so the switch waits for a later turn.
+                (pinned.backgroundCompaction !== asyncCompaction &&
+                  !(yield* threadHasBackgroundWork(turnInput.providerThread.id))))
             ) {
               // Only a fresh load drops the removed server's override or changes async compaction.
               // Like withLoadedThread, resume with the thread's saved model and cwd.
@@ -10405,28 +10462,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             return false;
           }),
-          // Untraced: the run's event stream calls this once per provider event.
-          hasPendingBackgroundWorkForThread: Effect.fnUntraced(function* (providerThread) {
-            const contexts = [
-              ...(yield* Ref.get(activeTurns)).values(),
-              ...(yield* Ref.get(settledTurns)).values(),
-            ];
-            for (const context of contexts) {
-              // A parent turn that ended is in neither list while its subagent still runs.
-              if (
-                context.providerThread.id !== providerThread.id &&
-                !isSubagentOfProviderThread(context, providerThread.id)
-              )
-                continue;
-              if (yield* turnHasRetainedBackgroundWork(context.nativeTurnId)) return true;
-              if (
-                context.subagent !== null &&
-                (yield* Ref.get(activeTurns)).has(context.nativeTurnId)
-              )
-                return true;
-            }
-            return false;
-          }),
+          hasPendingBackgroundWorkForThread: (providerThread) =>
+            threadHasBackgroundWork(providerThread.id),
           ensureThread: (threadInput) =>
             rejectIfRetired.pipe(
               Effect.andThen(ensureInitialized),
@@ -11289,35 +11326,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       threadIds.add(yield* getNativeThreadId(context.providerThread));
                   }
                   for (const threadId of threadIds) {
-                    const live = yield* listBackgroundTerminals(threadId).pipe(
-                      // An older Codex cannot list terminals, so Stop has nothing more to try.
-                      Effect.catchIf(
-                        (error) =>
-                          isCodexThreadNotFoundError(error) || isCodexMethodUnsupportedError(error),
-                        () => Effect.succeed(new Set<string>()),
-                      ),
-                      Effect.timeout("10 seconds"),
-                    );
-                    const contexts = new Map([
-                      ...(yield* Ref.get(settledTurns)),
-                      ...(yield* Ref.get(activeTurns)),
-                    ]);
-                    let sharedWithOtherTurn = false;
-                    for (const [turnId, items] of yield* Ref.get(runningCommandItemsByTurn)) {
-                      const owner = contexts.get(turnId)?.providerThread.nativeThreadRef?.nativeId;
-                      if (owner !== undefined && owner !== threadId) continue;
-                      for (const item of items.values()) {
-                        if (item.processId !== undefined) live.delete(item.processId);
-                        else if (!targetedTurnIds.has(turnId)) sharedWithOtherTurn = true;
-                      }
-                    }
-                    if (live.size === 0) continue;
-                    if (sharedWithOtherTurn) {
+                    const { processIds, unidentifiedTurnIds } =
+                      yield* listUnclaimedTerminals(threadId);
+                    if (processIds.size === 0) continue;
+                    if ([...unidentifiedTurnIds].some((id) => !targetedTurnIds.has(id))) {
                       return yield* toProtocolError(
                         "Codex did not say which background terminal belongs to the stopped command, and newer work may own it. The command may still be running.",
                       );
                     }
-                    for (const processId of live) {
+                    for (const processId of processIds) {
                       yield* terminateBackgroundTerminal(threadId, processId);
                     }
                   }
@@ -11943,9 +11960,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   const runningItems = yield* Ref.get(runningCommandItemsByTurn);
                   for (const context of runningSubagentTurns) {
                     const subagentThreadId = yield* getNativeThreadId(context.providerThread);
+                    let unidentified = false;
                     for (const item of runningItems.get(context.nativeTurnId)?.values() ?? []) {
-                      if (item.processId === undefined) continue;
-                      yield* terminateBackgroundTerminal(subagentThreadId, item.processId);
+                      if (item.processId === undefined) unidentified = true;
+                      else yield* terminateBackgroundTerminal(subagentThreadId, item.processId);
+                    }
+                    if (!unidentified) continue;
+                    // Unlike Stop, this may also end an earlier turn's command on the subagent's
+                    // thread: nothing there may keep writing to the restored workspace.
+                    const { processIds } = yield* listUnclaimedTerminals(subagentThreadId);
+                    for (const processId of processIds) {
+                      yield* terminateBackgroundTerminal(subagentThreadId, processId);
                     }
                   }
                   const completedAt = yield* DateTime.now;

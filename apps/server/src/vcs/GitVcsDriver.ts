@@ -1428,18 +1428,12 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       : []),
   ] as const;
 
-  // A checkpoint is not the user's Git command, so its ref writes don't run their hooks.
-  const updateRef = [
-    "-c",
-    "core.hooksPath=/dev/null",
-    "-c",
-    "hook.reference-transaction.enabled=false",
-    "update-ref",
-  ] as const;
+  const updateRef = [...VcsProcess.NO_HOOKS_CONFIG_ARGS, "update-ref"] as const;
 
   // Checkpoints must handle existing paths beyond Windows MAX_PATH, even when
   // core.longpaths is disabled in the user's Git configuration.
   const longPaths = hostPlatform === "win32" ? ["-c", "core.longpaths=true"] : [];
+  const restoreConfig = [...VcsProcess.NO_HOOKS_CONFIG_ARGS, ...longPaths];
   // `> NUL` in a POSIX shell creates a real file on Windows that Git can neither open nor remove,
   // and so do other device names such as `aux.c`. One fails all of `git add` and `git clean`. Git
   // matches a pathspec against every path, so only folders where staging has failed on such a file
@@ -1613,6 +1607,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
 
   // Scratch split-index writes can expire sharedindex files still used by the real index.
   const indexConfig = [
+    ...VcsProcess.NO_HOOKS_CONFIG_ARGS,
     "-c",
     "core.fsmonitor=false",
     "-c",
@@ -1737,13 +1732,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         allowNonZeroExit: true,
       });
       if (hooks.exitCode !== 1 || hooks.stdout !== "") return;
-      const args = [
-        ...indexConfig,
-        "-c",
-        "core.hooksPath=" + workTree,
-        "-c",
-        "hook.post-index-change.enabled=false",
-      ];
+      const args = indexConfig;
       const env = {
         GIT_INDEX_FILE: scratch,
         GIT_WORK_TREE: workTree,
@@ -3484,7 +3473,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         yield* execute({
           operation,
           cwd: input.cwd,
-          args: [...longPaths, "reset", "--quiet", "--", ...scope],
+          args: [...restoreConfig, "reset", "--quiet", "--", ...scope],
         });
       });
       const listQuoted = (args: ReadonlyArray<string>) =>
@@ -3561,7 +3550,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             : execute({
                 operation,
                 cwd: input.cwd,
-                args: ["update-index", ...args],
+                args: [...restoreConfig, "update-index", ...args],
                 stdin: lines.map((line) => `${line}\n`).join(""),
               });
         return Effect.gen(function* () {
@@ -3676,7 +3665,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         yield* execute({
           operation,
           cwd: input.cwd,
-          args: ["update-index", "--index-info"],
+          args: [...restoreConfig, "update-index", "--index-info"],
           // Mode 0 removes the path; quoted paths round-trip, including non-UTF-8 names.
           stdin: unstaged.map(({ oid, quoted }) => `0 ${oid}\t${quoted}\n`).join(""),
           onSpawn,
@@ -3691,7 +3680,14 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       });
       // An empty index and checkpoint have nothing for git restore's pathspec to match.
       if (tracked.stdout.length > 0) {
-        const restore = [...longPaths, "restore", "--source", commitOid, "--worktree", "--staged"];
+        const restore = [
+          ...restoreConfig,
+          "restore",
+          "--source",
+          commitOid,
+          "--worktree",
+          "--staged",
+        ];
         // restore leaves skip-worktree paths alone. Outside a sparse checkout every such bit was
         // set by hand and capture recorded the file, so override them all.
         const restoreAll = execute({
@@ -3882,6 +3878,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           operation,
           cwd: input.cwd,
           args: [
+            ...restoreConfig,
             "-c",
             "core.splitIndex=false",
             "-c",
@@ -4001,7 +3998,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             operation,
             cwd: input.cwd,
             args: [
-              ...longPaths,
+              ...restoreConfig,
               "restore",
               "--source",
               ignoreRules.now,
@@ -4207,7 +4204,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           execute({
             operation,
             cwd: root,
-            args: ["-c", "core.splitIndex=false", "update-index", ...args],
+            args: [...restoreConfig, "-c", "core.splitIndex=false", "update-index", ...args],
             env: { GIT_INDEX_FILE: backup },
             stdin,
           });
@@ -4270,7 +4267,13 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const unreadable = yield* execute({
           operation,
           cwd: folder,
-          args: ["-c", "core.splitIndex=false", "update-index", "--no-split-index"],
+          args: [
+            ...restoreConfig,
+            "-c",
+            "core.splitIndex=false",
+            "update-index",
+            "--no-split-index",
+          ],
           env: { GIT_INDEX_FILE: backup },
         }).pipe(
           Effect.as(null),
