@@ -11135,9 +11135,19 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const held =
       input.branch === undefined ? null : yield* readBranchWorktree(input.cwd, input.branch);
     if (input.branch !== undefined && held) {
+      const present = (file: string) =>
+        fileSystem.exists(file).pipe(Effect.orElseSucceed(() => false));
       return yield* new GitVcsDriver.BranchHeldByWorktreeError({
         branch: input.branch,
         worktreePath: held,
+        ...((yield* present(path.join(held, ".git")))
+          ? {
+              reachable: {
+                repositoryPath: input.cwd,
+                moveTo: (yield* present(target)) ? null : target,
+              },
+            }
+          : {}),
       });
     }
   });

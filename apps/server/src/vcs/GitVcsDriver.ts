@@ -422,10 +422,30 @@ export interface PushHooks {
 
 export class BranchHeldByWorktreeError extends Schema.TaggedError<BranchHeldByWorktreeError>()(
   "BranchHeldByWorktreeError",
-  { branch: Schema.String, worktreePath: Schema.String },
+  {
+    branch: Schema.String,
+    worktreePath: Schema.String,
+    /** Set when that worktree can be reached: how to take the branch back from it. */
+    reachable: Schema.optional(
+      Schema.Struct({
+        repositoryPath: Schema.String,
+        /** Where the branch is wanted; null when something is there, as Git would move into it. */
+        moveTo: Schema.NullOr(Schema.String),
+      }),
+    ),
+  },
 ) {
   override get message(): string {
-    return `Branch '${this.branch}' is still checked out in the worktree at "${this.worktreePath}". If that folder is on a drive that is away, reconnect the drive. If the folder was deleted, run: git worktree remove "${this.worktreePath}"`;
+    if (this.reachable !== undefined) {
+      const { repositoryPath, moveTo } = this.reachable;
+      const free = `git -C "${this.worktreePath}" switch --detach`;
+      return `Branch '${this.branch}' is checked out in the worktree at "${this.worktreePath}", not in this thread's folder. ${
+        moveTo === null
+          ? `Commit the changes there, then free the branch and try again: ${free}`
+          : `If you moved the thread's worktree there, move it back and try again: git -C "${repositoryPath}" worktree move "${this.worktreePath}" "${moveTo}". If it cannot be moved, as between drives, commit the changes there, then free the branch and try again: ${free}`
+      }`;
+    }
+    return `Branch '${this.branch}' is still checked out in the worktree at "${this.worktreePath}". If that folder is on a drive that is away, reconnect the drive and try again. If the folder was deleted, run: git worktree remove "${this.worktreePath}"`;
   }
 }
 
