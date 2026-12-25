@@ -14,7 +14,11 @@ import {
   frontendProof,
   isDevProxiedPath,
 } from "@t3tools/shared/devProxy";
-import { isPrivateNetworkHost, isWildcardHost } from "@t3tools/shared/hostClassification";
+import {
+  isPrivateNetworkHost,
+  isWildcardHost,
+  normalizeHostname,
+} from "@t3tools/shared/hostClassification";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schedule from "effect/Schedule";
@@ -87,7 +91,9 @@ function frontendOrigin(value: string) {
   const url = URL.parse(value);
   if (!url || url.port === "0" || isWildcardHost(url.hostname)) return;
   if (!isPrivateNetworkHost(url.hostname) && !url.hostname.endsWith(".lan")) return;
-  if (url.hostname === "localhost" && url.protocol === "http:") url.hostname = "127.0.0.1";
+  if (normalizeHostname(url.hostname) === "localhost" && url.protocol === "http:") {
+    url.hostname = "127.0.0.1";
+  }
   return url;
 }
 

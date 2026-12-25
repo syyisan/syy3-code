@@ -224,12 +224,21 @@ describe("ElectronProtocol", () => {
           "http://192.168.1.2:5733",
           "http://100.100.2.3:5733",
           "http://localhost:5733",
+          "http://localhost.:5733",
         ]) {
           yield* settings.setCustomFrontend({ server, publicKey: "different key" });
           yield* frontend.start;
           assert.isUndefined(frontend.current());
         }
-        assert.equal(netFetchMock.mock.calls.length, 3);
+        assert.deepEqual(
+          netFetchMock.mock.calls.map(([url]) => new URL(url).origin),
+          [
+            "http://192.168.1.2:5733",
+            "http://100.100.2.3:5733",
+            "http://127.0.0.1:5733",
+            "http://127.0.0.1:5733",
+          ],
+        );
         assert.lengthOf(openRequests(), 0);
 
         const server = "https://dev.example.ts.net";

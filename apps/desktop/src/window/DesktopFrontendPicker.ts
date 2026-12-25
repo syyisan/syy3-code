@@ -57,11 +57,14 @@ export const pickCustomFrontend = Effect.fn("desktop.menu.pickCustomFrontend")(f
       const known = saved && "server" in saved && saved.server === candidate.server;
       const changed = known && saved.publicKey !== candidate.publicKey;
       const url = new URL(candidate.server);
-      const local = isLocalLoopbackHost(url.hostname);
-      if (!changed && (known || local)) return true;
+      if (known && !changed) return true;
 
       const details = [candidate.server];
-      if (url.protocol === "http:" && !local && !isTailnetHost(url.hostname)) {
+      if (
+        url.protocol === "http:" &&
+        !isLocalLoopbackHost(url.hostname) &&
+        !isTailnetHost(url.hostname)
+      ) {
         details.push(
           m(
             msg(
