@@ -126,6 +126,7 @@ export class BitbucketResponseError extends Schema.TaggedError<BitbucketResponse
     responseBodyLength: NonNegativeInt,
     retryAt: Schema.optional(Schema.Number),
     userFacingDetail: Schema.optional(Schema.String),
+    credentialed: Schema.optional(Schema.Boolean),
   },
 ) {
   get detail(): string {
@@ -650,6 +651,7 @@ const responseError = Effect.fn("BitbucketApi.responseError")(function* (
     status: response.status,
     responseBodyLength: collected.text.length,
     retryAt,
+    credentialed: response.request.headers.authorization !== undefined,
   });
 });
 

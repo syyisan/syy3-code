@@ -71,6 +71,26 @@ export const ForgejoPullRequest = Schema.Struct({
   // Forgejo emits null entries in requested_reviewers when a reviewer account cannot be resolved.
   requested_reviewers: Schema.optional(Schema.NullOr(Schema.Array(Schema.NullOr(ForgejoUser)))),
 });
+export const ForgejoTimelineEvent = Schema.Struct({
+  id: Schema.optional(Schema.Int),
+  type: Schema.String,
+});
+
+/**
+ * Forgejo's pull request reply never says whether auto-merge is scheduled; only the timeline
+ * records each schedule and cancellation, so the latest of the two decides. Returns the event that
+ * scheduled it, or null.
+ */
+export function forgejoAutoMergeSchedule(
+  events: ReadonlyArray<typeof ForgejoTimelineEvent.Type | null>,
+): typeof ForgejoTimelineEvent.Type | null {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index];
+    if (event?.type === "pull_scheduled_merge") return event;
+    if (event?.type === "pull_cancel_scheduled_merge") return null;
+  }
+  return null;
+}
 export const ForgejoComment = Schema.Struct({
   id: Schema.Int,
   body: Schema.String,

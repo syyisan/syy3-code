@@ -35,6 +35,7 @@ import { fakePullRequestProvider } from "@t3tools/source-control-testing/fakeSou
 import {
   PullRequestProviderError,
   type ProviderChangeRequest,
+  type ProviderCheckReference,
   type PullRequestProviderApi,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestProviderRegistry from "./PullRequestProviderRegistry.ts";
@@ -2970,6 +2971,49 @@ it.effect.each([
 );
 
 // regression: #37633 any checkout on the host routes the read, so name the host, not the repository
+it.effect("hands a check's native identity to log and re-run calls, never to clients", () =>
+  Effect.gen(function* () {
+    const native = { name: "Test", url: "https://github.com/acme/web/jobs/11", nativeId: "42/11" };
+    const received: Array<ProviderCheckReference> = [];
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequestChecks: () =>
+            Effect.succeed({
+              state: "open" as const,
+              checks: [{ ...native, status: "failure" as const, description: null }],
+            }),
+          getCheckLogs: ({ checks }) =>
+            Effect.sync(() => {
+              received.push(...checks);
+              return checks.map(({ name, url }) => ({
+                name,
+                url,
+                log: "boom",
+                truncated: false,
+                detail: null,
+              }));
+            }),
+          rerunChecks: ({ checks }) =>
+            Effect.sync(() => {
+              received.push(...checks);
+              return checks.map(({ name }) => ({ name, rerun: true, detail: null }));
+            }),
+        }),
+      ],
+    });
+    const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+    const displayed = yield* service.checks(reference);
+    assert.deepStrictEqual(displayed?.checks, [
+      { name: native.name, url: native.url, status: "failure", description: null },
+    ]);
+    yield* service.checkLogs({ ...reference, tailLines: 50 });
+    yield* service.rerunChecks(reference);
+    assert.deepStrictEqual(received, [native, native]);
+  }),
+);
+
 it.effect("names the host when no project has a checkout on it for a host-routed read", () =>
   Effect.gen(function* () {
     const service = yield* makeService({
