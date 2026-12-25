@@ -9849,6 +9849,58 @@ describe("PiAdapterV2", () => {
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect.each([{ work: "an open tool" }, { work: "an async run" }])(
+    "ends Pi when Stop follows a settled turn that left $work",
+    ({ work }) =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakePi;
+        const { runtime, takeEvent } = yield* openRuntime(fake);
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        yield* startTurn(runtime, providerThread);
+        yield* fake.takeRequest("prompt");
+        const started = yield* takeEvent((event) => event.type === "provider_turn.updated");
+        if (started.type !== "provider_turn.updated") return yield* Effect.die("Missing turn");
+        yield* fake.emit({ type: "agent_start" });
+        yield* fake.emit(
+          work === "an open tool"
+            ? {
+                type: "tool_execution_start",
+                toolCallId: "call_code/1",
+                toolName: "subagent",
+                parentToolCallId: "call_code",
+                args: { prompt: "check" },
+              }
+            : {
+                type: "tool_execution_end",
+                toolCallId: "call_async",
+                toolName: "subagent",
+                isError: false,
+                result: {
+                  content: [{ type: "text", text: "Async run started: run-1" }],
+                  details: { asyncId: "run-1", results: [] },
+                },
+              },
+        );
+        yield* fake.emit({ type: "agent_settled" });
+        yield* takeEvent((event) => event.type === "turn.terminal");
+        assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+
+        yield* runtime.interruptTurn({
+          providerThread,
+          providerTurnId: started.providerTurn.id,
+          requestRuntimeRestart: true,
+        });
+        yield* takeEvent(
+          (event) =>
+            event.type === "provider_session.updated" && event.providerSession.status === "stopped",
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("reports that a Pi workflow continues after its coordinator fails", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
