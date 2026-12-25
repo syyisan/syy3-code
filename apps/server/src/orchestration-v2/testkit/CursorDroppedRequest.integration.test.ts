@@ -37,6 +37,8 @@ type RunPlan = "finish" | "hold" | "hold-checkpointed" | "unopened";
 
 type Step =
   | { readonly type: "send"; readonly text: string; readonly plan: RunPlan }
+  /** Reaches the running turn, or waits behind it until the user resumes the queue after the restart. */
+  | { readonly type: "steer" | "queue"; readonly text: string }
   | { readonly type: "resume"; readonly plan: RunPlan }
   | { readonly type: "stop" }
   /** Cursor's store cannot be read the next time it is asked about a run. */
@@ -56,6 +58,7 @@ const makeCursorStore = Effect.fn("makeCursorStore")(function* () {
   const plans: Array<RunPlan> = [];
   const unreadable = yield* Ref.make(false);
   const sent = yield* Queue.unbounded<string>();
+  const steered = yield* Queue.unbounded<string>();
   const session: CursorAgentSdk.CursorAgentSdkSession = {
     agentId: AGENT_ID,
     listMessages: Effect.succeed([]),
@@ -98,6 +101,8 @@ const makeCursorStore = Effect.fn("makeCursorStore")(function* () {
             })),
           ),
           cancel: Deferred.succeed(ended, "cancelled"),
+          steer: (text) =>
+            Queue.offer(steered, text).pipe(Effect.as("complete_delivered" as const)),
         };
       }),
   };
@@ -105,6 +110,7 @@ const makeCursorStore = Effect.fn("makeCursorStore")(function* () {
     plans,
     views,
     sent,
+    steered,
     unreadable,
     runner: {
       assertComplete: Effect.void,
@@ -127,6 +133,7 @@ const runSteps = Effect.fn("runSteps")(function* (steps: ReadonlyArray<Step>) {
   const continues = steps.some((step) => step.type === "restart" && step.planned !== undefined);
   let boot = 0;
   let sends = 0;
+  let lastOrdinal = 0;
   const databasePath = (index: number) => path.join(directory, `state-${index}.sqlite`);
 
   const layerServer = (
@@ -181,7 +188,7 @@ const runSteps = Effect.fn("runSteps")(function* (steps: ReadonlyArray<Step>) {
     yield* awaitEvent(
       (event) =>
         event.type === "run.updated" &&
-        event.payload.ordinal === sends &&
+        event.payload.ordinal === lastOrdinal &&
         event.payload.status === "completed",
     );
     yield* EffectWorker.OrchestrationEffectWorkerV2.use((worker) => worker.drain());
@@ -190,10 +197,14 @@ const runSteps = Effect.fn("runSteps")(function* (steps: ReadonlyArray<Step>) {
     readonly text: string;
     readonly plan: RunPlan;
     readonly resumes?: RunId;
+    readonly mode?:
+      | { readonly type: "steer_active"; readonly targetRunId: RunId }
+      | { readonly type: "queue_after_active" };
   }) {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     sends += 1;
-    store.plans.push(input.plan);
+    if (input.mode?.type !== "steer_active") lastOrdinal += 1;
+    if (input.mode === undefined) store.plans.push(input.plan);
     yield* orchestrator.dispatch({
       type: "message.dispatch",
       createdBy: "user",
@@ -204,10 +215,10 @@ const runSteps = Effect.fn("runSteps")(function* (steps: ReadonlyArray<Step>) {
       text: input.text,
       attachments: [],
       modelSelection: CURSOR_MODEL_SELECTION,
-      dispatchMode: { type: "start_immediately" },
+      dispatchMode: input.mode ?? { type: "start_immediately" },
       ...(input.resumes === undefined ? {} : { manualContinuationOfRunId: input.resumes }),
     });
-    yield* awaitRun(input.plan);
+    if (input.mode === undefined) yield* awaitRun(input.plan);
   });
 
   const lives = steps.reduce<Array<Array<Step>>>(
@@ -223,6 +234,7 @@ const runSteps = Effect.fn("runSteps")(function* (steps: ReadonlyArray<Step>) {
       boot === 0 ? undefined : steps.filter((step) => step.type === "restart")[boot - 1];
     if (resumed?.type === "restart" && resumed.planned !== undefined)
       store.plans.push(resumed.planned);
+    const resumesQueue = boot > 0 && lives[boot - 1]!.some((step) => step.type === "queue");
     yield* Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       if (boot === 0)
@@ -241,13 +253,35 @@ const runSteps = Effect.fn("runSteps")(function* (steps: ReadonlyArray<Step>) {
           worktreePath: null,
         });
       if (resumed?.type === "restart" && resumed.planned !== undefined) {
-        sends = (yield* orchestrator.getThreadProjection(threadId)).runs.length;
+        lastOrdinal = (yield* orchestrator.getThreadProjection(threadId)).runs.length;
         yield* awaitRun(resumed.planned === "finish" ? "hold" : resumed.planned);
+      }
+      if (resumesQueue) {
+        yield* orchestrator.dispatch({
+          type: "queue.resume",
+          commandId: CommandId.make(`command:cursor-dropped-request:resume-queue:${boot}`),
+          threadId,
+        });
+        yield* awaitRun("finish");
       }
       for (const step of life) {
         const latest = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1);
         if (step.type === "send") yield* dispatch(step);
-        else if (step.type === "resume")
+        else if (step.type === "queue")
+          yield* dispatch({
+            text: step.text,
+            plan: "finish",
+            mode: { type: "queue_after_active" },
+          });
+        else if (step.type === "steer") {
+          yield* dispatch({
+            text: step.text,
+            plan: "hold",
+            mode: { type: "steer_active", targetRunId: latest!.id },
+          });
+          assert.equal(yield* Queue.take(store.steered), step.text);
+          yield* EffectWorker.OrchestrationEffectWorkerV2.use((worker) => worker.drain());
+        } else if (step.type === "resume")
           yield* dispatch({ text: "", plan: step.plan, resumes: latest!.id });
         else if (step.type === "unreadable") yield* Ref.set(store.unreadable, true);
         else if (step.type === "stop") {
@@ -400,6 +434,26 @@ describe("requests Cursor drops before its first checkpoint", () => {
       ],
     },
     {
+      name: "steer, restart",
+      steps: [
+        send(FIRST, "finish"),
+        send(SECOND),
+        { type: "steer", text: THIRD },
+        restart,
+        send(LAST, "finish"),
+      ],
+    },
+    {
+      name: "restart with a queued message",
+      steps: [
+        send(FIRST, "finish"),
+        send(SECOND),
+        { type: "queue", text: THIRD },
+        restart,
+        send(LAST, "finish"),
+      ],
+    },
+    {
       name: "unopened, planned restart",
       steps: [
         send(FIRST, "unopened"),
@@ -412,7 +466,7 @@ describe("requests Cursor drops before its first checkpoint", () => {
     Effect.gen(function* () {
       const views = yield* runSteps(steps);
       const occurrences = (view: string, request: string) => view.split(request).length - 1;
-      for (const request of steps.flatMap((step) => (step.type === "send" ? [step.text] : []))) {
+      for (const request of steps.flatMap((step) => ("text" in step ? [step.text] : []))) {
         // Resuming a dropped request prompts it again under the record of its stopped run.
         const expected = request === SECOND && steps.some((step) => step.type === "resume") ? 2 : 1;
         assert.equal(occurrences(views.at(-1)!, request), expected, views.at(-1));
