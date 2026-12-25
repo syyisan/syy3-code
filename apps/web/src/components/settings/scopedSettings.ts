@@ -12,6 +12,7 @@ import {
   type ProjectId,
   type ProjectScopedServerSettingKey,
   type ProjectSettingsOverrides,
+  type ProviderInstanceId,
   ServerSettings,
   type T3ProjectFile,
   type ServerSettingsPatch,
@@ -34,6 +35,7 @@ import { msg } from "gt-react";
 import { m } from "../../i18n/messages";
 import { resolveVersionMismatch } from "../../versionSkew";
 
+import { buildProviderInstanceOverridePatch } from "./ProviderSettingsPanel.logic";
 import type { ResolvedSettingsScope } from "./settingsScope";
 import { APP_BASE_NAME } from "~/branding";
 
@@ -580,6 +582,44 @@ export function planProjectOverridesClear(
     serverWrites,
     unavailableReason:
       serverWrites.length > 0 ? null : m(msg("Connect the environments to reset these overrides.")),
+  };
+}
+
+export function planProjectProviderInstanceOverride(
+  environments: readonly ScopedSettingsEnvironment[],
+  environmentId: EnvironmentId,
+  projectIds: readonly ProjectId[],
+  instanceId: ProviderInstanceId,
+  value: boolean | undefined,
+) {
+  const environment = environments.find((candidate) => candidate.environmentId === environmentId);
+  const previous =
+    environment?.connection.phase === "connected" ? environment.serverConfig?.settings : undefined;
+  const serverWrites: ScopedServerWrite[] =
+    previous === undefined || projectIds.length === 0
+      ? []
+      : [
+          {
+            environmentId: environment!.environmentId,
+            label: environment!.label,
+            serverVersion: environment!.serverConfig?.environment?.serverVersion,
+            previous,
+            patch: {
+              projectSettingsOverrides: buildProviderInstanceOverridePatch(
+                previous,
+                projectIds,
+                instanceId,
+                value,
+              ),
+            },
+          },
+        ];
+  return {
+    clientPatch: {} as ClientSettingsPatch,
+    hasClientWrite: false,
+    serverWrites,
+    unavailableReason:
+      serverWrites.length > 0 ? null : m(msg("Connect an environment to save this setting.")),
   };
 }
 

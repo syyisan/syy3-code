@@ -130,7 +130,6 @@ import { McpServerSettings } from "./McpServerSettings";
 import { RememberedToolApprovals } from "./RememberedToolApprovals";
 import {
   buildProviderEnvironmentOptions,
-  buildProviderInstanceOverridePatch,
   classifyProviderEnvironmentAccess,
   compareProviderEnvironmentBaseOrder,
   isProviderSettingsEnvironmentAvailable,
@@ -139,6 +138,8 @@ import {
   resolveRemoteOperateAccess,
   resolveSelectedProviderEnvironmentId,
 } from "./ProviderSettingsPanel.logic";
+import { applyPendingScopedWrites, pendingScopedWritesAtom } from "./scopedSettings";
+import { useUpdateProjectProviderOverride } from "./useScopedSettings";
 
 function providerInstanceName(instance: ProviderInstanceConfig): string {
   return (
@@ -597,6 +598,8 @@ export function EnvironmentProviderSettings({
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const settings = useEnvironmentSettings(environmentId);
+  const serverSettings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
+  const pendingWrites = useAtomValue(pendingScopedWritesAtom);
   const managedPolicy = useManagedPolicy(environmentId);
   // A policy that allows no provider leaves nothing to add.
   const canAddProvider =
@@ -605,6 +608,7 @@ export function EnvironmentProviderSettings({
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const canRefreshProviders = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
+  const updateProjectProviderOverride = useUpdateProjectProviderOverride(environmentId);
   const updateModelPreferences = useUpdateEnvironmentModelPreferences(environmentId);
   const toggleModelFavorite = useToggleEnvironmentModelFavorite(environmentId);
   const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
@@ -968,14 +972,7 @@ export function EnvironmentProviderSettings({
 
   const writeProjectOverride = useStableCallback(
     (instanceId: ProviderInstanceId, next: boolean | undefined) => {
-      updateSettings({
-        projectSettingsOverrides: buildProviderInstanceOverridePatch(
-          settings,
-          projectIds,
-          instanceId,
-          next,
-        ),
-      });
+      updateProjectProviderOverride(projectIds, instanceId, next);
     },
   );
 
@@ -997,6 +994,20 @@ export function EnvironmentProviderSettings({
   const favorites = settings.favorites.length > 0 ? settings.favorites : NO_FAVORITES;
 
   const representativeProjectId = projectIds[0];
+  const projectOverrideSettings =
+    representativeProjectId !== undefined && pendingWrites.length > 0
+      ? (applyPendingScopedWrites(
+          [
+            {
+              environmentId,
+              label: environmentLabel,
+              connection: { phase: "connected" },
+              serverConfig: { settings: serverSettings ?? settings },
+            },
+          ],
+          pendingWrites,
+        )[0]?.serverConfig?.settings ?? settings)
+      : settings;
   const renderProviderInstance = (row: InstanceRow, mode: "list" | "editor") => {
     const showProjectOverride =
       representativeProjectId !== undefined && supportsProjectProviderOverrides;
@@ -1019,15 +1030,14 @@ export function EnvironmentProviderSettings({
         showProjectOverride={showProjectOverride}
         projectOverrideValue={
           showProjectOverride
-            ? settings.projectSettingsOverrides[representativeProjectId]?.providerInstances?.[
-                row.instanceId
-              ]?.enabled
+            ? projectOverrideSettings.projectSettingsOverrides[representativeProjectId]
+                ?.providerInstances?.[row.instanceId]?.enabled
             : undefined
         }
         projectOverrideEffectiveEnabled={
           showProjectOverride
             ? resolveProjectProviderInstanceEnabled(
-                settings,
+                projectOverrideSettings,
                 representativeProjectId,
                 row.instanceId,
               )
