@@ -875,6 +875,29 @@ describe("EnvironmentProviderSettings health check interval", () => {
     expect(state.updateSettings).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { seconds: 1, unit: "second" },
+    { seconds: 300, unit: "seconds" },
+  ])("labels a health check interval of $seconds as $unit", async ({ seconds, unit }) => {
+    await setup();
+    state.settings = {
+      ...state.settings,
+      backgroundActivity: {
+        ...state.settings.backgroundActivity,
+        overrides: {
+          ...state.settings.backgroundActivity.overrides,
+          providerHealthRefreshInterval: Duration.seconds(seconds),
+        },
+      },
+    };
+    await using _screen = await render(panel());
+
+    await expect
+      .element(page.getByRole("textbox", { name: "Provider health check interval in seconds" }))
+      .toHaveValue(String(seconds));
+    await expect.element(page.getByText(unit, { exact: true })).toBeVisible();
+  });
+
   it("shows an inline Update now button in the provider status section when a CLI update is available", async () => {
     await setup();
     await setProviders([provider()]);
