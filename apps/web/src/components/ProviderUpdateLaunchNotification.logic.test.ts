@@ -376,7 +376,7 @@ describe("provider update launch notification logic", () => {
   });
 });
 
-it("offers to reinstall only a CLI that does not start and that a package manager can put back", () => {
+it("offers to reinstall only a CLI that the server found to be missing files", () => {
   const base = provider({ driver: driver("codex"), advisoryStatus: "unknown" });
   const broken: ServerProvider = {
     ...base,
@@ -384,15 +384,14 @@ it("offers to reinstall only a CLI that does not start and that a package manage
     version: null,
     status: "error",
     auth: { status: "unknown" },
-    versionAdvisory: { ...base.versionAdvisory!, canInstallVersion: true },
+    versionAdvisory: { ...base.versionAdvisory!, needsReinstall: true },
   };
   expect(isProviderReinstallCandidate(broken)).toBe(true);
   for (const change of [
     { enabled: false },
-    { version: "1.0.0" },
     { status: "ready" },
-    { auth: { status: "unauthenticated" } },
-    { versionAdvisory: { ...broken.versionAdvisory!, canInstallVersion: false } },
+    // An older server, or a check that only timed out.
+    { installed: true, versionAdvisory: { ...base.versionAdvisory!, canInstallVersion: true } },
   ] satisfies ReadonlyArray<Partial<ServerProvider>>) {
     expect(isProviderReinstallCandidate({ ...broken, ...change })).toBe(false);
   }

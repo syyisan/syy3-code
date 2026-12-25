@@ -18,7 +18,11 @@ import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import { compareSemverVersions, satisfiesSemverRange } from "@t3tools/shared/semver";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { causeErrorTag } from "@t3tools/shared/errorTag";
-import { resolveCommandPath, resolveSpawnCommand } from "@t3tools/shared/shell";
+import {
+  resolveCommandPath,
+  resolveSpawnCommand,
+  windowsPathDirectories,
+} from "@t3tools/shared/shell";
 import * as Arr from "effect/Array";
 import * as Cache from "effect/Cache";
 import * as Config from "effect/Config";
@@ -1322,15 +1326,14 @@ const isVoltaPackageInstall = Effect.fn("isVoltaPackageInstall")(function* (
 });
 
 /**
- * The old shims of a command whose npm install was killed. npm renames them to
+ * The old `.cmd` shims in a folder of a command whose npm install was killed. npm renames them to
  * `.<name>-<8 characters>` before it writes the new ones, and removes them at the end.
  */
 const retiredNpmShims = Effect.fn("retiredNpmShims")(
-  function* (shimPath: string) {
+  function* (directory: string, shimName: string) {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const directory = path.dirname(shimPath);
-    const prefix = `.${path.basename(shimPath)}-`.toLowerCase();
+    const prefix = `.${shimName}-`.toLowerCase();
     return (yield* fileSystem.readDirectory(directory))
       .filter(
         (name) =>
@@ -1341,14 +1344,40 @@ const retiredNpmShims = Effect.fn("retiredNpmShims")(
   Effect.orElseSucceed((): ReadonlyArray<string> => []),
 );
 
-const isRetiredShimOf = Effect.fn("isRetiredShimOf")(function* (
-  shimPath: string,
-  packageName: string,
+/** The missing `.cmd` paths of this command that a killed npm install left a retired shim for. */
+const interruptedNpmShims = Effect.fn("interruptedNpmShims")(function* (
+  binaryPath: string,
+  env: NodeJS.ProcessEnv,
 ) {
-  const scripts = yield* Effect.forEach(yield* retiredNpmShims(shimPath), readWrapperScript);
-  return scripts.some((script) =>
-    normalizeCommandPath(script).includes(`node_modules/${packageName.toLowerCase()}/`),
-  );
+  const path = yield* Path.Path;
+  const explicit = /[\\/]/.test(binaryPath);
+  const name = explicit ? path.basename(binaryPath) : binaryPath;
+  const extension = path.extname(name).toLowerCase();
+  if (extension !== "" && extension !== ".cmd") return [];
+  const shimName = extension === "" ? `${name}.cmd` : name;
+  const directories = explicit ? [path.dirname(binaryPath)] : windowsPathDirectories(env);
+  const shims: Array<string> = [];
+  for (const directory of directories) {
+    if ((yield* retiredNpmShims(directory, shimName)).length > 0) {
+      shims.push(path.join(directory, shimName));
+    }
+  }
+  return shims;
+});
+
+/** Whether the retired shims of a missing command run this package, as npm writes them. */
+const wasShimOf = Effect.fn("wasShimOf")(function* (shimPath: string, packageName: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  // A command that is there belongs to whatever installed it since.
+  if (yield* fileSystem.exists(shimPath).pipe(Effect.orElseSucceed(() => true))) return false;
+  const shims = yield* retiredNpmShims(path.dirname(shimPath), path.basename(shimPath));
+  const scripts = yield* Effect.forEach(shims, readWrapperScript);
+  const folder = `/node_modules/${packageName.toLowerCase()}/`;
+  return scripts.some((script) => {
+    const text = normalizeCommandPath(script);
+    return text.includes(`"%dp0%${folder}`) || text.includes(`"%~dp0${folder}`);
+  });
 });
 
 const resolveNpmGlobalPrefix = Effect.fn("resolveNpmGlobalPrefix")(function* (
@@ -1371,7 +1400,7 @@ const resolveNpmGlobalPrefix = Effect.fn("resolveNpmGlobalPrefix")(function* (
   const shimDir = path.dirname(context.resolvedCommandPath);
   if (
     (yield* hasManifest(shimDir)) ||
-    (yield* isRetiredShimOf(context.resolvedCommandPath, packageName))
+    (yield* wasShimOf(context.resolvedCommandPath, packageName))
   ) {
     return shimDir;
   }
@@ -1540,20 +1569,21 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
     const platform = yield* HostProcess.Platform;
     const resolvedCommandPath = yield* resolveCommandPath(binaryPath, { env });
     if (!resolvedCommandPath) {
-      // The resolver can still name the updater for a shim that a killed npm install took away.
-      return yield* resolver.resolve(
-        platform === "win32" &&
-          /[\\/]/.test(binaryPath) &&
-          (yield* retiredNpmShims(binaryPath)).length > 0
-          ? {
-              binaryPath,
-              resolvedCommandPath: binaryPath,
-              realCommandPath: binaryPath,
-              env,
-              platform,
-            }
-          : null,
-      );
+      if (platform === "win32") {
+        for (const shim of yield* interruptedNpmShims(binaryPath, env)) {
+          const capabilities = yield* resolver.resolve({
+            binaryPath,
+            resolvedCommandPath: shim,
+            realCommandPath: shim,
+            env,
+            platform,
+          });
+          if (capabilities.update?.lockKey.startsWith("npm-global:")) {
+            return { ...capabilities, interruptedInstall: true };
+          }
+        }
+      }
+      return yield* resolver.resolve(null);
     }
 
     const fileSystem = yield* FileSystem.FileSystem;
@@ -1762,6 +1792,23 @@ export const invalidateLatestProviderVersion = Effect.fn("invalidateLatestProvid
   },
 );
 
+const MISSING_CLI_FILES =
+  /Cannot find (?:module|package) |ERR_MODULE_NOT_FOUND|Missing optional dependency |native binary not installed/;
+
+/** Only proof that files are gone counts: a slow computer also leaves a CLI without a version. */
+const needsReinstall = (
+  snapshot: ServerProvider,
+  currentVersion: string | null,
+  capabilities: ProviderMaintenanceCapabilities,
+) =>
+  snapshot.enabled &&
+  snapshot.status === "error" &&
+  currentVersion === null &&
+  makeTargetedProviderUpdateAction(capabilities, "0.0.0") !== null &&
+  (!snapshot.installed ||
+    capabilities.interruptedInstall === true ||
+    MISSING_CLI_FILES.test(snapshot.message ?? ""));
+
 export const enrichProviderSnapshotWithVersionAdvisory = Effect.fn(
   "enrichProviderSnapshotWithVersionAdvisory",
 )(function* (
@@ -1783,12 +1830,15 @@ export const enrichProviderSnapshotWithVersionAdvisory = Effect.fn(
   if (!shouldResolveLatestVersion) {
     return {
       ...snapshot,
-      versionAdvisory: createProviderVersionAdvisory({
-        driver: snapshot.driver,
-        currentVersion,
-        checkedAt: snapshot.checkedAt,
-        maintenanceCapabilities: capabilities,
-      }),
+      versionAdvisory: {
+        ...createProviderVersionAdvisory({
+          driver: snapshot.driver,
+          currentVersion,
+          checkedAt: snapshot.checkedAt,
+          maintenanceCapabilities: capabilities,
+        }),
+        ...(needsReinstall(snapshot, currentVersion, capabilities) ? { needsReinstall: true } : {}),
+      },
     };
   }
 

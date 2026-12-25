@@ -7,6 +7,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { CommandResolutionCache } from "@t3tools/shared/shell";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1576,33 +1577,58 @@ it.layer(
     }),
   );
 
-  it.effect("reinstalls into the npm prefix whose shim a killed install took away", () =>
-    Effect.gen(function* () {
-      const prefix = yield* makeTempDir("t3-npm-killed-");
-      NodeFS.mkdirSync(prefix, { recursive: true });
-      const shim = NodePath.join(prefix, "package-tool.cmd");
-      const resolveShim = resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
-        binaryPath: shim,
-        env: { PATH: "" },
-      }).pipe(
-        Effect.provideService(HostProcess.Platform, "win32"),
-        Effect.map((capabilities) => capabilities.update),
-      );
-      const retire = (packageName: string) =>
-        NodeFS.writeFileSync(
-          NodePath.join(prefix, ".package-tool.cmd-RbB0WlOs"),
-          `"%dp0%\\node_modules\\${packageName.replace("/", "\\")}\\bin\\tool.js" %*\r\n`,
+  it.effect.each(["an explicit path", "a name on PATH"])(
+    "reinstalls into the npm prefix whose shim a killed install took away, from %s",
+    (from) =>
+      Effect.gen(function* () {
+        const root = yield* makeTempDir("t3-npm-killed-");
+        const [other, prefix] = ["other", "prefix"].map((name) => NodePath.join(root, name));
+        for (const directory of [other!, prefix!]) NodeFS.mkdirSync(directory, { recursive: true });
+        const shim = NodePath.join(prefix!, "package-tool.cmd");
+        const resolveShim = Effect.suspend(() =>
+          resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
+            binaryPath: from === "an explicit path" ? shim : "package-tool",
+            env: { PATH: [other, prefix].join(";"), PATHEXT: ".CMD" },
+          }),
+        ).pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.provideService(CommandResolutionCache, new Map()),
         );
+        const retire = (directory: string, target: string) =>
+          NodeFS.writeFileSync(
+            NodePath.join(directory, ".package-tool.cmd-RbB0WlOs"),
+            `"%_prog%"  "${target}\\bin\\tool.js" %*\r\n`,
+          );
+        const ours = "%dp0%\\node_modules\\@example\\package-tool";
 
-      expect(yield* resolveShim).toBeNull();
-      retire("@other/package-tool");
-      expect(yield* resolveShim).not.toMatchObject({ executable: "npm" });
-      retire("@example/package-tool");
-      expect(yield* resolveShim).toMatchObject({
-        executable: "npm",
-        args: ["install", "-g", "--prefix", prefix, expect.any(String), expect.any(String)],
-      });
-    }),
+        expect((yield* resolveShim).update).toBeNull();
+        for (const target of [
+          "%dp0%\\node_modules\\@other\\package-tool",
+          "%dp0%\\node_modules\\wrapper\\node_modules\\@example\\package-tool",
+          "C:\\elsewhere\\node_modules\\@example\\package-tool",
+        ]) {
+          retire(other!, target);
+          retire(prefix!, target);
+          expect((yield* resolveShim).update).toBeNull();
+        }
+
+        retire(prefix!, ours);
+        expect(yield* resolveShim).toMatchObject({
+          interruptedInstall: true,
+          update: {
+            executable: "npm",
+            args: ["install", "-g", "--prefix", prefix, expect.any(String), expect.any(String)],
+          },
+        });
+
+        // Another package's command took the name since.
+        NodeFS.writeFileSync(shim, "@echo off\r\n");
+        const replaced = yield* resolveShim.pipe(
+          Effect.provideService(CommandResolutionCache, new Map()),
+        );
+        expect(replaced.interruptedInstall).toBeUndefined();
+        expect(replaced.update).toBeNull();
+      }),
   );
 
   it.effect.skipIf(!symlinksSupported || windowsHost)(
@@ -3273,6 +3299,57 @@ it.layer(
       expect(yield* resolve()).toEqual(manualPackageTool);
       expect(resolutions).toBe(2);
     }),
+  );
+});
+
+it.effect("asks for a reinstall only when the CLI's files are known to be gone", () => {
+  const capabilities = makeProviderMaintenanceCapabilities({
+    provider: installedPackageToolProvider.driver,
+    packageName: "@example/package-tool",
+    updateExecutable: "npm",
+    updateLockKey: "npm-global:/opt/node",
+    updateArgs: ["install", "-g", "@example/package-tool@latest"],
+  });
+  const failed = {
+    ...installedPackageToolProvider,
+    version: null,
+    status: "error" as const,
+    auth: { status: "unknown" as const },
+  };
+  const reinstall = (
+    change: Partial<typeof installedPackageToolProvider>,
+    interruptedInstall = false,
+  ) =>
+    enrichProviderSnapshotWithVersionAdvisory(
+      { ...failed, ...change },
+      { ...capabilities, interruptedInstall },
+    ).pipe(Effect.map((snapshot) => snapshot.versionAdvisory?.needsReinstall ?? false));
+  return Effect.gen(function* () {
+    expect(yield* reinstall({ installed: false })).toBe(true);
+    expect(yield* reinstall({}, true)).toBe(true);
+    for (const message of [
+      "Codex exited with code 1: Error: Cannot find module 'C:\\npm\\codex.js'.",
+      "Error: Missing optional dependency @openai/codex-win32-x64.",
+    ]) {
+      expect(yield* reinstall({ message })).toBe(true);
+    }
+    for (const change of [
+      { message: "Timed out while checking Codex app-server provider status." },
+      {
+        message:
+          "Claude Agent CLI is installed but failed to run. Timed out while running command.",
+      },
+      { installed: false, status: "warning" as const },
+      { installed: false, version: "1.0.0" },
+    ]) {
+      expect(yield* reinstall(change)).toBe(false);
+    }
+  }).pipe(
+    Effect.provide(ProviderLatestVersions.layer),
+    Effect.provideService(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.die("a CLI without a version has nothing to compare")),
+    ),
   );
 });
 

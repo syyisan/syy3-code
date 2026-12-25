@@ -704,6 +704,14 @@ function resolvePathEnvironmentVariable(env: NodeJS.ProcessEnv): string {
   return readEnvPath(env) ?? "";
 }
 
+/** The absolute folders of a Windows PATH, in order. */
+export function windowsPathDirectories(env: NodeJS.ProcessEnv): ReadonlyArray<string> {
+  const entries = resolvePathEnvironmentVariable(env)
+    .split(WINDOWS_PATH_DELIMITER)
+    .map((entry) => normalizePathEntry(entry, "win32"));
+  return [...new Set(entries.filter((entry) => NodePath.win32.isAbsolute(entry)))];
+}
+
 function resolveWindowsPathExtensions(env: NodeJS.ProcessEnv): ReadonlyArray<string> {
   const rawValue =
     env.PATHEXT ??

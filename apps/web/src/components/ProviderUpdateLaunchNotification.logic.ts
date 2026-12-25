@@ -169,8 +169,8 @@ export function isProviderSettingsUpdateCandidate(
 }
 
 /**
- * A CLI that does not start and cannot say its version, as after an update that was cut off. Only a
- * package manager can put it back; a CLI's own updater needs the CLI.
+ * A CLI whose files are gone, as after an update that was cut off. A failed check alone is no proof,
+ * so this waits for the server to say so; older servers never do.
  */
 export function isProviderReinstallCandidate(
   provider: ServerProvider,
@@ -178,12 +178,10 @@ export function isProviderReinstallCandidate(
   return (
     provider.enabled &&
     provider.status === "error" &&
-    provider.auth.status !== "unauthenticated" &&
-    (provider.installedVersion ?? provider.version) === null &&
     provider.compatibilityAdvisory?.latestVersionStatus !== "broken" &&
     provider.compatibilityAdvisory?.latestVersionStatus !== "unsupported" &&
     provider.versionAdvisory?.canUpdate === true &&
-    provider.versionAdvisory.canInstallVersion === true
+    provider.versionAdvisory.needsReinstall === true
   );
 }
 
