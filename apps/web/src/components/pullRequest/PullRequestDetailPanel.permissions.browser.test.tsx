@@ -58,6 +58,20 @@ vi.mock(import("~/state/usePullRequestStack"), async (original) => ({
 }));
 vi.mock(import("~/state/pullRequests"), async (original) => {
   const actual = await original();
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const reports = Atom.make(
+    AsyncResult.success({
+      items: [
+        { number: 7, name: "Visual diff", markdown: null, htmlUpdatedAt: "2026-12-15T00:00:00Z" },
+      ],
+      hasNextPage: false,
+    }),
+  );
+  const source = Atom.make(
+    AsyncResult.success({
+      html: `<script>fetch("data:,chart").catch(() => parent.parent.postMessage("chart ready", "*"))</script>`,
+    }),
+  );
   return {
     ...actual,
     pullRequestEnvironment: {
@@ -66,6 +80,8 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
         reads.diff.push(target);
         return actual.pullRequestEnvironment.diff(target as never);
       }) as never,
+      artifacts: (({ input }: { input: { html?: { number: number } } }) =>
+        input.html?.number === 7 ? source : reports) as never,
     },
   };
 });
@@ -308,4 +324,35 @@ it("keeps a screen reader's place when scrolling the description condenses the h
   await act(() => vi.advanceTimersToNextFrame());
   // A programmatic focus() pulls the screen reader's browse cursor back to the header.
   expect(moves).not.toHaveBeenCalled();
+});
+
+it("requires a preview click to run an HTML report in an isolated frame with connections blocked", async () => {
+  setup();
+  shown.detail = { ...detail, capabilities: { ...detail.capabilities, artifacts: true } };
+  await using screen = await render(panel());
+  await screen.getByRole("button", { name: "Artifacts" }).click();
+  await screen.getByRole("button", { name: "Visual diff" }).click();
+  await expect.element(screen.getByText(/<script>fetch/)).toBeVisible();
+  await expect.element(screen.getByRole("link", { name: "Open on GitHub" })).toBeVisible();
+  expect(screen.container.querySelector("iframe")).toBeNull();
+  const ready = Promise.withResolvers<string>();
+  const receive = (event: MessageEvent) => {
+    if (event.data === "chart ready") ready.resolve(event.origin);
+  };
+  window.addEventListener("message", receive);
+  try {
+    await screen.getByRole("button", { name: "Preview", exact: true }).click();
+    expect(await ready.promise).toBe("null");
+    await screen.getByRole("button", { name: "Source", exact: true }).click();
+    expect(screen.container.querySelector("iframe")).toBeNull();
+  } finally {
+    window.removeEventListener("message", receive);
+  }
+});
+
+it("offers no Artifacts tab where the host has none", async () => {
+  setup();
+  await using screen = await render(panel());
+  await expect.element(screen.getByRole("button", { name: "Timeline" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Artifacts" }).query()).toBeNull();
 });

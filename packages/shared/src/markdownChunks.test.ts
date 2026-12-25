@@ -11,6 +11,7 @@ import {
   buildMarkdownFootnotesSection,
   findFootnoteRefChunkIndex,
   LARGE_MARKDOWN_CHUNK_MAX_CHARS,
+  markdownFlowLineLookup,
   prepareMarkdownChunk,
   splitMarkdown,
   withMarkdownDefinitions,
@@ -828,5 +829,11 @@ describe("chunked Markdown footnotes", () => {
     const filler = "filler paragraph text.\n\n".repeat(10);
     const text = `${filler}${body}\n\n${filler}[^1]: note\n[^2]: other\n`;
     expect(splitMarkdown(text, 100, { math: false }).footnotes?.chunkRefs.flat()).toEqual(refs);
+  });
+});
+
+describe("markdownFlowLineLookup", () => {
+  it("answers nothing for text nested past the parser's stack", () => {
+    expect(markdownFlowLineLookup(">".repeat(10_000))(1)).toBeUndefined();
   });
 });

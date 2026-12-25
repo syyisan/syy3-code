@@ -262,21 +262,34 @@ export function isAutoSettlementCandidate(
 
 export const isSnoozed = ProjectionStore.isSnoozed;
 
+/** A thread archived unsettled never runs its settle script, so its children can't rely on it. */
+function runsOwnSettleScript(
+  thread: Pick<OrchestrationV2ThreadShell, "archivedAt" | "settledOverride">,
+): boolean {
+  return thread.archivedAt === null || thread.settledOverride === "settled";
+}
+
 /**
  * Another open thread in the worktree may still need what a settle script tears down, so only the
- * last one to leave runs it. Subagents that leave cleanup to a parent there, archived or not, don't
- * hold it back; a fork runs its own script, so it does.
+ * last one to leave runs it. Subagents that leave cleanup to a parent there, open or settled, don't
+ * hold it back; an open fork's user may still work there, so it does.
  */
 export function worktreeUsedByOtherThread(
   threadId: ThreadId,
   worktree: {
     readonly threads: ReadonlyArray<
-      Pick<OrchestrationV2ThreadShell, "id" | "settledOverride" | "lineage">
+      Pick<OrchestrationV2ThreadShell, "id" | "archivedAt" | "settledOverride" | "lineage">
     >;
-    readonly archivedThreads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id">>;
+    readonly archivedThreads: ReadonlyArray<
+      Pick<OrchestrationV2ThreadShell, "id" | "archivedAt" | "settledOverride">
+    >;
   },
 ): boolean {
-  const ids = new Set([...worktree.threads, ...worktree.archivedThreads].map(({ id }) => id));
+  const cleaningUp = new Set(
+    [...worktree.threads, ...worktree.archivedThreads]
+      .filter(runsOwnSettleScript)
+      .map(({ id }) => id),
+  );
   return worktree.threads.some(
     (other) =>
       other.id !== threadId &&
@@ -284,7 +297,7 @@ export function worktreeUsedByOtherThread(
       !(
         other.lineage.relationshipToParent === "subagent" &&
         other.lineage.parentThreadId !== null &&
-        ids.has(other.lineage.parentThreadId)
+        cleaningUp.has(other.lineage.parentThreadId)
       ),
   );
 }
@@ -942,17 +955,20 @@ export const make = Effect.gen(function* () {
       // The run that started this settlement's script dequeues it once its command is written.
       if (settleActions.get(threadId)?.at === settledAtMs) return;
       // The parent's worktree belongs to the parent; shared-worktree children
-      // skip duplicate cleanup there.
-      if (
-        thread.lineage.relationshipToParent === "subagent" &&
-        thread.lineage.parentThreadId !== null
-      ) {
+      // (subagents, forks, side chats) skip duplicate cleanup there.
+      if (thread.lineage.parentThreadId !== null) {
         const parent = yield* projections.getThread(thread.lineage.parentThreadId).pipe(
           Effect.catchTags({
             ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
           }),
         );
-        if (parent?.worktreePath === worktreePath) return yield* dequeue;
+        if (
+          parent?.worktreePath === worktreePath &&
+          parent.deletedAt === null &&
+          runsOwnSettleScript(parent)
+        ) {
+          return yield* dequeue;
+        }
       }
       const worktree = yield* projections.getShellSnapshot({ worktreePath });
       // Stays queued: the last thread to leave the worktree retries it.

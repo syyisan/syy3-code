@@ -326,6 +326,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#1041 GitHub の PR と Issue の修正](upstream-ledger/1041.md)
 - [#1073 デスクトップアプリの古い修正](upstream-ledger/syy3-1073.md)
 - [#1073 自分でビルドした画面を読み込む機能](upstream-ledger/syy3-1073-own-ui.md)
+- [#1074 PR 本文の読み取り、検索、複製とブランチ名の扱い](upstream-ledger/syy3-1074.md)
 
 ## 台帳の書き方
 
