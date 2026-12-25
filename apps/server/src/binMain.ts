@@ -21,8 +21,8 @@ export async function runCliCommand() {
   ignoreMacosTypeOfServiceEinval();
   extendConnectionAttemptTimeout();
   if (command === "__remove-worktree-contents") {
-    const { removeWorktreeContents } = await import("./vcs/worktreeContentsWorker.ts");
-    removeWorktreeContents(process.argv[3]!);
+    const { runWorktreeContentsRemoval } = await import("./vcs/worktreeContentsWorker.ts");
+    runWorktreeContentsRemoval(process.argv[3]!);
   } else if (command === "__document-text") {
     const { extractDocumentText } = await import("./provider/documentTextWorker.ts");
     try {
