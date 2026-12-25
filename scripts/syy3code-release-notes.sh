@@ -30,13 +30,26 @@ while IFS=$'\x1f' read -r hash subject; do
   esac
 done < <(git log --no-merges --reverse --format='%H%x1f%s' "$previous..$target")
 
+# GitHub rejects a release body over 125,000 characters. The rest is room for hand-written text.
+budget=100000
+print_lines() {
+  local line shown=0
+  for line in "$@"; do
+    ((${#line} + 1 > budget)) && break
+    printf '%s\n' "$line"
+    budget=$((budget - ${#line} - 1))
+    shown=$((shown + 1))
+  done
+  ((shown == $#)) || echo "- ほか $(($# - shown)) 件（下の全差分を見てください）"
+}
+
 print_section() {
   local title="$1"
   shift
   (($# == 0)) && return 0
   echo "### $title"
   echo
-  printf '%s\n' "$@"
+  print_lines "$@"
   echo
 }
 
@@ -52,7 +65,7 @@ print_section "その他" "${others[@]}"
 if ((${#internal[@]} > 0)); then
   echo "<details><summary>テスト・CI・ドキュメント（${#internal[@]} 件）</summary>"
   echo
-  printf '%s\n' "${internal[@]}"
+  print_lines "${internal[@]}"
   echo
   echo "</details>"
   echo
