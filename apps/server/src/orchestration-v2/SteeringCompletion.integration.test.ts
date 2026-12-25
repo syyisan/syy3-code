@@ -1952,6 +1952,118 @@ const steerNotices = (projection: OrchestrationV2ThreadProjection) =>
   );
 
 it.effect.each([
+  { ending: "Stop", expected: "Stop ended its turn" },
+  { ending: "the provider", expected: "its turn ended" },
+] as const)(
+  "tells the sending thread when $ending drops its unread steer",
+  ({ ending, expected }) =>
+    Effect.gen(function* () {
+      const { events, started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+        `steering-tells-sender-${ending.replaceAll(" ", "-")}`,
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = yield* startFirstTurn;
+        const first = started[0]!;
+        const target = yield* orchestrator.getThreadProjection(threadId);
+        const senderThreadId = ThreadId.make(`${threadId}:sender`);
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-sender"),
+          threadId: senderThreadId,
+          projectId: target.thread.projectId,
+          title: "Sender",
+          modelSelection: runSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: target.thread.worktreePath,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const steer = (id: string, sender: ThreadId | undefined) =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(id),
+            threadId,
+            messageId: MessageId.make(`message:${id}`),
+            text: `Review the ${id}`,
+            attachments: [],
+            dispatchMode: { type: "steer_active", targetRunId: first.runId },
+            createdBy: sender === undefined ? "user" : "agent",
+            creationSource: sender === undefined ? "web" : "mcp",
+            ...(sender === undefined ? {} : { senderThreadId: sender }),
+          });
+        yield* steer("auth module", senderThreadId);
+        yield* steer("read module", senderThreadId);
+        yield* steer("user steer", undefined);
+        yield* worker.drain();
+        const steers = (yield* orchestrator.getThreadProjection(threadId)).turnItems.filter(
+          (item) => item.type === "user_message" && item.inputIntent === "steer",
+        );
+        assert.lengthOf(steers, 3);
+        for (const item of steers) {
+          if (item.type !== "user_message" || item.messageId === "message:read module") continue;
+          yield* Queue.offer(events, {
+            type: "turn_item.updated",
+            driver,
+            turnItem: {
+              ...item,
+              status: ending === "Stop" ? "pending" : "cancelled",
+              startedAt: null,
+              completedAt: null,
+            },
+          });
+        }
+        const told = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "run.created" && event.threadId === senderThreadId,
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        if (ending === "Stop") {
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("stop"),
+            threadId,
+            runId: first.runId,
+            holdQueue: true,
+          });
+          yield* worker.drain();
+        } else {
+          const turn = target.providerTurns[0]!;
+          yield* Queue.offer(events, {
+            type: "provider_turn.updated",
+            driver,
+            providerTurn: { ...turn, status: "cancelled", completedAt: yield* DateTime.now },
+          });
+          yield* Queue.offer(events, {
+            type: "turn.terminal",
+            driver,
+            providerThreadId: turn.providerThreadId,
+            providerTurnId: turn.id,
+            runOrdinal: first.runOrdinal,
+            status: "cancelled",
+            failure: null,
+            threadDisposition: "reusable",
+          });
+        }
+        yield* Fiber.join(told);
+        const sender = yield* orchestrator.getThreadProjection(senderThreadId);
+        assert.deepEqual(
+          sender.messages.map((message) => message.text),
+          [
+            `Your steer to thread ${threadId} may not have been delivered: ${expected} before the agent confirmed reading it, though the agent may already have acted on it. Read that thread with t3_thread_read before you send it again with t3_thread_send: "Review the auth module"`,
+          ],
+        );
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect.each([
   "fails",
   "is force-stopped",
   "is stopped",
