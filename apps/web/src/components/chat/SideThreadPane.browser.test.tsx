@@ -1,6 +1,7 @@
 import "~/index.css";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -9,6 +10,7 @@ const state = vi.hoisted(() => ({
   confirm: vi.fn(),
   confirmThreadArchive: false,
   canOperate: true,
+  deleted: false,
   latestUserMessageAt: "2026-12-19T00:00:00.000Z" as string | null,
   config: undefined as unknown,
   projection: null as unknown,
@@ -41,15 +43,18 @@ vi.mock(import("../../hooks/useOpenSurfaceInMainView"), () => ({
 }));
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
-  useQuietThreadShell: (() => ({
-    id: "side",
-    title: "Side chat title",
-    lineage,
-    source: { lineage },
-    latestUserMessageAt: state.latestUserMessageAt,
-    runtime: null,
-    deletedAt: null,
-  })) as never,
+  useQuietThreadShell: (() =>
+    state.deleted
+      ? null
+      : {
+          id: "side",
+          title: "Side chat title",
+          lineage,
+          source: { lineage },
+          latestUserMessageAt: state.latestUserMessageAt,
+          runtime: null,
+          deletedAt: null,
+        }) as never,
   useQuietThreadProjection: (() => state.projection) as never,
 }));
 vi.mock(import("../../state/session"), async (original) => ({
@@ -62,7 +67,11 @@ vi.mock(import("../../state/shell"), async (original) => ({
 }));
 vi.mock(import("../../state/threads"), async (original) => ({
   ...(await original()),
-  useEnvironmentThread: (() => ({ data: null, error: null })) as never,
+  useEnvironmentThread: (() => ({
+    status: state.deleted ? "deleted" : "live",
+    data: Option.none(),
+    error: Option.none(),
+  })) as never,
 }));
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
@@ -76,7 +85,9 @@ vi.mock(import("../ThreadRouteView"), () => ({
   useOpenThreadFamily: (() => {}) as never,
   useThreadLoadFailure: (() => null) as never,
 }));
-vi.mock(import("../ChatView"), () => ({ default: (() => null) as never }));
+vi.mock(import("../ChatView"), () => ({
+  default: (() => <textarea aria-label="Side composer" />) as never,
+}));
 
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 
@@ -118,6 +129,7 @@ function pane(
   state.confirm.mockReset();
   state.confirmThreadArchive = options.confirmArchive ?? false;
   state.canOperate = options.canOperate ?? true;
+  state.deleted = false;
   return (
     <ToastProvider timeout={0}>
       <SideThreadPane
@@ -185,4 +197,34 @@ it("keeps the tab and shows the refusal when archiving fails", async () => {
 it("disables archive without permission to operate", async () => {
   await using screen = await render(pane({ canOperate: false }));
   await expect.element(screen.getByRole("button", { name: "Archive side chat" })).toBeDisabled();
+});
+
+it("keeps focus in the pane when its side chat is deleted while typing, and when it returns", async () => {
+  await using screen = await render(pane());
+  const shown = async (deleted: boolean) => {
+    const element = pane();
+    state.deleted = deleted;
+    await screen.rerender(element);
+  };
+  await screen.getByRole("textbox", { name: "Side composer" }).fill("Half a sent");
+  await shown(true);
+  await expect.element(screen.getByText("This side chat was deleted.")).toBeVisible();
+  const sidePane = screen.getByTestId("side-thread-pane").element();
+  await vi.waitFor(() => expect(document.activeElement).toBe(sidePane));
+  await shown(false);
+  await expect.element(screen.getByRole("textbox", { name: "Side composer" })).toBeVisible();
+  expect(document.activeElement).toBe(sidePane);
+});
+
+it("leaves focus outside the pane alone when its side chat is deleted", async () => {
+  const outside = document.createElement("textarea");
+  document.body.append(outside);
+  using _outside = { [Symbol.dispose]: () => outside.remove() };
+  await using screen = await render(pane());
+  outside.focus();
+  const element = pane();
+  state.deleted = true;
+  await screen.rerender(element);
+  await expect.element(screen.getByText("This side chat was deleted.")).toBeVisible();
+  expect(document.activeElement).toBe(outside);
 });
