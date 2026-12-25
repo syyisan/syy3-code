@@ -184,6 +184,8 @@ function selectOpenCodeRuntimeAdapter(input: {
   return {
     instanceId: input.v1.instanceId,
     driver: DRIVER_KIND,
+    // Read once a session is open, by when the probe has picked that session's generation.
+    retired: Effect.flatMap(hot, (adapter) => adapter.retired ?? Effect.never),
     threadTools: Effect.flatMap(
       hot,
       (adapter) => adapter.threadTools ?? Effect.succeed({ mcpServers: false, skills: false }),
