@@ -2833,15 +2833,24 @@ const make = Effect.gen(function* () {
           );
         });
         if (refs.length > 0) {
-          yield* git.execute({
-            operation: "StorageCleanup.deleteCheckpointRefs",
-            cwd,
-            // Remove a symbolic checkpoint itself, never its branch/tag target.
-            args: ["update-ref", "--no-deref", "-z", "--stdin"],
-            stdin: refs.map((ref) => `delete ${ref}\0\0`).join(""),
-            // NTFS locks and unlinks one file per ref, so a large backlog outlasts the default.
-            ...(isWindows ? { timeoutMs: 300_000 } : {}),
-          });
+          yield* git
+            .execute({
+              operation: "StorageCleanup.deleteCheckpointRefs",
+              cwd,
+              // Remove a symbolic checkpoint itself, never its branch/tag target.
+              args: [
+                "-c",
+                "hook.reference-transaction.enabled=false",
+                "update-ref",
+                "--no-deref",
+                "-z",
+                "--stdin",
+              ],
+              stdin: refs.map((ref) => `delete ${ref}\0\0`).join(""),
+              // NTFS locks and unlinks one file per ref, so a large backlog outlasts the default.
+              ...(isWindows ? { timeoutMs: 300_000 } : {}),
+            })
+            .pipe(Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "none" }));
           yield* Effect.logInfo("storage cleanup removed checkpoint refs", {
             refCount: refs.length,
           });
