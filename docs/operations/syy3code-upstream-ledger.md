@@ -273,6 +273,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#18 Effect の更新とプロセスの起動](upstream-ledger/syy3-18.md)
 - [#896 上流 12-24〜12-25 の修正（サーバーとプロバイダー）](upstream-ledger/syy3-896-server.md)
 - [#928 上流 12-25 の修正（区切り 1: Claude とサーバー）](upstream-ledger/syy3-928-1.md)
+- [#54 通信量の削減（1 件目: WebSocket の Ack と ping）](upstream-ledger/syy3-54-ws-ack.md)
 
 ## 台帳の書き方
 
@@ -354,5 +355,3 @@ git log --oneline --no-merges <基準>..FETCH_HEAD -- packages/contracts/src/orc
 
 履歴をまとめる前に、基準より後で新たに取り込んだ SHA を `imported` に追記する。週次レポートは基準以降を調べ、記録済みの SHA と現在のデフォルトブランチに取り込まれている変更を除く。
 台帳に残る移行前の PR 番号から当時の変更を確認するときは、旧リポジトリを参照する。
-
-- [#54 通信量の削減（1 件目: WebSocket の Ack と ping）](upstream-ledger/syy3-54-ws-ack.md)
