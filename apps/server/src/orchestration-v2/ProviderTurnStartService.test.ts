@@ -2998,11 +2998,13 @@ effectIt.effect.each([
         prefix: "t3-recreate-stop-",
       });
       const worktreePath = path.join(worktreesDir, "project", "restore");
-      const adminDir = path.join(worktreesDir, "admin");
+      const workspaceRoot = path.join(worktreesDir, "repository");
+      const adminDir = path.join(workspaceRoot, ".git", "worktrees", "restore");
       const runSetup = vi.fn(() => Effect.succeed({ status: "no-script" as const }));
       const harness = makeLocalCommandHarness({
         text: "Continue",
         worktreesDir,
+        workspaceRoot,
         worktreePath,
         path,
         fileSystem,
@@ -3018,6 +3020,10 @@ effectIt.effect.each([
           yield* fileSystem.writeFileString(
             path.join(worktreePath, ".git"),
             `gitdir: ${adminDir}\n`,
+          );
+          yield* fileSystem.writeFileString(
+            path.join(adminDir, "gitdir"),
+            path.join(worktreePath, ".git"),
           );
           if (claimed)
             yield* (
@@ -3040,21 +3046,21 @@ effectIt.effect.each([
 
       const stopped = yield* Effect.exit(harness.start);
       expect(stopped._tag === "Failure" && Cause.hasInterruptsOnly(stopped.cause)).toBe(true);
-      expect(yield* fileSystem.readDirectory(adminDir)).toHaveLength(1);
+      expect(yield* fileSystem.readDirectory(adminDir)).toHaveLength(2);
 
       const failed = yield* Effect.result(harness.startWithRetry);
       expect(failed._tag).toBe("Failure");
-      expect(yield* fileSystem.readDirectory(adminDir)).toHaveLength(1);
+      expect(yield* fileSystem.readDirectory(adminDir)).toHaveLength(2);
       expect(runSetup).not.toHaveBeenCalled();
 
       yield* harness.start;
       expect(harness.updateWorktreeSubmodules).toHaveBeenCalledTimes(2);
       expect(harness.updateWorktreeSubmodules).toHaveBeenLastCalledWith({
-        cwd: "/tmp/native-account-project",
+        cwd: workspaceRoot,
         worktreePath,
       });
       expect(harness.createWorktree).toHaveBeenCalledOnce();
-      expect(yield* fileSystem.readDirectory(adminDir)).toEqual([]);
+      expect(yield* fileSystem.readDirectory(adminDir)).toEqual(["gitdir"]);
       expect(runSetup).toHaveBeenCalledWith(expect.objectContaining({ worktreePath }));
       expect(harness.open).toHaveBeenCalledTimes(1);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
