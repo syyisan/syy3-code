@@ -938,6 +938,15 @@ function readDirectoryStamp(absolutePath: string, settledBefore: number): string
   }
 }
 
+/** Whether an entry is a link, or could not be looked at. */
+function mayBeLink(absolutePath: string): boolean {
+  try {
+    return NodeFS.lstatSync(absolutePath, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+  } catch {
+    return true;
+  }
+}
+
 const joinEntryPath = (directory: string, name: string) =>
   directory ? `${directory}/${name}` : name;
 
@@ -2659,6 +2668,38 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     const indexComplete = !(yield* isScanning);
     const directories = ["", ...(yield* listIndexedDirectories())];
     const settledBefore = (yield* Clock.currentTimeMillis) - SYMLINK_STAMP_SETTLE_MS;
+    // Many links lead through the same folders, so one scan reads each of those once.
+    const linkCache: LinkCache = new Map();
+    const leadsToShare = hostIsWindows
+      ? (target: string, cache: LinkCache | undefined = linkCache) =>
+          workspacePathLeadsToForeignShare({
+            target,
+            workspaceRoot: cwd,
+            canonicalRoot: root,
+            cache,
+          }).pipe(Effect.provideService(Path.Path, path))
+      : undefined;
+    /**
+     * fff remembers no links, so a folder that is one now was replaced since. Each pass looks
+     * again, right before it opens the folders, and a synchronous look at an entry is cheap.
+     */
+    const makeReplacedByShareLink = () => {
+      if (leadsToShare === undefined) return undefined;
+      const seen = new Map<string, boolean>([["", false]]);
+      const passesLink = (directory: string): boolean => {
+        const known = seen.get(directory);
+        if (known !== undefined) return known;
+        const parent = directory.slice(0, Math.max(0, directory.lastIndexOf("/")));
+        const passes = passesLink(parent) || mayBeLink(path.join(cwd, directory));
+        seen.set(directory, passes);
+        return passes;
+      };
+      return (directory: string) =>
+        passesLink(directory)
+          ? leadsToShare(path.join(cwd, directory), undefined)
+          : Effect.succeed(false);
+    };
+    const replaced = makeReplacedByShareLink();
     const reused = new Map<string, ScannedDirectory>();
     const stale: Array<{ readonly directory: string; readonly stamp: string | undefined }> = [];
     if (previous === undefined) {
@@ -2671,6 +2712,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
           yield* Effect.yieldNow;
           sliceEnd = performance.now() + SYMLINK_STAMP_SLICE_MS;
         }
+        if (replaced !== undefined && (yield* replaced(directory))) continue;
         const stamp = readDirectoryStamp(path.join(cwd, directory), settledBefore);
         const cached = previous.get(directory);
         if (
@@ -2686,23 +2728,14 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         }
       }
     }
-    // Many links lead through the same folders, so one scan reads each of those once.
-    const linkCache: LinkCache = new Map();
-    const leadsToShare = hostIsWindows
-      ? (target: string) =>
-          workspacePathLeadsToForeignShare({
-            target,
-            workspaceRoot: cwd,
-            canonicalRoot: root,
-            cache: linkCache,
-          }).pipe(Effect.provideService(Path.Path, path))
-      : undefined;
     // A few workers pull folders in turn, which spares a fiber per folder.
     const reread: ScannedDirectory[] = [];
     let nextStale = 0;
+    const replacedBeforeRead = makeReplacedByShareLink();
     const readStale = Effect.gen(function* () {
       while (nextStale < stale.length) {
         const { directory, stamp } = stale[nextStale++]!;
+        if (replacedBeforeRead !== undefined && (yield* replacedBeforeRead(directory))) continue;
         reread.push(
           yield* scanDirectory(
             fileSystem,

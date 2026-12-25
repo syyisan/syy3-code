@@ -127,13 +127,13 @@ function readResult(value: unknown, budget: ResultReadBudget, depth = 0): Result
   return { data: value, failed };
 }
 
-/** A tool's result without any `link`, in every wrapper `compactDynamicToolOutput` reads through. */
-export function withoutToolOutputLink(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(withoutToolOutputLink);
+/** A tool's input or result without `keys`, in every wrapper `compactDynamicToolOutput` reads through. */
+export function withoutToolValueKeys(value: unknown, keys: ReadonlySet<string>): unknown {
+  if (Array.isArray(value)) return value.map((entry) => withoutToolValueKeys(entry, keys));
   if (Predicate.isObject(value)) {
     return Object.fromEntries(
       Object.entries(value).flatMap(([key, entry]) =>
-        key === "link" ? [] : [[key, withoutToolOutputLink(entry)]],
+        keys.has(key) ? [] : [[key, withoutToolValueKeys(entry, keys)]],
       ),
     );
   }
@@ -143,7 +143,7 @@ export function withoutToolOutputLink(value: unknown): unknown {
   try {
     const parsed: unknown = JSON.parse(value.slice(start));
     return typeof parsed === "object" && parsed !== null
-      ? value.slice(0, start) + JSON.stringify(withoutToolOutputLink(parsed))
+      ? value.slice(0, start) + JSON.stringify(withoutToolValueKeys(parsed, keys))
       : value;
   } catch {
     return value;
