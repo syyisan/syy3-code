@@ -30,9 +30,11 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { CommandResolutionCache } from "@t3tools/shared/shell";
 
 import { AutomaticCheck } from "@t3tools/provider-core/server/managedProvider";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
@@ -537,6 +539,9 @@ const snapshotInstanceKey = (provider: ServerProvider): ProviderInstanceId => {
   return provider.instanceId;
 };
 
+const OTHER_INSTALL_MESSAGE =
+  "An update that is already running has not finished yet. Checking again when it ends.";
+
 // Rebuilt instances have new PubSubs; capture their fresh closures instead of a closed source.
 const buildSnapshotSource = (instance: ProviderInstance): ProviderSnapshotSource => ({
   instanceId: instance.instanceId,
@@ -839,12 +844,65 @@ export const layer = Layer.effect(
         );
       }
     });
+    const watchedInstalls = new Set<ProviderInstanceId>();
+    // An installer outlives the server that started it, so a check made after a restart can find the
+    // CLI missing only because the update still runs. Shown as the update it is, then checked again.
+    const showOtherInstall = Effect.fn("ProviderRegistry.showOtherInstall")(function* (
+      instanceId: ProviderInstanceId,
+    ) {
+      if (!(yield* installationGate.isInstallingElsewhere(instanceId))) return;
+      const current = () => MutableRef.get(maintenanceActionStatesRef).get(instanceId)?.update;
+      const own = current()?.status;
+      if (own === "queued" || own === "running") return;
+      const state: ServerProviderUpdateState = {
+        status: "running",
+        startedAt: DateTime.formatIso(yield* DateTime.now),
+        finishedAt: null,
+        message: OTHER_INSTALL_MESSAGE,
+        output: null,
+      };
+      const show = (next: ServerProviderUpdateState | null) =>
+        setProviderMaintenanceActionState({
+          instanceIds: [instanceId],
+          action: "update",
+          state: next,
+        });
+      yield* show(state);
+      yield* installationGate.isInstallingElsewhere(instanceId).pipe(
+        Effect.repeat({
+          while: (installing) => installing,
+          schedule: Schedule.spaced("1 second"),
+        }),
+        // Lookups remember a missing command for a while.
+        Effect.andThen(CommandResolutionCache),
+        Effect.tap((cache) => Effect.sync(() => cache.clear())),
+        Effect.andThen(refreshInstance(instanceId)),
+        Effect.provideService(AutomaticCheck, true),
+        // An update started here meanwhile shows its own state.
+        Effect.ensuring(Effect.suspend(() => (current() === state ? show(null) : Effect.void))),
+      );
+    });
+
     const syncProvider = Effect.fn("syncProvider")(function* (
       provider: ServerProvider,
       source: SnapshotSource,
-    ) {
+    ): Effect.fn.Return<ReadonlyArray<ServerProvider>> {
       const providers = yield* upsertProviders([provider], { source });
       yield* refreshCompatibility;
+      const { instanceId } = provider;
+      if (
+        provider.enabled &&
+        provider.status === "error" &&
+        provider.auth.status !== "unauthenticated" &&
+        !watchedInstalls.has(instanceId)
+      ) {
+        watchedInstalls.add(instanceId);
+        yield* showOtherInstall(instanceId).pipe(
+          Effect.ignoreCause({ log: true }),
+          Effect.ensuring(Effect.sync(() => watchedInstalls.delete(instanceId))),
+          Effect.forkIn(serviceScope),
+        );
+      }
       return providers;
     });
 

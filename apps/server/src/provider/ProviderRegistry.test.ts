@@ -567,7 +567,9 @@ const buildRegistryOverSnapshot = Effect.fn("buildRegistryOverSnapshot")(functio
         ServerConfig.layerTest(process.cwd(), { prefix: "t3-provider-registry-update-state-" }),
       ),
       Layer.provideMerge(layerBackgroundPolicyAlwaysRun),
-      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      Layer.provideMerge(
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, ProviderInstallationGate.layer),
+      ),
     ),
   ).pipe(Scope.provide(scope));
 });
@@ -4854,6 +4856,80 @@ it.layer(
           assert.deepStrictEqual(yield* registry.refreshInstance(codexInstanceId), [
             withBundledCompatibility(cachedProvider),
           ]);
+        }).pipe(Effect.provide(runtimeServices));
+      }),
+    );
+
+    it.effect("shows an update that outlived its server until it ends, then checks again", () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("codex");
+        const working = codexUpdateSnapshot("current");
+        const { versionAdvisory: _advisory, ...missing } = {
+          ...working,
+          installed: false,
+          version: null,
+          status: "error" as const,
+          auth: { status: "unknown" as const },
+        };
+        const snapshot = yield* Ref.make<ServerProvider>(working);
+        const runtimeServices = yield* buildRegistryOverSnapshot(snapshot);
+        yield* Effect.gen(function* () {
+          const registry = yield* ProviderRegistry.ProviderRegistry;
+          const gate = yield* ProviderInstallationGate.ProviderInstallationGate;
+          let installing = false;
+          const checks = yield* Queue.unbounded<boolean>();
+          vi.spyOn(gate, "isInstallingElsewhere").mockImplementation(() =>
+            Effect.sync(() => installing).pipe(Effect.tap((found) => Queue.offer(checks, found))),
+          );
+          const changes = yield* registry.streamChanges.pipe(
+            Stream.toQueue({ capacity: "unbounded" }),
+          );
+          const nextWhere = (matches: (provider: ServerProvider) => boolean) =>
+            Stream.fromQueue(changes).pipe(
+              Stream.map(([provider]) => provider!),
+              Stream.filter(matches),
+              Stream.runHead,
+              Effect.map(Option.getOrThrow),
+            );
+          const isShown = (provider: ServerProvider) => provider.updateState?.status === "running";
+          const driver = ProviderDriverKind.make("codex");
+
+          // A CLI that is missing for another reason keeps its own status.
+          yield* Ref.set(snapshot, missing);
+          const [broken] = yield* registry.refresh(driver);
+          assert.isFalse(yield* Queue.take(checks));
+          assert.strictEqual(broken?.status, "error");
+          assert.isUndefined((yield* registry.getProviders)[0]?.updateState);
+
+          installing = true;
+          yield* registry.refresh(driver);
+          const shown = yield* nextWhere(isShown);
+          assert.match(shown.updateState?.message ?? "", /already running/);
+          yield* Queue.take(checks).pipe(Effect.repeat({ times: 1 }));
+
+          yield* Ref.set(snapshot, working);
+          installing = false;
+          yield* TestClock.adjust("1 second");
+          const recovered = yield* nextWhere((provider) => !provider.updateState);
+          assert.strictEqual(recovered.status, "ready");
+
+          // An update started here takes over the state, and its result stays.
+          installing = true;
+          yield* Ref.set(snapshot, missing);
+          yield* registry.refresh(driver);
+          yield* nextWhere(isShown);
+          const failed = makeUpdateState("failed");
+          yield* registry.setProviderMaintenanceActionState({
+            instanceIds: [instanceId],
+            action: "update",
+            state: failed,
+          });
+          yield* Ref.set(snapshot, { ...missing, message: "Still missing." });
+          yield* Queue.clear(checks);
+          installing = false;
+          yield* TestClock.adjust("1 second");
+          const after = yield* nextWhere((provider) => provider.message === "Still missing.");
+          assert.deepStrictEqual(after.updateState, failed);
         }).pipe(Effect.provide(runtimeServices));
       }),
     );

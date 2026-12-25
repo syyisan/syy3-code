@@ -70,6 +70,8 @@ export class ProviderInstallationGate extends Context.Service<
         readonly onTimeout: Effect.Effect<A, E, R>;
       },
     ) => Effect.Effect<A, E, R>;
+    /** Whether an installer this server did not start is replacing the instance's installation. */
+    readonly isInstallingElsewhere: (instanceId: ProviderInstanceId) => Effect.Effect<boolean>;
     /** Names the installation an instance runs, so `execute` can wait for another server's update. */
     readonly setInstallationResolver: (
       resolve: (instanceId: ProviderInstanceId) => Effect.Effect<Installation | null>,
@@ -121,8 +123,10 @@ export const installingIdentity = (capabilities: MaintenanceIdentity): LocatedIn
  */
 export const launchedInstallation = (
   capabilities: MaintenanceIdentity &
-    Pick<ProviderMaintenanceCapabilities, "managedUpdate" | "installPath">,
+    Pick<ProviderMaintenanceCapabilities, "managedUpdate" | "installPath" | "interruptedInstall">,
 ): Installation | null => {
+  // Its folder is known from what the installer moved aside, but not the name the installer uses.
+  if (capabilities.interruptedInstall) return installation(capabilities, null);
   if (capabilities.commandPath !== undefined) {
     return installation(capabilities, capabilities.commandPath);
   }
@@ -150,6 +154,21 @@ export const make = (marker: InstallingMarker) => {
     });
   let resolveInstallation = (_instanceId: ProviderInstanceId): Effect.Effect<Installation | null> =>
     Effect.succeed(null);
+
+  const ownInstalls = new Set<LocatedInstallation>();
+  const holdMarker = (installation: LocatedInstallation) =>
+    Effect.acquireRelease(
+      Effect.sync(() => void ownInstalls.add(installation)),
+      () => Effect.sync(() => void ownInstalls.delete(installation)),
+    ).pipe(Effect.andThen(marker.hold(installation)));
+
+  const isInstallingElsewhere = Effect.fn("ProviderInstallationGate.isInstallingElsewhere")(
+    function* (instanceId: ProviderInstanceId) {
+      const installation = yield* resolveInstallation(instanceId);
+      if (installation === null || !(yield* marker.isInstalling(installation))) return false;
+      return !Array.from(ownInstalls).some((own) => own.provider === installation.provider);
+    },
+  );
 
   // Waited for before taking a permit, so this server's own update can still drain its work.
   const awaitOtherServers = Effect.fn("ProviderInstallationGate.awaitOtherServers")(function* (
@@ -219,7 +238,7 @@ export const make = (marker: InstallingMarker) => {
         }
         // Marked only once this server's own work has drained, so other servers wait for the
         // install alone.
-        if (installation) yield* marker.hold(installation);
+        if (installation) yield* holdMarker(installation);
         return yield* effect;
       }),
     );
@@ -232,7 +251,13 @@ export const make = (marker: InstallingMarker) => {
       resolveInstallation = resolve;
     });
 
-  return ProviderInstallationGate.of({ execute, scan, update, setInstallationResolver });
+  return ProviderInstallationGate.of({
+    execute,
+    scan,
+    update,
+    isInstallingElsewhere,
+    setInstallationResolver,
+  });
 };
 
 export const layer = Layer.sync(ProviderInstallationGate, () => make(fileInstallingMarker()));

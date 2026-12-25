@@ -1,6 +1,7 @@
 import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-instance-display";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { msg } from "gt-react";
+import { isProviderReinstallCandidate } from "./ProviderUpdateLaunchNotification.logic";
 import { m, type MessageResolver } from "../i18n/messages";
 import {
   findProviderHandoffAtRewindBoundary,
@@ -617,6 +618,16 @@ export function resolveComposerProviderSelection(input: {
       undefined,
     ) ??
     resolveSelectableProviderInstanceEntry(compatibleEntries, undefined);
+  // Nobody chose a provider here, so without a word the thread would start with another one.
+  const passedOverBrokenEntry =
+    requestedInstanceId == null
+      ? compatibleEntries
+          .slice(0, selectedProviderEntry && compatibleEntries.indexOf(selectedProviderEntry))
+          .find(
+            (entry) =>
+              entry.enabled && entry.isAvailable && isProviderReinstallCandidate(entry.snapshot),
+          )
+      : undefined;
   const unavailableProviderInstanceId = selectedProviderEntry
     ? undefined
     : input.lockedProvider
@@ -624,6 +635,7 @@ export function resolveComposerProviderSelection(input: {
       : requestedInstanceId;
   return {
     selectedProviderEntry,
+    passedOverBrokenEntry,
     requestedInstanceId,
     requestedDriverKind,
     lockedContinuationGroupKey,

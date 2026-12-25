@@ -1,10 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off - Effect's spawner cannot hand a child an open file, and an installer must outlive this server's pipes.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -21,6 +23,9 @@ import {
 const OUTPUT_POLL_INTERVAL = "250 millis";
 const OUTPUT_READ_BYTES = 65_536;
 const EXIT_POLL_INTERVAL = "100 millis";
+const DIRECTORY_PREFIX = "t3-provider-update-";
+// A new directory stays empty until its installer's files are opened, moments later.
+const LEFTOVER_DIRECTORY_MIN_AGE_MS = 60_000;
 
 export class InstallerProcessError extends Schema.TaggedError<InstallerProcessError>()(
   "InstallerProcessError",
@@ -82,6 +87,32 @@ const follow = (fd: number, exited: Deferred.Deferred<void>) => {
 };
 
 /**
+ * On Windows an app that quits mid-update can leave its emptied output directory behind. `rmdir`
+ * removes only empty directories, so one whose files are still there or in use stays.
+ */
+const removeLeftoverDirectories = Effect.fnUntraced(function* () {
+  const now = yield* Clock.currentTimeMillis;
+  const uid = process.getuid?.();
+  const root = NodeOS.tmpdir();
+  yield* Effect.promise(async () => {
+    const names = await NodeFSP.readdir(root).catch(() => []);
+    await Promise.all(
+      names
+        .filter((name) => name.startsWith(DIRECTORY_PREFIX))
+        .map(async (name) => {
+          const path = NodePath.join(root, name);
+          try {
+            const stat = await NodeFSP.lstat(path);
+            if (!stat.isDirectory() || (uid !== undefined && stat.uid !== uid)) return;
+            if (now - stat.mtimeMs < LEFTOVER_DIRECTORY_MIN_AGE_MS) return;
+            await NodeFSP.rmdir(path);
+          } catch {}
+        }),
+    );
+  });
+});
+
+/**
  * Starts an installer that keeps running when this server exits. Its output goes to files, because
  * a pipe loses its reader with the server and the next write would end the installer. The files are
  * unlinked at once and live on through open descriptors, so nothing is left behind either way.
@@ -98,8 +129,9 @@ export const spawnInstaller = Effect.fn("installerProcess.spawnInstaller")(funct
   startHidden: typeof startWindowsHiddenProcess = startWindowsHiddenProcess,
 ) {
   const platform = yield* HostProcess.Platform;
+  yield* removeLeftoverDirectories();
   const directory = yield* Effect.acquireRelease(
-    attempt(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-update-"))),
+    attempt(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), DIRECTORY_PREFIX))),
     // Windows can refuse to remove a file the installer still has open.
     (path) => Effect.sync(() => ignoreErrors(() => NodeFS.rmSync(path, { recursive: true }))),
   );
