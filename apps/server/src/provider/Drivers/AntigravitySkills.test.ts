@@ -837,4 +837,21 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
         }
       }),
   );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "reports a project folder it cannot resolve, but not one that is gone",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const input = yield* makeWorkspace();
+        const unreadable = path.join(path.dirname(input.cwd), "x".repeat(400));
+        const discover = (cwd: string) =>
+          discoverAntigravitySkills({ ...input, cwd }).pipe(
+            Effect.provideService(HostProcess.Platform, "win32"),
+          );
+        const error = yield* discover(unreadable).pipe(Effect.flip);
+        assert.equal(error.reason, "filesystem-error");
+        assert.deepEqual(yield* discover(path.join(input.cwd, "gone")), []);
+      }),
+  );
 });

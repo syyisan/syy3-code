@@ -731,12 +731,18 @@ it.layer(
           branch: "feature",
         }),
       ).pipe(
-        Effect.provide(Layer.mock(ThreadWorktreeRestore)({ refusal: () => Effect.succeed(cause) })),
+        Effect.provide(
+          Layer.mock(ThreadWorktreeRestore)({
+            refusal: (_thread, folder) =>
+              Effect.succeed(folder === "/elsewhere" ? undefined : cause),
+          }),
+        ),
       );
       const refused = yield* prepareLaunch(openInput({ cwd: "/worktrees/feature" })).pipe(
         Effect.flip,
       );
       assert.deepEqual(refused, new TerminalCwdStatError({ cwd: "/worktrees/feature", cause }));
+      yield* prepareLaunch(openInput({ cwd: "/worktrees/beside" })).pipe(Effect.flip);
       yield* prepareLaunch(openInput({ cwd: "/elsewhere" }));
     }),
   );

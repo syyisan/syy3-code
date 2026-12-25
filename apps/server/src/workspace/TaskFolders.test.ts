@@ -884,6 +884,51 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     ),
 );
 
+for (const kind of ["link", "gitfile", "commondir"]) {
+  it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    `follows no .git of a repository it only found onto another share (${kind})`,
+    () =>
+      withState((state) =>
+        Effect.gen(function* () {
+          const { fileSystem, path, tmp, repository } = yield* fixture;
+          state.workspaceRoot = path.join(tmp, "shop");
+          const api = yield* repository("shop/api");
+          state.trackedFolders = tracked(api);
+          const { taskFolder } = yield* create("feature");
+          const moved = path.join(tmp, "api-git");
+          const linked = path.join(tmp, "linked");
+          const local = path.join(tmp, "local-git");
+          yield* fileSystem.rename(path.join(api, ".git"), moved);
+          yield* fileSystem.symlink(`/${moved}`, linked);
+          if (kind === "link") {
+            yield* fileSystem.symlink(`/${moved}`, path.join(api, ".git"));
+          } else {
+            const gitDir = kind === "gitfile" ? linked : local;
+            yield* fileSystem.writeFileString(path.join(api, ".git"), `gitdir: ${gitDir}\n`);
+            yield* fileSystem.makeDirectory(local);
+            yield* fileSystem.writeFileString(path.join(local, "commondir"), `${linked}\n`);
+            // Reading this file already opens the share, even where it leads back.
+            yield* fileSystem.writeFileString(path.join(moved, "commondir"), `${local}\n`);
+          }
+          const restore = (yield* TaskFolders.TaskFolders)
+            .restore({
+              taskFolder,
+              branch: "feature",
+              projectCommands: "permitted",
+              recreate: () => Effect.void,
+            })
+            .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+          state.trackedFolders = tracked(api).map((folder) => ({ ...folder, discovered: true }));
+          const refused = yield* Effect.flip(restore);
+          assert.include(refused.detail, `${path.join(api, ".git")} may lead onto another`);
+          yield* fileSystem.remove(path.join(taskFolder.root, "api"), { recursive: true });
+          state.trackedFolders = tracked(api);
+          yield* restore;
+        }),
+      ),
+  );
+}
+
 it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "reads .gitmodules of a repository it cannot look into, but not through a link to a share",
   () =>
