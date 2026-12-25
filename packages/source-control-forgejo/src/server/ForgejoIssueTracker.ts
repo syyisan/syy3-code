@@ -292,6 +292,15 @@ export const make: Effect.Effect<IssueTrackerApi, never, ForgejoCli.ForgejoCli> 
         ),
       );
 
+    // A write by number would land on a pull request that has it, so the issue is read first.
+    const verifiedIssue = Effect.fn("ForgejoIssueTracker.verifiedIssue")(function* (
+      operation: string,
+      input: Target & { readonly key: string },
+    ) {
+      const { path } = yield* issueTarget(operation, input);
+      return { path, issue: yield* getIssue(input, operation, path) };
+    });
+
     /** Every page of a listing the caller gets no cursor for, up to `MAX_PAGES`. */
     const readEveryPage = Effect.fn("ForgejoIssueTracker.readEveryPage")(function* <A>(
       target: Target,
@@ -602,7 +611,7 @@ export const make: Effect.Effect<IssueTrackerApi, never, ForgejoCli.ForgejoCli> 
         ),
 
       comment: (input) =>
-        issueTarget("comment", input).pipe(
+        verifiedIssue("comment", input).pipe(
           Effect.flatMap(({ path }) =>
             write(input, "comment", {
               path: `${path}/comments`,
@@ -612,50 +621,37 @@ export const make: Effect.Effect<IssueTrackerApi, never, ForgejoCli.ForgejoCli> 
           ),
         ),
 
-      update: (input) =>
-        Effect.all([
-          issueTarget("update", input),
-          // Resolved before anything is written, so an unknown label changes nothing.
+      update: Effect.fn("ForgejoIssueTracker.update")(function* (input) {
+        const { path, issue } = yield* verifiedIssue("update", input);
+        // Resolved before anything is written, so an unknown label changes nothing.
+        const labels =
           input.labels === undefined
-            ? Effect.void
-            : issueTarget("update", input).pipe(
-                Effect.flatMap(({ path }) => getIssue(input, "update", path)),
-                Effect.flatMap((issue) =>
-                  labelIds(input, "update", input.labels ?? [], issue.labels ?? []),
-                ),
-              ),
-        ]).pipe(
-          Effect.flatMap(([{ path }, labels]) =>
-            Effect.all([
-              input.title === undefined && input.body === undefined && input.assignees === undefined
-                ? Effect.void
-                : write(input, "update", {
-                    path,
-                    method: "PATCH",
-                    body: {
-                      ...(input.title === undefined ? {} : { title: input.title }),
-                      ...(input.body === undefined ? {} : { body: input.body }),
-                      ...(input.assignees === undefined ? {} : { assignees: input.assignees }),
-                    },
-                  }),
-              labels === undefined
-                ? Effect.void
-                : write(input, "update", {
-                    path: `${path}/labels`,
-                    method: "PUT",
-                    body: { labels },
-                  }),
-            ]),
-          ),
-          Effect.asVoid,
-        ),
+            ? undefined
+            : yield* labelIds(input, "update", input.labels, issue.labels ?? []);
+        if (input.title !== undefined || input.body !== undefined || input.assignees !== undefined)
+          yield* write(input, "update", {
+            path,
+            method: "PATCH",
+            body: {
+              ...(input.title === undefined ? {} : { title: input.title }),
+              ...(input.body === undefined ? {} : { body: input.body }),
+              ...(input.assignees === undefined ? {} : { assignees: input.assignees }),
+            },
+          });
+        if (labels !== undefined)
+          yield* write(input, "update", {
+            path: `${path}/labels`,
+            method: "PUT",
+            body: { labels },
+          });
+      }),
 
       setState: (input) => {
         const wanted = ISSUE_STATES.find((state) => state.name === input.state);
         if (wanted === undefined) {
           return Effect.fail(refused("setState", `A Forgejo issue has no "${input.state}" state.`));
         }
-        return issueTarget("setState", input).pipe(
+        return verifiedIssue("setState", input).pipe(
           Effect.flatMap(({ path }) =>
             write(input, "setState", { path, method: "PATCH", body: { state: wanted.category } }),
           ),
@@ -663,7 +659,7 @@ export const make: Effect.Effect<IssueTrackerApi, never, ForgejoCli.ForgejoCli> 
       },
 
       setReaction: (input) =>
-        issueTarget("setReaction", input).pipe(
+        verifiedIssue("setReaction", input).pipe(
           Effect.flatMap(({ path }) => {
             if (input.subjectId !== undefined && !/^[1-9]\d*$/.test(input.subjectId)) {
               return Effect.fail(

@@ -227,8 +227,18 @@ export const make = Effect.gen(function* () {
     input: IssueScopeTarget & { readonly key: string },
   ) {
     const path = yield* issuePath(operation, input);
-    return yield* read(operation, input, { path }, IssueDetail);
+    const detail = yield* read(operation, input, { path }, IssueDetail);
+    // The issues route answers for a pull request's number too.
+    if (detail.kind === "pull")
+      return yield* failure(operation, `#${input.key} is a pull request, not an issue.`);
+    return detail;
   });
+
+  /** For a write, which by number alone would land on a pull request that has it. */
+  const verifiedIssuePath = (
+    operation: string,
+    input: IssueScopeTarget & { readonly key: string },
+  ) => readDetail(operation, input).pipe(Effect.andThen(issuePath(operation, input)));
 
   const tracker: IssueTrackerApi = {
     kind: KIND,
@@ -285,8 +295,6 @@ export const make = Effect.gen(function* () {
         ],
         { concurrency: 2 },
       );
-      if (detail.kind === "pull")
-        return yield* failure("getIssue", `#${input.key} is a pull request, not an issue.`);
       const { comments, events } = toConversation(detail, input);
       const latest = detail.timeline.reduce((newest, entry) => Math.max(newest, entry.at), 0);
       return {
@@ -361,7 +369,7 @@ export const make = Effect.gen(function* () {
     }),
 
     comment: Effect.fn("TanStackSourceIssueTracker.comment")(function* (input) {
-      const path = yield* issuePath("comment", input);
+      const path = yield* verifiedIssuePath("comment", input);
       yield* send("comment", input, {
         method: "POST",
         path: `${path}/comments`,
@@ -370,7 +378,7 @@ export const make = Effect.gen(function* () {
     }),
 
     update: Effect.fn("TanStackSourceIssueTracker.update")(function* (input) {
-      const path = yield* issuePath("update", input);
+      const path = yield* verifiedIssuePath("update", input);
       if (input.title !== undefined || input.body !== undefined)
         yield* send("update", input, {
           method: "PATCH",
@@ -398,7 +406,7 @@ export const make = Effect.gen(function* () {
       const state = STATES.find((candidate) => candidate.name === input.state);
       if (state === undefined)
         return yield* failure("setState", `TanStack Source issues have no "${input.state}" state.`);
-      const path = yield* issuePath("setState", input);
+      const path = yield* verifiedIssuePath("setState", input);
       yield* send("setState", input, {
         method: "PATCH",
         path,

@@ -45,6 +45,14 @@ const row = (number: number, state: string, createdAt: number) => ({
   createdAt,
 });
 
+const detail = (kind: "issue" | "pull") => ({
+  ...row(7, "open", 1_000),
+  kind,
+  body: "",
+  timeline: [],
+  next: null,
+});
+
 describe("TanStackSourceIssueTracker", () => {
   it.effect("lists open and closed issues together, newest first, under one cursor each", () => {
     const { tracker, paths } = withApi({
@@ -176,7 +184,7 @@ describe("TanStackSourceIssueTracker", () => {
   });
 
   it.effect("writes each changed field on its own route, clearing labels and assignees", () => {
-    const { tracker, writes } = withApi({});
+    const { tracker, writes } = withApi({ "/repos/TanStack/ai/issues/7": detail("issue") });
     return Effect.gen(function* () {
       const issues = yield* tracker;
       yield* issues.update!({ ...target, key: "7", title: "New title", labels: [], assignees: [] });
@@ -187,6 +195,23 @@ describe("TanStackSourceIssueTracker", () => {
         ["PUT", "/repos/TanStack/ai/issues/7/assignees", { assignees: [] }],
         ["PATCH", "/repos/TanStack/ai/issues/7", { state: "closed" }],
       ]);
+    });
+  });
+
+  it.effect("writes nothing to a pull request that has the number", () => {
+    const { tracker, writes } = withApi({ "/repos/TanStack/ai/issues/7": detail("pull") });
+    return Effect.gen(function* () {
+      const issues = yield* tracker;
+      const issue = { ...target, key: "7" };
+      for (const write of [
+        issues.comment!({ ...issue, body: "Hello." }),
+        issues.update!({ ...issue, title: "New title" }),
+        issues.setState!({ ...issue, state: "Closed" }),
+      ]) {
+        const error = yield* Effect.flip(write);
+        assert.strictEqual(error.detail, "#7 is a pull request, not an issue.");
+      }
+      assert.deepStrictEqual(writes, []);
     });
   });
 
