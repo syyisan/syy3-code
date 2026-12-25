@@ -23,6 +23,7 @@ import {
   FileSurfaceFailure,
   FileSurfaceLoading,
   FileSurfaceNotice,
+  selectRenderedContentOnSelectAll,
 } from "./fileSurfaceChrome";
 import {
   createArchiveModifiedDateFormatter,
@@ -301,6 +302,7 @@ export default function BinaryViewer(props: {
             <FileSurfaceAction
               label={gt("Previous rows")}
               disabled={busy || page === 0}
+              focusableWhenDisabled
               onPress={() => selectPage(page - 1)}
             >
               <ChevronLeftIcon className="size-3.5" />
@@ -317,6 +319,7 @@ export default function BinaryViewer(props: {
             <FileSurfaceAction
               label={gt("Next rows")}
               disabled={busy || (page + 1) * SQLITE_PAGE_SIZE >= table.count}
+              focusableWhenDisabled
               onPress={() => selectPage(page + 1)}
             >
               <ChevronRightIcon className="size-3.5" />
@@ -360,6 +363,8 @@ export default function BinaryViewer(props: {
         <div
           ref={archiveListRef}
           tabIndex={-1}
+          aria-keyshortcuts="Space Shift+Space"
+          onKeyDown={selectRenderedContentOnSelectAll}
           className="scrollbar-gutter-both min-h-0 flex-1 overflow-auto outline-none"
         >
           <table
@@ -439,7 +444,12 @@ export default function BinaryViewer(props: {
           ) : null}
         </div>
       ) : rows ? (
-        <div className="scrollbar-gutter-both min-h-0 flex-1 overflow-auto">
+        <div
+          tabIndex={0}
+          aria-keyshortcuts="Space Shift+Space"
+          onKeyDown={selectRenderedContentOnSelectAll}
+          className="scrollbar-gutter-both min-h-0 flex-1 overflow-auto"
+        >
           <table
             aria-label={`${props.name}: ${rows.table}`}
             className="min-w-full border-separate border-spacing-0 text-xs"

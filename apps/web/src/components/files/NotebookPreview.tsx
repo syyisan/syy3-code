@@ -149,7 +149,11 @@ export default function NotebookPreview(props: {
         className="scrollbar-gutter-both min-h-0 flex-1 overflow-auto"
         onKeyDown={selectRenderedContentOnSelectAll}
       >
-        <div tabIndex={-1} className="min-h-full outline-none">
+        <div
+          tabIndex={-1}
+          aria-keyshortcuts="Space Shift+Space"
+          className="min-h-full outline-none"
+        >
           <div className="mx-auto max-w-4xl space-y-5 px-5 py-6">
             {props.notebook.cells.slice(0, visible).map((cell, index) => (
               <section
