@@ -5279,7 +5279,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
-  it.effect.each(["report", "stop"] as const)(
+  it.effect.each(["report", "stop", "stopping unload"] as const)(
     "keeps a background script without a shell alive after its turn until %s",
     (end) =>
       Effect.gen(function* () {
@@ -5295,7 +5295,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             ...toolStart("call_script", "execute", { code: "work()" }),
             toolSuccess("call_script", { jobID }),
             event("session.execution.succeeded", { sessionID: SESSION }),
-            ...(end === "stop"
+            ...(end !== "report"
               ? [out("job.cancel", { id: jobID }), reply("job.cancel", null)]
               : [
                   event(
@@ -5355,6 +5355,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             providerTurnId: yield* providerTurnId,
             requestRuntimeRestart: true,
           });
+        else if (end === "stopping unload")
+          yield* runtime.unloadThread!({ providerThread: thread, stopBackgroundWork: true });
         else {
           const replied = yield* terminalOf(runtime).pipe(Effect.forkScoped);
           gate.release("script-result");

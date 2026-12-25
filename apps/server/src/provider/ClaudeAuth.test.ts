@@ -6,6 +6,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -52,7 +53,7 @@ case "$1 $2" in
   else
     IFS= read -r code || { echo "Input ended before a code was pasted."; exit 1; }
     printf '%s' "$code" > "$dir/received"
-    [ "$code" = good-code ] || exit 1
+    [ "$code" = good-code ] || { echo "Invalid code: $code (connect ECONNREFUSED)" >&2; exit 1; }
   fi
   touch "$dir/signed-in"
   echo "Login successful."
@@ -169,8 +170,10 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude Code si
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 
-  it.live("fails without echoing a rejected code", () =>
-    Effect.gen(function* () {
+  it.live("fails without echoing a rejected code, and logs why", () => {
+    const logged: Array<unknown> = [];
+    const captureLogs = Logger.make<unknown, void>(({ message }) => void logged.push(message));
+    return Effect.gen(function* () {
       const { controller, waiting, finished, changes } = yield* makeHarness();
       yield* controller.start(owner, Effect.void, "claudeai", undefined, "client");
       const prompt = yield* waiting;
@@ -182,10 +185,15 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude Code si
       const done = yield* finished;
       assert.strictEqual(done.phase, "failed");
       assert.notInclude(JSON.stringify(done), "secret-code-123");
+      assert.include(done.message, "internet connection");
+      const log = JSON.stringify(logged);
+      assert.include(log, "Invalid code");
+      assert.include(log, "ECONNREFUSED");
+      assert.notInclude(log, "secret-code");
       // The CLI ran to the end, so the provider re-probes even though sign-in failed.
       assert.strictEqual(changes(), 1);
-    }).pipe(Effect.scoped, Effect.provide(testLayer)),
-  );
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(testLayer, Logger.layer([captureLogs]))));
+  });
 
   it.live("fails when the CLI exits 0 but auth status is signed out", () =>
     Effect.gen(function* () {

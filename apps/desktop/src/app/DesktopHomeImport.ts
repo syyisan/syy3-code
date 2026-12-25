@@ -30,8 +30,12 @@ import {
   type MigrationRow,
 } from "@t3tools/shared/databaseMigrationHistory";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
+import { findUpstreamHome } from "@t3tools/shared/upstreamHome";
 import * as Context from "effect/Context";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+
+import { resolveDesktopBaseDir, resolveDesktopStateDir } from "./DesktopStatePaths.ts";
 
 export interface HomeImportReport {
   readonly source: string;
@@ -106,6 +110,16 @@ export class DatabaseNamesUnknownError extends Schema.TaggedError<DatabaseNamesU
 ) {
   override get message(): string {
     return `Could not check the databases in ${this.stateDir}.`;
+  }
+}
+
+/** `T3CODE_HOME`, or a link, leads to the home T3 Code or M3 Code keeps its own data in. */
+export class DataHomeIsUpstreamError extends Schema.TaggedError<DataHomeIsUpstreamError>()(
+  "DataHomeIsUpstreamError",
+  { baseDir: Schema.String, upstreamHome: Schema.String },
+) {
+  override get message(): string {
+    return `The data folder ${this.baseDir} belongs to T3 Code or M3 Code (${this.upstreamHome}).`;
   }
 }
 
@@ -679,6 +693,25 @@ export const startupImportHomes = (homeDirectory: string) => ({
   destinationStateDir: NodePath.join(homeDirectory, APP_HOME_DIR_NAME, "userdata"),
 });
 
+/** Before the app writes anything, settings included: this app would migrate that database. */
+function requireOwnHome(input: {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly homeDirectory: string;
+  readonly platform: NodeJS.Platform;
+}) {
+  const t3Home = Option.fromUndefinedOr(input.env.T3CODE_HOME);
+  const joinPath = NodePath.join;
+  const baseDir = resolveDesktopBaseDir({ homeDirectory: input.homeDirectory, joinPath, t3Home });
+  const stateDir = resolveDesktopStateDir({
+    baseDir,
+    isDevelopment: (input.env.VITE_DEV_SERVER_URL?.trim() ?? "") !== "",
+    joinPath,
+    t3Home,
+  });
+  const upstreamHome = findUpstreamHome({ ...input, baseDir, stateDir });
+  if (upstreamHome !== undefined) throw new DataHomeIsUpstreamError({ baseDir, upstreamHome });
+}
+
 /** Only an installed app using its default home imports; `T3CODE_HOME` and dev runs never do. */
 export function importHomeAtStartup(input: {
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -687,6 +720,7 @@ export function importHomeAtStartup(input: {
   readonly platform: NodeJS.Platform;
   readonly now: string;
 }): HomeImportOutcome {
+  requireOwnHome(input);
   const configured = (name: string) => (input.env[name]?.trim() ?? "") !== "";
   if (!input.isPackaged || configured("T3CODE_HOME") || configured("VITE_DEV_SERVER_URL")) {
     return { _tag: "NotNeeded" };

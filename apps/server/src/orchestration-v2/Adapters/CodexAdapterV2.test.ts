@@ -11533,6 +11533,617 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect.each([
+    {
+      name: "stops the unclaimed terminal",
+      live: ["9999"],
+      newer: undefined,
+      stopped: ["9999"],
+      outcome: "interrupted",
+    },
+    {
+      name: "treats a missing terminal as already gone",
+      live: [],
+      newer: undefined,
+      stopped: [],
+      outcome: "interrupted",
+    },
+    {
+      name: "spares a terminal newer work claims",
+      live: ["9999", "5555"],
+      newer: "5555",
+      stopped: ["9999"],
+      outcome: "interrupted",
+    },
+    {
+      name: "fails when newer work may own the terminal",
+      live: ["9999"],
+      newer: null,
+      stopped: [],
+      outcome: "running",
+    },
+    {
+      name: "ends when an older Codex cannot list terminals",
+      live: null,
+      newer: undefined,
+      stopped: [],
+      outcome: "interrupted",
+    },
+  ] as const)(
+    "Stop after the reply with an unknown process id: $name",
+    ({ live, newer, stopped, outcome }) =>
+      Effect.gen(function* () {
+        const NEWER_TURN = "codex-bg-newer-turn";
+        const inbound = (label: string, method: string, params: Record<string, unknown>) => ({
+          type: "emit_inbound" as const,
+          label,
+          frame: { method, params: { threadId: BG_NATIVE_THREAD, ...params } },
+        });
+        const list = (id: number, processIds: ReadonlyArray<string> | null) => [
+          {
+            type: "expect_outbound" as const,
+            label: `list-${id}`,
+            frame: {
+              id,
+              method: "thread/backgroundTerminals/list",
+              params: { threadId: BG_NATIVE_THREAD },
+            },
+          },
+          {
+            type: "emit_inbound" as const,
+            label: `list-${id}`,
+            frame: {
+              id,
+              ...(processIds === null
+                ? {
+                    error: {
+                      code: -32600,
+                      message: "Invalid request: unknown variant `thread/backgroundTerminals/list`",
+                    },
+                  }
+                : {
+                    result: {
+                      data: processIds.map((processId) => ({ processId })),
+                      nextCursor: null,
+                    },
+                  }),
+            },
+          },
+        ];
+        const newerTurnStart = backgroundExecTranscript.entries
+          .filter((entry) => "label" in entry && entry.label === "turn/start")
+          .map((entry) =>
+            entry.type === "expect_outbound"
+              ? { ...entry, frame: { ...(entry.frame as object), id: 5 } }
+              : {
+                  type: "emit_inbound" as const,
+                  label: "turn/start",
+                  frame: {
+                    id: 5,
+                    result: { turn: makeCodexReplayTurn({ id: NEWER_TURN, status: "inProgress" }) },
+                  },
+                },
+          );
+        const firstId = newer === undefined ? 5 : 6;
+        const newerStarted = yield* Deferred.make<void>();
+        const terminated: Array<string> = [];
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: `codex-bg-stop-unknown-process-${outcome}-${live?.length}`,
+            entries: [
+              ...backgroundExecTranscript.entries.slice(0, -4),
+              inbound("item/started/command", "item/started", {
+                turnId: BG_NATIVE_TURN,
+                item: { ...backgroundCommandItem("inProgress"), processId: null },
+              }),
+              ...backgroundExecTranscript.entries.slice(-3, -1),
+              ...list(4, ["9999"]),
+              ...(newer === undefined
+                ? []
+                : [
+                    ...newerTurnStart,
+                    inbound("turn/started/newer", "turn/started", {
+                      turn: makeCodexReplayTurn({ id: NEWER_TURN, status: "inProgress" }),
+                    }),
+                    inbound("item/started/newer", "item/started", {
+                      turnId: NEWER_TURN,
+                      item: {
+                        ...backgroundCommandItem("inProgress"),
+                        id: "call-codex-bg-newer",
+                        processId: newer,
+                      },
+                    }),
+                  ]),
+              ...list(firstId, live),
+              ...stopped.flatMap((processId, index) => [
+                {
+                  type: "expect_outbound" as const,
+                  label: `terminate-${processId}`,
+                  frame: {
+                    id: firstId + 1 + index,
+                    method: "thread/backgroundTerminals/terminate",
+                    params: { threadId: BG_NATIVE_THREAD, processId },
+                  },
+                },
+                {
+                  type: "emit_inbound" as const,
+                  label: `terminate-${processId}`,
+                  frame: { id: firstId + 1 + index, result: { terminated: true } },
+                },
+              ]),
+            ],
+          }),
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "call-codex-bg-newer"
+              ? Deferred.succeed(newerStarted, undefined)
+              : Effect.void,
+          (method, params) =>
+            Effect.sync(() => {
+              if (method === "thread/backgroundTerminals/terminate") {
+                terminated.push((params as { readonly processId: string }).processId);
+              }
+            }),
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-codex-bg-stop-unknown"),
+            text: BG_PROMPT,
+          }),
+        );
+        yield* harness.firstTerminal;
+        const terminal = harness.terminalEvents()[0]!;
+        if (newer !== undefined) {
+          yield* harness.runtime.startTurn({
+            ...makeCodexTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("attempt-codex-bg-newer"),
+              text: BG_PROMPT,
+            }),
+            runOrdinal: 2,
+            providerTurnOrdinal: 2,
+          });
+          yield* Deferred.await(newerStarted);
+        }
+        const stop = yield* harness.runtime
+          .interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId: terminal.providerTurnId,
+            requestRuntimeRestart: true,
+          })
+          .pipe(Effect.result);
+        assert.equal(stop._tag, outcome === "running" ? "Failure" : "Success");
+        assert.deepEqual(terminated, [...stopped]);
+        const statuses = () =>
+          harness.events.flatMap((event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === BG_COMMAND_ITEM
+              ? [event.turnItem.status]
+              : [],
+          );
+        if (outcome === "interrupted") yield* harness.until(() => statuses().length === 2);
+        assert.deepEqual(
+          statuses(),
+          outcome === "running" ? ["running"] : ["running", "interrupted"],
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            layerAdapterServices,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect.each([
+    { name: "a second Stop ends it", processId: "4242", late: false },
+    { name: "a second Stop ends it without its process id", processId: null, late: false },
+    { name: "its own exit starts no new turn", processId: "4242", late: true },
+  ] as const)("a command the first Stop could not end: $name", ({ processId, late }) =>
+    Effect.gen(function* () {
+      const inbound = (method: string, params: Record<string, unknown>) => ({
+        type: "emit_inbound" as const,
+        label: method,
+        frame: { method, params: { threadId: BG_NATIVE_THREAD, ...params } },
+      });
+      const exchange = (
+        id: number,
+        method: string,
+        params: Record<string, unknown>,
+        reply: Record<string, unknown>,
+      ) => [
+        {
+          type: "expect_outbound" as const,
+          label: method,
+          frame: { id, method, params: { threadId: BG_NATIVE_THREAD, ...params } },
+        },
+        { type: "emit_inbound" as const, label: method, frame: { id, ...reply } },
+      ];
+      const stopCommand = (id: number, reply: Record<string, unknown>) => [
+        ...(processId === null
+          ? exchange(
+              id,
+              "thread/backgroundTerminals/list",
+              {},
+              { result: { data: [{ processId: "4242" }], nextCursor: null } },
+            )
+          : []),
+        ...exchange(
+          processId === null ? id + 1 : id,
+          "thread/backgroundTerminals/terminate",
+          { processId: "4242" },
+          reply,
+        ),
+      ];
+      const failed = { error: { code: -32603, message: "cannot terminate" } };
+      const command = {
+        turnId: BG_NATIVE_TURN,
+        item: { ...backgroundCommandItem("inProgress"), processId },
+      };
+      const turnInterrupted = inbound("turn/completed", {
+        turn: makeCodexReplayTurn({ id: BG_NATIVE_TURN, status: "interrupted" }),
+      });
+      const commandStarted = yield* Deferred.make<void>();
+      const firstStopFailed = yield* Deferred.make<void>();
+      let terminations = 0;
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: `codex-second-stop-${processId}`,
+          entries: [
+            ...backgroundExecTranscript.entries.slice(0, -4),
+            inbound("item/started", command),
+            ...exchange(4, "turn/interrupt", { turnId: BG_NATIVE_TURN }, { result: {} }),
+            // A known process id is tried again once the turn has ended.
+            ...(processId === null ? [] : stopCommand(5, failed)),
+            turnInterrupted,
+            ...(processId === null ? stopCommand(5, failed) : stopCommand(6, failed)),
+            ...(late
+              ? [
+                  inbound("item/completed", {
+                    turnId: BG_NATIVE_TURN,
+                    item: backgroundCommandItem("completed"),
+                  }),
+                ]
+              : stopCommand(7, { result: { terminated: true } })),
+          ],
+        }),
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === BG_COMMAND_ITEM
+            ? Deferred.succeed(commandStarted, undefined)
+            : Effect.void,
+        (method) =>
+          Effect.sync(() => {
+            if (method === "thread/backgroundTerminals/terminate") terminations += 1;
+          }),
+        undefined,
+        (entry) =>
+          entry.label === "item/completed" ? Deferred.await(firstStopFailed) : Effect.void,
+      );
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-codex-second-stop"),
+          text: BG_PROMPT,
+        }),
+      );
+      yield* Deferred.await(commandStarted);
+      const providerTurnId = harness.events.flatMap((event) =>
+        event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+      )[0]!;
+      const interrupt = harness.runtime
+        .interruptTurn({
+          providerThread: harness.providerThread,
+          providerTurnId,
+          requestRuntimeRestart: true,
+        })
+        .pipe(Effect.result);
+      assert.equal((yield* interrupt)._tag, "Failure");
+      assert.equal(yield* harness.hasPendingBackgroundWork, true);
+      if (late) {
+        yield* Deferred.succeed(firstStopFailed, undefined);
+        yield* harness.until(() =>
+          harness.events.some(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.nativeItemRef?.nativeId === BG_COMMAND_ITEM &&
+              event.turnItem.status === "completed",
+          ),
+        );
+        // Stop finds nothing left, which also shows the exit was handled in full.
+        assert.equal((yield* interrupt)._tag, "Success");
+        assert.equal(harness.continuationRequests.length, 0);
+        return;
+      }
+      const before = terminations;
+      assert.equal((yield* interrupt)._tag, "Success");
+      assert.equal(terminations, before + 1);
+      assert.equal(yield* harness.hasPendingBackgroundWork, false);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    { name: "ends with its thread, which loads again", scenario: "unloaded" },
+    { name: "stays ended when the reload has to wait for the next turn", scenario: "reload_fails" },
+    { name: "stays ended when a compaction has to reload", scenario: "reload_fails_compact" },
+    { name: "stays ended when added history has to reload", scenario: "reload_fails_inject" },
+    { name: "stays running until Force stop unloads its thread", scenario: "never_closes" },
+    { name: "stays running while newer work uses the thread", scenario: "newer_turn" },
+    { name: "ends when its own turn is stopped", scenario: "running" },
+    { name: "ends on the next Stop of its own turn", scenario: "running_never_closes" },
+  ] as const)("Stop and a persistent tool: it $name", ({ scenario }) =>
+    Effect.gen(function* () {
+      const running = scenario === "running" || scenario === "running_never_closes";
+      const reloadFails = scenario.startsWith("reload_fails");
+      const neverCloses = scenario === "never_closes" || scenario === "running_never_closes";
+      const MONITOR = "persistent-monitor";
+      const NEWER_TURN = "codex-persistent-newer-turn";
+      const inbound = (method: string, params: Record<string, unknown>) => ({
+        type: "emit_inbound" as const,
+        label: method,
+        frame: { method, params: { threadId: BG_NATIVE_THREAD, ...params } },
+      });
+      const exchange = (
+        id: number,
+        method: string,
+        params: Record<string, unknown>,
+        reply: Record<string, unknown>,
+      ) => [
+        { type: "expect_outbound" as const, label: method, frame: { id, method, params } },
+        { type: "emit_inbound" as const, label: method, frame: { id, ...reply } },
+      ];
+      const newerTurnStart = (id: number) => [
+        ...backgroundExecTranscript.entries
+          .filter((entry) => "label" in entry && entry.label === "turn/start")
+          .map((entry) =>
+            entry.type === "expect_outbound"
+              ? { ...entry, frame: { ...(entry.frame as object), id } }
+              : {
+                  type: "emit_inbound" as const,
+                  label: "turn/start",
+                  frame: {
+                    id,
+                    result: { turn: makeCodexReplayTurn({ id: NEWER_TURN, status: "inProgress" }) },
+                  },
+                },
+          ),
+        inbound("turn/started", {
+          turn: makeCodexReplayTurn({ id: NEWER_TURN, status: "inProgress" }),
+        }),
+      ];
+      const reload = (id: number, reply: Record<string, unknown>) => [
+        ...exchange(
+          id,
+          "config/read",
+          { cwd: "/workspace", includeLayers: false },
+          { result: { config: {}, origins: {} } },
+        ),
+        ...exchange(
+          id + 1,
+          "thread/resume",
+          {
+            threadId: BG_NATIVE_THREAD,
+            excludeTurns: true,
+            config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+          },
+          reply,
+        ),
+      ];
+      const loaded = { result: { thread: { id: BG_NATIVE_THREAD, updatedAt: 1782622450 } } };
+      const unsubscribed = (id: number) =>
+        exchange(
+          id,
+          "thread/unsubscribe",
+          { threadId: BG_NATIVE_THREAD },
+          { result: { status: "unsubscribed" } },
+        );
+      const interrupted = [
+        ...exchange(
+          4,
+          "turn/interrupt",
+          { threadId: BG_NATIVE_THREAD, turnId: BG_NATIVE_TURN },
+          { result: {} },
+        ),
+        inbound("turn/completed", {
+          turn: makeCodexReplayTurn({ id: BG_NATIVE_TURN, status: "interrupted" }),
+        }),
+      ];
+      const requests: Array<string> = [];
+      const unsubscribeSent = yield* Deferred.make<void>();
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: `codex-persistent-tool-stop-${scenario}`,
+          entries: [
+            ...backgroundExecTranscript.entries.slice(0, -4),
+            inbound("item/started", {
+              turnId: BG_NATIVE_TURN,
+              item: {
+                type: "dynamicToolCall",
+                id: MONITOR,
+                namespace: "grok",
+                tool: "monitor",
+                status: "inProgress",
+                arguments: { persistent: true, command: "tail -f" },
+              },
+            }),
+            ...(running ? interrupted : backgroundExecTranscript.entries.slice(-3, -1)),
+            ...(scenario === "newer_turn" ? newerTurnStart(4) : unsubscribed(running ? 5 : 4)),
+            ...(scenario === "running" ? [inbound("thread/closed", {}), ...reload(6, loaded)] : []),
+            ...(scenario === "never_closes"
+              ? [...unsubscribed(5), inbound("thread/closed", {})]
+              : []),
+            ...(scenario === "running_never_closes"
+              ? [...unsubscribed(6), inbound("thread/closed", {}), ...reload(7, loaded)]
+              : []),
+            ...(scenario === "unloaded" || reloadFails ? [inbound("thread/closed", {})] : []),
+            ...(scenario === "unloaded" ? reload(5, loaded) : []),
+            ...(reloadFails
+              ? [
+                  ...reload(5, { error: { code: -32603, message: "cannot load" } }),
+                  ...reload(7, loaded),
+                  ...(scenario === "reload_fails_compact"
+                    ? exchange(
+                        9,
+                        "thread/compact/start",
+                        { threadId: BG_NATIVE_THREAD },
+                        { result: {} },
+                      )
+                    : scenario === "reload_fails_inject"
+                      ? exchange(
+                          9,
+                          "thread/inject_items",
+                          {
+                            threadId: BG_NATIVE_THREAD,
+                            items: [
+                              {
+                                type: "message",
+                                role: "user",
+                                content: [{ type: "input_text", text: "Earlier work" }],
+                              },
+                            ],
+                          },
+                          { result: {} },
+                        )
+                      : newerTurnStart(9)),
+                ]
+              : []),
+          ],
+        }),
+        undefined,
+        (method) =>
+          Effect.sync(() => void requests.push(method)).pipe(
+            Effect.andThen(
+              method === "thread/unsubscribe"
+                ? Deferred.succeed(unsubscribeSent, undefined)
+                : Effect.void,
+            ),
+          ),
+      );
+      const startTurn = Effect.fnUntraced(function* (attempt: string, ordinal: number) {
+        yield* harness.runtime.startTurn({
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(attempt),
+            text: BG_PROMPT,
+          }),
+          runOrdinal: ordinal,
+          providerTurnOrdinal: ordinal,
+        });
+      });
+      yield* startTurn("attempt-codex-persistent-stop", 1);
+      const statuses = () =>
+        harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.nativeItemRef?.nativeId === MONITOR
+            ? [event.turnItem.status]
+            : [],
+        );
+      if (running) yield* harness.until(() => statuses().length === 1);
+      else yield* harness.firstTerminal;
+      const providerTurnId = harness.events.flatMap((event) =>
+        event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+      )[0]!;
+      if (scenario === "newer_turn") yield* startTurn("attempt-codex-persistent-newer", 2);
+      const interrupt = harness.runtime
+        .interruptTurn({
+          providerThread: harness.providerThread,
+          providerTurnId,
+          requestRuntimeRestart: true,
+        })
+        .pipe(Effect.result);
+      const stopping = yield* interrupt.pipe(Effect.forkScoped);
+      const stop = yield* neverCloses
+        ? Deferred.await(unsubscribeSent).pipe(
+            Effect.andThen(
+              Effect.raceFirst(
+                Fiber.join(stopping),
+                Effect.forever(TestClock.adjust("15 seconds")),
+              ),
+            ),
+          )
+        : Fiber.join(stopping);
+      const ended = !neverCloses && scenario !== "newer_turn";
+      assert.equal(stop._tag, ended ? "Success" : "Failure");
+      if (neverCloses && stop._tag === "Failure") {
+        // Only this error offers Force stop instead of retrying ahead of the next message.
+        assert.equal(stop.failure._tag, "ProviderAdapterInterruptTimeoutError");
+      }
+      assert.equal(requests.includes("thread/unsubscribe"), scenario !== "newer_turn");
+      const settled = ended || running;
+      if (settled) yield* harness.until(() => statuses().length === 2);
+      assert.deepEqual(statuses(), settled ? ["running", "interrupted"] : ["running"]);
+      assert.equal(yield* harness.hasPendingBackgroundWork, !ended);
+      if (scenario === "never_closes") {
+        yield* harness.runtime.unloadThread!({ providerThread: harness.providerThread });
+        yield* harness.until(() => statuses().length === 2);
+        assert.deepEqual(statuses(), ["running", "interrupted"]);
+      }
+      if (scenario === "running_never_closes") {
+        assert.equal((yield* interrupt)._tag, "Success");
+        assert.equal(yield* harness.hasPendingBackgroundWork, false);
+      }
+      if (scenario === "reload_fails") yield* startTurn("attempt-codex-persistent-next", 2);
+      if (scenario === "reload_fails_compact") {
+        yield* harness.runtime.compactThread!({
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-codex-persistent-compact"),
+            text: "/compact",
+          }),
+          runOrdinal: 2,
+          providerTurnOrdinal: 2,
+        });
+      }
+      if (scenario === "reload_fails_inject") {
+        assert.isTrue(
+          yield* harness.runtime.injectHistory!({
+            providerThread: harness.providerThread,
+            messages: [],
+            context: "Earlier work",
+          }),
+        );
+      }
+      assert.equal(
+        requests.filter((method) => method === "thread/resume").length,
+        reloadFails ? 2 : scenario === "unloaded" || running ? 1 : 0,
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          layerAdapterServices,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   const backgroundStopCases = [true, false, "still_running", "thread_unloaded"] as const;
   const makeBackgroundStopTranscript = (terminated: (typeof backgroundStopCases)[number]) => {
     const stillRunning = terminated === "still_running";

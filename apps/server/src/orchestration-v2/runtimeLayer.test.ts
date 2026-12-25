@@ -8243,6 +8243,132 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
   );
 
   // regression: #23701 a head no check runs on never woke the watch
+  it.effect.each(["stuck", "unreadable", "rate-limited", "paused"] as const)(
+    "a watch whose host stays %s stops holding its thread, and still reports later news",
+    (kind) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make(`runtime-pull-request-watch-lapse-${kind}`);
+        const projectId = ProjectId.make(`pr-watch-lapse-${kind}-project`);
+        yield* seedProject({
+          projectId,
+          title: "Watch lapse",
+          workspaceRoot: `/workspace/watch-lapse-${kind}`,
+          defaultModelSelection: null,
+          createdAt: "2026-10-01T00:00:00.000Z",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId,
+          title: "Watch lapse",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        const key = { host: "github.com", repository: "pingdotgg/t3code", number: 15 };
+        const setWatching = (watching: boolean, id: string) =>
+          orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make(`${threadId}:${id}`),
+            threadId,
+            ...key,
+            watching,
+            link: { url: "https://github.com/pingdotgg/t3code/pull/15", source: "agent" },
+          });
+        yield* setWatching(true, "watch");
+
+        let status: PullRequestCheck["status"] = "pending";
+        let readable = true;
+        const unanswered = (reason: PullRequestProviderError["reason"]) =>
+          new PullRequestOperationError({
+            operation: "detail",
+            detail: "The host did not answer.",
+            cause: new PullRequestProviderError({
+              provider: SourceControlProviderKind.make("github"),
+              operation: "detail",
+              reason,
+              detail: "The host did not answer.",
+            }),
+          });
+        const host = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(PullRequestService.PullRequestService)({
+            withSharedProjectReads: (effect) => effect,
+            pollsChecks: () => Effect.succeed(false),
+            watchFingerprint: () =>
+              Effect.suspend(() =>
+                !readable && kind === "paused"
+                  ? Effect.fail(unanswered("rate-limited"))
+                  : Effect.succeed(null),
+              ),
+            detail: () =>
+              Effect.suspend(() =>
+                readable
+                  ? Effect.succeed({
+                      ...watchedPullRequestDetail({
+                        projectId,
+                        number: 15,
+                        at: "2026-10-02T12:00:00.000Z",
+                      }),
+                      headSha: "6074dd48ff",
+                      checks: [
+                        { name: "test", status, description: null, url: null, required: true },
+                      ],
+                    })
+                  : Effect.fail(unanswered(kind === "unreadable" ? "failed" : "rate-limited")),
+              ),
+            activity: () =>
+              Effect.succeed({
+                comments: [],
+                commentCount: 0,
+                commentsTruncated: false,
+                reviewThreads: [],
+                commits: [],
+              }),
+          }),
+        );
+        const holds = Effect.map(orchestrator.getThreadShell(threadId), (shell) =>
+          (shell?.pendingBackgroundTasks ?? []).map((task) => task.awaited === true),
+        );
+        const wakes = Effect.map(
+          orchestrator.getThreadRecords(threadId, ["messages"]),
+          ({ messages }) => messages.filter((message) => message.notification != null).length,
+        );
+        const reactor = yield* makePullRequestWatchReactor.pipe(Effect.provide(host));
+        yield* reactor.sweep;
+        readable = kind === "stuck";
+        yield* TestClock.adjust("5 hours");
+        yield* reactor.sweep;
+        assert.deepEqual(yield* holds, [true]);
+        yield* TestClock.adjust("1 hour");
+        yield* reactor.sweep;
+        assert.deepEqual(yield* holds, [false], "the watch stays on without the hold");
+        assert.equal(yield* wakes, 0, "the agent hears nothing about the limit");
+
+        // The agent asking again waits again.
+        yield* TestClock.adjust("1 minute");
+        yield* setWatching(true, "watch-again");
+        assert.deepEqual(yield* holds, [true]);
+        yield* TestClock.adjust("6 hours");
+        yield* reactor.sweep;
+        assert.deepEqual(yield* holds, [false]);
+
+        readable = true;
+        status = "success";
+        yield* TestClock.adjust("10 minutes");
+        yield* reactor.sweep;
+        assert.equal(yield* wakes, 1, "the checks passing is still news");
+        yield* setWatching(false, "unwatch");
+      }),
+  );
+
   it.effect("wakes once when no checks report on the head, without saying they passed", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -15934,6 +16060,61 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent threads", (it) => 
       yield* end(steerRun, "THE STEER'S ANSWER", false);
       // A restarted workflow asks again for the same turn.
       assert.deepEqual(yield* agents.result(turn), first);
+    }).pipe(Effect.provide(layerWorkflowAgentThreads)),
+  );
+
+  it.effect("a step whose thread was deleted was stopped, not cut short", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const agents = yield* WorkflowAgents;
+      const projectId = ProjectId.make("workflow-deleted-thread");
+      const threadId = ThreadId.make("workflow-deleted-thread");
+      yield* projects.create({
+        commandId: CommandId.make(`${threadId}:project`),
+        projectId,
+        title: "Workflow deleted thread",
+        workspaceRoot: "/tmp/workflow-deleted-thread",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:thread`),
+        threadId,
+        projectId,
+        title: "Workflow deleted thread",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const turn = yield* agents.start({
+        key: "deleted/work/0",
+        origin: { runId: "deleted", workflow: "deleted", step: "work" },
+        title: "deleted: work",
+        prompt: "Work.",
+        outputSchema: undefined,
+        model: undefined,
+        project: undefined,
+        environment: undefined,
+        thread: threadId,
+      });
+      const watched = yield* agents.result(turn).pipe(Effect.forkChild({ startImmediately: true }));
+      yield* orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make(`${threadId}:delete`),
+        threadId,
+      });
+      const gone = {
+        ending: "stopped",
+        detail: `Thread ${threadId} no longer exists.`,
+        reply: "",
+      } as const;
+      assert.equal((yield* Fiber.join(watched)).ending, "stopped");
+      // A run that resumes later asks for the turn again.
+      assert.deepEqual(yield* agents.result(turn), gone);
     }).pipe(Effect.provide(layerWorkflowAgentThreads)),
   );
 

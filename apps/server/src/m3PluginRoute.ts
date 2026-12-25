@@ -28,6 +28,7 @@ import {
   requireEnvironmentScope,
 } from "./auth/http.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
+import { readBodyWithin } from "./boundedBody.ts";
 import * as ServerConfig from "./config.ts";
 import { M3_PLUGIN_FRAME_ROUTE_PREFIX } from "./m3PluginFramePath.ts";
 
@@ -220,6 +221,9 @@ const FRAME_RESPONSE_HEADERS = {
   "x-content-type-options": "nosniff",
 };
 
+/** Room for the largest file a message can carry, with the form or base64 a page may wrap it in. */
+export const FRAME_MAX_BODY_BYTES = 72 * 1024 * 1024;
+
 const frameRoute = Effect.gen(function* () {
   const host = yield* M3PluginHost;
   return HttpRouter.add(
@@ -233,11 +237,13 @@ const frameRoute = Effect.gen(function* () {
       if (frame === undefined) return HttpServerResponse.empty({ status: 404 });
 
       const hasBody = request.method !== "GET" && request.method !== "HEAD";
-      const body = hasBody
-        ? new Uint8Array(
-            yield* request.arrayBuffer.pipe(Effect.orElseSucceed(() => new ArrayBuffer(0))),
+      const read = hasBody
+        ? yield* readBodyWithin(request, FRAME_MAX_BODY_BYTES).pipe(
+            Effect.orElseSucceed(() => new ArrayBuffer(0)),
           )
-        : new Uint8Array(0);
+        : new ArrayBuffer(0);
+      if (HttpServerResponse.isHttpServerResponse(read)) return read;
+      const body = new Uint8Array(read);
       const response = yield* Effect.promise(() =>
         serveM3PluginFrame(
           host.manager,

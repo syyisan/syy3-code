@@ -42,6 +42,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
+import { readBodyWithin } from "../boundedBody.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
@@ -345,6 +346,9 @@ const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
 const FORGE_LOOKUP_WAIT = Duration.seconds(1);
 const FORGE_LOOKUP_WAIT_NANOS = Duration.toNanosUnsafe(FORGE_LOOKUP_WAIT);
 
+/** Files go by upload URL. The largest call is a moved thread, whose sender stops at about 4 MiB. */
+export const MCP_MAX_BODY_BYTES = 32 * 1024 * 1024;
+
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
@@ -515,6 +519,12 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (request.headers.origin !== undefined) return HttpServerResponse.empty({ status: 403 });
     const admitted = yield* authenticateRequest(request);
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
+    if (request.method === "POST") {
+      const body = yield* Effect.option(readBodyWithin(request, MCP_MAX_BODY_BYTES));
+      if (Option.isSome(body) && HttpServerResponse.isHttpServerResponse(body.value)) {
+        return body.value;
+      }
+    }
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const linkExpiresAt = admitted.client?.linkExpiresAt;
     return yield* httpEffect.pipe(

@@ -416,6 +416,22 @@ export function mapRemoteEnvironmentError(
       });
     case "RemoteEnvironmentAuthInvalidJsonError":
     case "RemoteEnvironmentAuthUndeclaredStatusError":
+      if (error._tag === "RemoteEnvironmentAuthUndeclaredStatusError" && error.transportRefused) {
+        // Blocked, so nothing retries a route the host keeps refusing. Not "permission": pairing
+        // again cannot fix it.
+        return new ConnectionBlockedError({
+          reason: "configuration",
+          ...translatableDetail(
+            msg(
+              "This host only accepts connections over Tailscale or SSH. Connect over one of those, or turn off Private transports only on the host.",
+            ),
+          ),
+          hop: "server",
+          via,
+          failureCause: "transport_not_allowed",
+          httpStatus: error.status,
+        });
+      }
       return new ConnectionTransientError({
         reason: "remote-unavailable",
         ...detailFromError(error),

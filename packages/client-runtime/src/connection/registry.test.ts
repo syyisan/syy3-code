@@ -2765,6 +2765,38 @@ describe("EnvironmentRegistry routes", () => {
     }),
   );
 
+  it.effect("saves the paired route's serverIdentityKey on every learned route", () =>
+    Effect.gen(function* () {
+      const serverIdentityKey = "server-key";
+      const pairedProfile = new BearerConnectionProfile({ ...LAN_PROFILE, serverIdentityKey });
+      const harness = yield* makeHarness(
+        [LAN_TARGET],
+        [pairedProfile],
+        [[LAN_TARGET.connectionId, BEARER_CREDENTIAL]],
+        {
+          directEndpoints: [
+            { kind: "tailnet", httpBaseUrl: LAN_PROFILE.httpBaseUrl },
+            { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" },
+            { kind: "tailnet", httpBaseUrl: "https://devbox.tail1234.ts.net/" },
+          ],
+        },
+      );
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        yield* registry.start;
+        yield* SubscriptionRef.changes(registry.entries).pipe(
+          Stream.filter(
+            (entries) => entries.get(LAN_TARGET.environmentId)?.alternateRoutes?.length === 2,
+          ),
+          Stream.runHead,
+        );
+        const saved = [...(yield* Ref.get(harness.storedProfiles)).values()];
+        expect(saved).toHaveLength(3);
+        for (const profile of saved) expect(profile).toMatchObject({ serverIdentityKey });
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+    }),
+  );
+
   it.effect("drops a learned route whose profile was not saved instead of duplicating it", () =>
     Effect.gen(function* () {
       const learnedId = `learned:${LAN_TARGET.environmentId}:100.64.0.9:3773@${LAN_TARGET.connectionId}`;

@@ -118,6 +118,8 @@ const isOwnBusyTurn = (turnKey: string, own: OwnBusyTurns) =>
     );
   });
 const UNLOAD_THREAD_TIMEOUT_MS = 10 * 1000;
+// Stopping waits on each shell and child in turn before the unload itself.
+const STOP_AND_UNLOAD_THREAD_TIMEOUT_MS = 60 * 1000;
 // Providers can announce a retry and never resume. Longer than any adapter's own stall handling.
 const PROVIDER_RETRY_STALL_TIMEOUT = Duration.minutes(15);
 type ProviderErrorItem = Extract<OrchestrationV2TurnItem, { readonly type: "error" }>;
@@ -329,6 +331,8 @@ export interface ProviderSessionManagerV2Shape {
     readonly threadId: ThreadId;
     readonly detail?: string;
     readonly revokeMcpCredential?: boolean;
+    /** Archive, settle and delete leave nothing that could stop the thread's work later. */
+    readonly stopBackgroundWork?: boolean;
     /** Tells the user which background work ends with the session, without waking the agent. */
     readonly reportStoppedWork?: boolean;
     readonly handoffProviderThread?: OrchestrationV2ProviderThread;
@@ -4742,8 +4746,16 @@ export const layerWithOptions = (
                     ) {
                       return;
                     }
-                    yield* unloadThread({ providerThread }).pipe(
-                      Effect.timeout(UNLOAD_THREAD_TIMEOUT_MS),
+                    const stopBackgroundWork = input.stopBackgroundWork === true;
+                    yield* unloadThread({
+                      providerThread,
+                      ...(stopBackgroundWork ? { stopBackgroundWork } : {}),
+                    }).pipe(
+                      Effect.timeout(
+                        stopBackgroundWork
+                          ? STOP_AND_UNLOAD_THREAD_TIMEOUT_MS
+                          : UNLOAD_THREAD_TIMEOUT_MS,
+                      ),
                       Effect.catchCause((cause) =>
                         Effect.logWarning("orchestration-v2.driver-session.detach-unload-failed", {
                           providerSessionId: input.providerSessionId,

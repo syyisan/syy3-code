@@ -47,7 +47,7 @@ variable to the same directory. Pi includes recorded tool and summary costs unde
 Muse Code reads native session history, including child sessions, from the home reported by the
 configured Muse CLI. Its environment settings, including `XDG_DATA_HOME`, apply. Models without
 known prices still contribute tokens and appear as unpriced; set custom prices to estimate their cost.
-[Local models](./local-models.md) are never priced from the public list and stay out of the
+[Local models](./local-models.md) are never priced automatically and stay out of the
 cost total; a custom price shows only as an estimate on their row.
 Use absolute paths or `~/` paths in the account's environment settings; relative environment paths
 depend on each project's working directory and cannot be reliably discovered by Usage. Accounts
@@ -65,8 +65,9 @@ environments are selected by default. The dropdown shows which environments are 
 results appear as each one responds, and figures still updating are dimmed. Cursor shows its last
 saved totals first, then updates them when Cursor's API responds.
 
-If recent work is missing or a new model shows no cost, refresh to rescan session history and
-update model pricing.
+If recent work is missing, refresh to rescan session history. syy3code does not download model
+prices, so a refresh does not add a missing one. A new install shows a cost only where the provider
+reports it or you [set a price](#set-custom-model-prices).
 
 ## Read usage from the CLI
 

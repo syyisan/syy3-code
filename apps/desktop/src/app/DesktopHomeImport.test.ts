@@ -188,9 +188,9 @@ const run = (platform: NodeJS.Platform = "win32") =>
     now: "2026-11-28T00:00:00.000Z",
   });
 
-const start = () =>
+const start = (env: Readonly<Record<string, string>> = {}) =>
   importHomeAtStartup({
-    env: {},
+    env,
     homeDirectory: root,
     isPackaged: true,
     platform: "win32",
@@ -198,13 +198,13 @@ const start = () =>
   });
 
 /** Runs startup as main.ts does. `server` is called in place of the app that starts the server. */
-function launch() {
+function launch(env: Readonly<Record<string, string>> = {}) {
   const server = vi.fn<(outcome: HomeImportOutcome) => void>();
   const showErrorBox = vi.fn<(title: string, detail: string) => void>();
   const exit = vi.fn<(code: number) => void>();
   let result: Exit.Exit<HomeImportOutcome>;
   try {
-    result = Exit.succeed(start());
+    result = Exit.succeed(start(env));
   } catch (error) {
     result = Exit.die(error);
   }
@@ -1202,6 +1202,31 @@ describe("DesktopHomeImport", () => {
 
     expect(outcome).toEqual({ _tag: "NotNeeded" });
     expect(NodeFS.existsSync(destination)).toBe(false);
+  });
+
+  it("does not start on T3 Code's own home, and changes nothing in it", () => {
+    writeHistory(NodePath.join(source, "userdata", "statev2.sqlite"), [
+      ...migrationManifest.filter(([id]) => id <= 80),
+      [81, "ProjectionMessageSearchText"],
+    ]);
+    const before = NodeFS.readFileSync(NodePath.join(source, "userdata", "statev2.sqlite"));
+
+    const { server, exit, detail } = launch({ T3CODE_HOME: source });
+
+    expect(server).not.toHaveBeenCalled();
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(detail).toContain(source);
+    expect(detail).toContain("Unset T3CODE_HOME");
+    expect(NodeFS.readdirSync(NodePath.join(source, "userdata"))).toEqual(["statev2.sqlite"]);
+    expect(NodeFS.readFileSync(NodePath.join(source, "userdata", "statev2.sqlite"))).toEqual(
+      before,
+    );
+    expect(NodeFS.existsSync(destination)).toBe(false);
+  });
+
+  it("starts on a ~/.t3 this app already ran on", () => {
+    writeHistory(NodePath.join(source, "userdata", "statev2.sqlite"), migrationManifest);
+    expect(launch({ T3CODE_HOME: source }).server).toHaveBeenCalled();
   });
 
   it("imports into the default home when an installed app first starts", () => {

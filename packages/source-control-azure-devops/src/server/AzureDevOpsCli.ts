@@ -340,6 +340,12 @@ function parseRepositorySpecifier(repository: string): {
       parts.push(trimmed);
     }
   }
+  // A web path, `organization/project/_git/name`; without the project it is the name's own.
+  const route = parts.lastIndexOf("_git");
+  if (route !== -1 && route === parts.length - 2) {
+    const name = parts.at(-1)!;
+    return { project: route > 1 ? parts[route - 1]! : null, name };
+  }
   return {
     project: parts.length > 1 ? (parts.at(-2) ?? null) : null,
     name: parts.at(-1) ?? repository.trim(),

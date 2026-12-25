@@ -24,7 +24,10 @@ import {
   type SupervisorConnectionState,
 } from "./model.ts";
 import { ManagedRelayRequestFailedError } from "../relay/managedRelay.ts";
-import { RemoteEnvironmentAuthFetchError } from "../rpc/http.ts";
+import {
+  RemoteEnvironmentAuthFetchError,
+  RemoteEnvironmentAuthUndeclaredStatusError,
+} from "../rpc/http.ts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 
 const backoff = (lastFailure: ConnectionAttemptError): SupervisorConnectionState => ({
@@ -395,5 +398,30 @@ describe("presentConnectionDiagnosis", () => {
     );
     expect(legacy?.headline).toBe(`${APP_NAME} on Mac mini did not accept this device`);
     expect(legacy?.steps.join(" ")).toContain("expired or was revoked");
+  });
+
+  it("says what a host that takes only private transports accepts", () => {
+    const refused = (transportRefused: boolean) =>
+      mapRemoteEnvironmentError(
+        new RemoteEnvironmentAuthUndeclaredStatusError({
+          requestUrl: "https://host.example.test/api",
+          status: 403,
+          ...(transportRefused ? { transportRefused: true as const } : {}),
+        }),
+        "direct",
+      );
+    // Blocked, so the supervisor waits for the user instead of retrying.
+    expect(refused(true)).toMatchObject({
+      _tag: "ConnectionBlockedError",
+      reason: "configuration",
+      failureCause: "transport_not_allowed",
+    });
+    expect(refused(false)._tag).toBe("ConnectionTransientError");
+
+    const diagnosis = diagnose(backoff(refused(true)), "direct");
+    expect(diagnosis?.headline).toBe("Mac mini does not accept this kind of connection");
+    expect(diagnosis?.steps.join(" ")).toContain("Tailscale or SSH");
+    expect(diagnosis?.steps.join(" ")).toContain("Private transports only");
+    expect(diagnosis?.steps.join(" ")).not.toContain("pair");
   });
 });

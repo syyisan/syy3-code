@@ -327,7 +327,8 @@ Install steps and what syy3code shares with T3 Code / M3 Code are in the
 - **Identity:** app id `com.syyisan.syy3code`, Windows install directory `Programs\syy3code`,
   profile folder `syy3code-v2`, `syy3code://` URL scheme, and `syy3code` CLI command (T3 Code /
   M3 Code and `t3` stay untouched).
-- **Data home:** `~/.syy3code` (`T3CODE_HOME` overrides).
+- **Data home:** `~/.syy3code` (`T3CODE_HOME` overrides). A home that leads to `~/.t3` or `~/.m3`
+  is refused unless its migration history shows that syy3code already runs on it.
 - **First-launch import:** on the first packaged launch while `~/.syy3code/userdata` does not exist,
   syy3code atomically copies `~/.t3/userdata` (plus `plugins` and `workflows`) via a staging
   directory and leaves `~/.t3` unchanged. To start empty instead, create `~/.syy3code/userdata`

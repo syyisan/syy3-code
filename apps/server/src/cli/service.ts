@@ -235,11 +235,15 @@ function formatServiceStatus(
 const runServiceCommand = Effect.fn("cli.service.run")(function* <A, E, R>(
   flags: { readonly baseDir: Parameters<typeof resolveCliAuthConfig>[0]["baseDir"] },
   run: Effect.Effect<A, E, R>,
+  options?: { readonly leaveDirectories: true; readonly allowUpstreamHome: true },
 ) {
   const logLevel = yield* GlobalFlag.LogLevel;
-  const config = yield* resolveCliAuthConfig(flags, logLevel);
+  const config = yield* resolveCliAuthConfig(flags, logLevel, options);
   return yield* run.pipe(Effect.provide(Layer.merge(layer(config), ServerConfig.layer(config))));
 });
+
+// A service an earlier version installed on T3 Code's home must stay visible and removable.
+const ANY_HOME = { leaveDirectories: true, allowUpstreamHome: true } as const;
 
 const serviceReconcileFlags = {
   ...projectLocationFlags,
@@ -353,6 +357,7 @@ const serviceUninstallCommand = Command.make("uninstall", projectLocationFlags).
           removed ? `Removed the ${APP_NAME} service.` : `${APP_NAME} service is not installed.`,
         );
       }),
+      ANY_HOME,
     ),
   ),
 );
@@ -381,6 +386,7 @@ const serviceStatusCommand = Command.make("status", projectLocationFlags).pipe(
         };
         yield* Console.log(formatServiceStatus(status, packageJson.version, commands, protection));
       }),
+      ANY_HOME,
     ),
   ),
 );

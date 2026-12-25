@@ -38,11 +38,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import { E2EE_REQUIRED_CODE } from "@t3tools/shared/socketE2ee";
-import {
-  classifyRequestTransport,
-  requiresE2ee,
-  transportAllowedByPolicy,
-} from "./transportSecurity.ts";
+import { classifyRequestTransport, requiresE2ee } from "./transportSecurity.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SessionStore from "./SessionStore.ts";
 import { deriveAuthClientMetadata } from "./utils.ts";
@@ -271,21 +267,9 @@ export const layerAuthenticatedAuth = Layer.effect(
     return (httpEffect, { endpoint, group }) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
-        // The transport policy guards every authenticated environment request,
-        // not just the WebSocket upgrade.
         if (Option.isSome(settingsService)) {
           const settings = yield* settingsService.value.getSettings.pipe(Effect.orDie);
           const transport = classifyRequestTransport(request);
-          if (!transportAllowedByPolicy(transport, settings.remoteTransportPolicy)) {
-            return HttpServerResponse.jsonUnsafe(
-              {
-                code: "REMOTE_TRANSPORT_NOT_ALLOWED",
-                message:
-                  "This host only accepts remote connections over private end-to-end-encrypted transports (Tailscale or SSH). Connect over one of those, or change the policy on the host.",
-              },
-              { status: 403 },
-            );
-          }
           // These routes answer with threads and their titles, which the encrypted socket serves
           // too. Active work is only counts.
           if (

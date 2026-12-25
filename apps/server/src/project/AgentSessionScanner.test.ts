@@ -1193,6 +1193,45 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
       }),
     );
 
+    it.effect.each([{ layout: "plain" }, { layout: "symlinked" }] as const)(
+      "excludes upstream T3 Code's own folders but not projects beside them ($layout home)",
+      ({ layout }) =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+          const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+          const homeDir = yield* makeTempDir("t3code-home-");
+          const upstreamHome = path.join(homeDir, ".t3");
+          let realUpstreamHome = upstreamHome;
+          if (layout === "symlinked") {
+            realUpstreamHome = path.join(homeDir, "t3-data");
+            yield* fileSystem.makeDirectory(realUpstreamHome);
+            yield* fileSystem.symlink(realUpstreamHome, upstreamHome);
+          }
+          const projects = [
+            path.join(homeDir, "code", "my-project"),
+            path.join(homeDir, ".t3-tools", "my-tool"),
+            path.join(realUpstreamHome, "projects", "my-site"),
+          ];
+          const cwds = [path.join(realUpstreamHome, "scratch", "new-chat"), ...projects];
+          for (const [index, cwd] of cwds.entries()) {
+            yield* fileSystem.makeDirectory(cwd, { recursive: true });
+            yield* writeTranscript({
+              filePath: path.join(claudeHomePath, "projects", `-slug-${index}`, "a.jsonl"),
+              contents: claudeSessionLine(cwd),
+              mtimeMs: Date.parse("2026-01-01T00:00:00.000Z"),
+            });
+          }
+
+          const result = yield* runScan({ claudeHomePath, codexHomePath }).pipe(
+            Effect.provideService(HostProcess.HomeDirectory, homeDir),
+          );
+
+          expect(new Set(result.candidates.map(({ path }) => path))).toEqual(new Set(projects));
+        }),
+    );
+
     it.effect("folds linked git worktrees into their checkout and reports real origins", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;

@@ -4074,18 +4074,22 @@ export const make = Effect.gen(function* () {
     (input) =>
       Effect.gen(function* () {
         const ref = yield* canonicalRef(input);
-        const result = yield* readCache.invalidate(refScope(ref)).pipe(
+        const changed = Effect.suspend(() => {
+          bumpRefEpoch(ref);
+          listingsEpoch = ++epochCounter;
+          return SubscriptionRef.set(pullRequestRefreshes, listingsEpoch);
+        });
+        return yield* readCache.invalidate(refScope(ref)).pipe(
           Effect.andThen(method(input)),
           Effect.ensuring(readCache.invalidate(refScope(ref))),
-          Effect.tap(() =>
-            Effect.sync(() => {
-              bumpRefEpoch(ref);
-              listingsEpoch = ++epochCounter;
-            }),
+          Effect.tap(() => changed),
+          // A review that failed partway still left comments every reader has to see.
+          Effect.tapError((error) =>
+            error._tag === "PullRequestOperationError" && error.postedReview !== undefined
+              ? changed
+              : Effect.void,
           ),
         );
-        yield* SubscriptionRef.set(pullRequestRefreshes, listingsEpoch);
-        return result;
       });
   const selectChecks = Effect.fn("PullRequestService.selectChecks")(function* (
     project: SupportedProject,

@@ -395,6 +395,9 @@ function footnoteLabelKey(label: string): string {
     .toUpperCase();
 }
 
+// A line that can belong to a list item, or sit between two of its blocks.
+const LIST_RUN_LINE = /^(?:[ \t]|\r?$)|^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]/;
+
 /** Last lines of the footnote definitions inside quotes and lists, by first line. */
 function readContainedFootnotes(lines: readonly string[], start: number) {
   const found = new Map<number, number>();
@@ -410,8 +413,7 @@ function readContainedFootnotes(lines: readonly string[], start: number) {
     });
     tree = parseMarkdownWithMath(parsed.join("\n"));
   } catch {
-    // Deeply nested containers can exhaust the parser's stack; those definitions stay local.
-    return found;
+    return undefined;
   }
   const pending: Array<readonly [node: RootContent, contained: boolean]> = tree.children.map(
     (node) => [node, false],
@@ -1152,6 +1154,8 @@ function splitMarkdownBlocks(
   let containedFootnotes = new Map<number, number>();
   let containedFootnotesParsedThrough = -1;
   let containedFootnotesSkipped = false;
+  let listedFootnotes = new Map<number, number>();
+  let listedFootnotesEnd = 0;
   let containedLinks = new Map<number, { text?: string; identifier: string }>();
   let containedLinksParsedThrough = -1;
   // No quote or list started before this line is still open.
@@ -1540,24 +1544,69 @@ function splitMarkdownBlocks(
               lineStarts[end - 1]! + sourceLines[end - 1]!.length - lineStarts[from]!;
             // The container may continue lines above it, but a long paragraph above cannot be inside it.
             let start = flowStart;
-            if (listedFootnote) {
-              // The flow restarts after blank lines, so walk back to the item's own lines.
-              start = lineIndex;
-              while (
-                start > 0 &&
-                /^(?:[ \t]|\r?$)|^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]/.test(sourceLines[start - 1]!) &&
-                charsFrom(start - 1) <= SHARED_FOOTNOTES_MAX_CHARS
-              ) {
-                start--;
+            // On the last line of its input, Micromark reads a lazy HTML tag differently and runs an
+            // unclosed block past a trailing CR, so such a container is parsed on its own.
+            const mayReadAhead =
+              listedFootnote &&
+              !capped &&
+              !HTML_STANDALONE_TAG.test(containedContent(sourceLines[end - 1]!)) &&
+              !(
+                sourceLines[end - 1]!.endsWith("\r") &&
+                sourceLines
+                  .slice(lineIndex, end)
+                  .some((next) => CLOSER_MARKERS.has(markerAfterIndent(containedContent(next))))
+              );
+            if (mayReadAhead && end <= listedFootnotesEnd) {
+              containedFootnotesSkipped = false;
+              containedFootnotes = listedFootnotes;
+            } else {
+              let readEnd = end;
+              if (listedFootnote) {
+                // The flow restarts after blank lines, so walk back to the item's own lines.
+                start = lineIndex;
+                while (
+                  start > 0 &&
+                  LIST_RUN_LINE.test(sourceLines[start - 1]!) &&
+                  charsFrom(start - 1) <= SHARED_FOOTNOTES_MAX_CHARS
+                ) {
+                  start--;
+                }
+                // Parsing the same lines again also reads as many characters ahead, so a list
+                // full of definitions costs a few passes, not one per definition. Any other line
+                // ends the walk above, so results are shared only within one run of list lines.
+                if (mayReadAhead && start < listedFootnotesEnd) {
+                  const readUntil = lineStarts[end - 1]! + charsFrom(start);
+                  let line = lineIndex + 1;
+                  while (
+                    line < sourceLines.length &&
+                    LIST_RUN_LINE.test(sourceLines[line]!) &&
+                    (line < end || lineStarts[line]! <= readUntil)
+                  ) {
+                    line++;
+                  }
+                  readEnd = Math.max(end, line);
+                }
+              } else if (charsFrom(start) > SHARED_FOOTNOTES_MAX_CHARS) {
+                start = lineIndex;
+                while (start > flowStart && CONTAINER_MARKERS.test(sourceLines[start - 1]!))
+                  start--;
               }
-            } else if (charsFrom(start) > SHARED_FOOTNOTES_MAX_CHARS) {
-              start = lineIndex;
-              while (start > flowStart && CONTAINER_MARKERS.test(sourceLines[start - 1]!)) start--;
+              containedFootnotesSkipped = capped || charsFrom(start) > SHARED_FOOTNOTES_MAX_CHARS;
+              let found: Map<number, number> | undefined;
+              if (!containedFootnotesSkipped) {
+                found = readContainedFootnotes(sourceLines.slice(start, readEnd), start);
+                if (!found && readEnd > end) {
+                  readEnd = end;
+                  found = readContainedFootnotes(sourceLines.slice(start, end), start);
+                }
+              }
+              // Deeply nested containers can exhaust the parser's stack; those definitions stay local.
+              containedFootnotes = found ?? new Map();
+              if (mayReadAhead && found) {
+                listedFootnotes = found;
+                listedFootnotesEnd = readEnd;
+              }
             }
-            containedFootnotesSkipped = capped || charsFrom(start) > SHARED_FOOTNOTES_MAX_CHARS;
-            containedFootnotes = containedFootnotesSkipped
-              ? new Map()
-              : readContainedFootnotes(sourceLines.slice(start, end), start);
             containedFootnotesParsedThrough = end - 1;
           }
           const containedEnd = containedFootnotes.get(lineIndex);

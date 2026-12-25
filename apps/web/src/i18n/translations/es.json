@@ -71,6 +71,7 @@
   "3aac0273e7fcc483": "Instala y gestiona {name}.",
   "058189241397091e": "Descarga de {name}",
   "6bcb62f140f0ebab": "Reinstalar {name}",
+  "e1b5046ebd12cb92": "{name} no se inicia. Una actualización interrumpida puede ser la causa.",
   "9b2833d609532c4d": "Selección demasiado larga",
   "05a577dd1abb4c22": "Solo se añadió el principio: {range}.",
   "47487404442d3c14": "Extracto de archivo",
@@ -3906,7 +3907,7 @@
   "5cd298c5f5124a04": "Comprobando los recursos de las máquinas",
   "7578705bfbac4a0e": "Las comprobaciones de recursos siguen en curso. Puedes elegir una máquina en el cuadro de mensaje.",
   "077c955c10737a41": "Elige una máquina para continuar",
-  "48c031224e6f62f6": "Ninguna máquina puede leer todos los hilos adjuntos. Elige una máquina en el cuadro de mensaje o quita los hilos.",
+  "48c031224e6f62f6": "Ninguna máquina puede leer todos los hilos adjuntos. Elige una máquina en el cuadro de mensaje o quita los hilos adjuntos del mensaje.",
   "7fd84a48d65f05b5": "Ninguna máquina apta tiene recursos disponibles. Elige una máquina en el cuadro de mensaje para forzarlo.",
   "f2512b12472eec9c": "Aprobación rechazada. Tu mensaje cambió, así que no se envió.",
   "815ffddea40766e1": "Tu mensaje cambió, así que no se envió.",
@@ -8054,7 +8055,7 @@
   "77fdf9a4e5c0285d": "Actualiza en segundo plano el estado de las ramas remotas.",
   "a28418c4fb8f07c2": "segundos",
   "ec045fc4902f8611": "Intervalo de estado de los proveedores",
-  "bae66b38e31db722": "Actualiza la disponibilidad, las versiones y el estado de autenticación de los proveedores. Las actualizaciones del catálogo de modelos siguen a las comprobaciones de actualización de proveedores.",
+  "327c066e2aea02c4": "Actualiza la disponibilidad, las versiones y el estado de autenticación de los proveedores.",
   "4105164e21ea3baf": "Monitor de energía del host",
   "c0885aae4883a1ae": "Consulta el estado de energía del host mientras hay clientes activos.",
   "dd81334a29f184d5": "Monitor del host inactivo",
@@ -8618,7 +8619,7 @@
   "03b9501ae07b5cf3": "¿Activar el acceso a la red?",
   "a09aff32ef3d89c7": "¿Desactivar el acceso a la red?",
   "cfe3d6e808716f79": "Let your other devices connect to {appName} over the network. Pair devices to give them access. {appName} will restart.",
-  "0c1088855e4fd2ce": "Devices connected over your local network will disconnect. Existing Tailscale HTTPS tunnels keep working. {appName} will restart.",
+  "0c1088855e4fd2ce": "Se desconectarán los dispositivos conectados por tu red local. Los túneles HTTPS de Tailscale existentes seguirán funcionando. {appName} se reiniciará.",
   "3e02da0c3a5d5b6c": "Reiniciar y activar",
   "b806f0521f52c70a": "Reiniciar y desactivar",
   "4d47ff0966e2b0eb": "¿Desactivar WSL y volver a Windows?",
@@ -10359,7 +10360,7 @@
   "5c0c973276a61fdb": "No se pudo guardar el permiso de enrutamiento de pull requests",
   "1bfcffe8411e2439": "Enrutamiento de pull requests de {environment}",
   "ae4761ddc038b102": "Las máquinas en las que confías aquí pueden leer datos de PR a través del acceso al control de versiones de las otras. Activa ambas máquinas. Leer y actuar puede usar permisos más amplios que los de la máquina propietaria. Solo se aplica a este dispositivo.",
-  "22543693266b9174": "Herramientas de T3 Code",
+  "4179953d149eced4": "Herramientas de {appName}",
   "4a90185128891492": "Siempre permitidas: {count}",
   "3557bb84205376a5": "Revocar la aprobación de {tool}",
   "7a5b4572ef7aeae7": "Cambiar nombre del entorno",
@@ -10581,6 +10582,10 @@
   "30b6d49e18aec697": "Cifrar las sesiones remotas de extremo a extremo",
   "2ca0869474e127b7": "El cifrado de extremo a extremo está desactivado",
   "44c0779bf8429df0": "{host} mostró una clave de cifrado distinta de la guardada",
+  "5b414501c71955b4": "{host} no acepta este tipo de conexión",
+  "ca74a74ed577e305": "Conéctate a {host} mediante Tailscale o SSH.",
+  "a01fb64fdd76a660": "O bien, en {host}, abre Ajustes > Compartir y acceso y desactiva «Solo transportos privados». Después, vuelve a intentarlo.",
+  "735c5d09e83bfed7": "Este host solo acepta conexiones mediante Tailscale o SSH. Conéctate por una de esas vías o desactiva «Solo transportos privados» en el host.",
   "4cd192bb06705037": "Solo si esperabas que cambiara su clave, crea un enlace nuevo en {host} y ábrelo en este navegador.",
   "61c9362b12843e77": "Solo si esperabas que cambiara su clave, crea un enlace nuevo en {host} y vuelve a añadir el entorno con él en esta aplicación.",
   "e6cb17e568c2e709": "Si {host} ya no ofrece cifrado de extremo a extremo o su clave cambió, crea un enlace nuevo en {host} y ábrelo en este navegador.",
@@ -10673,7 +10678,7 @@
   "56f0e47816cf7373": "Cómo funciona una ejecución",
   "984e31e23e08a12d": "Según la programación",
   "25ee8d3ff9628b2c": "La tarea empieza a su hora, siempre que el entorno esté en marcha.",
-  "2a12c1373f684d4d": "En su espacio de trabajo",
+  "2a12c1373f684d4d": "En el espacio de trabajo elegido",
   "d768f193962513be": "Un checkout del proyecto o un worktree nuevo, con el modelo que elegiste.",
   "66be824f6ea2b6d4": "Como un hilo",
   "8405edde436944ce": "Aparece en la barra lateral como un hilo, como cualquier otra ejecución.",
@@ -11131,7 +11136,7 @@
   "9aa7262bf9fbe4ad": "Los destinos seleccionados usan modos de streaming distintos.",
   "6d906218686b3dd9": "Restablecer el streaming de respuestas al valor predeterminado",
   "e48e93f44d89ea86": "Actualizaciones",
-  "e6267e91cd042010": "Busca versiones más recientes de las CLI de proveedores instaladas y descarga las actualizaciones del catálogo de modelos. Si está desactivado, puede que no aparezcan modelos nuevos.",
+  "70d841330e563e75": "Busca versiones más recientes de las CLI de proveedores instaladas.",
   "2bc0086d479dff21": "Restablecer la comprobación de actualizaciones de proveedores al valor predeterminado",
   "615928bec4a7836f": "Comprobar versiones de proveedores",
   "4cae745392800cef": "Reanuda automáticamente los hilos interrumpidos tras una actualización, un fallo o un reinicio de la máquina en los entornos seleccionados.",
@@ -12685,15 +12690,28 @@
     },
     " completely?"
   ],
-  "c5fdaf5161b4278f": [
-    "This permanently deletes ",
+  "fade60e0c66b7751": "{count, plural, one {{count} carpeta de proyecto} other {{count} carpetas de proyecto}} en {path}",
+  "75a2697f2e6f7956": "{count, plural, one {{count} carpeta de un hilo sin proyecto} other {{count} carpetas de hilos sin proyecto}} en {path}",
+  "a317de31973cf5bd": "Worktrees y sus cambios sin confirmar en {path}",
+  "443152b02fabeaeb": [
+    "Esto elimina de forma permanente ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    " from this computer, including all local threads, databases, settings, caches, preferences, background services, and the CLI command. Your project repositories on disk are not touched."
+    " de este equipo, incluidos todos los hilos locales, bases de datos, ajustes, cachés, preferencias, servicios en segundo plano y el comando CLI."
   ],
+  "d55de3d27c66d27d": [
+    "También elimina los proyectos que creaste por nombre en ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ", las carpetas de los hilos sin proyecto y los worktrees con sus cambios sin confirmar. Las carpetas de proyecto que añadiste desde otros lugares no se tocan."
+  ],
+  "97edd043d31cf463": "Esto no se puede deshacer. Antes, confirma y sube el trabajo que quieras conservar, o copia su carpeta en otro lugar.",
   "33b57eb44621e582": "Scanning installed files…",
   "520dc8db6308f930": "Items to be removed:",
   "78e23d9cf7a51701": "Running in development mode: your source checkout will not be deleted.",
@@ -14015,7 +14033,7 @@
   "b08908e6722d1f69": "Archiva un hilo",
   "3620df83bbb0ca02": "Desde su menú en la barra lateral.",
   "84efb81776b1ced6": "Hilos resueltos",
-  "28bd13def6edfb48": "Quitado de Resueltos.",
+  "70a342ca4c09558d": "También puedes archivar los hilos resueltos.",
   "981275a711677086": [
     "Archivado ",
     {

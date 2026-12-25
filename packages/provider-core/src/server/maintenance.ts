@@ -31,6 +31,8 @@ export interface ProviderMaintenanceCapabilities {
   readonly sessionsNeedInstallation?: boolean;
   /** Names the installation the launched command runs, alike across T3 servers and versions. */
   readonly commandPath?: string;
+  /** An npm install that was killed took the command away, and `update` puts it back. */
+  readonly interruptedInstall?: boolean;
   /** Displayed for manual updates; never executed by syy3code. */
   readonly manualCommand?: string;
   /** Updates a runtime T3 Code installed itself, used when there is no `update` command. */

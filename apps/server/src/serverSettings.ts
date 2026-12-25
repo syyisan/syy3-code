@@ -1517,9 +1517,11 @@ const make = Effect.gen(function* () {
       const written = yield* writeSettingsAtomically(migrated, skippedProviderInstances).pipe(
         Effect.as(true),
         // The file keeps the older shapes, and the next load moves them again.
-        Effect.catchIf(
-          (error) => error.unsupportedSettingsNotCopied === true,
-          () => Effect.succeed(false),
+        Effect.catch((error) =>
+          Effect.logWarning("failed to save settings.json in its current shape", {
+            path: settingsPath,
+            cause: error.cause,
+          }).pipe(Effect.as(false)),
         ),
       );
       if (written) {

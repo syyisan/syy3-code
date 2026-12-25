@@ -25,7 +25,8 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { Argument, Command } from "effect/cli";
 
-import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
+import { expandHomePath } from "../os-jank.ts";
+import { resolveOwnBaseDir } from "../upstreamHome.ts";
 import { plainError } from "./plainError.ts";
 import { baseDirFlag } from "./config.ts";
 import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
@@ -215,7 +216,7 @@ const runAppCommand = Effect.fn("cli.app")(function* (flags: {
 
   const path = yield* Path.Path;
   const configuredBaseDir = Option.getOrUndefined(flags.baseDir) ?? environment.t3Home;
-  const baseDir = yield* resolveBaseDir(configuredBaseDir);
+  const baseDir = yield* resolveOwnBaseDir(configuredBaseDir);
   const allowDevFallback = Option.isNone(flags.baseDir) && !environment.t3Home?.trim();
   const rawWorkspaceRoot =
     Option.getOrUndefined(flags.workspaceRoot) ?? (yield* HostProcess.WorkingDirectory);

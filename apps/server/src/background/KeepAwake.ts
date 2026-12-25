@@ -16,6 +16,7 @@ import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
+import { PULL_REQUEST_WATCH_HOLD_LIMIT_MS } from "../orchestration-v2/pullRequestWatch.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
 import { forkParked } from "../serverActivation.ts";
@@ -25,10 +26,6 @@ import { holdWindowsSleepInhibitorNative } from "./windowsKeepAwake.ts";
 
 // Bridges gaps between back-to-back runs, so a long-idle machine does not sleep mid-queue.
 const RELEASE_GRACE = Duration.seconds(60);
-
-// Checks can stay pending for good (a status someone must set, a stopped CI, a host that cannot be
-// read). As long as the longest job GitHub Actions runs, the watch goes on after it without the hold.
-const CHECKS_HOLD_LIMIT_MS = Duration.toMillis("6 hours");
 
 // Events that can change whether any run, background task, or checks-pending watch is holding work.
 const workEvents: ReadonlySet<OrchestrationV2DomainEvent["type"]> = new Set([
@@ -235,7 +232,7 @@ export const hasActiveWork = Effect.gen(function* () {
   `.pipe(NodeSqliteClient.readOnly);
   const since = watches[0]?.since;
   if (!since) return { active: false, until: null };
-  const until = Date.parse(since) + CHECKS_HOLD_LIMIT_MS;
+  const until = Date.parse(since) + PULL_REQUEST_WATCH_HOLD_LIMIT_MS;
   return until > (yield* Clock.currentTimeMillis)
     ? { active: true, until }
     : { active: false, until: null };

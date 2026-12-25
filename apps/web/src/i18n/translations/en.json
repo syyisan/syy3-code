@@ -71,6 +71,7 @@
   "3aac0273e7fcc483": "Install and manage {name}.",
   "058189241397091e": "{name} download",
   "6bcb62f140f0ebab": "Reinstall {name}",
+  "e1b5046ebd12cb92": "{name} does not start. An update that was cut off can cause this.",
   "9b2833d609532c4d": "Selection too long",
   "05a577dd1abb4c22": "Only the start was added: {range}.",
   "47487404442d3c14": "File excerpt",
@@ -8062,7 +8063,7 @@
   "77fdf9a4e5c0285d": "Refresh remote branch status in the background.",
   "a28418c4fb8f07c2": "seconds",
   "ec045fc4902f8611": "Provider health interval",
-  "bae66b38e31db722": "Refresh provider availability, versions, and auth state. Model catalog updates follow Provider update checks.",
+  "327c066e2aea02c4": "Refresh provider availability, versions, and auth state.",
   "4105164e21ea3baf": "Host power monitor",
   "c0885aae4883a1ae": "Poll host power state while clients are active.",
   "dd81334a29f184d5": "Idle host monitor",
@@ -10369,7 +10370,7 @@
   "5c0c973276a61fdb": "Could not save pull request routing permission",
   "1bfcffe8411e2439": "{environment} pull request routing",
   "ae4761ddc038b102": "Machines you trust here can read PR data through each other's source control access. Enable both machines. Read and act may use broader permissions than the machine that owns them. This applies only to this device.",
-  "22543693266b9174": "T3 Code tools",
+  "4179953d149eced4": "{appName} tools",
   "4a90185128891492": "{count} always allowed",
   "3557bb84205376a5": "Revoke approval for {tool}",
   "7a5b4572ef7aeae7": "Rename environment",
@@ -10593,6 +10594,10 @@
   "30b6d49e18aec697": "Encrypt remote sessions end to end",
   "2ca0869474e127b7": "End-to-end encryption is off",
   "44c0779bf8429df0": "{host} showed a different encryption key than the saved one",
+  "5b414501c71955b4": "{host} does not accept this kind of connection",
+  "ca74a74ed577e305": "Connect to {host} over Tailscale or SSH.",
+  "a01fb64fdd76a660": "Or on {host}, open Settings > Sharing & access and turn off Private transports only. Then retry.",
+  "735c5d09e83bfed7": "This host only accepts connections over Tailscale or SSH. Connect over one of those, or turn off Private transports only on the host.",
   "4cd192bb06705037": "Only if you expected its key to change, create a new link on {host} and open it in this browser.",
   "61c9362b12843e77": "Only if you expected its key to change, create a new link on {host} and add the environment again with it in this app.",
   "e6cb17e568c2e709": "If {host} no longer offers end-to-end encryption or its key changed, create a new link on {host} and open it in this browser.",
@@ -11143,7 +11148,7 @@
   "9aa7262bf9fbe4ad": "The selected targets use different streaming modes.",
   "6d906218686b3dd9": "Reset response streaming to default",
   "e48e93f44d89ea86": "Updates",
-  "e6267e91cd042010": "Check installed provider CLIs for newer available versions and fetch model catalog updates. When off, new models may not appear.",
+  "70d841330e563e75": "Check installed provider CLIs for newer available versions.",
   "2bc0086d479dff21": "Reset provider update checks to default",
   "615928bec4a7836f": "Check provider versions",
   "4cae745392800cef": "Automatically resume interrupted threads after an update, crash, or machine restart on the selected environments.",
@@ -12702,15 +12707,28 @@
     },
     " completely?"
   ],
-  "c5fdaf5161b4278f": [
+  "fade60e0c66b7751": "{count, plural, one {{count} project folder} other {{count} project folders}} in {path}",
+  "75a2697f2e6f7956": "{count, plural, one {{count} folder of a thread without a project} other {{count} folders of threads without a project}} in {path}",
+  "a317de31973cf5bd": "Worktrees and their uncommitted changes in {path}",
+  "443152b02fabeaeb": [
     "This permanently deletes ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    " from this computer, including all local threads, databases, settings, caches, preferences, background services, and the CLI command. Your project repositories on disk are not touched."
+    " from this computer, including all local threads, databases, settings, caches, preferences, background services, and the CLI command."
   ],
+  "d55de3d27c66d27d": [
+    "It also deletes projects you created by name in ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ", the folders of threads without a project, and worktrees with their uncommitted changes. Project folders you added from elsewhere are not touched."
+  ],
+  "97edd043d31cf463": "This cannot be undone. First commit and push the work you want to keep, or copy its folder somewhere else.",
   "33b57eb44621e582": "Scanning installed files…",
   "520dc8db6308f930": "Items to be removed:",
   "78e23d9cf7a51701": "Running in development mode: your source checkout will not be deleted.",
@@ -14032,7 +14050,7 @@
   "b08908e6722d1f69": "Archive a thread",
   "3620df83bbb0ca02": "From its menu in the sidebar.",
   "84efb81776b1ced6": "Settled threads",
-  "28bd13def6edfb48": "Cleared from Settled.",
+  "70a342ca4c09558d": "You can archive settled threads too.",
   "981275a711677086": [
     "Archived",
     " ",

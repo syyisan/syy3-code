@@ -26,6 +26,31 @@ const fencedHtmlAfterTwoBlocks = [
   '## Edit `file`\n\nIntro\n\n```html\n<div id="edit-file">\n```\n\n[back](#edit-file)',
 ];
 
+// Lines shaped like link definitions, in fences that are sure to be code.
+const fencedDefinitionShapes = [
+  "Use [KEY].\n\nThen:\n\n```ts\nconst a = {\n  [KEY]: 1,\n};\n```\n\nDone [KEY].",
+  "Intro.\n\nTypes:\n\n~~~~ts\ninterface A {\n    [key: string]: T;\n\n- [x]: note\n> [q]: z\n}\n~~~~\n\nSee [q] and [x].",
+  "One.\n\nTwo.\n\n- item\n\n```\n[a\nb]: c\n```\n\nSee [a b].",
+];
+
+// The same shapes where the text is, or could be, outside a fence.
+const uncertainDefinitionShapes = [
+  "See [a].\n\n```\n[a]: /in\n```\n\n[a]: /out",
+  "See [a].\n\n```\n[a]: /in\n```\n[a]: /out",
+  "See [a].\n\n- x\n\n  ```\n  [a]: /in\n  ```",
+  "See [a].\n\n- ```\n  x\n[a]: /out",
+  "See [a].\n\n> ```\n> x\n\n[a]: /out",
+  "See [a].\n\n ```\n x\n```\n[a]: /out",
+  "See [a].\n\n````\nx\n```\n[a]: /in\n````",
+  "See [a].\n\n```\nx\n~~~\n[a]: /in\n```",
+  "See [a].\n\n```\nx\n  ```\n[a]: /out",
+  "See [a].\n\n```a``` is inline\n\n[a]: /out",
+  "See [a].\n\n    ```\n    x\n\n[a]: /out",
+  "See [a].\n\n    [a]: /in",
+  "See [a b].\n\n```\n[a\n```\nb]: /out",
+  "See [a].\n\n★ Insight ───\n```\n[a]: /in\n```\n───",
+];
+
 const punctuatedHeadings = [
   "Step 1: Install",
   "Edit `markdown-stream.ts` and **wordsHast**",
@@ -98,6 +123,8 @@ describe("splitMarkdownBlocks", () => {
     '## Foo\n\n> See <a id\n> ="foo">x</a>\n\n[foo](#foo)',
     '## Foo\n\nIntro\n\n- > See <a id\n  > ="foo">x</a>\n\n[foo](#foo)',
     ...fencedHtmlAfterTwoBlocks,
+    ...fencedDefinitionShapes,
+    ...uncertainDefinitionShapes,
     "## Install\n\n[Plugin](#install-1)\n\n- First line\nsecond line\n\n  ```sh\n  bun install\n\t```\n  ## Install",
     "## Install\n\n[Plugin](#install-1)\n\n- ```sh\n  bun install\n  ```\n  <h3>Install</h3>",
     "## Install\n\n[Plugin](#install-1)\n\n- item\n\n    ```sh\n    bun install\n  ```\n  <h3>Install</h3>",
@@ -181,6 +208,24 @@ describe("splitMarkdownBlocks", () => {
   ])("keeps text with document-wide syntax whole: %j", (text) => {
     expect(splitMarkdownBlocks(text)).toBeNull();
   });
+
+  it.each(fencedDefinitionShapes)(
+    "keeps splitting when only fenced code looks like a link definition: %j",
+    (text) => {
+      const fenceStart = text.search(/^(?:```|~~~)/m);
+      for (let end = fenceStart; end <= text.length; end++) {
+        expect(splitMarkdownBlocks(text.slice(0, end))?.length).toBeGreaterThan(1);
+      }
+      expect(splitMarkdownBlocks(text)?.at(-1)).toBe(text.slice(text.lastIndexOf("\n\n") + 2));
+    },
+  );
+
+  it.each(uncertainDefinitionShapes)(
+    "keeps text whole when a link definition may be outside a fence: %j",
+    (text) => {
+      expect(splitMarkdownBlocks(text)).toBeNull();
+    },
+  );
 
   it("stays whole from a streamed reply's first footnote marker, and splits the next reply", () => {
     const opening = "Intro.\n\nBody.\n\n";

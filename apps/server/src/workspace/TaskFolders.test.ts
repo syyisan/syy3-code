@@ -3648,7 +3648,7 @@ it.live.each([
       const worktree = path.join(taskFolder.projectPath, "vendor", "lib");
       const keepsFiles = copy.startsWith("left");
       if (keepsFiles) yield* fileSystem.writeFileString(path.join(worktree, "edit.txt"), "mine\n");
-      else yield* fileSystem.remove(worktree, { recursive: true });
+      else yield* removeOnceReleased(worktree);
       if (copy === "left without its .git file") {
         yield* fileSystem.remove(path.join(worktree, ".git"));
       }
@@ -3659,7 +3659,7 @@ it.live.each([
         yield* run(project, "clone", dependency, worktree);
       }
       if (source === "deleted from the project") {
-        yield* fileSystem.remove(dependency, { recursive: true });
+        yield* removeOnceReleased(dependency);
       }
 
       // Every turn restores first, so the second pass meets the record the first one left.

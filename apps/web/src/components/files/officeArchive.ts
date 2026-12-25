@@ -2,6 +2,11 @@ import { boundedZip } from "@t3tools/client-runtime/zip/bounded-zip";
 import JSZip from "jszip";
 import { checkZipDirectory } from "@t3tools/client-runtime/zip/directory";
 import { SaxesParser } from "saxes";
+import {
+  JAPANESE_BUILT_IN_FORMATS,
+  japaneseDateFormat,
+  type JapaneseDateFormat,
+} from "./office/japanese-dates";
 import { externalUrl } from "./office/links";
 
 import {
@@ -243,6 +248,92 @@ function wordDocuments(
   return { documents, truncated };
 }
 
+const WORD_NAMESPACES = new Set([
+  "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+  "http://purl.oclc.org/ooxml/wordprocessingml/main",
+]);
+
+/**
+ * Text with its phonetic guide after it, as `漢字（かんじ）`. The engine skips a whole `w:ruby`, the text it annotates
+ * included, so the runs of both come out of the run that holds them.
+ */
+function inlineRuby(xml: string) {
+  if (!xml.includes("ruby")) return xml;
+  const parser = xmlParser();
+  type Run = { name: string; propertiesStart: number; properties: string };
+  type Part = { start: number; end: number };
+  const open: { local: string; run: Run | undefined }[] = [];
+  const edits: (Part & { run: Run; base: string; guide: string })[] = [];
+  let ruby:
+    | { start: number; depth: number; run: Run; base?: Part; guide?: Part; texts: Part[] }
+    | undefined;
+  const tagStart = () => xml.lastIndexOf("<", parser.position - 1);
+  parser.on("opentag", (tag) => {
+    const local = WORD_NAMESPACES.has(tag.uri) ? tag.local : "";
+    const parent = open.at(-1);
+    open.push({
+      local,
+      run: local === "r" ? { name: tag.name, propertiesStart: 0, properties: "" } : undefined,
+    });
+    if (ruby) {
+      const part = { start: parser.position, end: -1 };
+      if (open.length === ruby.depth + 1 && local === "rubyBase") ruby.base ??= part;
+      if (open.length === ruby.depth + 1 && local === "rt") ruby.guide ??= part;
+      if (local === "t" && !tag.isSelfClosing && open[ruby.depth]?.local === "rt")
+        ruby.texts.push(part);
+    } else if (parent?.run && local === "rPr") parent.run.propertiesStart = tagStart();
+    else if (parent?.run && local === "ruby")
+      ruby = { start: tagStart(), depth: open.length, run: parent.run, texts: [] };
+  });
+  parser.on("closetag", (tag) => {
+    const { local } = open.at(-1)!;
+    const depth = open.length;
+    open.pop();
+    const run = open.at(-1)?.run;
+    if (ruby) {
+      const end = tag.isSelfClosing ? parser.position : tagStart();
+      const part =
+        local === "t"
+          ? ruby.texts.at(-1)
+          : depth !== ruby.depth + 1
+            ? undefined
+            : local === "rubyBase"
+              ? ruby.base
+              : local === "rt"
+                ? ruby.guide
+                : undefined;
+      if (part?.end === -1) part.end = end;
+      if (depth !== ruby.depth) return;
+      const { base, guide, texts } = ruby;
+      const first = texts.find((part) => part.end > part.start);
+      const last = texts.findLast((part) => part.end > part.start);
+      edits.push({
+        start: ruby.start,
+        end: parser.position,
+        run: ruby.run,
+        base: base ? xml.slice(base.start, base.end) : "",
+        guide:
+          guide && first && last
+            ? `${xml.slice(guide.start, first.start)}（${xml.slice(first.start, last.end)}）${xml.slice(last.end, guide.end)}`
+            : "",
+      });
+      ruby = undefined;
+    } else if (run && local === "rPr")
+      run.properties = xml.slice(run.propertiesStart, parser.position);
+  });
+  parser.write(xml).close();
+  let result = "";
+  let offset = 0;
+  // Each run cut in two repeats its properties; they may double the part at most.
+  let repeated = xml.length;
+  for (const { start, end, run, base, guide } of edits) {
+    repeated -= run.properties.length;
+    result += `${xml.slice(offset, start)}</${run.name}>${base}${guide}<${run.name}>${repeated > 0 ? run.properties : ""}`;
+    offset = end;
+  }
+  return result + xml.slice(offset);
+}
+
 const SPREADSHEET_NAMESPACES = new Set([
   "",
   "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
@@ -330,10 +421,52 @@ const escapeAttribute = (value: string) =>
 
 const cellGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
+/** Whether a formula in the sheet holds a result a calculation left: anything but 0, false and nothing. */
+function hasCalculatedResult(xml: string) {
+  if (!/<(?:[^\s<>/:]+:)?f[\s/>]/.test(xml)) return false;
+  const parser = xmlParser();
+  const found = Symbol("Calculated result");
+  let formula = false;
+  let reading = false;
+  let value = "";
+  parser.on("opentag", (tag) => {
+    if (!SPREADSHEET_NAMESPACES.has(tag.uri)) return;
+    if (tag.local === "c") {
+      formula = false;
+      value = "";
+    } else if (tag.local === "f") formula = true;
+    else if (tag.local === "v") reading = true;
+  });
+  const read = (chunk: string) => {
+    if (reading) value += chunk;
+  };
+  parser.on("text", read);
+  parser.on("cdata", read);
+  parser.on("closetag", (tag) => {
+    if (!SPREADSHEET_NAMESPACES.has(tag.uri)) return;
+    if (tag.local === "v") reading = false;
+    if (tag.local === "c" && formula && value.trim() && Number(value) !== 0) throw found;
+  });
+  try {
+    parser.write(xml).close();
+  } catch (cause) {
+    if (cause !== found) throw cause;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * A sheet within the limits. With `savedResults`, a formula whose result the file holds becomes that result: the engine
+ * recalculates every formula it reads, and where it differs from Excel (rows a filter hides, for one) it shows another
+ * number. A formula without a result stays for the engine to calculate.
+ */
 function boundedWorksheet(
   xml: string,
   strings: readonly string[],
   budget: { remaining: number; cells: number },
+  savedResults: boolean,
+  dates: ReturnType<typeof japaneseDateStyles> | undefined,
 ) {
   xml = engineMarkup(xml, SPREADSHEET_NAMESPACES, 64);
   const parser = xmlParser();
@@ -376,7 +509,14 @@ function boundedWorksheet(
     value: string;
     reading: string;
     shared: boolean;
+    number: boolean;
+    style: number | undefined;
+    formula: { start: number; end: number; group: string; master: boolean } | undefined;
+    saved: boolean;
   } | null = null;
+  // Shared formulas whose text went with their cell, and the ones a cell without a result still needs.
+  const sharedFormulas = new Map<string, () => void>();
+  const neededFormulas = new Set<string>();
   let truncated = false;
   const coordinate = (ref: string) => {
     const match = /^([A-Z]{1,3})([1-9]\d{0,6})$/.exec(ref);
@@ -488,8 +628,21 @@ function boundedWorksheet(
         value: "",
         reading: "",
         shared: type === "s",
+        style: style && (!type || type === "n") ? Number(style) : undefined,
+        number: !type || type === "n" || type === "b" || type === "e",
+        formula: undefined,
+        saved: false,
       };
     }
+    if (cell && depth === 5 && tag.local === "f")
+      cell.formula = {
+        start: xml.lastIndexOf("<", parser.position - 1),
+        end: 0,
+        group: attribute("t") === "shared" ? (attribute("si") ?? "") : "",
+        master: attribute("ref") !== undefined,
+      };
+    // An empty text is a result too; without its type, an empty value means the writer left none.
+    if (cell && tag.local === "v" && /\st\s*=\s*["']str["']/.test(cell.opening)) cell.saved = true;
     // The engine joins the text around an element that stands inside a text.
     if (cell?.reading) throw new PreviewError({ code: "workbook-structure" });
     if (cell && (tag.local === "t" || tag.local === "v")) cell.reading = tag.local;
@@ -503,19 +656,40 @@ function boundedWorksheet(
   parser.on("closetag", (tag) => {
     if (depth === 4 && tag.local === "c" && cell) {
       const end = cell.selfClosing ? cell.start : xml.lastIndexOf("<", parser.position - 1);
-      const raw = cell.opening + xml.slice(cell.start, end) + `</${cell.name}>`;
+      const whole = cell.opening + xml.slice(cell.start, end) + `</${cell.name}>`;
+      let raw = whole;
+      const formula = cell.formula;
+      if (savedResults && formula && (cell.saved || cell.value || cell.text)) {
+        raw =
+          cell.opening +
+          xml.slice(cell.start, formula.start) +
+          xml.slice(formula.end, end) +
+          `</${cell.name}>`;
+        if (formula.group && formula.master) {
+          const at = column;
+          const line = cells;
+          sharedFormulas.set(formula.group, () => line.set(at, whole));
+        }
+      } else if (formula?.group) neededFormulas.add(formula.group);
+      if (cell.style !== undefined && cell.value && (!formula || raw !== whole)) {
+        const style = dates?.styleFor(cell.style, Number(cell.value));
+        if (style !== undefined)
+          raw = raw.replace(/^(<[^>]*?\ss\s*=\s*)(?:"[^"]*"|'[^']*')/, `$1"${style}"`);
+      }
       // Which one the engine shows depends on the type, so the longest counts.
       const shown = [
         cell.shared ? (strings[Number(cell.value)] ?? "") : "",
         cell.text,
         cell.value,
       ].toSorted((a, b) => b.length - a.length)[0]!;
-      let limit = Math.min(4096, budget.remaining);
+      // Part of a number is another number, and formulas would add it up, so numbers stay whole beside the text budget.
+      const number = cell.number && !cell.text && shown.length <= 64;
+      let limit = number ? shown.length : Math.min(4096, budget.remaining);
       // Many cells can share one huge string, so segment only a short stretch around the limit.
       if (shown.length > limit)
         limit = cellGraphemes.segment(shown.slice(0, limit + 256)).containing(limit)!.index;
       const kept = shown.slice(0, limit);
-      budget.remaining -= kept.length;
+      if (!number) budget.remaining -= kept.length;
       if (kept.length < shown.length) {
         truncated = true;
         const escape = (s: string) =>
@@ -539,10 +713,12 @@ function boundedWorksheet(
       dataEnd = emptyData ? parser.position : xml.lastIndexOf("<", parser.position - 1);
       inData = false;
     }
+    if (cell?.formula && depth === 5 && tag.local === "f") cell.formula.end = parser.position;
     if (cell?.reading === tag.local) cell.reading = "";
     depth--;
   });
   parser.write(xml).close();
+  for (const group of neededFormulas) sharedFormulas.get(group)?.();
   if (!dataStart) throw new PreviewError({ code: "workbook-no-data" });
   const boundRange = (ref: string) => {
     const [a, b = a] = ref.split(":");
@@ -692,6 +868,135 @@ function engineStyles(xml: string) {
     );
 }
 
+/** Dates with an era or a weekday need a style of their own per value; past this many they show a Western year. */
+const MAX_DATE_STYLES = 4_096;
+
+/**
+ * Japanese dates in the terms the engine understands. An era's year is no part of a format, so a cell whose format asks
+ * for it gets a copy of its style with the era and weekday written into the format: the cell stays a number.
+ */
+function japaneseDateStyles(xml: string, date1904: boolean) {
+  type Range = { start: number; end: number };
+  const formats = new Map<number, Range & { name: string; code: string }>();
+  const styles: (Range & { format: number })[] = [];
+  const charsets = new Set<string>();
+  const parents: string[] = [];
+  let root = { end: 0, prefix: "" };
+  let formatsEnd = 0;
+  let stylesEnd = 0;
+  const parser = xmlParser();
+  parser.on("opentag", (tag) => {
+    const parent = parents.at(-1);
+    parents.push(tag.local);
+    const attribute = (name: string) => tag.attributes[name]?.value;
+    const range = { start: xml.lastIndexOf("<", parser.position - 1), end: parser.position };
+    if (parents.length === 1)
+      root = { end: parser.position, prefix: tag.prefix ? `${tag.prefix}:` : "" };
+    if (tag.local === "charset") charsets.add(attribute("val") ?? "");
+    if (parents.length !== 3) return;
+    const id = Number(attribute("numFmtId") ?? 0);
+    if (parent === "numFmts" && tag.local === "numFmt")
+      formats.set(id, { ...range, name: tag.name, code: attribute("formatCode") ?? "" });
+    if (parent === "cellXfs" && tag.local === "xf") styles.push({ ...range, format: id });
+  });
+  parser.on("closetag", (tag) => {
+    const start = tag.isSelfClosing ? 0 : xml.lastIndexOf("<", parser.position - 1);
+    if (parents.length === 2 && tag.local === "numFmts") formatsEnd = start;
+    if (parents.length === 2 && tag.local === "cellXfs") stylesEnd = start;
+    if (parents.length === 3 && parents[1] === "cellXfs" && tag.local === "xf")
+      styles.at(-1)!.end = parser.position;
+    parents.pop();
+  });
+  parser.write(xml).close();
+  // Fonts say which East Asian language a file is in; the same ids stand for other formats in Chinese and Korean.
+  const japanese =
+    charsets.has("128") || !["129", "134", "136"].some((charset) => charsets.has(charset));
+  let nextFormat = Math.max(163, ...formats.keys()) + 1;
+  let addedFormats = "";
+  let addedStyles = "";
+  let addedStyleCount = 0;
+  const formatIds = new Map<string, number>();
+  const addFormat = (code: string) => {
+    let id = formatIds.get(code);
+    if (id === undefined) {
+      id = nextFormat++;
+      formatIds.set(code, id);
+      addedFormats += `<${root.prefix}numFmt numFmtId="${id}" formatCode="${escapeAttribute(code)}"/>`;
+    }
+    return id;
+  };
+  const withFormat = (style: Range, id: number) =>
+    xml
+      .slice(style.start, style.end)
+      .replace(/(\snumFmtId\s*=\s*)(?:"[^"]*"|'[^']*')/, `$1"${id}"`);
+  const edits: (Range & { text: string })[] = [];
+  const dates = new Map<number, JapaneseDateFormat>();
+  for (const [id, format] of formats) {
+    const date = japaneseDateFormat(format.code, japanese);
+    if (!date) continue;
+    dates.set(id, date);
+    edits.push({
+      ...format,
+      text: xml
+        .slice(format.start, format.end)
+        .replace(
+          /(\sformatCode\s*=\s*)(?:"[^"]*"|'[^']*')/,
+          (_, name: string) => `${name}"${escapeAttribute(date.western)}"`,
+        ),
+    });
+  }
+  for (const style of styles) {
+    const code = formats.has(style.format)
+      ? undefined
+      : JAPANESE_BUILT_IN_FORMATS.get(style.format);
+    if (!code || !japanese) continue;
+    const date = japaneseDateFormat(code, true);
+    if (date) dates.set(style.format, date);
+    edits.push({
+      start: style.start,
+      end: style.end,
+      text: withFormat(style, addFormat(date?.western ?? code)),
+    });
+  }
+  const copies = new Map<string, number>();
+  return {
+    /** The style that shows this date in full, if it needs one. */
+    styleFor(index: number, value: number) {
+      const style = styles[index];
+      const code = style && dates.get(style.format)?.on(date1904 ? value + 1462 : value);
+      if (!style || code === undefined) return undefined;
+      const key = `${index}:${code}`;
+      const known = copies.get(key);
+      if (known !== undefined || addedStyleCount === MAX_DATE_STYLES) return known;
+      const copy = styles.length + addedStyleCount++;
+      copies.set(key, copy);
+      addedStyles += withFormat(style, addFormat(code));
+      return copy;
+    },
+    finish() {
+      if (addedStyles) edits.push({ start: stylesEnd, end: stylesEnd, text: addedStyles });
+      if (addedFormats)
+        edits.push(
+          formatsEnd
+            ? { start: formatsEnd, end: formatsEnd, text: addedFormats }
+            : {
+                start: root.end,
+                end: root.end,
+                // oxlint-disable-next-line t3code/no-untranslated-copy -- stylesheet XML
+                text: `<${root.prefix}numFmts>${addedFormats}</${root.prefix}numFmts>`,
+              },
+        );
+      let result = "";
+      let offset = 0;
+      for (const edit of edits.toSorted((a, b) => a.start - b.start)) {
+        result += xml.slice(offset, edit.start) + edit.text;
+        offset = edit.end;
+      }
+      return result + xml.slice(offset);
+    },
+  };
+}
+
 async function boundWorkbook(archive: JSZip) {
   const paths = new Map<string, string>();
   // Chart sheets and other non-grid sheets hold no cells to bound.
@@ -744,7 +1049,17 @@ async function boundWorkbook(archive: JSZip) {
   // Every sheet in workbook order, as the engine indexes them; chart sheets have no worksheet path.
   const sheetOrder: (string | undefined)[] = [];
   const workbook = xmlParser();
+  // Writers that cannot calculate, such as XlsxWriter, save 0 for every formula and ask for this instead.
+  let recalculates = false;
+  let calculated = false;
+  let date1904 = false;
   workbook.on("opentag", (tag) => {
+    if (tag.local === "workbookPr")
+      date1904 = ["1", "true"].includes(tag.attributes.date1904?.value ?? "");
+    if (tag.local === "calcPr") {
+      recalculates = ["1", "true"].includes(tag.attributes.fullCalcOnLoad?.value ?? "");
+      calculated = tag.attributes.calcId !== undefined;
+    }
     if (tag.local !== "sheet") return;
     const id = Object.values(tag.attributes).find((attribute) => attribute.local === "id")?.value;
     if (otherSheets.has(id ?? "")) {
@@ -768,7 +1083,7 @@ async function boundWorkbook(archive: JSZip) {
     minor: typeface("minorFont", "Calibri"),
   };
   const styles = await archive.file(stylesPath)?.async("string");
-  if (styles) archive.file(stylesPath, engineStyles(styles));
+  const dates = styles ? japaneseDateStyles(engineStyles(styles), date1904) : undefined;
   const strings: string[] = [];
   const shared = await narrowed(sharedPath, SPREADSHEET_NAMESPACES);
   if (shared) {
@@ -800,14 +1115,31 @@ async function boundWorkbook(archive: JSZip) {
     parser.write(shared).close();
   }
   const budget = { remaining: 1024 * 1024, cells: 0 };
+  // Apache POI saves the same 0 without asking. Nothing names the program that calculated the workbook then, but
+  // LibreOffice leaves its name out too, so only a workbook without one other result is calculated.
+  if (!recalculates && !calculated) {
+    recalculates = true;
+    for (const path of new Set(sheetPaths))
+      if (hasCalculatedResult((await archive.file(path)?.async("string")) ?? "")) {
+        recalculates = false;
+        break;
+      }
+  }
   const bounded = new Map<string, { truncated: boolean; gridlines: boolean }>();
   for (const path of new Set(sheetPaths)) {
     const file = archive.file(path);
     if (!file) throw new PreviewError({ code: "workbook-missing-sheet" });
-    const sheet = boundedWorksheet(await file.async("string"), strings, budget);
+    const sheet = boundedWorksheet(
+      await file.async("string"),
+      strings,
+      budget,
+      !recalculates,
+      dates,
+    );
     archive.file(path, sheet.xml);
     bounded.set(path, sheet);
   }
+  if (dates) archive.file(stylesPath, dates.finish());
   return {
     sheets: sheetOrder.map(
       (path) => (path && bounded.get(path)) || { truncated: false, gridlines: true },
@@ -1418,6 +1750,7 @@ export async function boundedArchive(
       let xml = officeXml(content);
       if (entry.name === "[Content_Types].xml" || entry.name.endsWith(".rels"))
         xml = partTypes.metadata(entry.name, xml);
+      else xml = inlineRuby(xml);
       const roles = partTypes.roles.get(entry.name);
       let cost = wordXmlCost(xml, roles);
       // The renderer parses related parts even when their render option is off.
@@ -1535,7 +1868,7 @@ export async function prepareOffice(
       .file("word/_rels/document.xml.rels")
       ?.async("string");
     if (relationshipXml) relationships.write(relationshipXml).close();
-    let xml = joinWordBatches(result.word.documents);
+    let xml = inlineRuby(joinWordBatches(result.word.documents));
     const removed: { start: number; end: number }[] = [];
     const parser = xmlParser();
     let start = -1;

@@ -239,7 +239,9 @@ export const importHistoryCommand = Command.make("import-history", {
       );
       const result = yield* ServerOwnership.acquireServerOwnership(serverRuntimeStatePath).pipe(
         Effect.provide(ProcessRunner.layer),
-        Effect.catchTags({ ServerAlreadyRunningError: () => Effect.fail(serverRunning) }),
+        Effect.catchTags({
+          ServerAlreadyRunningError: (error) => Effect.fail(error.upstream ? error : serverRunning),
+        }),
         Effect.andThen(
           runHistoryImport({
             source,

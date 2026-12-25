@@ -23,9 +23,17 @@
       "types": "./src/databaseMigrationHistory.ts",
       "import": "./src/databaseMigrationHistory.ts"
     },
+    "./upstreamHome": {
+      "types": "./src/upstreamHome.ts",
+      "import": "./src/upstreamHome.ts"
+    },
     "./appIdentity": {
       "types": "./src/appIdentity.ts",
       "import": "./src/appIdentity.ts"
+    },
+    "./appHomeWork": {
+      "types": "./src/appHomeWork.ts",
+      "import": "./src/appHomeWork.ts"
     },
     "./errorTag": {
       "types": "./src/errorTag.ts",
@@ -58,6 +66,10 @@
     "./socketFrameParts": {
       "types": "./src/socketFrameParts.ts",
       "import": "./src/socketFrameParts.ts"
+    },
+    "./remoteTransport": {
+      "types": "./src/remoteTransport.ts",
+      "import": "./src/remoteTransport.ts"
     },
     "./socketE2ee": {
       "types": "./src/socketE2ee.ts",

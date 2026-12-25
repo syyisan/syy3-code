@@ -4140,6 +4140,143 @@ describe("CursorAdapterV2", () => {
     assert.isFalse(CursorAgentSdk.isCursorCancellationError(null));
   });
 
+  it.effect.each(["accepted", "unanswered"] as const)(
+    "keeps the turn open when Cursor does not end a run after an %s cancel",
+    (cancel) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-v2-stop-" });
+        const finished = yield* Deferred.make<void>();
+        const cancelRequested = yield* Deferred.make<void>();
+        const instanceId = ProviderInstanceId.make("cursor");
+        const threadId = ThreadId.make("cursor-stop-thread");
+        const modelSelection = { instanceId, model: "composer-2.5" };
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: workspace,
+        });
+        const adapter = yield* makeCursorAdapterV2({
+          instanceId,
+          environment: { HOME: workspace },
+        }).pipe(
+          Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
+            assertComplete: Effect.void,
+            open: () =>
+              Effect.succeed({
+                agentId: "native-cursor-stop",
+                listMessages: Effect.succeed([]),
+                close: Effect.void,
+                send: () =>
+                  Effect.succeed({
+                    agentId: "native-cursor-stop",
+                    runId: "native-cursor-stop-run",
+                    wait: Deferred.await(finished).pipe(
+                      Effect.as({
+                        id: "native-cursor-stop-run",
+                        requestId: "native-request",
+                        status: "cancelled" as const,
+                        model: { id: "composer-2.5" },
+                        durationMs: 1,
+                      }),
+                    ),
+                    cancel: Deferred.succeed(cancelRequested, undefined).pipe(
+                      Effect.andThen(cancel === "accepted" ? Effect.void : Effect.never),
+                    ),
+                  }),
+              }),
+          }),
+          Effect.provide(TestProviderHost.layer({ cwd: workspace })),
+        );
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("cursor-stop-session"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const now = yield* DateTime.now;
+        yield* runtime.startTurn({
+          threadId,
+          providerThread,
+          modelSelection,
+          runtimePolicy,
+          runId: RunId.make("cursor-stop-run"),
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: RunAttemptId.make("cursor-stop-attempt"),
+          rootNodeId: NodeId.make("cursor-stop-root"),
+          appThread: {
+            id: threadId,
+            projectId: ProjectId.make("cursor-stop-project"),
+            createdBy: "user",
+            creationSource: "web",
+            title: "Cursor stop",
+            providerInstanceId: instanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: providerThread.id,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+          message: {
+            messageId: MessageId.make("cursor-stop-message"),
+            createdBy: "user",
+            creationSource: "web",
+            text: "Work.",
+            attachments: [],
+          },
+        });
+        const terminals: Array<string> = [];
+        const terminal = yield* runtime.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.tap((event) => Effect.sync(() => void terminals.push(event.status))),
+          Stream.runHead,
+          Effect.forkScoped,
+        );
+        const stopping = yield* runtime
+          .interruptTurn({
+            providerThread,
+            providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+              driver: CursorAgentSdk.CURSOR_PROVIDER,
+              nativeTurnId: "native-cursor-stop-run",
+            }),
+            requestRuntimeRestart: true,
+          })
+          .pipe(Effect.flip, Effect.forkScoped);
+        yield* Deferred.await(cancelRequested);
+        const error = yield* Effect.raceFirst(
+          Fiber.join(stopping),
+          Effect.forever(TestClock.adjust("10 seconds")),
+        );
+        assert.equal(error._tag, "ProviderAdapterInterruptTimeoutError");
+        assert.deepEqual(terminals, []);
+
+        yield* Deferred.succeed(finished, undefined);
+        yield* Fiber.join(terminal);
+        assert.deepEqual(terminals, ["interrupted"]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
+        ),
+      ),
+  );
+
   it.effect(
     "rewrites skills on live steers and returns a decline without waiting for completion",
     () =>

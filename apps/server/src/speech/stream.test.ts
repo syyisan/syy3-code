@@ -8,9 +8,17 @@ import * as Schema from "effect/Schema";
 import * as Socket from "effect/socket/Socket";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { SpeechStreamEvent, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts";
-import type { SpeechService, SpeechStream } from "./SpeechService.ts";
-import { runSpeechSocket } from "./stream.ts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthSessionId,
+  SPEECH_STREAM_PATH,
+  SpeechStreamEvent,
+  DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+} from "@t3tools/contracts";
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
+import { SpeechService, type SpeechStream } from "./SpeechService.ts";
+import { runSpeechSocket, speechStreamRouteLayer } from "./stream.ts";
 import type * as NetAddress from "effect/net/NetAddress";
 
 const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(SpeechStreamEvent));
@@ -259,4 +267,53 @@ it.effect("releases the stream when the engine never answers a frame", () =>
     yield* TestClock.adjust("2 minutes");
     expect(yield* Deferred.isDone(released)).toBe(true);
   }),
+);
+
+it.live("closes a live transcription when its session ends", () =>
+  Effect.gen(function* () {
+    const invalidated = yield* Deferred.make<void>();
+    const released = yield* Deferred.make<void>();
+    const sessionId = AuthSessionId.make("voice-session");
+    const routes = speechStreamRouteLayer.pipe(
+      Layer.provide(
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+          authenticateWebSocketUpgrade: () =>
+            Effect.succeed({
+              sessionId,
+              subject: "test",
+              method: "bearer-access-token",
+              scopes: [AuthOrchestrationOperateScope],
+            }),
+        }),
+      ),
+      Layer.provide(
+        Layer.mock(SessionStore.SessionStore)({
+          cookieName: "t3_session",
+          legacyCookieName: undefined,
+          awaitInvalidation: (id) => (id === sessionId ? Deferred.await(invalidated) : Effect.void),
+        }),
+      ),
+      Layer.provide(
+        Layer.mock(SpeechService)({
+          startStream: () =>
+            Effect.acquireRelease(
+              Effect.succeed<SpeechStream>({ feed: () => Effect.never, finish: Effect.never }),
+              () => Deferred.succeed(released, undefined),
+            ),
+        }),
+      ),
+    );
+    yield* Layer.build(HttpRouter.serve(routes, { disableLogger: true, disableListenLog: true }));
+    const address = (yield* HttpServer.HttpServer).address as NetAddress.InetAddress;
+    const host = address._tag === "InetAddressV6" ? "[::1]" : "127.0.0.1";
+    const connection = client(`ws://${host}:${address.port}${SPEECH_STREAM_PATH}`);
+    const closed = Promise.withResolvers<void>();
+    connection.socket.addEventListener("close", () => closed.resolve());
+    expect(yield* Effect.promise(connection.next)).toEqual({ type: "ready" });
+
+    yield* Deferred.succeed(invalidated, undefined);
+    // Well under the idle timeout, which would close the silent socket by itself.
+    yield* Effect.promise(() => closed.promise).pipe(Effect.timeout("5 seconds"));
+    yield* Deferred.await(released);
+  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
 );

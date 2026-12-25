@@ -61,11 +61,46 @@ export function isPinnedRoute({ target, profile }: ConnectionRoute): boolean {
   );
 }
 
+/**
+ * A learned route borrows its paired route's credential, so it pins that route's server key too:
+ * re-pairing changes both at once. A route whose paired route is not listed keeps its own key.
+ */
+function withBorrowedServerKeys(
+  routes: ReadonlyArray<ConnectionRoute>,
+): ReadonlyArray<ConnectionRoute> {
+  const pairedKeys = new Map(
+    routes.flatMap((route) => {
+      const profile = Option.getOrNull(route.profile);
+      return profile?._tag === "BearerConnectionProfile" && profile.learned !== true
+        ? [[profile.connectionId, profile.serverIdentityKey] as const]
+        : [];
+    }),
+  );
+  return routes.map((route) => {
+    const profile = Option.getOrNull(route.profile);
+    if (profile?._tag !== "BearerConnectionProfile" || profile.learned !== true) return route;
+    const pairedId = credentialConnectionId(profile.connectionId);
+    if (!pairedKeys.has(pairedId)) return route;
+    const pairedKey = pairedKeys.get(pairedId);
+    if (profile.serverIdentityKey === pairedKey) return route;
+    const { serverIdentityKey: _previous, ...rest } = profile;
+    return {
+      target: route.target,
+      profile: Option.some(
+        new BearerConnectionProfile({
+          ...rest,
+          ...(pairedKey === undefined ? {} : { serverIdentityKey: pairedKey }),
+        }),
+      ),
+    };
+  });
+}
+
 export function entryWithRoutes(
   entry: ConnectionCatalogEntry,
   routes: ReadonlyArray<ConnectionRoute>,
 ): ConnectionCatalogEntry {
-  const [first, ...rest] = routes;
+  const [first, ...rest] = withBorrowedServerKeys(routes);
   if (first === undefined) {
     throw new Error("A saved environment needs at least one route.");
   }
@@ -418,6 +453,10 @@ export function mergeLearnedRoutes(input: {
           learned: true,
           ...(authorization === undefined ? {} : { authorization }),
           ...(tailscaleOrigins.has(url.origin) ? { network: "tailscale" as const } : {}),
+          ...(activeProfile?._tag === "BearerConnectionProfile" &&
+          activeProfile.serverIdentityKey !== undefined
+            ? { serverIdentityKey: activeProfile.serverIdentityKey }
+            : {}),
         }),
       ),
     });
@@ -429,7 +468,7 @@ export function mergeLearnedRoutes(input: {
           `${connectionRouteId(route.target)} ${routeHttpBaseUrl(route) ?? ""} ${connectionRouteKind(route)}`,
       )
       .join("\n");
-  return signature(saved) === signature(next) ? null : next;
+  return signature(saved) === signature(next) ? null : withBorrowedServerKeys(next);
 }
 
 // A paired token goes to a plain HTTP address outside the tailnet only when
@@ -486,17 +525,12 @@ function withNetwork(route: ConnectionRoute, tailscale: boolean): ConnectionRout
   const profile = Option.getOrNull(route.profile);
   if (profile?._tag !== "BearerConnectionProfile") return route;
   if ((profile.network === "tailscale") === tailscale) return route;
+  const { network: _previous, ...rest } = profile;
   return {
     target: route.target,
     profile: Option.some(
       new BearerConnectionProfile({
-        connectionId: profile.connectionId,
-        environmentId: profile.environmentId,
-        label: profile.label,
-        httpBaseUrl: profile.httpBaseUrl,
-        wsBaseUrl: profile.wsBaseUrl,
-        ...(profile.learned === undefined ? {} : { learned: profile.learned }),
-        ...(profile.authorization === undefined ? {} : { authorization: profile.authorization }),
+        ...rest,
         ...(tailscale ? { network: "tailscale" as const } : {}),
       }),
     ),

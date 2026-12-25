@@ -13,6 +13,7 @@ import {
   APP_SERVICE_NAME,
   FORBIDDEN_SHARED_HOME_DIR_NAMES,
 } from "@t3tools/shared/appIdentity";
+import { findAppHomeWork } from "@t3tools/shared/appHomeWork";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isSafeAppRemovalPath, normalizePathForGuard } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
@@ -421,6 +422,14 @@ export const make = Effect.gen(function* () {
       paths: existingPaths,
       hasBackgroundService,
       cliCommandPath: cliState.installedPath,
+      ...(existingPaths.includes(environment.path.resolve(environment.baseDir))
+        ? {
+            homeWork: yield* findAppHomeWork(environment.baseDir).pipe(
+              Effect.provideService(FileSystem.FileSystem, fs),
+              Effect.provideService(Path.Path, environment.path),
+            ),
+          }
+        : {}),
     };
     return plan;
   });

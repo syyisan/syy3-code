@@ -53,6 +53,25 @@ migrated by syy3code. The startup notice gives the backup path in
 cannot verify the database or another server is using it, it leaves the database
 in place and reports the startup error.
 
+If `T3CODE_HOME`, `--base-dir`, or a link leads to the folder where T3 Code or M3 Code keeps its
+own data (`~/.t3` or `~/.m3`), syy3code refuses to start, because opening that database would stop
+the other app from using it. T3 Code reads the same `T3CODE_HOME` variable, so one you set for T3
+Code applies to syy3code too. Unset it for syy3code, or give syy3code a folder of its own. A `~/.t3`
+that syy3code has already been running on keeps working.
+
+This protects only `~/.t3` and `~/.m3`. If T3 Code or M3 Code keeps its data in another folder, never
+point syy3code at that folder: while the other app is stopped, syy3code opens and changes its database.
+
+### Behind a proxy
+
+On macOS and Linux, syy3code reads `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY`, in upper
+or lower case, from your shell's startup files and passes them to the agent CLIs it installs, signs
+in, and runs. A variable already set where syy3code starts wins. When it takes a proxy from your
+shell, it also adds this computer (`127.0.0.1`, `localhost`, `::1`) to `NO_PROXY`. Restart syy3code
+after changing them.
+The desktop app remembers the values in `~/.syy3code/userdata/shell-environment-cache.json`, which
+only your account can read, including any password in a proxy address.
+
 ### The `syy3code` command
 
 The desktop app includes the `syy3code` command-line tool. A new install sets it
@@ -110,7 +129,8 @@ curl -fLO "$BASE/$ARCHIVE" && curl -fLO "$BASE/SHA256SUMS" &&
 
 This adds `~/.local/bin/syy3code` and says how to put that folder on your `PATH` if
 it is not there. Then [run it in the background](./background-service.md). Update it
-with `syy3code update` and remove it with `syy3code uninstall`.
+with `syy3code update` and remove it with `syy3code uninstall`, which keeps your data. Adding
+`--all` [deletes the data too](#remove-syy3code-and-all-its-data).
 
 ### Windows Subsystem for Linux
 
@@ -212,6 +232,9 @@ Cursor and Antigravity update with syy3code. Homebrew and Chocolatey installs
 compare against the version their package manager offers, which can trail the
 npm release; update Claude installed with Chocolatey through Chocolatey.
 
+If an update was cut off and the CLI no longer starts, its provider card offers
+**Reinstall** when a package manager such as npm can put it back.
+
 The managed runtimes for Antigravity and for Codex connected through ChatGPT
 first install the release syy3code tested. When syy3code finds a newer compatible
 release, their setup in **Settings → Providers** offers an update.
@@ -267,6 +290,32 @@ Longer deadlines also take longer to report a stalled check. These overrides
 cover readiness and discovery, including OpenCode server startup. Usage and
 config enrichment retain their own shorter limits. Turn execution, package
 installation, update checks, and shutdown limits keep their existing behavior.
+
+## Remove syy3code and all its data
+
+**Settings → About → Uninstall syy3code** in the desktop app, and
+`syy3code uninstall --all` in a terminal, delete the app and the whole
+`~/.syy3code` folder. There is no way to undo this. Besides threads, settings,
+workflows, and database backups, that folder holds work of yours:
+
+- `~/.syy3code/projects`: projects you created by typing a name. Without a remote, this
+  is the only copy.
+- `~/.syy3code/scratch`: the files of threads without a project.
+- `~/.syy3code/worktrees`: worktrees, with every change you have not committed.
+  Commits on a worktree's branch stay in the project's own repository, unless that
+  project is in one of the folders above.
+
+Both ways show what they will delete before you confirm. First:
+
+1. Commit your work in worktrees, and push the projects you created in syy3code.
+2. Copy anything without a remote out of `~/.syy3code`, such as `projects`, `scratch`,
+   and `workflows`.
+3. To keep your threads and settings, quit syy3code and stop its background service, then
+   copy `~/.syy3code/userdata`.
+
+Project folders you added from elsewhere, and worktrees in a location you chose in
+**Settings → Worktrees**, are not deleted. To remove only the program and keep all of
+this, run `syy3code uninstall` without `--all`.
 
 ## Next steps
 

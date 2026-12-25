@@ -179,3 +179,57 @@ it.effect("asks who is signed in again after the account changes", () =>
     assert.strictEqual(yield* viewer, "bob");
   }),
 );
+
+it.effect("removes the other labels when one is already off", () =>
+  Effect.gen(function* () {
+    const pullPath = "/repos/acme/web/pulls/42";
+    const labelsPath = "/repos/acme/web/issues/42/labels";
+    const labels = new Set(["bug", "help wanted"]);
+    const { setLabels } = yield* TanStackSourcePullRequestProvider.make.pipe(
+      Effect.provide(Digest.layerWebCrypto),
+      Effect.provideService(
+        TanStackSourceApi.TanStackSourceApi,
+        TanStackSourceApi.TanStackSourceApi.of({
+          request: (input): Effect.Effect<string, TanStackSourceApi.TanStackSourceApiError> => {
+            if (input.path === pullPath)
+              return Effect.succeed(JSON.stringify({ ...PRIVATE_PULL, labels: [...labels] }));
+            const label = decodeURIComponent(input.path.slice(labelsPath.length + 1));
+            return input.method === "DELETE" && labels.delete(label)
+              ? Effect.succeed("")
+              : Effect.fail(
+                  new TanStackSourceApi.TanStackSourceApiError({
+                    host: HOST,
+                    operation: input.operation,
+                    status: 404,
+                    reason: "not-found",
+                    detail: "Not found",
+                  }),
+                );
+          },
+          response: () => Effect.die("unexpected response read"),
+        }),
+      ),
+      Effect.provideService(
+        Credentials.TanStackSourceCredentials,
+        Credentials.TanStackSourceCredentials.of({
+          get: (host) =>
+            Effect.succeed({ host, token: Redacted.make("token"), source: "src" as const }),
+          invalidate: () => Effect.void,
+        }),
+      ),
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make(() => Effect.die("unexpected http request")),
+      ),
+    );
+    yield* setLabels!({
+      cwd: "/repo",
+      host: HOST,
+      repository: "acme/web",
+      number: 42,
+      labels: ["stale", "bug", "help wanted"],
+      applied: false,
+    });
+    assert.deepStrictEqual([...labels], []);
+  }),
+);

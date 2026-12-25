@@ -229,6 +229,9 @@ export const layerExecutor: Layer.Layer<
               ...(effect.request.revokeMcpCredential === undefined
                 ? {}
                 : { revokeMcpCredential: effect.request.revokeMcpCredential }),
+              ...(effect.request.stopBackgroundWork === undefined
+                ? {}
+                : { stopBackgroundWork: effect.request.stopBackgroundWork }),
               ...(effect.request.reportStoppedWork === undefined
                 ? {}
                 : { reportStoppedWork: effect.request.reportStoppedWork }),

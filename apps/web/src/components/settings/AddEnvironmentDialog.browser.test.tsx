@@ -49,6 +49,7 @@ vi.mock(import("~/state/server"), async (original) => ({
 import { APP_CLI_COMMAND } from "@t3tools/shared/appIdentity";
 import { EnvironmentId } from "@t3tools/contracts";
 import { AddEnvironmentDialog } from "./AddEnvironmentDialog";
+import { resolveDesktopPairingUrl } from "./pairingUrls";
 
 function Owner({ prefill = null }: { readonly prefill?: AddEnvironmentPrefill | null }) {
   const [open, setOpen] = useState(false);
@@ -121,6 +122,34 @@ describe("AddEnvironmentDialog", () => {
 
     await vi.waitFor(() => expect(mocks.connectPairing).toHaveBeenCalledOnce());
     expect(mocks.connectPairing.mock.calls[0]![0]).toMatchObject({ expectedEnvironmentId: vm });
+  });
+
+  it.each([
+    { name: "a pasted link's key", key: "server-key", code: null, expected: "server-key" },
+    { name: "that a pasted link has no key", key: null, code: null, expected: null },
+    { name: "no key for a code typed over the link's", key: "server-key", code: "OTHER" },
+  ])("passes on $name", async ({ key, code, expected }) => {
+    using _bridge = setup();
+    await using _screen = await render(<Owner />);
+    const link = "http://192.168.1.10:3773";
+
+    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+    await userEvent.fill(
+      page.getByPlaceholder("backend.example.com"),
+      resolveDesktopPairingUrl(link, "PAIRCODE", key),
+    );
+    await expect.element(page.getByPlaceholder("PAIRCODE")).toHaveValue("PAIRCODE");
+    if (code !== null) await userEvent.fill(page.getByPlaceholder("PAIRCODE"), code);
+    await userEvent.click(
+      page.getByRole("dialog").getByRole("button", { name: "Add environment" }),
+    );
+
+    await vi.waitFor(() => expect(mocks.connectPairing).toHaveBeenCalledOnce());
+    expect(mocks.connectPairing.mock.calls[0]![0]).toEqual({
+      host: link,
+      pairingCode: code ?? "PAIRCODE",
+      ...(expected === undefined ? {} : { serverIdentityKey: expected }),
+    });
   });
 
   it("connects over SSH to a machine chosen elsewhere only if it answers as that machine", async () => {

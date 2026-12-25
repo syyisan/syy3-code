@@ -1197,7 +1197,8 @@ const withoutChecksAnswer = (
   watch: ThreadPullRequestWatch,
   pushedAt?: string,
 ): ThreadPullRequestWatch => {
-  const { checksPending: _answer, ...rest } = watch;
+  // Checks are about to start, so the thread waits for them even after an earlier wait lapsed.
+  const { checksPending: _answer, holdLapsedAt: _lapsed, ...rest } = watch;
   return {
     ...rest,
     ...(pullRequestWatchChecksRunning(watch) && { checksExpected: true }),
@@ -7653,6 +7654,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                             : "Provider or model selection changed.",
                 // Terminal detaches revoke MCP credentials; reattachments need other detach reasons to preserve them.
                 ...(command.type === "thread.archive" ? { revokeMcpCredential: true } : {}),
+                ...(command.type === "thread.archive" || command.type === "thread.settle"
+                  ? { stopBackgroundWork: true }
+                  : {}),
               },
             } satisfies PendingOrchestrationEffectV2;
             yield* Ref.update(effects, (existing) => [...existing, pendingEffect]);
@@ -16032,6 +16036,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return node?.runId === null ? [{ request, node }] : [];
     });
 
+  const reportsBackgroundWork = Effect.fnUntraced(function* (
+    providerThread: OrchestrationV2ProviderThread,
+    whenProbeFails: boolean,
+  ) {
+    if (providerThread.providerSessionId == null) return false;
+    const session = yield* providerSessions
+      .get(providerThread.providerSessionId)
+      .pipe(Effect.orElseSucceed(() => Option.none()));
+    if (Option.isNone(session) || session.value.hasPendingBackgroundWorkForThread === undefined) {
+      return false;
+    }
+    return yield* (
+      session.value
+        .hasPendingBackgroundWorkForThread(providerThread)
+        // A failed probe cannot confirm that the work ended.
+        .pipe(Effect.catchCause(() => Effect.succeed(whenProbeFails)))
+    );
+  });
+
   const settleBackgroundWork = Effect.fn("Orchestrator.settleBackgroundWork")(function* (input: {
     readonly command: Extract<
       OrchestrationV2ServerCommand,
@@ -16068,23 +16091,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       liveness.set(providerThreadId, live);
       return live;
     });
-    const stillReportsBackgroundWork = Effect.fnUntraced(function* (
-      providerThread: OrchestrationV2ProviderThread,
-    ) {
-      if (providerThread.providerSessionId == null) return false;
-      const session = yield* providerSessions
-        .get(providerThread.providerSessionId)
-        .pipe(Effect.orElseSucceed(() => Option.none()));
-      if (Option.isNone(session) || session.value.hasPendingBackgroundWorkForThread === undefined) {
-        return false;
-      }
-      return yield* (
-        session.value
-          .hasPendingBackgroundWorkForThread(providerThread)
-          // A failed probe cannot confirm that the work ended.
-          .pipe(Effect.catchCause(() => Effect.succeed(true)))
-      );
-    });
     const stoppedSessionId = input.projection.providerThreads.find(
       (candidate) => candidate.id === input.stoppedProviderThreadId,
     )?.providerSessionId;
@@ -16115,7 +16121,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const survives =
           providerThread?.providerSessionId != null &&
           providerThread.providerSessionId === stoppedSessionId
-            ? yield* stillReportsBackgroundWork(providerThread)
+            ? yield* reportsBackgroundWork(providerThread, true)
             : yield* hasLiveSession(providerThreadId);
         if (survives) continue;
       }
@@ -16159,7 +16165,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (providerThread.id === input.stoppedProviderThreadId) {
         // A refused newer start can take ownership and reject the stopped
         // turn's roster clear. Reconcile it without hiding surviving work.
-        if (yield* stillReportsBackgroundWork(providerThread)) continue;
+        if (yield* reportsBackgroundWork(providerThread, true)) continue;
       } else if (yield* hasLiveSession(providerThread.id)) {
         continue;
       }
@@ -16642,7 +16648,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       >,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     ) {
-      const { providerTurn } = yield* projectionStore
+      const { providerThread, providerTurn } = yield* projectionStore
         .getProviderControlContext(command.threadId, {
           providerThreadId: command.providerThreadId,
           providerTurnId: command.providerTurnId,
@@ -16664,8 +16670,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           turnItemRunIds: [run.id],
         })
         .pipe(mapDispatchError(command));
-      // A provider that stopped late already wrote the result; it needs no Force stop.
-      if (turnItems.some((item) => item.type === "run_interrupt_result")) return;
+      // A provider that stopped late already wrote the result; it needs no Force stop, unless the
+      // turn ended and left work running that Stop could not end.
+      if (
+        turnItems.some((item) => item.type === "run_interrupt_result") &&
+        !(providerThread !== undefined && (yield* reportsBackgroundWork(providerThread, false)))
+      )
+        return;
       const request = turnItems.find((item) => item.type === "run_interrupt_request");
       if (request?.type !== "run_interrupt_request" || request.unresponsiveAt !== undefined) return;
       const now = yield* DateTime.now;

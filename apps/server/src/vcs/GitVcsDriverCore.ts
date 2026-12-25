@@ -44,7 +44,10 @@ import {
   trimAsciiWhitespace,
   type VcsRef,
 } from "@t3tools/contracts";
-import { createLegacyTextEncodingDetector } from "@t3tools/shared/filePreview";
+import {
+  createLegacyTextEncodingDetector,
+  type LegacyTextEncoding,
+} from "@t3tools/shared/filePreview";
 import { isOriginRefShadowedByLocal, refSearchMatcher } from "@t3tools/shared/git";
 import { unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { RAISE_OOM_SCORE_LINE } from "@t3tools/shared/AgentScope";
@@ -1401,15 +1404,15 @@ const isUtf8Line = (line: Uint8Array, truncated: boolean): boolean => {
 const decodeUtf8OrLegacy = (
   bytes: Uint8Array,
   truncated: boolean,
-  legacy: "gb18030" | "euc-kr",
+  legacy: LegacyTextEncoding,
 ): string => {
   try {
     return decodeStrictUtf8(bytes, truncated);
   } catch {
     const fallback =
-      legacy === "euc-kr"
-        ? new TextDecoder("euc-kr", { ignoreBOM: true }).decode(bytes)
-        : gb18030Decoder.decode(bytes);
+      legacy === "gb18030"
+        ? gb18030Decoder.decode(bytes)
+        : new TextDecoder(legacy, { ignoreBOM: true }).decode(bytes);
     return fallback.includes("\uFFFD") ? lenientUtf8Decoder.decode(bytes) : fallback;
   }
 };

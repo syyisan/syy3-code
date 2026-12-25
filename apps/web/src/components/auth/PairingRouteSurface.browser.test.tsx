@@ -19,7 +19,12 @@ vi.mock("../../environments/primary", () => ({
   submitServerAuthCredential: state.submit,
 }));
 vi.mock("../../hostedPairing", () => ({
-  readHostedPairingRequest: () => ({ host: "backend.example.com", token: "one-time", label: "" }),
+  readHostedPairingRequest: () => ({
+    host: "backend.example.com",
+    token: "one-time",
+    label: "",
+    serverIdentityKey: "server-key",
+  }),
 }));
 
 import { HostedPairingRouteSurface, PairingRouteSurface } from "./PairingRouteSurface";
@@ -67,6 +72,7 @@ it("sends a link's pairing token only after the user confirms the backend", asyn
     expect(state.connect).toHaveBeenCalledExactlyOnceWith({
       host: "backend.example.com",
       pairingCode: "one-time",
+      serverIdentityKey: "server-key",
     }),
   );
 });

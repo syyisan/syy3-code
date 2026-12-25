@@ -71,6 +71,7 @@
   "3aac0273e7fcc483": "Installez et gérez {name}.",
   "058189241397091e": "Téléchargement de {name}",
   "6bcb62f140f0ebab": "Réinstaller {name}",
+  "e1b5046ebd12cb92": "{name} ne démarre pas. Une mise à jour interrompue peut en être la cause.",
   "9b2833d609532c4d": "Sélection trop longue",
   "05a577dd1abb4c22": "Seul le début a été ajouté : {range}.",
   "47487404442d3c14": "Extrait de fichier",
@@ -3906,7 +3907,7 @@
   "5cd298c5f5124a04": "Vérification des ressources des machines",
   "7578705bfbac4a0e": "Les vérifications des ressources sont en cours. Vous pouvez choisir une machine dans la zone de saisie.",
   "077c955c10737a41": "Choisissez une machine pour continuer",
-  "48c031224e6f62f6": "Aucune machine ne peut lire tous les fils joints. Choisissez une machine dans la zone de saisie ou retirez les fils.",
+  "48c031224e6f62f6": "Aucune machine ne peut lire tous les fils joints. Choisissez une machine dans la zone de saisie ou retirez les fils joints du message.",
   "7fd84a48d65f05b5": "Aucune machine éligible n’a de ressources disponibles. Choisissez une machine dans la zone de saisie pour passer outre.",
   "f2512b12472eec9c": "Approbation refusée. Votre message a changé, il n’a donc pas été envoyé.",
   "815ffddea40766e1": "Votre message a changé, il n’a donc pas été envoyé.",
@@ -8055,7 +8056,7 @@
   "77fdf9a4e5c0285d": "Actualiser l’état des branches distantes en arrière-plan.",
   "a28418c4fb8f07c2": "secondes",
   "ec045fc4902f8611": "Intervalle de santé des fournisseurs",
-  "bae66b38e31db722": "Actualise la disponibilité, les versions et l’état d’authentification des fournisseurs. Les mises à jour du catalogue de modèles suivent les vérifications de mise à jour des fournisseurs.",
+  "327c066e2aea02c4": "Actualise la disponibilité, les versions et l’état d’authentification des fournisseurs.",
   "4105164e21ea3baf": "Moniteur d’alimentation de l’hôte",
   "c0885aae4883a1ae": "Interroger l’état d’alimentation de l’hôte quand des clients sont actifs.",
   "dd81334a29f184d5": "Moniteur de l’hôte inactif",
@@ -8619,7 +8620,7 @@
   "03b9501ae07b5cf3": "Activer l’accès réseau ?",
   "a09aff32ef3d89c7": "Désactiver l’accès réseau ?",
   "cfe3d6e808716f79": "Let your other devices connect to {appName} over the network. Pair devices to give them access. {appName} will restart.",
-  "0c1088855e4fd2ce": "Devices connected over your local network will disconnect. Existing Tailscale HTTPS tunnels keep working. {appName} will restart.",
+  "0c1088855e4fd2ce": "Les appareils connectés via votre réseau local seront déconnectés. Les tunnels Tailscale HTTPS existants continueront de fonctionner. {appName} va redémarrer.",
   "3e02da0c3a5d5b6c": "Redémarrer et activer",
   "b806f0521f52c70a": "Redémarrer et désactiver",
   "4d47ff0966e2b0eb": "Désactiver WSL et revenir à Windows ?",
@@ -10360,7 +10361,7 @@
   "5c0c973276a61fdb": "Impossible d’enregistrer l’autorisation de routage des pull requests",
   "1bfcffe8411e2439": "Routage des pull requests de {environment}",
   "ae4761ddc038b102": "Les machines auxquelles vous faites confiance ici peuvent lire les données des PR via l’accès à la gestion de versions des unes et des autres. Activez les deux machines. Lire et agir peut utiliser des autorisations plus larges que celles de la machine qui les possède. Ne s’applique qu’à cet appareil.",
-  "22543693266b9174": "Outils T3 Code",
+  "4179953d149eced4": "Outils {appName}",
   "4a90185128891492": "Toujours autorisés : {count}",
   "3557bb84205376a5": "Révoquer l’autorisation de {tool}",
   "7a5b4572ef7aeae7": "Renommer l’environnement",
@@ -10582,6 +10583,10 @@
   "30b6d49e18aec697": "Chiffrer les sessions distantes de bout en bout",
   "2ca0869474e127b7": "Le chiffrement de bout en bout est désactivé",
   "44c0779bf8429df0": "{host} a présenté une clé de chiffrement différente de celle enregistrée",
+  "5b414501c71955b4": "{host} n’accepte pas ce type de connexion",
+  "ca74a74ed577e305": "Connectez-vous à {host} via Tailscale ou SSH.",
+  "a01fb64fdd76a660": "Ou, sur {host}, ouvrez Paramètres > Partage et accès et désactivez « Transports privés uniquement ». Réessayez ensuite.",
+  "735c5d09e83bfed7": "Cet hôte n’accepte que les connexions via Tailscale ou SSH. Utilisez l’une d’elles ou désactivez « Transports privés uniquement » sur l’hôte.",
   "4cd192bb06705037": "Uniquement si vous vous attendiez à ce que sa clé change, créez un nouveau lien sur {host} et ouvrez-le dans ce navigateur.",
   "61c9362b12843e77": "Uniquement si vous vous attendiez à ce que sa clé change, créez un nouveau lien sur {host} et ajoutez à nouveau l'environnement avec ce lien dans cette application.",
   "e6cb17e568c2e709": "Si {host} ne propose plus le chiffrement de bout en bout ou si sa clé a changé, créez un nouveau lien sur {host} et ouvrez-le dans ce navigateur.",
@@ -10674,7 +10679,7 @@
   "56f0e47816cf7373": "Déroulement d’une exécution",
   "984e31e23e08a12d": "À l’heure prévue",
   "25ee8d3ff9628b2c": "La tâche démarre à son heure, tant que l’environnement est en marche.",
-  "2a12c1373f684d4d": "Dans son espace de travail",
+  "2a12c1373f684d4d": "Dans l’espace de travail choisi",
   "d768f193962513be": "Un checkout du projet ou un nouveau worktree, avec le modèle choisi.",
   "66be824f6ea2b6d4": "Sous forme de fil",
   "8405edde436944ce": "Elle arrive dans la barre latérale comme un fil, comme toute autre exécution.",
@@ -11132,7 +11137,7 @@
   "9aa7262bf9fbe4ad": "Les cibles sélectionnées utilisent des modes d’affichage progressif différents.",
   "6d906218686b3dd9": "Réinitialiser le streaming des réponses à la valeur par défaut",
   "e48e93f44d89ea86": "Mises à jour",
-  "e6267e91cd042010": "Vérifie si des versions plus récentes des CLI de fournisseurs installées sont disponibles et récupère les mises à jour du catalogue de modèles. Désactivé, les nouveaux modèles peuvent ne pas apparaître.",
+  "70d841330e563e75": "Vérifie si des versions plus récentes des CLI de fournisseurs installées sont disponibles.",
   "2bc0086d479dff21": "Réinitialiser la vérification des mises à jour des fournisseurs à la valeur par défaut",
   "615928bec4a7836f": "Vérifier les versions des fournisseurs",
   "4cae745392800cef": "Reprend automatiquement les fils interrompus après une mise à jour, un plantage ou un redémarrage de la machine dans les environnements sélectionnés.",
@@ -12689,15 +12694,28 @@
     },
     " completely?"
   ],
-  "c5fdaf5161b4278f": [
-    "This permanently deletes ",
+  "fade60e0c66b7751": "{count, plural, one {{count} dossier de projet} other {{count} dossiers de projet}} dans {path}",
+  "75a2697f2e6f7956": "{count, plural, one {{count} dossier d’un fil sans projet} other {{count} dossiers de fils sans projet}} dans {path}",
+  "a317de31973cf5bd": "Worktrees et leurs modifications non validées dans {path}",
+  "443152b02fabeaeb": [
+    "Cette action supprime définitivement ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    " from this computer, including all local threads, databases, settings, caches, preferences, background services, and the CLI command. Your project repositories on disk are not touched."
+    " de cet ordinateur, y compris tous les fils locaux, les bases de données, les paramètres, les caches, les préférences, les services en arrière-plan et la commande CLI."
   ],
+  "d55de3d27c66d27d": [
+    "Elle supprime aussi les projets que vous avez créés par leur nom dans ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ", les dossiers des fils sans projet et les worktrees avec leurs modifications non validées. Les dossiers de projet ajoutés depuis un autre emplacement ne sont pas touchés."
+  ],
+  "97edd043d31cf463": "Cette action est irréversible. Validez et poussez d’abord le travail que vous voulez conserver, ou copiez son dossier ailleurs.",
   "33b57eb44621e582": "Scanning installed files…",
   "520dc8db6308f930": "Items to be removed:",
   "78e23d9cf7a51701": "Running in development mode: your source checkout will not be deleted.",
@@ -14019,7 +14037,7 @@
   "b08908e6722d1f69": "Archiver un fil",
   "3620df83bbb0ca02": "Depuis son menu dans la barre latérale.",
   "84efb81776b1ced6": "Fils clos",
-  "28bd13def6edfb48": "Retiré de Clos.",
+  "70a342ca4c09558d": "Vous pouvez aussi archiver les fils clos.",
   "981275a711677086": [
     "Archivé ",
     {

@@ -858,6 +858,34 @@ describe("EnvironmentProviderSettings health check interval", () => {
 
     expect(state.updateProvider).toHaveBeenCalledTimes(1);
   });
+
+  it("reinstalls a CLI that an interrupted update left unable to start", async () => {
+    await setup();
+    const working = provider();
+    await setProviders([
+      {
+        ...working,
+        installed: false,
+        version: null,
+        status: "error",
+        auth: { status: "unknown" },
+        versionAdvisory: {
+          ...working.versionAdvisory!,
+          status: "unknown",
+          currentVersion: null,
+          latestVersion: null,
+          canUpdate: true,
+          canInstallVersion: true,
+          needsReinstall: true,
+        },
+      },
+    ]);
+    await using _screen = await render(panel({ targetInstanceId: codexId }));
+
+    await userEvent.click(page.getByRole("button", { name: "Reinstall Codex", exact: true }));
+
+    expect(state.updateProvider).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("ProviderSettingsForm", () => {

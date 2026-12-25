@@ -126,8 +126,10 @@ codex mcp login t3
 Add the environment as a custom MCP app in ChatGPT's apps settings:
 
 1. Create a new app or plugin with a custom MCP server.
-2. Set the server URL to `https://<environment-address>/mcp`, using the T3
-   Connect address.
+2. Set the server URL to `https://<environment-address>/mcp`. ChatGPT runs in
+   the cloud, so this must be an `https` address that the internet can reach,
+   such as a reverse proxy you set up. A LAN or Tailscale address does not work,
+   and syy3code has no public tunnel of its own.
 3. Choose **OAuth** for authentication. ChatGPT discovers the rest; you do not
    need a client ID or secret.
 4. Create the app, then approve the sign-in page that opens.

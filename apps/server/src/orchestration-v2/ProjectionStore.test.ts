@@ -12233,6 +12233,176 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect("leaves a usage-limited workflow step the workflow let go of stopped", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const nowIso = DateTime.formatIso(now);
+      const resetAt = DateTime.formatIso(DateTime.add(now, { hours: 1 }));
+      const addLimited = Effect.fnUntraced(function* (
+        name: string,
+        options: {
+          readonly step?: boolean;
+          readonly linked?: boolean;
+          readonly messageId?: string;
+          readonly createdBy?: "user" | "agent";
+          readonly run?: Record<string, unknown>;
+          readonly stepRow?: { readonly turnId: string; readonly status: string };
+          readonly runEnded?: boolean;
+          readonly armedBy?: string;
+        },
+      ) {
+        const threadId = yield* addRolledBackRecoveryCandidate(`step-limit-${name}`);
+        const run = (yield* store.getThreadProjection(threadId)).runs[0]!;
+        const messageId = MessageId.make(options.messageId ?? `message:step-limit-${name}`);
+        yield* store.apply({
+          id: EventId.make(`event:step-limit-${name}:failed`),
+          type: "run.updated",
+          threadId,
+          occurredAt: now,
+          payload: { ...run, userMessageId: messageId, status: "failed", ...options.run },
+        });
+        yield* store.apply({
+          id: EventId.make(`event:step-limit-${name}:error`),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make(`item:step-limit-${name}:error`),
+            threadId,
+            runId: run.id,
+            nodeId: run.rootNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status: "failed",
+            title: "Usage limit reached",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "error",
+            failure: {
+              class: "usage_limit",
+              message: "Plan limit reached.",
+              resetAt,
+              code: "usageLimitExceeded",
+              retryable: null,
+            },
+          },
+        });
+        yield* sql`INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+          VALUES (${messageId}, ${threadId}, ${run.id}, 'user', 0, ${nowIso}, ${nowIso},
+            ${encodeUnknownJsonString({ createdBy: options.createdBy ?? "agent" })})`;
+        const set = (path: string, value: unknown) => sql`
+          UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_set(payload_json, ${path}, json(${encodeUnknownJsonString(value)}))
+          WHERE thread_id = ${threadId}`;
+        if (options.step) yield* set("$.lineage.workflowStep", true);
+        if (options.linked) yield* set("$.linkOrigin", { sessionId: "session", label: "Box" });
+        if (options.armedBy !== undefined) {
+          yield* set("$.limitRecovery", {
+            runId: run.id,
+            resetAt,
+            autoResume: true,
+            requestId: options.armedBy,
+          });
+        }
+        if (options.stepRow !== undefined) {
+          const { turnId, status } = options.stepRow;
+          yield* sql`INSERT INTO workflow_runs
+            (run_id, workflow, version, engine_tag, idempotency_key, title, status, started_at,
+              updated_at, ended_at)
+            VALUES (${name}, 'w', 1, 'w', ${name}, 'w', 'waiting', ${nowIso}, ${nowIso},
+              ${options.runEnded ? nowIso : null})`;
+          yield* sql`INSERT INTO workflow_steps
+            (run_id, name, kind, status, started_at, thread_id, turn_id)
+            VALUES (${name}, 'work', 'agent', ${status}, ${nowIso}, ${threadId},
+              ${turnId === "own" ? run.id : turnId})`;
+        }
+        return threadId;
+      });
+      const own = { step: true, linked: false };
+      const kept = {
+        plain: yield* addLimited("plain", {}),
+        // The step's agent ended its turn to be woken, and the workflow still waits for its result.
+        waited: yield* addLimited("waited", {
+          ...own,
+          stepRow: { turnId: "run:earlier", status: "running" },
+        }),
+        waitedElsewhere: yield* addLimited("waited-elsewhere", {
+          step: true,
+          linked: true,
+          run: { ordinal: 2 },
+        }),
+        person: yield* addLimited("person", {
+          ...own,
+          createdBy: "user",
+          stepRow: { turnId: "run:earlier", status: "completed" },
+        }),
+      };
+      const released = {
+        failed: yield* addLimited("failed", {
+          ...own,
+          messageId: "workflow:failed",
+          stepRow: { turnId: "own", status: "failed" },
+        }),
+        // The step's own turn is never waited past its failure, only not yet recorded.
+        settling: yield* addLimited("settling", {
+          ...own,
+          messageId: "workflow:settling",
+          stepRow: { turnId: "own", status: "running" },
+        }),
+        cancelled: yield* addLimited("cancelled", {
+          ...own,
+          stepRow: { turnId: "run:earlier", status: "running" },
+          runEnded: true,
+        }),
+        restarted: yield* addLimited("restarted", {
+          ...own,
+          stepRow: { turnId: "run:earlier", status: "failed" },
+        }),
+        continued: yield* addLimited("continued", { messageId: "workflow:continued" }),
+        elsewhere: yield* addLimited("elsewhere", { step: true, linked: true }),
+      };
+      const armed = {
+        automatic: yield* addLimited("automatic", {
+          ...own,
+          messageId: "workflow:automatic",
+          armedBy: "limit-arm:x",
+        }),
+        chosen: yield* addLimited("chosen", {
+          ...own,
+          messageId: "workflow:chosen",
+          armedBy: "command:chosen",
+        }),
+      };
+      const candidates = Effect.fnUntraced(function* (at: DateTime.Utc) {
+        const rows = yield* store.getLimitRecoveryCandidates({
+          now: at,
+          autoResume: true,
+          snooze: false,
+        });
+        const ids = new Set<string>(rows.map((row) => row.id));
+        return Object.entries({ ...kept, ...released, ...armed })
+          .filter(([, id]) => ids.has(id))
+          .map(([name]) => name);
+      });
+      assert.deepEqual(yield* candidates(now), Object.keys(kept));
+      // What a person asked to resume at the reset still does; what the setting armed does not.
+      assert.deepEqual(yield* candidates(DateTime.add(now, { hours: 2 })), [
+        ...Object.keys(kept),
+        "chosen",
+      ]);
+      // Other tests compare every thread of this database with their memory shells.
+      yield* sql`DELETE FROM orchestration_v2_projection_threads
+        WHERE thread_id IN ${sql.in(Object.values({ ...kept, ...released, ...armed }))}`;
+    }),
+  );
+
   it.effect("projects one shared provider session into multiple thread bindings", () =>
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;

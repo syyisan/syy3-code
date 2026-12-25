@@ -168,6 +168,41 @@ describe("Word preview limits", () => {
   });
 });
 
+describe("Word phonetic guides", () => {
+  const ruby = (base: string, guide: string) =>
+    `<w:ruby><w:rubyPr><w:rubyAlign w:val="center"/></w:rubyPr><w:rt><w:r><w:rPr><w:sz w:val="10"/></w:rPr><w:t>${guide}</w:t></w:r></w:rt><w:rubyBase><w:r><w:rPr><w:b/></w:rPr><w:t>${base}</w:t></w:r></w:rubyBase></w:ruby>`;
+  const texts = (xml = "") => [...xml.matchAll(/<w:t\b[^>]*>([^<]*)/g)].map((match) => match[1]);
+
+  it("keeps annotated text, with its guide after it, in the body and in a header", async () => {
+    const annotated = `<w:p><w:r><w:t>前</w:t></w:r><w:r><w:rPr><w:i/></w:rPr>${ruby("漢字", "かんじ")}<w:t>の</w:t></w:r><w:r>${ruby("東京", "とうきょう")}</w:r></w:p>`;
+    const result = await prepared(
+      await wordFile(
+        annotated,
+        { header: `<w:hdr ${W}>${annotated}</w:hdr>` },
+        `<w:headerReference w:type="default" r:id="header"/>`,
+      ),
+    );
+    expect(result.truncated).toBe(false);
+    for (const part of ["word/document.xml", "word/header.xml"]) {
+      const xml = await result.part(part);
+      expect(texts(xml)).toEqual(["前", "漢字", "（かんじ）", "の", "東京", "（とうきょう）"]);
+      expect(xml).not.toContain("w:ruby");
+      // The rest of the run that held the guide keeps its formatting.
+      expect(xml).toContain("<w:r><w:rPr><w:i/></w:rPr><w:t>の</w:t></w:r>");
+    }
+  });
+
+  it("keeps annotated text whose guide is empty or missing", async () => {
+    const base = `<w:rubyBase><w:r><w:t>漢字</w:t></w:r></w:rubyBase>`;
+    const result = await prepared(
+      await wordFile(
+        `<w:p><w:r><w:ruby><w:rt/>${base}</w:ruby></w:r><w:r><w:ruby><w:rt><w:r><w:t/></w:r></w:rt>${base}</w:ruby></w:r><w:r><w:ruby>${base}<w:rubyBase/></w:ruby></w:r><w:r><w:ruby/></w:r></w:p>`,
+      ),
+    );
+    expect(texts(await result.part("word/document.xml"))).toEqual(["漢字", "漢字", "漢字"]);
+  });
+});
+
 describe("Word relationship targets", () => {
   it.each([" https://", "\\\\my server\\share"])(
     "drops untrimmed or UNC hyperlink relationships without failing (%s)",

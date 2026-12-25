@@ -13,13 +13,16 @@ import {
   connectionRouteId,
   connectionRouteKind,
   connectionRouteLabel,
+  connectionRoutes,
   credentialConnectionId,
   insertRoute,
+  entryWithLabel,
   entryWithRoutes,
   isNearbyAddress,
   mergeLearnedRoutes,
   pendingRouteOrder,
   removedWithRelay,
+  routeEntry,
   isDirectUploadConnection,
   routeKeepsItsHost,
   routesAfterRemoving,
@@ -163,6 +166,98 @@ describe("connection routes", () => {
     expect(pendingRouteOrder(dragged, ["tailnet", "lan"])).toBeNull();
     expect(pendingRouteOrder(dragged, ["lan", "public"])).toBeNull();
     expect(pendingRouteOrder(dragged, ["lan", "tailnet", "public"])).toBeNull();
+  });
+});
+
+function withServerKey(route: ConnectionRoute, serverIdentityKey: string): ConnectionRoute {
+  const profile = Option.getOrThrow(route.profile) as BearerConnectionProfile;
+  return {
+    target: route.target,
+    profile: Option.some(new BearerConnectionProfile({ ...profile, serverIdentityKey })),
+  };
+}
+
+describe("serverIdentityKey on learned routes", () => {
+  const entryOf = (...routes: ReadonlyArray<ConnectionRoute>): ConnectionCatalogEntry =>
+    entryWithRoutes({ target: LAN.target, profile: LAN.profile, enabled: true }, routes);
+  const keysOf = (routes: ReadonlyArray<ConnectionRoute> | null) =>
+    routes?.map(({ profile }) => {
+      const value = Option.getOrNull(profile);
+      return value?._tag === "BearerConnectionProfile" ? value.serverIdentityKey : undefined;
+    }) ?? null;
+  const reported = [
+    { kind: "tailnet", httpBaseUrl: "https://box.example.com/" },
+    { kind: "tailnet", httpBaseUrl: "http://100.64.0.5:3773/" },
+    { kind: "lan", httpBaseUrl: "http://192.168.1.77:3773/" },
+  ];
+  const learnOver = (activeRoute: ConnectionRoute, entry = entryOf(activeRoute)) =>
+    mergeLearnedRoutes({ entry, activeRoute, reported, allowInsecure: true });
+
+  it.each([
+    ["LAN", "http://192.168.1.10:3773/", 4],
+    ["public", "http://box.example.net:3773/", 4],
+    ["tailnet", "http://100.64.0.5:3773/", 2],
+    ["custom domain", "https://box.example.com/", 2],
+  ])("uses one key for an environment paired at %s", (_, url, count) => {
+    const paired = withServerKey(direct("paired", url), "key-1");
+    const routes = learnOver(paired);
+    expect(keysOf(routes)).toEqual(Array.from({ length: count }, () => "key-1"));
+    expect(keysOf(usableRoutes(entryOf(...routes!)))).toEqual(keysOf(routes));
+
+    const learnedRoute = routes!.find((route) => route.target !== paired.target)!;
+    const again = mergeLearnedRoutes({
+      entry: entryOf(...routes!),
+      activeRoute: learnedRoute,
+      reported: [...reported, { kind: "tailnet", httpBaseUrl: "https://box.tail1234.ts.net/" }],
+      allowInsecure: true,
+    });
+    expect(keysOf(again)).toEqual(Array.from({ length: count + 1 }, () => "key-1"));
+  });
+
+  it("adds no key when the paired route has none", () => {
+    const routes = learnOver(LAN);
+    expect(routes).toHaveLength(4);
+    for (const route of routes!) {
+      expect(Option.getOrThrow(route.profile)).not.toHaveProperty("serverIdentityKey");
+    }
+  });
+
+  it("takes the key of the route whose credential it borrows, not another route's", () => {
+    const keyed = withServerKey(LAN, "key-1");
+    const routes = learnOver(PUBLIC, entryOf(keyed, PUBLIC))!;
+    expect(
+      routes
+        .filter((route) => connectionRouteId(route.target).endsWith("@public"))
+        .map((route) => keysOf([route])![0]),
+    ).toEqual([undefined, undefined]);
+    expect(keysOf(routes.filter((route) => route.target === keyed.target))).toEqual(["key-1"]);
+  });
+
+  it("follows the paired route when it is loaded, paired again, or paired without a key", () => {
+    const learnedRoute = learned(
+      "learned:environment-1:http://10.0.0.9:3773@lan",
+      "http://10.0.0.9:3773/",
+    );
+    const saved = entryOf(withServerKey(LAN, "key-1"), learnedRoute);
+    expect(keysOf(connectionRoutes(saved))).toEqual(["key-1", "key-1"]);
+
+    const repaired = entryWithRoutes(
+      saved,
+      upsertRoute(connectionRoutes(saved), withServerKey(LAN, "key-2")),
+    );
+    expect(keysOf(connectionRoutes(repaired))).toEqual(["key-2", "key-2"]);
+
+    const withoutKey = entryWithRoutes(repaired, upsertRoute(connectionRoutes(repaired), LAN));
+    expect(keysOf(connectionRoutes(withoutKey))).toEqual([undefined, undefined]);
+  });
+
+  it("keeps a learned route's key when it is used on its own", () => {
+    const saved = entryOf(
+      withServerKey(LAN, "key-1"),
+      learned("learned:environment-1:http://10.0.0.9:3773@lan", "http://10.0.0.9:3773/"),
+    );
+    const alone = routeEntry(saved, connectionRoutes(saved)[1]!);
+    expect(keysOf(connectionRoutes(entryWithLabel(alone, "Renamed")))).toEqual(["key-1"]);
   });
 });
 

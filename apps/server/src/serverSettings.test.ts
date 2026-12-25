@@ -336,6 +336,36 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     ),
 );
 
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "loads older settings when their file cannot be rewritten",
+  () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const raw = encodeUnknownJson({
+        disabledSkills: ["review"],
+        providers: { codex: { enabled: false } },
+      });
+      const elsewhere = yield* fs.makeTempDirectoryScoped();
+      const target = `${elsewhere}/settings.json`;
+      yield* fs.writeFileString(target, raw);
+      yield* fs.symlink(target, config.settingsPath);
+      yield* fs.chmod(elsewhere, 0o500);
+      yield* Effect.addFinalizer(() => fs.chmod(elsewhere, 0o700).pipe(Effect.ignore));
+
+      const loaded = yield* settings.getSettings;
+      assert.deepEqual(loaded.disabledSkills, ["review"]);
+      assert.equal(yield* fs.readFileString(target), raw);
+    }).pipe(
+      Effect.provide(
+        layerServerSettingsWithSecrets().pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
+
 it.effect("copies nothing out of a file it rejects and leaves as it is", () =>
   Effect.gen(function* () {
     const settings = yield* ServerSettingsModule.ServerSettingsService;

@@ -5908,12 +5908,13 @@ describe("PiAdapterV2", () => {
       },
     });
     const started = yield* takeEvent((event) => event.type === "background_work.updated");
-    assert.isTrue(started.type === "background_work.updated" && started.pending);
+    if (started.type !== "background_work.updated") return yield* Effect.die("Missing async run");
+    assert.isTrue(started.pending);
     yield* fake.emit({ type: "agent_end", messages: [], willRetry: false });
     yield* fake.emit({ type: "agent_settled" });
     yield* takeEvent((event) => event.type === "turn.terminal");
     yield* emitSnapshot("complete");
-    return { runtime, takeEvent };
+    return { runtime, takeEvent, providerThread, providerTurnId: started.providerTurnId };
   });
 
   it.effect("keeps an idle session's settled async run pending until Pi's completion wake", () =>
@@ -5964,6 +5965,37 @@ describe("PiAdapterV2", () => {
       const released = yield* takeEvent((event) => event.type === "background_work.updated");
       assert.isTrue(released.type === "background_work.updated" && !released.pending);
       assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("ends Pi when Stop arrives before the wake of a settled async run", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent, providerThread, providerTurnId } =
+        yield* settleAsyncRunAfterTurn(fake);
+      yield* fake.emit({
+        type: "extension_ui_request",
+        id: "status-barrier",
+        method: "setStatus",
+        statusKey: "barrier",
+        statusText: "done",
+      });
+      yield* takeEvent(
+        (event) =>
+          event.type === "provider_session.updated" &&
+          (event.providerSession.extensionStatuses ?? []).some(
+            (status) => status.key === "barrier",
+          ),
+      );
+      yield* runtime.interruptTurn({
+        providerThread,
+        providerTurnId,
+        requestRuntimeRestart: true,
+      });
+      yield* takeEvent(
+        (event) =>
+          event.type === "provider_session.updated" && event.providerSession.status === "stopped",
+      );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -9846,6 +9878,58 @@ describe("PiAdapterV2", () => {
         yield* fake.emit({ type: "agent_settled" });
         yield* takeEvent((event) => event.type === "turn.terminal");
         assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([{ work: "an open tool" }, { work: "an async run" }])(
+    "ends Pi when Stop follows a settled turn that left $work",
+    ({ work }) =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakePi;
+        const { runtime, takeEvent } = yield* openRuntime(fake);
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        yield* startTurn(runtime, providerThread);
+        yield* fake.takeRequest("prompt");
+        const started = yield* takeEvent((event) => event.type === "provider_turn.updated");
+        if (started.type !== "provider_turn.updated") return yield* Effect.die("Missing turn");
+        yield* fake.emit({ type: "agent_start" });
+        yield* fake.emit(
+          work === "an open tool"
+            ? {
+                type: "tool_execution_start",
+                toolCallId: "call_code/1",
+                toolName: "subagent",
+                parentToolCallId: "call_code",
+                args: { prompt: "check" },
+              }
+            : {
+                type: "tool_execution_end",
+                toolCallId: "call_async",
+                toolName: "subagent",
+                isError: false,
+                result: {
+                  content: [{ type: "text", text: "Async run started: run-1" }],
+                  details: { asyncId: "run-1", results: [] },
+                },
+              },
+        );
+        yield* fake.emit({ type: "agent_settled" });
+        yield* takeEvent((event) => event.type === "turn.terminal");
+        assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+
+        yield* runtime.interruptTurn({
+          providerThread,
+          providerTurnId: started.providerTurn.id,
+          requestRuntimeRestart: true,
+        });
+        yield* takeEvent(
+          (event) =>
+            event.type === "provider_session.updated" && event.providerSession.status === "stopped",
+        );
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

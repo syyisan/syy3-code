@@ -1537,7 +1537,7 @@ export const layer = Layer.effect(
         RETURNING task_id
       `.pipe(Effect.flatMap((rows) => (rows.length > 0 ? notifyChanged : Effect.void)));
       const shell = yield* threadManagement.getThreadShell(threadId);
-      if (shell === null) return yield* finished;
+      if (shell === null || shell.deletedAt !== null) return yield* finished;
       const thread = { projectId: shell.projectId, threadId };
       // The message names its run even after a steer that restarted the run replaced its
       // userMessageId, and it moves along when Send now or a requeue gives it another run.
@@ -1877,6 +1877,7 @@ export const layer = Layer.effect(
 
     // The thread can move to another project while its run is watched, and every read names the
     // project. Reads under the old one then find no thread, so the watch starts over in the new one.
+    // It also starts over for a deleted thread, which ends it.
     const followRunOutcome = (
       ...args: Parameters<typeof recordRunOutcome>
     ): ReturnType<typeof recordRunOutcome> =>
@@ -1887,7 +1888,7 @@ export const layer = Layer.effect(
               .getThreadShell(error.threadId)
               .pipe(
                 Effect.flatMap((shell) =>
-                  shell === null || shell.projectId === error.projectId
+                  shell?.deletedAt === null && shell.projectId === error.projectId
                     ? Effect.fail(error)
                     : followRunOutcome(...args),
                 ),

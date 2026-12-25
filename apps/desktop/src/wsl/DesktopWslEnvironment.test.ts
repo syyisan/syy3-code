@@ -13,6 +13,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { afterAll, expect } from "vite-plus/test";
 import * as NodeChildProcess from "node:child_process";
 
+import { migrationManifest } from "@t3tools/shared/databaseMigrationHistory";
 import { ManagedPolicyFileError } from "@t3tools/shared/managedPolicyFile";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -27,6 +28,7 @@ import {
   buildWslRuntimeProbeScript,
   parseResolvedPath,
   parseT3Home,
+  parseUpstreamHome,
   parseWslRuntimeRoot,
   windowsToWslPathImpl,
   WslServiceRegistry,
@@ -219,6 +221,39 @@ describe.skipIf(posixShellRunner === null)("WSL runtime install script (executed
     );
     expect(probe.status, probe.stderr).toBe(0);
     expect(parseT3Home(probe.stdout)).toBe(t3Home);
+  });
+
+  it("reports a data home that leads to T3 Code's or M3 Code's own, before anything is staged", () => {
+    const fixture = createFixture();
+    const home = `${fixture.work}/home`;
+    const probe = (t3Home: string, setup: string) => {
+      const result = runShell(
+        [
+          `export HOME=${sh(home)}`,
+          'rm -rf "$HOME/.t3" "$HOME/.m3" "$HOME/.syy3code" "$HOME/link"',
+          'mkdir -p "$HOME/.t3/userdata"',
+          setup,
+          `bash() { ( export T3CODE_HOME=${sh(t3Home)}; eval "$2" ); }`,
+          buildWslRuntimeProbeScript(),
+        ].join("\n"),
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(parseResolvedPath(result.stdout)).not.toBeNull();
+      return parseUpstreamHome(result.stdout);
+    };
+    const database = '"$HOME/.t3/userdata/statev2.sqlite"';
+
+    expect(probe(`${home}/.t3`, `echo WorkflowRunTags > ${database}`)).toBe(`${home}/.t3`);
+    expect(probe(`${home}/.m3`, "")).toBe(`${home}/.m3`);
+    expect(probe(`${home}/link`, 'ln -s .t3 "$HOME/link"')).toBe(`${home}/.t3`);
+    expect(probe("", 'ln -s .t3 "$HOME/.syy3code"')).toBe(`${home}/.t3`);
+
+    const marker = "ScheduledTaskOutcomeScheduleStamp";
+    expect(migrationManifest.find(([, name]) => name === marker)?.[0]).toBeLessThanOrEqual(154);
+    expect(probe(`${home}/.t3`, `echo ${marker} > ${database}`)).toBeNull();
+    expect(probe(`${home}/.t3`, `echo ${marker} > ${database}-wal`)).toBeNull();
+    expect(probe("", "")).toBeNull();
+    expect(probe(`${home}/other/.t3`, "")).toBeNull();
   });
 
   it("keeps the inherited PATH when bash is unavailable", () => {

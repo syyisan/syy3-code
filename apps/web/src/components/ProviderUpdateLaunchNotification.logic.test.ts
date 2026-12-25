@@ -13,6 +13,7 @@ import {
   getProviderUpdateRunToastView,
   getProviderUpdateSidebarPillView,
   hasOneClickUpdateProviderCandidate,
+  isProviderReinstallCandidate,
   isProviderUpdateCandidate,
   isProviderSettingsUpdateCandidate,
   reuseProviderUpdateCandidates,
@@ -373,6 +374,27 @@ describe("provider update launch notification logic", () => {
       }),
     ).toBeNull();
   });
+});
+
+it("offers to reinstall only a CLI that the server found to be missing files", () => {
+  const base = provider({ driver: driver("codex"), advisoryStatus: "unknown" });
+  const broken: ServerProvider = {
+    ...base,
+    installed: false,
+    version: null,
+    status: "error",
+    auth: { status: "unknown" },
+    versionAdvisory: { ...base.versionAdvisory!, needsReinstall: true },
+  };
+  expect(isProviderReinstallCandidate(broken)).toBe(true);
+  for (const change of [
+    { enabled: false },
+    { status: "ready" },
+    // An older server, or a check that only timed out.
+    { installed: true, versionAdvisory: { ...base.versionAdvisory!, canInstallVersion: true } },
+  ] satisfies ReadonlyArray<Partial<ServerProvider>>) {
+    expect(isProviderReinstallCandidate({ ...broken, ...change })).toBe(false);
+  }
 });
 
 it("does not offer incompatible latest versions and restores suggestions after policy relaxation", () => {

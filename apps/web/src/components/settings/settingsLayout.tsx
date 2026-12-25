@@ -13,6 +13,7 @@ import {
   type ReactNode,
   useContext,
   useId,
+  useState,
 } from "react";
 
 import {
@@ -23,7 +24,6 @@ import { cn } from "../../lib/utils";
 import { WorkspacePageContainer, type WorkspacePageWidth } from "../WorkspacePageContainer";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { SettingsScopeSentence } from "./SettingsScopeSentence";
@@ -660,7 +660,7 @@ export function useSettingsControlLock({
   };
 }
 
-/** Makes a locked settings control inert and shows why on hover and keyboard focus. */
+/** Makes a locked settings control inert and shows why on hover, keyboard focus, click and tap. */
 export function SettingsInertControl({
   reason,
   labelledBy,
@@ -672,27 +672,33 @@ export function SettingsInertControl({
   className?: string;
   children: ReactNode;
 }) {
+  const [open, setOpen] = useState(false);
   return (
-    <SharedTooltipTrigger
-      render={
-        <span
-          tabIndex={0}
-          role="group"
-          aria-disabled="true"
-          aria-labelledby={labelledBy}
-          aria-description={reason}
-          className={cn(
-            "flex cursor-not-allowed items-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-            className,
-          )}
-        />
-      }
-      label={reason}
-    >
-      <div inert className={cn("flex items-center gap-2 opacity-50", className)}>
-        {children}
-      </div>
-    </SharedTooltipTrigger>
+    <Tooltip open={open} onOpenChange={setOpen}>
+      <TooltipTrigger
+        closeOnClick={false}
+        // Touch has no hover, so trying the locked control is what asks why.
+        onClick={() => setOpen(true)}
+        render={
+          <span
+            tabIndex={0}
+            role="group"
+            aria-disabled="true"
+            aria-labelledby={labelledBy}
+            aria-description={reason}
+            className={cn(
+              "flex cursor-not-allowed items-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              className,
+            )}
+          />
+        }
+      >
+        <div inert className={cn("flex items-center gap-2 opacity-50", className)}>
+          {children}
+        </div>
+      </TooltipTrigger>
+      <TooltipPopup side="top">{reason}</TooltipPopup>
+    </Tooltip>
   );
 }
 

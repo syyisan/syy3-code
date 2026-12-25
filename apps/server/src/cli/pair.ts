@@ -32,7 +32,7 @@ import { outsideServiceUpdate, refuseDuringServiceUpdate } from "../cloud/servic
 import * as ServerConfig from "../config.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import { resolveBaseDir } from "../os-jank.ts";
+import { resolveOwnBaseDir } from "../upstreamHome.ts";
 import {
   type PersistedServerRuntimeState,
   isProcessAlive,
@@ -254,7 +254,7 @@ const discoverPairTarget = Effect.fn("pair.discoverPairTarget")(function* (
   let inLinkedWorktree = false;
   const hasExplicitBaseDir = explicitBaseDir !== undefined && explicitBaseDir.trim().length > 0;
   if (hasExplicitBaseDir) {
-    bases.push(yield* resolveBaseDir(explicitBaseDir));
+    bases.push(yield* resolveOwnBaseDir(explicitBaseDir));
   } else {
     // Same precedence as dev-runner: inside a linked worktree only its own
     // `.t3` counts. Minting opens the target database with this checkout's
@@ -266,7 +266,7 @@ const discoverPairTarget = Effect.fn("pair.discoverPairTarget")(function* (
       inLinkedWorktree = true;
     } else {
       const envHome = yield* Config.String("T3CODE_HOME").pipe(Config.option);
-      bases.push(yield* resolveBaseDir(Option.getOrUndefined(envHome)));
+      bases.push(yield* resolveOwnBaseDir(Option.getOrUndefined(envHome)));
     }
   }
 

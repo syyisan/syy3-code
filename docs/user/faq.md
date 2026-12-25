@@ -61,7 +61,7 @@ Yes, and this build puts them first. Point Pi, OpenCode, Claude, or Codex at Oll
 
 ## Does my code go to T3 servers?
 
-No. Your code and prompts go from your machine to your provider (Anthropic, OpenAI, etc.), not to us. syy3code sends no product analytics at all. The same page lists the other calls syy3code makes by default, such as model catalog and update checks. [Network calls](./network-calls.md)
+No. Your code and prompts go from your machine to your provider (Anthropic, OpenAI, etc.), not to us. syy3code sends no product analytics at all. The same page lists the other calls syy3code makes by default, such as update checks. [Network calls](./network-calls.md)
 
 ## Worktrees are eating my disk. How do I clean them up?
 

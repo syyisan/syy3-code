@@ -5,6 +5,7 @@ import { msg } from "gt-react";
 import { resolveDesktopPairingUrl, resolveHostedPairingUrl } from "./pairingUrls";
 import { isLocalLoopbackHost, isWildcardHost } from "@t3tools/shared/hostClassification";
 import {
+  getPairingServerKeyFromUrl,
   getPairingTokenFromUrl,
   setPairingServerKeyOnUrl,
   setPairingTokenOnUrl,
@@ -259,9 +260,11 @@ export function parseManualDesktopSshTarget(
   };
 }
 
-export function parsePairingUrlFields(
-  input: string,
-): { readonly host: string; readonly pairingCode: string } | null {
+export function parsePairingUrlFields(input: string): {
+  readonly host: string;
+  readonly pairingCode: string;
+  readonly serverIdentityKey: string | null;
+} | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
 
@@ -276,6 +279,7 @@ export function parsePairingUrlFields(
       return {
         host: hostedPairingRequest.host,
         pairingCode: hostedPairingRequest.token,
+        serverIdentityKey: hostedPairingRequest.serverIdentityKey,
       };
     }
 
@@ -284,6 +288,7 @@ export function parsePairingUrlFields(
     return {
       host: url.origin,
       pairingCode,
+      serverIdentityKey: getPairingServerKeyFromUrl(url),
     };
   } catch {
     return null;
@@ -299,6 +304,7 @@ export function parseRemotePairingFields(
 ): {
   readonly host: string;
   readonly pairingCode: string;
+  readonly serverIdentityKey?: string | null;
 } {
   const parsedPairingUrl = parsePairingUrlFields(input.host);
   if (parsedPairingUrl) return parsedPairingUrl;
@@ -464,7 +470,7 @@ export function resolveAdvertisedEndpointPairingUrl(
 ): string {
   if (endpoint.compatibility.hostedHttpsApp === "compatible") {
     return (
-      resolveHostedPairingUrl(endpoint.httpBaseUrl, credential) ??
+      resolveHostedPairingUrl(endpoint.httpBaseUrl, credential, serverIdentityKey) ??
       resolveDesktopPairingUrl(endpoint.httpBaseUrl, credential, serverIdentityKey)
     );
   }

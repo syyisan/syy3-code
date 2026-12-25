@@ -331,6 +331,9 @@ describe("issue toolkit handlers", () => {
               key: `${scope}-1`,
               url: `https://linear.app/acme/issue/${scope}-1`,
               displayKey: `${scope}-1`,
+              ...(scope === "ENG"
+                ? { warning: "ENG-1 was created, but its labels could not be set" }
+                : {}),
             }),
           ),
       };
@@ -357,10 +360,13 @@ describe("issue toolkit handlers", () => {
       expect(
         yield* harness.call("create_issue", { title: "Backup ran twice", scope: "ops" }),
       ).toMatchObject({ tracker, scope: "OPS", key: "OPS-1" });
-      expect(yield* harness.call("create_issue", { title: "Label typo" })).toMatchObject({
-        scope: "ENG",
-        key: "ENG-1",
-      });
+      const partial = yield* harness
+        .call("create_issue", { title: "Label typo" })
+        .pipe(Effect.flip);
+      expect(partial).toMatchObject({ _tag: "IssueOperationError" });
+      expect(partial.message).toContain(
+        "ENG-1 was created, but its labels could not be set (https://linear.app/acme/issue/ENG-1)",
+      );
       const unbound = yield* harness
         .call("create_issue", { title: "Flaky test", scope: "QA" })
         .pipe(Effect.flip);

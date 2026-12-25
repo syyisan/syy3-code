@@ -71,6 +71,7 @@
   "3aac0273e7fcc483": "Installera och hantera {name}.",
   "058189241397091e": "Nedladdning av {name}",
   "6bcb62f140f0ebab": "Installera om {name}",
+  "e1b5046ebd12cb92": "{name} startar inte. En avbruten uppdatering kan vara orsaken.",
   "9b2833d609532c4d": "Markeringen är för lång",
   "05a577dd1abb4c22": "Endast början lades till: {range}.",
   "47487404442d3c14": "Filutdrag",
@@ -3906,7 +3907,7 @@
   "5cd298c5f5124a04": "Kontrollerar datorns resurser",
   "7578705bfbac4a0e": "Resurskontrollerna pågår fortfarande. Du kan välja en dator i inmatningsfältet.",
   "077c955c10737a41": "Välj en dator för att fortsätta",
-  "48c031224e6f62f6": "Ingen dator kan läsa alla bifogade trådar. Välj en dator i inmatningsfältet eller ta bort trådarna.",
+  "48c031224e6f62f6": "Ingen dator kan läsa alla bifogade trådar. Välj en dator i inmatningsfältet eller ta bort de bifogade trådarna från meddelandet.",
   "7fd84a48d65f05b5": "Ingen lämplig dator har lediga resurser. Välj en dator i inmatningsfältet för att åsidosätta.",
   "f2512b12472eec9c": "Godkännandet avböjdes. Ditt meddelande ändrades, så det skickades inte.",
   "815ffddea40766e1": "Ditt meddelande ändrades, så det skickades inte.",
@@ -8060,7 +8061,7 @@
   "77fdf9a4e5c0285d": "Uppdatera status för fjärrgrenar i bakgrunden.",
   "a28418c4fb8f07c2": "sekunder",
   "ec045fc4902f8611": "Intervall för leverantörshälsa",
-  "bae66b38e31db722": "Uppdatera leverantörernas tillgänglighet, versioner och autentiseringsstatus. Uppdateringar av modellkatalogen följer leverantörens uppdateringskontroller.",
+  "327c066e2aea02c4": "Uppdatera leverantörernas tillgänglighet, versioner och autentiseringsstatus.",
   "4105164e21ea3baf": "Strömövervakning av värd",
   "c0885aae4883a1ae": "Kontrollera värdens strömstatus medan klienter är aktiva.",
   "dd81334a29f184d5": "Övervakning av inaktiv värd",
@@ -8624,7 +8625,7 @@
   "03b9501ae07b5cf3": "Aktivera nätverksåtkomst?",
   "a09aff32ef3d89c7": "Inaktivera nätverksåtkomst?",
   "cfe3d6e808716f79": "Let your other devices connect to {appName} over the network. Pair devices to give them access. {appName} will restart.",
-  "0c1088855e4fd2ce": "Devices connected over your local network will disconnect. Existing Tailscale HTTPS tunnels keep working. {appName} will restart.",
+  "0c1088855e4fd2ce": "Enheter som är anslutna via ditt lokala nätverk kopplas från. Befintliga Tailscale HTTPS-tunnlar fortsätter att fungera. {appName} startas om.",
   "3e02da0c3a5d5b6c": "Starta om och aktivera",
   "b806f0521f52c70a": "Starta om och inaktivera",
   "4d47ff0966e2b0eb": "Stänga av WSL och byta tillbaka till Windows?",
@@ -10367,7 +10368,7 @@
   "5c0c973276a61fdb": "Kunde inte spara behörigheten för routning av pull requests",
   "1bfcffe8411e2439": "Routning av pull requests för {environment}",
   "ae4761ddc038b102": "Datorer du litar på här kan läsa PR-data via varandras åtkomst till versionshantering. Aktivera på båda datorerna. Läs och agera kan använda bredare behörigheter än den dator som äger dem. Gäller bara den här enheten.",
-  "22543693266b9174": "T3 Code-verktyg",
+  "4179953d149eced4": "{appName}-verktyg",
   "4a90185128891492": "Alltid tillåtna: {count}",
   "3557bb84205376a5": "Återkalla godkännandet för {tool}",
   "7a5b4572ef7aeae7": "Byt namn på miljö",
@@ -10591,6 +10592,10 @@
   "30b6d49e18aec697": "Kryptera fjärrsessioner hela vägen",
   "2ca0869474e127b7": "Kryptering hela vägen är av",
   "44c0779bf8429df0": "{host} visade en annan krypteringsnyckel än den sparade",
+  "5b414501c71955b4": "{host} tillåter inte den här typen av anslutning",
+  "ca74a74ed577e305": "Anslut till {host} via Tailscale eller SSH.",
+  "a01fb64fdd76a660": "Eller öppna Inställningar > Delning och åtkomst på {host} och stäng av ”Endast privata transporter”. Försök sedan igen.",
+  "735c5d09e83bfed7": "Den här värden tillåter bara anslutningar via Tailscale eller SSH. Anslut via någon av dem eller stäng av ”Endast privata transporter” på värden.",
   "4cd192bb06705037": "Endast om du väntade dig att nyckeln skulle ändras: skapa en ny länk på {host} och öppna den i den här webbläsaren.",
   "61c9362b12843e77": "Endast om du väntade dig att nyckeln skulle ändras: skapa en ny länk på {host} och lägg till miljön igen med den i den här appen.",
   "e6cb17e568c2e709": "Om {host} inte längre erbjuder kryptering hela vägen eller om nyckeln har ändrats, skapa en ny länk på {host} och öppna den i den här webbläsaren.",
@@ -10683,7 +10688,7 @@
   "56f0e47816cf7373": "Så fungerar en körning",
   "984e31e23e08a12d": "Enligt schema",
   "25ee8d3ff9628b2c": "Uppgiften startar vid sin tid, så länge miljön körs.",
-  "2a12c1373f684d4d": "I sin arbetsyta",
+  "2a12c1373f684d4d": "I den valda arbetsytan",
   "d768f193962513be": "En projektutcheckning eller en ny worktree, med modellen du valde.",
   "66be824f6ea2b6d4": "Som en tråd",
   "8405edde436944ce": "Den hamnar i sidofältet som en tråd, som alla andra körningar.",
@@ -11141,7 +11146,7 @@
   "9aa7262bf9fbe4ad": "De valda målen använder olika strömningslägen.",
   "6d906218686b3dd9": "Återställ strömning av svar till standard",
   "e48e93f44d89ea86": "Uppdateringar",
-  "e6267e91cd042010": "Sök efter nyare versioner av installerade leverantörs-CLI:er och hämta uppdateringar av modellkatalogen. När det är avstängt visas nya modeller kanske inte.",
+  "70d841330e563e75": "Sök efter nyare versioner av installerade leverantörs-CLI:er.",
   "2bc0086d479dff21": "Återställ uppdateringskontroller för leverantörer till standard",
   "615928bec4a7836f": "Kontrollera leverantörsversioner",
   "4cae745392800cef": "Återuppta avbrutna trådar automatiskt efter en uppdatering, krasch eller omstart av datorn i de valda miljöerna.",
@@ -12698,15 +12703,28 @@
     },
     " completely?"
   ],
-  "c5fdaf5161b4278f": [
-    "This permanently deletes ",
+  "fade60e0c66b7751": "{count, plural, one {{count} projektmapp} other {{count} projektmappar}} i {path}",
+  "75a2697f2e6f7956": "{count, plural, one {{count} mapp för en tråd utan projekt} other {{count} mappar för trådar utan projekt}} i {path}",
+  "a317de31973cf5bd": "Worktrees och deras ocommittade ändringar i {path}",
+  "443152b02fabeaeb": [
+    "Detta tar permanent bort ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    " from this computer, including all local threads, databases, settings, caches, preferences, background services, and the CLI command. Your project repositories on disk are not touched."
+    " från den här datorn, inklusive alla lokala trådar, databaser, inställningar, cacheminnen, preferenser, bakgrundstjänster och CLI-kommandot."
   ],
+  "d55de3d27c66d27d": [
+    "Det tar också bort projekt som du skapat med ett namn i ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ", mapparna för trådar utan projekt och worktrees med deras ocommittade ändringar. Projektmappar som du lagt till från andra platser påverkas inte."
+  ],
+  "97edd043d31cf463": "Detta kan inte ångras. Committa och pusha först det arbete du vill behålla, eller kopiera dess mapp till en annan plats.",
   "33b57eb44621e582": "Scanning installed files…",
   "520dc8db6308f930": "Items to be removed:",
   "78e23d9cf7a51701": "Running in development mode: your source checkout will not be deleted.",
@@ -14027,7 +14045,7 @@
   "b08908e6722d1f69": "Arkivera en tråd",
   "3620df83bbb0ca02": "Från dess meny i sidofältet.",
   "84efb81776b1ced6": "Klara trådar",
-  "28bd13def6edfb48": "Rensad från Klara.",
+  "70a342ca4c09558d": "Du kan även arkivera klara trådar.",
   "981275a711677086": [
     "Arkiverad ",
     {

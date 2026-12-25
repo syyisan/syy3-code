@@ -17,7 +17,12 @@ import type { IssueAddress } from "./WorkflowForge.ts";
 
 export class WorkflowAgentError extends Schema.TaggedError<WorkflowAgentError>()(
   "WorkflowAgentError",
-  { reason: Schema.String, final: Schema.optional(Schema.Boolean) },
+  {
+    reason: Schema.String,
+    final: Schema.optional(Schema.Boolean),
+    /** The thread it was asked about no longer exists. */
+    threadGone: Schema.optional(Schema.Boolean),
+  },
 ) {
   override get message(): string {
     return this.reason;
@@ -66,6 +71,16 @@ export const AgentResult = Schema.Struct({
   usageLimited: Schema.optional(Schema.Boolean),
 });
 export type AgentResult = typeof AgentResult.Type;
+
+/**
+ * A turn whose thread was deleted. Someone did that, so the step has stopped: a thread of its own
+ * would start the job over behind their back, and watching the turn again never ends.
+ */
+export const threadGone = (reason: string): AgentResult => ({
+  ending: "stopped",
+  detail: reason,
+  reply: "",
+});
 
 /** What a continued thread says to options that only shape a new one. */
 export const launchOnContinue = new WorkflowAgentError({

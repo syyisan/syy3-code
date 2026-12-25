@@ -254,12 +254,12 @@ it("answers bridge commands from plugin frames only, without another plugin's ad
   await expect.element(page.getByTitle("Sample")).toBeInTheDocument();
   const frame = page.getByTitle("Sample").element() as HTMLIFrameElement;
 
-  const replies = (source: Window) => {
+  const replies = (source: Window, command = "plugins:list") => {
     const post = vi.spyOn(source, "postMessage").mockImplementation(() => undefined);
     window.dispatchEvent(
       new MessageEvent("message", {
         source,
-        data: { version: 1, type: "m3:command", id: "1", pluginId: "x", command: "plugins:list" },
+        data: { version: 1, type: "m3:command", id: "1", pluginId: "x", command },
       }),
     );
     const sent = post.mock.calls.map(([message]) => message as unknown);
@@ -279,6 +279,18 @@ it("answers bridge commands from plugin frames only, without another plugin's ad
   expect(reply).toMatchObject({ type: "m3:response", ok: true });
   expect(JSON.stringify(reply)).toContain('"sample"');
   expect(JSON.stringify(reply)).not.toContain("frame-token");
+
+  for (const command of ["thread:create", "prompt:inject", "file:open"]) {
+    expect(replies(frame.contentWindow!, command)).toEqual([
+      {
+        version: 1,
+        type: "m3:response",
+        id: "1",
+        ok: false,
+        error: `${command} is not supported in this version of syy3code.`,
+      },
+    ]);
+  }
 });
 
 it("names the environment, and another one's plugins come from that one", async () => {

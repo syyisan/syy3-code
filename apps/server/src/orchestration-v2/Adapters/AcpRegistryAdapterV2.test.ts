@@ -2734,6 +2734,47 @@ describe("AcpRegistryAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("clears a listed terminal when the agent exits after the turn ends", () =>
+    Effect.gen(function* () {
+      const { update } = claudeFrames;
+      const session = yield* openClaudeReplaySession(
+        [
+          ...claudeFrames.open,
+          ...claudeFrames.prompt(1),
+          update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "terminal_update",
+            terminalId: "term-1",
+            command: "sleep 60",
+          }),
+          update(CLAUDE_ROOT_SESSION, {
+            sessionUpdate: "state_update",
+            state: "idle",
+            stopReason: "end_turn",
+            background: [{ type: "terminal", terminalId: "term-1" }],
+          }),
+        ],
+        undefined,
+        true,
+        { source: "local", commandPath: "/opt/bin/local-acp" },
+      );
+      yield* session.runtime.startTurn(session.turnInput(1));
+      const settled = yield* session.until((event) => event.type === "turn.terminal");
+      const closing = settled.findLast((event) => event.type === "provider_thread.updated");
+      if (closing?.type !== "provider_thread.updated") throw new Error("Missing closing roster");
+      assert.lengthOf(closing.providerThread.pendingBackgroundTasks ?? [], 1);
+
+      yield* session.terminate();
+      const cleared = (yield* session.until(
+        (event) => event.type === "provider_thread.updated",
+      )).at(-1);
+      if (cleared?.type !== "provider_thread.updated") throw new Error("Missing cleared roster");
+      assert.deepEqual(cleared.providerThread.pendingBackgroundTasks, []);
+      assert.isUndefined(cleared.sessionScoped);
+      assert.equal(cleared.providerThread.status, "idle");
+      assert.isFalse(yield* session.runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("does not take a nested child's reply on its parent as new work for the parent", () =>
     Effect.gen(function* () {
       const { update, childState } = claudeFrames;

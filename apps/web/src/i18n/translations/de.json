@@ -71,6 +71,7 @@
   "3aac0273e7fcc483": "{name} installieren und verwalten.",
   "058189241397091e": "{name}-Download",
   "6bcb62f140f0ebab": "{name} neu installieren",
+  "e1b5046ebd12cb92": "{name} startet nicht. Ein abgebrochenes Update kann die Ursache sein.",
   "9b2833d609532c4d": "Auswahl zu lang",
   "05a577dd1abb4c22": "Nur der Anfang wurde hinzugefügt: {range}.",
   "47487404442d3c14": "Dateiauszug",
@@ -3907,7 +3908,7 @@
   "5cd298c5f5124a04": "Rechnerressourcen werden geprüft",
   "7578705bfbac4a0e": "Die Ressourcenprüfung läuft noch. Du kannst im Eingabefeld einen Rechner wählen.",
   "077c955c10737a41": "Wähle einen Rechner, um fortzufahren",
-  "48c031224e6f62f6": "Kein Rechner kann alle angehängten Threads lesen. Wähle im Eingabefeld einen Rechner oder entferne die Threads.",
+  "48c031224e6f62f6": "Kein Rechner kann alle angehängten Threads lesen. Wähle im Eingabefeld einen Rechner oder entferne die angehängten Threads aus der Nachricht.",
   "7fd84a48d65f05b5": "Kein geeigneter Rechner hat freie Ressourcen. Wähle im Eingabefeld einen Rechner, um dies zu übergehen.",
   "f2512b12472eec9c": "Genehmigung abgelehnt. Deine Nachricht hat sich geändert und wurde daher nicht gesendet.",
   "815ffddea40766e1": "Deine Nachricht hat sich geändert und wurde daher nicht gesendet.",
@@ -8055,7 +8056,7 @@
   "77fdf9a4e5c0285d": "Status der Remote-Branches im Hintergrund aktualisieren.",
   "a28418c4fb8f07c2": "Sekunden",
   "ec045fc4902f8611": "Intervall für Anbieterzustand",
-  "bae66b38e31db722": "Verfügbarkeit, Versionen und Anmeldestatus der Anbieter aktualisieren. Aktualisierungen des Modellkatalogs folgen den Update-Prüfungen der Anbieter.",
+  "327c066e2aea02c4": "Verfügbarkeit, Versionen und Anmeldestatus der Anbieter aktualisieren.",
   "4105164e21ea3baf": "Energiemonitor des Hosts",
   "c0885aae4883a1ae": "Energiestatus des Hosts abfragen, während Clients aktiv sind.",
   "dd81334a29f184d5": "Monitor für inaktiven Host",
@@ -8619,7 +8620,7 @@
   "03b9501ae07b5cf3": "Netzwerkzugriff aktivieren?",
   "a09aff32ef3d89c7": "Netzwerkzugriff deaktivieren?",
   "cfe3d6e808716f79": "Let your other devices connect to {appName} over the network. Pair devices to give them access. {appName} will restart.",
-  "0c1088855e4fd2ce": "Devices connected over your local network will disconnect. Existing Tailscale HTTPS tunnels keep working. {appName} will restart.",
+  "0c1088855e4fd2ce": "Über dein lokales Netzwerk verbundene Geräte werden getrennt. Bestehende Tailscale-HTTPS-Tunnel funktionieren weiter. {appName} wird neu gestartet.",
   "3e02da0c3a5d5b6c": "Neu starten und aktivieren",
   "b806f0521f52c70a": "Neu starten und deaktivieren",
   "4d47ff0966e2b0eb": "WSL deaktivieren und zu Windows zurückwechseln?",
@@ -10361,7 +10362,7 @@
   "5c0c973276a61fdb": "Berechtigung für Pull-Request-Routing konnte nicht gespeichert werden",
   "1bfcffe8411e2439": "Pull-Request-Routing für {environment}",
   "ae4761ddc038b102": "Rechner, denen du hier vertraust, können PR-Daten über den Versionskontrollzugriff des jeweils anderen lesen. Aktiviere es auf beiden Rechnern. „Lesen und handeln“ kann weitergehende Berechtigungen nutzen als der Rechner, dem sie gehören. Gilt nur für dieses Gerät.",
-  "22543693266b9174": "T3 Code-Tools",
+  "4179953d149eced4": "{appName}-Tools",
   "4a90185128891492": "{count} immer erlaubt",
   "3557bb84205376a5": "Genehmigung für {tool} widerrufen",
   "7a5b4572ef7aeae7": "Umgebung umbenennen",
@@ -10585,6 +10586,10 @@
   "30b6d49e18aec697": "Remote-Sitzungen Ende-zu-Ende verschlüsseln",
   "2ca0869474e127b7": "Ende-zu-Ende-Verschlüsselung ist aus",
   "44c0779bf8429df0": "{host} hat einen anderen Verschlüsselungsschlüssel gezeigt als den gespeicherten",
+  "5b414501c71955b4": "{host} akzeptiert diese Art von Verbindung nicht",
+  "ca74a74ed577e305": "Verbinde dich über Tailscale oder SSH mit {host}.",
+  "a01fb64fdd76a660": "Oder öffne auf {host} Einstellungen > Freigabe & Zugriff und deaktiviere „Nur private Transportwege“. Versuche es dann erneut.",
+  "735c5d09e83bfed7": "Dieser Host akzeptiert nur Verbindungen über Tailscale oder SSH. Verbinde dich darüber oder deaktiviere „Nur private Transportwege“ auf dem Host.",
   "4cd192bb06705037": "Nur wenn du mit einem neuen Schlüssel gerechnet hast: Erstelle auf {host} einen neuen Link und öffne ihn in diesem Browser.",
   "61c9362b12843e77": "Nur wenn du mit einem neuen Schlüssel gerechnet hast: Erstelle auf {host} einen neuen Link und füge die Umgebung damit in dieser App erneut hinzu.",
   "e6cb17e568c2e709": "Wenn {host} keine Ende-zu-Ende-Verschlüsselung mehr anbietet oder sich der Schlüssel geändert hat, erstelle auf {host} einen neuen Link und öffne ihn in diesem Browser.",
@@ -10677,7 +10682,7 @@
   "56f0e47816cf7373": "So funktioniert eine Ausführung",
   "984e31e23e08a12d": "Nach Zeitplan",
   "25ee8d3ff9628b2c": "Die Aufgabe startet zu ihrer Zeit, solange die Umgebung läuft.",
-  "2a12c1373f684d4d": "In ihrem Arbeitsbereich",
+  "2a12c1373f684d4d": "Im gewählten Arbeitsbereich",
   "d768f193962513be": "Ein Projekt-Checkout oder ein neuer Worktree, mit dem gewählten Modell.",
   "66be824f6ea2b6d4": "Als Thread",
   "8405edde436944ce": "Sie landet als Thread in der Seitenleiste, wie jede andere Ausführung.",
@@ -11134,7 +11139,7 @@
   "9aa7262bf9fbe4ad": "Die ausgewählten Ziele verwenden unterschiedliche Streaming-Modi.",
   "6d906218686b3dd9": "Antwort-Streaming auf Standard zurücksetzen",
   "e48e93f44d89ea86": "Updates",
-  "e6267e91cd042010": "Installierte Anbieter-CLIs auf neuere Versionen prüfen und Aktualisierungen des Modellkatalogs abrufen. Wenn aus, erscheinen neue Modelle eventuell nicht.",
+  "70d841330e563e75": "Installierte Anbieter-CLIs auf neuere Versionen prüfen.",
   "2bc0086d479dff21": "Update-Prüfung für Anbieter auf Standard zurücksetzen",
   "615928bec4a7836f": "Anbieterversionen prüfen",
   "4cae745392800cef": "Unterbrochene Threads nach einem Update, Absturz oder Neustart des Rechners in den ausgewählten Umgebungen automatisch fortsetzen.",
@@ -12690,15 +12695,28 @@
     },
     " completely?"
   ],
-  "c5fdaf5161b4278f": [
-    "This permanently deletes ",
+  "fade60e0c66b7751": "{count, plural, one {{count} Projektordner} other {{count} Projektordner}} in {path}",
+  "75a2697f2e6f7956": "{count, plural, one {{count} Ordner eines Threads ohne Projekt} other {{count} Ordner von Threads ohne Projekt}} in {path}",
+  "a317de31973cf5bd": "Worktrees und ihre nicht committeten Änderungen in {path}",
+  "443152b02fabeaeb": [
+    "Dadurch wird ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    " from this computer, including all local threads, databases, settings, caches, preferences, background services, and the CLI command. Your project repositories on disk are not touched."
+    " dauerhaft von diesem Computer gelöscht, einschließlich aller lokalen Threads, Datenbanken, Einstellungen, Caches, Präferenzen, Hintergrunddienste und des CLI-Befehls."
   ],
+  "d55de3d27c66d27d": [
+    "Außerdem werden Projekte, die du in ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " nur mit einem Namen erstellt hast, die Ordner von Threads ohne Projekt sowie Worktrees mit ihren nicht committeten Änderungen gelöscht. Projektordner, die du von anderen Orten hinzugefügt hast, bleiben unberührt."
+  ],
+  "97edd043d31cf463": "Das kann nicht rückgängig gemacht werden. Committe und pushe vorher die Arbeit, die du behalten möchtest, oder kopiere ihren Ordner an einen anderen Ort.",
   "33b57eb44621e582": "Scanning installed files…",
   "520dc8db6308f930": "Items to be removed:",
   "78e23d9cf7a51701": "Running in development mode: your source checkout will not be deleted.",
@@ -14020,7 +14038,7 @@
   "b08908e6722d1f69": "Einen Thread archivieren",
   "3620df83bbb0ca02": "Über sein Menü in der Seitenleiste.",
   "84efb81776b1ced6": "Erledigte Threads",
-  "28bd13def6edfb48": "Aus „Erledigt“ entfernt.",
+  "70a342ca4c09558d": "Auch erledigte Threads kannst du archivieren.",
   "981275a711677086": [
     "Archiviert ",
     {

@@ -1,4 +1,5 @@
 import { EnvironmentId } from "@t3tools/contracts";
+import { REMOTE_TRANSPORT_NOT_ALLOWED_CODE } from "@t3tools/shared/remoteTransport";
 import { describe, expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -18,6 +19,7 @@ import {
   BearerConnectionTarget,
   ConnectionBlockedError,
   ConnectionTransientError,
+  PrimaryConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
   type PreparedConnection,
@@ -331,7 +333,43 @@ describe("ConnectionDriver", () => {
       }),
     };
 
+    const transportRefused = (connectionId: string) => ({
+      target: new BearerConnectionTarget({ ...environment, connectionId }),
+      profile: Option.none(),
+      failure: new ConnectionBlockedError({
+        reason: "configuration",
+        hop: "server",
+        failureCause: "transport_not_allowed",
+        detail: "The host only accepts private transports.",
+      }),
+    });
+    const lanRefused = transportRefused("lan");
+
     it.effect.each([
+      {
+        name: "allows retries when one route's transport is refused and another is unreachable",
+        primary: lanRefused,
+        alternates: [unreachable],
+        expected: unreachable.failure,
+      },
+      {
+        name: "allows retries when the unreachable route comes before the refused transport",
+        primary: unreachable,
+        alternates: [lanRefused, relay],
+        expected: unreachable.failure,
+      },
+      {
+        name: "keeps the transport refusal when the host refuses every route's transport",
+        primary: lanRefused,
+        alternates: [transportRefused("tunnel")],
+        expected: lanRefused.failure,
+      },
+      {
+        name: "keeps a host's refusal of this device over a refused transport",
+        primary: lanRefused,
+        alternates: [refused],
+        expected: refused.failure,
+      },
       {
         name: "keeps the refusal when relay is the only route",
         primary: relay,
@@ -368,7 +406,11 @@ describe("ConnectionDriver", () => {
           },
           (route) =>
             Effect.succeed<ConnectionDriver.RouteCheck>(
-              route.target === relay.target ? "unchecked" : "silent",
+              route.target === relay.target
+                ? "unchecked"
+                : route.target === lanRefused.target
+                  ? "answered"
+                  : "silent",
             ),
           (route) => Effect.fail(routes.find(({ target }) => target === route.target)!.failure),
         ).pipe(Effect.scoped, Effect.flip);
@@ -429,6 +471,7 @@ describe("ConnectionDriver", () => {
     const makeDriverLayer = (input: {
       readonly socketHeaders?: Readonly<Record<string, string>>;
       readonly fetchResponse: () => Promise<Response>;
+      readonly primary?: PrimaryConnectionTarget;
     }) => {
       const fetchCalls: Array<string> = [];
       const prepared: PreparedConnection = {
@@ -437,8 +480,8 @@ describe("ConnectionDriver", () => {
         httpBaseUrl: "https://host.example.test",
         socketUrl: "wss://host.example.test/ws",
         ...(input.socketHeaders ? { socketHeaders: input.socketHeaders } : {}),
-        httpAuthorization: { _tag: "Bearer", token: "legacy-bearer-token" },
-        target,
+        httpAuthorization: input.primary ? null : { _tag: "Bearer", token: "legacy-bearer-token" },
+        target: input.primary ?? target,
       };
       const layer = ConnectionDriver.layer.pipe(
         Layer.provide(
@@ -555,6 +598,54 @@ describe("ConnectionDriver", () => {
 
         expect(error).toBe(transportFailure);
         expect(fetchCalls).toEqual([]);
+      }),
+    );
+
+    const transportRefusal = () =>
+      Promise.resolve(Response.json({ code: REMOTE_TRANSPORT_NOT_ALLOWED_CODE }, { status: 403 }));
+
+    it.effect("names the host's transport refusal after a direct-header handshake failure", () =>
+      Effect.gen(function* () {
+        const { layer } = makeDriverLayer({
+          socketHeaders: { authorization: "Bearer legacy-bearer-token" },
+          fetchResponse: transportRefusal,
+        });
+        const error = yield* ConnectionDriver.ConnectionDriver.pipe(
+          Effect.flatMap((driver) => driver.connect(entry, () => Effect.void)),
+          Effect.scoped,
+          Effect.provide(layer),
+          Effect.flip,
+        );
+        expect(error).toMatchObject({
+          _tag: "ConnectionBlockedError",
+          failureCause: "transport_not_allowed",
+        });
+      }),
+    );
+
+    it.effect.each([
+      ["refuses the transport", transportRefusal, "transport_not_allowed"],
+      ["is unreachable", () => Promise.reject(new Error("offline")), undefined],
+    ] as const)("asks a page's own server why its socket failed: it %s", ([, respond, cause]) =>
+      Effect.gen(function* () {
+        const primary = new PrimaryConnectionTarget({
+          environmentId,
+          label: "Mac mini",
+          httpBaseUrl: "https://host.example.test",
+          wsBaseUrl: "wss://host.example.test",
+        });
+        const { layer, fetchCalls } = makeDriverLayer({ primary, fetchResponse: respond });
+        const error = yield* ConnectionDriver.ConnectionDriver.pipe(
+          Effect.flatMap((driver) =>
+            driver.connect({ ...entry, target: primary }, () => Effect.void),
+          ),
+          Effect.scoped,
+          Effect.provide(layer),
+          Effect.flip,
+        );
+        expect(fetchCalls).toEqual(["https://host.example.test/.well-known/t3/environment"]);
+        if (cause === undefined) expect(error).toBe(transportFailure);
+        else expect(error).toMatchObject({ _tag: "ConnectionBlockedError", failureCause: cause });
       }),
     );
   });

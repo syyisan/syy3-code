@@ -392,3 +392,16 @@ it("does not repeat an address's credentials when an install fails", async () =>
   expect(address.status).toBe(500);
   expect(await address.text()).toContain("Use a local path");
 });
+
+it("passes a frame's body on up to the limit and answers 413 past it", async () => {
+  const host = await fixture();
+  const url = await host.entryUrl("tool");
+  const post = (bytes: number) =>
+    host.request(`${url}echo`, { method: "POST", body: new Uint8Array(bytes).fill(120) });
+  const largest = await post(M3PluginRoute.FRAME_MAX_BODY_BYTES);
+  expect(largest.status).toBe(200);
+  expect(((await largest.json()) as { body: string }).body).toHaveLength(
+    M3PluginRoute.FRAME_MAX_BODY_BYTES,
+  );
+  expect((await post(M3PluginRoute.FRAME_MAX_BODY_BYTES + 1)).status).toBe(413);
+});

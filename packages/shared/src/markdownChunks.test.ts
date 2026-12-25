@@ -15,7 +15,13 @@ import {
   splitMarkdown,
   withMarkdownDefinitions,
 } from "./markdownChunks.ts";
+import { parseMarkdownWithMath } from "./markdownMath.ts";
 import { taskListMarkerOffset } from "./markdownTaskEdits.ts";
+
+vi.mock("./markdownMath.ts", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./markdownMath.ts")>();
+  return { ...original, parseMarkdownWithMath: vi.fn(original.parseMarkdownWithMath) };
+});
 
 const splitLargeMarkdown = (text: string, targetChars?: number) =>
   splitMarkdown(text, targetChars).chunks;
@@ -24,6 +30,34 @@ const starts = (text: string) =>
   splitLargeMarkdown(text, 1).map((chunk) => chunk.text.split("\n")[0]);
 
 describe("splitMarkdown", () => {
+  it.each([
+    { list: "separate items", opener: "- a\n" },
+    { list: "one item", opener: "" },
+  ])("parses a list full of footnote definitions a few times at most ($list)", ({ opener }) => {
+    const count = 60;
+    const text = `- top\n${Array.from(
+      { length: count },
+      (_, index) => `${opener}  - b\n\n    [^k${index}]: y\n   # h\n`,
+    ).join("")}\n${Array.from({ length: count }, (_, index) => `[^k${index}]`).join(" ")}`;
+    vi.mocked(parseMarkdownWithMath).mockClear();
+    const { footnotes } = splitMarkdown(text, 1, { math: true });
+    const parsedChars = vi
+      .mocked(parseMarkdownWithMath)
+      .mock.calls.reduce((sum, [source]) => sum + source.length, 0);
+
+    expect(footnotes?.definitions.match(/\[\^k\d+\]: y/g)).toHaveLength(count);
+    expect(parsedChars).toBeLessThan(text.length * 5);
+  });
+
+  it("ends a listed footnote where its container ends when the lines after it were read too", () => {
+    const text = `- top\n${["one", "two", "three"]
+      .map((label) => `  - b\n\n    [^${label}]: y\n    more\n   # h ${label}\n`)
+      .join("")}\nSee[^one] [^two] [^three]`;
+    const { footnotes } = splitMarkdown(text, 1, { math: true });
+    expect(footnotes?.definitions.match(/^ *\[\^\w+\]: y\n +more$/gm)).toHaveLength(3);
+    expect(footnotes?.definitions).not.toContain("# h");
+  });
+
   it("cuts only where a new top-level block starts, and keeps every byte", () => {
     const text = [
       "# Title",

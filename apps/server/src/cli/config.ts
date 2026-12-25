@@ -25,7 +25,8 @@ import {
   readLastPort,
   readPersistedServerRuntimeState,
 } from "../serverRuntimeState.ts";
-import { isServerOwnershipHeld } from "../serverOwnership.ts";
+import { isServerOwnershipHeld, serverAlreadyRunning } from "../serverOwnership.ts";
+import { refuseUpstreamHome } from "../upstreamHome.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 import { APP_NAME } from "@t3tools/shared/appIdentity";
 
@@ -294,6 +295,8 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     readonly rejectRunningServer?: boolean;
     /** For a command that only reads, or decides later whether to write. */
     readonly leaveDirectories?: boolean;
+    /** For a command that only looks at or removes what this app installed. */
+    readonly allowUpstreamHome?: boolean;
     readonly selectAutomaticPort?: (
       preferred: number,
       host: string | undefined,
@@ -362,6 +365,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   const derivedPaths = yield* ServerConfig.deriveServerPaths(baseDir, devUrl, {
     baseDirIsExplicit: Option.isSome(explicitBaseDir),
   });
+  if (!options?.allowUpstreamHome) yield* refuseUpstreamHome(baseDir, derivedPaths.stateDir);
   // An interactive CLI must not start over a discovered server. Lifetime locking
   // and supervisor handoff are separate; this preflight cannot arbitrate two starts.
   if (options?.rejectRunningServer && mode === "web") {
@@ -376,6 +380,8 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
       (runtime.value.ownerId === undefined ||
         isServerOwnershipHeld(derivedPaths.serverRuntimeStatePath))
     ) {
+      const running = serverAlreadyRunning(derivedPaths.stateDir);
+      if (running.upstream) return yield* running;
       // Bare `t3 pair` prefers a linked worktree's `.t3`, so always name this home.
       const { command: pairCommand } = yield* resolveHostCliCommand("pair", [
         "--base-dir",
@@ -554,7 +560,11 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
 export const resolveCliAuthConfig = (
   flags: CliAuthLocationFlags,
   cliLogLevel: Option.Option<LogLevel.LogLevel>,
-  options?: { readonly quietLogs?: boolean; readonly leaveDirectories?: boolean },
+  options?: {
+    readonly quietLogs?: boolean;
+    readonly leaveDirectories?: boolean;
+    readonly allowUpstreamHome?: boolean;
+  },
 ) => {
   const resolved = resolveServerConfig(
     {
@@ -577,7 +587,10 @@ export const resolveCliAuthConfig = (
       tlsCaPath: Option.none(),
     },
     cliLogLevel,
-    { leaveDirectories: options?.leaveDirectories === true },
+    {
+      leaveDirectories: options?.leaveDirectories === true,
+      allowUpstreamHome: options?.allowUpstreamHome === true,
+    },
   );
   // Logs go to stdout, where --json and --token-only print, and resolving can
   // log, for example when it sweeps abandoned attachment uploads.

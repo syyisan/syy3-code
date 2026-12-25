@@ -30,8 +30,11 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import {
   agentMessageId,
+  type AgentResult,
+  type AgentTurn,
   isProjectPath,
   launchOnContinue,
+  threadGone,
   WorkflowAgentError,
   WorkflowAgents,
 } from "./WorkflowAgents.ts";
@@ -141,6 +144,114 @@ const make = Effect.gen(function* () {
     return found.value.id;
   });
 
+  const readResult = Effect.fn("WorkflowAgentThreads.readResult")(function* (
+    turn: AgentTurn,
+    options?: { readonly quiet?: Duration.Duration | undefined },
+  ): Effect.fn.Return<AgentResult, WorkflowAgentError> {
+    const threadId = ThreadId.make(turn.threadId);
+    const shell = yield* threads
+      .getThreadShell(threadId)
+      .pipe(Effect.mapError(failed("Could not read the thread")));
+    if (shell === null || shell.deletedAt !== null) {
+      return threadGone(`Thread ${turn.threadId} no longer exists.`);
+    }
+    // The newest turn already seen to end without the result, so quiet is not restarted by it.
+    let quietSince = -1;
+    while (true) {
+      const waited = yield* threads
+        .waitForThread({
+          projectId: shell.projectId,
+          threadId,
+          runId: turn.turnId as RunId,
+          timeoutMs: Duration.toMillis(WAIT_SLICE),
+        })
+        .pipe(Effect.mapError(failed("Could not wait for the turn")));
+      let run = waited.run;
+      if (waited.timedOut || run === null) continue;
+      // The agent may have ended its turn to wait for something that will wake it.
+      const quiet = options?.quiet;
+      const owes = (candidate: NonNullable<typeof waited.run>) =>
+        candidate.status === "completed" &&
+        candidate.outputSchema !== undefined &&
+        candidate.output === undefined;
+      while (owes(run)) {
+        if (quiet === undefined) break;
+        const owed: ThreadManagement.ThreadManagementWaitResult = yield* threads
+          .waitForThread({
+            projectId: shell.projectId,
+            threadId,
+            runId: run.id,
+            untilOutput: true,
+            timeoutMs: Duration.toMillis(quiet),
+          })
+          .pipe(Effect.mapError(failed("Could not wait for the turn's result")));
+        if (owed.run === null) break;
+        run = owed.run;
+        if (!owed.timedOut) continue;
+        // Quiet is counted from the thread's last turn, so one under way is waited out first.
+        const latest = yield* threads
+          .waitForThread({
+            projectId: shell.projectId,
+            threadId,
+            timeoutMs: Duration.toMillis(WAIT_SLICE),
+          })
+          .pipe(Effect.mapError(failed("Could not wait for the thread")));
+        if (latest.run === null || latest.run.id === run.id) break;
+        if (!latest.timedOut && latest.run.ordinal <= quietSince) break;
+        quietSince = latest.timedOut ? quietSince : latest.run.ordinal;
+      }
+      yield* noteLinked(threadId, turn.startedAt);
+      if (run.status !== "completed") {
+        // Interrupted or cancelled is someone stopping it; the rest is the turn dying.
+        const ending = run.status === "failed" ? ("failed" as const) : ("stopped" as const);
+        const records = yield* threads
+          .getThreadRecords(threadId, ["turnItems"], {
+            turnItemRunId: run.id,
+            turnItemTypes: ["error"],
+          })
+          .pipe(Effect.mapError(failed("Could not read the turn's failure")), Effect.result);
+        if (Result.isFailure(records)) {
+          // A stopped turn only needs the detail for display. A failed turn needs it to decide
+          // whether to start another turn.
+          if (ending === "stopped") return { ending, detail: run.status, reply: "" };
+          return { ending: "unreadable" as const, detail: records.failure.reason, reply: "" };
+        }
+        const items = records.success.turnItems;
+        const error = items.findLast((item) => item.type === "error")?.failure.message;
+        const limited = latestRootProviderFailure(run, items)?.class === "usage_limit";
+        return {
+          ending,
+          detail: error ? `${run.status}: ${error}` : run.status,
+          reply: "",
+          ...(limited ? { usageLimited: true } : {}),
+        };
+      }
+      const records = yield* threads
+        .getThreadRecords(threadId, ["messages", "turnItems", "providerTurns"])
+        .pipe(Effect.mapError(failed("Could not read the turn's reply")));
+      return {
+        ending: "completed" as const,
+        detail: "",
+        reply: subagentResultForRun(records, run).text,
+        ...(run.output === undefined ? {} : { output: run.output.value }),
+      };
+    }
+  });
+  const resultHere: typeof readResult = (turn, options) =>
+    readResult(turn, options).pipe(
+      // Any read can be the one that finds the thread deleted.
+      Effect.catch((error) =>
+        threads.getThreadShell(ThreadId.make(turn.threadId)).pipe(
+          Effect.mapError(() => error),
+          Effect.flatMap((shell) =>
+            shell === null || shell.deletedAt !== null
+              ? Effect.succeed(threadGone(`Thread ${turn.threadId} no longer exists.`))
+              : Effect.fail(error),
+          ),
+        ),
+      ),
+    );
+
   return WorkflowAgents.of({
     start: Effect.fn("WorkflowAgentThreads.start")(function* (input) {
       const id = agentMessageId(input.key);
@@ -236,97 +347,9 @@ const make = Effect.gen(function* () {
     }),
     result: Effect.fn("WorkflowAgentThreads.result")(function* (turn, options) {
       const environment = elsewhere(turn.environment);
-      if (environment !== undefined) return yield* linked.result(turn, environment, options);
-      const threadId = ThreadId.make(turn.threadId);
-      const shell = yield* threads
-        .getThreadShell(threadId)
-        .pipe(Effect.mapError(failed("Could not read the thread")));
-      if (shell === null) {
-        return yield* new WorkflowAgentError({
-          reason: `Thread ${turn.threadId} no longer exists.`,
-        });
-      }
-      // The newest turn already seen to end without the result, so quiet is not restarted by it.
-      let quietSince = -1;
-      while (true) {
-        const waited = yield* threads
-          .waitForThread({
-            projectId: shell.projectId,
-            threadId,
-            runId: turn.turnId as RunId,
-            timeoutMs: Duration.toMillis(WAIT_SLICE),
-          })
-          .pipe(Effect.mapError(failed("Could not wait for the turn")));
-        let run = waited.run;
-        if (waited.timedOut || run === null) continue;
-        // The agent may have ended its turn to wait for something that will wake it.
-        const quiet = options?.quiet;
-        const owes = (candidate: NonNullable<typeof waited.run>) =>
-          candidate.status === "completed" &&
-          candidate.outputSchema !== undefined &&
-          candidate.output === undefined;
-        while (owes(run)) {
-          if (quiet === undefined) break;
-          const owed: ThreadManagement.ThreadManagementWaitResult = yield* threads
-            .waitForThread({
-              projectId: shell.projectId,
-              threadId,
-              runId: run.id,
-              untilOutput: true,
-              timeoutMs: Duration.toMillis(quiet),
-            })
-            .pipe(Effect.mapError(failed("Could not wait for the turn's result")));
-          if (owed.run === null) break;
-          run = owed.run;
-          if (!owed.timedOut) continue;
-          // Quiet is counted from the thread's last turn, so one under way is waited out first.
-          const latest = yield* threads
-            .waitForThread({
-              projectId: shell.projectId,
-              threadId,
-              timeoutMs: Duration.toMillis(WAIT_SLICE),
-            })
-            .pipe(Effect.mapError(failed("Could not wait for the thread")));
-          if (latest.run === null || latest.run.id === run.id) break;
-          if (!latest.timedOut && latest.run.ordinal <= quietSince) break;
-          quietSince = latest.timedOut ? quietSince : latest.run.ordinal;
-        }
-        yield* noteLinked(threadId, turn.startedAt);
-        if (run.status !== "completed") {
-          // Interrupted or cancelled is someone stopping it; the rest is the turn dying.
-          const ending = run.status === "failed" ? ("failed" as const) : ("stopped" as const);
-          const records = yield* threads
-            .getThreadRecords(threadId, ["turnItems"], {
-              turnItemRunId: run.id,
-              turnItemTypes: ["error"],
-            })
-            .pipe(Effect.mapError(failed("Could not read the turn's failure")), Effect.result);
-          if (Result.isFailure(records)) {
-            // A stopped turn only needs the detail for display. A failed turn needs it to decide
-            // whether to start another turn.
-            if (ending === "stopped") return { ending, detail: run.status, reply: "" };
-            return { ending: "unreadable" as const, detail: records.failure.reason, reply: "" };
-          }
-          const items = records.success.turnItems;
-          const error = items.findLast((item) => item.type === "error")?.failure.message;
-          const limited = latestRootProviderFailure(run, items)?.class === "usage_limit";
-          return {
-            ending,
-            detail: error ? `${run.status}: ${error}` : run.status,
-            reply: "",
-            ...(limited ? { usageLimited: true } : {}),
-          };
-        }
-        const records = yield* threads
-          .getThreadRecords(threadId, ["messages", "turnItems", "providerTurns"])
-          .pipe(Effect.mapError(failed("Could not read the turn's reply")));
-        return {
-          ending: "completed" as const,
-          detail: "",
-          reply: subagentResultForRun(records, run).text,
-          ...(run.output === undefined ? {} : { output: run.output.value }),
-        };
-      }
+      return yield* environment === undefined
+        ? resultHere(turn, options)
+        : linked.result(turn, environment, options);
     }),
     interrupt: Effect.fn("WorkflowAgentThreads.interrupt")(function* (target, options) {
       const environment = elsewhere(target.environment);

@@ -1260,6 +1260,7 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   tools: ThreadTools,
   threadId: ThreadId,
   message: string,
+  hasOutputSchema: boolean,
 ) {
   const { requestIds } = yield* tools.call(
     "t3_pending_request",
@@ -1268,6 +1269,11 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   );
   const [requestId, ...others] = requestIds;
   if (requestId === undefined) return null;
+  if (hasOutputSchema) {
+    return yield* new ThreadUsageError({
+      detail: `Thread ${threadId} is waiting on a question, and an answer cannot carry --output-schema. Send the answer without it.`,
+    });
+  }
   if (others.length > 0) {
     return yield* new ThreadUsageError({
       detail: `Thread ${threadId} is waiting on ${requestIds.length} questions. Answer them in syy3code.`,
@@ -1318,7 +1324,12 @@ const threadSendCommand = Command.make("send", {
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
-          const requestId = yield* answerPendingQuestion(tools, threadId, message);
+          const requestId = yield* answerPendingQuestion(
+            tools,
+            threadId,
+            message,
+            Option.isSome(flags.outputSchema),
+          );
           if (requestId !== null) {
             if (flags.wait) {
               const { thread } = yield* tools.call(
