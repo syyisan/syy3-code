@@ -650,6 +650,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly archive?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
     readonly spawnBeforeOpen?: boolean;
     readonly programReplaced?: Effect.Effect<boolean>;
+    readonly retireProcess?: Effect.Effect<void>;
     readonly releaseOnNetworkChange?: Effect.Effect<boolean>;
     readonly scopeCloseReached?: Deferred.Deferred<void>;
     readonly scopeCloseGate?: Deferred.Deferred<void>;
@@ -770,6 +771,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
           ...(options.programReplaced === undefined
             ? {}
             : { programReplaced: options.programReplaced }),
+          ...(options.retireProcess === undefined ? {} : { retireProcess: options.retireProcess }),
           ...(options.releaseOnNetworkChange === undefined
             ? {}
             : { releaseOnNetworkChange: options.releaseOnNetworkChange }),
@@ -913,6 +915,7 @@ function layerTest(input: {
   readonly beforeUnload?: Effect.Effect<void>;
   readonly unloads?: Queue.Queue<string>;
   readonly archive?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
+  readonly retireProcess?: Effect.Effect<void>;
   readonly spawnBeforeOpen?: boolean;
   readonly programReplaced?: Effect.Effect<boolean>;
   /** The adapter the registry has now. A new object stands for a rebuild, null for none. */
@@ -987,6 +990,7 @@ function layerTest(input: {
       ...(input.beforeUnload === undefined ? {} : { beforeUnload: input.beforeUnload }),
       ...(input.unloads === undefined ? {} : { unloads: input.unloads }),
       ...(input.archive === undefined ? {} : { archive: input.archive }),
+      ...(input.retireProcess === undefined ? {} : { retireProcess: input.retireProcess }),
       ...(input.spawnBeforeOpen === undefined ? {} : { spawnBeforeOpen: input.spawnBeforeOpen }),
       ...(input.programReplaced === undefined ? {} : { programReplaced: input.programReplaced }),
       ...(input.releaseOnNetworkChange === undefined
@@ -2831,6 +2835,50 @@ it.effect("ProviderSessionManagerV2 still idles out a session releaseUnlessBusy 
       yield* TestClock.adjust("2 seconds");
       assert.isFalse(yield* manager.isLive(providerSessionId));
     }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1_000 })));
+  }),
+);
+
+it.effect("ProviderSessionManagerV2 retires the process before a forced release closes it", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const steps = yield* Queue.unbounded<string>();
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-retire");
+      const providerSessionId = idAllocator.derive.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const release = Effect.fnUntraced(function* (retireProcess?: boolean) {
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        return yield* manager.releaseUnlessBusy({
+          providerSessionId,
+          ownProviderThreadIds: [],
+          throughRunOrdinal: 1,
+          ...(retireProcess === undefined ? {} : { retireProcess }),
+          reason: "manual_shutdown",
+        });
+      });
+
+      assert.isTrue(yield* release());
+      assert.deepEqual(yield* Queue.takeAll(steps), ["close"]);
+      assert.isTrue(yield* release(true));
+      assert.deepEqual(yield* Queue.takeAll(steps), ["retire", "close"]);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          unloads: steps,
+          retireProcess: Queue.offer(steps, "retire").pipe(Effect.asVoid),
+        }),
+      ),
+    );
   }),
 );
 

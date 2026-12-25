@@ -3124,8 +3124,8 @@ it.effect.each([
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
           isLive: () => Effect.succeed(true),
           otherWorkingThreads: () => Effect.succeed(others.map((id) => ThreadId.make(id))),
-          releaseUnlessBusy: () =>
-            Effect.sync(() => teardowns.push("release")).pipe(
+          releaseUnlessBusy: ({ retireProcess }) =>
+            Effect.sync(() => teardowns.push(retireProcess ? "release" : "keep process")).pipe(
               Effect.andThen(
                 "releaseHangs" in row ? Effect.never : Effect.succeed(!("siblingBusy" in row)),
               ),
