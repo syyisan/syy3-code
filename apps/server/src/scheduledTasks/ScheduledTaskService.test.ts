@@ -2083,7 +2083,7 @@ it.effect("a run whose thread is deleted stops being in progress, now or after a
         title: "Check progress",
         prompt: "Check progress",
         enabled: true,
-        schedule: { type: "once", runAt: DateTime.makeUnsafe("2026-11-02T07:00:00.000Z") },
+        schedule: { type: "once", runAt: "2026-11-02T07:00:00.000Z" },
         projectId,
         threadId,
         workspaceStrategy: { type: "root" },
