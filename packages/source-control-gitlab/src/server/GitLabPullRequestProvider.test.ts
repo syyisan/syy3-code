@@ -782,6 +782,7 @@ describe("optional activity reads", () => {
     Effect.gen(function* () {
       let commits = [commit];
       let truncated = false;
+      let discussionsFail = false;
       const approvals = ["Julius", "Sasha", "Julius"].map((login, index) => ({
         ...comment,
         id: String(index),
@@ -797,6 +798,10 @@ describe("optional activity reads", () => {
             ...reads,
             listNotes: () => Effect.succeed({ comments: approvals, truncated }),
             listCommits: () => Effect.succeed(commits),
+            listDiscussions: () =>
+              discussionsFail
+                ? Effect.fail(new GitLabCli.GitLabCliCommandError(context))
+                : reads.listDiscussions(),
           }),
         ),
       );
@@ -806,6 +811,13 @@ describe("optional activity reads", () => {
         { id: "1", reviewState: "APPROVED", approvalConfirmed: false },
         { id: "2", reviewState: "APPROVED", approvalConfirmed: true },
       ]);
+      // The approval count is shown for a partial activity only from this list.
+      discussionsFail = true;
+      const withoutDiscussions = yield* provider.getChangeRequestActivity(reference);
+      expect(withoutDiscussions.commentsTruncated).toBe(true);
+      expect(withoutDiscussions.currentApprovers?.map((actor) => actor.login)).toEqual(["Julius"]);
+      expect(withoutDiscussions.comments[2]?.approvalConfirmed).toBe(true);
+      discussionsFail = false;
       truncated = true;
       const partial = yield* provider.getChangeRequestActivity(reference);
       expect(partial.currentApprovers?.map((actor) => actor.login)).toEqual(["Julius"]);
