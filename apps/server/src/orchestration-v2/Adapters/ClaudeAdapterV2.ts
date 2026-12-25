@@ -1089,6 +1089,15 @@ const isClaudeConversationNotFound = (cause: Cause.Cause<ClaudeAgentSdkQueryRunn
     Predicate.isTagged(error.cause, "ClaudeConversationNotFoundError")
   );
 };
+class ClaudeMcpInitializeUnsupportedError extends Schema.TaggedError<ClaudeMcpInitializeUnsupportedError>()(
+  "ClaudeMcpInitializeUnsupportedError",
+  {},
+) {
+  override get message(): string {
+    return "Claude Code did not accept MCP servers in its initialize request.";
+  }
+}
+const isClaudeMcpInitializeUnsupportedError = Schema.is(ClaudeMcpInitializeUnsupportedError);
 const isClaudeMcpRegistrationTimeoutError = Schema.is(ClaudeMcpRegistrationTimeoutError);
 const isProviderAdapterRuntimeRequestResponseError = Schema.is(
   ProviderAdapter.ProviderAdapterRuntimeRequestResponseError,
@@ -1874,7 +1883,11 @@ export const layerQueryRunner: Layer.Layer<
         !Object.hasOwn(options.extraArgs ?? {}, "sdk-url") &&
         !options.executableArgs?.some((arg) => arg.startsWith("--sdk-url"))
           ? Object.entries(mcpServers ?? {}).filter(
-              ([name]) => name !== CLAUDE_T3_MCP_SERVER && input.retryMcpInBackground?.(name),
+              ([name, server]) =>
+                name !== CLAUDE_T3_MCP_SERVER &&
+                // Claude expands ${VAR} in what initialize delivers, but not in setMcpServers.
+                !encodeClaudeJson(server).includes("${") &&
+                input.retryMcpInBackground?.(name),
             )
           : [];
       const unit = launch?.unit;
@@ -2046,14 +2059,22 @@ export const layerQueryRunner: Layer.Layer<
                       orElse: timedOut("initialize"),
                     }),
                   );
+                  // A wrapper or downgrade can replace the CLI without changing its path.
+                  if (background.length > 0 && initialized?.mcp_servers_applied !== true) {
+                    input.forgetMcpTimeouts?.();
+                    // The SDK ends the session of a CLI too old to answer.
+                    if (initialized?.mcp_servers_applied === undefined) {
+                      return yield* queryRunnerError(
+                        new ClaudeMcpInitializeUnsupportedError(),
+                        "initialize",
+                      );
+                    }
+                  }
                   const onStartupPhase = input.onStartupPhase ?? (() => Effect.void);
                   yield* onStartupPhase("mcp");
                   const foreground = { ...mcpServers };
                   if (initialized?.mcp_servers_applied) {
                     for (const [name] of background) delete foreground[name];
-                  } else if (background.length) {
-                    // A wrapper or downgrade can replace the CLI without changing its path.
-                    input.forgetMcpTimeouts?.();
                   }
                   // Errors and mcp_status can echo headers; log only server names.
                   const failed = yield* Effect.tryPromise({
@@ -2480,6 +2501,16 @@ export const layerQueryRunner: Layer.Layer<
           const sessionId = yield* random.uuidV4();
           return yield* openQuery({ ...retry, options: { ...options, sessionId } });
         });
+        const { retryMcpInBackground: _retry, ...withoutBackground } = input;
+        const foregroundIfUnsupported = <A, R>(
+          opening: Effect.Effect<A, ClaudeAgentSdkQueryRunnerError, R>,
+        ) =>
+          opening.pipe(
+            Effect.catchIf(
+              (error) => isClaudeMcpInitializeUnsupportedError(error.cause),
+              () => reopen(withoutBackground),
+            ),
+          );
         const servers = input.options.mcpServers ?? {};
         const userServers = Object.keys(servers).filter((name) => name !== CLAUDE_T3_MCP_SERVER);
         // Claude answers no request while it retries one server's connect, so which server
@@ -2499,10 +2530,12 @@ export const layerQueryRunner: Layer.Layer<
           })),
         );
         return yield* openQuery(input).pipe(
+          foregroundIfUnsupported,
           Effect.catchIf(
             (error) => isClaudeMcpRegistrationTimeoutError(error.cause),
             () =>
               reopen(input).pipe(
+                foregroundIfUnsupported,
                 Effect.catchIf(
                   (error) =>
                     userServers.length > 0 &&
