@@ -333,7 +333,43 @@ describe("ConnectionDriver", () => {
       }),
     };
 
+    const transportRefused = (connectionId: string) => ({
+      target: new BearerConnectionTarget({ ...environment, connectionId }),
+      profile: Option.none(),
+      failure: new ConnectionBlockedError({
+        reason: "configuration",
+        hop: "server",
+        failureCause: "transport_not_allowed",
+        detail: "The host only accepts private transports.",
+      }),
+    });
+    const lanRefused = transportRefused("lan");
+
     it.effect.each([
+      {
+        name: "allows retries when one route's transport is refused and another is unreachable",
+        primary: lanRefused,
+        alternates: [unreachable],
+        expected: unreachable.failure,
+      },
+      {
+        name: "allows retries when the unreachable route comes before the refused transport",
+        primary: unreachable,
+        alternates: [lanRefused, relay],
+        expected: unreachable.failure,
+      },
+      {
+        name: "keeps the transport refusal when the host refuses every route's transport",
+        primary: lanRefused,
+        alternates: [transportRefused("tunnel")],
+        expected: lanRefused.failure,
+      },
+      {
+        name: "keeps a host's refusal of this device over a refused transport",
+        primary: lanRefused,
+        alternates: [refused],
+        expected: refused.failure,
+      },
       {
         name: "keeps the refusal when relay is the only route",
         primary: relay,
@@ -370,7 +406,11 @@ describe("ConnectionDriver", () => {
           },
           (route) =>
             Effect.succeed<ConnectionDriver.RouteCheck>(
-              route.target === relay.target ? "unchecked" : "silent",
+              route.target === relay.target
+                ? "unchecked"
+                : route.target === lanRefused.target
+                  ? "answered"
+                  : "silent",
             ),
           (route) => Effect.fail(routes.find(({ target }) => target === route.target)!.failure),
         ).pipe(Effect.scoped, Effect.flip);

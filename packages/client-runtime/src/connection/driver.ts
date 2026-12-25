@@ -104,6 +104,7 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
   let firstTransient: ConnectionAttemptError | undefined;
   let blocked: ConnectionAttemptError | undefined;
   let relayRefused: ConnectionAttemptError | undefined;
+  let transportRefused: ConnectionAttemptError | undefined;
   const refusedRouteIds: Array<string> = [];
   // Each route gets its own scope so a half-open session closes before the next try.
   const attempt = Effect.fnUntraced(function* (route: ConnectionRoute) {
@@ -118,6 +119,9 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
         transient ??= result.failure;
         firstTransient ??= result.failure;
       }
+      // It speaks for this route only: another one may be a transport the host accepts.
+      else if (result.failure.failureCause === "transport_not_allowed")
+        transportRefused ??= result.failure;
       // A Remote Connect refusal cannot explain why a direct route failed.
       else if (result.failure.hop === "relay" || result.failure.hop === "tunnel")
         relayRefused ??= result.failure;
@@ -209,6 +213,7 @@ export const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")
     transient ??
     blocked ??
     firstTransient ??
+    transportRefused ??
     relayRefused ??
     new ConnectionTransientError({
       reason: "endpoint-unavailable",
