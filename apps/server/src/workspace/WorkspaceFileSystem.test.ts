@@ -1982,6 +1982,30 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         }),
     );
 
+    it.effect("on Windows, makes no file under a device name but still edits one", () =>
+      Effect.gen(function* () {
+        const service = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const cwd = yield* makeTempDir;
+        const existing = "sub/AUX.c";
+        yield* writeTextFile(cwd, existing, "one\n");
+        const onWindows = Effect.provideService(HostProcess.Platform, "win32" as const);
+        const save = (relativePath: string) =>
+          service.writeFile({ cwd, relativePath, contents: "two\n" });
+
+        for (const relativePath of ["nul.txt", "PRN/notes.md", "sub/com1.log"]) {
+          const error = yield* Effect.flip(save(relativePath).pipe(onWindows));
+          expect(error._tag).toBe("WorkspaceReservedNameError");
+        }
+        yield* save(existing).pipe(onWindows);
+
+        expect(yield* Effect.promise(() => NodeFSP.readdir(cwd))).toEqual(["sub"]);
+        const read = yield* service.readFile({ cwd, relativePath: existing }).pipe(onWindows);
+        expect(read.contents).toBe("two\n");
+        yield* save("nul.txt").pipe(Effect.provideService(HostProcess.Platform, "linux"));
+        expect(yield* Effect.promise(() => NodeFSP.readdir(cwd))).toEqual(["nul.txt", "sub"]);
+      }),
+    );
+
     it.effect("refuses writes into git's own folders", () =>
       Effect.gen(function* () {
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;

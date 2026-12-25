@@ -71,10 +71,16 @@ import {
   indexHasFlaggedEntries,
 } from "./gitIndexStat.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
+import { WINDOWS_DEVICE_PATTERNS, windowsDeviceName } from "../windowsReservedNames.ts";
 import { releaseIndexLock } from "./gitIndexLock.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 import type { PreparedCheckout } from "./worktreeCheckoutCache.ts";
+
+const deviceFilePatterns = (device: string) => [device, `${device}.*`, `${device} .*`];
+/** Whether `deviceFilePatterns` cover the name: what clean is not told to keep must be refused. */
+const matchesDeviceFilePattern = (name: string) =>
+  windowsDeviceName(name) !== null && /^[^ .]+(?: ?\..*)?$/.test(name);
 
 const INDEX_COPY_PREFIX = "t3code-rewind-index-";
 const STOPPED_INDEX_COPY = new RegExp(`^${INDEX_COPY_PREFIX}[A-Za-z0-9]{6}$`);
@@ -1420,13 +1426,26 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   // core.longpaths is disabled in the user's Git configuration.
   const longPaths = hostPlatform === "win32" ? ["-c", "core.longpaths=true"] : [];
   // `> NUL` in a POSIX shell creates a real file on Windows that Git can neither open nor remove,
-  // which fails all of `git add` and `git clean`. Git matches a pathspec against every path, so
-  // only folders where staging has failed on such a file pay for one.
-  const nulFileFolders = new Set<string>();
+  // and so do other device names such as `aux.c`. One fails all of `git add` and `git clean`. Git
+  // matches a pathspec against every path, so only folders where staging has failed on such a file
+  // pay for one, and only for the names it failed on.
+  const deviceNamesByFolder = new Map<string, ReadonlySet<string>>();
   // Keep the wildcard: add fails on an ignored path that a literal pathspec names, even to exclude it.
-  const excludeNulFiles = ":(exclude,icase,glob)**/nul";
+  const excludeDeviceFiles = (cwd: string) =>
+    [...(deviceNamesByFolder.get(cwd) ?? [])].flatMap((device) =>
+      deviceFilePatterns(device).flatMap((name) => [
+        `:(exclude,icase,glob)**/${name}`,
+        `:(exclude,icase,glob)**/${name}/**`,
+      ]),
+    );
   // As an ignore rule, clean also passes over the file inside a folder it would otherwise remove.
-  const keepDeviceFiles = hostPlatform === "win32" ? ["-e", "[nN][uU][lL]"] : [];
+  const keepDeviceFiles =
+    hostPlatform === "win32"
+      ? WINDOWS_DEVICE_PATTERNS.flatMap(deviceFilePatterns).flatMap((name) => [
+          "-e",
+          name.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`),
+        ])
+      : [];
 
   // Newest first: the commit each HEAD move landed on, when, and Git's reason for it.
   const readHeadMoves = (cwd: string) =>
@@ -2774,32 +2793,44 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               "--",
               ".",
               ...exclusionPathspecs,
-              ...(nulFileFolders.has(input.cwd) ? [excludeNulFiles] : []),
+              ...excludeDeviceFiles(input.cwd),
               ...exclusions,
             ],
             {
               env: commitEnv,
               ...(preparing ? { timeoutMs: CHECKPOINT_PREPARATION_TIMEOUT_MS } : {}),
               classifyFailure: (stderr) => {
-                if (hostPlatform === "win32" && /["'/]nul["']/i.test(stderr))
-                  nulFileFolders.add(input.cwd);
+                if (hostPlatform !== "win32") return null;
+                const known = deviceNamesByFolder.get(input.cwd);
+                const devices = stderr
+                  .split(/["'/\n]/)
+                  .flatMap((name) => windowsDeviceName(name) ?? [])
+                  .filter((device) => !known?.has(device));
+                if (devices.length > 0) {
+                  deviceNamesByFolder.set(input.cwd, new Set([...(known ?? []), ...devices]));
+                }
                 return null;
               },
             },
           );
-        const stageFiles = (exclusions: ReadonlyArray<string>, ignoreErrors = false) =>
+        // Git stops at the first file it cannot open, so each try can find one more device name.
+        const addFilesWithoutDevices = (
+          exclusions: ReadonlyArray<string>,
+          ignoreErrors: boolean,
+        ): ReturnType<typeof addFiles> =>
           Effect.suspend(() => {
-            const excluded = nulFileFolders.has(input.cwd);
+            const known = deviceNamesByFolder.get(input.cwd);
             return addFiles(exclusions, ignoreErrors).pipe(
               Effect.catchIf(
                 (error) =>
                   error._tag === "VcsProcessExitError" &&
-                  !excluded &&
-                  nulFileFolders.has(input.cwd),
-                () => addFiles(exclusions, ignoreErrors),
+                  deviceNamesByFolder.get(input.cwd) !== known,
+                () => addFilesWithoutDevices(exclusions, ignoreErrors),
               ),
             );
-          }).pipe(
+          });
+        const stageFiles = (exclusions: ReadonlyArray<string>, ignoreErrors = false) =>
+          addFilesWithoutDevices(exclusions, ignoreErrors).pipe(
             Effect.tapErrorTag("VcsProcessTimeoutError", () =>
               Effect.sync(() => {
                 input.onStagingTimeout?.(
@@ -3677,7 +3708,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           // Clean skips nested repositories, and Git for Windows takes no device name in an index.
           (quoted) =>
             !/\/"?$/.test(quoted) &&
-            !(hostPlatform === "win32" && /(?:^"?|\/)nul"?$/i.test(quoted)),
+            !(
+              hostPlatform === "win32" &&
+              quoted.replace(/^"|"$/g, "").split("/").some(matchesDeviceFilePattern)
+            ),
         );
         if (untracked.length === 0) return env;
         const recoverable = yield* recoverablePaths;

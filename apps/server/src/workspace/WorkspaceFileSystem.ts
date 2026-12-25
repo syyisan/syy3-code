@@ -33,6 +33,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import { isNoSpaceCause, isNoSpaceError } from "../assets/AttachmentUpload.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
+import { windowsDeviceName } from "../windowsReservedNames.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
@@ -163,6 +164,20 @@ export class WorkspaceFileChangedError extends Schema.TaggedError<WorkspaceFileC
   }
 }
 
+export class WorkspaceReservedNameError extends Schema.TaggedError<WorkspaceReservedNameError>()(
+  "WorkspaceReservedNameError",
+  {
+    workspaceRoot: Schema.String,
+    relativePath: Schema.String,
+    resolvedPath: Schema.String,
+    reservedName: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Cannot create '${this.relativePath}': Windows reserves the name '${this.reservedName}' for a device. Choose another name.`;
+  }
+}
+
 export const WorkspaceFileSystemError = Schema.Union([
   WorkspaceFileSystemOperationError,
   WorkspaceFilePathEscapeError,
@@ -191,6 +206,7 @@ export class WorkspaceFileSystem extends Context.Service<
       ProjectWriteFileResult,
       | WorkspaceFileSystemError
       | WorkspaceFileChangedError
+      | WorkspaceReservedNameError
       | WorkspacePaths.WorkspacePathOutsideRootError
       | KnownWorkspaces.UnknownWorkspaceError
     >;
@@ -985,12 +1001,18 @@ export const make = Effect.gen(function* () {
 
     // Split the host path, not the display relativePath: on POSIX `\` is a file name character.
     const segments = path.relative(input.cwd, target.absolutePath).split(path.sep);
-    const realTargetPath = yield* Effect.tryPromise({
+    const { realTargetPath, exists } = yield* Effect.tryPromise({
       try: async () => {
         for (let depth = segments.length; depth > 0; depth--) {
           const candidate = path.join(realWorkspaceRoot, ...segments.slice(0, depth));
           try {
-            return path.join(await NodeFSP.realpath(candidate), ...segments.slice(depth));
+            return {
+              realTargetPath: path.join(
+                await NodeFSP.realpath(candidate),
+                ...segments.slice(depth),
+              ),
+              exists: depth === segments.length,
+            };
           } catch (error) {
             // Only a missing entry is skipped; one that exists but cannot resolve is a dangling link.
             const exists = await NodeFSP.lstat(candidate).then(
@@ -1000,7 +1022,7 @@ export const make = Effect.gen(function* () {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT" || exists) throw error;
           }
         }
-        return path.join(realWorkspaceRoot, ...segments);
+        return { realTargetPath: path.join(realWorkspaceRoot, ...segments), exists: false };
       },
       catch: (cause) =>
         new WorkspaceFileSystemOperationError({
@@ -1039,6 +1061,21 @@ export const make = Effect.gen(function* () {
         resolvedWorkspaceRoot: realWorkspaceRoot,
         resolvedPath: realTargetPath,
       });
+    }
+    // A file that is already there stays editable, and a save with revisions never makes one.
+    if (!exists && input.ifRevisions === undefined && (yield* HostProcess.Platform) === "win32") {
+      const reservedName = [
+        ...segments,
+        ...path.relative(realWorkspaceRoot, realTargetPath).split(path.sep),
+      ].find((segment) => windowsDeviceName(segment) !== null);
+      if (reservedName !== undefined) {
+        return yield* new WorkspaceReservedNameError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedPath: realTargetPath,
+          reservedName,
+        });
+      }
     }
     return { relativePath: target.relativePath, realTargetPath };
   });

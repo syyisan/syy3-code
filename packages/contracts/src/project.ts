@@ -533,6 +533,7 @@ type ProjectFileFailureContext = {
   readonly operation?: ProjectFileOperation;
   readonly operationPath?: string;
   readonly noSpace?: boolean;
+  readonly reservedName?: string;
   readonly message?: string;
   readonly cause?: unknown;
 };
@@ -618,6 +619,8 @@ export class ProjectWriteFileError extends Schema.TaggedError<ProjectWriteFileEr
     operationPath: Schema.optional(Schema.NonEmptyString),
     /** The disk, or the user's quota on it, is full. Not a `failure`: older clients reject new ones. */
     noSpace: Schema.optional(Schema.Boolean),
+    /** The part of the path that Windows keeps for a device. Not a `failure`, as above. */
+    reservedName: Schema.optional(Schema.NonEmptyString),
     message: TrimmedNonEmptyString,
     cause: Schema.optional(Schema.Defect()),
   },
