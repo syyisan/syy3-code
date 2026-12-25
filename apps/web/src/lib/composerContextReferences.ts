@@ -4,7 +4,7 @@ import {
   formatComposerContextReference,
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
-import { flanksPunctuation, inlineMarkdownUnitMarks } from "../composer-rich-text";
+import { flanksPunctuation, inlineMarkdownUnitMarks, RULE_LINE } from "../composer-rich-text";
 
 export interface ComposerContextReference {
   kind: ComposerContextKind;
@@ -49,12 +49,21 @@ function startsInsideFence(prompt: string, lineStart: number): boolean {
   return fences.length % 2 === 1;
 }
 
-/** The space a chip needs before it, or none where a space would break the styling it starts in. */
-export function leadingBoundary(prompt: string, start: number): "" | " " {
+/** The space or line break a chip needs before it, or none where a space would break the styling it starts in. */
+export function leadingBoundary(prompt: string, start: number): "" | " " | "\n" {
+  const lineStart = prompt.lastIndexOf("\n", start - 1) + 1;
+  // The empty line drawn below a last-line divider is not in the prompt, so its caret sits here.
+  if (
+    start > 0 &&
+    start === prompt.length &&
+    RULE_LINE.test(prompt.slice(lineStart)) &&
+    !startsInsideFence(prompt, lineStart)
+  ) {
+    return "\n";
+  }
   const prev = prompt[start - 1] ?? " ";
   if (/\s/.test(prev)) return "";
   if (!STYLED_DELIMITER.test(prev)) return " ";
-  const lineStart = prompt.lastIndexOf("\n", start - 1) + 1;
   const lineEnd = prompt.indexOf("\n", start);
   const marks = inlineMarkdownUnitMarks(
     prompt.slice(lineStart, lineEnd === -1 ? undefined : lineEnd),

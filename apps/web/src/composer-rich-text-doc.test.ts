@@ -7,6 +7,7 @@ import { splitBlockKeepMarks } from "@tiptap/pm/commands";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 
+import { insertInlineContextReference } from "./lib/composerContextReferences";
 import { markdownTree } from "./markdown/wordsHast";
 import {
   collapseExpandedComposerCursor,
@@ -749,6 +750,20 @@ describe("composer rich text document model", () => {
       "horizontalRule",
       "bulletList",
     ]);
+  });
+
+  it("keeps a rule when a chip is inserted on the empty line below it", () => {
+    const labelFor = (name: string) => ({ label: name, description: null });
+    const doc = ProseMirrorNode.fromJSON(schema, buildDocJson("---", labelFor));
+    const map = serializeEditorDoc(doc);
+    const caret = flatToMarkdown(map, pmToFlat(map, TextSelection.atEnd(doc).from));
+    const { prompt } = insertInlineContextReference(map.value, caret, {
+      kind: "image",
+      contextId: "image_1",
+      label: "shot.png",
+    });
+    const blocks = buildDocJson(prompt, labelFor).content.map((node) => node.type);
+    expect(blocks).toEqual(["horizontalRule", "paragraph"]);
   });
 
   it.each([
