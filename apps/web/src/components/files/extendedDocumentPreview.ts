@@ -142,8 +142,11 @@ type OdfFormat = {
   readonly hidden?: boolean | undefined;
 };
 type OdfStyles = {
-  /** What a text or paragraph style sets, its parents included; undefined where it sets nothing. */
-  readonly format: (family: "text" | "paragraph", name: string | undefined) => OdfFormat;
+  /** What a text, paragraph or shape style sets, its parents included; undefined where it sets nothing. */
+  readonly format: (
+    family: "text" | "paragraph" | "graphic" | "presentation",
+    name: string | undefined,
+  ) => OdfFormat;
   /** The checkbox that a list style draws as its bullet on this level. */
   readonly checkbox: (listStyle: string, level: number) => string | undefined;
   /** How a list style numbers this level; its format is empty for a level without markers. */
@@ -337,9 +340,20 @@ function odfContext(node: XmlNode, context: OdfContext): OdfContext {
       hidden: own.hidden ?? format.hidden,
     };
     if (node.name !== "text:span") heading = node.name === "text:h";
-  } else if (node.name.startsWith("draw:") || node.name === "text:note-body") {
-    // Text in a frame or note is not formatted like the text it is anchored in.
-    format = { hidden: format.hidden };
+  } else if (
+    (node.name.startsWith("draw:") && node.name !== "draw:text-box") ||
+    node.name === "text:note-body"
+  ) {
+    // Text in a frame or note is not formatted like the text it is anchored in. Impress keeps the
+    // formatting of a shape's own text in its drawing style, or a placeholder's presentation style.
+    const drawing = node.attrs["draw:style-name"];
+    format = {
+      ...styles.format(
+        drawing ? "graphic" : "presentation",
+        drawing || node.attrs["presentation:style-name"],
+      ),
+      hidden: format.hidden,
+    };
     heading = false;
   }
   return { ...context, format, heading, list };
