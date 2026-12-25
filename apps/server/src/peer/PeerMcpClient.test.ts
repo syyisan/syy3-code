@@ -55,7 +55,10 @@ const layerHere = Layer.mock(ServerEnvironment.ServerEnvironment)({
 });
 
 /** One `probe` call to a linked peer at a remote address, answered by `http`. */
-const probeThrough = Effect.fn(function* (http: HttpClient.HttpClient) {
+const probeThrough = Effect.fn(function* (
+  http: HttpClient.HttpClient,
+  links: Partial<PeerLinks.PeerLinks["Service"]> = {},
+) {
   const box = descriptorOf("environment-box", "Box");
   const context = yield* Layer.build(
     PeerMcpClient.layer.pipe(
@@ -81,6 +84,7 @@ const probeThrough = Effect.fn(function* (http: HttpClient.HttpClient) {
                 capabilities: box.capabilities,
               }),
             recordOutcome: () => Effect.void,
+            ...links,
           }),
         ),
       ),
@@ -542,5 +546,40 @@ it.effect("bounds the session handshake, not a tool call that waits longer", () 
     yield* TestClock.adjust(Duration.minutes(1));
     yield* Deferred.succeed(answer, undefined);
     expect(yield* Fiber.join(waiting)).toEqual({ modes: "approval-required/plan" });
+  }),
+);
+
+it.effect.each([
+  { name: "before the session starts", answers: [502], recorded: [] },
+  { name: "on the tool request", answers: [200, 202, 524], recorded: [] },
+  {
+    name: "a refusal on the tool request, which does last",
+    answers: [200, 202, 400],
+    recorded: ["The linked environment answered HTTP 400."],
+  },
+])("a gateway error leaves no lasting error on the link: $name", ({ answers, recorded }) =>
+  Effect.gen(function* () {
+    const outcomes: Array<string | null> = [];
+    let requests = 0;
+    const probe = yield* probeThrough(
+      HttpClient.make((request) =>
+        Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response("", {
+              status: answers[requests++] ?? 500,
+              headers: { "mcp-session-id": "session" },
+            }),
+          ),
+        ),
+      ),
+      {
+        recordOutcome: (_environmentId, outcome) => Effect.sync(() => outcomes.push(outcome.error)),
+      },
+    );
+    const failed = yield* Effect.flip(probe);
+    expect(failed.code).toBe("orchestration_error");
+    expect(failed.message).toContain(`HTTP ${answers.at(-1)}`);
+    expect(outcomes).toEqual(recorded);
   }),
 );

@@ -827,7 +827,8 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
       Effect.sync(() => {
         const data = event.replace(
           '"directory":"/work"',
-          `"directory":${JSON.stringify(directory)}`,
+          // OpenCode names a location by its resolved path, which has a drive letter on Windows.
+          `"directory":${JSON.stringify(NodePath.resolve(directory))}`,
         );
         const frame = new TextEncoder().encode(`data: ${data}\n\n`);
         for (const stream of streams) {

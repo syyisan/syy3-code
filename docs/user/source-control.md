@@ -399,7 +399,9 @@ but its status cannot be tracked.
 Agents can also read, open, update, reply on, and merge pull requests in the thread's repository
 through syy3code's own tools, which use the same sign-in as the Pull requests page. An agent merges
 only the commit it last read: if someone pushed since, the merge is refused. On github.com an
-agent can also land a GitHub stack in one merge, like **Merge stack** below.
+agent can also land a GitHub stack in one merge, like **Merge stack** below. When it does that for
+pull requests built on each other's branches that are not in a GitHub stack yet, syy3code first joins
+them into one, using only pull requests linked to the agent's thread.
 
 Use **Link pull request to thread** in the command palette to keep a pull request with the thread. From a review
 on the Pull requests page, **Link to thread** lets you search for an active thread. The review header

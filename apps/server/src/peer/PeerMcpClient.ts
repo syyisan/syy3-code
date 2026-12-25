@@ -106,6 +106,19 @@ const stoppedAnswering = new OrchestratorMcpFailure({
   message: "The linked environment stopped answering.",
 });
 
+/**
+ * A 5xx from the peer's address, mostly a tunnel or proxy speaking for a peer that is down.
+ * The agent hears `failure`; the link keeps no error, as for a lost transport.
+ */
+class PeerGatewayError extends Schema.TaggedError<PeerGatewayError>()("PeerGatewayError", {
+  failure: OrchestratorMcpFailure,
+}) {}
+
+const httpFailure = (status: number, message: string) => {
+  const failure = new OrchestratorMcpFailure({ code: "orchestration_error", message });
+  return status >= 500 ? new PeerGatewayError({ failure }) : failure;
+};
+
 /** The body of an MCP response: JSON, or a single server-sent event carrying JSON. */
 const responseJson = (contentType: string | undefined, text: string) =>
   contentType?.includes("text/event-stream") === true
@@ -179,10 +192,10 @@ const make = Effect.gen(function* () {
       if (initialized.status === 403) return yield* linkedEnvironmentsOffThere;
       if (initialized.status === 401) return yield* linkNotAccepted;
       if (initialized.status !== 200 || sessionId === undefined) {
-        return yield* new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: `The linked environment refused to start an MCP session (HTTP ${initialized.status}).`,
-        });
+        return yield* httpFailure(
+          initialized.status,
+          `The linked environment refused to start an MCP session (HTTP ${initialized.status}).`,
+        );
       }
       yield* recordLinkExpiry(link, initialized.headers);
       yield* post(
@@ -276,10 +289,10 @@ const make = Effect.gen(function* () {
       );
       if (response.status === 403) return yield* linkedEnvironmentsOffThere;
       if (response.status !== 200) {
-        return yield* new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: `The linked environment answered HTTP ${response.status}.`,
-        });
+        return yield* httpFailure(
+          response.status,
+          `The linked environment answered HTTP ${response.status}.`,
+        );
       }
       yield* recordLinkExpiry(resolved.link, response.headers);
       const body = yield* decodeToolCallResponse(
@@ -342,6 +355,7 @@ const make = Effect.gen(function* () {
           // "did not answer" would only outlast the peer waking up.
           error._tag === "HttpClientError" ||
           error._tag === "TimeoutError" ||
+          error._tag === "PeerGatewayError" ||
           (error._tag === "PeerLinkError" && error.reason === "unreachable")
             ? Effect.void
             : links.recordOutcome(input.environmentId, { error: error.message }),
@@ -351,6 +365,7 @@ const make = Effect.gen(function* () {
         // The agent hears a lost transport plainly.
         Effect.catchTags({
           PeerLinkError: (error) => Effect.fail(fromLinkError(error)),
+          PeerGatewayError: (error) => Effect.fail(error.failure),
           HttpClientError: () => Effect.fail(stoppedAnswering),
           TimeoutError: () => Effect.fail(stoppedAnswering),
         }),
