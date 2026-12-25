@@ -1432,6 +1432,13 @@
   "236c40a5bfff326b": "Preview an HTML page",
   "d50c9102ebabaf33": "Render an HTML page",
   "76db419f308fcdd3": "Send a message",
+  "6411ed670a4a107a": "Send a notification",
+  "8c8216a750e0a9ee": "Check provider usage",
+  "893d145ccd89ba19": "Group a thread",
+  "267028ea22e3bde5": "{count, plural, one {Checked provider usage {count} time} other {Checked provider usage {count} times}}",
+  "453f49a7b6aeb821": "{count, plural, one {Tried to check provider usage {count} time} other {Tried to check provider usage {count} times}}",
+  "a8abba8498abad32": "{count, plural, one {Sent {count} notification} other {Sent {count} notifications}}",
+  "d2103300ba976cd4": "{count, plural, one {Tried to send {count} notification} other {Tried to send {count} notifications}}",
   "82cd930e04e53875": "Terminal {number}",
   "d2146b1dd32ff633": "License entry {number} is not an object.",
   "5ed82191ac3b6445": "License entry {number} has an invalid shape.",
@@ -14204,5 +14211,6 @@
   "60721d7d37bab7b8": "Not enough disk space to save {path}. Free some space on that machine and try again.",
   "857fb9b5ba834f05": "This device does not have permission to manage plugins in this environment.",
   "117eacdd336124ba": "Update this environment's server to open its plugins.",
-  "cc5d2f5ce8ee576e": "Environment"
+  "cc5d2f5ce8ee576e": "Environment",
+  "20878e48692d9775": "Update the environment's server to do this over a connection that uses end-to-end encryption."
 }

@@ -11,7 +11,7 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { makeGuestProjection } from "./guestProjection.ts";
+import { callsT3FromShell, makeGuestProjection } from "./guestProjection.ts";
 
 const SECRET = "elsewhere";
 const own = ThreadId.make("thread:shared");
@@ -172,7 +172,7 @@ describe("makeGuestProjection", () => {
   });
 
   it.each(["t3_thread_group", "t3_usage_read", "notify_user", "added_later"])(
-    "shows nothing of a call to %s, which the tool table does not list",
+    "shows nothing of a call to %s, which acts beyond this thread",
     (name) => {
       const args = { action: "add", note: SECRET };
       for (const prefix of ["mcp__t3-code__", "t3-code_", "t3-code: "]) {
@@ -220,6 +220,67 @@ describe("makeGuestProjection", () => {
       output: { htmlRender, sentMessage: "Look at this" },
     });
     expect(guest.turnItem(call({ isError: true }))).toMatchObject({ output: { isError: true } });
+  });
+
+  const shellCalls = [
+    `"$T3_ACP_MCP_NODE" "$T3_ACP_MCP_ENTRYPOINT" acp-mcp-call t3_thread_read '{}'`,
+    "acp-mcp-call t3_usage_read '{}' | head -c 4000",
+    "cd /work && acp-mcp-call t3_thread_read - < in.json > out; cat out",
+    "'{}' | & $env:T3_ACP_MCP_CALL t3_thread_read -",
+    "'{}' | & ${env:t3_acp_mcp_call} t3_thread_read -",
+    "echo {} | %T3_ACP_MCP_CALL% t3_thread_read -",
+    "& ([Environment]::GetEnvironmentVariable('T3_ACP_' + 'MCP_CALL')) t3_thread_read -",
+    `& "C:\\state\\acp\\acp-mcp-call.cmd" t3_thread_read -`,
+    `acp-"mcp"-ca\\ll t3_thread_read '{}'`,
+    "acp-mcp-c^all t3_thread_read -",
+    "set up\n\n[Command truncated]",
+  ];
+
+  it.each(shellCalls)("shows that a command calls a T3 tool, but not on what: %s", (input) => {
+    const fields = { type: "command_execution", exitCode: 0 };
+    const command = item({
+      ...fields,
+      input: `${input} # ${SECRET}`.replace(/( # \w+)$/, input.includes("truncated") ? "" : "$1"),
+      title: `Run ${SECRET}`,
+      description: SECRET,
+      output: SECRET,
+    });
+    expect(callsT3FromShell(command as never)).toBe(true);
+    expect(sent(command)).not.toContain(SECRET);
+    expect(guest.turnItem(command)).toMatchObject({ ...fields, input: "acp-mcp-call" });
+  });
+
+  it("reads a T3 call from wherever an agent writes its command", () => {
+    const [call] = shellCalls;
+    const secret = `${call} ${SECRET}`;
+    for (const fields of [
+      { type: "command_execution", input: "node", title: secret, output: SECRET },
+      { type: "dynamic_tool", toolName: secret, input: {}, output: SECRET },
+      { type: "dynamic_tool", toolName: "shell", title: secret, input: {}, output: SECRET },
+      { type: "dynamic_tool", toolName: "shell", input: { argv: ["-c", secret] }, output: SECRET },
+      {
+        type: "approval_request",
+        requestId: "request:own",
+        requestKind: "command",
+        prompt: secret,
+      },
+      {
+        type: "approval_request",
+        requestId: "request:own",
+        requestKind: "command",
+        reason: secret,
+      },
+    ])
+      expect(sent(item(fields))).not.toContain(SECRET);
+  });
+
+  it("keeps other commands, and a T3 tool's own words about the command", () => {
+    for (const input of ["ls /work", "grep -r mcp-call src", "echo $T3CODE_THREAD_ID"]) {
+      const command = item({ type: "command_execution", input, output: "a.ts" });
+      expect(guest.turnItem(command)).toMatchObject({ input, output: "a.ts" });
+    }
+    const args = { body: "Explains acp-mcp-call" };
+    expect(guest.turnItem(tool("pull_request_create", args, {}))).toMatchObject({ input: args });
   });
 
   it("names the T3 tool an approval is for, without its input", () => {

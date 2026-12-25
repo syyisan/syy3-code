@@ -1432,6 +1432,13 @@
   "236c40a5bfff326b": "Vorschau einer HTML-Seite anzeigen",
   "d50c9102ebabaf33": "HTML-Seite rendern",
   "76db419f308fcdd3": "Nachricht senden",
+  "6411ed670a4a107a": "Benachrichtigung senden",
+  "8c8216a750e0a9ee": "Anbieternutzung prüfen",
+  "893d145ccd89ba19": "Thread gruppieren",
+  "267028ea22e3bde5": "{count, plural, one {Anbieternutzung {count}-mal geprüft} other {Anbieternutzung {count}-mal geprüft}}",
+  "453f49a7b6aeb821": "{count, plural, one {Versucht, Anbieternutzung {count}-mal zu prüfen} other {Versucht, Anbieternutzung {count}-mal zu prüfen}}",
+  "a8abba8498abad32": "{count, plural, one {{count} Benachrichtigung gesendet} other {{count} Benachrichtigungen gesendet}}",
+  "d2103300ba976cd4": "{count, plural, one {Versucht, {count} Benachrichtigung zu senden} other {Versucht, {count} Benachrichtigungen zu senden}}",
   "82cd930e04e53875": "Terminal {number}",
   "d2146b1dd32ff633": "Lizenzeintrag {number} ist kein Objekt.",
   "5ed82191ac3b6445": "Lizenzeintrag {number} hat eine ungültige Struktur.",
@@ -14191,5 +14198,6 @@
   "60721d7d37bab7b8": "Nicht genügend Speicherplatz, um {path} zu speichern. Gib auf diesem Rechner Speicherplatz frei und versuche es erneut.",
   "857fb9b5ba834f05": "Dieses Gerät hat keine Berechtigung, Plugins in dieser Umgebung zu verwalten.",
   "117eacdd336124ba": "Aktualisiere den Server dieser Umgebung, um ihre Plugins zu öffnen.",
-  "cc5d2f5ce8ee576e": "Umgebung"
+  "cc5d2f5ce8ee576e": "Umgebung",
+  "20878e48692d9775": "Aktualisiere den Server der Umgebung, um dies über eine Verbindung mit Ende-zu-Ende-Verschlüsselung zu tun."
 }

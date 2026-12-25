@@ -1659,6 +1659,99 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }),
   );
 
+  it.effect("does not move a thread until a requested rewind finishes", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const name = "runtime-rollback-then-move";
+      const { threadId, rollback } = yield* seedFailingRollbackThread(name);
+      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make(`${name}-stop`),
+        threadId,
+        runId: runs[0]!.id,
+      });
+      yield* rollback(CommandId.make(`${name}-rollback`));
+
+      const move = (state: "pending" | "departing", key: string) =>
+        orchestrator.dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make(`${name}-${state}-${key}`),
+          threadId,
+          expected: null,
+          handoff: {
+            handoffId: "test-move",
+            environmentId: EnvironmentId.make("box"),
+            label: "Box",
+            projectId: ProjectId.make("box-project"),
+            state,
+          },
+        });
+      for (const state of ["pending", "departing"] as const) {
+        const error = yield* move(state, "early").pipe(Effect.flip);
+        assert.match(String(error.cause), /finish rewinding before moving/);
+      }
+      assert.isUndefined((yield* orchestrator.getThreadProjection(threadId)).thread.handoff);
+
+      yield* outbox.cancelUnsettled({
+        threadId,
+        effectTypes: ["provider-thread.rollback"],
+        reason: "the rewind ended",
+      });
+      yield* move("departing", "late");
+      const { thread } = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(thread.handoff?.state, "departing");
+    }),
+  );
+
+  it.effect.each(["pending", "departing", "departed"] as const)(
+    "does not rewind a thread whose move is %s",
+    (state) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const name = `runtime-move-${state}-then-rollback`;
+        const { threadId, rollback } = yield* seedFailingRollbackThread(name);
+        const { runs } = yield* orchestrator.getThreadProjection(threadId);
+        yield* orchestrator.dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make(`${name}-stop`),
+          threadId,
+          runId: runs[0]!.id,
+        });
+        const projectId = ProjectId.make("box-project");
+        yield* orchestrator.dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make(`${name}-move`),
+          threadId,
+          expected: null,
+          handoff: {
+            handoffId: "test-move",
+            environmentId: EnvironmentId.make("box"),
+            label: "Box",
+            ...(state === "departed" ? { state, threadId } : { state, projectId }),
+          },
+        });
+
+        const refused = CommandId.make(`${name}-refused`);
+        const error = yield* rollback(refused).pipe(Effect.flip);
+        assert.include(error, { _tag: "OrchestratorThreadMovedError", state, label: "Box" });
+        assert.deepEqual(yield* outbox.listByCommandId(refused), []);
+
+        yield* orchestrator.dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make(`${name}-kept-here`),
+          threadId,
+          expected: state,
+          handoff: null,
+        });
+        const accepted = CommandId.make(`${name}-accepted`);
+        yield* rollback(accepted);
+        assert.lengthOf(yield* outbox.listByCommandId(accepted), 1);
+      }),
+  );
+
   it.effect("starts a queued message for another provider once the rewind finishes", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

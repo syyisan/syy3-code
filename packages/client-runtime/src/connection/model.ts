@@ -188,6 +188,14 @@ export interface PreparedConnection {
   readonly e2eeServerIdentityKey?: string;
 }
 
+/**
+ * Only the socket is encrypted, so a pinned connection reads conversation content there and
+ * reports a failure as one instead of retrying over HTTP.
+ */
+export const readsConversationOverSocketOnly = (
+  prepared: Pick<PreparedConnection, "e2eeServerIdentityKey">,
+): boolean => prepared.e2eeServerIdentityKey !== undefined;
+
 export type SupervisorConnectionPhase =
   | "available"
   | "offline"

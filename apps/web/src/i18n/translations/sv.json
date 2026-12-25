@@ -1432,6 +1432,13 @@
   "236c40a5bfff326b": "Förhandsvisa en HTML-sida",
   "d50c9102ebabaf33": "Rendera en HTML-sida",
   "76db419f308fcdd3": "Skicka ett meddelande",
+  "6411ed670a4a107a": "Skicka en avisering",
+  "8c8216a750e0a9ee": "Kontrollera leverantörens användning",
+  "893d145ccd89ba19": "Gruppera en tråd",
+  "267028ea22e3bde5": "{count, plural, one {Kontrollerade leverantörens användning {count} gång} other {Kontrollerade leverantörens användning {count} gånger}}",
+  "453f49a7b6aeb821": "{count, plural, one {Försökte kontrollera leverantörens användning {count} gång} other {Försökte kontrollera leverantörens användning {count} gånger}}",
+  "a8abba8498abad32": "{count, plural, one {Skickade {count} avisering} other {Skickade {count} aviseringar}}",
+  "d2103300ba976cd4": "{count, plural, one {Försökte skicka {count} avisering} other {Försökte skicka {count} aviseringar}}",
   "82cd930e04e53875": "Terminal {number}",
   "d2146b1dd32ff633": "Licensposten {number} är inget objekt.",
   "5ed82191ac3b6445": "Licensposten {number} har en ogiltig form.",
@@ -14198,5 +14205,6 @@
   "60721d7d37bab7b8": "Det finns inte tillräckligt med diskutrymme för att spara {path}. Frigör utrymme på den datorn och försök igen.",
   "857fb9b5ba834f05": "Den här enheten har inte behörighet att hantera plugins i den här miljön.",
   "117eacdd336124ba": "Uppdatera den här miljöns server för att öppna dess plugins.",
-  "cc5d2f5ce8ee576e": "Miljö"
+  "cc5d2f5ce8ee576e": "Miljö",
+  "20878e48692d9775": "Uppdatera miljöns server för att göra detta via en anslutning med end-to-end-kryptering."
 }

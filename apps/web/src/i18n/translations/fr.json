@@ -1432,6 +1432,13 @@
   "236c40a5bfff326b": "Prévisualiser une page HTML",
   "d50c9102ebabaf33": "Rendre une page HTML",
   "76db419f308fcdd3": "Envoyer un message",
+  "6411ed670a4a107a": "Envoyer une notification",
+  "8c8216a750e0a9ee": "Vérifier l’utilisation du fournisseur",
+  "893d145ccd89ba19": "Grouper un fil",
+  "267028ea22e3bde5": "{count, plural, one {Utilisation du fournisseur vérifiée {count} fois} other {Utilisation du fournisseur vérifiée {count} fois}}",
+  "453f49a7b6aeb821": "{count, plural, one {Tentative de vérifier l’utilisation du fournisseur {count} fois} other {Tentative de vérifier l’utilisation du fournisseur {count} fois}}",
+  "a8abba8498abad32": "{count, plural, one {{count} notification envoyée} other {{count} notifications envoyées}}",
+  "d2103300ba976cd4": "{count, plural, one {Tentative d’envoi de {count} notification} other {Tentative d’envoi de {count} notifications}}",
   "82cd930e04e53875": "Terminal {number}",
   "d2146b1dd32ff633": "L’entrée de licence {number} n’est pas un objet.",
   "5ed82191ac3b6445": "L’entrée de licence {number} a une forme non valide.",
@@ -14190,5 +14197,6 @@
   "60721d7d37bab7b8": "Espace disque insuffisant pour enregistrer {path}. Libérez de l’espace sur cette machine, puis réessayez.",
   "857fb9b5ba834f05": "Cet appareil n’a pas l’autorisation de gérer les plugins dans cet environnement.",
   "117eacdd336124ba": "Mettez à jour le serveur de cet environnement pour ouvrir ses plugins.",
-  "cc5d2f5ce8ee576e": "Environnement"
+  "cc5d2f5ce8ee576e": "Environnement",
+  "20878e48692d9775": "Mettez à jour le serveur de l’environnement pour effectuer cette action sur une connexion chiffrée de bout en bout."
 }

@@ -34,6 +34,7 @@ import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as CheckpointRefsTestkit from "./testkit/CheckpointRefsTestkit.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -868,7 +869,7 @@ it.effect("keeps the pre-rewind snapshot of a folder a failed rewind could not p
     timeoutMs: 30000,
   });
   const preRewindRefs = new Map<string, string>();
-  const captured: Array<string> = [];
+  const captured: Array<{ readonly cwd: string; readonly ref: string }> = [];
   const existing = new Set<string>();
   const deleted: Array<{ readonly cwd: string; readonly ref: string }> = [];
   const layerTest = CheckpointService.layer.pipe(
@@ -886,7 +887,7 @@ it.effect("keeps the pre-rewind snapshot of a folder a failed rewind could not p
             ),
           captureCheckpoint: (input) =>
             Effect.sync(() => {
-              captured.push(input.cwd);
+              captured.push({ cwd: input.cwd, ref: input.checkpointRef });
               existing.add(input.checkpointRef);
               preRewindRefs.set(input.cwd, input.checkpointRef);
               return null;
@@ -918,11 +919,18 @@ it.effect("keeps the pre-rewind snapshot of a folder a failed rewind could not p
     assert.strictEqual(result._tag, "Failure");
     assert.deepEqual(deleted, [{ cwd: "/repo/second", ref: preRewindRefs.get("/repo/second")! }]);
 
-    // A retry starts from a half-restored folder; the kept snapshot is not taken again.
+    // A retry starts from a half-restored folder, so it leaves the kept snapshot as it is and
+    // takes one of its own.
+    const kept = preRewindRefs.get("/repo/first")!;
     yield* Effect.result(
       checkpoints.restore({ targets, scopes: targets.map((target) => target.scope) }),
     );
-    assert.deepEqual(captured, ["/repo/first", "/repo/second", "/repo/second"]);
+    assert.deepEqual(
+      captured.map(({ cwd }) => cwd),
+      ["/repo/first", "/repo/second", "/repo/first", "/repo/second"],
+    );
+    assert.strictEqual(captured.filter(({ ref }) => ref === kept).length, 1);
+    assert.isTrue(existing.has(kept));
   }).pipe(Effect.provide(layerTest));
 });
 
@@ -1088,6 +1096,562 @@ it.effect.each<{
     }
     assert.deepEqual(found, row.kept);
   }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+/** A folder with one checkpoint, and a second ref whose restore starts and then fails. */
+const makeRewindFixture = Effect.fn("makeRewindFixture")(function* (name: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const cwd = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-rewind-" }));
+  const driver = yield* GitVcsDriver.makeVcsDriverShape();
+  const git = (
+    args: ReadonlyArray<string>,
+    input: { stdin?: string; env?: NodeJS.ProcessEnv } = {},
+  ) =>
+    driver.execute({ operation: "test", cwd, args, ...input }).pipe(
+      Effect.map((result) => result.stdout.trim()),
+      Effect.orDie,
+    );
+  const write = (file: string, contents: string) =>
+    fs
+      .makeDirectory(path.dirname(path.join(cwd, file)), { recursive: true })
+      .pipe(Effect.andThen(fs.writeFileString(path.join(cwd, file), contents)), Effect.orDie);
+  const read = (file: string) =>
+    fs.readFileString(path.join(cwd, file)).pipe(Effect.orElseSucceed(() => "gone"));
+  yield* git(["init"]);
+  yield* git(["config", "user.email", "test@test.com"]);
+  yield* git(["config", "user.name", "Test"]);
+  yield* git(["config", "core.autocrlf", "false"]);
+  yield* write("file.txt", "committed\n");
+  yield* git(["add", "."]);
+  yield* git(["commit", "-m", "initial"]);
+
+  const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+  const nodeId = NodeId.make(`node:${name}`);
+  const scope = yield* checkpoints.prepareRootRunScope({
+    threadId: ThreadId.make(`thread:${name}`),
+    runId: RunId.make(`run:${name}`),
+    rootNodeId: nodeId,
+    providerThreadId: ProviderThreadId.make(`provider-thread:${name}`),
+    cwd,
+    createdAt: yield* DateTime.now,
+  });
+  const capture = Effect.fnUntraced(function* (ordinalWithinScope: number) {
+    yield* checkpoints.captureBaseline({
+      scope,
+      ordinalWithinScope,
+      thread: { projectId: ProjectId.make(`project:${name}`), worktreePath: cwd },
+    });
+    const { ref, status } = yield* checkpoints.materializeBaselineCheckpoint({
+      scope,
+      ordinalWithinScope,
+      nodeId,
+      capturedAt: scope.createdAt,
+    });
+    assert.strictEqual(status, "ready");
+    return ref;
+  });
+  const baseline = yield* capture(1);
+  const tree = yield* git(["mktree", "--missing"], {
+    stdin: `100644 blob ${"1".repeat(40)}\tfile.txt\n`,
+  });
+  const broken = CheckpointRef.make("refs/t3/checkpoints/broken/1");
+  yield* git([
+    "update-ref",
+    broken,
+    yield* git(["commit-tree", tree, "-p", "HEAD", "-m", "broken"]),
+  ]);
+  const target = (ref: CheckpointRef) => ({
+    scope,
+    checkpoint: { ordinalWithinScope: 1, ref, status: "ready" as const },
+  });
+  return {
+    fs,
+    path,
+    cwd,
+    git,
+    write,
+    read,
+    scope,
+    capture,
+    baseline,
+    broken,
+    target,
+    preRewindRef: baseline.replace(/ordinal\/1$/, "pre-rewind"),
+    restore: (ref: CheckpointRef) =>
+      Effect.result(checkpoints.restore({ targets: [target(ref)], scopes: [scope] })),
+    /** Every snapshot rewinds left, by name. */
+    preRewindRefs: git(["for-each-ref", "--format=%(refname) %(objectname)"]).pipe(
+      Effect.map((refs) => refs.split("\n").filter((ref) => ref.includes("/pre-rewind"))),
+    ),
+  };
+});
+
+it.effect("a failed rewind puts back work done since an earlier one left its snapshot", () =>
+  Effect.gen(function* () {
+    const folder = yield* makeRewindFixture("left-snapshot");
+    yield* folder.write("file.txt", "before the earlier rewind\n");
+    yield* folder.git(["update-ref", folder.preRewindRef, folder.baseline]);
+    const left = yield* folder.preRewindRefs;
+    assert.strictEqual(left.length, 1);
+    yield* folder.write("file.txt", "staged later\n");
+    yield* folder.git(["add", "file.txt"]);
+    yield* folder.write("file.txt", "my later edit\n");
+    yield* folder.write("new.txt", "my later file\n");
+
+    assert.strictEqual((yield* folder.restore(folder.broken))._tag, "Failure");
+
+    assert.strictEqual(yield* folder.read("file.txt"), "my later edit\n");
+    assert.strictEqual(yield* folder.read("new.txt"), "my later file\n");
+    assert.strictEqual(yield* folder.git(["show", ":file.txt"]), "staged later");
+    // The earlier one can be the only copy of what it holds.
+    assert.deepEqual(yield* folder.preRewindRefs, left);
+
+    assert.strictEqual((yield* folder.restore(folder.baseline))._tag, "Success");
+    assert.strictEqual(yield* folder.read("file.txt"), "committed\n");
+    assert.strictEqual(yield* folder.read("new.txt"), "gone");
+    assert.deepEqual(yield* folder.preRewindRefs, left);
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+it.effect("rewinds that keep leaving snapshots keep the first and replace the oldest other", () =>
+  Effect.gen(function* () {
+    const folder = yield* makeRewindFixture("full-snapshots");
+    const tree = yield* folder.git(["rev-parse", "HEAD^{tree}"]);
+    const names = Array.from({ length: CheckpointService.PRE_REWIND_REF_LIMIT }, (_, index) =>
+      index === 0 ? folder.preRewindRef : `${folder.preRewindRef}-${index + 1}`,
+    );
+    for (const [index, name] of names.entries()) {
+      // The first is the oldest of all, and the third the oldest of the others.
+      const at = index === 0 ? 1_000_000 : index === 2 ? 2_000_000 : 3_000_000 + index;
+      const commit = yield* folder.git(["commit-tree", tree, "-m", name], {
+        env: { GIT_COMMITTER_DATE: `@${at} +0000` },
+      });
+      yield* folder.git(["update-ref", name, commit]);
+    }
+    const left = yield* folder.preRewindRefs;
+    yield* folder.write("file.txt", "my later edit\n");
+
+    assert.strictEqual((yield* folder.restore(folder.broken))._tag, "Failure");
+
+    assert.strictEqual(yield* folder.read("file.txt"), "my later edit\n");
+    assert.deepEqual(
+      yield* folder.preRewindRefs,
+      left.filter((ref) => !ref.startsWith(`${names[2]} `)),
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+it.live(
+  "a rewind that cannot delete its snapshot says so, and the next one still keeps work",
+  () => {
+    const messages: Array<string> = [];
+    const logger = Logger.make(({ message }) => void messages.push(String(message)));
+    return Effect.gen(function* () {
+      const folder = yield* makeRewindFixture("locked-refs");
+      yield* folder.git(["config", "core.packedRefsTimeout", "0"]);
+      yield* folder.write("file.txt", "agent\n");
+      yield* folder.write(".git/packed-refs.lock", "");
+      assert.strictEqual((yield* folder.restore(folder.baseline))._tag, "Success");
+      assert.strictEqual(yield* folder.read("file.txt"), "committed\n");
+      assert.strictEqual((yield* folder.preRewindRefs).length, 1);
+      assert.isTrue(
+        messages.some((message) => message.includes("Could not delete a checkpoint ref")),
+      );
+      yield* folder.fs.remove(folder.path.join(folder.cwd, ".git/packed-refs.lock"));
+
+      yield* folder.write("file.txt", "my later edit\n");
+      yield* folder.write("new.txt", "my later file\n");
+      assert.strictEqual((yield* folder.restore(folder.broken))._tag, "Failure");
+      assert.strictEqual(yield* folder.read("file.txt"), "my later edit\n");
+      assert.strictEqual(yield* folder.read("new.txt"), "my later file\n");
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerRealGit, Logger.layer([logger]))));
+  },
+);
+
+it.live("a rewind deletes its snapshot once another Git command lets go of the refs", () =>
+  Effect.gen(function* () {
+    const folder = yield* makeRewindFixture("busy-refs");
+    yield* folder.git(["config", "core.packedRefsTimeout", "0"]);
+    const lock = folder.path.join(folder.cwd, ".git/packed-refs.lock");
+    // The lock goes as soon as it has refused the first try.
+    const refused = yield* Deferred.make<void>();
+    const spawned = yield* VcsProcess.VcsProcess;
+    const layerWatched = Layer.succeed(
+      VcsProcess.VcsProcess,
+      VcsProcess.VcsProcess.of({
+        ...spawned,
+        run: (input) =>
+          spawned
+            .run(input)
+            .pipe(
+              Effect.tapError(() =>
+                input.args.includes("-d") && input.args.includes("update-ref")
+                  ? folder.fs
+                      .remove(lock, { force: true })
+                      .pipe(Effect.orDie, Effect.andThen(Deferred.succeed(refused, undefined)))
+                  : Effect.void,
+              ),
+            ),
+      }),
+    );
+    const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(Effect.provide(layerWatched));
+    yield* folder.git(["update-ref", folder.preRewindRef, "HEAD"]);
+    yield* folder.write(".git/packed-refs.lock", "");
+    yield* driver.checkpoints.deleteCheckpointRefs({
+      cwd: folder.cwd,
+      checkpointRefs: [CheckpointRef.make(folder.preRewindRef)],
+    });
+    yield* Deferred.await(refused);
+    assert.deepEqual(yield* folder.preRewindRefs, []);
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+const windowsHost = HostProcess.Platform.defaultValue() === "win32";
+
+it.effect.skipIf(windowsHost || process.getuid?.() === 0)(
+  "a rewind keeps untracked files its snapshot could not read, whatever their names",
+  () =>
+    Effect.gen(function* () {
+      const folder = yield* makeRewindFixture("unreadable");
+      const locked = [
+        "locked.txt",
+        " spaces and [x]*?!.txt",
+        "-dash",
+        "#hash",
+        'deep/\u65e5\u672c/"quoted"\\back.txt',
+        "deep/new\nline",
+      ];
+      for (const file of locked) {
+        yield* folder.write(file, `only copy of ${file}`);
+        yield* folder.fs.chmod(folder.path.join(folder.cwd, file), 0);
+      }
+      const ref = yield* folder.capture(2);
+      const readable = Effect.forEach(locked, (file) =>
+        folder.fs
+          .chmod(folder.path.join(folder.cwd, file), 0o600)
+          .pipe(Effect.ignore, Effect.andThen(folder.read(file))),
+      );
+      const relock = Effect.forEach(locked, (file) =>
+        folder.fs.chmod(folder.path.join(folder.cwd, file), 0),
+      );
+      const contents = locked.map((file) => `only copy of ${file}`);
+      yield* folder.write("file.txt", "agent\n");
+      yield* folder.write("deep/agent.txt", "made in the turn\n");
+      yield* folder.write("agent/only.txt", "made in the turn\n");
+
+      assert.strictEqual((yield* folder.restore(folder.broken))._tag, "Failure");
+      assert.strictEqual(yield* folder.read("deep/agent.txt"), "made in the turn\n");
+      assert.deepEqual(yield* readable, contents);
+      yield* relock;
+
+      assert.strictEqual((yield* folder.restore(ref))._tag, "Success");
+      assert.strictEqual(yield* folder.read("file.txt"), "committed\n");
+      // What the turn made goes, also beside a file that stays.
+      assert.strictEqual(yield* folder.read("deep/agent.txt"), "gone");
+      assert.isFalse(yield* folder.fs.exists(folder.path.join(folder.cwd, "agent")));
+      assert.deepEqual(yield* readable, contents);
+      // Protecting them stages nothing.
+      assert.strictEqual(yield* folder.git(["diff", "--cached", "--name-only"]), "");
+      const leftovers = yield* folder.fs.readDirectory(folder.path.join(folder.cwd, ".git"));
+      assert.isFalse(leftovers.some((entry) => entry.startsWith("t3code-rewind-index-")));
+    }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+/** What a checkpoint of the folder would hold. */
+const checkpointPaths = (folder: { readonly git: RewindFolder["git"] }, ref: string) =>
+  folder
+    .git(["-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", ref])
+    .pipe(Effect.map((paths) => paths.split("\n")));
+
+it.effect.each<{
+  readonly label: string;
+  /** Before the checkpoint, and then in the turn. Null deletes the file. */
+  readonly before: Record<string, string>;
+  readonly turn: Record<string, string | null>;
+  readonly kept: string;
+  /** `.gitignore`s after the rewind. */
+  readonly rules: Record<string, string>;
+}>([
+  {
+    label: "added",
+    before: {},
+    turn: { ".gitignore": "node_modules/\n" },
+    kept: "node_modules/a/index.js",
+    rules: { ".gitignore": "node_modules/\n" },
+  },
+  {
+    label: "changed",
+    before: { ".gitignore": "*.log\n" },
+    turn: { ".gitignore": "*.log\n.env\n" },
+    kept: ".env",
+    rules: { ".gitignore": "*.log\n.env\n" },
+  },
+  {
+    label: "deleted",
+    before: { ".gitignore": "*.env\n", "app/.gitignore": "!keep.env\n" },
+    turn: { "app/.gitignore": null },
+    kept: "app/keep.env",
+    rules: { ".gitignore": "*.env\n", "app/.gitignore": "gone" },
+  },
+  {
+    label: "added in a subfolder beside unrelated ones",
+    before: { "other/.gitignore": "old\n" },
+    turn: {
+      "other/.gitignore": "new\n",
+      '\u65e5\u672c "x/.gitignore': "cache/\n",
+      "third/.gitignore": "unused\n",
+    },
+    kept: '\u65e5\u672c "x/cache/entry',
+    rules: {
+      "other/.gitignore": "old\n",
+      '\u65e5\u672c "x/.gitignore': "cache/\n",
+      "third/.gitignore": "gone",
+    },
+  },
+  {
+    label: "ignored itself since the checkpoint",
+    before: { ".gitignore": "*.log\n" },
+    turn: { ".gitignore": ".gitignore\n.env\n" },
+    kept: ".env",
+    rules: { ".gitignore": ".gitignore\n.env\n" },
+  },
+])(
+  "files a rewind keeps stay ignored and survive the next one (.gitignore $label)",
+  ({ before, turn, kept, rules }) =>
+    Effect.gen(function* () {
+      const folder = yield* makeRewindFixture("still-hidden");
+      yield* Effect.forEach(Object.entries(before), ([file, text]) => folder.write(file, text));
+      const ref = yield* folder.capture(2);
+      yield* Effect.forEach(Object.entries(turn), ([file, text]) =>
+        text === null
+          ? folder.fs.remove(folder.path.join(folder.cwd, file))
+          : folder.write(file, text),
+      );
+      yield* folder.write(kept, "only copy");
+      yield* folder.write("made.txt", "made in the turn");
+
+      for (const attempt of [3, 4]) {
+        assert.strictEqual((yield* folder.restore(ref))._tag, "Success");
+        assert.strictEqual(yield* folder.read(kept), "only copy");
+        assert.strictEqual(yield* folder.read("made.txt"), "gone");
+        for (const [file, text] of Object.entries(rules))
+          assert.strictEqual(yield* folder.read(file), text);
+        assert.notInclude(yield* checkpointPaths(folder, yield* folder.capture(attempt)), kept);
+        assert.strictEqual((yield* folder.restore(folder.broken))._tag, "Failure");
+        assert.strictEqual(yield* folder.read(kept), "only copy");
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+it.effect("a rewind restores .gitignore when it hides nothing the rewind keeps", () =>
+  Effect.gen(function* () {
+    const folder = yield* makeRewindFixture("plain-rules");
+    yield* folder.write(".gitignore", "dist/\n");
+    yield* folder.write("dist/old.js", "ignored since before the checkpoint");
+    const ref = yield* folder.capture(2);
+    // Shown in the turn, so the snapshot has it; the checkpoint's rules still spare it.
+    yield* folder.write(".gitignore", "other/\n");
+    yield* folder.write("made.txt", "made in the turn");
+    assert.strictEqual((yield* folder.restore(ref))._tag, "Success");
+    assert.strictEqual(yield* folder.read(".gitignore"), "dist/\n");
+    assert.strictEqual(yield* folder.read("dist/old.js"), "ignored since before the checkpoint");
+    assert.strictEqual(yield* folder.read("made.txt"), "gone");
+
+    // The same while the changed .gitignore stays for another file.
+    yield* folder.write(".gitignore", ".env\n");
+    yield* folder.write(".env", "only copy");
+    assert.strictEqual((yield* folder.restore(ref))._tag, "Success");
+    assert.strictEqual(yield* folder.read(".gitignore"), ".env\n");
+    assert.strictEqual(yield* folder.read(".env"), "only copy");
+    assert.strictEqual(yield* folder.read("dist/old.js"), "ignored since before the checkpoint");
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+it.effect("files hidden by the user's own excludes stay through a rewind", () =>
+  Effect.gen(function* () {
+    const folder = yield* makeRewindFixture("own-excludes");
+    yield* folder.write(".git/info/exclude", "*.local\n.gitignore\n");
+    yield* folder.write("a.local", "only copy");
+    yield* folder.write(".gitignore", "*.env\n");
+    yield* folder.write("b.env", "only copy");
+    assert.strictEqual((yield* folder.restore(folder.baseline))._tag, "Success");
+    assert.strictEqual(yield* folder.read("a.local"), "only copy");
+    assert.strictEqual(yield* folder.read("b.env"), "only copy");
+    assert.strictEqual(yield* folder.read(".gitignore"), "*.env\n");
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+it.effect.each<{
+  readonly label: string;
+  readonly before: string;
+  readonly ignore: string;
+  readonly now: string;
+}>([
+  { label: "an edited file", before: ".env", ignore: ".env", now: ".env" },
+  { label: "a folder in place of a file", before: "build", ignore: "build/", now: "build/a/b" },
+  { label: "a file in place of a folder", before: "build/a/b", ignore: "build", now: "build" },
+])(
+  "a failed rewind puts back $label that was ignored after the checkpoint",
+  ({ before, ignore, now }) =>
+    Effect.gen(function* () {
+      const folder = yield* makeRewindFixture("ignored-later");
+      const other = yield* makeRewindFixture("ignored-later-other");
+      yield* folder.write(before, "old\n");
+      const ref = yield* folder.capture(2);
+      yield* folder.fs.remove(folder.path.join(folder.cwd, before.split("/")[0]!), {
+        recursive: true,
+      });
+      yield* folder.write(".gitignore", `${ignore}\n`);
+      yield* folder.write(now, "my edit\n");
+
+      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+      const result = yield* Effect.result(
+        checkpoints.restore({
+          targets: [folder.target(ref), other.target(other.broken)],
+          scopes: [folder.scope, other.scope],
+        }),
+      );
+
+      assert.strictEqual(result._tag, "Failure");
+      assert.strictEqual(yield* folder.read(now), "my edit\n");
+      assert.strictEqual(yield* folder.read(".gitignore"), `${ignore}\n`);
+      assert.strictEqual(yield* folder.git(["diff", "--cached", "--name-only"]), "");
+      assert.notInclude(yield* checkpointPaths(folder, yield* folder.capture(3)), now);
+
+      assert.strictEqual((yield* folder.restore(ref))._tag, "Success");
+      assert.strictEqual(yield* folder.read(before), "old\n");
+    }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+it.effect.each([
+  { label: "too many files", files: 2_001, first: "0" },
+  { label: "a Git repository", files: 1, first: ".git/HEAD" },
+])("a rewind changes nothing when an ignored folder in its way holds $label", ({ files, first }) =>
+  Effect.gen(function* () {
+    const folder = yield* makeRewindFixture("large-folder");
+    yield* folder.write("build", "old\n");
+    const ref = yield* folder.capture(2);
+    yield* folder.fs.remove(folder.path.join(folder.cwd, "build"));
+    yield* folder.write(".gitignore", "build/\n");
+    yield* folder.write("file.txt", "my edit\n");
+    yield* Effect.forEach(
+      Array.from({ length: files }, (_, index) => (index === 0 ? first : String(index))),
+      (file) => folder.write(`build/${file}`, "only copy"),
+      { concurrency: 16, discard: true },
+    );
+    assert.strictEqual((yield* folder.restore(ref))._tag, "Failure");
+    assert.strictEqual(yield* folder.read(`build/${first}`), "only copy");
+    assert.strictEqual(yield* folder.read("file.txt"), "my edit\n");
+    assert.deepEqual(yield* folder.preRewindRefs, []);
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+it.effect("a rewind leaves a submodule alone when its snapshot failed", () =>
+  Effect.gen(function* () {
+    const source = yield* makeRewindFixture("submodule-source");
+    const folder = yield* makeRewindFixture("submodule");
+    yield* folder.git(["-c", "protocol.file.allow=always", "submodule", "add", source.cwd, "sub"]);
+    yield* folder.git(["commit", "-m", "submodule"]);
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const { cwd } = folder;
+    const target = CheckpointRef.make("refs/t3/checkpoints/submodule/1");
+    const before = CheckpointRef.make("refs/t3/checkpoints/submodule/pre-rewind");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: target });
+    yield* folder.write("file.txt", "agent\n");
+    yield* folder.write("sub/file.txt", "my edit\n");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: before });
+    yield* folder.git(["-C", "sub", "update-ref", "-d", before]);
+    const restore = driver.checkpoints.restoreCheckpoint({
+      cwd,
+      checkpointRef: target,
+      recoverableFrom: [before],
+    });
+    assert.isTrue(yield* restore);
+    assert.strictEqual(yield* folder.read("file.txt"), "committed\n");
+    assert.strictEqual(yield* folder.read("sub/file.txt"), "my edit\n");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: before });
+    assert.isTrue(yield* restore);
+    assert.strictEqual(yield* folder.read("sub/file.txt"), "committed\n");
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+it.effect("a rewind fails before it would delete a file whose name Git cannot protect", () =>
+  Effect.gen(function* () {
+    const folder = yield* makeRewindFixture("unprotectable");
+    yield* folder.write(".gitignore", "*~1\n");
+    yield* folder.write("git~1", "only copy");
+    yield* folder.write("made.txt", "made in the turn");
+    assert.strictEqual((yield* folder.restore(folder.baseline))._tag, "Failure");
+    assert.strictEqual(yield* folder.read("git~1"), "only copy");
+    assert.strictEqual(yield* folder.read("made.txt"), "made in the turn");
+    assert.strictEqual(yield* folder.read(".gitignore"), "*~1\n");
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+it.effect("deleting refs in a folder that is no longer a repository is not retried", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-rewind-" });
+    const spawned = yield* VcsProcess.VcsProcess;
+    let tries = 0;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(
+        VcsProcess.VcsProcess,
+        VcsProcess.VcsProcess.of({
+          ...spawned,
+          run: (input) => {
+            if (input.args.includes("update-ref")) tries++;
+            return spawned.run(input);
+          },
+        }),
+      ),
+    );
+    // The clock never moves, so waiting for a retry would hang here.
+    yield* Effect.exit(
+      driver.checkpoints.deleteCheckpointRefs({
+        cwd,
+        checkpointRefs: [CheckpointRef.make("refs/t3/checkpoints/gone/1")],
+      }),
+    );
+    assert.strictEqual(tries, 1);
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+it.effect.each([{ fails: false }, { fails: true }])(
+  "a rewind keeps files that only a newer .gitignore hid (fails in another folder: $fails)",
+  ({ fails }) =>
+    Effect.gen(function* () {
+      const folder = yield* makeRewindFixture("hidden");
+      const other = yield* makeRewindFixture("hidden-other");
+      const hidden = [".env", "config/[a] #1 !.env", "config/\u65e5\u672c.env"];
+      yield* folder.write(".gitignore", "*.env\n");
+      yield* folder.write("made/.gitignore", "cache/\n");
+      yield* folder.write("made/cache/entry", "KEY=made/cache/entry");
+      for (const file of hidden) yield* folder.write(file, `KEY=${file}`);
+      yield* folder.write("config/agent.txt", "made in the turn\n");
+
+      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+      const result = yield* Effect.result(
+        checkpoints.restore({
+          targets: [
+            folder.target(folder.baseline),
+            other.target(fails ? other.broken : other.baseline),
+          ],
+          scopes: [folder.scope, other.scope],
+        }),
+      );
+
+      assert.strictEqual(result._tag, fails ? "Failure" : "Success");
+      for (const file of [...hidden, "made/cache/entry"])
+        assert.strictEqual(yield* folder.read(file), `KEY=${file}`);
+      // Without it, what it hid would show as new files.
+      assert.strictEqual(yield* folder.read(".gitignore"), "*.env\n");
+      assert.strictEqual(
+        yield* folder.read("config/agent.txt"),
+        fails ? "made in the turn\n" : "gone",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
 );
 
 it.effect("puts back what was staged when a file rewind fails partway", () =>

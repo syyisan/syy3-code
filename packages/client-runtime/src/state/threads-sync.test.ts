@@ -14,6 +14,9 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2TurnItem,
+  type OrchestrationV2GetThreadHistoryPageInput,
+  OrchestrationV2GetThreadProjectionError,
+  type OrchestrationV2ThreadHistoryPage,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -138,6 +141,16 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   readonly saveThread?: Persistence.EnvironmentCacheStore["Service"]["saveThread"];
   readonly historyPaging?: "enabled" | "no-http" | "no-controller";
   readonly socketSnapshots?: true;
+  /** The connection pinned the server's E2EE key at pairing. */
+  readonly encrypted?: true;
+  /** Answers a subscription for the whole thread, one entry per request; the last one repeats. */
+  readonly wholeThreads?: ReadonlyArray<OrchestrationV2ThreadProjection | Error>;
+  /** The server's socket serves history pages, answered here. */
+  readonly socketPages?: (
+    input: OrchestrationV2GetThreadHistoryPageInput,
+  ) => Effect.Effect<OrchestrationV2ThreadHistoryPage, OrchestrationV2GetThreadProjectionError>;
+  /** Answers per title lookup; the last one repeats. */
+  readonly threadExists?: ReadonlyArray<boolean>;
   readonly initialConfig?: Effect.Effect<object>;
   readonly historyHttpClient?: HttpClient.HttpClient;
   readonly getTurnItem?: (input: {
@@ -145,7 +158,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   }) => Effect.Effect<{ readonly item: OrchestrationV2TurnItem | null }>;
   readonly streamFor?: (
     subscription: number,
-  ) => Stream.Stream<OrchestrationV2ThreadStreamItem> | undefined;
+  ) => Stream.Stream<OrchestrationV2ThreadStreamItem, Error> | undefined;
 }) {
   const inputs = yield* Queue.unbounded<TestThreadInput>();
   const observed = yield* Queue.unbounded<EnvironmentThreadState>();
@@ -153,6 +166,8 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   const retryCount = yield* Ref.make(0);
   const subscriptionCount = yield* SubscriptionRef.make(0);
   const loaderCalls = yield* Ref.make(0);
+  const wholeThreadRequests = yield* Ref.make(0);
+  const threadLookups = yield* Ref.make(0);
   const lastSubscribeAfterSequence = yield* Ref.make<number | undefined>(undefined);
   const lastSubscribeEventLogId = yield* Ref.make<string | undefined>(undefined);
   const lastRequestCompletionMarker = yield* Ref.make(false);
@@ -183,34 +198,68 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
       readonly acceptCompactTurnItems?: true;
     }) =>
       Stream.unwrap(
-        Effect.all([
-          Ref.set(lastSubscribeAfterSequence, input.afterSequence),
-          Ref.set(lastSubscribeEventLogId, input.eventLogId),
-          Ref.set(lastRequestCompletionMarker, input.requestCompletionMarker === true),
-          Ref.set(lastAcceptBoundedSnapshot, input.acceptBoundedSnapshot),
-          Ref.set(lastAcceptCompactTurnItems, input.acceptCompactTurnItems),
-        ]).pipe(
-          Effect.andThen(SubscriptionRef.updateAndGet(subscriptionCount, (count) => count + 1)),
-          Effect.map(
-            (count) =>
-              options?.streamFor?.(count) ??
-              (options?.completionMarker === true
-                ? streamFrom(inputs)
-                : Stream.concat(Stream.make(synchronized()), streamFrom(inputs))),
-          ),
-        ),
+        // Only a history load omits the marker the followed subscription always asks for.
+        input.requestCompletionMarker !== true
+          ? Ref.updateAndGet(wholeThreadRequests, (count) => count + 1).pipe(
+              Effect.map((count): Stream.Stream<OrchestrationV2ThreadStreamItem, Error> => {
+                const answer =
+                  options?.wholeThreads?.[Math.min(count, options.wholeThreads.length) - 1];
+                if (answer === undefined || input.acceptBoundedSnapshot === true)
+                  return Stream.die("Unexpected whole thread request");
+                return answer instanceof Error
+                  ? Stream.fail(answer)
+                  : Stream.concat(
+                      Stream.make(snapshot(answer, CACHED_SNAPSHOT_SEQUENCE)),
+                      Stream.never,
+                    );
+              }),
+            )
+          : Effect.all([
+              Ref.set(lastSubscribeAfterSequence, input.afterSequence),
+              Ref.set(lastSubscribeEventLogId, input.eventLogId),
+              Ref.set(lastRequestCompletionMarker, input.requestCompletionMarker === true),
+              Ref.set(lastAcceptBoundedSnapshot, input.acceptBoundedSnapshot),
+              Ref.set(lastAcceptCompactTurnItems, input.acceptCompactTurnItems),
+            ]).pipe(
+              Effect.andThen(SubscriptionRef.updateAndGet(subscriptionCount, (count) => count + 1)),
+              Effect.map(
+                (count) =>
+                  options?.streamFor?.(count) ??
+                  (options?.completionMarker === true
+                    ? streamFrom(inputs)
+                    : Stream.concat(Stream.make(synchronized()), streamFrom(inputs))),
+              ),
+            ),
+      ),
+    [ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPage]: (
+      input: OrchestrationV2GetThreadHistoryPageInput,
+    ) => options?.socketPages?.(input) ?? Effect.die("Unexpected history page request"),
+    [ORCHESTRATION_V2_WS_METHODS.getThreadTitles]: () =>
+      Ref.updateAndGet(threadLookups, (count) => count + 1).pipe(
+        Effect.flatMap((count) => {
+          const answers = options?.threadExists;
+          if (answers === undefined) return Effect.die("Unexpected title lookup");
+          return Effect.succeed(
+            answers[Math.min(count, answers.length) - 1] ? { [THREAD_ID]: "Thread" } : {},
+          );
+        }),
       ),
     [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: (input: { readonly itemId: TurnItemId }) =>
       options?.getTurnItem?.(input) ?? Effect.die("Unexpected getTurnItem request"),
   } as unknown as WsRpcProtocolClient;
   const sessionConfig =
     options?.initialConfig ??
-    Effect.succeed(options?.socketSnapshots ? { threadSnapshotPagination: true } : {});
+    Effect.succeed({
+      ...(options?.socketSnapshots ? { threadSnapshotPagination: true } : {}),
+      ...(options?.socketPages ? { threadReadsOverSocket: true } : {}),
+    });
   const supervisorSession = yield* SubscriptionRef.make<Option.Option<RpcSession.RpcSession>>(
     Option.some(testSession(client, sessionConfig)),
   );
   const prepared = yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
-    Option.some(PREPARED),
+    Option.some(
+      options?.encrypted === true ? { ...PREPARED, e2eeServerIdentityKey: "pinned-key" } : PREPARED,
+    ),
   );
   const snapshotLoader = ThreadSnapshotLoader.ThreadSnapshotLoader.of({
     load: (_prepared, threadId) =>
@@ -327,6 +376,8 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     retryCount,
     subscriptionCount,
     loaderCalls,
+    wholeThreadRequests,
+    threadLookups,
     lastSubscribeAfterSequence,
     lastSubscribeEventLogId,
     lastRequestCompletionMarker,
@@ -1219,6 +1270,47 @@ describe("EnvironmentThreads", () => {
     }),
   );
 
+  it.effect.each([
+    { label: "opens a thread that exists", exists: [true] },
+    { label: "waits for a thread that does not exist yet", exists: [false, true] },
+  ])("an encrypted connection retries a failed open over the socket: $label", ({ exists }) =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        encrypted: true,
+        socketSnapshots: true,
+        threadExists: exists,
+        streamFor: (subscription) =>
+          subscription === 1
+            ? Stream.fail(new Error("Thread not found"))
+            : Stream.concat(
+                Stream.make(snapshot(BASE_PROJECTION, CACHED_SNAPSHOT_SEQUENCE), synchronized()),
+                Stream.never,
+              ),
+      });
+      yield* SubscriptionRef.changes(harness.subscriptionCount).pipe(
+        Stream.filter((count) => count === 1),
+        Stream.runHead,
+      );
+      const settled = yield* awaitThreadState(
+        harness.observed,
+        (value) => value.status === "deleted" || value.status === "live",
+      ).pipe(Effect.forkChild);
+      yield* TestClock.adjust("250 millis");
+      const first = yield* Fiber.join(settled);
+      expect(first.status).toBe(exists[0] ? "live" : "deleted");
+      expect(first.error).toEqual(Option.none());
+      if (!exists[0]) {
+        yield* TestClock.adjust("250 millis");
+        yield* awaitThreadState(harness.observed, (value) => value.status === "live");
+      }
+      const state = yield* SubscriptionRef.get(harness.threadState);
+      expect(Option.getOrThrow(state.data)).toEqual(BASE_PROJECTION);
+      expect(yield* Ref.get(harness.lastAcceptBoundedSnapshot)).toBe(true);
+      expect(yield* Ref.get(harness.threadLookups)).toBe(exists.length);
+      expect(yield* Ref.get(harness.loaderCalls)).toBe(0);
+    }),
+  );
+
   describe("cached work (#18188)", () => {
     const at = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
     const parentThreadId = ThreadId.make("thread:parent");
@@ -1275,6 +1367,143 @@ describe("EnvironmentThreads", () => {
           ...(hasEarlierUserMessage ? { hasEarlierUserMessage: true } : {}),
         }),
       );
+    const wholeThread = (items: ReadonlyArray<OrchestrationV2TurnItem>) => ({
+      ...BASE_PROJECTION,
+      turnItems: items,
+      visibleTurnItems: items.map(localRow),
+    });
+    const itemIds = (value: EnvironmentThreadState) =>
+      Option.getOrThrow(value.data).visibleTurnItems.map((row) => String(row.sourceItemId));
+    // The default history client dies when it is asked for anything.
+    it.effect("an encrypted connection reads history one page at a time over the socket", () =>
+      Effect.gen(function* () {
+        const held = {
+          ...command("held", "completed", 0, 3),
+          deferredWork: { cursor: "work", itemCount: 1, lastOrdinal: 4 },
+        };
+        const requests: Array<OrchestrationV2GetThreadHistoryPageInput> = [];
+        const harness = yield* makeHarness({
+          encrypted: true,
+          cached: cachedItem(held),
+          cachedHistory: { historyCursor: "older", hasMoreHistory: true },
+          socketPages: (input) => {
+            requests.push(input);
+            if (requests.length === 1)
+              return Effect.fail(
+                new OrchestrationV2GetThreadProjectionError({
+                  threadId: THREAD_ID,
+                  message: "Socket failed",
+                }),
+              );
+            const work = input.view === "work";
+            return Effect.succeed({
+              snapshotSequence: CACHED_SNAPSHOT_SEQUENCE,
+              items: [
+                localRow(
+                  work
+                    ? command("deferred", "completed", 0, 4)
+                    : command("second", "completed", 0, 2),
+                  0,
+                ),
+              ],
+              nextCursor: work ? null : "oldest",
+              hasMoreHistory: !work,
+            });
+          },
+        });
+
+        expect((yield* harness.loadEarlier(undefined, { singlePage: true }))._tag).toBe("error");
+        expect(yield* harness.loadEarlier(undefined, { singlePage: true })).toEqual({
+          _tag: "loaded",
+        });
+        expect(yield* harness.loadWork(held.id)).toEqual({ _tag: "loaded" });
+        const state = yield* SubscriptionRef.get(harness.threadState);
+        expect(itemIds(state)).toEqual(["second", "held", "deferred"]);
+        expect(state.history).toMatchObject({ historyCursor: "oldest", hasMoreHistory: true });
+        const page = { threadId: THREAD_ID, compactIds: true };
+        expect(requests).toEqual([
+          { ...page, cursor: "older", deferWork: true },
+          { ...page, cursor: "older", deferWork: true },
+          { ...page, cursor: "work", view: "work", throughEntryId: held.id },
+        ]);
+        expect(yield* Ref.get(harness.wholeThreadRequests)).toBe(0);
+      }),
+    );
+
+    it.effect(
+      "an encrypted connection to an older server loads the rest of the thread at once",
+      () =>
+        Effect.gen(function* () {
+          const held = {
+            ...command("held", "completed", 0, 3),
+            deferredWork: { cursor: "work", itemCount: 1, lastOrdinal: 4 },
+          };
+          const tail = { ...command("tail", "completed", 0, 5), input: "held copy" };
+          const harness = yield* makeHarness({
+            encrypted: true,
+            cached: {
+              ...BASE_PROJECTION,
+              turnItems: [held, tail],
+              visibleTurnItems: [localRow(held, 0), localRow(tail, 1)],
+            },
+            cachedHistory: { historyCursor: "older", hasMoreHistory: true },
+            wholeThreads: [
+              new Error("Socket failed"),
+              wholeThread([
+                command("first", "completed", 0, 1),
+                command("second", "completed", 0, 2),
+                command("held", "completed", 0, 3),
+                command("deferred", "completed", 0, 4),
+                command("tail", "completed", 0, 5),
+                command("newer", "completed", 0, 6),
+              ]),
+            ],
+          });
+
+          expect((yield* harness.loadEarlier())._tag).toBe("error");
+          expect((yield* SubscriptionRef.get(harness.threadState)).history).toMatchObject({
+            historyCursor: "older",
+            hasMoreHistory: true,
+            loading: false,
+          });
+
+          // The folds of one turn ask at once; one snapshot answers them and the earlier history.
+          const results = yield* Effect.all(
+            [harness.loadWork(held.id), harness.loadWork(held.id), harness.loadEarlier()],
+            { concurrency: "unbounded" },
+          );
+          expect(results.filter((result) => result._tag === "error")).toEqual([]);
+          expect(yield* Ref.get(harness.wholeThreadRequests)).toBe(2);
+          const state = yield* SubscriptionRef.get(harness.threadState);
+          // The event stream brings rows after the newest one held.
+          expect(itemIds(state)).toEqual(["first", "second", "held", "deferred", "tail"]);
+          const items = Option.getOrThrow(state.data).turnItems;
+          expect(items.every((item) => item.deferredWork === undefined)).toBe(true);
+          expect(items.find((item) => item.id === tail.id)).toMatchObject({ input: "held copy" });
+          expect(state.history).toEqual({ ...EMPTY_THREAD_HISTORY_META, expanded: true });
+          expect(yield* harness.loadEarlier()).toEqual({ _tag: "noop" });
+          expect(yield* Ref.get(harness.loaderCalls)).toBe(0);
+        }),
+    );
+
+    it.effect(
+      "an encrypted connection keeps its timeline when the whole thread shares no row with it",
+      () =>
+        Effect.gen(function* () {
+          const harness = yield* makeHarness({
+            encrypted: true,
+            cached: cachedItem(command("held", "completed", 0, 3)),
+            cachedHistory: { historyCursor: "older", hasMoreHistory: true },
+            // Shares no row with the timeline, so nothing may be merged or marked as complete.
+            wholeThreads: [wholeThread([command("other", "completed", 0, 1)])],
+          });
+          expect((yield* harness.loadEarlier())._tag).toBe("error");
+          const state = yield* SubscriptionRef.get(harness.threadState);
+          expect(itemIds(state)).toEqual(["held"]);
+          expect(state.history).toMatchObject({ historyCursor: "older", loading: false });
+        }),
+    );
+
     it.effect("loads a long unwrapped turn through its user message and resumes failed pages", () =>
       Effect.gen(function* () {
         const prompt = {
