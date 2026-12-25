@@ -1,8 +1,10 @@
 import { APP_CLI_COMMAND, APP_HOME_DIR_NAME, APP_NAME } from "@t3tools/shared/appIdentity";
+import { SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { findUpstreamHome } from "@t3tools/shared/upstreamHome";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
+import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 
 import { plainError } from "./cli/plainError.ts";
@@ -13,6 +15,8 @@ export class UpstreamHomeError extends Schema.TaggedError<UpstreamHomeError>()(
   { baseDir: Schema.String, upstreamHome: Schema.String, ownHome: Schema.String },
 ) {
   readonly [plainError] = true;
+  // Tells the desktop app that starting again cannot help.
+  override readonly [Runtime.errorExitCode] = SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE;
 
   override get message(): string {
     return `${APP_NAME} cannot use ${this.baseDir} as its data folder: it leads to ${this.upstreamHome}, where T3 Code or M3 Code keeps its data. ${APP_NAME} would change that database so that the other app can no longer open it. Nothing was changed. Unset T3CODE_HOME, or set T3CODE_HOME or --base-dir to a folder of its own, such as ${this.ownHome}. To bring over your T3 Code conversations, then run \`${APP_CLI_COMMAND} import-history\`.`;

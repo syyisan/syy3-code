@@ -7,6 +7,7 @@ import * as NodeURL from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
+import { SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE } from "@t3tools/contracts";
 import { migrationManifest } from "@t3tools/shared/databaseMigrationHistory";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -88,7 +89,7 @@ it.live.each([
       { concurrency: "unbounded" },
     );
 
-    assert.notStrictEqual(Number(exitCode), 0, stdout);
+    assert.strictEqual(Number(exitCode), SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE, stdout);
     assert.include(stderr, "T3 Code or M3 Code keeps its data");
     assert.include(stderr, "Unset T3CODE_HOME");
     assert.deepStrictEqual(snapshot(upstream), before);
