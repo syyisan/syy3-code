@@ -16,6 +16,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import type { NewProjectScriptInput } from "../projectScriptEditor";
 
 const commands = vi.hoisted(() => ({
+  getSettings: vi.fn(),
   updateSettings: vi.fn(),
   upsertKeybinding: vi.fn(),
   removeKeybinding: vi.fn(),
@@ -42,6 +43,7 @@ vi.mock(import("../../state/server"), async (original) => {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
+      getSettings: "getSettings",
       updateSettings: "updateSettings",
       upsertKeybinding: "upsertKeybinding",
       removeKeybinding: "removeKeybinding",
@@ -87,6 +89,8 @@ const input: NewProjectScriptInput = {
   autoOpenPreview: false,
 };
 
+let server: ServerSettings;
+
 type ProjectScriptSettings = ReturnType<typeof useProjectScriptSettings>;
 
 function Probe(props: {
@@ -102,16 +106,16 @@ async function renderSettings(
   scope: "project" | "environment" = "project",
   scripts: readonly ProjectScript[] = [lint],
 ) {
+  server = {
+    ...DEFAULT_SERVER_SETTINGS,
+    defaultProjectScripts: scope === "environment" ? scripts : [],
+  };
   let settings: ProjectScriptSettings | undefined;
   const screen = await render(
     <Probe
       targets={[
         {
           environmentId,
-          settings: {
-            ...DEFAULT_SERVER_SETTINGS,
-            defaultProjectScripts: scope === "environment" ? scripts : [],
-          },
           keybindings,
           ...(scope === "project" ? { project: { id: ProjectId.make("project"), scripts } } : {}),
         },
@@ -137,14 +141,60 @@ async function submitInAct(
   });
   return result!;
 }
-function setup() {
+function setup(settings: ServerSettings = DEFAULT_SERVER_SETTINGS) {
   vi.clearAllMocks();
   mocked.projects = [];
+  server = settings;
   for (const command of Object.values(commands))
     command.mockResolvedValue(AsyncResult.success(undefined));
+  commands.getSettings.mockImplementation(async () => AsyncResult.success(server));
+  commands.updateSettings.mockImplementation(
+    async ({ input }: { input: { patch: ServerSettingsPatch } }) =>
+      AsyncResult.success((server = applyServerSettingsPatch(server, input.patch))),
+  );
 }
 
 describe("useProjectScriptSettings", () => {
+  it.each(["project", "environment"] as const)(
+    "builds each %s change on the last one before the page shows it",
+    async (scope) => {
+      setup();
+      await using screen = await renderSettings([], scope, []);
+      const names = () =>
+        (scope === "project"
+          ? server.projectSettingsOverrides[ProjectId.make("project")]?.defaultProjectScripts
+          : server.defaultProjectScripts
+        )?.map(({ id, name }) => [id, name]);
+      const submit = async (id: string | null, name: string) => {
+        await act(async () => {
+          expect((await screen.settings.submit(id, { ...input, name }))._tag).toBe("Success");
+        });
+      };
+
+      await submit(null, "Build");
+      await submit(null, "Test");
+      await submit(null, "Build");
+      expect(names()).toEqual([
+        ["build", "Build"],
+        ["test", "Test"],
+        ["build-2", "Build"],
+      ]);
+
+      await submit("test", "Unit tests");
+      await act(async () => {
+        await screen.settings.persist(
+          (current) => current.filter(({ id }) => id !== "build"),
+          "build",
+          null,
+        );
+      });
+      expect(names()).toEqual([
+        ["test", "Unit tests"],
+        ["build-2", "Build"],
+      ]);
+    },
+  );
+
   it("retries a creation whose shortcut failed without duplicating the action", async () => {
     setup();
     commands.upsertKeybinding.mockResolvedValueOnce(
@@ -156,7 +206,6 @@ describe("useProjectScriptSettings", () => {
       <Probe
         targets={projects.map((id, index) => ({
           environmentId,
-          settings: DEFAULT_SERVER_SETTINGS,
           keybindings: [],
           project: { id, scripts: index === 0 ? firstScripts : [] },
         }))}
@@ -232,15 +281,11 @@ describe("useProjectScriptSettings", () => {
         defaultProjectScripts: [lint],
         projectSettingsFolded: folded,
       };
-      let saved: ServerSettings = settings;
-      commands.updateSettings.mockImplementation(
-        async ({ input }: { input: { patch: ServerSettingsPatch } }) =>
-          AsyncResult.success((saved = applyServerSettingsPatch(saved, input.patch))),
-      );
+      server = settings;
       let hook: ProjectScriptSettings | undefined;
       await using _screen = await render(
         <Probe
-          targets={[{ environmentId, settings, keybindings: lintBinding }]}
+          targets={[{ environmentId, keybindings: lintBinding }]}
           onResult={(next) => (hook = next)}
         />,
       );
@@ -272,17 +317,12 @@ describe("useProjectScriptSettings", () => {
           checkouts.map((id) => [id, { defaultProjectScripts: [lint] }]),
         ),
       };
-      let saved: ServerSettings = settings;
-      commands.updateSettings.mockImplementation(
-        async ({ input }: { input: { patch: ServerSettingsPatch } }) =>
-          AsyncResult.success((saved = applyServerSettingsPatch(saved, input.patch))),
-      );
+      server = settings;
       let hook: ProjectScriptSettings | undefined;
       await using _screen = await render(
         <Probe
           targets={checkouts.map((id) => ({
             environmentId,
-            settings,
             keybindings: lintBinding,
             project: { id, scripts: [] },
           }))}
