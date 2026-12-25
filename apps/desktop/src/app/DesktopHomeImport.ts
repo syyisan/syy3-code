@@ -611,10 +611,13 @@ function stageHome(input: {
       };
     });
   }
-  // Both apps cannot publish the same Tailscale HTTPS port.
+  // Both apps cannot publish the same Tailscale HTTPS port, and a custom frontend is trusted per app.
   const desktopSettings = NodePath.join(staged, "desktop-settings.json");
   if (NodeFS.existsSync(desktopSettings)) {
-    updateSettings(desktopSettings, (settings) => ({ ...settings, tailscaleServeEnabled: false }));
+    updateSettings(desktopSettings, ({ customFrontend: _, ...settings }) => ({
+      ...settings,
+      tailscaleServeEnabled: false,
+    }));
   }
   return {
     sourceWasRunning,
