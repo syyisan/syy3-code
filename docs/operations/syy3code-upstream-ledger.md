@@ -290,6 +290,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#54 通信量の削減（3 件目: 要らない購読を減らす）](upstream-ledger/syy3-54-keepalive.md)
 - [#54 HTTP の圧縮、ETag、リンク先とゲストの読み取り](upstream-ledger/syy3-54-http.md)
 - [#54 通信量の削減（大きい差分をまとめて読む）](upstream-ledger/syy3-54-diff-batch.md)
+- [#54 通信量の削減（小さい 2 件と、残りの順番）](upstream-ledger/syy3-54-small.md)
 
 ## 台帳の書き方
 

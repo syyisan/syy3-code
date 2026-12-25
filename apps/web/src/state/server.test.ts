@@ -4,6 +4,7 @@ import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
+import { WEB_SERVER_CONFIG_SUBSCRIPTION_OPTIONS } from "../connection/runtime";
 import { resolveShortcutCommand } from "../keybindings";
 import { createShortcutKeybindingsAtom } from "./server";
 
@@ -146,4 +147,13 @@ describe("createShortcutKeybindingsAtom", () => {
     harness.registry.set(harness.primaryEnvironmentIdAtom, null);
     expect(harness.cmdN()).toBe("chat.newLocal");
   });
+});
+
+it("loads provider catalogs on demand without giving up inference server updates", () => {
+  expect(WEB_SERVER_CONFIG_SUBSCRIPTION_OPTIONS).toMatchObject({
+    providerCatalogsOnDemand: true,
+    providerCatalogDigests: true,
+  });
+  // `providerStatusDeltas` events drop the inference server status the outage banner reads.
+  expect(WEB_SERVER_CONFIG_SUBSCRIPTION_OPTIONS).not.toHaveProperty("providerStatusDeltas");
 });
