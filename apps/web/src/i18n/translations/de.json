@@ -7463,6 +7463,7 @@
   "25fa8592a887a29b": "{term, select, mr {Der Merge-Request-Checkout-Befehl konnte nicht in die Zwischenablage kopiert werden.} cr {Der Änderungsanfrage-Checkout-Befehl konnte nicht in die Zwischenablage kopiert werden.} other {Der Pull-Request-Checkout-Befehl konnte nicht in die Zwischenablage kopiert werden.}}",
   "ff49cda2006d155a": "Zugehörigkeit zum Stack konnte nicht geprüft werden",
   "be49947d8fca9505": "Zugehörigkeit zum Stack wird geprüft…",
+  "36525692ac54f77c": "Löse alle Diskussionen vor dem Mergen",
   "a2e58d83bc5daf36": "Auto-Merge",
   "6a2b21500ebf1305": "{term, select, mr {Merge-Request-Bereich einklappen} cr {Änderungsanfrage-Bereich einklappen} other {Pull-Request-Bereich einklappen}}",
   "9f07c0e2e791c6b0": "{count, plural, one {{formatted} geänderte Datei} other {{formatted} geänderte Dateien}}",

@@ -7467,6 +7467,7 @@
   "25fa8592a887a29b": "Kunde inte kopiera checkout-kommandot för {term, select, mr {merge requesten} cr {ändringsbegäran} other {pull requesten}} till urklipp.",
   "ff49cda2006d155a": "Kunde inte kontrollera medlemskap i stacken",
   "be49947d8fca9505": "Kontrollerar medlemskap i stacken…",
+  "36525692ac54f77c": "Lös alla diskussioner innan du mergar",
   "a2e58d83bc5daf36": "Automatisk merge",
   "6a2b21500ebf1305": "Fäll ihop panelen för {term, select, mr {merge request} cr {ändringsbegäran} other {pull request}}",
   "9f07c0e2e791c6b0": "{count, plural, one {{formatted} ändrad fil} other {{formatted} ändrade filer}}",
