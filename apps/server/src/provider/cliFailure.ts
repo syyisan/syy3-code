@@ -16,7 +16,11 @@ const SECRET_JSON = new RegExp(
   "giu",
 );
 const SECRET_ASSIGNMENT = new RegExp(
-  String.raw`((?<![\w-])${SECRET_FIELD}\s*[:=]\s*)(?:"[^"]*"|'[^']*'|(?:(?:Bearer|Basic)\s+)?[^\s,;"']+)`,
+  String.raw`((?<![\w-])${SECRET_FIELD}\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\n,;"']+)`,
+  "giu",
+);
+const SECRET_OPTION = new RegExp(
+  String.raw`((?<!\S)--?${SECRET_FIELD}[^\S\n]+)(?:"[^"]*"|'[^']*'|[^\s"'-]\S*)`,
   "giu",
 );
 
@@ -50,6 +54,7 @@ export function redactCliOutput(
     .replace(/(?<![^\s"'<>(=])[^\s/:@"'<>]+:(?!\/\/)[^\s@"'<>]*@(?=[^\s@])/gu, `${REDACTED}@`)
     .replace(SECRET_JSON, `$1${REDACTED}`)
     .replace(SECRET_ASSIGNMENT, `$1${REDACTED}`)
+    .replace(SECRET_OPTION, `$1${REDACTED}`)
     // A sign-in callback printed without its scheme.
     .replace(/([?&](?:code|state|[\w-]*token)=)[^\s&"'<>]+/giu, `$1${REDACTED}`);
   return (
