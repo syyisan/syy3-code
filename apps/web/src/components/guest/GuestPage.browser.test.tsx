@@ -776,10 +776,16 @@ describe("GuestPage", () => {
     );
     const loadButton = screen.getByRole("button", { name: "Load earlier turns" });
     await userEvent.click(loadButton);
-    await vi.waitFor(() => expect(cursors).toEqual(expectedFirst));
-    await expect.element(loadButton).toBeEnabled();
-
-    await userEvent.click(loadButton);
+    // Clicks as soon as it can: a click that waits for a stable button loses to the automatic load.
+    await vi.waitFor(
+      () => {
+        expect(cursors).toEqual(expectedFirst);
+        const button = loadButton.element() as HTMLButtonElement;
+        expect(button.disabled).toBe(false);
+        button.click();
+      },
+      { interval: 1, timeout: 5_000 },
+    );
     await expect.element(screen.getByText("Deep earlier prompt")).toBeInTheDocument();
     expect(cursors).toEqual([...expectedFirst, "cursor-2", "cursor-1"]);
   });
