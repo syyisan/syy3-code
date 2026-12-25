@@ -45,6 +45,7 @@ import {
 } from "../startupAccess.ts";
 import { authScopesFlag } from "./authScopes.ts";
 import { baseDirFlag, DurationFromString } from "./config.ts";
+import { plainError } from "./plainError.ts";
 import { hostShellWord, resolveHostCliCommand, resolveHostCliHint } from "./invocation.ts";
 import { APP_CLI_COMMAND, APP_NAME } from "@t3tools/shared/appIdentity";
 
@@ -67,6 +68,7 @@ export class NoRunningServerError extends Schema.TaggedError<NoRunningServerErro
     serveCommand: Schema.String,
   },
 ) {
+  readonly [plainError] = true;
   override get message(): string {
     return [
       `No running ${APP_NAME} server found.`,

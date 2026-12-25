@@ -41,6 +41,7 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { discoverFolders, mergeProjectFolders } from "../workspace/WorkspaceFolders.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { type CliAuthLocationFlags, projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
+import { plainError } from "./plainError.ts";
 import * as RunningServer from "./runningServer.ts";
 
 type ProjectMutationTarget = {
@@ -128,6 +129,7 @@ export class ProjectNotFoundError extends Schema.TaggedError<ProjectNotFoundErro
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
+  readonly [plainError] = true;
   override get message(): string {
     return `No active project found for '${this.identifier}'.`;
   }
