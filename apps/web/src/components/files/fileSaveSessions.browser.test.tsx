@@ -48,6 +48,7 @@ vi.mock(import("~/state/projects"), async (original) => {
   };
 });
 
+import { toastManager } from "~/components/ui/toast";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   changeFileSaveSession,
@@ -266,5 +267,34 @@ describe("file save sessions in React", () => {
     edit("arrived, more", "arrived");
     await vi.runAllTimersAsync();
     expect(disk.text).toBe("arrived, more");
+  });
+
+  it("says the disk is full when that is why a save failed", async () => {
+    runAtomCommand.mockReset().mockResolvedValue(
+      AsyncResult.failure(
+        Cause.fail(
+          new ProjectWriteFileError({
+            cwd: "/",
+            relativePath: "f",
+            failure: "operation_failed",
+            noSpace: true,
+          }),
+        ),
+      ),
+    );
+    using addToast = vi.spyOn(toastManager, "add");
+    await using _screen = await render(<EditorSurface />, { router: false });
+    using _timers = fakeTimers();
+    edit("too much", "read");
+    await vi.runAllTimersAsync();
+
+    expect(addToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        description:
+          "Not enough disk space to save README.md. Free some space on that machine and try again.",
+      }),
+    );
+    expect(draft()?.data.contents).toBe("too much");
+    dropFileDraft(target);
   });
 });
