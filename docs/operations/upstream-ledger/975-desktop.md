@@ -1,0 +1,13 @@
+# #975 上流 12-25 午後の修正（デスクトップ・Web UI）
+
+`9cf4d9c09f`（含まない）から `d437755385` までのうち、デスクトップと Web UI の 5 件を取り込んだ。DB マイグレーションと、モデルに渡す文の変更は無い。
+
+## 取り込み済み
+
+| 元 SHA（上流 PR）       | フォークで変えた箇所                                                                                                                                                                                                                                                                                                                                                      |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `e086fcbb03`（`52272`） | `docs/internals/04_environment-auth.md` はフォークの起動時ペアリングリンクに関する記述を残した。`apps/web/src/cloud/linkEnvironment.test.ts` に残っていた削除済みの `__resetDesktopPrimaryAuthForTests` 呼び出しを外した                                                                                                                                                  |
+| `06046f0bd0`（`52310`） | `apps/web/src/connection/platform.ts` はフォークの `m(msg(...))` 記法を残し、フォークに無い `analyticsDevice` などは入れていない。`apps/desktop/src/window/DesktopActiveWork.test.ts` のモックに `forgetBearerToken` を足した。更新と失効の同時発生、および連続拒否時に 1 回で止まることを `DesktopLocalEnvironmentAuth.test.ts` と `platform.test.ts` に追加して確認した |
+| `47d3bc9d30`（`64795`） | `apps/desktop/src/window/DesktopWindow.test.ts` の期待 URL をフォークの `syy3code-dev://app/` に合わせ、未登録ポップアップのみ残る場合のテストも `loadURL` 検証へ合わせた                                                                                                                                                                                                 |
+| `1c9f390768`（`64758`） | モバイル用ファイル（`apps/mobile-nitro/src/features/settings/ProjectsScreen.tsx`）は除外した                                                                                                                                                                                                                                                                              |
+| `b6777ea25d`（`64708`） | モバイル用ファイル（`apps/mobile/`・`apps/mobile-nitro/`）は除外した。`UsageLimits.tsx` と `UsageLimitsPooled.tsx` はフォークの `gt("…")` 記法を残した                                                                                                                                                                                                                    |
