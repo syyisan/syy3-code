@@ -5916,6 +5916,125 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  it.effect(
+    "reports a background subagent lost with the OpenCode server after its parent's turn",
+    () =>
+      Effect.gen(function* () {
+        const { runtime, thread } = yield* resumed([
+          ...launchedAndRunning,
+          event("session.execution.succeeded", { sessionID: SESSION }),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          out("session.active"),
+          replyData("session.active", {}),
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          event("session.execution.succeeded", { sessionID: SESSION }),
+        ]);
+        const seen: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+        const firstEnded = yield* Deferred.make<void>();
+        const subagentInterrupted = yield* Deferred.make<void>();
+        const secondEnded = yield* Deferred.make<void>();
+        let terminals = 0;
+        const collector = yield* runtime.events.pipe(
+          Stream.tap((ev) =>
+            Effect.gen(function* () {
+              seen.push(ev);
+              if (ev.type === "turn.terminal") {
+                terminals += 1;
+                if (terminals === 1) yield* Deferred.succeed(firstEnded, undefined);
+                if (terminals === 2) yield* Deferred.succeed(secondEnded, undefined);
+              }
+              if (ev.type === "subagent.updated" && ev.subagent.status === "interrupted") {
+                yield* Deferred.succeed(subagentInterrupted, undefined);
+              }
+            }),
+          ),
+          Stream.takeUntil(() => terminals >= 2),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* runtime.startTurn(withLineage(thread));
+        yield* Deferred.await(firstEnded);
+        yield* Deferred.await(subagentInterrupted);
+        yield* runtime.startTurn({
+          ...withLineage(thread),
+          runId: RunId.make("run:opencode2-adapter:lost-second"),
+          runOrdinal: 2,
+          providerTurnOrdinal: 2,
+          attemptId: RunAttemptId.make("attempt:opencode2-adapter:lost-second"),
+        });
+        yield* Deferred.await(secondEnded);
+        yield* Fiber.join(collector);
+        assert.deepEqual(
+          seen.flatMap((ev) =>
+            ev.type === "background_work.lost"
+              ? ev.tasks.map((task) => [ev.threadId, task.taskId])
+              : [],
+          ),
+          [[threadId, "call-background"]],
+        );
+      }),
+  );
+
+  it.effect("reports no lost subagent when only the event stream dropped", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed(
+        [
+          ...launchedAndRunning,
+          event("session.execution.succeeded", { sessionID: SESSION }),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          out("session.active"),
+          replyData("session.active", {}),
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          event("session.execution.succeeded", { sessionID: SESSION }),
+        ],
+        { processExit: Effect.never },
+      );
+      const seen: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const firstEnded = yield* Deferred.make<void>();
+      const subagentInterrupted = yield* Deferred.make<void>();
+      const secondEnded = yield* Deferred.make<void>();
+      let terminals = 0;
+      const collector = yield* runtime.events.pipe(
+        Stream.tap((ev) =>
+          Effect.gen(function* () {
+            seen.push(ev);
+            if (ev.type === "turn.terminal") {
+              terminals += 1;
+              if (terminals === 1) yield* Deferred.succeed(firstEnded, undefined);
+              if (terminals === 2) yield* Deferred.succeed(secondEnded, undefined);
+            }
+            if (ev.type === "subagent.updated" && ev.subagent.status === "interrupted") {
+              yield* Deferred.succeed(subagentInterrupted, undefined);
+            }
+          }),
+        ),
+        Stream.takeUntil(() => terminals >= 2),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(withLineage(thread));
+      yield* Deferred.await(firstEnded);
+      yield* Deferred.await(subagentInterrupted);
+      yield* runtime.startTurn({
+        ...withLineage(thread),
+        runId: RunId.make("run:opencode2-adapter:stream-drop-second"),
+        runOrdinal: 2,
+        providerTurnOrdinal: 2,
+        attemptId: RunAttemptId.make("attempt:opencode2-adapter:stream-drop-second"),
+      });
+      yield* Deferred.await(secondEnded);
+      yield* Fiber.join(collector);
+      assert.deepEqual(
+        seen.filter((ev) => ev.type === "background_work.lost"),
+        [],
+      );
+    }),
+  );
+
   it.effect("ends a background child from an earlier turn when its parent's session is gone", () =>
     Effect.gen(function* () {
       const form = { ...colorForm, sessionID: CHILD };
