@@ -3190,12 +3190,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             readonly backgroundCompaction: boolean;
           }
         >();
+        /** Threads Stop unloaded; the session manager still counts them as loaded. */
+        const threadsUnloadedByStop = new Set<string>();
         const recordLoad = (
           nativeThreadId: string,
           stdioServers: CodexStdioMcpServers,
           hasT3Mcp: boolean,
           backgroundCompaction: boolean,
         ) => {
+          threadsUnloadedByStop.delete(nativeThreadId);
           const previous = loadedConfig.get(nativeThreadId);
           loadedConfig.set(nativeThreadId, {
             stdioServers: new Set([
@@ -9624,6 +9627,26 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           },
         );
 
+        const reloadThreadUnloadedByStop = Effect.fn("CodexAdapterV2.reloadThreadUnloadedByStop")(
+          function* (threadId: string, turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
+            const stdioMcpServers = yield* readStdioMcpServers(turnInput.runtimePolicy.cwd);
+            const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
+            // Like withLoadedThread, resume with the thread's saved model and cwd.
+            yield* resumeNativeThread(threadId, stdioMcpServers, {
+              excludeTurns: true,
+              ...codexThreadRuntimeParams({
+                backgroundCompaction: yield* backgroundCompactionEnabled,
+                lateBackgroundCompaction: supportsCompactionThreshold,
+                mcpToolRefresh: supportsMcpToolRefresh,
+                threadId: turnInput.threadId,
+                mcpSession: yield* mcpSessions.read(turnInput.threadId),
+                stdioMcpServers,
+                reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
+              }),
+            }).pipe(withAppServerDeadline("thread/resume"));
+          },
+        );
+
         // Once sent, turn/start needs its own RPC deadline so a late answer still has an owner.
         const retryStopped = toProtocolError("Codex retry stopped before turn/start.");
         const retryExpired = () =>
@@ -9649,6 +9672,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (!appThreadByNativeThread.has(threadId)) {
               appThreadByNativeThread.set(threadId, turnInput.threadId);
               yield* reportStartupPhase();
+            }
+            if (threadsUnloadedByStop.has(threadId)) {
+              yield* reloadThreadUnloadedByStop(threadId, turnInput);
             }
             const mcpSession = yield* mcpSessions.read(turnInput.threadId);
             const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
@@ -11155,6 +11181,55 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   }
                 },
               );
+              // Codex has no request that ends one persistent tool. Unloading its thread does, and
+              // ends everything else on that thread, so newer work there refuses the unload.
+              const unloadPersistentTools = Effect.fn("CodexAdapterV2.unloadPersistentTools")(
+                function* () {
+                  const tools = yield* Ref.get(runningDynamicToolsByTurn);
+                  const settled = yield* Ref.get(settledTurns);
+                  const owners = new Map<string, ActiveCodexTurnContext>();
+                  for (const { context } of interruptTargets) {
+                    if (
+                      settled.get(context.nativeTurnId) === context &&
+                      [...(tools.get(context.nativeTurnId)?.values() ?? [])].some(
+                        isPersistentCodexDynamicTool,
+                      )
+                    ) {
+                      owners.set(yield* getNativeThreadId(context.providerThread), context);
+                    }
+                  }
+                  const targeted = new Set(interruptTargets.map((target) => target.context));
+                  for (const [threadId, owner] of owners) {
+                    const others = [
+                      ...(yield* Ref.get(activeTurns)).values(),
+                      ...(yield* Ref.get(settledTurns)).values(),
+                    ].filter(
+                      (context) =>
+                        !targeted.has(context) &&
+                        (context.providerThread.id === owner.providerThread.id ||
+                          isSubagentOfProviderThread(context, owner.providerThread.id)),
+                    );
+                    if (others.length > 0 || (yield* Ref.get(pendingRootTurns)).has(threadId)) {
+                      return yield* toProtocolError(
+                        "Codex can only end a persistent tool by unloading its thread, which has newer work. The tool may still be running.",
+                      );
+                    }
+                    threadsUnloadedByStop.add(threadId);
+                    const closing = yield* unsubscribeNativeThread(threadId);
+                    // Codex allows its own shutdown of the thread 10 seconds.
+                    yield* Deferred.await(closing).pipe(
+                      Effect.timeoutOrElse({
+                        duration: "15 seconds",
+                        orElse: () =>
+                          toProtocolError(
+                            "Codex did not unload the thread of a persistent tool within 15 seconds. The tool may still be running.",
+                          ),
+                      }),
+                    );
+                  }
+                  return owners;
+                },
+              );
               const settleInterruptedLineage = Effect.gen(function* () {
                 yield* interruptLateDescendants;
                 yield* finalizeRemainingInterruptLineage;
@@ -11164,8 +11239,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 if (failedTermination !== undefined && !failedTermination.success) {
                   return yield* failedTermination.error;
                 }
+                let unloaded: ReadonlyMap<string, ActiveCodexTurnContext> = new Map();
                 if (requestedInput.requestRuntimeRestart === true) {
                   yield* stopUnidentifiedCommands();
+                  unloaded = yield* unloadPersistentTools();
                 }
                 yield* turnTerminalizationPermit.withPermits(1)(
                   Effect.gen(function* () {
@@ -11198,6 +11275,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     }
                   }),
                 );
+                for (const [threadId, context] of unloaded) {
+                  // Codex reloads a subagent's thread itself when its parent uses it again.
+                  if (context.subagent !== null) continue;
+                  // The tool has ended, so a failed reload only leaves it to the next turn.
+                  yield* reloadThreadUnloadedByStop(threadId, context.input).pipe(
+                    Effect.catch((cause) =>
+                      Effect.logWarning("orchestration-v2.codex-stop-reload-failed", {
+                        providerSessionId: input.providerSessionId,
+                        cause,
+                      }),
+                    ),
+                  );
+                }
               });
               // Codex may still be working, so a root stays open and marked interrupting.
               // Whatever ends it later (Codex, Force stop) settles the rest of this Stop.
