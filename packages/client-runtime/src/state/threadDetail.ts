@@ -379,9 +379,9 @@ export function makeThreadOutlineSelector() {
       return previous;
     }
     const structure = next.projection;
-    if (structure === previousStructure) return previous;
-    let same = previousStructure !== null;
-    if (previousStructure !== null) {
+    let same = previous?.environmentId === next.environmentId;
+    if (same && structure === previousStructure) return previous;
+    if (same && previousStructure !== null) {
       for (const key in structure) {
         if (key === "nodes" || key === "turnItems" || key === "visibleTurnItems") continue;
         if (

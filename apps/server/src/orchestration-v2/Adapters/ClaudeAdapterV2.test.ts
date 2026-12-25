@@ -271,7 +271,8 @@ const savedClaudeHome = Effect.fn("ClaudeAdapterV2.test.savedClaudeHome")(functi
       `{"type":"user","message":{"role":"user","content":"hello"},"sessionId":"${nativeId}"}\n`,
     );
   }
-  return { CLAUDE_CONFIG_DIR: configDir };
+  const environment: NodeJS.ProcessEnv = { CLAUDE_CONFIG_DIR: configDir };
+  return environment;
 });
 
 function makeClaudeTestTurnInput(input: {
@@ -3551,7 +3552,11 @@ describe("ClaudeAdapterV2 native fork", () => {
   );
 });
 
-function makeFakeClaudeCli(answerSetServers = true) {
+function makeFakeClaudeCli(
+  answerSetServers = true,
+  // Leaves the answer out, as a CLI older than the delivery does, when "unsupported".
+  initializeAppliesServers: boolean | "unsupported" = true,
+) {
   const spawns: Array<SpawnOptions> = [];
   const controlRequests: Array<object> = [];
   const stdins: Array<NodeStream.PassThrough> = [];
@@ -3584,7 +3589,11 @@ function makeFakeClaudeCli(answerSetServers = true) {
         const response = {
           subtype: "success",
           request_id: frame.request_id,
-          response: setServers ? { added: [], removed: [], errors: {} } : {},
+          response: setServers
+            ? { added: [], removed: [], errors: {} }
+            : initializeAppliesServers === "unsupported"
+              ? {}
+              : { mcp_servers_applied: initializeAppliesServers },
         };
         stdout.write(`${JSON.stringify({ type: "control_response", response })}\n`);
       }
@@ -3608,10 +3617,22 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
   const openWith = (
     cli: ReturnType<typeof makeFakeClaudeCli>,
     native?: ProviderEventLoggers.EventNdjsonLogger,
+    extra?: {
+      readonly mcpServers: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions["mcpServers"];
+      readonly input: Pick<
+        ClaudeAdapterV2.ClaudeAgentSdkQueryOpenInput,
+        "retryMcpInBackground" | "forgetMcpTimeouts"
+      >;
+      readonly options?: Pick<
+        ClaudeAdapterV2.ClaudeAgentSdkQueryOptions,
+        "env" | "executableArgs" | "extraArgs"
+      >;
+    },
   ) =>
     Effect.gen(function* () {
       const runner = yield* ClaudeAdapterV2.ClaudeAgentSdkQueryRunner;
       return yield* runner.open({
+        ...extra?.input,
         threadId: ThreadId.make("thread-claude-mcp-channel"),
         providerSessionId: ProviderSessionId.make("provider-session-claude-mcp-channel"),
         options: {
@@ -3622,10 +3643,11 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
             resume: false,
             cwd: null,
             environment: { PATH: "/usr/bin" },
-            mcpServers: { "t3-code": t3McpServer },
+            mcpServers: { "t3-code": t3McpServer, ...extra?.mcpServers },
           }),
           pathToClaudeCodeExecutable: "/opt/claude/cli.js",
           spawnClaudeCodeProcess: cli.spawn,
+          ...extra?.options,
         },
       });
     }).pipe(
@@ -3681,6 +3703,146 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
       assert.notInclude(spawned, "--title");
       assert.notInclude(spawned, "--mcp-config");
       assert.notInclude(spawned, "dummy-mcp-credential");
+    }),
+  );
+
+  it.effect.each([
+    { name: "hands a stalled server to initialize", applied: true },
+    { name: "registers a stalled server itself when the CLI ignored it", applied: false },
+  ])("$name, off argv", ({ applied }) =>
+    Effect.gen(function* () {
+      const cli = makeFakeClaudeCli(true, applied);
+      const tracker = {
+        type: "stdio" as const,
+        command: "tracker",
+        env: { KEY: "dummy-tracker-key" },
+      };
+      let forgotten = 0;
+      const session = yield* openWith(cli, undefined, {
+        mcpServers: { tracker },
+        input: {
+          retryMcpInBackground: () => true,
+          forgetMcpTimeouts: () => {
+            forgotten += 1;
+          },
+        },
+      });
+      yield* session.close;
+      assert.deepEqual(session.retriedMcpServers, ["tracker"]);
+      assert.deepInclude(
+        cli.controlRequests.find((request) => Reflect.get(request, "subtype") === "initialize"),
+        { mcpServers: { tracker } },
+      );
+      const registered = cli.controlRequests.find(
+        (request) => Reflect.get(request, "subtype") === "mcp_set_servers",
+      );
+      assert.deepEqual(
+        Object.keys(Reflect.get(registered!, "servers")).toSorted(),
+        applied ? ["t3-code"] : ["t3-code", "tracker"],
+      );
+      assert.equal(forgotten, applied ? 0 : 1);
+      const spawned = JSON.stringify(cli.spawns);
+      assert.notInclude(spawned, "--mcp-config");
+      assert.notInclude(spawned, "dummy-mcp-credential");
+      assert.notInclude(spawned, "dummy-tracker-key");
+    }),
+  );
+
+  it.effect("reopens once without the delivery when the CLI is too old for it", () =>
+    Effect.gen(function* () {
+      const cli = makeFakeClaudeCli(true, "unsupported");
+      let forgotten = 0;
+      const session = yield* openWith(cli, undefined, {
+        mcpServers: { tracker: { type: "stdio", command: "tracker" } },
+        input: {
+          retryMcpInBackground: () => true,
+          forgetMcpTimeouts: () => {
+            forgotten += 1;
+          },
+        },
+      });
+      yield* session.close;
+      assert.equal(forgotten, 1);
+      assert.lengthOf(cli.spawns, 2);
+      assert.deepEqual(session.retriedMcpServers, []);
+      assert.deepEqual(
+        cli.controlRequests.map((request) => [
+          Reflect.get(request, "subtype"),
+          Object.keys(Reflect.get(request, "mcpServers") ?? Reflect.get(request, "servers") ?? {}),
+        ]),
+        [
+          ["initialize", ["tracker"]],
+          ["initialize", []],
+          ["mcp_set_servers", ["t3-code", "tracker"]],
+        ],
+      );
+    }),
+  );
+
+  it.effect.each<{
+    readonly name: string;
+    readonly env?: Record<string, string>;
+    readonly options?: Pick<
+      ClaudeAdapterV2.ClaudeAgentSdkQueryOptions,
+      "env" | "executableArgs" | "extraArgs"
+    >;
+  }>([
+    { name: "the server's values hold a ${VAR} Claude would expand", env: { KEY: "a${HOME}b" } },
+    {
+      name: "extra arguments set --sdk-url",
+      options: { extraArgs: { "sdk-url": "ws://127.0.0.1:1" } },
+    },
+    {
+      name: "executable arguments set --sdk-url",
+      options: { executableArgs: ["--sdk-url=ws://127.0.0.1:1"] },
+    },
+  ])("registers a stalled server itself when $name", ({ env, options }) =>
+    Effect.gen(function* () {
+      const cli = makeFakeClaudeCli();
+      const tracker = {
+        type: "stdio" as const,
+        command: "tracker",
+        env: { KEY: "dummy-tracker-key", ...env },
+      };
+      const session = yield* openWith(cli, undefined, {
+        mcpServers: { tracker },
+        input: { retryMcpInBackground: () => true },
+        ...(options === undefined ? {} : { options }),
+      });
+      yield* session.close;
+      assert.deepEqual(session.retriedMcpServers, []);
+      assert.notInclude(JSON.stringify(cli.spawns), "dummy-tracker-key");
+      const servers = cli.controlRequests.flatMap((request) =>
+        Reflect.get(request, "subtype") === "mcp_set_servers"
+          ? [Reflect.get(request, "servers")]
+          : [],
+      );
+      assert.deepEqual(servers, [{ "t3-code": t3McpServer, tracker }]);
+    }),
+  );
+
+  it.effect("waits Claude's short startup time only for a delivered server", () =>
+    Effect.gen(function* () {
+      const waits = Effect.fnUntraced(function* (retry: boolean, env: Record<string, string> = {}) {
+        const cli = makeFakeClaudeCli();
+        const session = yield* openWith(cli, undefined, {
+          mcpServers: { tracker: { type: "stdio", command: "tracker" } },
+          input: { retryMcpInBackground: () => retry },
+          options: { env: { PATH: "/usr/bin", ...env } },
+        });
+        yield* session.close;
+        const spawned = cli.spawns[0]!.env;
+        return [spawned.MCP_CONNECTION_NONBLOCKING, spawned.CLAUDE_CODE_MCP_STARTUP_WAIT_MS];
+      });
+      assert.deepEqual(yield* waits(false), [undefined, undefined]);
+      assert.deepEqual(yield* waits(true), ["0", "0"]);
+      assert.deepEqual(
+        yield* waits(true, {
+          MCP_CONNECTION_NONBLOCKING: "1",
+          CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "9",
+        }),
+        ["1", "9"],
+      );
     }),
   );
 });
@@ -4170,6 +4332,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "provider_thread.updated" }>
         >();
       let openedOptions: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions | undefined;
+      const openedInputs: Array<ClaudeAdapterV2.ClaudeAgentSdkQueryOpenInput> = [];
       const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
         instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
         settings: options?.settings ?? DEFAULT_CLAUDE_SETTINGS,
@@ -4198,6 +4361,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           open: (input) =>
             Effect.gen(function* () {
               openedOptions = input.options;
+              openedInputs.push(input);
               const processMessages =
                 options?.freshQueueOnReopen === true && processQueues.length > 0
                   ? yield* Queue.unbounded<SDKMessage>()
@@ -4387,6 +4551,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         planReceipts,
         providerThreadReceipts,
         getOpenedOptions: () => openedOptions,
+        openedInputs,
         terminalEvents,
         hasPendingBackgroundWork,
         until: changes.until,
@@ -9028,6 +9193,109 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           : [],
       );
       assert.deepEqual(signIns, ["linear"]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("retries a timed-out MCP command until it connects or its wait expires", () =>
+    Effect.gen(function* () {
+      const environment = yield* savedClaudeHome(WAKE_NATIVE_SESSION);
+      const harness = yield* makeWakeHarnessWithOptions({
+        environment,
+        freshQueueOnReopen: true,
+        mcp: {
+          mcpServerStatus: Effect.succeed([
+            { name: "docs", status: "failed", error: "connection timed out" },
+          ]),
+          readMcpResource: () => Effect.die("unexpected MCP resource read"),
+          callMcpTool: () => Effect.die("unexpected MCP tool call"),
+        },
+      });
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("environment-claude-mcp-retry"),
+        threadId: harness.threadId,
+        providerSessionId: "mcp-session-claude-mcp-retry",
+        providerInstanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer secret-claude-token",
+        browserToolsAvailable: true,
+        tools: {
+          servers: [
+            { name: "docs", transport: { type: "stdio", command: "docs", args: [], env: [] } },
+          ],
+          disabledSkills: [],
+        },
+      });
+      let ordinal = 0;
+      // Each launch opens a new Claude process and reports whether it retries the command.
+      const launch = Effect.fnUntraced(function* (
+        status: "failed" | "connected",
+        version = "2.1.326",
+      ) {
+        ordinal += 1;
+        const runtime = yield* harness.adapter.openSession({
+          threadId: harness.threadId,
+          providerSessionId: ProviderSessionId.make(`provider-session-claude-mcp-retry-${ordinal}`),
+          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+          runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+        });
+        const terminal = yield* Deferred.make<void>();
+        yield* runtime.events.pipe(
+          Stream.runForEach((event) =>
+            event.type === "turn.terminal" ? Deferred.succeed(terminal, undefined) : Effect.void,
+          ),
+          Effect.forkScoped,
+        );
+        yield* runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: yield* runtime.resumeThread({ providerThread: harness.providerThread }),
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`mcp-retry-${ordinal}`),
+            providerTurnOrdinal: ordinal,
+            nativeThreadHasTurns: ordinal > 1,
+            text: "Read docs",
+            attachments: [],
+          }),
+        );
+        assert.lengthOf(harness.openedInputs, ordinal);
+        const retry = harness.openedInputs.at(-1)!.retryMcpInBackground?.("docs") ?? false;
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "init",
+            uuid: `mcp-retry-init-${ordinal}`,
+            session_id: WAKE_NATIVE_SESSION,
+            claude_code_version: version,
+            mcp_servers: [{ name: "docs", status }],
+          }),
+        );
+        yield* harness.offerAndWait(
+          makeResultFrame({ uuid: `mcp-retry-result-${ordinal}`, result: "Done" }),
+        );
+        yield* Deferred.await(terminal);
+        return retry;
+      });
+      // A CLI older than the stdin delivery is never asked to use it.
+      assert.isFalse(yield* launch("failed", "2.1.325"));
+      assert.isFalse(yield* launch("failed"));
+      // The user's own wait wins over the retry.
+      environment.MCP_TIMEOUT = "10000";
+      assert.isFalse(yield* launch("failed"));
+      delete environment.MCP_TIMEOUT;
+      assert.isTrue(yield* launch("connected"));
+      assert.isFalse(yield* launch("failed"));
+      yield* TestClock.adjust("15 minutes");
+      assert.isFalse(yield* launch("failed"));
     }).pipe(
       Effect.scoped,
       Effect.provide(

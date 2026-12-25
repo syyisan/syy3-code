@@ -2115,6 +2115,78 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  it.effect("keeps staged links and scripts from a checkout that shows them as plain files", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, box, outDir, root } = yield* repos;
+        // Git for Windows sets both by default.
+        yield* sh(laptop, ["config", "core.symlinks", "false"]);
+        yield* sh(laptop, ["config", "core.fileMode", "false"]);
+        yield* sh(laptop, ["checkout", "--quiet", "-b", "fix/staged-modes"]);
+        yield* fileSystem.writeFileString(path.join(laptop, "link"), "app.ts");
+        const target = yield* sh(laptop, ["hash-object", "-w", "link"]);
+        yield* sh(laptop, ["update-index", "--add", "--cacheinfo", `120000,${target},link`]);
+        yield* fileSystem.writeFileString(path.join(laptop, "run.sh"), "staged\n");
+        yield* sh(laptop, ["add", "run.sh"]);
+        yield* sh(laptop, ["update-index", "--chmod=+x", "run.sh", "app.ts"]);
+        yield* fileSystem.writeFileString(path.join(laptop, "run.sh"), "unstaged\n");
+        yield* fileSystem.writeFileString(path.join(laptop, "plain.txt"), "plain\n");
+        yield* sh(laptop, ["add", "plain.txt"]);
+
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "staged-modes", outDir });
+
+        const modes = yield* sh(laptop, [
+          "ls-tree",
+          "--format=%(objectmode) %(path)",
+          packed.snapshot,
+        ]);
+        assert.includeMembers(modes.split("\n"), [
+          "120000 link",
+          "100755 run.sh",
+          "100755 app.ts",
+          "100644 plain.txt",
+        ]);
+        assert.equal(yield* sh(laptop, ["show", `${packed.snapshot}:run.sh`]), "unstaged");
+
+        const worktree = path.join(root, "box-staged-modes");
+        yield* handoff.apply({
+          repoRoot: box,
+          worktreePath: worktree,
+          handoffId: "staged-modes",
+          bundlePath: packed.bundlePath,
+          branch: packed.branch,
+          tip: packed.tip,
+          snapshot: packed.snapshot,
+        });
+        const status = yield* sh(worktree, ["status", "--porcelain", "link", "plain.txt"]);
+        assert.equal(status, "A  link\nA  plain.txt");
+      }),
+    ),
+  );
+
+  it.effect.skipIf(!symlinksSupported)("carries the file that replaced a staged link", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, outDir } = yield* repos;
+        yield* sh(laptop, ["config", "core.symlinks", "true"]);
+        yield* fileSystem.symlink("app.ts", path.join(laptop, "link"));
+        yield* sh(laptop, ["add", "link"]);
+        yield* fileSystem.remove(path.join(laptop, "link"));
+        yield* fileSystem.writeFileString(path.join(laptop, "link"), "a file now\n");
+
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "replaced-link", outDir });
+
+        assert.match(yield* sh(laptop, ["ls-tree", packed.snapshot, "link"]), /^100644 /);
+      }),
+    ),
+  );
+
   it.effect("applies a retried move over the ref an interrupted try left behind", () =>
     Effect.scoped(
       Effect.gen(function* () {
