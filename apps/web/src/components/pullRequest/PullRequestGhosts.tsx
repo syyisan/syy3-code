@@ -347,6 +347,7 @@ export function PullRequestDetailGhost({
                   <PullRequestDiffStat
                     additions={seed.additions ?? 0}
                     deletions={seed.deletions ?? 0}
+                    formatCount={formatCount}
                     className="shrink-0 font-mono text-xs"
                   />
                 ) : (

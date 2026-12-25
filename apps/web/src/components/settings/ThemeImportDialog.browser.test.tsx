@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
+import { APP_BASE_NAME } from "../../branding";
 import {
   __resetClientSettingsPersistenceForTests,
   updateClientSettings,
@@ -30,6 +31,7 @@ import {
 } from "../../openVsxThemes";
 import { parseVsCodeThemeFile } from "../../vscodeThemeImport";
 import { AppRouteModal } from "../AppRouteModal";
+import { toastManager } from "../ui/toast";
 import { ThemeImportDialog } from "./ThemeImportDialog";
 import { ThemeLibrary } from "./ThemeSettings";
 import { useThemeEditorStore } from "./themeEditorStore";
@@ -469,27 +471,66 @@ it("names a duplicated theme in the UI language", async () => {
   };
   await using _screen = await render(
     <GTProvider locale="de" translations={translations}>
-      <SharedTooltipProvider>
-        <ThemeLibrary
-          appearanceMode="dark"
-          customThemes={[]}
-          initialAppearance="dark"
-          isImportOpen={false}
-          onImportOpenChange={() => {}}
-          refreshTheme={() => {}}
-          setAppearanceMode={() => true}
-          setTheme={() => true}
-          setThemeHalf={() => true}
-          theme="dark"
-          themeHalves={null}
-        />
-      </SharedTooltipProvider>
+      <ThemeLibrary
+        appearanceMode="dark"
+        customThemes={[]}
+        initialAppearance="dark"
+        isImportOpen={false}
+        onImportOpenChange={() => {}}
+        refreshTheme={() => {}}
+        setAppearanceMode={() => true}
+        setTheme={() => true}
+        setThemeHalf={() => true}
+        theme="dark"
+        themeHalves={null}
+      />
     </GTProvider>,
   );
 
-  await page.getByRole("button", { name: "T3 Code duplizieren" }).click();
+  await page.getByRole("button", { name: `${APP_BASE_NAME} duplizieren` }).click();
 
-  expect(useThemeEditorStore.getState().session?.seedName).toBe("T3 Code Kopie");
+  expect(useThemeEditorStore.getState().session?.seedName).toBe(`${APP_BASE_NAME} Kopie`);
+});
+
+it("says an imported theme was added in the UI language", async () => {
+  using _themes = isolateThemes();
+  using addToast = vi.spyOn(toastManager, "add").mockReturnValue("toast");
+  const translations = await getTranslationsSnapshot("de");
+  using _locale = {
+    [Symbol.dispose]() {
+      // GTProvider leaves its locale in a cookie; this sets it back to English.
+      initializeI18n(() => {});
+    },
+  };
+  await using _screen = await render(
+    <GTProvider locale="de" translations={translations}>
+      <ThemeLibrary
+        appearanceMode="dark"
+        customThemes={[]}
+        initialAppearance="dark"
+        isImportOpen
+        onImportOpenChange={() => {}}
+        refreshTheme={() => {}}
+        setAppearanceMode={() => true}
+        setTheme={() => true}
+        setThemeHalf={() => true}
+        theme="dark"
+        themeHalves={null}
+      />
+    </GTProvider>,
+  );
+  const file = { ...theme("Dusk"), variants: { light: { accent: "#3b82f6" } } };
+  await userEvent.upload(
+    document.querySelector<HTMLInputElement>('input[type="file"]')!,
+    new File([JSON.stringify(file)], "dusk.json", { type: "application/json" }),
+  );
+  await page.getByRole("button", { name: "Design hinzufügen", exact: true }).click();
+
+  await vi.waitFor(() =>
+    expect(addToast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Dusk hinzugefügt", description: "Es ist jetzt aktiv." }),
+    ),
+  );
 });
 
 it.each(["failed read", "batch install"])(

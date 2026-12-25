@@ -88,6 +88,7 @@ import { startI18n, whenLocaleReady } from "~/i18n/runtime";
 import { ensureLocalApi } from "~/localApi";
 import { OwnerWindowContext } from "~/lib/ownerWindow";
 import VirtualTablePreview from "./VirtualTablePreview";
+import NotebookPreview from "./NotebookPreview";
 import { OfficeFilePreview } from "./OfficeFilePreview";
 import { MermaidFilePreview } from "./MermaidFilePreview";
 import JSZip from "jszip";
@@ -822,7 +823,8 @@ describe("bounded binary previews", () => {
     };
     const zip = new JSZip();
     const date = new Date("2026-11-25T12:00:00Z");
-    for (let i = 0; i < 1000; i++) {
+    zip.file("readme.txt", "", { date });
+    for (let i = 0; i < 999; i++) {
       zip.file(`items/f-${i}.txt`, "", { createFolders: false, date });
     }
     const archiveSrc = URL.createObjectURL(
@@ -868,6 +870,19 @@ describe("bounded binary previews", () => {
           expect(screen.container.textContent).toContain("1–50 von 1.050");
           expect(screen.container.textContent).toContain("1.050 Zeilen · 1 Spalte");
         }, 10_000);
+      }
+      {
+        const cells = Array.from({ length: 1050 }, () => ({
+          kind: "raw" as const,
+          source: "",
+          outputs: [],
+        }));
+        await using screen = await render(
+          <I18nProvider>
+            <NotebookPreview notebook={{ type: "notebook", language: "python", cells }} />
+          </I18nProvider>,
+        );
+        expect(screen.container.textContent).toContain("1.050 Zellen");
       }
     } finally {
       URL.revokeObjectURL(archiveSrc);

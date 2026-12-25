@@ -20,13 +20,13 @@ vi.mock(import("./guide/useGuideDiffFiles"), () => ({
 }));
 
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
-
 import { getRenderablePatch } from "~/lib/diffRendering";
 import { render } from "../../../test/render";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import type { ChatComposerHandle } from "../chat/ChatComposer";
 import { useChatShortcuts } from "../chat/useChatShortcuts";
+import { GuideTour } from "./guide/GuideTour";
 import { useReviewGuideWriter } from "./guide/useReviewGuideWriter";
 import { PullRequestGuideTab } from "./PullRequestGuideTab";
 
@@ -300,6 +300,7 @@ it("counts a one-line excerpt as one diff line", async () => {
       commenting={null}
       onAsk={null}
       onFinish={null}
+      getShortcutContext={getShortcutContext}
       onOpenFile={() => {}}
     />,
   );
