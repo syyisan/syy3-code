@@ -9,9 +9,11 @@ import {
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
 } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import * as Option from "effect/Option";
+import { AsyncResult, Atom } from "effect/reactivity";
 
 import { deadlineStore } from "./clock.ts";
+import type { SupervisorConnectionState } from "./connection/model.ts";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { getProviderClient } from "./providerClients.ts";
 import { type AtomCommand, runAtomCommand } from "./state/runtime.ts";
@@ -218,6 +220,8 @@ export interface ProviderWorkspaceSnapshotRefreshState {
   readonly hadSnapshot: boolean;
   /** The server published a partial snapshot and is still discovering. */
   readonly snapshotPending: boolean;
+  /** The connection these attempts were made on; null before the first one. */
+  readonly connection: number | null;
 }
 
 const initialProviderWorkspaceSnapshotRefreshState: ProviderWorkspaceSnapshotRefreshState = {
@@ -226,6 +230,7 @@ const initialProviderWorkspaceSnapshotRefreshState: ProviderWorkspaceSnapshotRef
   failedAttempts: 0,
   hadSnapshot: false,
   snapshotPending: false,
+  connection: null,
 };
 
 /**
@@ -237,6 +242,7 @@ function planProviderWorkspaceSnapshotRefresh(
   previous: ProviderWorkspaceSnapshotRefreshState,
   provider: ServerProvider | null | undefined,
   cwd: string,
+  connection: number | null,
   now: number,
 ): {
   readonly state: ProviderWorkspaceSnapshotRefreshState;
@@ -249,20 +255,25 @@ function planProviderWorkspaceSnapshotRefresh(
   // Losing a snapshot (the server dropped it) lifts both the TTL and the retry
   // cooldown so the scan happens at once.
   const lost = previous.hadSnapshot && !hasSnapshot;
-  const requestedAt = lost ? null : previous.requestedAt;
+  // Attempts on a connection that dropped say nothing about the new one, so a missing snapshot
+  // starts over. The attempt limit still holds within each connection.
+  const reconnected = connection !== previous.connection && !hasSnapshot;
+  const startOver = lost || reconnected;
+  const requestedAt = startOver ? null : previous.requestedAt;
   const retryNotBefore =
-    lost || (previous.retryNotBefore !== null && now >= previous.retryNotBefore)
+    startOver || (previous.retryNotBefore !== null && now >= previous.retryNotBefore)
       ? null
       : previous.retryNotBefore;
   const state = {
     requestedAt,
     retryNotBefore,
     failedAttempts:
-      lost || (requestedAt !== null && now - requestedAt >= PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS)
+      startOver || (requestedAt !== null && now - requestedAt >= PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS)
         ? 0
         : previous.failedAttempts,
     hadSnapshot: hasSnapshot,
     snapshotPending: pending,
+    connection,
   };
   // A fallback snapshot lists another directory's skills because this cwd's folder was missing.
   // Nothing announces the folder's return, so the next checks ask again; the server answers
@@ -341,13 +352,16 @@ interface ProviderWorkspaceSnapshotRefreshTarget {
 /**
  * Keeps one environment/provider/cwd workspace snapshot fresh while mounted:
  * reading scans when it is missing or stale, and refreshing re-checks (the
- * composer does as the user types). It owns the retry timer, so the timer dies
+ * composer does as the user types). A new connection retries a missing one. It owns the retry timer, so the timer dies
  * with the last subscriber.
  */
 export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
   readonly providers: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<ReadonlyArray<ServerProvider> | null>;
+  readonly connectionState: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<SupervisorConnectionState, unknown>>;
   readonly refreshProviders: AtomCommand<
     {
       readonly environmentId: EnvironmentId;
@@ -366,12 +380,20 @@ export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
     const statusAtom = Atom.make((get) =>
       resolveWorkspaceSnapshotStatus(findProvider(get(input.providers(environmentId))), cwd),
     ).pipe(Atom.withLabel(`provider-workspace-snapshot-status:${key}`));
+    // Keeps the last connection while disconnected, so only a new one triggers a check.
+    const connectionAtom = Atom.make((get): number | null => {
+      const state = AsyncResult.getOrElse(get(input.connectionState(environmentId)), () => null);
+      return state?.phase === "connected"
+        ? state.generation
+        : Option.getOrNull(get.self<number | null>());
+    }).pipe(Atom.withLabel(`provider-workspace-snapshot-connection:${key}`));
     type Update = (
       state: ProviderWorkspaceSnapshotRefreshState,
     ) => ProviderWorkspaceSnapshotRefreshState;
     const refreshAtom: Atom.Writable<ProviderWorkspaceSnapshotRefreshState, Update> = Atom.writable(
       (get): ProviderWorkspaceSnapshotRefreshState => {
         get(statusAtom);
+        const connection = get(connectionAtom);
         // `once`: unrelated provider updates must not trigger a check.
         const provider = findProvider(get.once(input.providers(environmentId)));
         // @effect-diagnostics-next-line globalDate:off
@@ -381,6 +403,7 @@ export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
           previous._tag === "Some" ? previous.value : initialProviderWorkspaceSnapshotRefreshState,
           provider,
           cwd,
+          connection,
           now,
         );
         if (plan.recheckAt !== null) {

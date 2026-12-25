@@ -5,6 +5,8 @@ import {
   CheckpointRef,
   CommandId,
   EventId,
+  GuestMessageId,
+  GuestShareId,
   MessageId,
   NodeId,
   type OrchestrationV2DomainEvent,
@@ -649,6 +651,71 @@ it.live.each([
         payload: { ...ran, status: runSnapshot },
       });
       const requestId = CommandId.make("command:rewind:unrestored");
+      // A guest's steer the discarded turn never read, so the rewind also updates the guest's link.
+      const shareId = GuestShareId.make("share:rewind");
+      const guestMessageId = GuestMessageId.make("guest-message:rewind");
+      const now = yield* DateTime.now;
+      const at = DateTime.formatIso(now);
+      yield* thread.apply({
+        type: "thread.guest-share-updated",
+        payload: {
+          ...(yield* store.getThread(threadId)),
+          guestShare: {
+            id: shareId,
+            host: "env.t3.test",
+            createdAt: at,
+            expiresAt: at,
+            guestName: "Sam",
+            messages: [{ id: guestMessageId, text: "hello", status: "sent", submittedAt: at }],
+          },
+        },
+      });
+      const steerRunId = RunId.make("run:rewind:steer");
+      const messageId = MessageId.make("message:rewind:steer");
+      yield* thread.apply({
+        type: "run.created",
+        payload: {
+          id: steerRunId,
+          threadId,
+          ordinal: 4,
+          providerInstanceId,
+          modelSelection,
+          providerThreadId,
+          userMessageId: messageId,
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "queued",
+          steerFollowUpOfRunId: RunId.make("run:rewind:3"),
+          queuePosition: 1,
+          requestedAt: now,
+          startedAt: null,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+      yield* thread.apply({
+        type: "message.updated",
+        payload: {
+          id: messageId,
+          createdBy: "user",
+          creationSource: "web",
+          threadId,
+          runId: steerRunId,
+          nodeId: null,
+          role: "user",
+          text: "hello",
+          context: {
+            version: 1,
+            records: [],
+            guest: { guestMessageId, name: "Sam", text: "hello", shareId },
+          },
+          attachments: [],
+          streaming: false,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
 
       yield* thread.rewind(1, requestId);
 
@@ -659,10 +726,12 @@ it.live.each([
         ]),
         ["1", "3"],
       );
-      assert.deepEqual((yield* store.getThread(threadId)).rollbackUnrestored, {
-        requestId,
-        repositories: ["web"],
-      });
+      const rewound = yield* store.getThread(threadId);
+      assert.deepEqual(rewound.rollbackUnrestored, { requestId, repositories: ["web"] });
+      assert.deepEqual(
+        rewound.guestShare?.messages.map((message) => message.status),
+        ["dismissed"],
+      );
     }),
   ),
 );

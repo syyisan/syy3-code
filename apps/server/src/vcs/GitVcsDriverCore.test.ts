@@ -7023,6 +7023,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       (sourceKind) =>
         Effect.gen(function* () {
           const fileSystem = yield* FileSystem.FileSystem;
+          // Git quotes both; Windows allows no quote or tab in a name.
+          const quoted = (yield* HostProcess.Platform) === "win32" ? "täb.txt" : 'quo"ted\ttäb.txt';
           const cwd = yield* makeTmpDir();
           const leaf = yield* makeTmpDir();
           const { initialBranch } = yield* initRepoWithCommit(cwd);
@@ -7035,7 +7037,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* writeTextFile(cwd, "to-crlf.txt", "one\ntwo\n");
           yield* writeTextFile(cwd, "moved pure.txt", "a\nb\nc\nd\ne\n");
           yield* writeTextFile(cwd, "moved.txt", "1\n2\n3\n4\n5\n6\n");
-          yield* writeTextFile(cwd, 'quo"ted\ttäb.txt', "quoted\n");
+          yield* writeTextFile(cwd, quoted, "quoted\n");
           yield* fileSystem.writeFile(
             NodePath.join(cwd, "data.bin"),
             new Uint8Array([0, 1, 2, 3, 0]),
@@ -7045,7 +7047,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* git(cwd, ["checkout", "-b", "feature"]);
           yield* writeTextFile(cwd, "crlf.txt", "one\r\nchanged\r\n");
           yield* writeTextFile(cwd, "to-crlf.txt", "one\r\ntwo\r\n");
-          yield* writeTextFile(cwd, 'quo"ted\ttäb.txt', "quoted again\n");
+          yield* writeTextFile(cwd, quoted, "quoted again\n");
           yield* fileSystem.writeFile(NodePath.join(cwd, "data.bin"), new Uint8Array([0, 9, 0]));
           yield* writeTextFile(cwd, "image.png", "looks like text\n");
           yield* git(cwd, ["mv", "moved pure.txt", "renamed pure.txt"]);
@@ -7092,7 +7094,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
               "data.bin",
               "dep",
               "image.png",
-              'quo"ted\ttäb.txt',
+              quoted,
               "renamed pure.txt",
               "renamed.txt",
               "to-crlf.txt",

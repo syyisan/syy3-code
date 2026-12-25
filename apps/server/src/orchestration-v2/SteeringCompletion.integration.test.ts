@@ -9,6 +9,8 @@ import {
   EnvironmentId,
   MessageId,
   EventId,
+  GuestMessageId,
+  GuestShareId,
   NodeId,
   ProjectId,
   ProviderDriverKind,
@@ -7312,7 +7314,11 @@ const droppedSteerHarness = Effect.fn("droppedSteerHarness")(function* (
       yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
       if (mode === "restart_active") yield* Fiber.join(restarted);
     });
-  const end = (threadId: ThreadId, status: "completed" | "interrupted" | "failed") =>
+  const end = (
+    threadId: ThreadId,
+    status: "completed" | "interrupted" | "failed",
+    failure = makeProviderFailure({ cause: "model error" }),
+  ) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -7351,7 +7357,7 @@ const droppedSteerHarness = Effect.fn("droppedSteerHarness")(function* (
           ? {
               ...terminal,
               status,
-              failure: makeProviderFailure({ cause: "model error" }),
+              failure,
               failureItemOrdinal: 100,
             }
           : { ...terminal, status, failure: null },
@@ -7746,6 +7752,246 @@ it.effect("rewinding a failed turn discards its steer and keeps what the user qu
   }),
 );
 
+it.effect.each([
+  { rewound: "the first turn", then: "an edit", resets: true, sent: ["edited", "later"] },
+  { rewound: "a later turn", then: "an edit", resets: true, sent: ["edited", "later"] },
+  { rewound: "the first turn", then: "Send now", resets: true, sent: ["later"] },
+  { rewound: "the first turn", then: "the reset", resets: true, sent: ["later"] },
+  { rewound: "the first turn", then: "an edit", resets: false, sent: ["edited", "later"] },
+] as const)(
+  "rewinding $rewound after a usage limit holds the queue until $then (reported reset: $resets)",
+  ({ resets, ...row }) =>
+    Effect.gen(function* () {
+      const later = row.rewound === "a later turn";
+      const harness = yield* droppedSteerHarness(
+        `rewind-limit-${later}-${resets}-${row.then.replaceAll(" ", "-")}`,
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = yield* harness.startFirstTurn;
+        const send = (text: string, type: "queue_after_active" | "start_immediately") =>
+          orchestrator
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(text),
+              threadId,
+              messageId: MessageId.make(`message:${text}`),
+              text,
+              attachments: [],
+              modelSelection: runSelection,
+              dispatchMode: { type },
+              createdBy: "user",
+              creationSource: "web",
+            })
+            .pipe(Effect.andThen(worker.drain()));
+        if (later) {
+          yield* harness.end(threadId, "completed");
+          yield* send("second", "start_immediately");
+        }
+        yield* send("later", "queue_after_active");
+        const resetAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 2 }));
+        yield* harness.end(threadId, "failed", {
+          class: "usage_limit",
+          message: "Usage limit reached",
+          code: null,
+          retryable: null,
+          ...(resets ? { resetAt } : {}),
+        });
+        const before = harness.sent();
+        const { checkpoints } = yield* orchestrator.getThreadProjection(threadId);
+        const target = checkpoints.find(
+          (checkpoint) => checkpoint.ordinalWithinScope === (later ? 1 : 0),
+        )!;
+        yield* orchestrator.dispatch({
+          type: "checkpoint.rollback",
+          commandId: CommandId.make("rewind"),
+          threadId,
+          scopeId: target.scopeId,
+          checkpointId: target.id,
+        });
+        yield* worker.drain();
+        yield* orchestrator.resumeQueuedRuns;
+        yield* worker.drain();
+        assert.deepEqual(harness.sent(), before);
+
+        if (row.then === "an edit") {
+          yield* send("edited", "start_immediately");
+          yield* harness.end(threadId, "completed");
+        } else if (row.then === "Send now") {
+          const { runs } = yield* orchestrator.getThreadProjection(threadId);
+          yield* orchestrator.dispatch({
+            type: "queued-run.start",
+            commandId: CommandId.make("send-now"),
+            threadId,
+            runId: runs.find((run) => run.userMessageId === "message:later")!.id,
+          });
+        } else {
+          yield* TestClock.adjust("2 hours");
+          yield* orchestrator.resumeQueuedRuns;
+        }
+        yield* worker.drain();
+        assert.deepEqual(harness.sent(), [...before, ...row.sent]);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+it.effect("a guest's message sent again after its turn failed stays the guest's", () =>
+  Effect.gen(function* () {
+    const harness = yield* droppedSteerHarness("guest-steer-again");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* harness.startFirstTurn;
+      const shareId = GuestShareId.make("share:steer");
+      const guestMessageId = GuestMessageId.make("guest-message:steer");
+      yield* orchestrator.dispatch({
+        type: "thread.guest-share.open",
+        commandId: CommandId.make("open"),
+        threadId,
+        shareId,
+        host: "env.t3.test",
+        expiresAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 24 })),
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.guest-share.redeem",
+        commandId: CommandId.make("redeem"),
+        threadId,
+        shareId,
+        guestName: "Sam",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.guest-message.submit",
+        commandId: CommandId.make("submit"),
+        threadId,
+        shareId,
+        guestMessageId,
+        text: "guest words",
+      });
+      const messageId = MessageId.make("message:guest");
+      const runId = harness.started[0]!.runId;
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("guest"),
+        threadId,
+        messageId,
+        guestMessageId,
+        text: "",
+        attachments: [],
+        dispatchMode: { type: "steer_active", targetRunId: runId },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+      yield* harness.send(threadId, "own", "steer_active");
+      const stored = Effect.map(orchestrator.getThreadProjection(threadId), ({ messages }) =>
+        messages.map(({ id, text, context }) => ({ id, text, guest: context?.guest })),
+      );
+      const guestRow = (yield* stored).find((message) => message.id === messageId)!;
+      assert.equal(guestRow.guest?.name, "Sam");
+
+      yield* harness.report(
+        harness.started[0]!,
+        [messageId, MessageId.make("message:own")],
+        "pending",
+      );
+      yield* harness.end(threadId, "failed");
+      const after = yield* stored;
+      assert.deepEqual(
+        after.find((message) => message.id === messageId),
+        guestRow,
+      );
+      assert.isUndefined(after.find((message) => message.id === "message:own")?.guest);
+
+      const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.userMessageId === messageId,
+      )!;
+      assert.equal(queued.status, "queued");
+      const edit = yield* Effect.exit(
+        orchestrator.dispatch({
+          type: "queued-run.edit",
+          commandId: CommandId.make("edit"),
+          threadId,
+          runId: queued.id,
+          text: "other words",
+        }),
+      );
+      assert.equal(edit._tag, "Failure");
+      yield* orchestrator.dispatch({
+        type: "queued-run.cancel",
+        commandId: CommandId.make("cancel"),
+        threadId,
+        runId: queued.id,
+      });
+      const { thread } = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        thread.guestShare?.messages.map((message) => message.status),
+        ["dismissed"],
+      );
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("a client's follow-up cannot put a guest's name on other words", () =>
+  Effect.gen(function* () {
+    const harness = yield* droppedSteerHarness("guest-follow-up-claim");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = yield* harness.startFirstTurn;
+      yield* harness.send(threadId, "guest words", "steer_active");
+      yield* harness.send(threadId, "own", "steer_active");
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const guestMessage = projection.messages.find((message) => message.text === "guest words")!;
+      const guest = {
+        guestMessageId: GuestMessageId.make("guest-message:claim"),
+        name: "Sam",
+        text: "guest words",
+      };
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("event:guest-message"),
+            type: "message.updated",
+            threadId,
+            occurredAt: yield* DateTime.now,
+            payload: { ...guestMessage, context: { version: 1, records: [], guest } },
+          },
+        ],
+      });
+      const runId = harness.started[0]!.runId;
+      for (const [index, messageId] of [
+        guestMessage.id,
+        MessageId.make("message:own"),
+        MessageId.make("message:new"),
+      ].entries()) {
+        yield* orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`claim-${index}`),
+            threadId,
+            messageId,
+            steerFollowUpOfRunId: runId,
+            text: "forged",
+            context: { version: 1, records: [], guest },
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "user",
+            creationSource: "web",
+          })
+          .pipe(Effect.exit);
+      }
+      const named = (yield* orchestrator.getThreadProjection(threadId)).messages.filter(
+        (message) => message.context?.guest !== undefined,
+      );
+      assert.deepEqual(
+        named.map(({ id, text }) => [id, text]),
+        [[guestMessage.id, "guest words"]],
+      );
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
 it.effect("a launch notice a rewound turn never read still reaches the caller", () =>
   Effect.gen(function* () {
     const harness = yield* launchNoticeHarness("launch-notice-rewound");
@@ -7769,6 +8015,8 @@ it.effect("a launch notice a rewound turn never read still reaches the caller", 
         ],
       });
       yield* orchestrator.recoverDelegatedTasks;
+      // The run's end places the notice under this lock.
+      yield* (yield* ThreadCommandExecutor.ThreadCommandExecutor).withLock(threadId, Effect.void);
       const after = yield* orchestrator.getThreadProjection(threadId);
       const resent = after.runs.find((candidate) => candidate.userMessageId === launchNoticeId);
       assert.isDefined(resent);

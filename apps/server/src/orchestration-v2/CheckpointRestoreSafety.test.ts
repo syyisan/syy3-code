@@ -131,6 +131,7 @@ it.effect.each([
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThread: () => Effect.succeed(projection.thread),
             getCheckpointRollbackContext: () => Effect.succeed(projection),
+            getThreadRecords: () => Effect.succeed({ runs: [] } as never),
             ...isolationReads([otherThread]),
             getLiveSessionCwds: () =>
               Effect.succeed(new Map(owner === "provider" ? [[otherId, [{ cwd: nested }]]] : [])),
@@ -756,6 +757,7 @@ const leftoverRewind = Effect.fn(function* (options: {
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getThread: () => Effect.succeed(projection.thread),
           getCheckpointRollbackContext: () => Effect.succeed(projection),
+          getThreadRecords: () => Effect.succeed({ runs: [] } as never),
           getThreadShell: () =>
             Effect.succeed({
               activeRunId: null,

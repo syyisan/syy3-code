@@ -122,6 +122,7 @@ const makeServerConfig = (
   settings: Record<string, unknown> = {},
   scratchWorkspaceRoot?: string,
   maxUploadBytes = descriptor.capabilities.fileAttachments.maxUploadBytes,
+  providerWorkspaceSnapshotsOnDemand = false,
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
@@ -131,6 +132,7 @@ const makeServerConfig = (
         issues: supportsIssues,
         promoteSideChat: true,
         fileAttachments: { maxUploadBytes },
+        providerWorkspaceSnapshotsOnDemand,
       },
     },
     auth,
@@ -700,6 +702,8 @@ export function installFakeEnvironment(
     readonly settings?: Record<string, unknown>;
     readonly scratchWorkspaceRoot?: string;
     readonly maxUploadBytes?: number;
+    /** Serves each folder's skills and commands only in replies to a provider refresh. */
+    readonly providerWorkspaceSnapshotsOnDemand?: boolean;
   },
 ): Disposable {
   threads = fixtures;
@@ -710,6 +714,7 @@ export function installFakeEnvironment(
       options?.settings,
       options?.scratchWorkspaceRoot,
       options?.maxUploadBytes,
+      options?.providerWorkspaceSnapshotsOnDemand,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };

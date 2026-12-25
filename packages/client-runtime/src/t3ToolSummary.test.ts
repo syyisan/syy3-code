@@ -53,6 +53,14 @@ describe("summarizeT3ToolCalls", () => {
     expect(summarizeT3ToolCalls("unlink-pr", [uncounted]).label).toBe("Unlinked pull requests");
   });
 
+  it("counts notifications and usage checks", () => {
+    const calls = [completed({ title: "Done" }), completed({ title: "Again" })];
+    expect(summarizeT3ToolCalls("notify-user", calls).label).toBe("Sent 2 notifications");
+    expect(summarizeT3ToolCalls("usage-read", [completed({})]).label).toBe(
+      "Checked provider usage 1 time",
+    );
+  });
+
   it("tells opened and merged pull requests from found ones and auto-merges", () => {
     const create = (created: boolean) => completed({ title: "t" }, { number: 1, created });
     expect(summarizeT3ToolCalls("create-pr", [create(true)]).label).toBe("Opened 1 pull request");
