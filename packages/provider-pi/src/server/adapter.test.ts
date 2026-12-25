@@ -6817,10 +6817,11 @@ describe("PiAdapterV2", () => {
   ] as const)("restores a legacy checkpoint after a %s", (scenario) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
+      const { join } = yield* Path.Path;
       const dir = yield* fs.makeTempDirectoryScoped();
-      const original = `${dir}/z-original.jsonl`;
-      const switched = `${dir}/current.jsonl`;
-      const priorFork = `${dir}/fork.jsonl`;
+      const original = join(dir, "z-original.jsonl");
+      const switched = join(dir, "current.jsonl");
+      const priorFork = join(dir, "fork.jsonl");
       const retained = TURN_ONE_ENTRIES;
       const labelled = scenario === "label before the discarded prompt";
       const retry = labelled || scenario === "retry after creating a recovery fork";

@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
@@ -79,11 +80,12 @@ it.effect.each([
     const repro =
       scenario === "a checkpoint recorded before upgrading, followed by a session switch";
     const fs = yield* FileSystem.FileSystem;
+    const { join } = yield* Path.Path;
     const dir = yield* fs.makeTempDirectoryScoped();
-    const oldFile = `${dir}/old.jsonl`;
-    const currentFile = `${dir}/current.jsonl`;
-    const previousForkFile = `${dir}/previous-fork.jsonl`;
-    const forkedFile = `${dir}/forked.jsonl`;
+    const oldFile = join(dir, "old.jsonl");
+    const currentFile = join(dir, "current.jsonl");
+    const previousForkFile = join(dir, "previous-fork.jsonl");
+    const forkedFile = join(dir, "forked.jsonl");
     const oldEntries = [
       entry("u1", null, "user", 10),
       entry("a1", "u1", "assistant", 15),

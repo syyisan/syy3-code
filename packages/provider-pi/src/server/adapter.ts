@@ -5278,7 +5278,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                       );
                     }
                     const attached = stateSessionFile(yield* request({ type: "get_state" }));
-                    if (attached === undefined || attached !== path.resolve(cwd, switchedTo)) {
+                    if (
+                      attached === undefined ||
+                      path.resolve(cwd, attached) !== path.resolve(cwd, switchedTo)
+                    ) {
                       return yield* protocolError(
                         `${displayName} rollback did not attach the source session file`,
                       );
