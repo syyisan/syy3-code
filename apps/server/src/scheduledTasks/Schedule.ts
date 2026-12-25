@@ -151,13 +151,14 @@ function slotSavedAhead(
   return next !== null && DateTime.toEpochMillis(next) < DateTime.toEpochMillis(slot) ? next : null;
 }
 
-// Longer than any poll interval, and shorter than a step back that moves a fixed time.
+// Longer than clock drift between polls, and shorter than a step back that moves a fixed time.
 const CLOCK_RETURN_MS = MINUTE_MS;
 
 /**
  * Corrects slots after the clock steps back. Nothing tells whether the clock was ahead before
  * the step or is behind after it, so a corrected slot is remembered and comes back when the
- * clock jumps forward again to where it was. Call `observe` once per poll, before `correct`.
+ * clock jumps forward again to where it was. Call `observe` once per poll, before `correct`,
+ * with the time since boot, which tells such a jump from a machine that slept.
  */
 export const makeSlotCorrections = () => {
   type Correction = {
@@ -165,14 +166,15 @@ export const makeSlotCorrections = () => {
     readonly original: DateTime.DateTime;
     readonly savedAtMs: number;
   };
-  let seenMs: number | undefined;
+  let seen: { readonly nowMs: number; readonly uptimeMs: number } | undefined;
   let latestMs = -Infinity;
   const corrections = new Map<string, Correction>();
   const returning = new Map<string, Correction>();
   return {
-    observe: (nowMs: number) => {
-      const jumped = seenMs !== undefined && nowMs - seenMs > CLOCK_RETURN_MS;
-      seenMs = nowMs;
+    observe: (nowMs: number, uptimeMs: number) => {
+      const jumped =
+        seen !== undefined && nowMs - seen.nowMs - (uptimeMs - seen.uptimeMs) > CLOCK_RETURN_MS;
+      seen = { nowMs, uptimeMs };
       latestMs = Math.max(latestMs, nowMs);
       returning.clear();
       for (const [id, correction] of corrections) {
