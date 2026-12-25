@@ -1970,7 +1970,7 @@ it.effect("ignores stale fj logins and uses a matching gt login only when gt is 
         Layer.mock(ForgejoCli.ForgejoCli)({
           listLogins: ({ command }) => {
             const url = command === "fj" ? "https://forgejo.test" : "https://forgejo.test/git";
-            return Effect.succeed([{ name: "maria", url, user: "maria", default: "true" }]);
+            return Effect.succeed([{ name: "maria", url, user: "maria", default: true }]);
           },
         }),
       ),
