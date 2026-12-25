@@ -1,13 +1,19 @@
 import type { Element, Root } from "hast";
 import { toHtml } from "hast-util-to-html";
 import { describe, expect, it } from "vite-plus/test";
-import { isMarkdownFileLinkLabel } from "@t3tools/shared/markdownLinks";
+import { extractMarkdownLinkHrefs, isMarkdownFileLinkLabel } from "@t3tools/shared/markdownLinks";
 
+import {
+  decodeMarkdownLinkEscapes,
+  renderCodexDirectivesForCopy,
+  renderCodexInlineDirectivesAsMarkdown,
+} from "./markdownText";
 import {
   codexDirectiveSources,
   escapeAsterisksOutsideMath,
   markdownMathRanges,
   markdownReferenceDefinitions,
+  markdownTree,
   wordsHast,
   type WordsHastOptions,
 } from "./wordsHast";
@@ -25,6 +31,18 @@ const ASSISTANT: WordsHastOptions = {
 
 const wordsHtml = (markdown: string, options: Partial<WordsHastOptions> = {}) =>
   toHtml(wordsHast(markdown, { ...ASSISTANT, ...options }));
+
+it.each([
+  [String.raw`/tmp/a\&amp;b/index.ts`, "/tmp/a&amp;b/index.ts"],
+  ["/tmp/a&#92;&amp;b/index.ts", String.raw`/tmp/a\&b/index.ts`],
+  [String.raw`C:\work\&amp;b\index.ts`, String.raw`C:\work\&b\index.ts`],
+])("decodes link destination %s as the renderer does", (href, expected) => {
+  const markdown = `[index.ts](${href})`;
+  const paragraph = markdownTree(markdown).children[0] as Element;
+  const anchor = paragraph.children[0] as Element;
+  expect(decodeURIComponent(String(anchor.properties.href))).toBe(expected);
+  expect(decodeMarkdownLinkEscapes(extractMarkdownLinkHrefs(markdown)[0]!)).toBe(expected);
+});
 
 // The chat's syntax in the shapes agents and review bots write it, and raw HTML, with the HTML
 // remark and the chat's plugins rendered for it before Words replaced them.
@@ -416,6 +434,13 @@ describe("wordsHast", () => {
     },
   );
 
+  it("handles CR-only and CRLF line endings for list item indented code and looseness", () => {
+    expect(wordsHtml("-\r       code")).toBe(wordsHtml("-\n       code"));
+    expect(wordsHtml("-\r       code")).toContain("<pre><code>");
+    expect(wordsHtml("-      a\r\r-      b")).toBe(wordsHtml("-      a\n\n-      b"));
+    expect(wordsHtml("-      a\r\n-      b")).toBe(wordsHtml("-      a\n-      b"));
+  });
+
   it("breaks soft lines as remark-breaks did", () => {
     const markdown = "one\ntwo **three\nfour**\n\n- item\n  next\n  - sub\n\n```\nkept\nlines\n```";
     expect(wordsHtml(markdown, { breaks: true })).toBe(
@@ -460,6 +485,21 @@ describe("wordsHast", () => {
       }),
     ).toBe(
       '<ul dir="ltr">\n<li>wide<br>\n<span data-leading-whitespace="">  </span>continued</li>\n</ul>',
+    );
+    // The tab after five spaces only reaches column 8, so `bar` sits two columns past `foo`.
+    expect(
+      wordsHtml("-     \tfoo\n          bar", {
+        breaks: true,
+        extensions: { userMessage: true, leadingWhitespace: true },
+      }),
+    ).toBe(
+      '<ul dir="ltr">\n<li>foo<br>\n<span data-leading-whitespace="">  </span>bar</li>\n</ul>',
+    );
+  });
+
+  it("keeps an uppercase mailto link", () => {
+    expect(wordsHtml("[mail](MAILTO:Hello@Example.com)")).toContain(
+      '<a href="mailto:Hello@Example.com">mail</a>',
     );
   });
 
@@ -527,6 +567,17 @@ describe("wordsHast", () => {
         streaming: false,
       }),
     ).toEqual(["\uFEFF# heading", " next", "The note"]);
+    // An opening inside an HTML comment is dropped with it, so it opens nothing.
+    expect(
+      wordsHtml("<!--\n★ Insight ───\n-->\n\n★ Insight ───\nreal insight\n───\n\nAfter", {
+        insights: true,
+      }),
+    ).toBe(
+      '\n<blockquote data-alert="insight" dir="ltr">\n<p>real insight</p>\n</blockquote>\n<p dir="ltr">After</p>',
+    );
+    expect(wordsHtml("<!--\n★ Insight ───\n-->\n\nVisible text", { insights: true })).toBe(
+      '\n<p dir="ltr">Visible text</p>',
+    );
     // What follows an opening keeps its offsets in the message, which components slice.
     const insight = "★ Insight ─────\nSee [a](./a.ts)\n```sh\nls\n```\n─────";
     const tree = wordsHast(insight, { ...ASSISTANT, insights: true });
@@ -837,6 +888,48 @@ describe("wordsHast", () => {
         (directive) => directive.label,
       ),
     ).toEqual(["pick {a} or [b]"]);
+  });
+
+  it.each([
+    'Before :codex-followup{prompt="Look at [foo]"} after',
+    'Before :codex-followup[<!-- x -->]{prompt="go"} after',
+    'Before :codex-followup[:codex-file-citation{path="aaaaaaaaaaaaaaaaaaaaaaaa.ts"}]{prompt="go"} after',
+  ])("copies a follow-up without a visible label as written: %s", (markdown) => {
+    expect(renderCodexDirectivesForCopy(markdown)).toBe(markdown);
+  });
+
+  it.each([
+    [
+      ':codex-followup[try :codex-followup[inner]{prompt="i"} then]{prompt="o"} end',
+      "try inner then end",
+    ],
+    [
+      '😀 :codex-followup[[see :codex-file-citation[a]{path="a.ts"}][ref]]{prompt="o"} and :codex-followup[again]{prompt="a"} end\n\n[ref]: https://x.dev',
+      '😀 [see :codex-file-citation[a]{path="a.ts"}][ref] and again end\n\n[ref]: https://x.dev',
+    ],
+    [
+      ':codex-followup[    read :codex-file-citation[a]{path="a.ts"} then]{prompt="o"} end',
+      "    read [a.ts](<a.ts>) then end",
+    ],
+    [
+      ':codex-followup[read :codex-file-citation[a]{path="a.ts"}] end',
+      ':codex-followup[read :codex-file-citation[a]{path="a.ts"}] end',
+    ],
+    [
+      ':codex-followup[read :codex-file-citation[a]{path="a.ts"}]{prompt="   "} end',
+      ':codex-followup[read :codex-file-citation[a]{path="a.ts"}]{prompt="   "} end',
+    ],
+    [
+      "Before :codex-followup[[Guide](https://example.com/a]b)]{prompt=go} after",
+      "Before [Guide](https://example.com/a]b) after",
+    ],
+    [
+      "Before :codex-followup[**[Guide](https://example.com/a]b)**]{prompt=go} after",
+      "Before **[Guide](https://example.com/a]b)** after",
+    ],
+  ])("copies nested directives without losing surrounding text: %s", (markdown, expected) => {
+    expect(renderCodexDirectivesForCopy(markdown)).toBe(expected);
+    expect(renderCodexInlineDirectivesAsMarkdown(markdown)).toBe(expected);
   });
 
   it.each([

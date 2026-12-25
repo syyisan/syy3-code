@@ -23,6 +23,7 @@ import {
   threadRelationshipRowStatus,
   orderWebThreadLineageRows,
   resolveMergeBackTargetThreadId,
+  selectLatestSubagentsByChildThread,
   type ThreadRelationshipEdge,
   type ThreadRelationshipWalkRow,
 } from "@t3tools/client-runtime/state/thread-relationships";
@@ -646,24 +647,22 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
   const runtimeSubagents = projectedSubagentsToRuntime(projected);
   const byId = new Map(runtimeSubagents.map((agent) => [agent.id, agent]));
   const subagentsByThreadId = new Map(
-    projected
-      .filter((subagent) => subagent.childThreadId !== null)
-      .map((subagent) => [
-        subagent.childThreadId,
-        {
-          ...byId.get(subagent.id)!,
-          id: subagent.id,
-          threadId: subagent.threadId,
-          runId: subagent.runId,
-          nativeTaskRef: subagent.nativeTaskRef,
-          nativeStatus: subagent.status,
-          parked: subagent.status === "idle" && subagent.parked === true,
-          driver: subagent.driver,
-          providerInstanceId: subagent.providerInstanceId,
-          origin: subagent.origin,
-          modelSelection: subagent.modelSelection,
-        },
-      ]),
+    [...selectLatestSubagentsByChildThread(projected)].map(([childThreadId, subagent]) => [
+      childThreadId,
+      {
+        ...byId.get(subagent.id)!,
+        id: subagent.id,
+        threadId: subagent.threadId,
+        runId: subagent.runId,
+        nativeTaskRef: subagent.nativeTaskRef,
+        nativeStatus: subagent.status,
+        parked: subagent.status === "idle" && subagent.parked === true,
+        driver: subagent.driver,
+        providerInstanceId: subagent.providerInstanceId,
+        origin: subagent.origin,
+        modelSelection: subagent.modelSelection,
+      },
+    ]),
   );
   const workflowGroupsById = new Map(
     deriveWorkflowGroups(runtimeSubagents, m).map((group) => [group.workflow.id, group]),
@@ -1001,11 +1000,11 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
         threadId,
       isSubagent,
     });
-    const provider = providers?.find(
-      (entry) =>
-        entry.instanceId === (agent?.providerInstanceId ?? node?.thread?.providerInstanceId),
-    );
-    const providerDriver = agent?.driver ?? provider?.driver;
+    const childSelection = agent?.origin === "app_owned" ? node?.thread?.modelSelection : undefined;
+    const providerInstanceId =
+      childSelection?.instanceId ?? agent?.providerInstanceId ?? node?.thread?.providerInstanceId;
+    const provider = providers?.find((entry) => entry.instanceId === providerInstanceId);
+    const providerDriver = provider?.driver ?? agent?.driver;
     const canStopWorkflow =
       canOperateWorkflow &&
       workflowGroup?.workflow.status === "running" &&
@@ -1024,10 +1023,10 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     const relationshipTooltip = agent ? (
       <SubagentTooltipContent
         title={threadTitle}
-        model={agent.model}
-        providerInstanceId={agent.providerInstanceId}
+        model={childSelection?.model ?? agent.model}
+        providerInstanceId={childSelection?.instanceId ?? agent.providerInstanceId}
         origin={agent.origin}
-        modelSelection={agent.modelSelection}
+        modelSelection={childSelection ?? agent.modelSelection}
         provider={provider}
         providers={providers}
         driver={providerDriver}

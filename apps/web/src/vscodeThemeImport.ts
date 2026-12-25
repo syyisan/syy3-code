@@ -506,19 +506,19 @@ export function pairVsCodeThemes(
   return result.sort((a, b) => a.order - b.order).map((entry) => entry.theme);
 }
 
-export function numberedThemeName(label: string, suffix: number): string {
-  const suffixText = String(suffix);
+export function numberedThemeName(label: string, suffix: string): string {
+  const suffixId = themeIdFromName(suffix);
   let end = label.length;
-  let stem = label.trimEnd();
-  let name = `${stem} ${suffixText}`;
-  let id = themeIdFromName(name);
-  while (name.length > 48 || id.split("-").at(-1) !== suffixText || id === themeIdFromName(stem)) {
+  while (end > 0) {
+    const stem = label.slice(0, end).trimEnd();
+    const name = `${stem}${suffix}`;
+    const id = themeIdFromName(name);
+    if (name.length <= 48 && id.split("-").at(-1) === suffixId && id !== themeIdFromName(stem)) {
+      return name;
+    }
     end = graphemeBounds(label, end - 1).start;
-    stem = label.slice(0, end).trimEnd();
-    name = `${stem} ${suffixText}`;
-    id = themeIdFromName(name);
   }
-  return name;
+  return suffix.trimStart();
 }
 
 export function resolveThemeLabelCollisions(
@@ -555,7 +555,7 @@ export function resolveThemeLabelCollisions(
       return theme;
     }
     for (let suffix = 2; suffix < 100; suffix += 1) {
-      const candidate = rename(theme, numberedThemeName(theme.label, suffix));
+      const candidate = rename(theme, numberedThemeName(theme.label, ` ${suffix}`));
       if (candidate && !inputIds.has(candidate.id) && !seen.has(candidate.id)) {
         seen.add(candidate.id);
         return candidate;

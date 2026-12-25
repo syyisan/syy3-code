@@ -795,6 +795,6 @@ describe("VS Code theme import", () => {
       { theme: darkVsCodeTheme(flagLabel, "#22232e") },
     ]);
     expect(collided[1]?.label).toBe(`${"a".repeat(44)} 2`);
-    expect(numberedThemeName(`${"a".repeat(43)}🇺🇸`, 1)).toBe(`${"a".repeat(43)} 1`);
+    expect(numberedThemeName(`${"a".repeat(43)}🇺🇸`, " 1")).toBe(`${"a".repeat(43)} 1`);
   });
 });

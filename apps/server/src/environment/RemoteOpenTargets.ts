@@ -18,7 +18,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProcessRunner from "../processRunner.ts";
-import { makeRefreshableStaleWhileRevalidate } from "./staleWhileRevalidate.ts";
+import { makeStaleWhileRevalidate } from "./staleWhileRevalidate.ts";
 
 const SSH_PORT = 22;
 // Host addresses carry no zone, so dialing one leaves through an arbitrary interface.
@@ -175,7 +175,7 @@ export const make = Effect.gen(function* () {
 
   // Advertised on every client connect; probing sshd and tailscaled is slow
   // on a loaded host, so serve the last result while it refreshes.
-  const cached = yield* makeRefreshableStaleWhileRevalidate(
+  const cached = yield* makeStaleWhileRevalidate(
     discoverAndPublish,
     TARGETS_CACHE_TTL,
     REFRESH_COOLDOWN,

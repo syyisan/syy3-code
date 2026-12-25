@@ -295,6 +295,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#975 上流 12-25 午後の修正（その 3: サーバーとプロバイダー）](upstream-ledger/975.md)
 - [上流 12-25 午後の調査（残り）](upstream-ledger/survey-1225b.md)
 - [上流 12-25 夜の調査](upstream-ledger/survey-1225c.md)
+- [#1081 OpenCode で、質問で固まる、引き継ぎの後に返事が止まるなどを直す](upstream-ledger/syy3-1081.md)
 - [#1053 質問に答えた後の「元に戻す」で下書きを消さない](upstream-ledger/syy3-1053.md)
 - [#962 引用へのコメントを失わない、音声で書く](upstream-ledger/962.md)
 - [#957 No project のスレッドを、フォルダーの中身ごと別の機械へ移す](upstream-ledger/syy3-957.md)
@@ -302,11 +303,16 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#960 Antigravity の裏のコマンドを、返信の後に切り離す](upstream-ledger/syy3-960.md)
 - [#961 待機中の swarm worker の表示と、裏の作業中の目標の同期](upstream-ledger/syy3-961.md)
 - [#1045 設定の変更、委譲の完了、キューの送信で、スレッドが壊れないようにする](upstream-ledger/syy3-1045.md)
+- [#1066 チャットの履歴の表示と操作](upstream-ledger/syy3-1066.md)
 - [#1067 入力欄・候補・添付・モデルの選択の修正](upstream-ledger/syy3-1067.md)
 - [#1038 短くした文字列が、絵文字や結合文字の途中で切れないようにする（サーバー側）](upstream-ledger/syy3-1038.md)
 - [#1057 画面の短くした文字列が、絵文字や結合文字の途中で切れないようにする](upstream-ledger/syy3-1057.md)
 - [#1049 内蔵ブラウザーの録画、タブの一覧、準備の案内を直す](upstream-ledger/syy3-1049.md)
+- [#1050 使用量の集計と上限の表示](upstream-ledger/syy3-1050.md)
+- [#1052 アイコン探しと、テーマ・キー割り当ての監視](upstream-ledger/syy3-1052.md)
+- [#1051 CLI、サービス、更新の古い修正](upstream-ledger/syy3-1051.md)
 - [#1031 多くのスレッドを消した後の片付けで、待ち行列を毎回全部読み直さない（`65508`）](upstream-ledger/1031.md)
+- [#1065 設定とショートカットの保存と表示を直す](upstream-ledger/syy3-1065.md)
 
 ## 台帳の書き方
 

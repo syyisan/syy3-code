@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
@@ -19,6 +20,7 @@ const serviceId = EnvironmentId.make("service");
 const state = vi.hoisted(() => ({
   primaryEnvironmentId: null as string | null,
   configAtoms: new Map<string, unknown>(),
+  createPairingCredential: vi.fn(),
 }));
 
 vi.mock(import("../../state/environments"), async (original) => ({
@@ -37,7 +39,11 @@ vi.mock(import("../../state/server"), async (original) => {
 });
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
-  useAtomCommand: (() => vi.fn()) as never,
+  useAtomCommand: (() => state.createPairingCredential) as never,
+}));
+vi.mock(import("~/state/session"), async (original) => ({
+  ...(await original()),
+  readEnvironmentScope: (() => true) as never,
 }));
 
 const configAtoms = new Map(
@@ -93,6 +99,31 @@ describe("AuthorizedClientsHeaderAction", () => {
 
     await expect.element(screen.getByRole("button", { name: "Create link" })).toBeEnabled();
     expect(screen.getByRole("group", { name: denial }).query()).toBeNull();
+  });
+
+  it("creates the link when Enter is pressed in the client label field", async () => {
+    setup([]);
+    state.createPairingCredential.mockReset();
+    state.createPairingCredential.mockReturnValue(new Promise(() => {}));
+    await using screen = await render(
+      <AuthorizedClientsHeaderAction
+        environmentId={localId}
+        onPairingLinkCreated={() => {}}
+        clientSessions={null}
+        isRevokingOtherClients={false}
+        onRevokeOtherClients={() => {}}
+        delegatableScopes={[...AuthStandardClientScopes]}
+      />,
+    );
+    await screen.getByRole("button", { name: "Create link" }).click();
+    const label = screen.getByPlaceholder("e.g. Living room iPad");
+    await expect.element(label).toHaveFocus();
+    await userEvent.keyboard("iPad{Enter}");
+
+    await vi.waitFor(() => expect(state.createPairingCredential).toHaveBeenCalledTimes(1));
+    expect(state.createPairingCredential).toHaveBeenCalledWith(
+      expect.objectContaining({ input: expect.objectContaining({ label: "iPad" }) }),
+    );
   });
 });
 

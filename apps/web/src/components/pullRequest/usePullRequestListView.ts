@@ -50,7 +50,7 @@ import { pullRequestListEntryId } from "./pullRequestListGroups.logic";
 
 export interface PullRequestsSearch extends PullRequestListPreferences {
   readonly selectedUrl?: string;
-  readonly environmentId?: EnvironmentId;
+  readonly environmentId?: EnvironmentId | undefined;
   readonly projectId?: ProjectId;
   readonly host?: string | undefined;
   readonly repository?: string;

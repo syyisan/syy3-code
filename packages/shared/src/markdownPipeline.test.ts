@@ -561,6 +561,30 @@ it("keeps mixed-case local editor file links by lowercasing the scheme before sa
   ]);
 });
 
+it("lowercases the approved schemes of link URLs before sanitizing", () => {
+  const processor = unified()
+    .use(remarkParse)
+    .use(CHAT_MARKDOWN_REMARK_PLUGINS)
+    .use(remarkRehype, { allowDangerousHtml: true })
+    .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
+  type Node = { tagName?: string; properties?: { href?: string }; children?: Node[] };
+  const hrefs = (node: Node): Array<string | undefined> => [
+    ...(node.tagName === "a" ? [node.properties?.href] : []),
+    ...(node.children ?? []).flatMap(hrefs),
+  ];
+  const tree = processor.runSync(
+    processor.parse(
+      "[upper](HTTPS://Example.com/A?Key=Value#Part) [mail](MAILTO:Hello@Example.com) [file](FILE:///tmp/A.md) [js](JAVASCRIPT:alert(1))",
+    ),
+  ) as Node;
+  expect(hrefs(tree)).toEqual([
+    "https://Example.com/A?Key=Value#Part",
+    "mailto:Hello@Example.com",
+    "file:///tmp/A.md",
+    undefined,
+  ]);
+});
+
 it("keeps backslashes that CommonMark would read as escapes in prose Windows paths", () => {
   const processor = unified()
     .use(remarkParse)

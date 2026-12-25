@@ -14,6 +14,7 @@ import {
 } from "@t3tools/shared/threadSearch";
 import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
 import { questionAnswerEntries } from "@t3tools/shared/questionAnswers";
+import { answeredReplyRunIds, isBlankSettledReply } from "@t3tools/shared/orchestrationV2Timeline";
 import { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Cache from "effect/Cache";
 import * as Data from "effect/Data";
@@ -27,6 +28,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { opensWindowsDrivePaths } from "../workspace/hostDrivePath.ts";
+import { JAVASCRIPT_TRIM_WHITESPACE } from "./deferredCommandMessage.ts";
 import {
   ProjectionStoreReadError,
   ProjectionStoreThreadNotFoundError,
@@ -330,7 +332,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         COALESCE(json_extract(item.payload_json, '$.messageId'), item.turn_item_id) AS entry_id,
         json_extract(item.payload_json, '$.runId') AS run_id,
         json_extract(item.payload_json, '$.type') AS item_type,
-        json_extract(item.payload_json, '$.text') = '' AS empty_text
+        trim(json_extract(item.payload_json, '$.text'), ${JAVASCRIPT_TRIM_WHITESPACE}) = '' AS empty_text
       FROM orchestration_v2_projection_turn_items AS item
       JOIN json_each(${sources}) AS wanted
         ON item.thread_id = json_extract(wanted.value, '$.threadId')
@@ -551,10 +553,25 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           )
             embeddedResultRunIds.add(item.runId);
         }
+        const blankReplies = new Set<FindPayload>();
+        for (const payload of payloads) {
+          if (payload.type !== "assistant_message" || !payload.emptyText) continue;
+          const { item } = yield* decode(payload);
+          if (item.type === "assistant_message" && isBlankSettledReply(item))
+            blankReplies.add(payload);
+        }
+        const answeredRunIds = answeredReplyRunIds(
+          payloads.flatMap((row) =>
+            row.type === "assistant_message"
+              ? [{ runId: row.runId, blank: blankReplies.has(row) }]
+              : [],
+          ),
+        );
         const rows =
           data.rendered ??
           payloads.filter(
             (row) =>
+              !(blankReplies.has(row) && row.runId !== null && answeredRunIds.has(row.runId)) &&
               (row.type !== "user_input_request" || answeredCards.has(row.position)) &&
               !(row.type === "user_message" && foldedAnswerRunIds.get(row.entryId) === row.runId),
           );
@@ -590,7 +607,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
             const key = textKey(decoded.item, cwd, input.skills ?? [], input.theme);
             const segments =
               decoded.item.type === "assistant_message" &&
-              decoded.item.text === "" &&
+              row.emptyText &&
               embeddedResultRunIds.has(decoded.item.runId)
                 ? []
                 : key.text.length <= 32_768

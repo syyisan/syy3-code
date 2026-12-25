@@ -140,12 +140,13 @@ export function deriveThreadRelationshipGraph(input: {
 
   if (input.projection !== null) {
     const ownerThreadId = input.projection.thread.id;
-    for (const subagent of input.projection.subagents) {
-      if (subagent.childThreadId === null) continue;
-      const child = threadsById.get(subagent.childThreadId);
+    for (const [childThreadId, subagent] of selectLatestSubagentsByChildThread(
+      input.projection.subagents,
+    )) {
+      const child = threadsById.get(childThreadId);
       addEdge({
         sourceThreadId: ownerThreadId,
-        targetThreadId: subagent.childThreadId,
+        targetThreadId: childThreadId,
         kind: "subagent",
         status:
           child?.activityRunStatus ??

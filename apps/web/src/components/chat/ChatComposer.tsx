@@ -3871,8 +3871,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     activeThread?.id,
     activeThread?.latestRun,
     () => {
-      insertComposerTextAtEndStable("Continue");
-      focusComposer();
+      // The insert places the caret itself; focusing after it would restore the old prompt.
+      if (!insertComposerTextAtEndStable("Continue", { ensureLeadingBoundary: true }))
+        focusComposer();
     },
     () => setIsComposerModelPickerOpen(true),
   );
