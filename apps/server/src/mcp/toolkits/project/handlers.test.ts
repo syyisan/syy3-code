@@ -724,6 +724,81 @@ it.effect(
     }),
 );
 
+it.effect("a launch can pick the option that reveals its model on an ACP agent", () =>
+  Effect.gen(function* () {
+    const agent = ProviderInstanceId.make("acp-agent");
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { projectId, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      launched,
+      providers: [
+        {
+          instanceId: agent,
+          driver: ProviderDriverKind.make("acpRegistry"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          version: null,
+          auth: { status: "authenticated" },
+          checkedAt: "2026-01-01T00:00:00Z",
+          models: [
+            {
+              slug: "free-model",
+              name: "Free",
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "provider",
+                    label: "Provider",
+                    type: "select",
+                    currentValue: "free",
+                    options: [
+                      { id: "free", label: "Free" },
+                      { id: "pass", label: "Pass" },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+          slashCommands: [],
+          skills: [],
+        },
+      ],
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const launchWith = (provider: string) =>
+      toolkit
+        .handle("t3_thread_launch", {
+          title: "Pass model",
+          projectId,
+          modelSelection: {
+            instanceId: agent,
+            model: "pass-model",
+            options: [{ id: "provider", value: provider }],
+          },
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((result) => result.at(-1)?.result),
+          Effect.provide(dependencies),
+        );
+
+    expect(yield* launchWith("free")).toMatchObject({ code: "model_unavailable" });
+    expect(launched).toHaveLength(0);
+    yield* launchWith("pass");
+    expect(launched.map((launch) => launch.modelSelection)).toEqual([
+      { instanceId: agent, model: "pass-model", options: [{ id: "provider", value: "pass" }] },
+    ]);
+  }),
+);
+
 it.effect("only a full-access client may pick the agent's own mode at launch", () =>
   Effect.gen(function* () {
     const agent = ProviderInstanceId.make("acp-agent");

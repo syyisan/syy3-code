@@ -774,6 +774,72 @@ await import(pathToFileURL(agentPath).href);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
+  it.live("titles a thread from the text that replaced a draft the agent cleared", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "acp-title-cleared-" });
+      const agentPath = NodePath.join(directory, "agent.mjs");
+      yield* fs.writeFileString(
+        agentPath,
+        `
+import { createInterface } from "node:readline";
+const sessionId = "title-session";
+const messageId = "title-reply";
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+const update = (update) => send({ method: "session/update", params: { sessionId, update } });
+const title = (title) =>
+  update({
+    sessionUpdate: "agent_message_chunk",
+    messageId,
+    content: { type: "text", text: JSON.stringify({ title }) },
+  });
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) continue;
+  if (method === "initialize") {
+    send({ id, result: { protocolVersion: 2, info: { name: "title-agent", version: "1.0.0" } } });
+  } else if (method === "session/new") {
+    send({ id, result: { sessionId } });
+  } else if (method === "session/prompt") {
+    title("Fix login");
+    update({ sessionUpdate: "agent_message", messageId, content: null });
+    title("Fix logout");
+    update({ sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+    send({ id, result: {} });
+  } else {
+    send({ id, error: { code: -32601, message: "Method not found" } });
+  }
+}
+`,
+      );
+      const catalog = AcpRegistrySupport.AcpRegistryCatalog.of({
+        search: () => Effect.die("unused search"),
+        prepare: () => Effect.die("unused prepare"),
+        refreshIndex: () => Effect.succeed(false),
+        invalidateIndex: () => Effect.void,
+        inspect: () => Effect.die("unused inspect"),
+        uninstallManagedBinary: () => Effect.die("unused uninstall"),
+        resolve: () =>
+          Effect.succeed({
+            distribution: "local" as const,
+            spawn: { command: process.execPath, args: [agentPath] },
+          }),
+      });
+      const textGeneration = yield* makeAcpRegistryTextGeneration({
+        instanceId,
+        settings: decodeSettings({ agentId: "title-agent" }),
+        environment: process.env,
+      }).pipe(Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, catalog));
+
+      const result = yield* textGeneration.generateThreadTitle({
+        cwd: process.cwd(),
+        message: "Fix the bug that happens when signing out.",
+        modelSelection: { instanceId, model: "default" },
+      });
+      expect(result.title).toBe("Fix logout");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it("distinguishes authentication failures from generic probe failures", () => {
     const advertised = normalizeAcpRegistryAuthMethods([
       { id: "grok-login", name: "Log in with Grok" },

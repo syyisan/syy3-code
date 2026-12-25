@@ -557,7 +557,14 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                       : undefined,
                 });
                 if (provider === undefined) return requestedSelection;
-                yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
+                const optionCatalogModel = OrchestrationMcp.modelCatalogSwitchedByOptions(
+                  provider,
+                  model,
+                  requestedSelection.options,
+                );
+                if (optionCatalogModel === undefined) {
+                  yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
+                }
                 // A task delegated over a link takes this environment's saved options, as a local one does.
                 const savedOptions =
                   requestedSelection.options === undefined &&
@@ -572,6 +579,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   provider,
                   model,
                   requestedSelection.options,
+                  optionCatalogModel,
                 );
                 return options === undefined || options === requestedSelection.options
                   ? requestedSelection

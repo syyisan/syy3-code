@@ -5458,6 +5458,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: thread,
     });
     if (command.importedNativeThread !== undefined) {
+      // Threads that held this session before keep records under its native ids, deleted or not.
+      const providerThreadId = IdAllocator.deriveReimportedProviderThread(
+        idAllocator.derive.providerThread({
+          driver: command.importedNativeThread.ref.driver,
+          providerInstanceId: command.modelSelection.instanceId,
+          nativeThreadId: command.importedNativeThread.ref.nativeId,
+        }),
+        command.threadId,
+      );
       yield* emitEvent({
         type: "provider-thread.updated",
         threadId: command.threadId,
@@ -5465,11 +5474,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: command.modelSelection.instanceId,
         occurredAt: now,
         payload: {
-          id: idAllocator.derive.providerThread({
-            driver: command.importedNativeThread.ref.driver,
-            providerInstanceId: command.modelSelection.instanceId,
-            nativeThreadId: command.importedNativeThread.ref.nativeId,
-          }),
+          id: providerThreadId,
           driver: command.importedNativeThread.ref.driver,
           providerInstanceId: command.modelSelection.instanceId,
           providerSessionId: null,
