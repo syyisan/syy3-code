@@ -188,6 +188,7 @@ export interface OpenHarnessOptions {
   readonly backgroundCompaction?: Effect.Effect<boolean>;
   readonly resumeFromSession?: ProviderAdapter.ProviderAdapterV2OpenSessionInput["resumeFromSession"];
   readonly initialNativeThreadId?: string;
+  readonly requireExistingSession?: boolean;
   readonly initialProviderItemIdentityVersion?: 2;
 }
 
@@ -407,6 +408,7 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
     ...(options.initialNativeThreadId === undefined
       ? {}
       : { initialNativeThreadId: options.initialNativeThreadId }),
+    ...(options.requireExistingSession === true ? { requireExistingSession: true } : {}),
     ...(options.initialProviderItemIdentityVersion === undefined
       ? {}
       : { initialProviderItemIdentityVersion: options.initialProviderItemIdentityVersion }),

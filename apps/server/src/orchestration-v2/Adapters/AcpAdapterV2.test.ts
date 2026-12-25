@@ -7031,6 +7031,47 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.live("opening a required session fails instead of starting another one", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("acp-test-required-session");
+      let starts = 0;
+      const makeRuntime = makeMockRuntime({
+        childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+        mockAgentPath: yield* bundledMockAgentPath,
+        environment: (runtimeOrdinal) =>
+          runtimeOrdinal === 1 ? { T3_ACP_FAIL_LOAD_SESSION: "1" } : {},
+      });
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          makeRuntime: (input) => {
+            starts += 1;
+            return makeRuntime(input);
+          },
+        },
+      });
+      const opened = yield* adapter
+        .openSession({
+          threadId: ThreadId.make("thread-acp-required-session"),
+          providerSessionId: ProviderSessionId.make("provider-session-acp-required-session"),
+          modelSelection: { instanceId, model: "default" },
+          runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: process.cwd(),
+          }),
+          initialNativeThreadId: "missing-session",
+          requireExistingSession: true,
+        })
+        .pipe(Effect.result);
+      assert.equal(opened._tag, "Failure");
+      assert.equal(starts, 1);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.live("preserves new-session fallback when an eager ACP session load is stale", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
