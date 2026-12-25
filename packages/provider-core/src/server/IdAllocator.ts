@@ -252,11 +252,19 @@ export function deriveProviderThread(input: {
   );
 }
 
+const REIMPORTED_PROVIDER_THREAD_PREFIX = joinId("provider-thread", "reimport", "");
+
 export function deriveReimportedProviderThread(
   providerThreadId: ProviderThreadId,
   threadId: ThreadId,
 ): ProviderThreadId {
   return ProviderThreadId.make(joinId("provider-thread", "reimport", threadId, providerThreadId));
+}
+
+/** Keeps records made from the native ids of an imported session apart from another thread's. */
+export function reimportedProviderThreadScope(id: ProviderThreadId): string | undefined {
+  if (!id.startsWith(REIMPORTED_PROVIDER_THREAD_PREFIX)) return undefined;
+  return `reimport:${NodeCrypto.createHash("sha256").update(id).digest("hex").slice(0, 16)}`;
 }
 
 const randomId =

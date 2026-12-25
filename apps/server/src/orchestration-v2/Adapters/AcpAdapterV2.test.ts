@@ -2360,6 +2360,110 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.live("records a repeated import's tools and subagents under ids of its own", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("reimport-ids");
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          extractSubagentUpdate: (toolCall) =>
+            toolCall.toolCallId === "tool-call-idle-error-subagent"
+              ? {
+                  nativeTaskId: "task-reimport",
+                  prompt: "child work",
+                  title: "child work",
+                  model: null,
+                  status: toolCall.status === "completed" ? "completed" : "running",
+                  childSessionId: "mock-child-session-reimport",
+                  result: null,
+                  suppressNormalTool: true,
+                }
+              : undefined,
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+            mockAgentPath: yield* bundledMockAgentPath,
+            environment: { T3_ACP_IDLE_ERROR: "details" },
+          }),
+        },
+      });
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const modelSelection = { instanceId, model: "default" } as const;
+      const recordedIds = Effect.fnUntraced(function* (name: string, reimport: boolean) {
+        const threadId = ThreadId.make(`thread-reimport-ids-${name}`);
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make(`session-reimport-ids-${name}`),
+          modelSelection,
+          runtimePolicy,
+        });
+        const created = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
+        yield* runtime.startTurn(
+          makeTurnInput({
+            threadId,
+            providerThread: reimport
+              ? {
+                  ...created,
+                  id: IdAllocator.deriveReimportedProviderThread(created.id, threadId),
+                }
+              : created,
+            instanceId,
+            runtimePolicy,
+            now: yield* DateTime.now,
+          }),
+        );
+        const events = yield* runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+        );
+        return new Set(
+          events.flatMap((event): ReadonlyArray<string> => {
+            switch (event.type) {
+              case "app_thread.created":
+                return [event.appThread.id];
+              case "provider_thread.updated":
+                return [event.providerThread.id];
+              case "provider_turn.updated":
+                return [event.providerTurn.id];
+              case "node.updated":
+                return [event.node.id];
+              case "message.updated":
+                return [event.message.id];
+              case "turn_item.updated":
+                return [event.turnItem.id];
+              case "subagent.updated":
+                return [event.subagent.id, event.subagent.childThreadId ?? ""];
+              default:
+                return [];
+            }
+          }),
+        );
+      });
+
+      const plain = yield* recordedIds("plain", false);
+      const first = yield* recordedIds("first", true);
+      const again = yield* recordedIds("first", true);
+      const second = yield* recordedIds("second", true);
+      for (const kind of ["thread:", "provider-thread:", "provider-turn:", "node:", "turn-item:"]) {
+        assert.isTrue(
+          [...plain].some((id) => id.startsWith(kind)),
+          kind,
+        );
+      }
+      assert.deepEqual(
+        [...first].filter((id) => plain.has(id) || second.has(id)),
+        [],
+      );
+      assert.deepEqual([...again].toSorted(), [...first].toSorted());
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
   it.live.each(["details", "none"] as const)(
     "fails the turn on an ACP v2 idle error with %s, settles its open tool, and accepts the next prompt",
     (details) =>

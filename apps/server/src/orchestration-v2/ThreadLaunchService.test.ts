@@ -3102,11 +3102,14 @@ it.effect("creates a strong provider-thread mapping for an imported native sessi
     const launched = yield* launches.launch(input);
 
     assert.deepInclude(launched.projection.providerThreads[0], {
-      id: IdAllocator.deriveProviderThread({
-        driver: input.importedNativeThread.ref.driver,
-        providerInstanceId: modelSelection.instanceId,
-        nativeThreadId: input.importedNativeThread.ref.nativeId,
-      }),
+      id: IdAllocator.deriveReimportedProviderThread(
+        IdAllocator.deriveProviderThread({
+          driver: input.importedNativeThread.ref.driver,
+          providerInstanceId: modelSelection.instanceId,
+          nativeThreadId: input.importedNativeThread.ref.nativeId,
+        }),
+        input.threadId,
+      ),
       driver: input.importedNativeThread.ref.driver,
       providerInstanceId: modelSelection.instanceId,
       appThreadId: input.threadId,

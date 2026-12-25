@@ -953,14 +953,25 @@ export function acpScopedNativeId(instanceId: ProviderInstanceId, nativeId: stri
   return `provider-instance:${encodeURIComponent(instanceId)}:${nativeId}`;
 }
 
+interface AcpItemIdentity {
+  readonly version: 2 | undefined;
+  /** Set for an imported session, whose native ids another thread's records may already use. */
+  readonly reimportScope?: string | undefined;
+}
+
+function acpReimportScopedNativeId(identity: AcpItemIdentity, nativeId: string): string {
+  return identity.reimportScope === undefined ? nativeId : `${identity.reimportScope}:${nativeId}`;
+}
+
 function acpProviderItemNativeId(input: {
   readonly instanceId: ProviderInstanceId;
-  readonly itemIdentityVersion: 2 | undefined;
+  readonly itemIdentity: AcpItemIdentity;
   readonly nativeId: string;
 }): string {
-  return input.itemIdentityVersion === 2
-    ? acpScopedNativeId(input.instanceId, input.nativeId)
-    : input.nativeId;
+  const nativeId = acpReimportScopedNativeId(input.itemIdentity, input.nativeId);
+  return input.itemIdentity.version === 2
+    ? acpScopedNativeId(input.instanceId, nativeId)
+    : nativeId;
 }
 
 export type AcpSubagentSessionEvent =
@@ -2997,13 +3008,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
     openSession: Effect.fn("AcpAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
         const sessionScope = yield* Effect.scope;
-        let itemIdentityVersion: 2 | undefined =
-          input.initialProviderItemIdentityVersion ??
-          (input.initialNativeThreadId === undefined ? 2 : undefined);
+        let itemIdentity: AcpItemIdentity = {
+          version:
+            input.initialProviderItemIdentityVersion ??
+            (input.initialNativeThreadId === undefined ? 2 : undefined),
+        };
         const providerNativeId = (nativeId: string) =>
           acpProviderItemNativeId({
             instanceId: options.instanceId,
-            itemIdentityVersion,
+            itemIdentity,
             nativeId,
           });
         const providerNodeId = (nativeItemId: string) =>
@@ -3027,7 +3040,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             nativeTurnId: providerNativeId(nativeTurnId),
           });
         const useProviderThreadIdentity = (thread: OrchestrationV2ProviderThread): void => {
-          itemIdentityVersion = thread.nativeMetadata?.itemIdentityVersion;
+          itemIdentity = {
+            version: thread.nativeMetadata?.itemIdentityVersion,
+            reimportScope: IdAllocator.reimportedProviderThreadScope(thread.id),
+          };
+        };
+        const useFreshSessionIdentity = (providerThreadId?: ProviderThreadId): void => {
+          itemIdentity = {
+            version: 2,
+            reimportScope:
+              providerThreadId === undefined
+                ? undefined
+                : IdAllocator.reimportedProviderThreadScope(providerThreadId),
+          };
         };
         const terminalEnvironmentBySessionId = new Map<string, NodeJS.ProcessEnv>();
         interface PendingTerminalEnvironment {
@@ -4742,8 +4767,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             planId,
           });
           const now = yield* DateTime.now;
-          const nodeId = idAllocator.derive.nodeFromProviderItem({ driver, nativeItemId });
-          const turnItemId = idAllocator.derive.turnItemFromProviderItem({ driver, nativeItemId });
+          const recordNativeId = acpReimportScopedNativeId(itemIdentity, nativeItemId);
+          const nodeId = idAllocator.derive.nodeFromProviderItem({
+            driver,
+            nativeItemId: recordNativeId,
+          });
+          const turnItemId = idAllocator.derive.turnItemFromProviderItem({
+            driver,
+            nativeItemId: recordNativeId,
+          });
           const ordinal = yield* resolveItemOrdinal(context, nativeItemId);
           const nativeItemRef = { driver, nativeId: nativeItemId, strength: "weak" as const };
           yield* emitProviderEvent({
@@ -6123,7 +6155,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             idAllocator.derive.subagentThread({
               driver,
               providerInstanceId: context.input.modelSelection.instanceId,
-              nativeThreadId: `${context.nativeThreadId}:task:${nativeTaskId}`,
+              nativeThreadId: acpReimportScopedNativeId(
+                itemIdentity,
+                `${context.nativeThreadId}:task:${nativeTaskId}`,
+              ),
             });
           const childRootNodeId =
             existing?.childRootNodeId ?? providerNodeId(`${nativeTaskId}:child-root`);
@@ -6257,20 +6292,32 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (childSessionId !== null && subagent.childSessionId === null) {
             subagent.childSessionId = childSessionId;
             context.subagentsBySessionId.set(childSessionId, subagent);
-            const providerThread = makeProviderThread({
+            const childProviderThread = makeProviderThread({
               driver,
               providerInstanceId: context.input.modelSelection.instanceId,
               idAllocator,
               appThreadId: childThreadId,
               providerSessionId: input.providerSessionId,
               nativeThreadId: childSessionId,
-              ...(itemIdentityVersion === undefined ? {} : { itemIdentityVersion }),
+              ...(itemIdentity.version === undefined
+                ? {}
+                : { itemIdentityVersion: itemIdentity.version }),
               forkedFrom: {
                 providerThreadId: context.input.providerThread.id,
                 providerTurnId: context.providerTurnId,
               },
               now,
             });
+            const providerThread =
+              itemIdentity.reimportScope === undefined
+                ? childProviderThread
+                : {
+                    ...childProviderThread,
+                    id: IdAllocator.deriveReimportedProviderThread(
+                      childProviderThread.id,
+                      childThreadId,
+                    ),
+                  };
             subagent.task = { ...subagent.task, providerThreadId: providerThread.id };
             yield* Ref.update(providerThreadByNativeSessionId, (current) =>
               new Map(current).set(childSessionId, providerThread),
@@ -11342,7 +11389,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 sessionId: input.initialNativeThreadId,
                 error: initialStart.failure,
               });
-              itemIdentityVersion = 2;
+              useFreshSessionIdentity();
               yield* Ref.set(runtimeRestartRequired, false);
               prepareClaimableTerminalEnvironment(yield* readTerminalEnvironment(input.threadId));
               return yield* startAcpRuntime(input.threadId);
@@ -12144,7 +12191,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               type: "turn_item.updated",
               driver,
               turnItem: {
-                id: idAllocator.derive.turnItemFromProviderItem({ driver, nativeItemId }),
+                id: idAllocator.derive.turnItemFromProviderItem({
+                  driver,
+                  nativeItemId: acpReimportScopedNativeId(itemIdentity, nativeItemId),
+                }),
                 threadId: context.input.threadId,
                 runId: context.input.runId,
                 nodeId: context.input.rootNodeId,
@@ -14455,15 +14505,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           "Cannot replace ACP session while a turn or background work is active",
                       });
                     yield* awaitRuntimeTeardown();
-                    const previousItemIdentityVersion = itemIdentityVersion;
-                    itemIdentityVersion = 2;
+                    const previousItemIdentity = itemIdentity;
+                    useFreshSessionIdentity(threadInput.existingProviderThread?.id);
                     prepareTerminalEnvironment(
                       yield* readTerminalEnvironment(threadInput.threadId),
                     );
                     yield* startFreshSession(threadInput.threadId).pipe(
                       Effect.tapError(() =>
                         Effect.sync(() => {
-                          itemIdentityVersion = previousItemIdentityVersion;
+                          itemIdentity = previousItemIdentity;
                         }),
                       ),
                     );
@@ -14483,7 +14533,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     appThreadId: threadInput.threadId,
                     providerSessionId: input.providerSessionId,
                     nativeThreadId: sessionId,
-                    ...(itemIdentityVersion === undefined ? {} : { itemIdentityVersion }),
+                    ...(itemIdentity.version === undefined
+                      ? {}
+                      : { itemIdentityVersion: itemIdentity.version }),
                     now,
                   });
                   const replayedUsage = (yield* Ref.get(contextUsageBySessionId)).get(sessionId);
@@ -14547,10 +14599,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     latestRuntimePolicy = threadInput.runtimePolicy;
                   }
                   const sessionId = yield* nativeThreadId(driver, threadInput.providerThread);
-                  const previousItemIdentityVersion = itemIdentityVersion;
+                  const previousItemIdentity = itemIdentity;
                   useProviderThreadIdentity(threadInput.providerThread);
                   const restorePreviousItemIdentity = Effect.sync(() => {
-                    itemIdentityVersion = previousItemIdentityVersion;
+                    itemIdentity = previousItemIdentity;
                   });
                   const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
                     threadInput.providerThread.appThreadId,
@@ -15340,7 +15392,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     });
                   }
                   yield* awaitRuntimeTeardown();
-                  itemIdentityVersion = 2;
+                  useFreshSessionIdentity(rollbackInput.providerThread.id);
                   prepareTerminalEnvironment(
                     yield* readTerminalEnvironment(rollbackInput.providerThread.appThreadId),
                   );
@@ -15429,7 +15481,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   yield* setActiveSessionSetup(forked);
                   yield* Ref.set(activeSelection, null);
                   yield* Ref.set(activeInteractionMode, null);
-                  itemIdentityVersion = 2;
+                  useFreshSessionIdentity();
                   const now = yield* DateTime.now;
                   const providerThread = makeProviderThread({
                     driver,
