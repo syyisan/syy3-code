@@ -574,14 +574,18 @@ export function savedModelOptions(
   settings: Pick<ServerSettingsValues, "defaultModelSelection" | "fallbackModelSelection">,
   provider: ServerProvider,
   model: string,
+  optionCatalogModel?: ServerProvider["models"][number],
 ): ReadonlyArray<ProviderOptionSelection> | undefined {
+  const descriptors = (advertisedModel(provider, model) ?? optionCatalogModel)?.capabilities
+    ?.optionDescriptors;
+  // Without a list to match them against, none of the saved options can be told apart.
+  if (descriptors === undefined) return undefined;
   const saved = [settings.defaultModelSelection, settings.fallbackModelSelection].find(
     (selection) => selection !== null && selectsModel(selection, provider, model),
   );
-  const descriptors = advertisedModel(provider, model)?.capabilities?.optionDescriptors;
   return withoutAgentModePicks(
     knownOptions(withLegacyUltracodeEffort(descriptors, saved?.options), descriptors),
-    descriptors ?? [],
+    descriptors,
   );
 }
 
@@ -2058,6 +2062,7 @@ const make = Effect.gen(function* () {
         resolveProjectSettings(settings, input.parent.thread.projectId).settings,
         provider,
         model,
+        optionCatalogModel,
       );
     }
     if (requestedOptions !== undefined || antigravityTarget !== undefined) {

@@ -5999,6 +5999,149 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
+  it.effect.each([
+    {
+      name: "a model the published catalog lacks",
+      model: "pass-model",
+      descriptors: true,
+      picked: [{ id: "provider", value: "pass" }],
+      expected: [
+        { id: "reasoning", value: "high" },
+        { id: "provider", value: "pass" },
+      ],
+    },
+    {
+      name: "a published model",
+      model: "free-model",
+      descriptors: true,
+      picked: undefined,
+      expected: [{ id: "reasoning", value: "high" }],
+    },
+    {
+      name: "a model without an option list",
+      model: "free-model",
+      descriptors: false,
+      picked: undefined,
+      expected: undefined,
+    },
+  ])(
+    "matches the saved options to the option list for $name",
+    ({ model, descriptors, picked, expected }) =>
+      Effect.gen(function* () {
+        const agentId = ProviderInstanceId.make("acp-agent");
+        const commands: Array<unknown> = [];
+        const task = {
+          id: taskId,
+          threadId: parentThreadId,
+          origin: "app_owned",
+          childThreadId,
+          providerInstanceId: agentId,
+          model,
+          status: "running",
+          result: null,
+        };
+        const parent = (tasks: ReadonlyArray<unknown>) => {
+          const projection = parentProjection(tasks, {
+            instanceId: codexInstanceId,
+            model: "gpt-5.4",
+          });
+          return {
+            ...projection,
+            thread: { ...projection.thread, runtimeMode: "approval-required" as const },
+          };
+        };
+        const select = (id: string, values: ReadonlyArray<string>, role?: "mode") => ({
+          id,
+          label: id,
+          type: "select" as const,
+          currentValue: values[0]!,
+          options: values.map((value) => ({ id: value, label: value })),
+          ...(role === undefined ? {} : { role }),
+        });
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            assertProviderInstanceEnabled: () => Effect.void,
+            getThreadRecords: (threadId) =>
+              Effect.succeed(
+                threadId === parentThreadId
+                  ? parent(commands.length > 0 ? [task] : [])
+                  : childProjection,
+              ),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                commands.push(command);
+                return {
+                  sequence: 1,
+                  storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+                } as never;
+              }),
+          }),
+          ServerSettings.layerTest({
+            defaultModelSelection: {
+              instanceId: agentId,
+              model,
+              options: [
+                { id: "reasoning", value: "high" },
+                { id: "agent_mode", value: "yolo" },
+                { id: "_t3/session-mode", value: "yolo" },
+                { id: "gone", value: true },
+              ],
+            },
+          }),
+          providerRegistryLayer([
+            {
+              ...providerSnapshot({
+                instanceId: agentId,
+                driver: ProviderDriverKind.make("acpRegistry"),
+              }),
+              models: [
+                {
+                  slug: "free-model",
+                  name: "free-model",
+                  isCustom: false,
+                  capabilities: descriptors
+                    ? {
+                        optionDescriptors: [
+                          select("provider", ["free", "pass"]),
+                          select("reasoning", ["low", "high"]),
+                          select("agent_mode", ["ask", "yolo"], "mode"),
+                        ],
+                      }
+                    : null,
+                },
+              ],
+            },
+          ]),
+          adapterRegistryLayer([codexInstanceId, agentId]),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          yield* service.delegateTask(scope, {
+            task: "Plan the change.",
+            target: yield* decodeTarget({
+              providerInstanceId: agentId,
+              model,
+              ...(picked === undefined ? {} : { options: picked }),
+            }),
+            mode: "async",
+            clientRequestId: "saved-options",
+          });
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+        assert.deepEqual((commands[0] as { modelSelection: unknown }).modelSelection, {
+          instanceId: agentId,
+          model,
+          ...(expected === undefined ? {} : { options: expected }),
+        });
+      }),
+  );
+
   it.effect("accepts the inherited options it reports back as a delegate target", () =>
     Effect.gen(function* () {
       // t3_thread_launch keeps a model selection as given, so a thread can hold an option its model lacks.
