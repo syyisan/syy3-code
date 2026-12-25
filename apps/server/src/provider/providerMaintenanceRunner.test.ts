@@ -1223,6 +1223,21 @@ describe("providerMaintenanceRunner", () => {
   it.effect.each([
     { name: "current", probe: {}, skip: true },
     { name: "failed", probe: { status: "error" }, skip: false },
+    {
+      name: "current but signed out",
+      probe: { status: "error", auth: { status: "unauthenticated" } },
+      skip: true,
+    },
+    {
+      name: "signed out without a version",
+      probe: { status: "error", auth: { status: "unauthenticated" }, version: null },
+      skip: false,
+    },
+    {
+      name: "signed out and behind",
+      probe: { status: "error", auth: { status: "unauthenticated" }, version: "2.1.309" },
+      skip: false,
+    },
     { name: "behind", probe: { version: "2.1.309" }, skip: false },
     { name: "unknown", probe: { version: null }, skip: false },
     {

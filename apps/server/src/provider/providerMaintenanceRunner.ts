@@ -418,6 +418,13 @@ function isStillInstalled(provider: ServerProvider): boolean {
   return provider.installed;
 }
 
+/** A signed-out CLI also reports an error, but one that named its version did start. */
+function isBrokenProvider(provider: ServerProvider): boolean {
+  return (
+    provider.status === "error" && (provider.auth.status !== "unauthenticated" || !provider.version)
+  );
+}
+
 function makeUpdateState(input: {
   readonly status: ServerProviderUpdateState["status"];
   readonly startedAt: string | null;
@@ -782,7 +789,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                   (verified) =>
                     verified.checkedAt !== prior.checkedAt &&
                     verified.installed &&
-                    verified.status !== "error" &&
+                    !isBrokenProvider(verified) &&
                     verified.versionAdvisory?.status === "current",
                 );
               if (alreadyCurrent) {
@@ -961,9 +968,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                     : verifiedProvider.version;
                 return (
                   !isStillInstalled(verifiedProvider) ||
-                  (verifiedProvider.status === "error" &&
-                    (verifiedProvider.auth.status !== "unauthenticated" ||
-                      !verifiedProvider.version)) ||
+                  isBrokenProvider(verifiedProvider) ||
                   (targetVersion !== undefined &&
                     installedVersion?.replace(/^v/, "") !== targetVersion)
                 );
