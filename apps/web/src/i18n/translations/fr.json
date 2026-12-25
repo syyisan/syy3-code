@@ -10416,7 +10416,7 @@
   "401ba3f2391d8742": "{value} h",
   "7c1d2050b1191c1b": "Échantillonnage à la demande",
   "d2b0987f8c907e13": "Échantillonnage toutes les {ms} ms",
-  "4a3d538e12caed70": "{count, plural, one {Échantillonnage toutes les {seconds} seconde} other {Échantillonnage toutes les {seconds} secondes}}",
+  "4a3d538e12caed70": "{count, plural, one {Échantillonnage à intervalles de {seconds} seconde} other {Échantillonnage toutes les {seconds} secondes}}",
   "32c787e014d8f2ec": "Enfant du backend",
   "ca84041dbbfb9e45": "Processus principal Electron",
   "0693ca29c961e19b": "Renderer",
