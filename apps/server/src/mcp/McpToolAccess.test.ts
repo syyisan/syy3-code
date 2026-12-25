@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -505,6 +506,97 @@ it.effect("refuses a linked environment to a tool that acts as its calling threa
     ).pipe(Effect.scoped, Effect.exit);
     expect(Exit.isFailure(built) && Cause.hasDies(built.cause)).toBe(true);
   }),
+);
+
+it.effect("runs two history reads at a time, so a burst leaves SQLite readers for the UI", () =>
+  Effect.gen(function* () {
+    let running = 0;
+    let mostRunning = 0;
+    const HistoryToolkit = Toolkit.make(Tool.make("reads", probe));
+    const built = yield* HistoryToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(
+          McpToolAccess.toLayer(HistoryToolkit, {
+            reads: McpToolAccess.readsHistory(() =>
+              Effect.gen(function* () {
+                mostRunning = Math.max(mostRunning, ++running);
+                // Every caller that got in is counted before the first one leaves.
+                yield* Effect.yieldNow;
+                running--;
+                return { ran: "ran" };
+              }),
+            ),
+          }),
+        ),
+      ),
+    );
+    yield* Effect.forEach(
+      Array.from({ length: 6 }),
+      () => built.handle("reads", {}).pipe(Stream.unwrap, Stream.runDrain),
+      { concurrency: "unbounded", discard: true },
+    );
+    expect(mostRunning).toBe(2);
+  }).pipe(
+    Effect.provideService(McpInvocationContext.McpInvocationContext, fullAccessClient),
+    Effect.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
+  ),
+);
+
+it.effect("frees a history read's turn when it fails, dies or is interrupted", () =>
+  Effect.gen(function* () {
+    const started = yield* Queue.unbounded<string>();
+    const HistoryToolkit = Toolkit.make(
+      Tool.make("reads", { ...probe, parameters: Schema.Struct({ how: Schema.String }) }),
+    );
+    const built = yield* HistoryToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(
+          McpToolAccess.toLayer(HistoryToolkit, {
+            reads: McpToolAccess.readsHistory(({ how }: { readonly how: string }) =>
+              Queue.offer(started, how).pipe(
+                Effect.andThen(
+                  how === "hangs"
+                    ? Effect.never
+                    : how === "dies"
+                      ? Effect.die("read died")
+                      : how === "fails"
+                        ? Effect.fail(
+                            new OrchestratorMcpFailure({
+                              code: "orchestration_error",
+                              message: "read failed",
+                            }),
+                          )
+                        : Effect.succeed({ ran: "ran" }),
+                ),
+              ),
+            ),
+          }),
+        ),
+      ),
+    );
+    const read = (how: string) =>
+      built.handle("reads", { how }).pipe(Stream.unwrap, Stream.runDrain, Effect.exit);
+    const fork = (how: string) => read(how).pipe(Effect.forkChild({ startImmediately: true }));
+
+    for (const how of ["fails", "dies", "fails", "dies"]) yield* read(how);
+    yield* Queue.clear(started);
+
+    const running = [yield* fork("hangs"), yield* fork("hangs")];
+    yield* Queue.takeN(started, 2);
+    // Its client left while it waited, so it must neither run nor keep a turn.
+    const left = yield* fork("left");
+    const waiting = [yield* fork("waits"), yield* fork("waits"), yield* fork("waits")];
+    yield* Fiber.interrupt(left);
+    expect(yield* Queue.size(started)).toBe(0);
+    // One freed turn is enough for every waiting read to go through.
+    yield* Fiber.interrupt(running[0]!);
+    yield* Effect.forEach(waiting, Fiber.join);
+    expect(yield* Queue.clear(started)).toEqual(["waits", "waits", "waits"]);
+    yield* Fiber.interrupt(running[1]!);
+  }).pipe(
+    Effect.provideService(McpInvocationContext.McpInvocationContext, fullAccessClient),
+    Effect.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
+  ),
 );
 
 // Discovery hides these tools. The handler must refuse on its own if that ever changes.

@@ -163,7 +163,7 @@ const handlers = {
     }),
   ),
   t3_thread_list: McpToolAccess.afterForwarding(
-    McpToolAccess.reads((input) =>
+    McpToolAccess.readsHistory((input) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -176,7 +176,7 @@ const handlers = {
       ),
   ),
   t3_thread_read: McpToolAccess.afterForwarding(
-    McpToolAccess.reads((input) =>
+    McpToolAccess.readsHistory((input) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
