@@ -23,7 +23,13 @@ export function latestRootProviderFailureItem(
   run: OrchestrationV2Run | null,
   turnItems: ReadonlyArray<FailureScanTurnItem>,
 ): ErrorTurnItem | null {
-  if (run?.status !== "failed") return null;
+  return run?.status === "failed" ? newestRootFailureItem(run, turnItems) : null;
+}
+
+function newestRootFailureItem(
+  run: OrchestrationV2Run,
+  turnItems: ReadonlyArray<FailureScanTurnItem>,
+): ErrorTurnItem | null {
   let latest: ErrorTurnItem | null = null;
   for (const item of turnItems) {
     if (
@@ -113,6 +119,20 @@ export function usageLimitBlockedRun(
   if (executed?.status !== "failed") return null;
   const summary = threadErrorSummary(latestRootProviderFailure(executed, turnItems), sessionError);
   return summary.lastErrorClass === "usage_limit" ? executed : null;
+}
+
+/**
+ * The usage limit that stopped a run a rewind has since discarded, while no later run lifted it.
+ * The thread no longer shows the failure, but the provider is still limited.
+ */
+export function rewoundUsageLimit(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  turnItems: ReadonlyArray<FailureScanTurnItem>,
+): { readonly run: OrchestrationV2Run; readonly resetAt: string | null } | null {
+  const run = latestExecutedRun(runs);
+  if (run?.status !== "rolled_back") return null;
+  const failure = newestRootFailureItem(run, turnItems)?.failure;
+  return failure?.class === "usage_limit" ? { run, resetAt: failure.resetAt ?? null } : null;
 }
 
 const REFUSED_CONTINUATION_BACKOFF_MINUTES = [2, 5, 15] as const;

@@ -902,24 +902,27 @@ export const layer: Layer.Layer<
                 }) as Event,
             );
           const events: Array<OrchestrationV2DomainEvent> = [];
+          // Each thread event replaces the whole row, so a later one builds on the earlier.
+          let thread = freshContext.thread;
           // First, so a client that sees the runs rolled back already knows what was left.
           if (input.requestId !== undefined && unrestorable.length > 0) {
+            thread = {
+              ...thread,
+              rollbackUnrestored: {
+                requestId: input.requestId,
+                repositories: unrestorable.map(
+                  (repository) => repository.label ?? path.basename(repository.cwd),
+                ),
+              },
+              updatedAt: now,
+            };
             events.push(
               yield* makeEvent({
                 type: "thread.metadata-updated",
                 threadId: input.threadId,
-                providerInstanceId: freshContext.thread.providerInstanceId,
+                providerInstanceId: thread.providerInstanceId,
                 occurredAt: now,
-                payload: {
-                  ...freshContext.thread,
-                  rollbackUnrestored: {
-                    requestId: input.requestId,
-                    repositories: unrestorable.map(
-                      (repository) => repository.label ?? path.basename(repository.cwd),
-                    ),
-                  },
-                  updatedAt: now,
-                },
+                payload: thread,
               }),
             );
           }
@@ -1048,7 +1051,7 @@ export const layer: Layer.Layer<
                 attemptIds: followUps.flatMap((run) => run.activeAttemptId ?? []),
               },
             );
-            let thread = freshContext.thread;
+            const threadBefore = thread;
             for (const run of followUps) {
               const message = records.messages.find(({ id }) => id === run.userMessageId);
               if (message === undefined || !isSentToTurn(message)) continue;
@@ -1058,7 +1061,7 @@ export const layer: Layer.Layer<
               const guest = message.context?.guest;
               if (guest !== undefined) thread = guestShareAfterCancelledSend(thread, guest, now);
             }
-            if (thread !== freshContext.thread) {
+            if (thread !== threadBefore) {
               events.push(
                 yield* makeEvent({
                   type: "thread.guest-share-updated",
