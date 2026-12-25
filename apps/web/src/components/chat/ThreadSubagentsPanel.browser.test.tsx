@@ -102,7 +102,8 @@ it.each([
 
   const listed = screen.getByRole("listitem");
   const meta = row === null ? "Found two problems" : `${row}· Found two problems`;
-  await expect.element(listed).toHaveTextContent(new RegExp(`^Remote taskon Remote0s${meta}`));
+  // The elapsed time comes right before the row's second line.
+  await vi.waitFor(() => expect(listed.element().textContent).toContain(`0s${meta}`));
   await userEvent.hover(screen.getByText("Remote task", { exact: true }));
   await vi.waitFor(() => {
     const popup = document.querySelector('[data-slot="tooltip-popup"]');

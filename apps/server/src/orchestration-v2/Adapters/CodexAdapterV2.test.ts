@@ -7719,7 +7719,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         );
         assert.deepEqual(
           turns.map(({ status, effort }) => ({ status, effort })),
-          ["running", "completed"].map((status) => ({
+          (["running", "completed"] as const).map((status) => ({
             status,
             effort: { id: "reasoningEffort", value: "medium" },
           })),
