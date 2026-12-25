@@ -1,6 +1,13 @@
+import * as Effect from "effect/Effect";
+import * as Logger from "effect/Logger";
 import { describe, expect, it } from "vite-plus/test";
 
-import { describeCliFailure, makeCliOutputTail, redactCliOutput } from "./cliFailure.ts";
+import {
+  describeCliFailure,
+  logCliFailure,
+  makeCliOutputTail,
+  redactCliOutput,
+} from "./cliFailure.ts";
 
 describe("redactCliOutput", () => {
   it.each([
@@ -13,6 +20,14 @@ describe("redactCliOutput", () => {
     "\u001b[31mtoken: hunter2pass\u001b[0m",
     "signed in as hunter2pass@example.com",
     "code hunter2pass00000000000000000000000",
+    "socks5://alice:pa/hunter2pass@proxy.example:1080",
+    "http://alice:12/hunter2pass@proxy.example:1080",
+    "proxy alice:pa/hunter2pass@proxy.example:3128 refused",
+    '{"refresh_token":"a\\"hunter2pass"}',
+    String.raw`body: "{\"access_token\":\"hunter2pass\",\"ok\":true}"`,
+    "open localhost:1455/callback?code=hunter2pass&state=x",
+    "AWS_ACCESS_KEY=hunter2pass",
+    "GITHUB_PAT: hunter2pass",
   ])("removes the secret from %j", (line) => {
     const redacted = redactCliOutput(line);
     expect(redacted).not.toContain("hunter2pass");
@@ -25,12 +40,36 @@ describe("redactCliOutput", () => {
       secrets: ["ab#cd"],
     });
     expect(redacted).not.toMatch(/s3cret|plainvalue|ab#cd/);
+    const named = redactCliOutput("tried pa/ss, signingvalue and patvalue1", {
+      env: {
+        ALL_PROXY: "socks5://bob:pa/ss@proxy.example",
+        SIGNING_KEY: "signingvalue",
+        GITLAB_PAT: "patvalue1",
+      },
+    });
+    expect(named).not.toMatch(/pa\/ss|signingvalue|patvalue1/);
   });
 
-  it("keeps the words that explain the failure", () => {
-    const line = "curl: (6) Could not resolve host: claude.ai";
+  it.each([
+    "curl: (6) Could not resolve host: claude.ai",
+    "GET https://registry.example/@scope/cli failed: exit code=1",
+    "PATH=/usr/bin, no key found",
+  ])("keeps the words that explain the failure: %s", (line) => {
     expect(redactCliOutput(line)).toBe(line);
   });
+
+  it("logs only the end of a long output, without a line the limit cut in two", () =>
+    Effect.gen(function* () {
+      const entries: Array<unknown> = [];
+      yield* logCliFailure("failed", { output: `token ${"x ".repeat(20_000)}\nlast line` }).pipe(
+        Effect.provide(
+          Logger.layer([Logger.make(({ message }) => entries.push(message))], {
+            mergeWithExisting: false,
+          }),
+        ),
+      );
+      expect(entries).toEqual([["failed", { output: "last line" }]]);
+    }).pipe(Effect.runPromise));
 });
 
 it("drops a line the size limit cut in two", () => {

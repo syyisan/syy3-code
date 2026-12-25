@@ -8,14 +8,24 @@ const MAX_CAPTURED_LENGTH = 16_384;
 const MAX_LOGGED_LENGTH = 4_096;
 const REDACTED = "[REDACTED]";
 const ANSI_ESCAPE = /\u001b(?:\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\[[0-9;?]*[ -/]*[@-~])/gu;
-const SECRET_NAME = /token|secret|password|passwd|credential|api_?key|auth|proxy/iu;
+const SECRET_NAME = /token|secret|password|passwd|credential|api_?key|auth|proxy|_(?:key|pat)$/iu;
+const SECRET_FIELD = String.raw`[\w-]*(?:token|secret|password|passwd|credential|authorization|api[_-]?key|[_-]key|[_-]pat)`;
+/** A quoted name and value. The quotes are escaped when the JSON is itself inside a string. */
+const SECRET_JSON = new RegExp(
+  String.raw`((\\*["'])${SECRET_FIELD}\2\s*:\s*\2)(?:(?!\2)(?:\\.|[^\\]))*`,
+  "giu",
+);
+const SECRET_ASSIGNMENT = new RegExp(
+  String.raw`((?<![\w-])${SECRET_FIELD}\s*[:=]\s*)(?:"[^"]*"|'[^']*'|(?:(?:Bearer|Basic)\s+)?[^\s,;"']+)`,
+  "giu",
+);
 
 /** Values the process got in its environment that its output must not carry into a log. */
 const environmentSecrets = (env: NodeJS.ProcessEnv): ReadonlyArray<string> =>
   Object.entries(env).flatMap(([name, value]) => {
     if (!value || !SECRET_NAME.test(name)) return [];
     if (!/proxy/iu.test(name)) return value.length < 8 ? [] : [value];
-    const userInfo = /^(?:[a-z][\w+.-]*:\/\/)?([^/\s]*)@/iu.exec(value)?.[1];
+    const userInfo = /^(?:[a-z][\w+.-]*:\/\/)?(\S*)@/iu.exec(value)?.[1];
     if (!userInfo) return [];
     const password = userInfo.slice(userInfo.indexOf(":") + 1);
     return [userInfo, ...(password === "" ? [] : [password])];
@@ -33,14 +43,21 @@ export function redactCliOutput(
     .filter((secret) => secret !== "")
     .toSorted((left, right) => right.length - left.length);
   const plain = text.replace(ANSI_ESCAPE, "").replace(/\r\n?/gu, "\n");
+  const labelled = known
+    .reduce((result, secret) => result.replaceAll(secret, REDACTED), plain)
+    // `user:password@host`, also where the password holds a slash that a URL parser stops at.
+    .replace(/(:\/\/)[^\s/:@"'<>]*:[^\s@"'<>]*@/gu, `$1${REDACTED}@`)
+    .replace(/(?<![^\s"'<>(=])[^\s/:@"'<>]+:(?!\/\/)[^\s@"'<>]*@(?=[^\s@])/gu, `${REDACTED}@`)
+    .replace(SECRET_JSON, `$1${REDACTED}`)
+    .replace(SECRET_ASSIGNMENT, `$1${REDACTED}`)
+    // A sign-in callback printed without its scheme.
+    .replace(/([?&](?:code|state|[\w-]*token)=)[^\s&"'<>]+/giu, `$1${REDACTED}`);
   return (
-    redactProviderFailureText(
-      known.reduce((result, secret) => result.replaceAll(secret, REDACTED), plain),
-    )
-      // `user:password@host` without a scheme or with one other than HTTP, and email addresses.
-      .replace(/[^\s/@"'<>]+@(?=[^\s@])/gu, `${REDACTED}@`)
+    redactProviderFailureText(labelled)
+      // An email address or a user name before a host.
+      .replace(/(?<![^\s/@"'<>])[^\s/@"'<>]+@(?=[^\s@])/gu, `${REDACTED}@`)
       // An unlabelled token or code: long, and mixing letters with digits.
-      .replace(/\b(?=[\w-]*[A-Za-z])(?=[\w-]*\d)[\w-]{24,}\b/gu, REDACTED)
+      .replace(/(?<![\w-])(?=[\w-]*[A-Za-z])(?=[\w-]*\d)[\w-]{24,}(?![\w-])/gu, REDACTED)
       .trim()
   );
 }
@@ -49,6 +66,13 @@ export interface CliOutputTail {
   readonly push: (chunk: string) => void;
   /** The end of the output, without a line the limit cut in two. */
   readonly read: () => string;
+}
+
+/** The end of `text`. Half of a secret would not match any pattern, so a cut line goes as a whole. */
+function boundedTail(text: string, cut = false): string {
+  if (!cut && text.length <= MAX_CAPTURED_LENGTH) return text;
+  const end = text.slice(-MAX_CAPTURED_LENGTH);
+  return end.slice(end.search(/[\r\n]|$/u)).trimStart();
 }
 
 export function makeCliOutputTail(): CliOutputTail {
@@ -61,8 +85,7 @@ export function makeCliOutputTail(): CliOutputTail {
       text = text.slice(-MAX_CAPTURED_LENGTH);
       cut = true;
     },
-    // Half of a secret would not match any pattern, so the cut line goes as a whole.
-    read: () => (cut ? text.slice(text.search(/[\r\n]|$/u)).trimStart() : text),
+    read: () => boundedTail(text, cut),
   };
 }
 
@@ -114,7 +137,8 @@ const HTTP_STATUS =
  * Why a CLI failed, when its output shows a cause the user can act on. Fixed text only: it reaches
  * every client that can see the provider, so it never quotes the output.
  */
-export function describeCliFailure(output: string): string | undefined {
+export function describeCliFailure(fullOutput: string): string | undefined {
+  const output = boundedTail(fullOutput);
   const reason = REASONS.find(([pattern]) => pattern.test(output))?.[1];
   if (reason !== undefined) return reason;
   const status = HTTP_STATUS.exec(output)?.[1];
@@ -138,7 +162,7 @@ export const logCliFailure = (
     readonly annotations?: Readonly<Record<string, unknown>>;
   },
 ) => {
-  const output = redactCliOutput(input.output, input);
+  const output = redactCliOutput(boundedTail(input.output), input);
   // Redacted first, so that the cut cannot leave half a secret.
   return Effect.logWarning(message, {
     ...input.annotations,
