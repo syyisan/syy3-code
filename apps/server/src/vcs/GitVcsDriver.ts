@@ -3456,6 +3456,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       // Checkpoints record files only, so what is staged now is kept where the restore leaves the
       // file as it is, or where the checkpoint's own version is what is staged. Anything else may
       // be the work being undone.
+      let stagedExclusions: ReadonlyArray<string> = [];
       const keepIndex = yield* Effect.gen(function* () {
         if (now === null) return Effect.void;
         const rawDiff = (args: ReadonlyArray<string>) =>
@@ -3487,7 +3488,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const staged = yield* rawDiff(["--cached", "--ita-invisible-in-index"]);
         // Relative to the folder, as update-index reads the paths it flags.
         const flagged = (yield* listQuoted(["ls-files", "-v", "--", ...scope])).filter((line) =>
-          sparseCheckout ? /^[a-z]/.test(line) : /^[a-zS]/.test(line),
+          /^[a-zS]/.test(line),
         );
         if (staged.length === 0 && flagged.length === 0) return Effect.void;
         const changed = staged.length === 0 ? [] : yield* rawDiff([now, commitOid]);
@@ -3497,6 +3498,14 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           ({ entry, quoted }) =>
             !changedKeys.has(pathKey(quoted)) || restored.get(quoted) === entry,
         );
+        if (sparseCheckout && kept.length > 0) {
+          const skipped = new Set(
+            (yield* listQuoted(["ls-files", "-v", "--full-name", "--", ...scope])).flatMap((line) =>
+              /^s/i.test(line) ? [line.slice(2)] : [],
+            ),
+          );
+          stagedExclusions = kept.flatMap(({ quoted }) => (skipped.has(quoted) ? [quoted] : []));
+        }
         // Mode 0 removes a path. Removals go first, so a file can take a folder's place.
         const removals = kept.filter(({ entry }) => entry.startsWith("000000 "));
         const additions = kept.filter(({ entry }) => !entry.startsWith("000000 "));
@@ -3515,16 +3524,21 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             [...removals, ...additions].map(({ entry, quoted }) => `${entry}\t${quoted}`),
           );
           if (flagged.length === 0) return;
-          const indexed = new Set(yield* listQuoted(["ls-files", "--cached", "--", ...scope]));
+          const tags = new Map(
+            (yield* listQuoted(["ls-files", "-v", "--", ...scope])).map((line) => [
+              line.slice(2),
+              line.slice(0, 1),
+            ]),
+          );
+          // Only the entries that lost the flag: a sparse checkout can exclude most of the index.
           const paths = (flag: RegExp) =>
             flagged.flatMap((line) => {
               const quoted = line.slice(2);
-              return flag.test(line) && indexed.has(quoted) ? [quoted] : [];
+              const tag = tags.get(quoted);
+              return flag.test(line) && tag !== undefined && !flag.test(tag) ? [quoted] : [];
             });
           yield* updateIndex(["--assume-unchanged", "--stdin"], paths(/^[a-z]/));
-          if (!sparseCheckout) {
-            yield* updateIndex(["--skip-worktree", "--stdin"], paths(/^s/i));
-          }
+          yield* updateIndex(["--skip-worktree", "--stdin"], paths(/^s/i));
         }).pipe(
           // The files are already back, which is what the rewind promised.
           Effect.catch((cause) =>
@@ -3640,9 +3654,21 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           args: [
             ...restore,
             ...(sparseCheckout ? [] : ["--ignore-skip-worktree-bits"]),
-            "--",
-            ...scope,
+            ...(stagedExclusions.length === 0 ? ["--", ...scope] : ["--pathspec-from-file=-"]),
           ],
+          // A staged entry differs from the checkpoint, so restore would write its excluded file.
+          ...(stagedExclusions.length === 0
+            ? {}
+            : {
+                stdin: [
+                  ...scope,
+                  ...stagedExclusions.map((quoted) =>
+                    quoted.replace(/^"?/, (quote) => `${quote}:(exclude,top,literal)`),
+                  ),
+                ]
+                  .map((line) => `${line}\n`)
+                  .join(""),
+              }),
           onSpawn,
         });
         yield* restoreAll;

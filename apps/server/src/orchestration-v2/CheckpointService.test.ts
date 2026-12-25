@@ -1295,6 +1295,40 @@ it.effect("a rewind keeps what was staged and flagged on the files it leaves as 
   }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
 );
 
+it.effect("a rewind keeps a staged file outside a sparse checkout excluded", () =>
+  Effect.gen(function* () {
+    const folder = yield* makeRewindFixture("kept-index-sparse");
+    const { git, write } = folder;
+    for (const file of ["in/file.txt", "out/staged.txt", "out/same.txt", "out/日本.txt"]) {
+      yield* write(file, "committed\n");
+    }
+    yield* git(["add", "."]);
+    yield* git(["commit", "-m", "folders"]);
+    for (const file of ["out/staged.txt", "out/日本.txt"]) yield* write(file, "staged\n");
+    yield* git(["add", "."]);
+    yield* git(["sparse-checkout", "set", "--cone", "in"]);
+    const checkpoint = yield* folder.capture(2);
+    const state = Effect.all([
+      git(["-c", "core.quotePath=false", "ls-files", "-v", "in", "out"]),
+      git(["-c", "core.quotePath=false", "status", "--porcelain"]),
+      git(["show", ":out/staged.txt"]),
+    ]);
+    const before = yield* state;
+    assert.deepEqual(before, [
+      "H in/file.txt\nS out/same.txt\nS out/staged.txt\nS out/日本.txt",
+      "M  out/staged.txt\nM  out/日本.txt",
+      "staged",
+    ]);
+
+    yield* write("in/file.txt", "agent\n");
+    assert.strictEqual((yield* folder.restore(checkpoint))._tag, "Success");
+
+    assert.deepEqual(yield* state, before);
+    assert.strictEqual(yield* folder.read("in/file.txt"), "committed\n");
+    assert.strictEqual(yield* folder.read("out/staged.txt"), "gone");
+  }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
 it.effect("a rewind of a folder inside a repository keeps its staging and flags", () =>
   Effect.gen(function* () {
     const folder = yield* makeRewindFixture("kept-index-nested");
