@@ -332,6 +332,292 @@ describe("pull request body segmentation", () => {
     }
   });
 
+  it("keeps a fence opened on a list marker in the list, closing it on its close or dedent", () => {
+    const actual = {
+      id: "attachment:1",
+      kind: "attachment",
+      url: "https://example.com/actual.mp4",
+      media: "video",
+    };
+    const listCode = "- ```text\n  https://example.com/sample.mp4\n  ```";
+    expect(split(`${listCode}\n\nhttps://example.com/actual.mp4`)).toEqual([
+      { id: "markdown:0", kind: "markdown", text: listCode, sourceOffset: 0 },
+      actual,
+    ]);
+    const unclosed = "1. ```text\n   https://example.com/sample.mp4";
+    expect(split(`${unclosed}\nhttps://example.com/actual.mp4`)).toEqual([
+      { id: "markdown:0", kind: "markdown", text: unclosed, sourceOffset: 0 },
+      actual,
+    ]);
+    const tabbed = "- ```text\n\tcode()\n  https://example.com/sample.mp4\n  ```";
+    expect(split(`${tabbed}\n\nhttps://example.com/actual.mp4`)).toEqual([
+      { id: "markdown:0", kind: "markdown", text: tabbed, sourceOffset: 0 },
+      actual,
+    ]);
+    const deepCloser = "- ```text\n\t\t```\n  https://example.com/sample.mp4\n  ```";
+    expect(split(`${deepCloser}\n\nhttps://example.com/actual.mp4`)).toEqual([
+      { id: "markdown:0", kind: "markdown", text: deepCloser, sourceOffset: 0 },
+      actual,
+    ]);
+    expect(split("- ```js`x\n\n  https://example.com/actual.mp4")).toEqual([
+      { id: "markdown:0", kind: "markdown", text: "- ```js`x", sourceOffset: 0 },
+      actual,
+    ]);
+    const shown = "```markdown\n- ```\nhttps://example.com/sample.mp4\n```";
+    expect(split(`${shown}\n\nhttps://example.com/actual.mp4`)).toEqual([
+      { id: "markdown:0", kind: "markdown", text: shown, sourceOffset: 0 },
+      actual,
+    ]);
+  });
+
+  it.each([
+    ["list marker", "\t- ~~~", "   "],
+    ["no list marker", "\t~~~", ""],
+    ["complete example", "Intro\n\n\t- ~~~\n\t  https://example.com/a.mp4\n\t  ~~~", ""],
+    ["BOM before prose", "\uFEFFIntro\n\n\t- ~~~", "   "],
+    ["BOM before example", "\uFEFF\t~~~", ""],
+    ["BOM before a large example", `\uFEFF\t~~~\n\t${"a".repeat(17_000)}`, ""],
+    ["a long setext heading", `${"a".repeat(17_000)}\n===\n\t~~~`, ""],
+    ["a long closed HTML comment", `<!--\n${"a".repeat(17_000)}\n-->\n\t~~~`, ""],
+    ["long description before example", `${"Release notes.\n\n".repeat(1100)}\t~~~`, ""],
+    ["long CRLF description", `${"Release notes.\r\n\r\n".repeat(1000)} \t- \`\`\``, "   "],
+    ["a single long paragraph", `${"a".repeat(17_000)}\n\n\t~~~`, ""],
+    ["a large closed fence", `\`\`\`\n${"a".repeat(17_000)}\n\`\`\`\n\n\t~~~`, ""],
+    [
+      "an example immediately after a large fence",
+      `\`\`\`\n${"a".repeat(17_000)}\n\`\`\`\n\t~~~`,
+      "",
+    ],
+    [
+      "two large examples",
+      [1, 2].map(() => `\t~~~\n\t${"a".repeat(8500)}`).join("\n\nIntro\n\n"),
+      "",
+    ],
+    ["a long list with a dedented example", `${"100. Item\n".repeat(1700)}\n\t~~~`, ""],
+  ])("lifts a video after a tab-indented example with %s", (_, code, indent) => {
+    const segments = splitPullRequestBody(
+      `${code}\n\n${indent}https://example.com/demo.mp4`,
+      () => [],
+    );
+    expect(segments.map((segment) => segment.kind)).toEqual(["markdown", "attachment"]);
+    expect(segments[0]).toMatchObject({ text: code });
+    expect(segments[1]).toMatchObject({ url: "https://example.com/demo.mp4", media: "video" });
+  });
+
+  it.each([
+    ["ordered parent", "1. Step\n\t- ```sh\n\t  run\n\t  ```"],
+    ["bullet parent", "- List\n\t- ~~~\n\t  code\n\t  ~~~"],
+    ["blank after parent", "- List\n\n\t- ~~~\n\t  code\n\t  ~~~"],
+  ])("lifts a video after a real tab-indented nested list fence (%s)", (_, code) => {
+    const segments = splitPullRequestBody(`${code}\n\nhttps://example.com/demo.mp4`, () => []);
+    expect(segments.map((segment) => segment.kind)).toEqual(["markdown", "attachment"]);
+    expect(segments[0]).toMatchObject({ text: code });
+    expect(segments[1]).toMatchObject({ url: "https://example.com/demo.mp4", media: "video" });
+  });
+
+  it("only lets a list starting at 1 open a fence inside prose", () => {
+    const splitSegments = (body: string) => splitPullRequestBody(body, () => []);
+    const body = "Intro\n2. ~~~\n   https://example.com/demo.mp4";
+    for (const candidate of [
+      body,
+      "Release notes.\n\n".repeat(1100) + body,
+      body.replace("Intro", "a".repeat(17_000)),
+      "a".repeat(17_000) + "\n\n" + "Intro\n2. ~~~\n\n".repeat(32) + body,
+    ]) {
+      const segments = splitSegments(candidate);
+      expect(segments.map((segment) => segment.kind)).toEqual(["markdown", "attachment"]);
+      expect(segments[1]).toMatchObject({ url: "https://example.com/demo.mp4", media: "video" });
+    }
+    for (const code of [
+      body.replace("2.", "1."),
+      body.replace("Intro\n", "Intro\n\n"),
+      body.replace("Intro", "# Intro"),
+      body.replace("Intro", "1. Item\ncontinuation"),
+      body.replace("Intro", "| Header |\n| --- |\n| Value |"),
+    ]) {
+      expect(splitSegments(code)).toEqual([
+        { id: "markdown:0", kind: "markdown", text: code, sourceOffset: 0 },
+      ]);
+    }
+  });
+
+  it("keeps media inside a multiline code span literal", () => {
+    const code = "Use `example\nhttps://example.test/example.mp4\nend`.";
+    const recording = "https://example.test/recording.mp4";
+    expect(split(`${code}\n\n${recording}`)).toEqual([
+      { id: "markdown:0", kind: "markdown", text: code, sourceOffset: 0 },
+      { id: "attachment:1", kind: "attachment", url: recording, media: "video" },
+    ]);
+    const attachments = (body: string) =>
+      split(body).filter((segment) => segment.kind === "attachment");
+    expect(
+      attachments('Use `example\n<video src="https://example.test/a.mp4"></video>\nend`.'),
+    ).toEqual([]);
+    // A line of no-break space is paragraph text, not the blank line that would end the span.
+    expect(attachments("Use `example\n \nhttps://example.test/a.mp4\nend`.")).toEqual([]);
+    expect(attachments("A \\` tick, then `code\nhttps://example.test/a.mp4\nend`.")).toEqual([]);
+    // A backtick inside raw HTML or an autolink opens no span, so the later one does.
+    expect(
+      attachments('A <span title="`">tag</span>: `code\nhttps://example.test/a.mp4\nend`.'),
+    ).toEqual([]);
+    expect(
+      attachments("See <https://example.test/a`b>, then `code\nhttps://example.test/a.mp4\nend`."),
+    ).toEqual([]);
+    expect(
+      attachments(
+        'See [docs](https://example.test/ "a ` b"), `code\nhttps://example.test/a.mp4\nend`.',
+      ),
+    ).toEqual([]);
+    // Paragraphs that need no parse leave its budget for the span after them.
+    const compared = Array.from(
+      { length: 40 },
+      (_, step) =>
+        `Compare x < y, run \`c\`. ${"Prose. ".repeat(64)}\nhttps://example.test/${step}.mp4`,
+    );
+    expect(attachments(`${compared.join("\n\n")}\n\n${code}`)).toHaveLength(40);
+    expect(attachments(`${"Release notes.\n\n".repeat(1100)}${code}`)).toEqual([]);
+  });
+
+  it("still lifts media next to code spans that do not reach it", () => {
+    const videos = (body: string) =>
+      split(body).filter((segment) => segment.kind === "attachment").length;
+    const closed = Array.from(
+      { length: 100 },
+      (_, step) => `Use \`example ${step}\`.\nhttps://example.test/${step}.mp4`,
+    );
+    expect(videos(closed.join("\n"))).toBe(100);
+    expect(videos("Use `example\nhttps://example.test/a.mp4\nend.")).toBe(1);
+    expect(videos('A <span title="`">tag</span> `code`.\nhttps://example.test/a.mp4')).toBe(1);
+    // A heading ends on its line, so its backtick cannot open a span over the next one.
+    expect(videos("# Title `a\nhttps://example.test/a.mp4\nb` c")).toBe(1);
+    // The link is lifted with its label, so its backtick opens nothing in what follows.
+    const lifted = "[`first](https://example.test/first.mp4)\nUse ``example``";
+    expect(videos(`${lifted}\nhttps://example.test/second.mp4\nend\``)).toBe(2);
+  });
+
+  it.each([
+    "<pre>\nhttps://example.test/example.mp4\n</pre>",
+    '  <PRE class="example">\n\n```\n<!--\nhttps://example.test/example.mp4\n</PRE>',
+  ])("keeps literal media inside a raw pre block (%j)", (pre) => {
+    const visible = "https://example.test/recording.mp4";
+    expect(splitPullRequestBody(`${pre}\n\n${visible}`, () => [])).toEqual([
+      { id: "markdown:0", kind: "markdown", text: pre, sourceOffset: 0 },
+      { id: "attachment:1", kind: "attachment", url: visible, media: "video" },
+    ]);
+  });
+
+  it("hides media in a comment that opens after prose, and only there", () => {
+    const old = "https://example.org/old.mp4";
+    const live = { id: "attachment:1", kind: "attachment", url: old, media: "video" };
+    for (const hidden of [old, `TODO\n${old}`, `<video src="${old}"></video>`]) {
+      const comment = `Release preview <!--\n${hidden}\n-->`;
+      expect(split(`${comment}\n\nhttps://example.org/new.mp4`)).toEqual([
+        { id: "markdown:0", kind: "markdown", text: comment, sourceOffset: 0 },
+        { ...live, url: "https://example.org/new.mp4" },
+      ]);
+    }
+    // A comment that ends with its list item, without a closer, hides nothing after the item.
+    const item = "- <!--\n  <video controls></video>";
+    expect(split(`${item}\n\n${old}`)).toEqual([
+      { id: "markdown:0", kind: "markdown", text: item, sourceOffset: 0 },
+      live,
+    ]);
+    // A code span, an escape, a closed comment or a heading that ends the paragraph: no comment.
+    for (const [prose, after] of [
+      ["Preview `<!--`", "-->"],
+      [String.raw`Preview \<!--`, "-->"],
+      ["Preview <!-- note -->", "-->"],
+      ["Preview <!--", "# Heading -->"],
+    ] as const) {
+      expect(split(`${prose}\n${old}\n${after}`)).toEqual([
+        { id: "markdown:0", kind: "markdown", text: prose, sourceOffset: 0 },
+        live,
+        { id: "markdown:2", kind: "markdown", text: after, sourceOffset: prose.length + 29 },
+      ]);
+    }
+  });
+
+  it("asks for no parse of a body whose unclosed openers would make it slow", () => {
+    const old = "https://example.org/old.mp4";
+    const run = `Preview ${"<!-- ".repeat(3000)}`;
+    const heading = "# Heading -->";
+    const comment = `Note <!--\n${old}\n-->`;
+    // Only a parse can hide the second video, so lifting it shows that none ran.
+    const body = `${run}\n${old}\n${heading}\n\n${comment}`;
+    expect(split(body)).toEqual([
+      { id: "markdown:0", kind: "markdown", text: run.trimEnd(), sourceOffset: 0 },
+      { id: "attachment:1", kind: "attachment", url: old, media: "video" },
+      {
+        id: "markdown:2",
+        kind: "markdown",
+        text: `${heading}\n\nNote <!--`,
+        sourceOffset: run.length + old.length + 2,
+      },
+      { id: "attachment:3", kind: "attachment", url: old, media: "video" },
+      { id: "markdown:4", kind: "markdown", text: "-->", sourceOffset: body.length - 3 },
+    ]);
+  });
+
+  it("hides media in a comment after many short paragraphs with any line ending", () => {
+    const old = "https://example.org/old.mp4";
+    for (const eol of ["\n", "\r"]) {
+      const paragraphs = Array.from({ length: 400 }, () => "text <!").join(eol + eol);
+      const body = `${paragraphs}${eol}${eol}Prose <!--${eol}${old}${eol}-->`;
+      const media = split(body).filter((segment) => segment.kind === "attachment");
+      expect(media, JSON.stringify(eol)).toEqual([]);
+    }
+    const item = `- a\n  <div>x</div>\n- Example <!--\n${old}\n-->\n`;
+    // The lookup keeps an item's HTML open to the blank line. Ending it with the item would spend
+    // the parse budget on short pieces, or leave the comment in a piece too long to parse.
+    expect(split(`${item.repeat(33)}\n${"x".repeat(15_000)}`)).toHaveLength(1);
+    for (const html of ["<div>x</div>", "<div>"]) {
+      const fence = `~~~text\n\n${"x".repeat(17_000)}\n~~~`;
+      expect(split(`- a\n  ${html}\n- Example <!--\n${old}\n-->\n${fence}`), html).toHaveLength(1);
+    }
+  });
+
+  it("settles a comment without spending the parse budget of a later code span", () => {
+    const old = "https://example.org/old.mp4";
+    const opener = String.raw`Preview \<!--`;
+    // Past the budget's size the body parses in pieces, and the example fills the budget alone.
+    const example = `${"x".repeat(16320)} Example \`\nhttps://example.org/new.mp4\n\``;
+    expect(split(`${opener}\n${old}\n\n${example}`)).toEqual([
+      { id: "markdown:0", kind: "markdown", text: opener, sourceOffset: 0 },
+      { id: "attachment:1", kind: "attachment", url: old, media: "video" },
+      {
+        id: "markdown:2",
+        kind: "markdown",
+        text: example,
+        sourceOffset: opener.length + old.length + 3,
+      },
+    ]);
+  });
+
+  it("closes a nested fence where its list item says", () => {
+    // A ``` four columns in is code under a top-level fence, but in a list item it closes a block
+    // when within three columns of the item's content, and further in it is code.
+    for (const code of [
+      "  ```md\n\t```\nhttps://example.com/sample.mp4\n  ```",
+      "- List\n\n  ```md\n  https://example.com/sample.mp4\n\t```",
+      "- List\n\n  ```md\n  https://example.com/sample.mp4\n    ```",
+      "- List\n\n  ```md\n\t\t```\n  https://example.com/sample.mp4\n  ```",
+      "- List\n\n  ```md\n  https://example.com/sample.mp4\n\t\t```",
+      "10. List\n\n    ```md\n\t\t```\n\t```",
+      "- List\n\n\t\t```md\n\t\thttps://example.com/sample.mp4\n\t\t```\n\t\tmore code",
+      "- ```md\n  x\n    ```\n  text\n  ```",
+    ]) {
+      expect(split(`${code}\n\nhttps://example.com/demo.mp4`)).toEqual([
+        { id: "markdown:0", kind: "markdown", text: code, sourceOffset: 0 },
+        {
+          id: "attachment:1",
+          kind: "attachment",
+          url: "https://example.com/demo.mp4",
+          media: "video",
+        },
+      ]);
+    }
+  });
+
   it("leaves an unclosed video tag as prose without eating the rest of the body", () => {
     const body = ['<video src="https://example.com/a.mp4">', "still prose", "more prose"].join(
       "\n",
@@ -455,8 +741,21 @@ describe("media on custom hosts", () => {
     ["https://drop.example.com/capture.PNG?token=abc#preview", "image"],
     ["[Recording](https://drop.example.com/recording.mov)", "video"],
     ["<https://drop.example.com/shot.webp>", "image"],
+    ["[Demo](https://example.com/demo(1).mp4)", "video"],
+    ["[Demo [v2]](https://example.com/demo.mp4)", "video"],
+    ["[`[`](https://example.com/demo.mp4)", "video"],
   ])("recognizes %s without a request", (body, media) => {
     expect(split(body)).toEqual([expect.objectContaining({ kind: "attachment", media })]);
+  });
+
+  it("unescapes a link's destination, and leaves a character reference to the Markdown parser", () => {
+    expect(split("[Demo](https://example.com/demo\\(1\\).mp4)")).toEqual([
+      expect.objectContaining({ kind: "attachment", url: "https://example.com/demo(1).mp4" }),
+    ]);
+    const referenced = "[Demo](https://example.com/demo.mp4?a=1&amp;b=2)";
+    expect(split(referenced)).toEqual([
+      { id: "markdown:0", kind: "markdown", text: referenced, sourceOffset: 0 },
+    ]);
   });
 
   it.each([
