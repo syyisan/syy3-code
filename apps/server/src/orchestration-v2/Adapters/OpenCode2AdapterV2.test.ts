@@ -104,7 +104,9 @@ const automationRules = ["create", "update", "pause", "resume", "delete"].map((t
   resource: "*",
   effect: "deny",
 }));
-const mcpRules = [...externalMcpRules, ...automationRules];
+// Only a server T3 started lacks the desktop window OpenCode's browser tools need.
+const browserRule = { action: "browser", resource: "*", effect: "deny" };
+const mcpRules = [...externalMcpRules, browserRule, ...automationRules];
 const externalT3Rules = [{ action: "*", resource: "*", effect: "allow" }, ...externalMcpRules];
 const t3Rules = [{ action: "*", resource: "*", effect: "allow" }, ...mcpRules];
 const TITLE = "Prime check";
@@ -7746,6 +7748,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
               { action: "*", resource: "*", effect: "allow" },
               { action: "t3-code-*", resource: "*", effect: "deny" },
               { action: `${server}_*`, resource: "*", effect: "allow" },
+              browserRule,
               ...automationRules,
             ],
           }),
@@ -9650,6 +9653,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             { action: "*", resource: "*", effect: "allow" },
             { action: "t3-code-*", resource: "*", effect: "deny" },
             { action: "t3-code-thread_opencode2-adapter_fork_*", resource: "*", effect: "allow" },
+            browserRule,
             ...automationRules,
           ],
         }),

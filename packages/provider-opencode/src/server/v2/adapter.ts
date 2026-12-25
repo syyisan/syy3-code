@@ -502,6 +502,7 @@ const sessionRules = (
   paths: ReadonlyArray<Rule>,
   grants: ReadonlyArray<Rule>,
   mcpServerName: string | null,
+  denyNativeBrowser: boolean,
   denyNativeScheduler: boolean,
 ): ReadonlyArray<Rule> => [
   ...(policy.runtimeMode === "full-access"
@@ -525,6 +526,7 @@ const sessionRules = (
   ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
   ...paths,
   ...mcpRules(mcpServerName),
+  ...(denyNativeBrowser ? [rule("browser", "deny")] : []),
   ...(denyNativeScheduler ? nativeSchedulerDenials : []),
 ];
 
@@ -5018,6 +5020,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         paths,
         policy.runtimeMode === "full-access" ? [] : thread.grants,
         appThreadId === null ? null : yield* mcpServerNameFor(appThreadId),
+        // OpenCode's `browser` tools need its desktop app, which a server T3 started never has. An
+        // external server may be that desktop app, so its browser stays.
+        !connection.external,
         // External servers never receive T3's scheduler. A temporary MCP failure on a managed
         // server must not silently send a follow-up outside the thread.
         appThreadId !== null && !connection.external,
