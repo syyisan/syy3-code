@@ -39,6 +39,9 @@ const find = (
 
 const shared = migrationManifest.filter(([id]) => id <= 80);
 const upstreamHistory = [...shared, [81, "ProjectionMessageSearchText"] as const];
+// M3 Code numbers these as this app does, and 1.2.0-rc.1 was this app's first release.
+const m3History = migrationManifest.filter(([id]) => id <= 138);
+const firstReleaseHistory = migrationManifest.filter(([id]) => id <= 154);
 type History = ReadonlyArray<readonly [number, string]>;
 
 function writeDatabase(stateDir: string, history: History, options: { log?: boolean } = {}) {
@@ -100,10 +103,17 @@ describe("findUpstreamHome", () => {
   });
 
   it("allows a ~/.t3 that syy3code already runs on, also while its history is only in the log", () => {
-    writeDatabase(at(".t3", "userdata"), migrationManifest);
+    writeDatabase(at(".t3", "userdata"), firstReleaseHistory);
     expect(find(at(".t3"))).toBeUndefined();
     writeDatabase(at(".m3", "userdata"), migrationManifest.slice(0, -5), { log: true });
     expect(find(at(".m3"))).toBeUndefined();
+  });
+
+  it("refuses a ~/.t3 that M3 Code runs on, also while its history is only in the log", () => {
+    writeDatabase(at(".t3", "userdata"), m3History);
+    expect(find(at(".t3"))).toBe(at(".t3"));
+    writeDatabase(at(".m3", "userdata"), m3History, { log: true });
+    expect(find(at(".m3"))).toBe(at(".m3"));
   });
 
   // Windows refuses to read an index another connection has locked.
@@ -119,10 +129,11 @@ describe("findUpstreamHome", () => {
 describe("isUpstreamStateDir", () => {
   it("needs a migration only T3 Code or M3 Code records", () => {
     writeDatabase(at("t3"), upstreamHistory);
+    writeDatabase(at("m3"), m3History);
     writeDatabase(at("own"), migrationManifest);
+    writeDatabase(at("first-release"), firstReleaseHistory);
     writeDatabase(at("unclear"), shared);
-    expect(["t3", "own", "unclear", "missing"].map((name) => isUpstreamStateDir(at(name)))).toEqual(
-      [true, false, false, false],
-    );
+    const names = ["t3", "m3", "own", "first-release", "unclear", "missing"];
+    expect(names.filter((name) => isUpstreamStateDir(at(name)))).toEqual(["t3", "m3"]);
   });
 });

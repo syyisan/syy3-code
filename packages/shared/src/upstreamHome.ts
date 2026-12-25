@@ -20,20 +20,22 @@ const UPSTREAM_STATE_DIR_NAMES = ["userdata", "dev"];
 // Only a new, and so small, database can hold a server's whole migration history in its log alone.
 const MAX_LOG_COPY_BYTES = 64 * 1024 * 1024;
 
+// M3 Code gives its migrations through this id the number and name they have here. Every release of
+// this app has recorded later ones.
+const LAST_M3_MIGRATION_ID = 138;
+
 const manifestNames = new Map<number, string>(migrationManifest);
+
+const isOwnMigration = ({ id, name }: MigrationRow) =>
+  id > LAST_M3_MIGRATION_ID && manifestNames.get(id) === name && !sameIdAsUpstream.has(id);
 
 /** This app's ledger holds each of its own migrations up to the newest one recorded. */
 const isOwnHistory = (history: ReadonlyArray<MigrationRow>) =>
-  history.some(({ id }) => id > LAST_SHARED_MIGRATION_ID) &&
-  skippedV2Migrations(history).length === 0;
+  history.some(isOwnMigration) && skippedV2Migrations(history).length === 0;
 
-const isUpstreamHistory = (history: ReadonlyArray<MigrationRow>) => {
-  const later = history.filter(({ id }) => id > LAST_SHARED_MIGRATION_ID);
-  return (
-    later.some(({ id }) => !sameIdAsUpstream.has(id)) &&
-    later.every(({ id, name }) => manifestNames.get(id) !== name || sameIdAsUpstream.has(id))
-  );
-};
+const isUpstreamHistory = (history: ReadonlyArray<MigrationRow>) =>
+  history.some(({ id }) => id > LAST_SHARED_MIGRATION_ID && !sameIdAsUpstream.has(id)) &&
+  !history.some(isOwnMigration);
 
 function readHistory(database: NodeSqlite.DatabaseSync): ReadonlyArray<MigrationRow> {
   return database

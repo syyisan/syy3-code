@@ -18,17 +18,20 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as ProcessRunner from "./processRunner.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 
-const upstreamHistory: ReadonlyArray<readonly [number, string]> = [
+type History = ReadonlyArray<readonly [number, string]>;
+// M3 Code gives its migrations through 138 the number and name they have here.
+const m3History: History = migrationManifest.filter(([id]) => id <= 138);
+const upstreamHistory: History = [
   ...migrationManifest.filter(([id]) => id <= 80),
   [81, "ProjectionMessageSearchText"],
 ];
 
-function writeUpstreamState(stateDir: string) {
+function writeUpstreamState(stateDir: string, history: History) {
   NodeFS.mkdirSync(stateDir, { recursive: true });
   using database = new NodeSqlite.DatabaseSync(NodePath.join(stateDir, "statev2.sqlite"));
   database.exec("CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)");
   const insert = database.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
-  for (const [id, name] of upstreamHistory) insert.run(id, name);
+  for (const [id, name] of history) insert.run(id, name);
 }
 
 const snapshot = (root: string) =>
@@ -45,16 +48,17 @@ const tempHome = Effect.gen(function* () {
 });
 
 it.live.each([
-  { args: ["serve"] },
-  { args: ["start", "--no-browser"] },
-  { args: ["service", "install"] },
-  { args: ["theme", "clear"] },
-  { args: ["pair"] },
-])("$args refuses T3 Code's own home and changes nothing in it", ({ args }) =>
+  { app: "T3 Code", args: ["serve"], history: upstreamHistory },
+  { app: "M3 Code", args: ["serve"], history: m3History },
+  { app: "T3 Code", args: ["start", "--no-browser"], history: upstreamHistory },
+  { app: "T3 Code", args: ["service", "install"], history: upstreamHistory },
+  { app: "T3 Code", args: ["theme", "clear"], history: upstreamHistory },
+  { app: "T3 Code", args: ["pair"], history: upstreamHistory },
+])("$args refuses $app's own home and changes nothing in it", ({ args, history }) =>
   Effect.gen(function* () {
     const home = yield* tempHome;
     const upstream = NodePath.join(home, ".t3");
-    writeUpstreamState(NodePath.join(upstream, "userdata"));
+    writeUpstreamState(NodePath.join(upstream, "userdata"), history);
     const before = snapshot(upstream);
 
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -91,11 +95,14 @@ it.live.each([
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect("names T3 Code, not this app, when its server holds a shared custom home", () =>
+it.effect.each([
+  { app: "T3 Code", history: upstreamHistory },
+  { app: "M3 Code", history: m3History },
+])("names $app, not this app, when its server holds a shared custom home", ({ history }) =>
   Effect.gen(function* () {
     const home = yield* tempHome;
     const stateDir = NodePath.join(home, "custom", "userdata");
-    writeUpstreamState(stateDir);
+    writeUpstreamState(stateDir, history);
     using lock = new NodeSqlite.DatabaseSync(NodePath.join(stateDir, "server-owner.sqlite"));
     lock.exec("BEGIN EXCLUSIVE");
 
