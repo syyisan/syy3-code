@@ -321,16 +321,21 @@ export function useThreadOutline(ref: ScopedThreadRef | null): EnvironmentThread
   );
 }
 
-const nullSelections = new WeakMap<object, Atom.Atom<unknown>>();
-
-function nullSelectionAtom<S, A>(select: (value: S) => A, empty: S): Atom.Atom<A> {
-  let atom = nullSelections.get(select);
-  if (atom === undefined) {
-    atom = Atom.make(() => select(empty));
-    nullSelections.set(select, atom);
-  }
-  return atom as Atom.Atom<A>;
+// One per hook: both can be given the same `select`, and each hands it its own empty value.
+function nullSelectionAtoms<S>(empty: S) {
+  const atoms = new WeakMap<object, Atom.Atom<unknown>>();
+  return <A>(select: (value: S) => A): Atom.Atom<A> => {
+    let atom = atoms.get(select);
+    if (atom === undefined) {
+      atom = Atom.make(() => select(empty));
+      atoms.set(select, atom);
+    }
+    return atom as Atom.Atom<A>;
+  };
 }
+const nullStructureValueAtom = nullSelectionAtoms<ThreadStructure | null>(null);
+const nullVisibleTurnItemsValueAtom =
+  nullSelectionAtoms<ReadonlyArray<ThreadStructureVisibleTurnItem>>(EMPTY_VISIBLE_TURN_ITEMS);
 
 /**
  * One value read from the thread's structure, held while it stays equal: a tool start or finish
@@ -342,7 +347,7 @@ export function useThreadStructureValue<A>(
 ): A {
   return useAtomValue(
     ref === null
-      ? nullSelectionAtom(select, null)
+      ? nullStructureValueAtom(select)
       : environmentThreadDetails.structureValueAtom(ref, select),
   );
 }
@@ -354,7 +359,7 @@ export function useQuietThreadVisibleTurnItemsValue<A>(
 ): A {
   return useAtomValue(
     ref === null
-      ? nullSelectionAtom(select, EMPTY_VISIBLE_TURN_ITEMS)
+      ? nullVisibleTurnItemsValueAtom(select)
       : environmentThreadDetails.quietVisibleTurnItemsValueAtom(ref, select),
   );
 }
