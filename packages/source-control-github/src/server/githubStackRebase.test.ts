@@ -118,6 +118,34 @@ it.layer(layer)("cascadeRebaseStack", (it) => {
     }),
   );
 
+  it.effect("does not call a rebase that Git refused a conflict", () =>
+    Effect.gen(function* () {
+      const repo = yield* setup;
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cascade-hook-" });
+      yield* fs.writeFileString(`${home}/pre-rebase`, "#!/bin/sh\nexit 1\n");
+      yield* fs.chmod(`${home}/pre-rebase`, 0o755);
+      yield* fs.writeFileString(
+        `${home}/gitconfig`,
+        `[core]\n\thooksPath = "${home.replaceAll("\\", "/")}"\n`,
+      );
+      yield* Effect.acquireRelease(
+        Effect.sync(() => vi.stubEnv("GIT_CONFIG_GLOBAL", `${home}/gitconfig`)),
+        () => Effect.sync(() => vi.unstubAllEnvs()),
+      );
+
+      const error = yield* cascadeRebaseStack({
+        host: "github.com",
+        repository: "acme/web",
+        base: "main",
+        layers: repo.layers,
+        remote: repo.remote,
+      }).pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "GitHubStackRebaseGitError", step: "rebasing" });
+      expect(yield* repo.head("feat/answer-42")).toBe(repo.layers[0]!.headSha);
+    }),
+  );
+
   it.effect("drops a squash-merged lower layer's commits from the layer above it", () =>
     Effect.gen(function* () {
       const repo = yield* setup;
