@@ -400,6 +400,9 @@ describe("the patched Cursor SDK against a scripted backend", () => {
         const home = yield* cursorTestHome("cursor-live-reload-");
         const workspace = path.join(home, "repo");
         yield* fileSystem.makeDirectory(workspace);
+        // On Windows the SDK lets any file under TEMP be written, and the test home is in there.
+        vi.stubEnv("TEMP", path.join(home, "temp"));
+        vi.stubEnv("TMP", path.join(home, "temp"));
         const backend = yield* fakeCursorBackend;
         const readClock = Date.now;
         let ahead = 0;
