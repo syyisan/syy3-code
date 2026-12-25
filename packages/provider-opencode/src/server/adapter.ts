@@ -20,6 +20,7 @@ import { getModelSelectionStringOptionValue, trimMessageText } from "@t3tools/sh
 import { causeErrorTag } from "@t3tools/shared/errorTag";
 import {
   defaultInstanceIdForDriver,
+  isDeliveredProviderTurn,
   type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
@@ -1082,7 +1083,10 @@ export function openCodeChildPermissionRules(
   return [...parentRules, OPENCODE_CHILD_RULES_MARKER, ...childSpecificRules];
 }
 
-/** Boundaries are exclusive: use the next user message, or omit at head to retain the selected turn. */
+/**
+ * Boundaries are exclusive: use the next user message, or omit at head to retain the selected turn.
+ * A dropped prompt never reached OpenCode, so its placeholder ID is not a boundary.
+ */
 export function openCodeBoundaryAfterProviderTurn(
   providerTurns: ReadonlyArray<OrchestrationV2ProviderTurn>,
   selectedProviderTurnId: OrchestrationV2ProviderTurn["id"],
@@ -1090,7 +1094,7 @@ export function openCodeBoundaryAfterProviderTurn(
   const selected = providerTurns.find((turn) => turn.id === selectedProviderTurnId);
   if (selected === undefined) return undefined;
   return providerTurns
-    .filter((turn) => turn.ordinal > selected.ordinal)
+    .filter((turn) => turn.ordinal > selected.ordinal && isDeliveredProviderTurn(turn))
     .toSorted((left, right) => left.ordinal - right.ordinal)
     .map((turn) => turn.nativeTurnRef?.nativeId)
     .find((nativeId): nativeId is string => nativeId !== null && nativeId !== undefined);
