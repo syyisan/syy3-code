@@ -1517,6 +1517,72 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
       }),
     );
 
+    it.effect("asks Git for the branch when a worktree's HEAD holds the reftable placeholder", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+        yield* TestClock.setTime(nowMs);
+        const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+        const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+        const repo = yield* makeTempDir("t3code-workspace-repo-");
+        const worktreeGitDir = path.join(repo, ".git", "worktrees", "feature");
+        yield* fileSystem.makeDirectory(worktreeGitDir, { recursive: true });
+        yield* fileSystem.writeFileString(path.join(repo, ".git", "config"), "[core]\n");
+        yield* fileSystem.writeFileString(path.join(worktreeGitDir, "commondir"), "../..\n");
+        yield* fileSystem.writeFileString(
+          path.join(worktreeGitDir, "HEAD"),
+          "ref: refs/heads/.invalid\n",
+        );
+        const worktree = path.join(repo, ".claude", "worktrees", "feature");
+        yield* fileSystem.makeDirectory(worktree, { recursive: true });
+        yield* fileSystem.writeFileString(
+          path.join(worktree, ".git"),
+          `gitdir: ${worktreeGitDir}\n`,
+        );
+        yield* writeTranscript({
+          filePath: path.join(claudeHomePath, "projects", "-slug", "in-worktree.jsonl"),
+          contents: `${JSON.stringify({
+            type: "user",
+            cwd: worktree,
+            sessionId: "in-worktree",
+            message: { role: "user", content: "Fix the project" },
+          })}\n${JSON.stringify({
+            type: "assistant",
+            sessionId: "in-worktree",
+            message: { role: "assistant", content: [{ type: "text", text: "Done" }] },
+          })}\n`,
+          mtimeMs: nowMs - 60 * 60 * 1000,
+        });
+        const processRunner = Layer.effect(
+          ProcessRunner.ProcessRunner,
+          Effect.gen(function* () {
+            const runner = yield* ProcessRunner.ProcessRunner;
+            return ProcessRunner.ProcessRunner.of({
+              run: (input) =>
+                input.args.includes("symbolic-ref")
+                  ? runner.run({
+                      ...input,
+                      command: process.execPath,
+                      args: ["-e", 'console.log("refs/heads/feature")'],
+                    })
+                  : runner.run(input),
+            });
+          }),
+        ).pipe(Layer.provide(ProcessRunner.layer), Layer.provide(NodeServices.layer));
+
+        const outcomes = yield* runRecentThreadOutcomes({
+          claudeHomePath,
+          codexHomePath,
+          workspaceRoot: repo,
+          processRunner,
+        });
+        expect(
+          outcomes.flatMap((outcome) => (outcome._tag === "Importable" ? [outcome.worktree] : [])),
+        ).toEqual([{ path: worktree, branch: "feature" }]);
+      }),
+    );
+
     it.effect.skipIf(!reftableSupported)(
       "imports a reftable worktree's sessions on its checked-out branch",
       () =>
