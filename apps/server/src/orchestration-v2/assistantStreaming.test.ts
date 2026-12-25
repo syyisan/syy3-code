@@ -334,7 +334,8 @@ it.each(paragraphCases)(
         assert.equal(filter.nextIdleFlushAt(), dueAt);
         const delivered = filter.filter(event, step.at);
         assert.equal(held, delivered === null);
-        assert.equal(shown(delivered), "final" in step ? step.final : step.shows);
+        const expected = "final" in step ? (step.hidden ? null : step.final) : step.shows;
+        assert.equal(shown(delivered), expected);
       }
     }
     assert.isFalse(
