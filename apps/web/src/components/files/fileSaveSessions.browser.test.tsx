@@ -269,6 +269,29 @@ describe("file save sessions in React", () => {
     expect(disk.text).toBe("arrived, more");
   });
 
+  it("asks before the page closes for as long as an edit is not on disk", async () => {
+    const asks = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    let answer = (_result: unknown) => {};
+    runAtomCommand
+      .mockReset()
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail("host is not connected")))
+      .mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    await using _screen = await render(<EditorSurface />, { router: false });
+    using _timers = fakeTimers();
+    expect(asks()).toBe(false);
+    edit("typed just now", "read");
+    expect(asks()).toBe(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(runAtomCommand).toHaveBeenCalledOnce();
+    expect(asks()).toBe(true);
+    edit("typed just now, more", "typed just now");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(asks()).toBe(true);
+    answer(AsyncResult.success(undefined));
+    await vi.runAllTimersAsync();
+    expect(asks()).toBe(false);
+  });
+
   it("says the disk is full when that is why a save failed", async () => {
     runAtomCommand.mockReset().mockResolvedValue(
       AsyncResult.failure(

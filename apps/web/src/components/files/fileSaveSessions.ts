@@ -30,7 +30,7 @@ import {
   confirmProjectFileQueryData,
   getProjectFileQueryAtom,
   getUnsavedProjectFile,
-  isAnyFileChangedOnDisk,
+  hasUnsavedProjectFile,
   restoreUnsavedProjectFiles,
   updateUnsavedProjectFile,
 } from "./projectFilesQueryState";
@@ -338,9 +338,9 @@ if (typeof window !== "undefined") {
     // A prevented unload keeps a desktop window open without a word, so its drafts are stored instead.
     restoreUnsavedProjectFiles();
   } else {
-    // A reload drops a draft that waits for the person's choice.
+    // A browser keeps drafts in memory only, so leaving the page drops them.
     window.addEventListener?.("beforeunload", (event) => {
-      if (isAnyFileChangedOnDisk()) event.preventDefault();
+      if (hasUnsavedProjectFile()) event.preventDefault();
     });
   }
 }
