@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./turnFoldReplies": {
+      "types": "./src/turnFoldReplies.ts",
+      "import": "./src/turnFoldReplies.ts"
+    },
     "./directoryEntries": {
       "types": "./src/directoryEntries.ts",
       "import": "./src/directoryEntries.ts"

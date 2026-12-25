@@ -1688,6 +1688,14 @@ export function createServerEnvironmentAtoms<R, E>(
     concurrency: configConcurrency,
   });
 
+  // Shares the save queue, so a read waits for this client's earlier saves.
+  const getSettings = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:get-settings",
+    tag: WS_METHODS.serverGetSettings,
+    scheduler: configScheduler,
+    concurrency: configConcurrency,
+  });
+
   return {
     configValueAtom,
     runStorageCleanup: createEnvironmentRpcCommand(runtime, {
@@ -2142,6 +2150,7 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    getSettings,
     updateSettings,
     mutateProviderInstance: updateSettings,
     prepareAcpRegistryAgent: createEnvironmentRpcCommand(runtime, {

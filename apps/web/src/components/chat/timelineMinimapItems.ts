@@ -210,7 +210,10 @@ export function markdownPlainText(markdown: string, options?: { singleTilde?: bo
 }
 
 // The tooltip shows a few lines; bound parsing work for long messages and streaming responses.
-function markdownMinimapPreview(markdown: string | null, options?: { singleTilde?: boolean }) {
+function markdownMinimapPreview(
+  markdown: string | null,
+  options?: { escapeHtml?: boolean; singleTilde?: boolean },
+) {
   if (markdown === null) return null;
   const compact = markdownNodeText(markdownTree(markdown.slice(0, 1_500), options))
     .replace(/\s+/g, " ")
@@ -230,7 +233,7 @@ function userMessagePreview(text: string) {
   let markdown = replaceComposerContextReferences(text, (reference) => hide(reference.label));
   for (const { source } of collectAssistantCitations(markdown))
     markdown = markdown.replace(source, () => hide(assistantCitationsToPlainText(source)));
-  const preview = markdownMinimapPreview(markdown, { singleTilde: false });
+  const preview = markdownMinimapPreview(markdown, { escapeHtml: true, singleTilde: false });
   const line = preview?.replace(/[\uE000-\uF8FF]/g, (token) => hidden.get(token) ?? token);
   return line ? line.slice(0, splitsSurrogatePair(line, 1_500) ? 1_499 : 1_500) : null;
 }

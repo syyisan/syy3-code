@@ -187,6 +187,17 @@ describe("resolveTimelineMinimapPreview", () => {
     });
     expect(preview?.assistantText).toBe("Note: run vp test. See docs.");
   });
+
+  it("keeps angle-bracket text literal in user messages while preserving thread autolinks", () => {
+    const preview = resolveTimelineMinimapPreview({
+      id: "turn-1",
+      rowIndex: 0,
+      userText:
+        "Fix <Button> focus and Promise<string> handling in <t3-thread://v2/env-1/thread-1>",
+      assistantText: null,
+    });
+    expect(preview?.userText).toBe("Fix <Button> focus and Promise<string> handling in a thread");
+  });
 });
 
 it("keeps adjacent badge labels apart, linked or not", () => {

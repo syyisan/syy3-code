@@ -410,7 +410,8 @@ export function searchableMessageSegments(
     });
   }
   if (message.role !== "assistant") return null;
-  const text = message.text || (message.streaming ? "" : "(empty response)");
+  const text =
+    !message.streaming && message.text.trim().length === 0 ? "(empty response)" : message.text;
   return markdownThreadFindText(blankCodexQuestionFences(text), {
     cwd,
     skills,
