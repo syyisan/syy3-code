@@ -83,6 +83,16 @@ function projectFailure(error: Project.ProjectServiceError) {
   return new OrchestratorMcpFailure({ code: "invalid_request", message });
 }
 
+/** Agents get the text for a missing repository; the reason Git gives is worded for the screen. */
+const worktreeCheckMessage = (error: Parameters<typeof worktreeCheckHint>[0]) =>
+  error._tag === "ThreadLaunchRepositoryUnusableError"
+    ? new ThreadLaunch.ThreadLaunchNotRepositoryError({
+        projectId: error.projectId,
+        projectTitle: error.projectTitle,
+        workspaceRoot: error.workspaceRoot,
+      }).message
+    : error.message;
+
 function worktreeCheckHint(
   error:
     | ThreadLaunch.ThreadLaunchBaseRefError
@@ -622,7 +632,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   (error) =>
                     new OrchestratorMcpFailure({
                       code: "invalid_request",
-                      message: `${error.message} No thread was created. ${worktreeCheckHint(error, strategy, delegated)}`,
+                      message: `${worktreeCheckMessage(error)} No thread was created. ${worktreeCheckHint(error, strategy, delegated)}`,
                     }),
                 ),
               );
