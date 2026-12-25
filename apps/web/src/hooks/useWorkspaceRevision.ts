@@ -127,8 +127,11 @@ export function useThreadFilesMutationId(
 
 const chatGitStatusFamilies = new WeakMap<WorkspaceVisit, (key: string) => Atom.Atom<unknown>>();
 
-// Follows the workspace revision inside the atom, so its reader hears only a changed status.
-function threadChatGitStatusAtom(
+/**
+ * Follows the workspace revision inside the atom, so its reader hears only a changed status.
+ * @public
+ */
+export function threadChatGitStatusAtom(
   environmentId: EnvironmentId,
   cwd: string,
   workspace: ThreadWorkspace,

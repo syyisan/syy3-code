@@ -14194,5 +14194,12 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "57d56412c193b916": "Version {version} could not start on this machine, so the server went back to the previous version. ({reason})",
+  "486d9eb3533121f3": "Version {version} took too long to start, so the server went back to the previous version. ({reason})",
+  "9ec577fead7fbef6": "The database could not be backed up before updating to {version}, so the server stayed on the previous version. ({reason})",
+  "fab2404af61f8349": "The files of version {version} are missing or incomplete, so the server stayed on the previous version. ({reason})",
+  "f8f9aabc3bda2556": "The update to {version} did not finish, so the server went back to the previous version. ({reason})",
+  "b146bf4c43495e63": "The update to {version} stopped because another server is using the same data folder. ({reason})",
+  "60721d7d37bab7b8": "Not enough disk space to save {path}. Free some space on that machine and try again."
 }

@@ -14188,5 +14188,12 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "57d56412c193b916": "Version {version} kunde inte starta på den här datorn, så servern gick tillbaka till den tidigare versionen. ({reason})",
+  "486d9eb3533121f3": "Version {version} tog för lång tid att starta, så servern gick tillbaka till den tidigare versionen. ({reason})",
+  "9ec577fead7fbef6": "Databasen kunde inte säkerhetskopieras före uppdateringen till {version}, så servern ligger kvar på den tidigare versionen. ({reason})",
+  "fab2404af61f8349": "Filerna för version {version} saknas eller är ofullständiga, så servern ligger kvar på den tidigare versionen. ({reason})",
+  "f8f9aabc3bda2556": "Uppdateringen till {version} slutfördes inte, så servern gick tillbaka till den tidigare versionen. ({reason})",
+  "b146bf4c43495e63": "Uppdateringen till {version} avbröts eftersom en annan server använder samma datamapp. ({reason})",
+  "60721d7d37bab7b8": "Det finns inte tillräckligt med diskutrymme för att spara {path}. Frigör utrymme på den datorn och försök igen."
 }

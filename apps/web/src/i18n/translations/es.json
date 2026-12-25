@@ -14176,5 +14176,12 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "57d56412c193b916": "La versión {version} no pudo iniciarse en este equipo, así que el servidor volvió a la versión anterior. ({reason})",
+  "486d9eb3533121f3": "La versión {version} tardó demasiado en iniciarse, así que el servidor volvió a la versión anterior. ({reason})",
+  "9ec577fead7fbef6": "No se pudo hacer una copia de seguridad de la base de datos antes de actualizar a {version}, así que el servidor sigue en la versión anterior. ({reason})",
+  "fab2404af61f8349": "Faltan archivos de la versión {version} o están incompletos, así que el servidor sigue en la versión anterior. ({reason})",
+  "f8f9aabc3bda2556": "La actualización a {version} no terminó, así que el servidor volvió a la versión anterior. ({reason})",
+  "b146bf4c43495e63": "La actualización a {version} se detuvo porque otro servidor está usando la misma carpeta de datos. ({reason})",
+  "60721d7d37bab7b8": "No hay suficiente espacio en disco para guardar {path}. Libera espacio en ese equipo e inténtalo de nuevo."
 }

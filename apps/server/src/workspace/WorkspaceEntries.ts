@@ -355,13 +355,35 @@ export const make = Effect.gen(function* () {
         }
       }
       if (symlinkCandidates.length > 0) {
+        const platform = yield* HostProcess.Platform;
+        const parent = yield* Effect.promise(() =>
+          platform === "win32"
+            ? NodeFSP.realpath(parentPath).catch(() => null)
+            : Promise.resolve(parentPath),
+        );
+        // Windows signs in to a share as soon as something follows a link onto it.
+        const leadsToShare = (name: string) =>
+          parent === null
+            ? Promise.resolve(true)
+            : findForeignShareLink({
+                path,
+                platform,
+                from: parent,
+                target: path.join(parent, name),
+                trustedRoots: isNetworkPath(parent) ? [path.parse(parent).root] : [],
+              }).then(
+                (link) => link !== null,
+                () => true,
+              );
         const resolvedSymlinks = yield* Effect.forEach(
           symlinkCandidates,
-          (candidate) =>
-            Effect.promise(() => statSymlinkTarget(candidate)).pipe(
+          Effect.fnUntraced(function* (candidate) {
+            if (yield* Effect.promise(() => leadsToShare(candidate.name))) return null;
+            return yield* Effect.promise(() => statSymlinkTarget(candidate)).pipe(
               Effect.timeoutOption(SYMLINK_TARGET_STAT_TIMEOUT),
               Effect.map(Option.getOrNull),
-            ),
+            );
+          }),
           { concurrency: MAX_PENDING_SYMLINK_TARGET_STATS },
         );
         for (const candidate of resolvedSymlinks) {

@@ -13,7 +13,10 @@ export const parseGitfileTarget = (contents: string): string | undefined => {
   return target === "" ? undefined : target;
 };
 
-/** The Git directory a repository shares with its worktrees, as its own files name it. */
+/**
+ * The Git directory a repository shares with its worktrees, as its own files name it. They are
+ * followed wherever they lead, so a repository only found in a project is checked before.
+ */
 export const commonGitDirectory = Effect.fn("commonGitDirectory")(function* (
   repositoryPath: string,
 ) {

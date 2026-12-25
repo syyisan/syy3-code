@@ -14180,5 +14180,12 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "57d56412c193b916": "A versão {version} não conseguiu iniciar nesta máquina, então o servidor voltou para a versão anterior. ({reason})",
+  "486d9eb3533121f3": "A versão {version} demorou demais para iniciar, então o servidor voltou para a versão anterior. ({reason})",
+  "9ec577fead7fbef6": "Não foi possível fazer backup do banco de dados antes de atualizar para {version}, então o servidor continuou na versão anterior. ({reason})",
+  "fab2404af61f8349": "Os arquivos da versão {version} estão ausentes ou incompletos, então o servidor continuou na versão anterior. ({reason})",
+  "f8f9aabc3bda2556": "A atualização para {version} não foi concluída, então o servidor voltou para a versão anterior. ({reason})",
+  "b146bf4c43495e63": "A atualização para {version} foi interrompida porque outro servidor está usando a mesma pasta de dados. ({reason})",
+  "60721d7d37bab7b8": "Não há espaço em disco suficiente para salvar {path}. Libere espaço nessa máquina e tente novamente."
 }

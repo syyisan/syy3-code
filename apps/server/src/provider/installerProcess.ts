@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -11,8 +12,15 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import {
+  quoteWindowsArgument,
+  startWindowsHiddenProcess,
+  type WindowsHiddenProcess,
+} from "../process/windowsHiddenProcess.ts";
+
 const OUTPUT_POLL_INTERVAL = "250 millis";
 const OUTPUT_READ_BYTES = 65_536;
+const EXIT_POLL_INTERVAL = "100 millis";
 
 export class InstallerProcessError extends Schema.TaggedError<InstallerProcessError>()(
   "InstallerProcessError",
@@ -86,6 +94,8 @@ export const spawnInstaller = Effect.fn("installerProcess.spawnInstaller")(funct
     args: ReadonlyArray<string>,
     options: NodeChildProcess.SpawnOptions,
   ) => NodeChildProcess.ChildProcess = NodeChildProcess.spawn,
+  /** @internal */
+  startHidden: typeof startWindowsHiddenProcess = startWindowsHiddenProcess,
 ) {
   const platform = yield* HostProcess.Platform;
   const directory = yield* Effect.acquireRelease(
@@ -100,16 +110,39 @@ export const spawnInstaller = Effect.fn("installerProcess.spawnInstaller")(funct
     );
   const exited = yield* Deferred.make<void>();
   const exit = yield* Deferred.make<number, InstallerProcessError>();
+  const environment = { ...process.env, ...input.env };
+  const startHiddenInstaller = (): WindowsHiddenProcess | undefined => {
+    if (platform !== "win32") return undefined;
+    try {
+      return startHidden({
+        ...(input.shell === false
+          ? { file: input.command, commandLine: input.args.map(quoteWindowsArgument).join(" ") }
+          : {
+              file: windowsSystem32Path(environment, "cmd.exe"),
+              commandLine: `/d /s /c "${[input.command, ...input.args].join(" ")}"`,
+            }),
+        env: environment,
+        stdout: NodePath.join(directory, "stdout"),
+        stderr: NodePath.join(directory, "stderr"),
+      });
+    } catch {
+      // Node's own spawn below then starts it, or says why it cannot start.
+      return undefined;
+    }
+  };
   const spawned = Effect.fnUntraced(function* () {
     const out = yield* open("stdout", "a");
     const err = yield* open("stderr", "a");
+    const hidden = yield* Effect.sync(startHiddenInstaller);
+    if (hidden !== undefined) return { pid: hidden.pid, poll: hidden.poll };
     const child = yield* attempt(() =>
       spawn(input.command, input.args, {
-        // Its own process group on POSIX. On Windows, libuv ends other children with the server.
-        detached: true,
+        // Its own process group. On Windows, a detached child has no console, so each console
+        // program it starts would open a visible one.
+        detached: platform !== "win32",
         windowsHide: true,
         shell: input.shell,
-        env: { ...process.env, ...input.env },
+        env: environment,
         // Nothing answers an update command, so one that reads stdin must see EOF, not wait.
         stdio: ["ignore", out, err],
       }),
@@ -127,18 +160,43 @@ export const spawnInstaller = Effect.fn("installerProcess.spawnInstaller")(funct
       );
       Deferred.doneUnsafe(exited, Effect.void);
     });
-    return yield* Effect.callback<number, InstallerProcessError>((resume) => {
-      child.once("spawn", () => resume(Effect.succeed(child.pid!)));
+    return yield* Effect.callback<
+      { readonly pid: number; readonly poll?: undefined },
+      InstallerProcessError
+    >((resume) => {
+      child.once("spawn", () => resume(Effect.succeed({ pid: child.pid! })));
       child.once("error", (cause) =>
         resume(Effect.fail(new InstallerProcessError({ message: cause.message, cause }))),
       );
     });
   });
   // The installer has its own copies of the writing descriptors.
-  const pid = yield* Effect.scoped(spawned());
+  const started = yield* Effect.scoped(spawned());
+  const { pid, poll } = started;
+  if (poll !== undefined) {
+    yield* Effect.gen(function* () {
+      let code = yield* attempt(poll);
+      while (code === undefined) {
+        yield* Effect.sleep(EXIT_POLL_INTERVAL);
+        code = yield* attempt(poll);
+      }
+      return code;
+    }).pipe(
+      Effect.onExit((result) =>
+        Effect.andThen(Deferred.done(exit, result), Deferred.succeed(exited, undefined)),
+      ),
+      Effect.ignore,
+      Effect.forkScoped,
+    );
+  }
   const stdout = yield* open("stdout", "r");
   const stderr = yield* open("stderr", "r");
-  yield* Effect.sync(() => ignoreErrors(() => NodeFS.rmSync(directory, { recursive: true })));
+  yield* Effect.sync(() => {
+    ignoreErrors(() => NodeFS.rmSync(directory, { recursive: true }));
+    // A virus scan can hold a new file for a moment, and an app that quits runs no finalizer.
+    if (platform === "win32")
+      NodeFS.rm(directory, { recursive: true, force: true, maxRetries: 10 }, () => {});
+  });
   return {
     pid,
     stdout: follow(stdout, exited),

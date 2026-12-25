@@ -64,6 +64,7 @@ const threadFamilyRead = {
 const state = vi.hoisted(() => ({
   connected: true,
   capabilities: {} as Record<string, boolean>,
+  platform: { os: "linux" },
   terminal: true,
   pendingPhase: null as "connecting" | "connected" | null,
   tasksLoaded: true,
@@ -90,6 +91,7 @@ function taskList(id: string) {
 function setup() {
   state.connected = true;
   state.capabilities = { oneTimeSchedules: true };
+  state.platform = { os: "linux" };
   state.terminal = true;
   state.pendingPhase = null;
   state.tasksLoaded = true;
@@ -123,7 +125,7 @@ function environment() {
     entry: { target: { _tag: "PrimaryConnectionTarget" } },
     connection: { phase: state.pendingPhase ?? (state.connected ? "connected" : "disconnected") },
     serverConfig: state.connected
-      ? { environment: { platform: "linux", capabilities: state.capabilities } }
+      ? { environment: { platform: state.platform, capabilities: state.capabilities } }
       : null,
   };
 }
@@ -546,6 +548,19 @@ describe("ScheduledTasksSettings", () => {
     state.connected = true;
     await screen.rerender(<ScheduledTasksSettings taskId={task.id} />);
     await expect.element(name).toHaveValue("Review stale issues");
+  });
+
+  it.each([
+    ["windows", "git status --porcelain | findstr ."],
+    ["linux", 'test -n "$(git status --porcelain)"'],
+  ])("shows a gate script example that runs on %s", async (os, example) => {
+    setupEffortTask();
+    state.capabilities = { scheduledTaskGateScripts: true };
+    state.platform = { os };
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    await expect
+      .element(page.getByRole("textbox", { name: /^Gate script/ }))
+      .toHaveAttribute("placeholder", example);
   });
 
   it("saves an edited gate script, and only offers one on servers that run it", async () => {

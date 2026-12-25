@@ -24,6 +24,7 @@ import {
   toReviewThreadPage,
   toViewerPermissions,
   toHeadWorkflowRuns,
+  toPullRequestChecksRead,
 } from "./gitHubPullRequestJson.ts";
 import { PullRequestWatchFingerprint } from "./pullRequestBatches.graphql.ts";
 import {
@@ -2086,6 +2087,32 @@ describe("head workflow runs", () => {
     { name: "more suites than one page", runs: read([suite], 101) },
   ])("does not vouch for $name", ({ runs }) => {
     expect(runs).toBeUndefined();
+  });
+
+  it.each([
+    { next: "c1", complete: false },
+    { next: null, complete: true },
+  ])("tells the checks alone only from their last page (next: $next)", ({ next, complete }) => {
+    const pageInfo = { hasNextPage: next !== null, endCursor: next };
+    const result = toPullRequestChecksRead({
+      repository: {
+        pullRequest: {
+          state: "OPEN",
+          headRefOid: "abc123",
+          commits: {
+            nodes: [
+              {
+                commit: {
+                  checkSuites: { totalCount: 0, nodes: [] },
+                  statusCheckRollup: { contexts: { nodes: [], pageInfo } },
+                },
+              },
+            ],
+          },
+        },
+      },
+    });
+    expect(result !== null).toBe(complete);
   });
 
   it("reports a queued run that has no jobs yet and one held for approval", () => {

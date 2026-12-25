@@ -38,7 +38,7 @@ interface PluginManagerState {
 
 export const usePluginManagerStore = create<PluginManagerState>()(() => ({
   plugins: [],
-  pluginsDir: "~/.m3/plugins",
+  pluginsDir: "~/.syy3code/plugins",
   managerOpen: false,
   hosted: false,
 }));

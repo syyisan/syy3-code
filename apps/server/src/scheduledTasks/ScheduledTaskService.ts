@@ -138,6 +138,17 @@ const GATE_TIMEOUT = "60 seconds";
 // What a shell exits with when it cannot run the command (126) or find it (127, cmd.exe 9009).
 const POSIX_SHELL_START_FAILURES: ReadonlySet<number> = new Set([126, 127]);
 const WINDOWS_SHELL_START_FAILURES: ReadonlySet<number> = new Set([126, 127, 9009]);
+/**
+ * `cmd /c` exits with 1 for a command it cannot find, as a script that says no does; only
+ * ERRORLEVEL holds 9009. This asks for it without changing whether the script passes. A line that
+ * combines commands runs as written: there ERRORLEVEL can be from another command than the last.
+ */
+export const windowsGateScript = (script: string) => {
+  const unquoted = script.replace(/"[^"]*"/g, "");
+  return /["&|()^\r\n]/.test(unquoted)
+    ? script
+    : `${script} && exit /b 0 & (if not errorlevel 1 if errorlevel 0 exit /b 1) & exit /b`;
+};
 /** What a gate script sees: the server's environment without what a terminal also leaves out. */
 const gateScriptEnv = (inherited: NodeJS.ProcessEnv, platform: NodeJS.Platform) => ({
   ...stripAppImageRuntimeEnv(inherited),
@@ -1963,7 +1974,7 @@ export const layer = Layer.effect(
       const runIn = (folder: string) =>
         processRunner.value.run({
           command: onWindows ? "cmd.exe" : "/bin/sh",
-          args: [script],
+          args: [onWindows ? windowsGateScript(script) : script],
           shell: true,
           cwd: folder,
           env: gateScriptEnv(hostEnvironment, platform),

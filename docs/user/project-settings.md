@@ -130,7 +130,8 @@ when you edit the task in the web or desktop app. The command runs on the task's
 the same access as the syy3code server, in the thread's worktree or else the project folder, before
 each scheduled run. The agent starts only if it exits 0 within 60 seconds. Any other exit code skips
 that run, or marks a one-time task failed. A command that can't start or takes too long also marks
-the run failed. **Run now** and webhook requests don't check it.
+the run failed. On Windows, the command runs in `cmd.exe`, where a line that combines commands, such
+as with `|` or `&&`, can count as skipped when one of them doesn't exist. **Run now** and webhook requests don't check it.
 
 A gate script works only in [Full access](permission-modes.md), because an agent in a narrower mode
 could change a file the script runs. The mode is the thread's when the task continues one, or else

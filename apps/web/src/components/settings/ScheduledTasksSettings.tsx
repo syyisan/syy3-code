@@ -2552,8 +2552,13 @@ function ScheduledTaskEditorForm({
                 <Input
                   id="scheduled-task-gate"
                   aria-describedby="scheduled-task-gate-description"
-                  // oxlint-disable-next-line t3code/no-untranslated-copy -- example shell command
-                  placeholder='test -n "$(git status --porcelain)"'
+                  placeholder={
+                    environment?.serverConfig?.environment.platform.os === "windows"
+                      ? // oxlint-disable-next-line t3code/no-untranslated-copy -- example shell command
+                        "git status --porcelain | findstr ."
+                      : // oxlint-disable-next-line t3code/no-untranslated-copy -- example shell command
+                        'test -n "$(git status --porcelain)"'
+                  }
                   value={canEditGateScript ? draft.gateScript : (task?.gateScript ?? "")}
                   readOnly={!canEditGateScript}
                   onChange={(event) =>

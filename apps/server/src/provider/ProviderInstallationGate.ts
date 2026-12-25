@@ -1,5 +1,8 @@
+// @effect-diagnostics nodeBuiltinImport:off - Paths are built for a named platform.
+import * as NodePath from "node:path";
 import type { ProviderInstanceId } from "@t3tools/contracts";
 import type { ProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -27,6 +30,8 @@ const SCAN_DRAIN_TIMEOUT = "1 minute";
 export interface Installation {
   readonly provider: string;
   readonly location: string | null;
+  /** Where every OS user who can replace this installation can also lock it. */
+  readonly sharedFolder?: string | undefined;
 }
 
 /** An installation an update replaces, which always has a location. */
@@ -77,11 +82,32 @@ type MaintenanceIdentity = Pick<
   "provider" | "update" | "commandPath"
 >;
 
+/**
+ * The folder npm replaces packages in. Several OS users can share one, and npm does not lock it.
+ * The other installers write to the user's home, or lock their own files (Homebrew).
+ */
+export const sharedInstallFolder = (
+  update: ProviderMaintenanceCapabilities["update"],
+  platform = HostProcess.Platform.defaultValue(),
+): string | undefined => {
+  if (!update?.lockKey.startsWith("npm-global:")) return undefined;
+  const flag = update.args.indexOf("--prefix");
+  const prefix = flag < 0 ? undefined : update.args[flag + 1];
+  if (prefix === undefined) return undefined;
+  return platform === "win32"
+    ? NodePath.win32.join(prefix, "node_modules")
+    : NodePath.posix.join(prefix, "lib", "node_modules");
+};
+
 // Keyed by driver, not package: a driver whose version probe fails cannot name its package.
 const installation = <Location extends string | null>(
   capabilities: MaintenanceIdentity,
   location: Location,
-) => ({ provider: capabilities.provider, location });
+) => ({
+  provider: capabilities.provider,
+  location,
+  sharedFolder: sharedInstallFolder(capabilities.update),
+});
 
 /** The installation a command update replaces, named as the resolver names its command. */
 export const installingIdentity = (capabilities: MaintenanceIdentity): LocatedInstallation | null =>

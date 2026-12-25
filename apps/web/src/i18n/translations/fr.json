@@ -14180,5 +14180,12 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "57d56412c193b916": "La version {version} n’a pas pu démarrer sur cette machine ; le serveur est donc revenu à la version précédente. ({reason})",
+  "486d9eb3533121f3": "La version {version} a mis trop de temps à démarrer ; le serveur est donc revenu à la version précédente. ({reason})",
+  "9ec577fead7fbef6": "La base de données n’a pas pu être sauvegardée avant la mise à jour vers {version} ; le serveur est donc resté sur la version précédente. ({reason})",
+  "fab2404af61f8349": "Les fichiers de la version {version} sont absents ou incomplets ; le serveur est donc resté sur la version précédente. ({reason})",
+  "f8f9aabc3bda2556": "La mise à jour vers {version} ne s’est pas terminée ; le serveur est donc revenu à la version précédente. ({reason})",
+  "b146bf4c43495e63": "La mise à jour vers {version} s’est arrêtée, car un autre serveur utilise le même dossier de données. ({reason})",
+  "60721d7d37bab7b8": "Espace disque insuffisant pour enregistrer {path}. Libérez de l’espace sur cette machine, puis réessayez."
 }

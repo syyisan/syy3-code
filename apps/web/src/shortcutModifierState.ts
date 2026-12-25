@@ -117,12 +117,19 @@ function createShortcutModifierStore(ignoreEditable: boolean) {
       };
     },
     getSnapshot: () => state,
+    reset: onResetEvent,
   };
 }
 
 /** Shared by every subscriber; read it from a snapshot to re-render only when a derived value changes. */
 export const shortcutModifierStore = createShortcutModifierStore(false);
 const editableIgnoringShortcutModifierStore = createShortcutModifierStore(true);
+
+/** For a shortcut the desktop shell handles: no key release reaches the page after one. */
+export function resetShortcutModifiers() {
+  shortcutModifierStore.reset();
+  editableIgnoringShortcutModifierStore.reset();
+}
 
 export function useShortcutModifierState(ignoreEditable = false): ShortcutModifierState {
   const store = ignoreEditable ? editableIgnoringShortcutModifierStore : shortcutModifierStore;

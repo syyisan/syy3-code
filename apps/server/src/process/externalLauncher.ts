@@ -34,6 +34,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { makeStaleWhileRevalidate } from "../environment/staleWhileRevalidate.ts";
+import { unsetImportedCurrentDirectoryLookup } from "./currentDirectoryLookup.ts";
 import * as WindowsShellOpen from "./windowsShellOpen.ts";
 import * as DesktopHostChannel from "../resourceMonitor/DesktopHostChannel.ts";
 import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
@@ -1013,7 +1014,11 @@ const launchProcess = Effect.fn("externalLauncher.launchProcess")(function* (
   const { ELECTRON_RUN_AS_NODE: _runAsNode, ...env } = yield* HostProcess.Environment;
   const command = ChildProcess.make(launch.command, launch.args, {
     ...launch.options,
-    env: { ...stripAppImageRuntimeEnv(env), ...launch.options.env },
+    env: {
+      ...stripAppImageRuntimeEnv(env),
+      ...unsetImportedCurrentDirectoryLookup(env),
+      ...launch.options.env,
+    },
     extendEnv: false,
   });
 

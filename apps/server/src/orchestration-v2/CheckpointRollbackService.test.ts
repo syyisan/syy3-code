@@ -196,6 +196,7 @@ it.effect.each([
     ? []
     : [
         { order: "cleanup-first", restoreFiles: true, linkedTo: "another share" },
+        { order: "cleanup-first", restoreFiles: true, linkedTo: "another share", linked: ".git" },
         { order: "cleanup-first", restoreFiles: false, linkedTo: "the project's share" },
       ]),
 ])("locks rollback with %s", (row) =>
@@ -210,6 +211,7 @@ it.effect.each([
       openFails,
       movedAway,
       linkedTo,
+      linked,
     } = row;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -392,7 +394,11 @@ it.effect.each([
           }
           if (linkedTo !== undefined) {
             yield* fileSystem.makeDirectory(path.join(workspaceRoot, "share"));
-            yield* fileSystem.symlink(`/${workspaceRoot}/share`, worktreePath);
+            if (linked !== undefined) yield* fileSystem.makeDirectory(worktreePath);
+            yield* fileSystem.symlink(
+              `/${workspaceRoot}/share`,
+              path.join(worktreePath, linked ?? ""),
+            );
           }
           calls.push("cleanup");
         }),
