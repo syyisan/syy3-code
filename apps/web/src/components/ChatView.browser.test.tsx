@@ -52,6 +52,7 @@ import {
   subscribeMovedComposerDrafts,
   useComposerDraftStore,
 } from "~/composerDraftStore";
+import { isMacPlatform } from "~/lib/utils";
 import { selectThreadDiffPanelSelection, useDiffPanelStore } from "~/diffPanelStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import stylesheet from "~/index.css?inline";
@@ -2444,6 +2445,89 @@ it("choice-only pending question keeps keyboard focus in the composer", async ()
       screen.container.querySelector('[data-pending-user-input-toggle="expanded"]'),
     ),
   );
+});
+
+// regression: issue #1053 undo after an answered question replaced the unsent draft
+it("undo during and after a question leaves the unsent draft and its file alone", async () => {
+  const thread = threadWithHistory("thread-question-undo", 1);
+  const asking = threadWithQuestion("thread-question-undo", "Which name?");
+  const [request] = asking.runtimeRequests ?? [];
+  const question = asking.items.at(-1);
+  if (!request || question?.type !== "user_input_request") throw new Error("no question");
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  using _environment = installFakeEnvironment([thread]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  const draft = () => useComposerDraftStore.getState().getComposerDraft(threadRef);
+  using _draft = {
+    [Symbol.dispose]: () => useComposerDraftStore.getState().clearComposerContent(threadRef),
+  };
+  const undo = isMacPlatform(navigator.platform) ? "{Meta>}z{/Meta}" : "{Control>}z{/Control}";
+  const editor = page.getByTestId("composer-editor");
+  const file = new File(["notes"], "notes.txt", { type: "text/plain" });
+  await act(async () => {
+    useComposerDraftStore
+      .getState()
+      .addFiles(
+        threadRef,
+        [{ type: "file", id: "f", name: file.name, mimeType: file.type, sizeBytes: 5, file }],
+        { appendReference: true },
+      );
+  });
+  const chip = draft()?.prompt ?? "";
+  expect(chip).toContain("notes.txt");
+  await userEvent.click(editor);
+  await userEvent.keyboard("{End}Keep this");
+  await act(async () => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", " draft");
+    editor
+      .element()
+      .dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, cancelable: true, bubbles: true }),
+      );
+  });
+  await vi.waitFor(() => expect(draft()?.prompt).toBe(`${chip}Keep this draft`));
+
+  await emitThreadEvent(thread.id, {
+    type: "turn-item.updated",
+    payload: {
+      ...question,
+      questions: question.questions.map((entry) => ({ ...entry, allowCustomAnswer: true })),
+    },
+  });
+  await emitThreadEvent(thread.id, { type: "runtime-request.updated", payload: request });
+  await expect.element(page.getByText("Which name?")).toBeVisible();
+  await expect.element(editor).toHaveTextContent("");
+  await userEvent.click(editor);
+  await userEvent.keyboard(undo);
+  await expect.element(editor).toHaveTextContent("");
+  await userEvent.keyboard("An answer");
+  await expect.element(editor).toHaveTextContent("An answer");
+  // Text left in an unsent answer would join the draft when the question closes.
+  await userEvent.keyboard("{Backspace>9/}");
+  await expect.element(editor).toHaveTextContent("");
+
+  await emitThreadEvent(thread.id, {
+    type: "runtime-request.updated",
+    payload: { ...request, status: "resolved", resolvedAt: request.createdAt },
+  });
+  await vi.waitFor(() => expect(editor.element().textContent).toContain("Keep this draft"));
+  await userEvent.click(editor);
+  await userEvent.keyboard(undo);
+  await vi.waitFor(() => expect(draft()?.prompt).toBe(`${chip}Keep this`));
+  expect(draft()?.files.map((entry) => entry.file)).toEqual([file]);
 });
 
 it.each([

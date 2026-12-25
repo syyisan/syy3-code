@@ -47,6 +47,8 @@
 | `e303182704`（`65499`） | fix(server): opening an imported ACP session no longer starts another one when the load fails    | 取り込み直しの ID（deriveReimportedProviderThread）はフォークにないので、その条件は外した。テストは ProviderSwitch.integration.test と AcpAdapterV2.test の形に書き直した。フォークのターン開始は全ターンを読むので、上流の追加の読み込みも外した |
 | `b4f37d4b87`（`65539`） | fix(web): opening the sidebar with its shortcut closes the model picker                          | そのまま                                                                                                                                                                                                                                          |
 
+`65303` はレビューの後にさらに直した。動いている削除の身元（PID と開始時刻）を印に書き、生きている間は戻さない。新しいファイルを上書きも削除もしない。リンクになった退避先と、よその管理フォルダは使わない。
+
 ## 見送り
 
 | 元 SHA（上流 PR）       | 理由                                                                                                                            |

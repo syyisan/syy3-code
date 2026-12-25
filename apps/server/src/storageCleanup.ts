@@ -70,6 +70,7 @@ import { CHECKPOINT_REFS_PREFIX } from "./vcs/VcsDriver.ts";
 import {
   annexedAdminDir,
   isLinkedWorktree,
+  isRegisteredAdminDir,
   linkedAdminDir,
   refuseLockedWorktree,
   REMOVAL_MARK,
@@ -1624,7 +1625,10 @@ const make = Effect.gen(function* () {
     // The checks a single worktree passes before removal, for one checkout of a task folder.
     const inspectCheckout = Effect.fn("StorageCleanup.inspectCheckout")(
       function* (
-        checkoutPath: string,
+        {
+          worktreePath: checkoutPath,
+          repositoryPath,
+        }: { readonly worktreePath: string; readonly repositoryPath: string },
         phase: "teardown" | "remove",
         rules: WorktreeCleanupRules,
         settingsChanged: Effect.Effect<boolean, ServerSettingsError>,
@@ -1642,7 +1646,15 @@ const make = Effect.gen(function* () {
         if (moved !== null) return { keep: moved, force: false, bytes: null };
         // Its missing files would count as local changes and keep it forever.
         const adminDir = Option.getOrNull(yield* linkedAdminDir(checkoutPath));
-        if (adminDir !== null) yield* undoStoppedRemoval(checkoutPath, adminDir);
+        if (
+          adminDir !== null &&
+          (yield* isRegisteredAdminDir({
+            adminDir,
+            worktreePath: checkoutPath,
+            repository: repositoryPath,
+          }))
+        )
+          yield* undoStoppedRemoval(checkoutPath, adminDir);
         const reason =
           (yield* localChangesReason(checkoutPath, rules, nestedCheckouts, gitlinks)) ??
           (yield* unshippedReason);
@@ -2142,7 +2154,7 @@ const make = Effect.gen(function* () {
                     Effect.ignore,
                     Effect.andThen(
                       inspectCheckout(
-                        checkout.worktreePath,
+                        checkout,
                         phase,
                         settings,
                         settingsChangedSinceCheck,
@@ -2473,7 +2485,12 @@ const make = Effect.gen(function* () {
         const stoppedAdminDir = Option.getOrNull(yield* linkedAdminDir(worktreePath));
         if (
           stoppedAdminDir !== null &&
-          (yield* fs.exists(path.join(stoppedAdminDir, REMOVAL_MARK)))
+          (yield* fs.exists(path.join(stoppedAdminDir, REMOVAL_MARK))) &&
+          (yield* isRegisteredAdminDir({
+            adminDir: stoppedAdminDir,
+            worktreePath,
+            repository: project.workspaceRoot,
+          }))
         )
           yield* withWorkspaceLease(
             worktreePath,

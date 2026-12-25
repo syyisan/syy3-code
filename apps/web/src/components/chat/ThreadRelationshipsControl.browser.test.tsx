@@ -1,6 +1,14 @@
 import "~/index.css";
 import * as DateTime from "effect/DateTime";
-import { EnvironmentId, NodeId, ThreadId, type OrchestrationV2Subagent } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  NodeId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+  type OrchestrationV2Subagent,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
@@ -18,6 +26,7 @@ const state = vi.hoisted(() => ({
   settledDelegations: [] as unknown[],
   sideChatStatuses: new Map<string, string | null>(),
   linkedOpen: "linked" as "linked" | "unavailable",
+  providers: new Map<string, ReadonlyArray<ServerProvider>>(),
 }));
 
 vi.mock(import("../../state/linkedThreadView"), async (original) => ({
@@ -65,7 +74,7 @@ vi.mock(import("../../state/environments"), () => ({
   usePrimaryEnvironment: (() => null) as never,
   useEnvironmentLabel: (() => null) as never,
   useEnvironmentConnected: (() => false) as never,
-  useEnvironmentProvidersIgnoringCheckedAt: (() => new Map()) as never,
+  useEnvironmentProvidersIgnoringCheckedAt: (() => state.providers) as never,
 }));
 vi.mock(import("../../state/peerLinks"), () => ({
   peerLinkEnvironment: { readThread: {} } as never,
@@ -106,6 +115,7 @@ function setup() {
   state.settledDelegations = [];
   state.sideChatStatuses = new Map();
   state.linkedOpen = "linked";
+  state.providers = new Map();
   state.projection = {
     thread: {
       id: threadId,
@@ -486,6 +496,120 @@ it("lists a finished remote subagent whose record is outside the loaded history,
   await expect.element(screen.getByRole("button", { name: /Loaded title/ })).toBeVisible();
   expect(screen.getByText("Summary title").query()).toBeNull();
 });
+
+const remoteCodex = {
+  instanceId: ProviderInstanceId.make("codex"),
+  driver: ProviderDriverKind.make("codex"),
+  status: "ready",
+  enabled: true,
+  installed: true,
+  version: null,
+  auth: { status: "authenticated" },
+  checkedAt: "2026-10-31T20:00:00.000Z",
+  models: [
+    {
+      slug: "gpt-5.4",
+      name: "Catalog GPT",
+      isCustom: false,
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "reasoningEffort",
+            label: "Reasoning",
+            type: "select",
+            options: [{ id: "xhigh", label: "Extra High" }],
+          },
+        ],
+      },
+    },
+  ],
+  slashCommands: [],
+  skills: [],
+} satisfies ServerProvider;
+const xhigh = { id: "reasoningEffort", value: "xhigh" };
+const askedFor = { instanceId: remoteCodex.instanceId, model: "gpt-5.4" };
+
+it.each([
+  [
+    "the effort asked for, unconnected",
+    false,
+    { modelSelection: { ...askedFor, options: [xhigh] } },
+    "GPT-5.4 · xhigh",
+  ],
+  [
+    "the effort asked for, connected",
+    true,
+    { modelSelection: { ...askedFor, options: [xhigh] } },
+    "Catalog GPT · Extra High",
+  ],
+  [
+    "the effort the run used when none was asked for",
+    false,
+    { modelSelection: askedFor, executedEffort: xhigh },
+    "GPT-5.4 · xhigh",
+  ],
+  [
+    "the model that ran instead",
+    false,
+    { modelSelection: { ...askedFor, options: [xhigh] }, executedModel: "gpt-5.4-mini" },
+    "GPT-5.4-Mini",
+  ],
+  ["an old record's model alone", false, {}, "GPT-5.4"],
+])(
+  "names a remote subagent's model in its tooltip: %s",
+  async (_name, connected, record, shown) => {
+    setup();
+    if (connected) state.providers = new Map([["remote-env", [remoteCodex]]]);
+    const at = DateTime.makeUnsafe("2026-10-31T20:00:00.000Z");
+    state.projection = {
+      ...(state.projection as Record<string, unknown>),
+      subagents: [
+        {
+          id: NodeId.make("remote-agent"),
+          threadId,
+          runId: null,
+          parentNodeId: NodeId.make("parent"),
+          origin: "app_owned",
+          createdBy: "agent",
+          driver: "remote",
+          providerInstanceId: "codex",
+          providerThreadId: null,
+          childThreadId: null,
+          nativeTaskRef: null,
+          prompt: "Run remote task",
+          title: "Remote task",
+          model: "gpt-5.4",
+          status: "running",
+          result: null,
+          startedAt: at,
+          completedAt: null,
+          updatedAt: at,
+          remoteChild: {
+            environmentId: EnvironmentId.make("remote-env"),
+            threadId: ThreadId.make("remote-thread"),
+            label: "Remote",
+          },
+          ...record,
+        },
+      ],
+    };
+    await using screen = await render(
+      <ThreadRelationshipsPanel
+        environmentId={environmentId}
+        threadId={threadId}
+        showLineage
+        showSideChats={false}
+      />,
+      { router: "/environment/fork" },
+    );
+    await userEvent.hover(screen.getByRole("button", { name: /Remote task/ }));
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector('[data-slot="tooltip-popup"] .text-foreground\\/75')?.textContent,
+      ).toBe(shown),
+    );
+  },
+);
 
 it("shows how long a running remote subagent has been running, as a local one does", async () => {
   setup();

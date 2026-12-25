@@ -1023,11 +1023,15 @@ describe("MessagesTimeline work rows", () => {
               threadId: remoteThreadId,
               label: "Remote host",
             }),
-            makeSubagent("remote-offline", {
-              environmentId: offlineEnvId,
-              threadId: ThreadId.make("offline-child"),
-              label: "Offline host",
-            }),
+            {
+              ...makeSubagent("remote-offline", {
+                environmentId: offlineEnvId,
+                threadId: ThreadId.make("offline-child"),
+                label: "Offline host",
+              }),
+              executedModel: "gpt-5.4-mini",
+              executedEffort: { id: "reasoningEffort", value: "high" },
+            },
           ],
         },
       }) as never,
@@ -1097,6 +1101,7 @@ describe("MessagesTimeline work rows", () => {
       const popup = openPopup();
       const text = popup?.textContent ?? "";
       expect(text).toContain(rtlTitle);
+      expect(text).toContain("GPT-5.4-Mini · high");
       expect(text).not.toContain("Wrong Model");
       const iconSlot = popup?.querySelector(".grid > div")?.firstElementChild;
       expect(iconSlot?.matches("svg.lucide-bot")).toBe(true);

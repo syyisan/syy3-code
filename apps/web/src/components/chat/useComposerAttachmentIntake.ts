@@ -478,12 +478,13 @@ export function useComposerAttachmentIntake(input: {
         if (uploads.length > 0 && fallbackResult.draftLeft) {
           // The draft store appends the chips to this draft's own prompt. The editor shows
           // another draft, so nothing is inserted there.
-          stagedCount += addComposerFilesToDraft(uploads).committedIds.length;
+          stagedCount += addComposerFilesToDraft(uploads, { addition }).committedIds.length;
         } else if (uploads.length > 0) {
           // The paste-time range is stale once the prompt changed during path conversion.
           addFilesToDraft(
             uploads,
             insertedAny || promptRef.current !== promptBeforeInsert ? undefined : selection,
+            { addition },
           );
         }
         if (failure !== undefined) {

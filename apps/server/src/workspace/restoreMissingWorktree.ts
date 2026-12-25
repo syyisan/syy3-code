@@ -21,7 +21,12 @@ import * as Schema from "effect/Schema";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { linkedAdminDir, REMOVAL_MARK, undoStoppedRemoval } from "../vcs/worktreeRemoval.ts";
+import {
+  isRegisteredAdminDir,
+  linkedAdminDir,
+  REMOVAL_MARK,
+  undoStoppedRemoval,
+} from "../vcs/worktreeRemoval.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import { commonGitDirectory } from "../project/worktreeContainer.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -307,7 +312,9 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
         const target = path.join(adminDir, mark);
         if (yield* agentPathLeadsToForeignShare({ target, folders })) return null;
       }
-      return adminDir;
+      return (yield* isRegisteredAdminDir({ adminDir, worktreePath, repository: cwd }))
+        ? adminDir
+        : null;
     },
     Effect.orElseSucceed(() => null),
     Effect.provideService(FileSystem.FileSystem, fileSystem),

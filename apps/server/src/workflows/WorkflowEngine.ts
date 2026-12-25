@@ -12,6 +12,7 @@ import {
 } from "effect/cluster";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Deferred from "effect/Deferred";
@@ -416,7 +417,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   /** Start what each schedule is due for, once, however long ago that was. */
   const fireSchedules = Effect.gen(function* () {
     const now = yield* localNow;
-    slotCorrections.observe(DateTime.toEpochMillis(now));
+    const uptimeMs = yield* yield* HostProcess.UptimeMillis;
+    slotCorrections.observe(DateTime.toEpochMillis(now), uptimeMs);
     for (const definition of latestDefinitions) {
       for (const trigger of definition.triggers) {
         if (trigger.kind !== "schedule") continue;

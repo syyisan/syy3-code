@@ -13331,6 +13331,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : {}),
       ...(command.executedModel === undefined ? {} : { executedModel: command.executedModel }),
+      ...(command.executedEffort === undefined ? {} : { executedEffort: command.executedEffort }),
       completedAt: now,
       updatedAt: now,
     };

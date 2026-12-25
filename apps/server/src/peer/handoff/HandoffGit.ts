@@ -26,6 +26,7 @@ import {
   removeLinkedWorktree,
   worktreeIdentity,
 } from "../../vcs/worktreeRemoval.ts";
+import { withWorkspaceLease } from "../../workspace/workspaceLease.ts";
 
 /** A bundle larger than one upload can carry is refused; push the branch first. */
 export const MAX_HANDOFF_BUNDLE_BYTES = 50 * 1024 * 1024;
@@ -557,7 +558,7 @@ const make = Effect.gen(function* () {
       readonly env: NodeJS.ProcessEnv;
     }) {
       const noHooks = [...NO_HOOKS_ARGS, "-c", "core.fsmonitor=false"];
-      yield* removeLinkedWorktree({
+      const removal = removeLinkedWorktree({
         operation: "HandoffGit",
         cwd: input.repoRoot,
         worktreePath: input.worktreePath,
@@ -587,6 +588,8 @@ const make = Effect.gen(function* () {
             ),
         run: (args, cwd) => git(cwd, [...noHooks, ...args], { env: input.env }),
       });
+      // Taken inside `repoLocks`, which nothing holding a workspace lease ever waits for.
+      yield* withWorkspaceLease(input.worktreePath, removal);
     },
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     Effect.provideService(FileSystem.FileSystem, fileSystem),

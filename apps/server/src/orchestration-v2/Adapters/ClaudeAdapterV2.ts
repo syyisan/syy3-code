@@ -163,6 +163,7 @@ import {
   type ProviderApprovalPushHooks,
   ProviderDriverKind,
   type ProviderInstanceId,
+  type ProviderOptionSelection,
   type ProviderRuntimeModeLimitReason,
   type ProviderRequestKind,
   type ProviderUserInputAnswers,
@@ -6346,6 +6347,7 @@ interface ActiveClaudeTurnContext {
   heldResult: SDKResultMessage | undefined;
   // Claude can run another model than requested, such as when an organization disallows it.
   executedModel: string | undefined;
+  readonly effort: ProviderOptionSelection | undefined;
   // Fast was on when the turn started and has stayed on; turning it on later does not count.
   fastRequested: boolean;
   // Speed of the last reply; null when it named none, undefined before the first one.
@@ -9017,6 +9019,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           ...(input.context.executedModel === undefined
             ? {}
             : { model: input.context.executedModel }),
+          ...(input.context.effort === undefined ? {} : { effort: input.context.effort }),
         });
 
         const buildToolCallArtifacts = (input: {
@@ -17034,6 +17037,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               unresolvedToolUses: new Map(),
               heldResult: undefined,
               executedModel: undefined,
+              effort:
+                querySession.selection.effortChoice === undefined
+                  ? undefined
+                  : { id: "effort", value: querySession.selection.effortChoice },
               fastRequested: querySession.selection.settings.fastMode === true,
               fastModeReplySpeed: undefined,
               fastModeRefusal: undefined,

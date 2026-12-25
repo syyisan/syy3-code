@@ -943,6 +943,46 @@ describe("databases upstream releases created", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("a deletion's cleanup marks survive adopting upstream 183 and the next start", () =>
+    Effect.gen(function* () {
+      const { file } = yield* upstreamDatabase(newest, (db) => {
+        // The newest dump ends at 182, so this adds what upstream's 183 does.
+        db.exec(`
+          ALTER TABLE orchestration_v2_effect_outbox
+            ADD COLUMN deleted_thread_cleanup INTEGER NOT NULL DEFAULT 0;
+          CREATE INDEX orchestration_v2_effect_outbox_claim_live_idx
+            ON orchestration_v2_effect_outbox(status, available_at, created_at, effect_id)
+            WHERE status = 'pending' AND deleted_thread_cleanup = 0;
+          INSERT INTO effect_sql_migrations (migration_id, name)
+            VALUES (183, 'DeletedThreadCleanupClaims');
+          INSERT INTO orchestration_v2_effect_outbox (
+            effect_id, command_id, thread_id, effect_type, payload_json, status,
+            available_at, created_at, updated_at, deleted_thread_cleanup
+          ) VALUES ('effect:purge', 'command:delete', 'thread:gone', 'thread-content.purge',
+            '{"type":"thread-content.purge"}', 'pending', '${at}', '${at}', '${at}', 1);
+        `);
+      });
+      const start = Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        assert.isFalse(yield* hasPendingMigrations());
+        assert.deepEqual(
+          yield* sql`
+            SELECT deleted_thread_cleanup FROM orchestration_v2_effect_outbox
+            WHERE effect_id = 'effect:purge'
+          `,
+          [{ deleted_thread_cleanup: 1 }],
+        );
+        return yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`;
+      }).pipe(Effect.provide(SqlitePersistence.layerFromPath(file)));
+      const first = yield* start;
+      assert.deepEqual(
+        first.map((row) => [row.migration_id, row.name]),
+        migrationManifest.map(([id, name]) => [id, name]),
+      );
+      assert.deepEqual(yield* start, first);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect(
     "keeps the CLI releases upstream 177 recorded, also where adoption dropped its row",
     () =>

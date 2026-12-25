@@ -39,6 +39,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 
 const environmentId = EnvironmentId.make("environment-worktree-test");
@@ -608,58 +609,96 @@ describe("t3_worktree_handoff", () => {
     });
   });
 
-  it.effect("keeps a branch the layout command reused when it backs out", () =>
-    Effect.gen(function* () {
-      const api = { name: "api", path: `${workspaceRoot}/api` };
-      const web = { name: "web", path: `${workspaceRoot}/web` };
-      const root = "/worktrees/project/feature";
-      const remove = vi.fn((_: Parameters<TaskFolders.TaskFolders["Service"]["remove"]>[0]) =>
-        Effect.succeed({ removed: [], kept: [] }),
-      );
-      const harness = makeHarness({
-        threadAttachedOnRecheck: true,
-        taskFolders: {
-          plan: () =>
-            Effect.succeed({
-              projectId,
-              projectRoot: workspaceRoot,
-              projectIsRepository: false,
-              anchor: workspaceRoot,
-              repositories: [api, web],
-              trackedRepositories: [api.path, web.path],
-              laysOutFolder: true,
-            }),
-          create: ({ branch }) =>
-            Effect.succeed({
-              taskFolder: {
-                root,
+  it.effect("holds the worktree's lease while it backs out", () => {
+    let held: boolean | undefined;
+    const harness = makeHarness({
+      threadAttachedOnRecheck: true,
+      git: {
+        removeWorktree: ({ path }) =>
+          Effect.gen(function* () {
+            let joined = false;
+            yield* withWorkspaceLease(
+              path,
+              Effect.sync(() => {
+                joined = true;
+              }),
+            ).pipe(Effect.forkDetach({ startImmediately: true }));
+            held = !joined;
+          }),
+      },
+    });
+    return Effect.gen(function* () {
+      yield* Effect.exit(runHandoff(harness, { branch: "feature/leased" }));
+      expect(held).toBe(true);
+    });
+  });
+
+  it.effect(
+    "keeps a branch the layout command reused, and holds the lease, when it backs out",
+    () =>
+      Effect.gen(function* () {
+        let held: boolean | undefined;
+        const api = { name: "api", path: `${workspaceRoot}/api` };
+        const web = { name: "web", path: `${workspaceRoot}/web` };
+        const root = "/worktrees/project/feature";
+        const remove = vi.fn((_: Parameters<TaskFolders.TaskFolders["Service"]["remove"]>[0]) =>
+          Effect.gen(function* () {
+            let joined = false;
+            yield* withWorkspaceLease(
+              root,
+              Effect.sync(() => {
+                joined = true;
+              }),
+            ).pipe(Effect.forkDetach({ startImmediately: true }));
+            held = !joined;
+            return { removed: [], kept: [] };
+          }),
+        );
+        const harness = makeHarness({
+          threadAttachedOnRecheck: true,
+          taskFolders: {
+            plan: () =>
+              Effect.succeed({
                 projectId,
                 projectRoot: workspaceRoot,
+                projectIsRepository: false,
                 anchor: workspaceRoot,
-                projectPath: root,
-                projectIsWorktree: false,
-                repositories: [api, web].map(({ name, path }) => ({
-                  name,
-                  repositoryPath: path,
-                  worktreePath: `${root}/${name}`,
-                })),
-              },
-              branch,
-              laidOutByProject: true,
-              existingBranchIn: new Set([web.path]),
-              repositoriesStartedFromOrigin: false,
-              skippedRepositories: [],
-            }),
-          remove,
-        },
-      });
-      const exit = yield* Effect.exit(runHandoff(harness, { branch: "feature/reused" }));
-      expectTypedFailure(exit, { _tag: "WorktreeMcpFailure", code: "already_in_worktree" });
-      const removal = remove.mock.calls[0]?.[0];
-      expect(removal?.deleteBranch).toBe("feature/reused");
-      expect(removal?.deleteBranchIn?.has(api.path)).toBe(true);
-      expect(removal?.deleteBranchIn?.has(web.path)).toBe(false);
-    }),
+                repositories: [api, web],
+                trackedRepositories: [api.path, web.path],
+                laysOutFolder: true,
+              }),
+            create: ({ branch }) =>
+              Effect.succeed({
+                taskFolder: {
+                  root,
+                  projectId,
+                  projectRoot: workspaceRoot,
+                  anchor: workspaceRoot,
+                  projectPath: root,
+                  projectIsWorktree: false,
+                  repositories: [api, web].map(({ name, path }) => ({
+                    name,
+                    repositoryPath: path,
+                    worktreePath: `${root}/${name}`,
+                  })),
+                },
+                branch,
+                laidOutByProject: true,
+                existingBranchIn: new Set([web.path]),
+                repositoriesStartedFromOrigin: false,
+                skippedRepositories: [],
+              }),
+            remove,
+          },
+        });
+        const exit = yield* Effect.exit(runHandoff(harness, { branch: "feature/reused" }));
+        expectTypedFailure(exit, { _tag: "WorktreeMcpFailure", code: "already_in_worktree" });
+        const removal = remove.mock.calls[0]?.[0];
+        expect(removal?.deleteBranch).toBe("feature/reused");
+        expect(removal?.deleteBranchIn?.has(api.path)).toBe(true);
+        expect(removal?.deleteBranchIn?.has(web.path)).toBe(false);
+        expect(held).toBe(true);
+      }),
   );
 
   it.effect("removes the created worktree when the recheck read fails", () => {
