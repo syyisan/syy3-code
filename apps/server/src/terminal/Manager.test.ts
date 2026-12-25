@@ -722,28 +722,28 @@ it.layer(
 
   it.effect("opens no terminal in a worktree nothing may run in", () =>
     Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const cwd = path.resolve("/worktrees/feature");
+      const elsewhere = path.resolve("/elsewhere");
       const cause = new TaskFolderError({ operation: "create", detail: "Remove the link." });
       const prepareLaunch = yield* makePrepareTerminalLaunch(() =>
         Effect.succeed({
           id: ThreadId.make("thread-1"),
           projectId: ProjectId.make("project-1"),
-          worktreePath: "/worktrees/feature",
+          worktreePath: cwd,
           branch: "feature",
         }),
       ).pipe(
         Effect.provide(
           Layer.mock(ThreadWorktreeRestore)({
-            refusal: (_thread, folder) =>
-              Effect.succeed(folder === "/elsewhere" ? undefined : cause),
+            refusal: (_thread, folder) => Effect.succeed(folder === elsewhere ? undefined : cause),
           }),
         ),
       );
-      const refused = yield* prepareLaunch(openInput({ cwd: "/worktrees/feature" })).pipe(
-        Effect.flip,
-      );
-      assert.deepEqual(refused, new TerminalCwdStatError({ cwd: "/worktrees/feature", cause }));
-      yield* prepareLaunch(openInput({ cwd: "/worktrees/beside" })).pipe(Effect.flip);
-      yield* prepareLaunch(openInput({ cwd: "/elsewhere" }));
+      const refused = yield* prepareLaunch(openInput({ cwd })).pipe(Effect.flip);
+      assert.deepEqual(refused, new TerminalCwdStatError({ cwd, cause }));
+      yield* prepareLaunch(openInput({ cwd: path.resolve("/worktrees/beside") })).pipe(Effect.flip);
+      yield* prepareLaunch(openInput({ cwd: elsewhere }));
     }),
   );
 

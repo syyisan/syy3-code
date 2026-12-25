@@ -318,6 +318,8 @@ it.effect.each([{ taskFolder: false }, { taskFolder: true }])(
         yield* fixture;
       const drive = path.join(baseDir, "drive");
       const moved = path.join(drive, "moved");
+      // Git prints paths with "/" on Windows too.
+      const movedInGit = moved.replaceAll("\\", "/");
       yield* fs.makeDirectory(drive);
       yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
       yield* git(workspaceRoot, ["worktree", "move", worktreePath, moved]);
@@ -346,7 +348,7 @@ it.effect.each([{ taskFolder: false }, { taskFolder: true }])(
 
       // Git keeps the branch at the moved folder, so reconnecting it is not enough.
       const reachable = yield* restore.restore(thread).pipe(Effect.flip);
-      const moveBack = `git -C "${workspaceRoot}" worktree move "${moved}" "${worktreePath}"`;
+      const moveBack = `git -C "${workspaceRoot}" worktree move "${movedInGit}" "${worktreePath}"`;
       assert.include(reachable.message, moveBack);
       assert.notInclude(reachable.message, "reconnect the drive");
       yield* git(workspaceRoot, ["worktree", "move", moved, worktreePath]);
@@ -356,7 +358,7 @@ it.effect.each([{ taskFolder: false }, { taskFolder: true }])(
       // Between drives Git cannot move a worktree; freeing its branch leaves the folder alone.
       yield* git(workspaceRoot, ["worktree", "move", worktreePath, moved]);
       yield* git(moved, ["commit", "-m", "Work done while moved"]);
-      const freeBranch = `git -C "${moved}" switch --detach`;
+      const freeBranch = `git -C "${movedInGit}" switch --detach`;
       yield* fs.makeDirectory(path.join(worktreePath, "node_modules"), { recursive: true });
       const occupied = yield* restore.restore(thread).pipe(Effect.flip);
       assert.include(occupied.message, freeBranch);
