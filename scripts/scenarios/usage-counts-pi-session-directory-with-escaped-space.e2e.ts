@@ -55,7 +55,6 @@ test(
             instance: {
               driver: ProviderDriverKind.make("pi"),
               enabled: true,
-              usageAccess: "allowed",
               config: {
                 binaryPath: path.join(T3_HOME, "bin", "no-model"),
                 launchArgs: "--session-dir " + sessionDir.replaceAll(" ", "\\ "),

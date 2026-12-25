@@ -328,11 +328,10 @@ export function decodeScanCache(
     ) {
       continue;
     }
-    // Keep history for deleted rollouts, but re-parse incompatible reducer state.
-    // v13: Claude 1-hour cache writes; v14: Codex request ledgers; v17: Grok turns keyed by time.
-    // v15 repairs skipped Codex requests whose counters rewound; clean v14 entries stay served.
-    // `grokTurnFallback`: Grok turns with all-zero model counts; `grokCostOnce`: Grok negative model
-    // costs; `piCacheWrite1h`: Pi and OMP writes.
+    // Keep history for deleted rollouts, but re-parse incompatible reducer state: v13 Claude 1-hour
+    // writes, v14 Codex ledgers, v15 rewound Codex counters, v17 time-keyed Grok turns. Flags:
+    // `grokTurnFallback` all-zero Grok model counts, `grokCostOnce` negative Grok model costs,
+    // `piCacheWrite1h` Pi and OMP writes.
     const legacy =
       (entry.p === "claude" && version < 13) ||
       (entry.p === "grok" &&
