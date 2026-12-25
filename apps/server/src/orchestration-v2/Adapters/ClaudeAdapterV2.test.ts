@@ -25282,6 +25282,28 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       yield* harness.awaitTerminal(1);
       yield* harness.offerAndWait(wakeTurnInit);
       yield* harness.offerAndWait(wakeAssistant);
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "assistant",
+          message: {
+            id: "assistant-wake-deploy",
+            model: "claude-haiku-5-5",
+            role: "assistant",
+            stop_reason: "tool_use",
+            content: [
+              {
+                type: "tool_use",
+                id: "toolu-wake-deploy",
+                name: "Bash",
+                input: { command: "deploy" },
+              },
+            ],
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000141",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
       yield* harness.awaitContinuation(1);
 
       // Claude folds this prompt into the wake turn it already opened, so one result ends both.
@@ -25297,6 +25319,20 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         }),
       );
       yield* harness.until(() => harness.offeredMessages.length === 2);
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "user",
+          message: {
+            role: "user",
+            content: [
+              { type: "tool_result", tool_use_id: "toolu-wake-deploy", content: "deployed" },
+            ],
+          },
+          parent_tool_use_id: null,
+          uuid: "00000000-0000-4000-8000-000000000142",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
       yield* Queue.offer(
         harness.sdkMessages,
         makeResultFrame({
@@ -25321,6 +25357,12 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       );
       yield* harness.awaitTerminal(3);
       assert.equal(harness.terminalEvents()[2]?.status, "completed");
+      const command = harness.events
+        .flatMap((event) => (event.type === "turn_item.updated" ? [event.turnItem] : []))
+        .findLast((item) => item.type === "command_execution");
+      assert.equal(command?.runId, RunId.make("run-attempt-claude-wake-absorbed-3"));
+      assert.equal(command?.status, "completed");
+      assert.include(encodeJsonString(command), "deployed");
       assert.isTrue(
         harness.events.some(
           (event) => event.type === "message.updated" && event.message.text === WAKE_ASSISTANT_TEXT,
