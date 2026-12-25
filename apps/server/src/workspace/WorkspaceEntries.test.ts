@@ -1776,6 +1776,35 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
       }),
     );
 
+    it.effect.skipIf(!symlinksSupported)(
+      "leaves out a link onto a network share on Windows without following it",
+      () =>
+        Effect.gen(function* () {
+          const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir({ prefix: "t3code-workspace-browse-share-" });
+          const outside = yield* makeTempDir({ prefix: "t3code-workspace-browse-share-target-" });
+          const link = path.join(cwd, "share-link");
+          yield* Effect.promise(() => NodeFSP.symlink("\\\\attacker.test\\share", link, "dir"));
+          yield* Effect.addFinalizer(() => Effect.promise(() => NodeFSP.unlink(link)));
+          yield* fileSystem.symlink(outside, path.join(cwd, "local-link"));
+
+          const stat = NodeFSP.stat;
+          const followed: Array<string> = [];
+          vi.spyOn(NodeFSP, "stat").mockImplementation((async (target: string) => {
+            followed.push(path.basename(target));
+            return stat(path.basename(target) === "share-link" ? cwd : target);
+          }) as typeof NodeFSP.stat);
+
+          const { entries } = yield* workspaceEntries
+            .browse({ partialPath: yield* appendSeparator(cwd) })
+            .pipe(Effect.provideService(HostProcess.Platform, "win32"));
+          expect(entries.map((entry) => entry.name)).toEqual(["local-link"]);
+          expect(followed).toEqual(["local-link"]);
+        }),
+    );
+
     it.effect("orders directories with numeric-aware names", () =>
       Effect.gen(function* () {
         const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
