@@ -9,6 +9,14 @@ export const WORKTREE_IN_USE_EXIT_CODE = 75;
 const isInUse = (cause: unknown) =>
   ["EBUSY", "EPERM", "EACCES"].includes((cause as NodeJS.ErrnoException | null)?.code ?? "");
 
+/** The server that asked for a removal, and what the mark it finds after a crash needs. */
+export interface RemovalServer {
+  readonly mark: string;
+  readonly pid: number;
+  /** When this process started (see `processStart`), or null when that is unknown. */
+  readonly workerStart: string | null;
+}
+
 /**
  * Removes a worktree's folder, or leaves it as it was. Every file first moves into a folder beside
  * it, which `server.mark` names so `undoStoppedRemoval` can finish for a killed worker. A file that
@@ -17,7 +25,7 @@ const isInUse = (cause: unknown) =>
 export function removeWorktreeContents(
   worktreePath: string,
   made: string[] = [],
-  server?: { readonly mark: string; readonly pid: number },
+  server?: RemovalServer,
 ) {
   // `made` receives every folder this makes beside the worktree, for the caller to report.
   // Electron's `node:fs` never unlinks `.asar` files; `original-fs` is its unpatched fs.
@@ -32,6 +40,19 @@ export function removeWorktreeContents(
       process.kill(server.pid, 0);
     } catch {
       process.exit(1);
+    }
+  };
+  const writeMark = (aside: string) => {
+    if (server === undefined) return;
+    const owner = { pid: process.pid, start: server.workerStart };
+    // Renamed into place, so another server never reads half a mark and takes this for stopped.
+    const draft = `${server.mark}.${process.pid}`;
+    try {
+      fs.writeFileSync(draft, JSON.stringify({ aside, ...owner }), { flush: true });
+      fs.renameSync(draft, server.mark);
+    } catch (cause) {
+      fs.rmSync(draft, { force: true });
+      throw cause;
     }
   };
   // Links move as links, so nothing outside the tree is followed. `from` goes only once empty.
@@ -157,7 +178,7 @@ export function removeWorktreeContents(
       asides.push(fs.mkdtempSync(prefix));
       made.push(asides[0]!);
       // Nothing has moved yet, so a full disk that has no room for the mark needs none.
-      if (server !== undefined) fs.writeFileSync(server.mark, asides[0]!, { flush: true });
+      writeMark(asides[0]!);
       moveTree(worktreePath, asides[0]!);
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== "ENOSPC") throw cause;
@@ -176,7 +197,8 @@ export function removeWorktreeContents(
         const gitTarget = NodePath.join(worktreePath, ".git");
         if (
           fs.existsSync(worktreePath) &&
-          fs.existsSync(gitFile) &&
+          // Not `existsSync`, which misses a link whose target is gone.
+          fs.lstatSync(gitFile, { throwIfNoEntry: false }) &&
           !fs.lstatSync(gitTarget, { throwIfNoEntry: false })
         )
           fs.renameSync(gitFile, gitTarget);
@@ -208,10 +230,10 @@ export function removeWorktreeContents(
 }
 
 /** Runs in the child process. Its caller keeps only the end of stderr, so where files are goes last. */
-export function runWorktreeContentsRemoval(worktreePath: string, mark: string, serverPid: number) {
+export function runWorktreeContentsRemoval(worktreePath: string, server: RemovalServer) {
   const made: string[] = [];
   try {
-    removeWorktreeContents(worktreePath, made, { mark, pid: serverPid });
+    removeWorktreeContents(worktreePath, made, server);
   } catch (cause) {
     process.stderr.write(`${NodeUtil.inspect(cause)}\n`);
     const left = made.filter((folder) => process.getBuiltinModule("node:fs").existsSync(folder));

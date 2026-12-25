@@ -5378,6 +5378,29 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
+  it.live("does not undo a removal that a folder outside the repository names", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, command } = yield* cleanupFixture();
+        const rev = (arg: string) =>
+          command(worktree, ["rev-parse", "--path-format=absolute", arg]).pipe(
+            Effect.map((result) => result.stdout.trim()),
+          );
+        const adminDir = yield* rev("--absolute-git-dir");
+        const commonDir = yield* rev("--git-common-dir");
+        const forged = `${worktree}-forged`;
+        const aside = `${worktree}.removing-abc123`;
+        yield* fs.copy(adminDir, forged);
+        yield* fs.writeFileString(`${forged}/commondir`, commonDir);
+        yield* fs.writeFileString(`${forged}/t3-removing`, aside);
+        yield* fs.writeFileString(`${worktree}/.git`, `gitdir: ${forged}\n`);
+        yield* fs.makeDirectory(aside);
+        yield* fs.rename(`${worktree}/tracked.txt`, `${aside}/tracked.txt`);
+        expect((yield* service.runNow).entries[0]).not.toMatchObject({ outcome: "removed" });
+        expect(yield* fs.exists(`${aside}/tracked.txt`)).toBe(true);
+      }),
+    ),
+  );
   it.live("does not measure a worktree kept for an open provider session", () =>
     runCleanupTest(
       Effect.gen(function* () {

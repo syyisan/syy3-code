@@ -24,6 +24,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import { gitTemplate, pointOriginAt, REMOTE_URL } from "../../vcs/testing/gitFixtures.ts";
+import { withWorkspaceLease } from "../../workspace/workspaceLease.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 
 // A thread's git work moves from the laptop's checkout to the box's clone of
@@ -2840,6 +2841,44 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         ),
     );
   }
+
+  it.effect("undo waits for whoever holds the worktree it made", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const handoff = yield* HandoffGit.HandoffGit;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { root, laptop, box, outDir } = yield* repos;
+        yield* workOnLaptop(laptop);
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "h-lease", outDir });
+        const worktree = path.join(root, "box-worktree");
+        const applied = yield* handoff.apply({
+          repoRoot: box,
+          worktreePath: worktree,
+          handoffId: "h-lease",
+          bundlePath: packed.bundlePath,
+          branch: packed.branch,
+          tip: packed.tip,
+          snapshot: packed.snapshot,
+        });
+        const undo = yield* withWorkspaceLease(
+          worktree,
+          Effect.gen(function* () {
+            const undo = yield* applied.undo.pipe(Effect.forkScoped({ startImmediately: true }));
+            // Longer than the removal takes; one that does not wait ends the race.
+            yield* Effect.raceFirst(
+              Fiber.join(undo),
+              Effect.sleep("2 seconds").pipe(TestClock.withLive),
+            );
+            assert.isTrue(yield* fileSystem.exists(path.join(worktree, ".git")));
+            return undo;
+          }),
+        );
+        assert.isNull(yield* Fiber.join(undo));
+        assert.isFalse(yield* fileSystem.exists(worktree));
+      }),
+    ),
+  );
 
   it.effect("runs no repository hooks, and its undo keeps a branch someone moved since", () =>
     Effect.scoped(

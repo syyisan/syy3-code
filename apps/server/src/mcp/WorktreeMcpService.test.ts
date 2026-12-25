@@ -39,6 +39,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 
 const environmentId = EnvironmentId.make("environment-worktree-test");
@@ -605,6 +606,30 @@ describe("t3_worktree_handoff", () => {
         force: true,
       });
       expect(harness.dispatch).not.toHaveBeenCalled();
+    });
+  });
+
+  it.effect("holds the worktree's lease while it backs out", () => {
+    let held: boolean | undefined;
+    const harness = makeHarness({
+      threadAttachedOnRecheck: true,
+      git: {
+        removeWorktree: ({ path }) =>
+          Effect.gen(function* () {
+            let joined = false;
+            yield* withWorkspaceLease(
+              path,
+              Effect.sync(() => {
+                joined = true;
+              }),
+            ).pipe(Effect.forkDetach({ startImmediately: true }));
+            held = !joined;
+          }),
+      },
+    });
+    return Effect.gen(function* () {
+      yield* Effect.exit(runHandoff(harness, { branch: "feature/leased" }));
+      expect(held).toBe(true);
     });
   });
 

@@ -11,12 +11,12 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
+import { processStart } from "../process/processStart.ts";
 import {
   fileInstallingMarker,
   lockDirectory,
   machineLockFile,
   makeProviderMaintenanceCommandCoordinator,
-  processStart,
   recordInstaller,
   sharedLockFile,
   withMachineLock,

@@ -34,6 +34,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import { keptWorktreeNote } from "../vcs/worktreeRemoval.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import { dispatchFailure, unavailable } from "./threadAccess.ts";
 
@@ -378,19 +379,21 @@ const make = Effect.gen(function* () {
         const removeCreatedWorktree = Effect.suspend(
           (): Effect.Effect<unknown, GitCommandError | TaskFolderError> =>
             createdTaskFolder === null
-              ? gitWorkflow
-                  .removeWorktree({ cwd: projectCwd, path: worktreePath, force: true })
-                  .pipe(
-                    Effect.andThen(
-                      Effect.suspend(() =>
-                        gitWorkflow.deleteLocalBranch({
-                          cwd: projectCwd,
-                          refName: worktree.refName,
-                          force: true,
-                        }),
-                      ),
+              ? // Its checkout can already be open somewhere. `taskFolders.remove` takes this lease itself.
+                withWorkspaceLease(
+                  worktreePath,
+                  gitWorkflow.removeWorktree({ cwd: projectCwd, path: worktreePath, force: true }),
+                ).pipe(
+                  Effect.andThen(
+                    Effect.suspend(() =>
+                      gitWorkflow.deleteLocalBranch({
+                        cwd: projectCwd,
+                        refName: worktree.refName,
+                        force: true,
+                      }),
                     ),
-                  )
+                  ),
+                )
               : taskFolders.remove({
                   root: createdTaskFolder,
                   force: true,

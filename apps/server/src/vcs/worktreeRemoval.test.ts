@@ -792,6 +792,41 @@ it.effect("keeps a worktree on a full disk that has a protected file", () =>
   }).pipe(Effect.scoped),
 );
 
+it.effect("names itself in the mark, and puts a .git link whose target is gone back first", () =>
+  Effect.gen(function* () {
+    const { root, worktreePath } = yield* makeFullDisk(() => false);
+    const mark = NodePath.join(root, "t3-removing");
+    const gitFile = NodePath.join(worktreePath, ".git");
+    NodeFS.rmSync(gitFile);
+    NodeFS.symlinkSync(NodePath.join(root, "gone"), gitFile, "junction");
+    const fs = process.getBuiltinModule("node:fs");
+    const { rmdirSync } = fs;
+    const returned: string[] = [];
+    let marked = "";
+    let failed = false;
+    const spy = vi.spyOn(fs, "rmdirSync").mockImplementation((folder, options) => {
+      if (folder !== worktreePath) return rmdirSync(folder, options);
+      failed = true;
+      marked = NodeFS.readFileSync(mark, "utf8");
+      refuseWith("EBUSY");
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+    yield* spyOnFs("renameSync", (from) => {
+      if (failed) returned.push(NodePath.basename(from));
+      return undefined;
+    });
+
+    removeWorktreeContents(worktreePath, [], { mark, pid: process.pid, workerStart: "now" });
+
+    const { aside, ...owner } = JSON.parse(marked);
+    assert.isTrue(String(aside).startsWith(`${worktreePath}.removing-`));
+    assert.deepEqual(owner, { pid: process.pid, start: "now" });
+    assert.equal(returned[0], ".git");
+    assert.isTrue(NodeFS.lstatSync(gitFile).isSymbolicLink());
+    assert.deepEqual(NodeFS.readdirSync(root).toSorted(), ["outside", "worktree"]);
+  }).pipe(Effect.scoped),
+);
+
 it.effect("ends its error with where the files it could not put back are", () =>
   Effect.gen(function* () {
     const { root, worktreePath } = yield* makeFullDisk(() => false);
@@ -807,7 +842,11 @@ it.effect("ends its error with where the files it could not put back are", () =>
     });
     yield* Effect.addFinalizer(() => Effect.sync(() => write.mockRestore()));
 
-    runWorktreeContentsRemoval(worktreePath, NodePath.join(root, "t3-removing"), process.pid);
+    runWorktreeContentsRemoval(worktreePath, {
+      mark: NodePath.join(root, "t3-removing"),
+      pid: process.pid,
+      workerStart: null,
+    });
 
     const aside = NodeFS.readdirSync(root).find((entry) => entry.includes(".removing-"))!;
     assert.equal(process.exitCode, 1);
