@@ -68,6 +68,7 @@ T3 Code（`pingdotgg/t3code`）と M3 Code（`MiaAI-Lab/m3code`）から取り�
 - [#314 作業ツリーの準備と再試行で作業を失わない](upstream-ledger/314.md)
 - [#315 新規スレッドと追加リポジトリの基準ブランチをそろえる](upstream-ledger/syy3-315.md)
 - [#316 スレッドの移動や分岐のあとも履歴・添付・返信先を引き継ぐ](upstream-ledger/syy3-316.md)
+- [#316 ほか、取り込み issue の棚卸し（その 2、2026-12-25）](upstream-ledger/syy3-audit-2.md)
 - [#317 下書きの復元と送信の失敗で入力を保つ](upstream-ledger/syy3-317.md)
 - [#318 保存した入力を復元して使い直せるようにする](upstream-ledger/syy3-318.md)
 - [#319 添付を含む入力を、編集中と送信のときに保つ](upstream-ledger/syy3-319.md)
