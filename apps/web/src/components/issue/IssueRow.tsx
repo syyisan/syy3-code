@@ -7,6 +7,7 @@ import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { cn } from "~/lib/utils";
 
 import {
+  PULL_REQUEST_PAGE_ROW_CLASS,
   PULL_REQUEST_ROW_CLASS,
   PULL_REQUEST_ROW_NUMBER_CLASS,
   PullRequestRowAuthor,
@@ -59,7 +60,11 @@ function IssueRowImpl({
         type="button"
         aria-current={selected ? "true" : undefined}
         onClick={() => onSelect(entry)}
-        className={cn(PULL_REQUEST_ROW_CLASS, "@container/issue-row-meta px-3 py-2.5")}
+        className={cn(
+          PULL_REQUEST_ROW_CLASS,
+          PULL_REQUEST_PAGE_ROW_CLASS,
+          "@container/issue-row-meta",
+        )}
       >
         <IssueStateGlyph state={entry.state} />
         <PullRequestRowLines

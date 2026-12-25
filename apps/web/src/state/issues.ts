@@ -19,18 +19,23 @@ export type { IssueListTarget };
 
 export const issueEnvironment = createIssueEnvironmentAtoms(connectionAtomRuntime);
 
+function useLinkedIssueReadMode(environmentId: EnvironmentId, enabled: boolean) {
+  return useAtomValue(environmentPresentations.serverConfigsAtom, (configs) => {
+    if (!enabled) return null;
+    const capabilities = configs.get(environmentId)?.environment.capabilities;
+    if (capabilities?.issues !== true) return null;
+    return capabilities.gitLabIssueSummaries === true ? "summary" : "detail";
+  });
+}
+
 export function useLinkedIssueDetail(
   environmentId: EnvironmentId,
   link: ThreadIssueLink | undefined,
   mountScope?: "sidebar" | "thread-details" | "linked-items" | "sidebar-tooltip",
 ) {
-  const issuesSupported = useAtomValue(
-    environmentPresentations.serverConfigsAtom,
-    (configs) =>
-      link !== undefined && configs.get(environmentId)?.environment.capabilities.issues === true,
-  );
+  const mode = useLinkedIssueReadMode(environmentId, link !== undefined);
   return useEnvironmentQuery(
-    link && issuesSupported ? issueEnvironment.linked(environmentId, link, mountScope) : null,
+    link && mode ? issueEnvironment.linked(environmentId, link, mode, mountScope) : null,
   ).data;
 }
 
@@ -40,15 +45,10 @@ export function useSidebarLinkedIssueState(
   environmentId: EnvironmentId,
   links: ReadonlyArray<ThreadIssueLink> | undefined,
 ) {
-  const issuesSupported = useAtomValue(
-    environmentPresentations.serverConfigsAtom,
-    (configs) =>
-      Boolean(links?.length) &&
-      configs.get(environmentId)?.environment.capabilities.issues === true,
-  );
+  const mode = useLinkedIssueReadMode(environmentId, Boolean(links?.length));
   const aggregate =
-    links?.length && issuesSupported
-      ? issueEnvironment.sidebarState(environmentId, links)
+    links?.length && mode
+      ? issueEnvironment.sidebarState(environmentId, links, mode)
       : emptySidebarIssueState;
   return useAtomValue(aggregate);
 }

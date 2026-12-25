@@ -119,7 +119,14 @@ export const definition = defineSourceControl({
     // Elsewhere the same path is a GitLab project nested under groups named `src` and `branch`.
     return repositoryUrl === null || known ? repositoryUrl : url.href;
   },
-  changeRequestActions: new Set(["merge", "close", "reopen", "update-branch"] as const),
+  changeRequestActions: new Set([
+    "merge",
+    "close",
+    "reopen",
+    "update-branch",
+    "enable-auto-merge",
+    "disable-auto-merge",
+  ] as const),
   // Neither `fj` nor `gt` checks out by number without a matching local remote.
   checkoutCommand: ({ number, repositoryUrl }) =>
     repositoryUrl

@@ -459,6 +459,37 @@ describe("IssueService", () => {
     }),
   );
 
+  it.effect("reads linked issues together only from a tracker that can", () =>
+    Effect.gen(function* () {
+      const calls: ReadonlyArray<string>[] = [];
+      const input = {
+        projectId: "web" as ProjectId,
+        tracker: GITHUB,
+        scope: "acme/web",
+        keys: ["42", "43"],
+      };
+      const make = (tracker: Partial<IssueTrackerApi>) =>
+        makeService({
+          projects: [project({ id: "web", repository: "acme/web" })],
+          trackers: [fakeTracker(tracker)],
+        });
+      const service = yield* make({
+        getIssueSummaries: ({ keys }) =>
+          Effect.sync(() => {
+            calls.push(keys);
+            return [issue("42")];
+          }),
+      });
+      const found = yield* service.summaries(input);
+      expect(found.map(({ key, scope, tracker }) => [key, scope, tracker])).toEqual([
+        ["42", "acme/web", GITHUB],
+      ]);
+      expect(calls).toEqual([["42", "43"]]);
+      const refused = yield* Effect.exit((yield* make({})).summaries(input));
+      expect(refused._tag).toBe("Failure");
+    }),
+  );
+
   it.effect("refuses what the tracker did not declare before calling it", () =>
     Effect.gen(function* () {
       let calls = 0;
