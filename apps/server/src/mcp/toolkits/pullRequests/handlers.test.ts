@@ -1624,7 +1624,7 @@ describe("source control tools", () => {
   it.effect("a stack merge first links an unstacked chain of PRs, when the host can", () =>
     Effect.gen(function* () {
       const actions: Array<PullRequestActionInput> = [];
-      let linked = false;
+      const linkInputs: Array<unknown> = [];
       let linkable = true;
       const stack = {
         id: "stack-1",
@@ -1639,11 +1639,23 @@ describe("source control tools", () => {
         })),
       };
       const harness = yield* makeHarness({
-        thread: branchThread,
+        thread: {
+          ...branchThread,
+          pullRequests: [
+            makeLink(41),
+            makeLink(42),
+            makeLink(39, { source: "stack-dismissed" }),
+            makeLink(40, { repository: "acme/other" }),
+          ],
+        },
         pullRequests: {
           mergeLandsStack: () => Effect.succeed(false),
-          stack: () => Effect.sync(() => (linked ? stack : null)),
-          linkStack: () => Effect.sync(() => ((linked = linkable) ? stack : null)),
+          stack: () => Effect.succeed(null),
+          linkStack: (input) =>
+            Effect.sync(() => {
+              linkInputs.push(input);
+              return linkable ? stack : null;
+            }),
           runAction: (input) =>
             Effect.sync(() => {
               actions.push(input);
@@ -1663,7 +1675,11 @@ describe("source control tools", () => {
         },
       ]);
 
-      linked = false;
+      // Only PRs linked to this thread may join: 39 was dismissed and 40 is another repository's.
+      expect(linkInputs).toMatchObject([
+        { number: 42, action: "merge", expectedHeadSha: "head-42", allowed: [41, 42] },
+      ]);
+
       linkable = false;
       expect((yield* Effect.flip(merge))._tag).toBe("PullRequestForgeError");
       expect(actions).toHaveLength(1);

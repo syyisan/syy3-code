@@ -9,6 +9,7 @@ import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubQuota from "./GitHubQuota.ts";
 import * as GitHubRest from "./GitHubRest.ts";
+import { GitHubStackUnsupportedError } from "./githubStackActions.ts";
 import { linkGitHubPullRequestStack } from "./githubStackLink.ts";
 
 const signedIn = Layer.mergeAll(
@@ -44,6 +45,8 @@ interface FakePullRequest {
   readonly number: number;
   readonly head: string;
   readonly base: string;
+  readonly state?: "closed";
+  readonly draft?: true;
 }
 
 /** A repository whose open PRs and stacks answer the Stacks and Pulls REST endpoints. */
@@ -54,7 +57,9 @@ const fakeRepository = (
   const posts: Array<{ readonly path: string; readonly body: unknown }> = [];
   const toPull = (pr: FakePullRequest) => ({
     number: pr.number,
-    head: { ref: pr.head },
+    state: pr.state ?? "open",
+    draft: pr.draft ?? false,
+    head: { ref: pr.head, sha: `sha-${pr.number}` },
     base: { ref: pr.base, repo: { default_branch: "main" } },
   });
   const toStack = (stack: { number: number; layers: Array<number> }) => ({
@@ -62,11 +67,10 @@ const fakeRepository = (
     number: stack.number,
     url: `https://api.github.com/stacks/${stack.number}`,
     base: "main",
-    pull_requests: stack.layers.map((number) => ({
-      number,
-      state: "open",
-      head: { ref: pullRequests.find((pr) => pr.number === number)!.head },
-    })),
+    pull_requests: stack.layers.map((number) => {
+      const { state, draft, head } = toPull(pullRequests.find((pr) => pr.number === number)!);
+      return { number, state, draft, head };
+    }),
   });
   const answer = (path: string, body: unknown): unknown => {
     const [route, query = ""] = path.replace("repos/acme/app/", "").split("?");
@@ -118,10 +122,26 @@ const fakeRepository = (
   return { layer, posts, stacks };
 };
 
-const link = (number: number, repository: ReturnType<typeof fakeRepository>) =>
-  linkGitHubPullRequestStack({ repository: "acme/app", host: "github.com", number }).pipe(
-    Effect.provide(repository.layer),
-  );
+const link = (
+  number: number,
+  repository: ReturnType<typeof fakeRepository>,
+  options: {
+    readonly allowed?: ReadonlyArray<number>;
+    readonly expectedHeadSha?: string;
+    readonly checkMergeMethod?: (
+      base: string,
+    ) => Effect.Effect<unknown, GitHubStackUnsupportedError>;
+  } = {},
+) =>
+  linkGitHubPullRequestStack({
+    repository: "acme/app",
+    host: "github.com",
+    number,
+    expectedHeadSha: `sha-${number}`,
+    allowed: [1, 2, 3, 4],
+    checkMergeMethod: () => Effect.void,
+    ...options,
+  }).pipe(Effect.provide(repository.layer));
 
 const chain: ReadonlyArray<FakePullRequest> = [
   { number: 1, head: "one", base: "main" },
@@ -174,5 +194,67 @@ it.effect("stops at a base-branch cycle without stacking anything", () =>
     );
     expect(yield* link(1, repository)).toBeNull();
     expect(repository.posts).toEqual([]);
+  }),
+);
+
+it.effect.each([
+  { name: "the PR is closed", top: { state: "closed" as const } },
+  { name: "the PR is a draft", top: { draft: true as const } },
+  { name: "the PR has a new head", options: { expectedHeadSha: "older" } },
+  { name: "the layer below is a draft", middle: { draft: true as const } },
+  { name: "a PR further down is not the caller's", options: { allowed: [2, 3] } },
+  {
+    name: "a PR in the stack below is not the caller's",
+    options: { allowed: [2, 3] },
+    stacks: [{ number: 7, layers: [1, 2] }],
+  },
+  {
+    name: "a PR in the stack below is a draft",
+    bottom: { draft: true as const },
+    stacks: [{ number: 7, layers: [1, 2] }],
+  },
+  {
+    name: "two open PRs share the branch below",
+    extra: [{ number: 4, head: "two", base: "main" }],
+  },
+])("writes nothing when $name", ({ top, middle, bottom, options, stacks, extra }) =>
+  Effect.gen(function* () {
+    const repository = fakeRepository(
+      [
+        { ...chain[0]!, ...bottom },
+        { ...chain[1]!, ...middle },
+        { ...chain[2]!, ...top },
+        ...(extra ?? []),
+      ],
+      stacks ?? [],
+    );
+    expect(yield* link(3, repository, options)).toBeNull();
+    expect(repository.posts).toEqual([]);
+  }),
+);
+
+it.effect("checks the merge method on the stack's base before it writes", () =>
+  Effect.gen(function* () {
+    const repository = fakeRepository(chain, []);
+    const bases: string[] = [];
+    const refused = yield* link(3, repository, {
+      checkMergeMethod: (base) =>
+        Effect.suspend(() => {
+          bases.push(base);
+          return Effect.fail(
+            new GitHubStackUnsupportedError({ repository: "acme/app", number: 3, stackNumber: 0 }),
+          );
+        }),
+    }).pipe(Effect.flip);
+    expect(refused._tag).toBe("GitHubStackUnsupportedError");
+    expect(bases).toEqual(["main"]);
+    expect(repository.posts).toEqual([]);
+  }),
+);
+
+it.effect("returns the heads it checked, so a push since then refuses the merge", () =>
+  Effect.gen(function* () {
+    const stack = yield* link(3, fakeRepository(chain, [{ number: 7, layers: [1, 2] }]));
+    expect(stack?.layers.map((layer) => layer.headSha)).toEqual(["sha-1", "sha-2", "sha-3"]);
   }),
 );

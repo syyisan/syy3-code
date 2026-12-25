@@ -5,6 +5,7 @@ import {
   type ProviderApprovalPushHooks,
   type PullRequestActivity,
   PullRequestListCursors,
+  type PullRequestMergeMethod,
   type PullRequestRef,
   type PullRequestReviewCommentDraft,
   type PullRequestCheck,
@@ -543,14 +544,29 @@ const make = Effect.gen(function* () {
   // Layers below the target are pinned to the heads read here; the host refuses if any moved.
   const stackMergeScope = Effect.fnUntraced(function* (
     ref: PullRequestRef,
-    input: { readonly expectedHeadSha: string },
+    input: {
+      readonly expectedHeadSha: string;
+      readonly action: "merge" | "enable-auto-merge";
+      readonly mergeMethod?: PullRequestMergeMethod | undefined;
+    },
+    thread: Pick<OrchestrationV2ThreadShell, "pullRequests">,
   ) {
-    const read = pullRequests.stack(ref, { bypassCache: true }).pipe(Effect.mapError(forgeFailure));
-    let stack = yield* read;
-    if (stack === null) {
-      const linked = yield* pullRequests.linkStack(ref).pipe(Effect.mapError(forgeFailure));
-      if (linked !== null) stack = yield* read;
-    }
+    const stack =
+      (yield* pullRequests.stack(ref, { bypassCache: true }).pipe(Effect.mapError(forgeFailure))) ??
+      // A new stack lands every layer in it, so it takes only PRs this thread is linked to.
+      (yield* pullRequests
+        .linkStack({
+          ...ref,
+          ...input,
+          allowed: visibleThreadPullRequests(thread.pullRequests ?? [])
+            .filter(
+              (link) =>
+                link.host.toLowerCase() === ref.host?.toLowerCase() &&
+                link.repository.toLowerCase() === ref.repository.toLowerCase(),
+            )
+            .map((link) => link.number),
+        })
+        .pipe(Effect.mapError(forgeFailure)));
     const end = stack?.layers.findIndex((layer) => layer.number === ref.number) ?? -1;
     if (stack === null || end === -1)
       return yield* new PullRequestForgeError({
@@ -1467,19 +1483,22 @@ const make = Effect.gen(function* () {
     ),
     pull_request_merge: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
-        const { target, ref } = yield* locate(input);
+        const { thread, target, ref } = yield* locate(input);
+        const merge = {
+          action: input.auto === true ? ("enable-auto-merge" as const) : ("merge" as const),
+          expectedHeadSha: input.expectedHeadSha,
+          ...(input.method === undefined ? {} : { mergeMethod: input.method }),
+        };
         // A host whose plain merge lands the layers below takes no stack scope.
         const stack =
           input.stack === true && !(yield* pullRequests.mergeLandsStack(ref))
-            ? yield* stackMergeScope(ref, input)
+            ? yield* stackMergeScope(ref, merge, thread)
             : {};
         const summary = yield* pullRequests
           .runAction({
             replyWithSummary: true,
             ...ref,
-            action: input.auto === true ? "enable-auto-merge" : "merge",
-            expectedHeadSha: input.expectedHeadSha,
-            ...(input.method === undefined ? {} : { mergeMethod: input.method }),
+            ...merge,
             ...stack,
           })
           .pipe(Effect.mapError(forgeFailure));

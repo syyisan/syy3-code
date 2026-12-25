@@ -54,6 +54,7 @@ import {
   type PullRequestListStatsResult,
   type PullRequestProviderSummary,
   type PullRequestReactionInput,
+  type PullRequestMergeMethod,
   type PullRequestRef,
   type PullRequestRoutingResult,
   type PullRequestRoutingIdentityInput,
@@ -224,11 +225,18 @@ export class PullRequestService extends Context.Service<
     /** Whether the host's plain merge also lands every open stack layer below; false when unknown. */
     readonly mergeLandsStack: (input: PullRequestRef) => Effect.Effect<boolean>;
     /**
-     * Joins the PR to a native stack with the open PRs its base branch chain names. Null when
-     * nothing below it can be stacked on, or the host has no such step.
+     * Joins the PR to a native stack with the open PRs its base branch chain names, for the merge
+     * described by `input`. Refuses what `runAction` would refuse before it writes to the host.
+     * Null when nothing below it can be stacked on, a layer is not in `allowed`, or the host has no
+     * such step.
      */
     readonly linkStack: (
-      input: PullRequestRef,
+      input: PullRequestRef & {
+        readonly action: "merge" | "enable-auto-merge";
+        readonly expectedHeadSha: string;
+        readonly mergeMethod?: PullRequestMergeMethod | undefined;
+        readonly allowed: ReadonlyArray<number>;
+      },
     ) => Effect.Effect<PullRequestStack | null, PullRequestError>;
     readonly stack: (
       input: PullRequestRef,
@@ -2373,69 +2381,70 @@ export const make = Effect.gen(function* () {
     readonly repository: string;
     readonly summary: PullRequestSummary | undefined;
   };
+  /** What the host cannot do at all, before any read or write. */
+  const unsupportedAction = (
+    project: SupportedProject,
+    input: PullRequestActionInput,
+    stacked = input.stackNumber !== undefined,
+  ): PullRequestOperationError | null => {
+    if (input.action === "delete-branch" && project.api.capabilities.deleteBranch !== true) {
+      return new PullRequestOperationError({
+        operation: "runAction",
+        detail: "This host cannot delete a change request's source branch.",
+      });
+    }
+    const stackAutoMerge =
+      input.action === "enable-auto-merge" || input.action === "disable-auto-merge";
+    if (
+      stacked &&
+      (project.api.capabilities.stackActions !== true ||
+        !(
+          ["merge", "update-branch"].includes(input.action) ||
+          (stackAutoMerge && project.api.capabilities.stackAutoMerge === true)
+        ) ||
+        (input.expectedStackHeads === undefined && input.action !== "disable-auto-merge") ||
+        (input.action === "update-branch" && input.updateMethod !== "rebase"))
+    ) {
+      return new PullRequestOperationError({
+        operation: "runAction",
+        detail: "This stack action is not supported or has no expected head revision.",
+      });
+    }
+    if (!project.api.capabilities.actions.includes(input.action)) {
+      return new PullRequestOperationError({
+        operation: "runAction",
+        detail: `This host cannot ${input.action} a change request.`,
+      });
+    }
+    // Refuse unsupported strategies; providers silently map unrecognized methods to their default.
+    if (
+      input.mergeMethod !== undefined &&
+      !project.api.capabilities.mergeMethods.includes(input.mergeMethod)
+    ) {
+      return new PullRequestOperationError({
+        operation: "runAction",
+        detail: `This host cannot merge with the ${input.mergeMethod} strategy.`,
+      });
+    }
+    if (
+      input.updateMethod !== undefined &&
+      !(project.api.capabilities.updateMethods ?? []).includes(input.updateMethod)
+    ) {
+      return new PullRequestOperationError({
+        operation: "runAction",
+        detail: `This host cannot update a branch by ${input.updateMethod}.`,
+      });
+    }
+    return null;
+  };
+
   const runAction = (
     input: PullRequestActionInput,
   ): Effect.Effect<ActionOutcome, PullRequestError> =>
     requireProject(input).pipe(
       Effect.flatMap((project): Effect.Effect<ActionOutcome, PullRequestError> => {
-        if (input.action === "delete-branch" && project.api.capabilities.deleteBranch !== true) {
-          return Effect.fail(
-            new PullRequestOperationError({
-              operation: "runAction",
-              detail: "This host cannot delete a change request's source branch.",
-            }),
-          );
-        }
-        const stackAutoMerge =
-          input.action === "enable-auto-merge" || input.action === "disable-auto-merge";
-        if (
-          input.stackNumber !== undefined &&
-          (project.api.capabilities.stackActions !== true ||
-            !(
-              ["merge", "update-branch"].includes(input.action) ||
-              (stackAutoMerge && project.api.capabilities.stackAutoMerge === true)
-            ) ||
-            (input.expectedStackHeads === undefined && input.action !== "disable-auto-merge") ||
-            (input.action === "update-branch" && input.updateMethod !== "rebase"))
-        ) {
-          return Effect.fail(
-            new PullRequestOperationError({
-              operation: "runAction",
-              detail: "This stack action is not supported or has no expected head revision.",
-            }),
-          );
-        }
-        if (!project.api.capabilities.actions.includes(input.action)) {
-          return Effect.fail(
-            new PullRequestOperationError({
-              operation: "runAction",
-              detail: `This host cannot ${input.action} a change request.`,
-            }),
-          );
-        }
-        // Refuse unsupported strategies; providers silently map unrecognized methods to their default.
-        if (
-          input.mergeMethod !== undefined &&
-          !project.api.capabilities.mergeMethods.includes(input.mergeMethod)
-        ) {
-          return Effect.fail(
-            new PullRequestOperationError({
-              operation: "runAction",
-              detail: `This host cannot merge with the ${input.mergeMethod} strategy.`,
-            }),
-          );
-        }
-        if (
-          input.updateMethod !== undefined &&
-          !(project.api.capabilities.updateMethods ?? []).includes(input.updateMethod)
-        ) {
-          return Effect.fail(
-            new PullRequestOperationError({
-              operation: "runAction",
-              detail: `This host cannot update a branch by ${input.updateMethod}.`,
-            }),
-          );
-        }
+        const unsupported = unsupportedAction(project, input);
+        if (unsupported !== null) return Effect.fail(unsupported);
         const operation = viewerPermissionsOf(
           project,
           input,
@@ -4359,16 +4368,29 @@ export const make = Effect.gen(function* () {
     const project = yield* requireProject(input);
     const link = project.api.linkChangeRequestStack;
     if (link === undefined) return null;
+    const { allowed, ...action } = input;
+    const unsupported = unsupportedAction(project, { ...action, expectedStackHeads: [] }, true);
+    if (unsupported !== null) return yield* unsupported;
+    const viewer = yield* viewerPermissionsOf(project, input, "runAction");
+    if (!viewer.actions.includes(input.action))
+      return yield* new PullRequestOperationError({
+        operation: "runAction",
+        detail: ACTION_ACCESS_REFUSALS[input.action],
+      });
+    const expectedHeadSha = yield* pinnedHead(project, input, "runAction", viewer.headSha);
     const stack = yield* link({
       cwd: project.project.workspaceRoot,
       repository: project.repository,
       host: project.host,
       number: input.number,
+      expectedHeadSha: expectedHeadSha ?? input.expectedHeadSha,
+      allowed,
+      ...(input.mergeMethod === undefined ? {} : { mergeMethod: input.mergeMethod }),
     }).pipe(Effect.mapError(toPullRequestError("linkStack")), Effect.map(toStack));
     if (stack === null) return null;
     // Every layer's held stack read is now stale, not just this one's.
     for (const { number } of stack.layers) {
-      const ref = { ...input, number };
+      const ref = { ...action, number };
       yield* readCache.invalidate(refScope(ref));
       bumpRefEpoch(ref);
     }

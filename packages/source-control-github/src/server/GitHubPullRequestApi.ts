@@ -746,9 +746,13 @@ export class GitHubPullRequestApi extends Context.Service<
 
     /** Null when it cannot be stacked: nothing open sits below it, or the host has no stacks. */
     readonly linkPullRequestStack: (input: {
+      readonly cwd: string;
       readonly repository: string;
       readonly host: string;
       readonly number: number;
+      readonly expectedHeadSha: string;
+      readonly allowed: ReadonlyArray<number>;
+      readonly mergeMethod?: PullRequestMergeMethod | undefined;
     }) => Effect.Effect<GitHubPullRequestStack | null, GitHubPullRequestApiError>;
 
     readonly getPullRequestConversation: (
@@ -2712,7 +2716,18 @@ export const make = Effect.gen(function* () {
     }),
 
     linkPullRequestStack: Effect.fn("GitHubPullRequestApi.linkPullRequestStack")((input) =>
-      linkGitHubPullRequestStack(input).pipe(Effect.provideService(GitHubRest.GitHubRest, api)),
+      linkGitHubPullRequestStack({
+        ...input,
+        checkMergeMethod: (branch) =>
+          readBranchMergeCapabilities(
+            { ...input, operation: "linkPullRequestStack", allowReserve: true },
+            branch,
+          ).pipe(
+            Effect.flatMap((capabilities) =>
+              resolveGitHubMergeMethod(branch, capabilities, input.mergeMethod),
+            ),
+          ),
+      }).pipe(Effect.provideService(GitHubRest.GitHubRest, api)),
     ),
 
     getPullRequestConversation: Effect.fn("GitHubPullRequestApi.getPullRequestConversation")(
