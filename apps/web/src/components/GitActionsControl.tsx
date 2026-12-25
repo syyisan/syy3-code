@@ -43,6 +43,7 @@ import {
   type CommitDialogDraft,
   CommitDialogDraftsContext,
   createCommitDialogDrafts,
+  type FailedCommit,
 } from "./commitDialogDrafts";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { useNowSecond } from "../hooks/useNowSecond";
@@ -1017,10 +1018,18 @@ function commitDraftBranchChange(
 }
 
 // Outlives the control and its drafts' owner, which unmount when you open a thread in another folder.
-const failedCommits = new Map<
-  string,
-  Pick<CommitDialogDraft, "message" | "excludedFiles" | "branch" | "featureCommit">
->();
+const failedCommits = new Map<string, FailedCommit>();
+
+/** Whether a draft still holds, unedited, a failed commit that has since been made or dropped. */
+function holdsSettledCommit(draft: CommitDialogDraft, saved: FailedCommit | undefined) {
+  const { failedCommit } = draft;
+  return (
+    failedCommit !== null &&
+    failedCommit !== saved &&
+    draft.message === failedCommit.message &&
+    (draft.excludedFiles === failedCommit.excludedFiles || draft.excludedFiles.size === 0)
+  );
+}
 
 // Local state belongs to one checkout; a new key drops it when the target changes.
 export const GitActionsControl = memo(function GitActionsControl(props: GitActionsControlProps) {
@@ -1423,8 +1432,9 @@ function CheckoutGitActionsControl({
     const commitMessage = dialogCommitMessage.trim();
 
     failedCommits.delete(failedCommitKey);
-    updateDraft(() => ({ open: false, message: "", editingFiles: false }));
+    updateDraft(() => ({ open: false, message: "", editingFiles: false, failedCommit: null }));
 
+    let failedCommit: FailedCommit | null = null;
     const committed = await runGitActionWithToast({
       action: "commit",
       ...(commitMessage ? { commitMessage } : {}),
@@ -1432,17 +1442,18 @@ function CheckoutGitActionsControl({
       featureBranch,
       skipDefaultBranchPrompt: featureBranch,
       onFailed: (createdBranch) => {
-        failedCommits.set(failedCommitKey, {
+        failedCommit = {
           message: commitMessage,
           excludedFiles,
           branch,
           featureCommit: createdBranch === undefined ? null : { createdBranch },
-        });
+        };
+        failedCommits.set(failedCommitKey, failedCommit);
       },
     });
-    if (!committed && commitMessage) {
+    if (!committed) {
       // Keep a typed message for the retry unless the user already started a new one.
-      updateDraft((current) => ({ message: current.message || commitMessage }));
+      updateDraft((current) => ({ message: current.message || commitMessage, failedCommit }));
     }
   };
 
@@ -1517,13 +1528,18 @@ function CheckoutGitActionsControl({
       return;
     }
     const saved = failedCommits.get(failedCommitKey);
-    updateDraft((current) => ({
-      ...(saved && !current.message && current.excludedFiles.size === 0
-        ? { ...saved, ...commitDraftBranchChange(saved, statusBranch) }
-        : {}),
-      open: true,
-      editingFiles: false,
-    }));
+    updateDraft((current) => {
+      const settled = holdsSettledCommit(current, saved);
+      const empty = settled || (!current.message && current.excludedFiles.size === 0);
+      return {
+        ...(settled ? { message: "", excludedFiles: new Set(), failedCommit: null } : {}),
+        ...(saved && empty
+          ? { ...saved, ...commitDraftBranchChange(saved, statusBranch), failedCommit: saved }
+          : {}),
+        open: true,
+        editingFiles: false,
+      };
+    });
   };
 
   const openChangedFileInEditor = (filePath: string) => {

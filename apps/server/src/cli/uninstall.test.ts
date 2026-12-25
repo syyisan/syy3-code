@@ -383,9 +383,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("t3 uninstall com
       }),
   );
 
-  for (const { scope, flags } of [
-    { scope: "the program", flags: [] },
-    { scope: "everything", flags: ["--all"] },
+  for (const { scope, flags, pruned } of [
+    { scope: "the program", flags: [], pruned: false },
+    { scope: "everything", flags: ["--all"], pruned: false },
+    { scope: "the program, its version already gone,", flags: [], pruned: true },
   ]) {
     it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       `removes ${scope} with aliases of its launcher, and nothing of a T3 Code install beside it`,
@@ -418,6 +419,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("t3 uninstall com
             path.join(homeDir, ".t3/runtime/versions/1.0.0/t3"),
             "other runtime",
           );
+          if (pruned) {
+            yield* fs.remove(installed);
+            yield* fs.remove(otherRuntime);
+          }
           const otherData = yield* write(path.join(homeDir, ".t3/userdata/statev2.sqlite"), "data");
           const otherLauncher = yield* link(otherRuntime, path.join(homeDir, "other-bin/t3"));
           // A name of ours for their launcher is not ours to delete, even when our record lists it.
@@ -477,7 +482,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("t3 uninstall com
           }
           assert.equal(yield* fs.readLink(otherLauncher), otherRuntime);
           assert.equal(yield* fs.readLink(otherAlias), otherLauncher);
-          assert.equal(yield* fs.readFileString(otherRuntime), "other runtime");
+          if (!pruned) assert.equal(yield* fs.readFileString(otherRuntime), "other runtime");
           assert.equal(yield* fs.readFileString(otherData), "data");
         }),
     );

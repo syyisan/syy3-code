@@ -1607,14 +1607,20 @@ function mergeSymlinkMatches(
  * matching is subsequence-based, so dropping them still matches "[id]" and "a{b}" paths.
  * "{" is dropped only when the query finds nothing as a glob, so "*.{ts,tsx}" keeps working.
  */
-const searchWithPlainBrackets = Effect.fnUntraced(function* <E>(
+const searchWithPlainGlobs = Effect.fnUntraced(function* <E>(
   rawQuery: string,
   search: (query: string) => Effect.Effect<ProjectSearchEntriesResult, E>,
 ) {
   const query = lowercasePlainWords(rawQuery.replaceAll("[", ""));
   const result = yield* search(query);
-  if (result.entries.length > 0 || !query.includes("{")) return result;
-  return yield* search(lowercasePlainWords(query.replaceAll("{", "")));
+  if (result.entries.length > 0) return result;
+  if (query.includes("{")) return yield* search(lowercasePlainWords(query.replaceAll("{", "")));
+  if (!query.includes("?")) return result;
+  // fff reads a word with "?" as a glob for the whole path. A "?" also ends a question
+  // ("@src/main.ts?"), so only paths that hold one count.
+  const { entries, truncated } = yield* search(lowercasePlainWords(query.replaceAll("?", "")));
+  const named = entries.filter((entry) => entry.path.includes("?"));
+  return { entries: named, truncated: truncated && named.length > 0 };
 });
 
 /** `relativePath` as an ignore pattern matching only itself. */
@@ -1859,7 +1865,7 @@ const makeForFilesystemRoot = Effect.fn("WorkspaceSearchIndex.makeForFilesystemR
         ? entry.kind === "file" && isProjectFaviconPath(entry.path)
         : kind === undefined || entry.kind === kind,
     );
-    const result = yield* searchWithPlainBrackets(
+    const result = yield* searchWithPlainGlobs(
       hostIsWindows ? rawQuery.replaceAll("\\", "/") : rawQuery,
       (query) => Effect.sync(() => rankEntries(candidates, query, limit)),
     );
@@ -3082,7 +3088,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     "WorkspaceSearchIndex.search",
   )(function* (rawQuery, limit, kind, imageOnly) {
     const incompleteBeforeQuery = yield* hasIncompleteInitialScan();
-    const mapped = yield* searchWithPlainBrackets(rawQuery, (query) =>
+    const mapped = yield* searchWithPlainGlobs(rawQuery, (query) =>
       searchNames(query, limit, kind, imageOnly),
     );
     return { ...mapped, truncated: incompleteBeforeQuery || mapped.truncated };

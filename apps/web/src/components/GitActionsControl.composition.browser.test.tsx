@@ -333,6 +333,64 @@ it.each([
   },
 );
 
+it.each([
+  { settledBy: "commit", edited: false },
+  { settledBy: "cancel", edited: false },
+  { settledBy: "commit", edited: true },
+])(
+  "a failed commit settled by $settledBy in another thread leaves this one's draft (edited: $edited)",
+  async ({ settledBy, edited }) => {
+    commit.status = twoFileStatus;
+    commit.run.mockReset();
+    commit.run.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Rejected by hook"))),
+    );
+    commit.run.mockResolvedValueOnce(
+      AsyncResult.success({
+        action: "commit",
+        branch: { status: "skipped_not_requested" },
+        commit: { status: "created" },
+        push: { status: "skipped_not_requested" },
+        pr: { status: "skipped_not_requested" },
+        toast: { title: "Committed", cta: { kind: "none" } },
+      }),
+    );
+    const message = page.getByPlaceholder("Leave empty to auto-generate");
+    const later = page.getByRole("checkbox", { name: "Include later.txt" });
+    const commitButton = page.getByRole("button", { name: "Commit", exact: true });
+    using toast = vi.spyOn(toastManager, "add");
+    const thread = rowWithDrafts();
+    {
+      await using screen = await render(thread("first"));
+      await openCommitFiles();
+      await later.click();
+      await message.fill("Explain the change");
+      await commitButton.click();
+      await vi.waitFor(() => expect(toast).toHaveBeenCalled());
+      await openCommitFiles();
+      await expect.element(message).toHaveValue("Explain the change");
+      await expect.element(later).not.toBeChecked();
+      if (edited) await message.fill("Explain it better");
+      await screen.rerender(thread(null));
+    }
+    {
+      await using _other = await render(rowWithDrafts()("first"));
+      await openCommitFiles();
+      await expect.element(message).toHaveValue("Explain the change");
+      if (settledBy === "commit") await commitButton.click();
+      else await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect.element(message).not.toBeInTheDocument();
+      expect(commit.run).toHaveBeenCalledTimes(settledBy === "commit" ? 2 : 1);
+    }
+
+    await using _returned = await render(thread("second"));
+    await openCommitFiles();
+    await expect.element(message).toHaveValue(edited ? "Explain it better" : "");
+    if (edited) await expect.element(later).not.toBeChecked();
+    else await expect.element(later).toBeChecked();
+  },
+);
+
 it("drops exclusions when the branch changed while the row was gone", async () => {
   commit.status = twoFileStatus;
   const ui = rowWithDrafts();
