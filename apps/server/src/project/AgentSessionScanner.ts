@@ -1678,7 +1678,7 @@ export const make = Effect.gen(function* () {
               reader.write(decoder.decode());
               const value = reader.finish();
               if (source === "pi" && Option.isNone(cwd)) {
-                cwd = Option.fromNullOr(extractCwd(value, source));
+                cwd = Option.fromNullOr(extractCwd(value, source) || null);
               }
               const decoded = decodeTranscriptValue(value);
               if (Option.isNone(decoded) && source === "pi") {
