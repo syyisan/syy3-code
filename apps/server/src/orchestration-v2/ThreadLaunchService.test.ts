@@ -5,7 +5,6 @@ import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
@@ -328,9 +327,6 @@ function makeHarness(options: HarnessOptions = {}) {
         ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer), Layer.provide(layerDatabase)),
         NodeServices.layer,
         IdAllocator.layer,
-        ServerConfig.layerTest(process.cwd(), { prefix: "t3-launch-" }).pipe(
-          Layer.provide(NodeServices.layer),
-        ),
         options.getLaunchSettings === undefined
           ? Layer.empty
           : Layer.mock(ServerSettings.ServerSettingsService)({
@@ -1613,85 +1609,6 @@ it.effect("runs a Scratch scheduled task saved with a worktree in its own folder
     assert.equal(harness.createWorktree.mock.calls.length, 0);
   }).pipe(Effect.provide(harness.layer));
 });
-
-it.effect.each([
-  {
-    name: "an existing worktree",
-    workspace: { type: "existing_worktree", worktreePath: "/wt/task" },
-    expected: "task-branch",
-  },
-  {
-    name: "a worktree whose branch lookup fails",
-    workspace: { type: "existing_worktree", worktreePath: "/wt/broken" },
-    expected: null,
-  },
-] as const)("a launch in $name that names no branch records branch $expected", (testCase) => {
-  const harness = makeHarness({
-    git: {
-      currentBranch: (cwd) =>
-        testCase.expected === null
-          ? Effect.fail(
-              new GitCommandError({
-                operation: "GitWorkflowService.currentBranch",
-                command: "git symbolic-ref",
-                cwd,
-                detail: "Failed to read the checked-out branch.",
-              }),
-            )
-          : Effect.succeed(cwd === "/wt/task" ? "task-branch" : null),
-    },
-  });
-  return Effect.gen(function* () {
-    const launches = yield* ThreadLaunch.ThreadLaunchService;
-    const launched = yield* launches.launch(
-      launchInput({
-        command: "command:launch:checkout-branch",
-        thread: "thread:launch:checkout-branch",
-        message: "Adopt the task",
-        workspace: testCase.workspace,
-      }),
-    );
-    const projection = yield* preparationSettled(launched.threadId);
-    assert.equal(projection.runs[0]?.status, "starting");
-    assert.equal(projection.thread.branch, testCase.expected);
-  }).pipe(Effect.provide(harness.layer));
-});
-
-it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-  "a launch reads no branch in a worktree whose Git entry leads onto another share",
-  () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const worktrees = yield* fs.makeTempDirectoryScoped({ prefix: "t3-launch-share-" });
-      const worktreePath = path.join(worktrees, "task");
-      yield* fs.makeDirectory(worktreePath);
-      yield* fs.symlink(String.raw`\??\UNC\server\share\repo`, path.join(worktreePath, ".git"));
-      const currentBranch = vi.fn(() => Effect.succeed("task-branch"));
-      const harness = makeHarness({
-        git: { currentBranch },
-        serverSettings: { worktreesDirectory: worktrees },
-      });
-      yield* Effect.gen(function* () {
-        const launches = yield* ThreadLaunch.ThreadLaunchService;
-        const launched = yield* launches.launch(
-          launchInput({
-            command: "command:launch:foreign-share",
-            thread: "thread:launch:foreign-share",
-            message: "Adopt the task",
-            workspace: { type: "existing_worktree", worktreePath },
-          }),
-        );
-        const projection = yield* preparationSettled(launched.threadId);
-        assert.equal(projection.thread.branch, null);
-        assert.equal(currentBranch.mock.calls.length, 0);
-      }).pipe(Effect.provide(harness.layer));
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(NodeServices.layer),
-      Effect.provideService(HostProcess.Platform, "win32"),
-    ),
-);
 
 it.effect.each(["stable", "upstream/release"])(
   "launches from %s with the fetched commit and remote PR base",
