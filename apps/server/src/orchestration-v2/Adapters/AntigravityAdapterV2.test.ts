@@ -322,6 +322,7 @@ describe("AntigravityAdapterV2 compaction", () => {
         yield* Deferred.await(startupMilestone);
         yield* Deferred.succeed(consumeStartupCommands, undefined);
         const session = yield* Fiber.join(opening);
+        assert.isTrue(session.runsQuotedSlashCommands);
         assert.deepEqual(yield* Ref.get(workspaceCommands), {
           names: compact ? ["compact"] : ["plan", "logout"],
           cwd: process.cwd(),

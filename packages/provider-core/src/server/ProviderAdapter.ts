@@ -928,6 +928,11 @@ export interface ProviderAdapterV2SessionRuntime {
     readonly runId: RunId;
     readonly retryRunId: RunId;
   }) => Effect.Effect<void>;
+  /**
+   * The agent runs a known `/command` anywhere in the prompt, so quoted history has to break it up.
+   * Leave it unset otherwise: the same change would corrupt a path such as `/tmp`.
+   */
+  readonly runsQuotedSlashCommands?: true;
   /** False means the native protocol explicitly does not support history injection. */
   readonly injectHistory?: (
     input: ProviderAdapterV2HistoricalContext & {

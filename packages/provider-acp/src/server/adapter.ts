@@ -493,6 +493,7 @@ export interface AcpAdapterV2Flavor {
     readonly promptCapabilities: EffectAcpSchema.AgentCapabilities["promptCapabilities"];
   }) => Effect.Effect<ReadonlyArray<EffectAcpSchema.ContentBlock>, EffectAcpErrors.AcpError>;
   readonly promptFailure?: (cause: unknown) => OrchestrationV2ProviderFailure | undefined;
+  readonly runsQuotedSlashCommands?: true;
   /** The flavor's runtime refuses a version the policy rates broken when it starts. */
   readonly checksVersionAtHandshake?: boolean;
   /** The agent drops the MCP servers `session/new` hands it. */
@@ -14589,6 +14590,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               ),
           ),
           startTurn,
+          ...(flavor.runsQuotedSlashCommands === undefined
+            ? {}
+            : { runsQuotedSlashCommands: flavor.runsQuotedSlashCommands }),
           ...(compactsContext
             ? {
                 compactThread: Effect.fn("AcpAdapterV2.compactThread")(function* (
