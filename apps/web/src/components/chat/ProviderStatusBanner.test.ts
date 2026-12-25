@@ -110,6 +110,36 @@ describe("compatibility banners", () => {
   });
 });
 
+it("leaves a CLI that an update is still replacing to the update's own status", () => {
+  const { compatibilityAdvisory: _advisory, ...healthy } = provider;
+  const missing: ServerProvider = {
+    ...healthy,
+    installed: false,
+    version: null,
+    status: "error",
+    auth: { status: "unknown" },
+    message: "Could not start Codex CLI.",
+  };
+  const updateState = {
+    status: "running",
+    startedAt: provider.checkedAt,
+    finishedAt: null,
+    message: "An update is already running.",
+    output: null,
+  } as const;
+  expect(shouldShowProviderStatusBanner(missing, false)).toBe(true);
+  const updating = { ...missing, updateState };
+  expect(shouldShowProviderStatusBanner(updating, false)).toBe(false);
+  expect(getProviderStatusMessage(updating)).toBe("An update is already running.");
+  // Signing in is still up to the user while an update runs.
+  expect(
+    shouldShowProviderStatusBanner(
+      { ...updating, installed: true, auth: { status: "unauthenticated" } },
+      false,
+    ),
+  ).toBe(true);
+});
+
 describe("banner dismissal", () => {
   const { compatibilityAdvisory: _advisory, ...healthy } = provider;
   const failing: ServerProvider = {

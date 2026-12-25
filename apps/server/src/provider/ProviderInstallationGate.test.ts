@@ -19,6 +19,7 @@ const INSTANCE_ID = ProviderInstanceId.make("codex");
 const MISSING_CLI_ID = ProviderInstanceId.make("codexMissing");
 const OTHER_BUN_ID = ProviderInstanceId.make("codexOtherBun");
 const UNRELATED_ID = ProviderInstanceId.make("claudeAgent");
+const INTERRUPTED_ID = ProviderInstanceId.make("codexInterrupted");
 const NO_UPDATER_ID = ProviderInstanceId.make("codexNoUpdater");
 const PI = ProviderDriverKind.make("pi");
 const PI_PACKAGE = "@earendil-works/pi-coding-agent";
@@ -161,6 +162,7 @@ it.effect.each(["execute", "scan"] as const)(
       const installation = ProviderInstallationGate.installingIdentity(
         bunInstall("/opt/a/.bun/bin/pi"),
       );
+      const { commandPath: _, ...movedAside } = bunInstall("/opt/a/.bun/bin/pi");
       const launched = new Map([
         [
           INSTANCE_ID,
@@ -176,6 +178,14 @@ it.effect.each(["execute", "scan"] as const)(
         [
           OTHER_BUN_ID,
           ProviderInstallationGate.launchedInstallation(bunInstall("/opt/b/.bun/bin/pi")),
+        ],
+        // On Windows, what npm moved aside still names the folder, but not the CLI's file.
+        [
+          INTERRUPTED_ID,
+          ProviderInstallationGate.launchedInstallation({
+            ...movedAside,
+            interruptedInstall: true,
+          }),
         ],
         // This server's PATH lacks bun, so it cannot update the same command itself.
         [
@@ -213,7 +223,15 @@ it.effect.each(["execute", "scan"] as const)(
           instanceId,
           Effect.sync(() => log.push(instanceId)),
         ).pipe(Effect.forkScoped({ startImmediately: true }));
-      const waiting = yield* Effect.forEach([INSTANCE_ID, MISSING_CLI_ID, NO_UPDATER_ID], launch);
+      const held = [INSTANCE_ID, MISSING_CLI_ID, INTERRUPTED_ID, NO_UPDATER_ID];
+      for (const instanceId of held) {
+        assert.isTrue(yield* thisServer.isInstallingElsewhere(instanceId));
+      }
+      assert.isFalse(yield* thisServer.isInstallingElsewhere(OTHER_BUN_ID));
+      // The server that runs the update already shows its progress.
+      yield* otherServer.setInstallationResolver(() => Effect.succeed(installation));
+      assert.isFalse(yield* otherServer.isInstallingElsewhere(INSTANCE_ID));
+      const waiting = yield* Effect.forEach(held, launch);
       const unaffected = yield* Effect.forEach([OTHER_BUN_ID, UNRELATED_ID], launch);
       yield* Fiber.joinAll(unaffected);
       yield* TestClock.adjust("1 second");
@@ -224,7 +242,8 @@ it.effect.each(["execute", "scan"] as const)(
       yield* TestClock.adjust("1 second");
       yield* Fiber.joinAll(waiting);
       assert.strictEqual(log[2], "install finished");
-      assert.sameMembers(log.slice(3), [INSTANCE_ID, MISSING_CLI_ID, NO_UPDATER_ID]);
+      assert.sameMembers(log.slice(3), held);
+      assert.isFalse(yield* thisServer.isInstallingElsewhere(INSTANCE_ID));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 

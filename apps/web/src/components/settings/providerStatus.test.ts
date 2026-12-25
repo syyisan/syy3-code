@@ -35,6 +35,31 @@ describe("getProviderSummary", () => {
     });
   });
 
+  it("says a missing CLI is being updated while an update still replaces it", () => {
+    const missing: ServerProvider = {
+      ...provider,
+      installed: false,
+      version: null,
+      status: "error",
+      auth: { status: "unknown" },
+      message: "Could not start Codex CLI.",
+    };
+    const updateState = {
+      status: "running",
+      startedAt: provider.checkedAt,
+      finishedAt: null,
+      message: "An update is already running.",
+      output: null,
+    } as const;
+    expect(getProviderSummary({ ...missing, updateState })).toEqual({
+      headline: "Updating",
+      detail: "An update is already running.",
+    });
+    expect(
+      getProviderSummary({ ...missing, updateState: { ...updateState, status: "failed" } }),
+    ).toEqual({ headline: "Not found", detail: "Could not start Codex CLI." });
+  });
+
   it("keeps authentication failures actionable when their provider status is error", () => {
     expect(
       getProviderSummary({

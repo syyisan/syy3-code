@@ -7,7 +7,10 @@ import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 import { APP_BASE_NAME } from "~/branding";
-import { isProviderReinstallCandidate } from "../ProviderUpdateLaunchNotification.logic";
+import {
+  isProviderDownForUpdate,
+  isProviderReinstallCandidate,
+} from "../ProviderUpdateLaunchNotification.logic";
 import { welcomeAgentState } from "../../onboarding/welcomePage.logic";
 
 export const PROVIDER_STATUS_STYLES = {
@@ -87,6 +90,12 @@ export function getProviderSummary(
     return {
       headline: resolve(msg("Checking provider status")),
       detail: provider.message ?? null,
+    };
+  }
+  if (isProviderDownForUpdate(provider)) {
+    return {
+      headline: resolve(msg("Updating")),
+      detail: provider.updateState?.message ?? null,
     };
   }
   if (!provider.installed) {

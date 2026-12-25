@@ -3196,6 +3196,18 @@ it.effect("fails a manual update and drops an auto-update when provider work sta
         return yield* Fiber.join(fiber);
       });
 
+    // The state of an installer another server left running is not put back once it has ended.
+    yield* registry.setProviderMaintenanceActionState({
+      instanceIds: [CODEX_INSTANCE_ID],
+      action: "update",
+      state: {
+        status: "running",
+        startedAt: "2026-04-10T00:00:00.000Z",
+        finishedAt: null,
+        message: "An update is already running.",
+        output: null,
+      },
+    });
     assert.isUndefined((yield* runBusy(true)).providers[0]?.updateState);
     const manual = (yield* runBusy(false)).providers[0]?.updateState;
     assert.strictEqual(manual?.status, "failed");

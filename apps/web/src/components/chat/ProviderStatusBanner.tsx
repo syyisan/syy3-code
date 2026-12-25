@@ -17,6 +17,7 @@ import { m, type MessageResolver } from "../../i18n/messages";
 import { welcomeGuidesInstance } from "../../onboarding/welcomePage.logic";
 import { usesChatGptAccount } from "../../onboarding/welcomeSetup.logic";
 import { formatProviderDriverKindLabel } from "../../providerModels";
+import { isProviderDownForUpdate } from "../ProviderUpdateLaunchNotification.logic";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useEnvironmentLabel } from "../../state/environments";
@@ -36,6 +37,8 @@ function getIncompatibleVersion(status: ServerProvider) {
 
 export function getProviderStatusBannerKey(status: ServerProvider | null): string | null {
   if (!status || status.status === "disabled") return null;
+  // The sidebar already shows the update, and the CLI is back when it ends.
+  if (isProviderDownForUpdate(status)) return null;
   const incompatible = getIncompatibleVersion(status);
   if (incompatible) {
     return [
@@ -132,6 +135,9 @@ export function getProviderStatusMessage(
     status.compatibilityAdvisory.message
   ) {
     return status.compatibilityAdvisory.message;
+  }
+  if (isProviderDownForUpdate(status) && status.updateState?.message) {
+    return status.updateState.message;
   }
   if (status.message) return status.message;
   const providerName = status.displayName?.trim() || formatProviderDriverKindLabel(status.driver);

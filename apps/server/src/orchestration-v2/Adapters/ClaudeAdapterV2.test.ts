@@ -1907,6 +1907,7 @@ describe("ClaudeAdapterV2 provider installation gate", () => {
             ),
           scan: () => Effect.die("unused"),
           update: () => Effect.die("unused"),
+          isInstallingElsewhere: () => Effect.succeed(false),
           setInstallationResolver: () => Effect.void,
         }),
         queryRunner: {

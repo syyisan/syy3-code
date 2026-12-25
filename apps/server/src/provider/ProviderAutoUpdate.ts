@@ -76,7 +76,7 @@ export const sweep = Effect.fn("ProviderAutoUpdate.sweep")(function* (
     }
     if (now < release.installAt || release.attempts >= 2) continue;
     if (!(yield* isEligible)) return;
-    const finishedAt = next.updateState?.finishedAt;
+    const finishedAt = next.updateState?.finishedAt ?? null;
     let counted = false;
     const countAttempt = Effect.suspend(() => {
       counted = true;
@@ -103,7 +103,7 @@ export const sweep = Effect.fn("ProviderAutoUpdate.sweep")(function* (
       .pipe(Effect.ignore);
     // A dropped update puts back the state it replaced, so only a finished attempt counts.
     const after = (yield* registry.getProviders).find((p) => p.instanceId === instanceId);
-    if (after?.updateState?.finishedAt === finishedAt) {
+    if ((after?.updateState?.finishedAt ?? null) === finishedAt) {
       skippedInstallations.add(installation);
     } else if (!counted) {
       yield* countAttempt;

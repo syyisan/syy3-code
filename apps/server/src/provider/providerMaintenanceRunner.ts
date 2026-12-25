@@ -624,10 +624,14 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
         { enabledOnly: true },
       );
     const stateRecipientsRef = yield* Ref.make(yield* siblingsOnInstallation(targetKey));
+    const shownUpdateState = (yield* providerRegistry.getProviders).find(
+      (candidate) => candidate.instanceId === instanceId,
+    )?.updateState;
+    // An active state belongs to an installer that has ended by the time this update gets its lock.
     const previousUpdateState =
-      (yield* providerRegistry.getProviders).find(
-        (candidate) => candidate.instanceId === instanceId,
-      )?.updateState ?? null;
+      shownUpdateState?.status === "queued" || shownUpdateState?.status === "running"
+        ? null
+        : (shownUpdateState ?? null);
 
     const startedAtRef = yield* Ref.make<string | null>(null);
     const settled = yield* Ref.make(false);
