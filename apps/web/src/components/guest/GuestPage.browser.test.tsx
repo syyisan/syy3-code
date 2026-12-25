@@ -340,7 +340,7 @@ describe("GuestPage", () => {
     // The text keeps a name it cannot link.
     await expect.element(screen.getByText("Night watch finished").first()).toBeVisible();
     expect(screen.getByRole("button", { name: "Release lead", exact: true }).query()).toBeNull();
-    for (const title of ["Answerer", "Stopper"]) {
+    for (const title of ["answered by", "Answerer", "Stopper"]) {
       expect(screen.container.textContent).not.toContain(title);
     }
   });
