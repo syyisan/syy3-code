@@ -21,6 +21,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -37,6 +38,7 @@ import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.test
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { linkedSnapshotHash } from "./linkedSnapshotHash.ts";
 import * as LinkThreadHttp from "./linkThreadHttp.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
@@ -175,6 +177,42 @@ it.effect("tells the client when the linked environment closes the stream", () =
       expect(yield* Fiber.join(ended)).toMatchObject({ reason: "unreachable", label: "Box" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("sends no snapshot to a link that already holds the same one", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveBox;
+      const a = yield* makeLaptop;
+      yield* linkTo(a.links, b);
+      const authorization = `Bearer ${(yield* a.links.resolve(box.environmentId)).token}`;
+      const http = yield* HttpClient.HttpClient;
+      // Reads the owner's own answer: the relay also compares hashes, which would hide a full resend.
+      const firstItem = Effect.fnUntraced(function* (ifSnapshotMatches?: string) {
+        const params = new URLSearchParams({
+          thread: boxThread,
+          ...(ifSnapshotMatches === undefined ? {} : { ifSnapshotMatches }),
+        });
+        const response = yield* http.execute(
+          HttpClientRequest.get(`${b.url}${PEER_LINK_THREAD_STREAM_ROUTE}?${params}`).pipe(
+            HttpClientRequest.setHeaders({ authorization }),
+          ),
+        );
+        const line = yield* response.stream.pipe(
+          Stream.decodeText,
+          Stream.splitLines,
+          Stream.filter((text) => text.startsWith("data: ")),
+          Stream.runHead,
+        );
+        return Option.getOrThrow(line).slice("data: ".length);
+      });
+
+      const snapshot = yield* firstItem();
+      expect(snapshot).toContain('"kind":"snapshot"');
+      expect(yield* firstItem(linkedSnapshotHash(snapshot))).toBe('{"kind":"synchronized"}');
+      expect(yield* firstItem(linkedSnapshotHash("another snapshot"))).toBe(snapshot);
+    }),
+  ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, FetchHttpClient.layer))),
 );
 
 it.effect("serves a thread only to a link's own session", () =>
