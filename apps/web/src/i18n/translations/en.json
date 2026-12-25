@@ -14255,5 +14255,6 @@
   "7f145af869b75fc3": "Removed {count, plural, one {{count} thread} other {{count} threads}} from {count, plural, one {its group} other {their groups}}",
   "b4db2e80cb31a12c": "Undid ungroup of {count, plural, one {{count} thread} other {{count} threads}}",
   "79c933ab2af428a8": "{count, plural, =1 {Ungrouped,} other {Ungrouped {count},}}",
-  "01cc0939f22dd416": "Failed to undo ungroup"
+  "01cc0939f22dd416": "Failed to undo ungroup",
+  "b0db8192a3cf587f": "The group no longer exists."
 }

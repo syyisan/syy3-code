@@ -2073,6 +2073,12 @@ const make = Effect.gen(function* () {
     "ThreadManagementService.updateThreadGroup",
   )(
     function* ({ commandId, groupId, group }) {
+      if (group !== null && group.id !== groupId) {
+        return yield* new OrchestrationV2UpdateThreadGroupError({
+          groupId,
+          detail: "The new name and icon belong to another group.",
+        });
+      }
       let updatedCount = 0;
       // A member that changes group meanwhile is refused, so another pass reads where it is now.
       for (let pass = 0; ; pass += 1) {

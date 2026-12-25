@@ -145,17 +145,26 @@ export function useUngroupThreads() {
     const changes = ungrouped(threads);
     const failed = new Set((await setGroups(changes)).map((failure) => failure.index));
     const removed = changes.filter((_, index) => !failed.has(index));
+    const removedKeys = new Set(removed.map(({ thread }) => groupUndoKey(thread)));
+    const readMember = (groupId: string) =>
+      readThreadShells().find(
+        (thread) => thread.group?.id === groupId && !removedKeys.has(groupUndoKey(thread)),
+      );
     for (const { thread } of removed) {
       const { group } = thread;
       if (!group) continue;
+      const hadMembers = readMember(group.id) !== undefined;
       showThreadUndoNotice({
         action: "Ungrouped",
         claim: ThreadUndo.begin("group", groupUndoKey(thread)),
         undo: async () => {
-          // The group may have a new name by now.
-          const current = appAtomRegistry
-            .get(environmentThreadShells.listedThreadGroupsAtom)
-            .find((listed) => listed.id === group.id);
+          // The group may have a new name by now, or have been ended by another client.
+          const current = readMember(group.id)?.group;
+          if (hadMembers && !current) {
+            return AsyncResult.failure(
+              Cause.fail(new Error(m(msg("The group no longer exists.")))),
+            );
+          }
           const [failure] = await setGroups([
             { thread: { ...thread, group: null }, group: current ?? group },
           ]);

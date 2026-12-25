@@ -14242,5 +14242,6 @@
   "7f145af869b75fc3": "{count, plural, one {{count} Thread} other {{count} Threads}} aus der Gruppe entfernt",
   "b4db2e80cb31a12c": "Entfernen von {count, plural, one {{count} Thread} other {{count} Threads}} aus der Gruppe rückgängig gemacht",
   "79c933ab2af428a8": "{count, plural, =1 {Aus Gruppe entfernt,} other {{count} aus Gruppe entfernt,}}",
-  "01cc0939f22dd416": "Entfernen aus der Gruppe konnte nicht rückgängig gemacht werden"
+  "01cc0939f22dd416": "Entfernen aus der Gruppe konnte nicht rückgängig gemacht werden",
+  "b0db8192a3cf587f": "Die Gruppe existiert nicht mehr."
 }

@@ -9,7 +9,7 @@ import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
 import { render } from "../../test/render";
 import { makeThreadFixture } from "../test-fixtures";
 import { orchestrationEnvironment } from "../state/orchestration";
-import { undoLatestThreadAction, useThreadUndoNotice } from "../hooks/showThreadUndoNotice";
+import { useThreadUndoNotice } from "../hooks/showThreadUndoNotice";
 import {
   openThreadGroupDialog,
   ThreadGroupDialogHost,
@@ -407,13 +407,28 @@ it("ends a group on every machine, loaded members or not", async () => {
   expect(groupUpdates).toEqual([change, change]);
 });
 
-it("puts a thread back in its renamed group when the ungroup is undone", async () => {
-  const thread = makeThreadFixture({
-    environmentId: EnvironmentId.make("laptop"),
-    id: ThreadId.make("ungrouped"),
-    title: "ungrouped",
-    group: { id: "kept", name: "Release" },
-  });
+it.each([
+  { name: "back in its renamed group", others: true, now: "renamed", group: "Shipped" },
+  {
+    name: "back in the group it was the last member of",
+    others: false,
+    now: "gone",
+    group: "Release",
+  },
+  { name: "nowhere once the group was ended elsewhere", others: true, now: "gone", group: null },
+])("undoing an ungroup puts the thread $name", async ({ others, now, group }) => {
+  const kept = { id: "kept", name: "Release" };
+  const shell = (id: string, threadGroup: ThreadGroup | null) =>
+    makeThreadFixture({
+      environmentId: EnvironmentId.make("laptop"),
+      id: ThreadId.make(id),
+      title: id,
+      group: threadGroup,
+    });
+  const setShells = (shells: EnvironmentThreadShell[]) =>
+    appAtomRegistry.set(listed.shells as Atom.Writable<EnvironmentThreadShell[]>, shells);
+  const thread = shell("ungrouped", kept);
+  setShells(others ? [thread, shell("other-member", kept)] : [thread]);
   const before = sent.length;
   function Ungroup() {
     const ungroupThreads = useUngroupThreads();
@@ -427,9 +442,11 @@ it("puts a thread back in its renamed group when the ungroup is undone", async (
   await userEvent.click(page.getByRole("button", { name: "Ungroup" }));
   await expect.poll(() => useThreadUndoNotice.getState().notice?.action).toBe("Ungrouped");
 
-  const renamed = { id: "kept", name: "Shipped" };
-  appAtomRegistry.set(listed.groups as Atom.Writable<ThreadGroup[]>, [renamed]);
-  undoLatestThreadAction();
-  await expect.poll(() => sent.length).toBe(before + 2);
-  expect(sent.at(-1)).toMatchObject({ group: renamed, expectedGroup: null });
+  const left = shell("ungrouped", null);
+  const renamed = { ...kept, name: "Shipped" };
+  setShells(others ? [left, shell("other-member", now === "renamed" ? renamed : null)] : [left]);
+  await useThreadUndoNotice.getState().notice?.undo();
+  expect(sent.slice(before + 1).map((change) => change.group?.name)).toEqual(
+    group === null ? [] : [group],
+  );
 });

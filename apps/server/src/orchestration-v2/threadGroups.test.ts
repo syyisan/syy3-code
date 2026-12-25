@@ -123,6 +123,23 @@ it.effect("renames and ends a group for its settled and archived members too", (
   }).pipe(Effect.provide(layerThreads(true))),
 );
 
+it.effect("refuses a change that would move members to another group", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const member = yield* createThread("member", release);
+    const error = yield* Effect.flip(
+      threads.updateThreadGroup({
+        commandId: CommandId.make("mismatch"),
+        groupId: release.id,
+        group: { id: "other", name: "Other" },
+      }),
+    );
+    assert.strictEqual(error._tag, "OrchestrationV2UpdateThreadGroupError");
+    assert.deepEqual((yield* projections.getThread(member)).group, release);
+  }).pipe(Effect.provide(layerThreads(true))),
+);
+
 it("keeps a Myanmar vowel sign with its letter when the name is cut", () => {
   const group = newGroupFor({
     title: `${"a".repeat(79)}ပါ`,

@@ -14237,5 +14237,6 @@
   "7f145af869b75fc3": "{count, plural, one {Se quitó {count} hilo de su grupo} other {Se quitaron {count} hilos de sus grupos}}",
   "b4db2e80cb31a12c": "{count, plural, one {Se devolvió {count} hilo a su grupo} other {Se devolvieron {count} hilos a sus grupos}}",
   "79c933ab2af428a8": "{count, plural, =1 {Quitado del grupo,} other {{count} quitados del grupo,}}",
-  "01cc0939f22dd416": "No se pudo deshacer la retirada del grupo"
+  "01cc0939f22dd416": "No se pudo deshacer la retirada del grupo",
+  "b0db8192a3cf587f": "El grupo ya no existe."
 }

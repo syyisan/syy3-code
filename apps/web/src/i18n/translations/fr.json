@@ -14241,5 +14241,6 @@
   "7f145af869b75fc3": "{count, plural, one {{count} fil retiré de son groupe} other {{count} fils retirés de leurs groupes}}",
   "b4db2e80cb31a12c": "Retrait du groupe annulé pour {count, plural, one {{count} fil} other {{count} fils}}",
   "79c933ab2af428a8": "{count, plural, =1 {Retiré du groupe,} other {{count} retirés du groupe,}}",
-  "01cc0939f22dd416": "Échec de l’annulation du retrait du groupe"
+  "01cc0939f22dd416": "Échec de l’annulation du retrait du groupe",
+  "b0db8192a3cf587f": "Le groupe n’existe plus."
 }

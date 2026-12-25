@@ -14242,5 +14242,6 @@
   "7f145af869b75fc3": "Убрано из группы: {count, plural, one {{count} тред} few {{count} треда} many {{count} тредов} other {{count} треда}}",
   "b4db2e80cb31a12c": "Возвращено в группу: {count, plural, one {{count} тред} few {{count} треда} many {{count} тредов} other {{count} треда}}",
   "79c933ab2af428a8": "{count, plural, =1 {Убран из группы,} one {Убрано из группы: {count},} few {Убрано из группы: {count},} many {Убрано из группы: {count},} other {Убрано из группы: {count},}}",
-  "01cc0939f22dd416": "Не удалось вернуть в группу"
+  "01cc0939f22dd416": "Не удалось вернуть в группу",
+  "b0db8192a3cf587f": "Этой группы больше нет."
 }
