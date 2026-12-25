@@ -33,3 +33,11 @@ it("does not treat Object.prototype keys as language aliases", () => {
   expect(codeLanguageEntry("constructor")).toBeNull();
   expect(filterCodeLanguages(CODE_BLOCK_LANGUAGES, "__proto__")).toEqual([]);
 });
+
+it("finds an accented label typed without accents", () => {
+  const items = [
+    { id: "", label: "Tệp thuần" },
+    { id: "bash", label: "Bash" },
+  ];
+  expect(filterCodeLanguages(items, "tep thuan").map((entry) => entry.id)).toEqual([""]);
+});
