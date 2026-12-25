@@ -3297,6 +3297,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           new Map<string, Map<string, CodexDynamicToolItem>>(),
         );
         const interruptingNativeTurns = yield* Ref.make(new Set<string>());
+        // Turns whose persistent tools stay tracked past the turn, until Stop unloads their thread.
+        const turnsStoppingPersistentTools = new Set<string>();
         // Running commands the user is stopping outside a turn interrupt; their exit wakes nobody.
         const userStoppedCommandItemIds = yield* Ref.make(new Set<string>());
         if (adapterOptions.watchCommandStops !== undefined) {
@@ -4273,6 +4275,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           status: "cancelled" | "interrupted" | "failed",
           completedAt: DateTime.Utc,
           includePersistent: boolean,
+          keepPersistentTracked = false,
         ) {
           const items = (yield* Ref.get(runningDynamicToolsByTurn)).get(nativeTurnId);
           if (items === undefined || items.size === 0) {
@@ -4309,7 +4312,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             const remaining = new Map(current.get(nativeTurnId) ?? []);
             for (const tracked of remaining.values()) {
-              if (includePersistent || !isPersistentCodexDynamicTool(tracked)) {
+              if (
+                (includePersistent && !keepPersistentTracked) ||
+                !isPersistentCodexDynamicTool(tracked)
+              ) {
                 remaining.delete(tracked.id);
               }
             }
@@ -9000,6 +9006,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 unfinishedToolStatus,
                 input.completedAt,
                 input.status === "interrupted" || input.status === "failed",
+                turnsStoppingPersistentTools.has(input.nativeTurnId),
               );
               if (input.context.subagent === null && !input.continueRun) {
                 yield* emitOrDeferRootTerminal({
@@ -10816,6 +10823,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   !interrupting.has(context.nativeTurnId)
                 )
                   continue;
+                turnsStoppingPersistentTools.delete(context.nativeTurnId);
                 yield* finalizeCodexTurn({
                   context,
                   nativeTurnId: context.nativeTurnId,
@@ -10941,6 +10949,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 yield* Ref.update(interruptingNativeTurns, (current) =>
                   new Set(current).add(context.nativeTurnId),
                 );
+                if (requestedInput.requestRuntimeRestart === true) {
+                  turnsStoppingPersistentTools.add(context.nativeTurnId);
+                }
                 const target = { context, completion };
                 interruptTargets.push(target);
                 trackedInterruptNativeTurnIds.add(context.nativeTurnId);
@@ -10956,30 +10967,52 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }
               }
 
-              const cleanupInterruptState = Effect.gen(function* () {
-                yield* Ref.update(turnWaiters, (current) => {
-                  const updated = new Map(current);
-                  for (const target of interruptTargets) {
-                    updated.delete(target.context.nativeTurnId);
+              const cleanupInterruptState = Effect.fn("CodexAdapterV2.cleanupInterruptState")(
+                function* (stopped: boolean) {
+                  yield* Ref.update(turnWaiters, (current) => {
+                    const updated = new Map(current);
+                    for (const target of interruptTargets) {
+                      updated.delete(target.context.nativeTurnId);
+                    }
+                    return updated;
+                  });
+                  yield* Ref.update(interruptingNativeTurns, (current) => {
+                    const updated = new Set(current);
+                    for (const target of interruptTargets) {
+                      updated.delete(target.context.nativeTurnId);
+                    }
+                    return updated;
+                  });
+                  for (const { context } of interruptTargets) {
+                    const turnId = context.nativeTurnId;
+                    turnsStoppingPersistentTools.delete(turnId);
+                    if (settledTurnContexts.includes(context)) continue;
+                    yield* Ref.update(runningCommandItemsByTurn, (current) => {
+                      const updated = new Map(current);
+                      updated.delete(turnId);
+                      return updated;
+                    });
+                    // What a failed Stop left running stays reachable for the next Stop.
+                    if (
+                      !stopped &&
+                      requestedInput.requestRuntimeRestart === true &&
+                      !(yield* Ref.get(activeTurns)).has(turnId)
+                    ) {
+                      if (yield* turnHasRetainedBackgroundWork(turnId)) {
+                        yield* Ref.update(settledTurns, (current) =>
+                          new Map(current).set(turnId, context),
+                        );
+                      }
+                      continue;
+                    }
+                    yield* Ref.update(runningDynamicToolsByTurn, (current) => {
+                      const updated = new Map(current);
+                      updated.delete(turnId);
+                      return updated;
+                    });
                   }
-                  return updated;
-                });
-                yield* Ref.update(interruptingNativeTurns, (current) => {
-                  const updated = new Set(current);
-                  for (const target of interruptTargets) {
-                    updated.delete(target.context.nativeTurnId);
-                  }
-                  return updated;
-                });
-                yield* Ref.update(runningCommandItemsByTurn, (current) => {
-                  const updated = new Map(current);
-                  for (const target of interruptTargets) {
-                    if (settledTurnContexts.includes(target.context)) continue;
-                    updated.delete(target.context.nativeTurnId);
-                  }
-                  return updated;
-                });
-              });
+                },
+              );
 
               const finalizeRemainingInterruptLineage = Effect.gen(function* () {
                 while (true) {
@@ -11186,11 +11219,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const unloadPersistentTools = Effect.fn("CodexAdapterV2.unloadPersistentTools")(
                 function* () {
                   const tools = yield* Ref.get(runningDynamicToolsByTurn);
-                  const settled = yield* Ref.get(settledTurns);
                   const owners = new Map<string, ActiveCodexTurnContext>();
                   for (const { context } of interruptTargets) {
                     if (
-                      settled.get(context.nativeTurnId) === context &&
                       [...(tools.get(context.nativeTurnId)?.values() ?? [])].some(
                         isPersistentCodexDynamicTool,
                       )
@@ -11312,6 +11343,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   discard: true,
                 }).pipe(
                   Effect.andThen(settleInterruptedLineage),
+                  Effect.onExit((exit) => cleanupInterruptState(Exit.isSuccess(exit))),
                   Effect.catchCause((cause) =>
                     Cause.hasInterruptsOnly(cause)
                       ? Effect.void
@@ -11320,7 +11352,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                           cause,
                         }),
                   ),
-                  Effect.ensuring(cleanupInterruptState),
                   Effect.forkIn(scope),
                 );
                 return true;
@@ -11418,9 +11449,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 return true;
               }).pipe(
                 Effect.onExit((exit) => {
-                  if (Exit.isSuccess(exit)) return exit.value ? Effect.void : cleanupInterruptState;
+                  if (Exit.isSuccess(exit))
+                    return exit.value ? Effect.void : cleanupInterruptState(true);
                   const abandon = finalizeRemainingInterruptLineage.pipe(
-                    Effect.ensuring(cleanupInterruptState),
+                    Effect.ensuring(cleanupInterruptState(false)),
                   );
                   // A rejected delayed interrupt can outlive its caller. The native turn
                   // still needs to confirm completion, just as for a repeated Stop.

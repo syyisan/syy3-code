@@ -11730,8 +11730,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     { name: "stays ended when the reload has to wait for the next turn", scenario: "reload_fails" },
     { name: "stays running when Codex keeps the thread", scenario: "never_closes" },
     { name: "stays running while newer work uses the thread", scenario: "newer_turn" },
-  ] as const)("Stop after the reply: a persistent tool $name", ({ scenario }) =>
+    { name: "ends when its own turn is stopped", scenario: "running" },
+    { name: "ends on the next Stop of its own turn", scenario: "running_never_closes" },
+  ] as const)("Stop and a persistent tool: it $name", ({ scenario }) =>
     Effect.gen(function* () {
+      const running = scenario === "running" || scenario === "running_never_closes";
+      const neverCloses = scenario === "never_closes" || scenario === "running_never_closes";
       const MONITOR = "persistent-monitor";
       const NEWER_TURN = "codex-persistent-newer-turn";
       const inbound = (method: string, params: Record<string, unknown>) => ({
@@ -11786,12 +11790,24 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         ),
       ];
       const loaded = { result: { thread: { id: BG_NATIVE_THREAD, updatedAt: 1782622450 } } };
-      const unsubscribed = exchange(
-        4,
-        "thread/unsubscribe",
-        { threadId: BG_NATIVE_THREAD },
-        { result: { status: "unsubscribed" } },
-      );
+      const unsubscribed = (id: number) =>
+        exchange(
+          id,
+          "thread/unsubscribe",
+          { threadId: BG_NATIVE_THREAD },
+          { result: { status: "unsubscribed" } },
+        );
+      const interrupted = [
+        ...exchange(
+          4,
+          "turn/interrupt",
+          { threadId: BG_NATIVE_THREAD, turnId: BG_NATIVE_TURN },
+          { result: {} },
+        ),
+        inbound("turn/completed", {
+          turn: makeCodexReplayTurn({ id: BG_NATIVE_TURN, status: "interrupted" }),
+        }),
+      ];
       const requests: Array<string> = [];
       const unsubscribeSent = yield* Deferred.make<void>();
       const harness = yield* makeCodexReplayHarness(
@@ -11810,8 +11826,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 arguments: { persistent: true, command: "tail -f" },
               },
             }),
-            ...backgroundExecTranscript.entries.slice(-3, -1),
-            ...(scenario === "newer_turn" ? newerTurnStart(4) : unsubscribed),
+            ...(running ? interrupted : backgroundExecTranscript.entries.slice(-3, -1)),
+            ...(scenario === "newer_turn" ? newerTurnStart(4) : unsubscribed(running ? 5 : 4)),
+            ...(scenario === "running" ? [inbound("thread/closed", {}), ...reload(6, loaded)] : []),
+            ...(scenario === "running_never_closes"
+              ? [...unsubscribed(6), inbound("thread/closed", {}), ...reload(7, loaded)]
+              : []),
             ...(scenario === "unloaded" || scenario === "reload_fails"
               ? [inbound("thread/closed", {})]
               : []),
@@ -11849,17 +11869,27 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         });
       });
       yield* startTurn("attempt-codex-persistent-stop", 1);
-      yield* harness.firstTerminal;
-      const terminal = harness.terminalEvents()[0]!;
+      const statuses = () =>
+        harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.nativeItemRef?.nativeId === MONITOR
+            ? [event.turnItem.status]
+            : [],
+        );
+      if (running) yield* harness.until(() => statuses().length === 1);
+      else yield* harness.firstTerminal;
+      const providerTurnId = harness.events.flatMap((event) =>
+        event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+      )[0]!;
       if (scenario === "newer_turn") yield* startTurn("attempt-codex-persistent-newer", 2);
-      const stopping = yield* harness.runtime
+      const interrupt = harness.runtime
         .interruptTurn({
           providerThread: harness.providerThread,
-          providerTurnId: terminal.providerTurnId,
+          providerTurnId,
           requestRuntimeRestart: true,
         })
-        .pipe(Effect.result, Effect.forkScoped);
-      const stop = yield* scenario === "never_closes"
+        .pipe(Effect.result);
+      const stopping = yield* interrupt.pipe(Effect.forkScoped);
+      const stop = yield* neverCloses
         ? Deferred.await(unsubscribeSent).pipe(
             Effect.andThen(
               Effect.raceFirst(
@@ -11869,22 +11899,21 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ),
           )
         : Fiber.join(stopping);
-      const ended = scenario === "unloaded" || scenario === "reload_fails";
+      const ended = !neverCloses && scenario !== "newer_turn";
       assert.equal(stop._tag, ended ? "Success" : "Failure");
       assert.equal(requests.includes("thread/unsubscribe"), scenario !== "newer_turn");
-      const statuses = () =>
-        harness.events.flatMap((event) =>
-          event.type === "turn_item.updated" && event.turnItem.nativeItemRef?.nativeId === MONITOR
-            ? [event.turnItem.status]
-            : [],
-        );
-      if (ended) yield* harness.until(() => statuses().length === 2);
-      assert.deepEqual(statuses(), ended ? ["running", "interrupted"] : ["running"]);
+      const settled = ended || running;
+      if (settled) yield* harness.until(() => statuses().length === 2);
+      assert.deepEqual(statuses(), settled ? ["running", "interrupted"] : ["running"]);
       assert.equal(yield* harness.hasPendingBackgroundWork, !ended);
+      if (scenario === "running_never_closes") {
+        assert.equal((yield* interrupt)._tag, "Success");
+        assert.equal(yield* harness.hasPendingBackgroundWork, false);
+      }
       if (scenario === "reload_fails") yield* startTurn("attempt-codex-persistent-next", 2);
       assert.equal(
         requests.filter((method) => method === "thread/resume").length,
-        scenario === "unloaded" ? 1 : scenario === "reload_fails" ? 2 : 0,
+        scenario === "reload_fails" ? 2 : scenario === "unloaded" || running ? 1 : 0,
       );
     }).pipe(
       Effect.scoped,
