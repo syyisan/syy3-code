@@ -824,6 +824,48 @@ describe("GitHubSourceControlProvider.checkoutChangeRequest", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect.each([
+    { origin: "https://github.com/acme/web.git", remote: "other", name: "another repository" },
+    { origin: "https://github.com/other/old-lib.git", remote: "origin", name: "its old name" },
+  ])("fetches a linked pull request from its repository when origin is $name", (testCase) => {
+    const { layer, git } = harness({
+      remotes: remotesOutput(["origin", testCase.origin]),
+      graphql: () => ({
+        pullRequest: {
+          ...node(8, "develop", "other"),
+          url: "https://github.com/other/lib/pull/8",
+          isCrossRepository: false,
+          headRepository: { name: "lib", nameWithOwner: "other/lib" },
+        },
+      }),
+      api: {
+        rest: (input) => {
+          const fullName = input.path.slice("repos/".length).replace("old-lib", "lib");
+          return Effect.succeed(
+            restResponse({
+              full_name: fullName,
+              html_url: `https://github.com/${fullName}`,
+              ssh_url: `git@github.com:${fullName}.git`,
+              default_branch: "main",
+            }),
+          );
+        },
+      },
+    });
+    return Effect.gen(function* () {
+      const gh = yield* GitHubSourceControlProvider.make;
+      yield* gh.checkoutChangeRequest({
+        cwd: "/repo",
+        reference: "https://github.com/other/lib/pull/8",
+      });
+      assert.deepStrictEqual(git.find(([name]) => name === "fetchRemoteTrackingBranch")?.[1], {
+        cwd: "/repo",
+        remoteName: testCase.remote,
+        remoteBranch: "develop",
+      });
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("keeps git's own output out of what a failed checkout reports", () => {
     const { layer } = harness({
       remotes: remotesOutput(["origin", "git@github.com:acme/web.git"]),

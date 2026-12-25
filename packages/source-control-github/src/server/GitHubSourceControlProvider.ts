@@ -21,7 +21,7 @@ import {
   type SourceControlProviderDiscoveryItem,
   type SourceControlRepositoryCloneUrls,
 } from "@t3tools/contracts";
-import { normalizeGitRemoteUrl } from "@t3tools/shared/git";
+import { normalizeGitRemoteUrl, parseGitRemoteRepository } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
@@ -854,9 +854,46 @@ export const make = Effect.gen(function* () {
             normalizeGitRemoteUrl(remote.url).split("/").slice(1).join("/") ===
               nameWithOwner.toLowerCase(),
         )?.name ?? null;
-      const baseRemote = Effect.suspend(() => {
+      const originUrl = runGit(input.cwd, "readOriginUrl", [
+        "config",
+        "--get-all",
+        "remote.origin.url",
+      ]).pipe(
+        // Git fetches from a remote's first URL; `config --get` returns the last of several, and
+        // `git remote -v` applies `insteadOf` rewrites.
+        Effect.map((result) => result.stdout.split("\n", 1)[0]?.trim() || null),
+        Effect.orElseSucceed(() => null),
+      );
+      const cloneUrl = (repository: { readonly ssh_url: string; readonly html_url: string }) =>
+        originUrl.pipe(
+          Effect.map((url) =>
+            url !== null && isSshRemoteUrl(url) ? repository.ssh_url : repository.html_url,
+          ),
+        );
+      // The primary remote stands in for the base only while it can be the base: a local path names
+      // no repository, and a renamed or aliased one leads to the same. Any other holds unrelated
+      // branches and pull requests under the same names and numbers.
+      const baseRemote = Effect.gen(function* () {
         const known = remoteFor(baseNameWithOwner);
-        return known === null ? git.resolvePrimaryRemoteName(input.cwd) : Effect.succeed(known);
+        if (known !== null) return known;
+        const primary = yield* git.resolvePrimaryRemoteName(input.cwd);
+        const primaryUrl = parseFetchRemotes(remotes).find(({ name }) => name === primary)?.url;
+        const named = primaryUrl === undefined ? null : parseGitRemoteRepository(primaryUrl);
+        if (named === null) return primary;
+        const repository = yield* readRepository(base);
+        const [owner, name, ...rest] = named.path.split("/");
+        const current =
+          owner && name && rest.length === 0
+            ? yield* readRepository({ host: base.host, owner, name }).pipe(
+                Effect.orElseSucceed(() => null),
+              )
+            : null;
+        if (current?.html_url.toLowerCase() === repository.html_url.toLowerCase()) return primary;
+        return yield* git.ensureRemote({
+          cwd: input.cwd,
+          preferredName: base.owner,
+          url: yield* cloneUrl(repository),
+        });
       });
       // Avoid resetting the default branch; prefix colliding forks and fail if it is unknown.
       const defaultBranch = isCrossRepository
@@ -878,20 +915,10 @@ export const make = Effect.gen(function* () {
         if (known !== null) return known;
         const [owner, name] = headNameWithOwner.split("/");
         const fork = yield* readRepository({ host: base.host, owner: owner!, name: name! });
-        // Git fetches from a remote's first URL; `config --get` returns the last of several, and
-        // `git remote -v` applies `insteadOf` rewrites.
-        const originUrl = yield* runGit(input.cwd, "readOriginUrl", [
-          "config",
-          "--get-all",
-          "remote.origin.url",
-        ]).pipe(
-          Effect.map((result) => result.stdout.split("\n", 1)[0]?.trim() || null),
-          Effect.orElseSucceed(() => null),
-        );
         return yield* git.ensureRemote({
           cwd: input.cwd,
           preferredName: headOwner ?? "fork",
-          url: originUrl !== null && isSshRemoteUrl(originUrl) ? fork.ssh_url : fork.html_url,
+          url: yield* cloneUrl(fork),
         });
       });
 

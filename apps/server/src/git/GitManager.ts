@@ -46,6 +46,7 @@ import {
   type PullRequestDiffResult,
   type PullRequestRef,
   SourceControlProviderError,
+  type SourceControlProviderKind,
   type SourceControlWritingStyleSettings,
   type ThreadId,
   type ThreadPullRequestKey,
@@ -58,6 +59,7 @@ import {
 } from "@t3tools/shared/projectSettings";
 import {
   mergeGitStatusParts,
+  parseGitRemoteRepository,
   resolveAutoFeatureBranchName,
   sanitizeBranchFragment,
   sanitizeFeatureBranchName,
@@ -465,6 +467,19 @@ interface PullRequestHeadRemoteInfo {
   headRepositoryOwnerLogin?: string | null | undefined;
 }
 
+/** A pull request placed against the remotes of the checkout it is opened in. */
+interface LocatedPullRequest extends ResolvedPullRequest, PullRequestHeadRemoteInfo {
+  /** The remote of the pull request's own repository. Null when the checkout has none. */
+  readonly repositoryRemote: string | null;
+  /** False when that remote is a guess, such as a local path, which names no repository. */
+  readonly isRepositoryConfirmed: boolean;
+  /**
+   * Neither its repository nor its head is the checkout's own, so a local branch or a pull
+   * request of the same name or number can be a different one.
+   */
+  readonly isFromOtherRepository: boolean;
+}
+
 interface BranchHeadContext {
   localBranch: string;
   headBranch: string;
@@ -495,13 +510,17 @@ function isPullRequestWorktreeLocalBranchName(branch: string): boolean {
   return /^t3code[/-]pr-\d+[/-]/u.test(branch);
 }
 
+const isBranchNamedForPullRequest = (branch: string, number: number) =>
+  branch.startsWith(`t3code/pr-${number}/`) || branch.startsWith(`t3code-pr-${number}-`);
+
 const isCommitSha = (value: string) => /^[0-9a-f]{7,64}$/i.test(value);
 
 function resolvePullRequestWorktreeLocalBranchName(
-  pullRequest: ResolvedPullRequest & PullRequestHeadRemoteInfo,
+  pullRequest: LocatedPullRequest,
   localBranches: ReadonlySet<string>,
+  otherPullRequestBranches: ReadonlySet<string>,
 ): string {
-  if (!pullRequest.isCrossRepository) {
+  if (!pullRequest.isCrossRepository && !pullRequest.isFromOtherRepository) {
     return pullRequest.headBranch;
   }
 
@@ -509,6 +528,7 @@ function resolvePullRequestWorktreeLocalBranchName(
   const suffix = sanitizedHeadBranch.length > 0 ? sanitizedHeadBranch : "head";
   // Git cannot create a ref whose path is a parent or child of an existing one (`t3code` blocks `t3code/...`).
   const isCreatable = (name: string) =>
+    !otherPullRequestBranches.has(name) &&
     !name
       .split("/")
       .slice(0, -1)
@@ -1397,6 +1417,150 @@ export const make = Effect.gen(function* () {
     return host ? { host } : {};
   };
 
+  const checkedOutPullRequestKey = (branch: string) => `branch.${branch}.t3-pull-request`;
+
+  const canonicalRemoteKey = (url: string) =>
+    sourceControlDefinitions.canonicalRepositoryKey(
+      sourceControlDefinitions.repositoryKeyFromRemote(url),
+    );
+
+  // A repository answers to its old names after a rename or a transfer, and its SSH address may
+  // name another host, so the host is asked what a name it was given stands for now.
+  const hostRepositoryKeys = Effect.fn("GitManager.hostRepositoryKeys")(
+    function* (cwd: string, pullRequestUrl: string, repository: string) {
+      const provider = yield* changeRequestProvider(cwd, pullRequestUrl);
+      const urls = yield* provider.getRepositoryCloneUrls({
+        cwd,
+        repository,
+        ...pullRequestHostOptions(pullRequestUrl),
+      });
+      return [canonicalRemoteKey(urls.url), canonicalRemoteKey(urls.sshUrl)];
+    },
+    Effect.orElseSucceed((): ReadonlyArray<string> => []),
+  );
+
+  const locatePullRequest = Effect.fn("GitManager.locatePullRequest")(function* (
+    cwd: string,
+    pullRequest: ResolvedPullRequest & PullRequestHeadRemoteInfo,
+  ): Effect.fn.Return<LocatedPullRequest, GitManagerServiceError> {
+    const primaryRemote = yield* gitCore
+      .resolvePrimaryRemoteName(cwd)
+      .pipe(Effect.orElseSucceed(() => null));
+    const link = sourceControlDefinitions.parseChangeRequestUrl(pullRequest.url)?.link;
+    const pullRequestKey = pullRequestRepositoryKey(pullRequest.url);
+    const unconfirmed = {
+      ...pullRequest,
+      repositoryRemote: primaryRemote,
+      isRepositoryConfirmed: false,
+      isFromOtherRepository: false,
+    };
+    if (link === undefined || pullRequestKey === null || primaryRemote === null) {
+      return unconfirmed;
+    }
+
+    const names = parseRemoteNames(
+      (yield* gitCore.execute({
+        operation: "GitManager.locatePullRequest.remotes",
+        cwd,
+        args: ["remote"],
+        timeoutMs: 5_000,
+      })).stdout,
+    );
+    const remotes: Array<{ name: string; url: string; host: string; path: string; key: string }> =
+      [];
+    for (const name of [primaryRemote, ...names.filter((name) => name !== primaryRemote)]) {
+      const url = yield* readRemoteUrl(cwd, name);
+      const repository = url === null ? null : parseGitRemoteRepository(url);
+      // A local path or a transport helper does not say which repository it holds.
+      if (url === null || repository === null) {
+        if (name === primaryRemote) return unconfirmed;
+        continue;
+      }
+      remotes.push({ name, url, ...repository, key: canonicalRemoteKey(url) });
+    }
+
+    const provider = yield* changeRequestProvider(cwd, pullRequest.url);
+    const keyed = (keys: ReadonlyArray<string>) => remotes.find(({ key }) => keys.includes(key));
+    const repositoryKey = sourceControlDefinitions.canonicalRepositoryKey(pullRequestKey);
+    // The exact key first: TanStack Source's private companion shares its repository's canonical key.
+    let remote =
+      remotes.find(
+        ({ url }) => sourceControlDefinitions.repositoryKeyFromRemote(url) === pullRequestKey,
+      ) ?? keyed([repositoryKey]);
+    if (remote === undefined) {
+      const current = [
+        repositoryKey,
+        ...(yield* hostRepositoryKeys(cwd, pullRequest.url, link.repository)),
+      ];
+      const hosts = new Set(current.map((key) => key.split("/", 1)[0]));
+      remote = keyed(current);
+      for (const candidate of remotes) {
+        if (remote !== undefined) break;
+        const onSameHost =
+          hosts.has(candidate.host) ||
+          // An SSH config alias such as `git@github-work:owner/repo.git`.
+          (isSshRemoteUrl(candidate.url) && !candidate.host.includes("."));
+        if (!onSameHost) continue;
+        const name = parseRepositoryNameWithOwnerFromRemoteUrl(candidate.url, provider);
+        if (name === null) continue;
+        const renamed = yield* hostRepositoryKeys(cwd, pullRequest.url, name);
+        if (renamed.some((key) => current.includes(key))) remote = candidate;
+      }
+    }
+
+    // A checkout of a fork that opened a pull request in its parent holds the head already.
+    const headRepository = resolveHeadRepositoryNameWithOwner(pullRequest);
+    const headRemote =
+      headRepository === null
+        ? undefined
+        : keyed([canonicalRemoteKey(`https://${link.host}/${headRepository}`)]);
+    const isFromOtherRepository =
+      remote?.name !== primaryRemote &&
+      headRemote?.name !== primaryRemote &&
+      ((remote === undefined && headRemote === undefined) ||
+        (yield* hasOtherHeadBranch(
+          cwd,
+          pullRequest,
+          pullRequest.isCrossRepository ? headRemote?.name : remote?.name,
+        )));
+    return {
+      ...pullRequest,
+      // Its head is a branch of its own repository, which here no other reader would assume.
+      ...(isFromOtherRepository &&
+      headRepository === null &&
+      pullRequest.isCrossRepository === false
+        ? { headRepositoryNameWithOwner: link.repository }
+        : {}),
+      repositoryRemote: remote?.name ?? null,
+      isRepositoryConfirmed: remote !== undefined,
+      isFromOtherRepository,
+    };
+  });
+
+  // Opening a pull request adds its repository as a remote, so having the remote does not make a
+  // local branch of the head's name that repository's. What the branch follows does.
+  const hasOtherHeadBranch = Effect.fn("GitManager.hasOtherHeadBranch")(function* (
+    cwd: string,
+    pullRequest: ResolvedPullRequest & PullRequestHeadRemoteInfo,
+    headRemoteName: string | undefined,
+  ) {
+    const branches = yield* gitCore.listLocalBranchNames(cwd);
+    if (!pullRequest.isCrossRepository) {
+      for (const branch of branches) {
+        if (!isBranchNamedForPullRequest(branch, pullRequest.number)) continue;
+        const url = yield* gitCore.readConfigValue(cwd, checkedOutPullRequestKey(branch));
+        if (url === pullRequest.url) return true;
+      }
+    }
+    return (
+      branches.includes(pullRequest.headBranch) &&
+      (yield* gitCore.readConfigValue(cwd, checkedOutPullRequestKey(pullRequest.headBranch))) !==
+        pullRequest.url &&
+      (yield* gitCore.readConfigValue(cwd, `branch.${pullRequest.headBranch}.remote`)) !==
+        (headRemoteName ?? null)
+    );
+  });
+
   const ensurePullRequestHeadRemote = Effect.fn("GitManager.ensurePullRequestHeadRemote")(
     function* (
       cwd: string,
@@ -1425,44 +1589,51 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  const configurePullRequestHeadUpstreamBase = Effect.fn("configurePullRequestHeadUpstream")(
-    function* (
-      cwd: string,
-      pullRequest: ResolvedPullRequest & PullRequestHeadRemoteInfo,
-      localBranch = pullRequest.headBranch,
-    ) {
-      const repositoryNameWithOwner = resolveHeadRepositoryNameWithOwner(pullRequest) ?? "";
-      if (repositoryNameWithOwner.length === 0 && pullRequest.isCrossRepository !== true) {
-        const remoteName = yield* gitCore.resolvePrimaryRemoteName(cwd);
-        yield* gitCore.fetchRemoteTrackingBranch({
-          cwd,
-          remoteName,
-          remoteBranch: pullRequest.headBranch,
-        });
-        yield* gitCore.setBranchUpstream({
-          cwd,
-          branch: localBranch,
-          remoteName,
-          remoteBranch: pullRequest.headBranch,
-        });
-        return;
-      }
+  // A local branch that follows another remote may only share the head's name. Pushes and pulls
+  // would change repository with its upstream, so the histories must meet at one of the two tips.
+  const canTrackPullRequestHead = Effect.fn("GitManager.canTrackPullRequestHead")(function* (
+    cwd: string,
+    localBranch: string,
+    remoteName: string,
+    remoteBranch: string,
+  ) {
+    const current = yield* gitCore.readConfigValue(cwd, `branch.${localBranch}.remote`);
+    if (current === null || current === "" || current === remoteName) return true;
+    const local = `refs/heads/${localBranch}`;
+    const target = `refs/remotes/${remoteName}/${remoteBranch}`;
+    return (yield* isAncestor(cwd, local, target)) || (yield* isAncestor(cwd, target, local));
+  });
 
-      if (repositoryNameWithOwner.length === 0) {
-        return;
-      }
-
-      const remoteName = yield* ensurePullRequestHeadRemote(
+  const isAncestor = (cwd: string, ancestor: string, descendant: string) =>
+    gitCore
+      .execute({
+        operation: "GitManager.isAncestor",
         cwd,
-        pullRequest,
-        repositoryNameWithOwner,
-      );
+        args: ["merge-base", "--is-ancestor", ancestor, descendant],
+        allowNonZeroExit: true,
+        timeoutMs: 5_000,
+      })
+      .pipe(Effect.map((result) => result.exitCode === 0));
+
+  const configurePullRequestHeadUpstreamBase = Effect.fn("configurePullRequestHeadUpstream")(
+    function* (cwd: string, pullRequest: LocatedPullRequest, localBranch = pullRequest.headBranch) {
+      const repositoryNameWithOwner = resolveHeadRepositoryNameWithOwner(pullRequest) ?? "";
+      const remoteName =
+        repositoryNameWithOwner.length > 0
+          ? yield* ensurePullRequestHeadRemote(cwd, pullRequest, repositoryNameWithOwner)
+          : pullRequest.isCrossRepository === true
+            ? null
+            : pullRequest.repositoryRemote;
+      if (remoteName === null) return;
 
       yield* gitCore.fetchRemoteTrackingBranch({
         cwd,
         remoteName,
         remoteBranch: pullRequest.headBranch,
       });
+      if (!(yield* canTrackPullRequestHead(cwd, localBranch, remoteName, pullRequest.headBranch))) {
+        return;
+      }
       yield* gitCore.setBranchUpstream({
         cwd,
         branch: localBranch,
@@ -1474,7 +1645,7 @@ export const make = Effect.gen(function* () {
 
   const configurePullRequestHeadUpstream = (
     cwd: string,
-    pullRequest: ResolvedPullRequest & PullRequestHeadRemoteInfo,
+    pullRequest: LocatedPullRequest,
     localBranch = pullRequest.headBranch,
   ) =>
     configurePullRequestHeadUpstreamBase(cwd, pullRequest, localBranch).pipe(
@@ -1488,12 +1659,12 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  // The kind comes from the provider, not the remote alone. A pull request on another forge
-  // (a TanStack Source PR in a GitHub checkout) is fetched from a remote of its own
-  // repository: the same number on the checkout's primary remote is an unrelated PR.
+  // The kind comes from the provider, not the remote alone. A pull request of another repository
+  // or forge (a TanStack Source PR in a GitHub checkout) is fetched from its own repository: the
+  // same number on the checkout's primary remote is an unrelated PR.
   const changeRequestHeadRef = Effect.fn("GitManager.changeRequestHeadRef")(function* (
     cwd: string,
-    pullRequest: { readonly number: number; readonly url: string },
+    pullRequest: LocatedPullRequest,
   ) {
     const provider = yield* sourceControlProvider(cwd);
     const owner = yield* changeRequestProvider(cwd, pullRequest.url);
@@ -1525,7 +1696,20 @@ export const make = Effect.gen(function* () {
         detail: "This host publishes no ref for a change request's head.",
       });
     }
-    return { ref };
+    if (pullRequest.repositoryRemote !== null) {
+      return { ref, remoteName: pullRequest.repositoryRemote };
+    }
+    if (repository === undefined) return { ref };
+    const cloneUrls = yield* owner.getRepositoryCloneUrls({
+      cwd,
+      repository,
+      ...pullRequestHostOptions(pullRequest.url),
+    });
+    const originRemoteUrl = yield* readRemoteUrl(cwd, "origin");
+    return {
+      ref,
+      remoteName: shouldPreferSshRemote(originRemoteUrl) ? cloneUrls.sshUrl : cloneUrls.url,
+    };
   });
 
   // The checkout's own SSH access says nothing about the other forge's, so a head SSH cannot
@@ -1534,13 +1718,12 @@ export const make = Effect.gen(function* () {
   // later, and an HTTPS remote could ask for a login on the next push.
   const fetchChangeRequestHead = Effect.fn("GitManager.fetchChangeRequestHead")(function* <A, E, R>(
     cwd: string,
-    pullRequest: { readonly number: number; readonly url: string },
+    pullRequest: LocatedPullRequest,
     fetch: (head: Omit<GitVcsDriver.GitFetchRefInput, "cwd">) => Effect.Effect<A, E, R>,
   ) {
     const head = yield* changeRequestHeadRef(cwd, pullRequest);
-    if (!("remoteName" in head)) return yield* fetch(head);
+    if (!("cloneUrls" in head)) return yield* fetch(head);
     const { ref, remoteName, cloneUrls } = head;
-    if (cloneUrls === undefined) return yield* fetch({ ref, remoteName });
     const switchToHttps = Effect.gen(function* () {
       if ((yield* readRemoteUrl(cwd, remoteName)) !== cloneUrls.sshUrl) return;
       yield* gitCore.execute({
@@ -1561,11 +1744,7 @@ export const make = Effect.gen(function* () {
   });
 
   const fetchChangeRequestHeadIntoBranch = Effect.fn("GitManager.fetchChangeRequestHeadIntoBranch")(
-    function* (
-      cwd: string,
-      pullRequest: { readonly number: number; readonly url: string },
-      branch: string,
-    ) {
+    function* (cwd: string, pullRequest: LocatedPullRequest, branch: string) {
       yield* fetchChangeRequestHead(cwd, pullRequest, (head) =>
         gitCore.fetchRefIntoBranch({ cwd, ...head, branch }),
       );
@@ -1573,41 +1752,25 @@ export const make = Effect.gen(function* () {
   );
 
   const materializePullRequestHeadBranchBase = Effect.fn("materializePullRequestHeadBranch")(
-    function* (
-      cwd: string,
-      pullRequest: ResolvedPullRequest & PullRequestHeadRemoteInfo,
-      localBranch = pullRequest.headBranch,
-    ) {
+    function* (cwd: string, pullRequest: LocatedPullRequest, localBranch = pullRequest.headBranch) {
       const repositoryNameWithOwner = resolveHeadRepositoryNameWithOwner(pullRequest) ?? "";
 
       if (repositoryNameWithOwner.length === 0) {
         yield* fetchChangeRequestHeadIntoBranch(cwd, pullRequest, localBranch).pipe(
-          // Fall back to a branch fetch only for an open PR in the primary remote's repository.
-          // A host can resolve a PR number from another repository, so verify the repository first.
+          // Fall back to a branch fetch only for an open PR whose repository a remote reaches.
+          // A host can resolve a PR number from another repository, so that must be confirmed.
           // Closed PR branches may have moved past the head recorded at closure.
           Effect.catch((cause) =>
-            pullRequest.isCrossRepository === true || pullRequest.state !== "open"
+            pullRequest.isCrossRepository === true ||
+            pullRequest.state !== "open" ||
+            pullRequest.repositoryRemote === null ||
+            !pullRequest.isRepositoryConfirmed
               ? Effect.fail(cause)
-              : Effect.gen(function* () {
-                  const remoteName = yield* gitCore.resolvePrimaryRemoteName(cwd);
-                  const remoteUrl = yield* readRemoteUrl(cwd, remoteName);
-                  const pullRequestKey = pullRequestRepositoryKey(pullRequest.url);
-                  if (
-                    remoteUrl === null ||
-                    pullRequestKey === null ||
-                    sourceControlDefinitions.canonicalRepositoryKey(pullRequestKey) !==
-                      sourceControlDefinitions.canonicalRepositoryKey(
-                        sourceControlDefinitions.repositoryKeyFromRemote(remoteUrl),
-                      )
-                  ) {
-                    return yield* cause;
-                  }
-                  yield* gitCore.fetchRemoteBranch({
-                    cwd,
-                    remoteName,
-                    remoteBranch: pullRequest.headBranch,
-                    localBranch,
-                  });
+              : gitCore.fetchRemoteBranch({
+                  cwd,
+                  remoteName: pullRequest.repositoryRemote,
+                  remoteBranch: pullRequest.headBranch,
+                  localBranch,
                 }),
           ),
         );
@@ -1637,7 +1800,7 @@ export const make = Effect.gen(function* () {
 
   const materializePullRequestHeadBranch = (
     cwd: string,
-    pullRequest: ResolvedPullRequest & PullRequestHeadRemoteInfo,
+    pullRequest: LocatedPullRequest,
     localBranch = pullRequest.headBranch,
   ) =>
     materializePullRequestHeadBranchBase(cwd, pullRequest, localBranch).pipe(
@@ -1668,27 +1831,23 @@ export const make = Effect.gen(function* () {
   // rewritten or deleted.
   const materializeSettledPullRequestHead = Effect.fn(
     "GitManager.materializeSettledPullRequestHead",
-  )(function* (
-    cwd: string,
-    pullRequest: ResolvedPullRequest & PullRequestHeadRemoteInfo,
-    headSha: string,
-    localBranch: string,
-  ) {
+  )(function* (cwd: string, pullRequest: LocatedPullRequest, headSha: string, localBranch: string) {
     const recordedHead = gitCore.resolveCommit({ cwd, revision: headSha }).pipe(Effect.option);
     const fetchHeadRef = fetchChangeRequestHead(cwd, pullRequest, (head) =>
       gitCore.fetchRefCommit({ cwd, ...head }),
     );
     const fetchSourceBranch = Effect.gen(function* () {
       const repositoryNameWithOwner = resolveHeadRepositoryNameWithOwner(pullRequest);
-      if (repositoryNameWithOwner === null && pullRequest.isCrossRepository === true) {
-        return;
-      }
+      const remoteName =
+        repositoryNameWithOwner !== null
+          ? yield* ensurePullRequestHeadRemote(cwd, pullRequest, repositoryNameWithOwner)
+          : pullRequest.isCrossRepository === true
+            ? null
+            : pullRequest.repositoryRemote;
+      if (remoteName === null) return;
       yield* gitCore.fetchRemoteTrackingBranch({
         cwd,
-        remoteName:
-          repositoryNameWithOwner === null
-            ? yield* gitCore.resolvePrimaryRemoteName(cwd)
-            : yield* ensurePullRequestHeadRemote(cwd, pullRequest, repositoryNameWithOwner),
+        remoteName,
         remoteBranch: pullRequest.headBranch,
       });
     });
@@ -4303,8 +4462,6 @@ export const make = Effect.gen(function* () {
     };
   });
 
-  const checkedOutPullRequestKey = (branch: string) => `branch.${branch}.t3-pull-request`;
-
   const branchPullRequest: GitManager["Service"]["branchPullRequest"] = Effect.fn(
     "branchPullRequest",
   )(function* ({ cwd, branch }, options) {
@@ -4522,6 +4679,83 @@ export const make = Effect.gen(function* () {
           Effect.map((refreshed) => refreshed.onTarget),
         );
 
+  // A same-repository pull request's branch carries the head branch's name, which another checkout
+  // of this repository can move between creating it and checking it out. An open one can be pushed
+  // to after it was read, so it may be ahead of the head the host gave.
+  const isOnRecordedHead = (
+    cwd: string,
+    settledHeadCommit: string | null,
+    headSha: string | undefined,
+  ) => {
+    if (settledHeadCommit !== null) {
+      return gitCore.resolveCommit({ cwd, revision: "HEAD" }).pipe(
+        Effect.map((resolved) => resolved.commitSha === settledHeadCommit),
+        Effect.orElseSucceed(() => false),
+      );
+    }
+    return headSha === undefined || !isCommitSha(headSha)
+      ? Effect.succeed(true)
+      : isAncestor(cwd, headSha, "HEAD").pipe(Effect.orElseSucceed(() => false));
+  };
+
+  const pullRequestLocalBranchName = Effect.fn("GitManager.pullRequestLocalBranchName")(function* (
+    cwd: string,
+    pullRequest: LocatedPullRequest,
+  ) {
+    if (!pullRequest.isCrossRepository && !pullRequest.isFromOtherRepository) {
+      return pullRequest.headBranch;
+    }
+    const localBranches = new Set(yield* gitCore.listLocalBranchNames(cwd));
+    // Another repository can have a pull request of the same number and head name. A branch T3
+    // made for one is marked with its URL; an unmarked one is trusted only for this repository's.
+    const otherPullRequestBranches = new Set<string>();
+    for (const branch of localBranches) {
+      if (!isBranchNamedForPullRequest(branch, pullRequest.number)) continue;
+      const url = yield* gitCore.readConfigValue(cwd, checkedOutPullRequestKey(branch));
+      const isOther =
+        url === null
+          ? pullRequest.isFromOtherRepository
+          : !(yield* isSamePullRequestRepository(cwd, url, pullRequest.url));
+      if (isOther) otherPullRequestBranches.add(branch);
+    }
+    return resolvePullRequestWorktreeLocalBranchName(
+      pullRequest,
+      localBranches,
+      otherPullRequestBranches,
+    );
+  });
+
+  // A provider acts on the checkout's primary remote unless told which remote the PR is from.
+  const checkoutContext = Effect.fn("GitManager.checkoutContext")(function* (
+    cwd: string,
+    kind: SourceControlProviderKind,
+    { repositoryRemote, isRepositoryConfirmed }: LocatedPullRequest,
+  ) {
+    if (repositoryRemote === null || !isRepositoryConfirmed) return null;
+    if (repositoryRemote === (yield* gitCore.resolvePrimaryRemoteName(cwd))) return null;
+    const remoteUrl = yield* readRemoteUrl(cwd, repositoryRemote);
+    const provider =
+      remoteUrl === null ? null : sourceControlDefinitions.recognizeRemote(remoteUrl);
+    return remoteUrl === null || provider?.kind !== kind
+      ? null
+      : { provider, remoteName: repositoryRemote, remoteUrl };
+  });
+
+  const isSamePullRequestRepository = Effect.fn("GitManager.isSamePullRequestRepository")(
+    function* (cwd: string, url: string, otherUrl: string) {
+      const key = pullRequestRepositoryKey(url);
+      const otherKey = pullRequestRepositoryKey(otherUrl);
+      if (url === otherUrl || key === null || otherKey === null) return url === otherUrl;
+      const canonical = sourceControlDefinitions.canonicalRepositoryKey;
+      if (canonical(key) === canonical(otherKey)) return true;
+      const repository = sourceControlDefinitions.parseChangeRequestUrl(url)?.link.repository;
+      return (
+        repository !== undefined &&
+        (yield* hostRepositoryKeys(cwd, url, repository)).includes(canonical(otherKey))
+      );
+    },
+  );
+
   const preparePullRequestThread: GitManager["Service"]["preparePullRequestThread"] = Effect.fn(
     "preparePullRequestThread",
   )(function* (input) {
@@ -4553,23 +4787,73 @@ export const make = Effect.gen(function* () {
         reference: normalizedReference,
       });
       const pullRequest = toResolvedPullRequest(pullRequestSummary);
+      const locatedPullRequest = yield* locatePullRequest(input.cwd, {
+        ...pullRequest,
+        ...toPullRequestHeadRemoteInfo(pullRequestSummary),
+      });
+      const localPullRequestBranch = yield* pullRequestLocalBranchName(
+        input.cwd,
+        locatedPullRequest,
+      );
+      const settledHeadSha =
+        pullRequest.state !== "open" &&
+        pullRequestSummary.headSha !== undefined &&
+        isCommitSha(pullRequestSummary.headSha)
+          ? pullRequestSummary.headSha
+          : null;
+      // Returns the commit a settled pull request's branch was made at, null for an open one.
+      const createLocalPullRequestBranch = Effect.gen(function* () {
+        if (settledHeadSha !== null) {
+          return yield* materializeSettledPullRequestHead(
+            input.cwd,
+            locatedPullRequest,
+            settledHeadSha,
+            localPullRequestBranch,
+          );
+        }
+        yield* materializePullRequestHeadBranch(
+          input.cwd,
+          locatedPullRequest,
+          localPullRequestBranch,
+        );
+        return null;
+      }).pipe(
+        Effect.mapError((cause) =>
+          locatedPullRequest.isFromOtherRepository
+            ? new GitManagerError({
+                operation: "preparePullRequestThread",
+                cwd: input.cwd,
+                detail: `Pull request #${pullRequest.number} belongs to ${sourceControlDefinitions.parseChangeRequestUrl(pullRequest.url)?.link.repository ?? "another repository"}, not to this checkout's own repository, and its head could not be fetched from there.`,
+                cause,
+              })
+            : cause,
+        ),
+      );
 
       if (input.mode === "local") {
         yield* ensureNoTrackedChanges(input.cwd, pullRequest.number);
-        yield* provider.checkoutChangeRequest({
-          cwd: input.cwd,
-          reference: normalizedReference,
-        });
-        const details = yield* gitCore.statusDetails(input.cwd);
-        const branch = details.branch ?? pullRequest.headBranch;
-        yield* configurePullRequestHeadUpstream(
-          input.cwd,
-          {
-            ...pullRequest,
-            ...toPullRequestHeadRemoteInfo(pullRequestSummary),
-          },
-          branch,
-        );
+        let branch = localPullRequestBranch;
+        if (locatedPullRequest.isFromOtherRepository) {
+          // Host checkouts look the head's name and number up in this checkout's own repository.
+          if ((yield* gitCore.listLocalBranchNames(input.cwd)).includes(branch)) {
+            yield* fetchChangeRequestHead(input.cwd, locatedPullRequest, (head) =>
+              gitCore.fetchRefCommit({ cwd: input.cwd, ...head }),
+            ).pipe(Effect.ignore({ log: true }));
+          } else {
+            yield* createLocalPullRequestBranch;
+          }
+          yield* Effect.scoped(gitCore.switchRef({ cwd: input.cwd, refName: branch }));
+        } else {
+          const context = yield* checkoutContext(input.cwd, provider.kind, locatedPullRequest);
+          yield* provider.checkoutChangeRequest({
+            cwd: input.cwd,
+            reference: normalizedReference,
+            ...(context === null ? {} : { context }),
+          });
+          const details = yield* gitCore.statusDetails(input.cwd);
+          branch = details.branch ?? pullRequest.headBranch;
+        }
+        yield* configurePullRequestHeadUpstream(input.cwd, locatedPullRequest, branch);
         return {
           pullRequest,
           branch,
@@ -4591,27 +4875,6 @@ export const make = Effect.gen(function* () {
           Effect.flatMap((result) => canonicalizeExistingPath(result.stdout.replace(/\n$/, ""))),
         );
 
-      const pullRequestWithRemoteInfo = {
-        ...pullRequest,
-        ...toPullRequestHeadRemoteInfo(pullRequestSummary),
-      } as const;
-      const localBranches = pullRequestWithRemoteInfo.isCrossRepository
-        ? new Set(
-            (yield* gitCore.execute({
-              operation: "GitManager.preparePullRequestThread.localBranches",
-              cwd: input.cwd,
-              args: ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"],
-              timeoutMs: 5_000,
-            })).stdout
-              .split("\n")
-              .filter((name) => name.length > 0),
-          )
-        : new Set<string>();
-      const localPullRequestBranch = resolvePullRequestWorktreeLocalBranchName(
-        pullRequestWithRemoteInfo,
-        localBranches,
-      );
-
       // Git refuses to move checked-out branches; advance reused checkouts from inside their worktree.
       const reuseExistingWorktree = Effect.fn("reuseExistingWorktree")(function* (
         worktreePath: string,
@@ -4627,7 +4890,7 @@ export const make = Effect.gen(function* () {
         // Name the branch found for this worktree; its checkout can switch to another branch meanwhile.
         yield* configurePullRequestHeadUpstream(
           worktreePath,
-          pullRequestWithRemoteInfo,
+          locatedPullRequest,
           localPullRequestBranch,
         );
 
@@ -4635,7 +4898,7 @@ export const make = Effect.gen(function* () {
         // head. The branch's upstream does not: configuring it is best-effort, so a branch cut
         // from `origin/main` whose head branch has since been deleted still resolves — and
         // following it would move the checkout onto main and call that the pull request.
-        const refreshed = yield* fetchChangeRequestHead(worktreePath, pullRequest, (head) =>
+        const refreshed = yield* fetchChangeRequestHead(worktreePath, locatedPullRequest, (head) =>
           gitCore.fetchRefCommit({ cwd: worktreePath, ...head }),
         ).pipe(
           // A host that publishes no head ref leaves a settled request on its recorded head,
@@ -4747,13 +5010,6 @@ export const make = Effect.gen(function* () {
         return null;
       });
 
-      const settledHeadSha =
-        pullRequest.state !== "open" &&
-        pullRequestSummary.headSha !== undefined &&
-        isCommitSha(pullRequestSummary.headSha)
-          ? pullRequestSummary.headSha
-          : null;
-
       // Claim the branch before refreshing, but initialize submodules only after selecting its head.
       const refreshNewWorktree = Effect.fn("refreshNewWorktree")(function* (cwd: string) {
         const upstreamCommitBeforeFetch = yield* gitCore
@@ -4762,12 +5018,8 @@ export const make = Effect.gen(function* () {
             Effect.map((resolved) => resolved.commitSha),
             Effect.orElseSucceed(() => null),
           );
-        yield* configurePullRequestHeadUpstream(
-          cwd,
-          pullRequestWithRemoteInfo,
-          localPullRequestBranch,
-        );
-        const target = yield* fetchChangeRequestHead(cwd, pullRequest, (head) =>
+        yield* configurePullRequestHeadUpstream(cwd, locatedPullRequest, localPullRequestBranch);
+        const target = yield* fetchChangeRequestHead(cwd, locatedPullRequest, (head) =>
           gitCore.fetchRefCommit({ cwd, ...head }),
         ).pipe(
           Effect.filterOrFail(
@@ -4977,22 +5229,7 @@ export const make = Effect.gen(function* () {
         };
       }
 
-      const settledHeadCommit =
-        settledHeadSha === null
-          ? null
-          : yield* materializeSettledPullRequestHead(
-              input.cwd,
-              pullRequestWithRemoteInfo,
-              settledHeadSha,
-              localPullRequestBranch,
-            );
-      if (settledHeadCommit === null) {
-        yield* materializePullRequestHeadBranch(
-          input.cwd,
-          pullRequestWithRemoteInfo,
-          localPullRequestBranch,
-        );
-      }
+      const settledHeadCommit = yield* createLocalPullRequestBranch;
 
       const existingBranchAfterFetch = yield* findLocalHeadBranch(input.cwd);
       const existingBranchAfterFetchPath = existingBranchAfterFetch?.worktreePath
@@ -5016,7 +5253,7 @@ export const make = Effect.gen(function* () {
       const worktree = yield* createPullRequestWorktree();
       yield* configurePullRequestHeadUpstream(
         worktree.worktree.path,
-        pullRequestWithRemoteInfo,
+        locatedPullRequest,
         worktree.worktree.refName,
       );
       yield* maybeRunSetupScript(worktree.worktree.path);
@@ -5025,14 +5262,11 @@ export const make = Effect.gen(function* () {
         pullRequest,
         branch: worktree.worktree.refName,
         worktreePath: worktree.worktree.path,
-        // A same-repository pull request's branch carries the head branch's name, which another
-        // checkout of this repository can move between creating it and checking it out.
-        isOnPullRequestHead:
-          settledHeadCommit === null ||
-          (yield* gitCore.resolveCommit({ cwd: worktree.worktree.path, revision: "HEAD" }).pipe(
-            Effect.map((resolved) => resolved.commitSha === settledHeadCommit),
-            Effect.orElseSucceed(() => false),
-          )),
+        isOnPullRequestHead: yield* isOnRecordedHead(
+          worktree.worktree.path,
+          settledHeadCommit,
+          pullRequestSummary.headSha,
+        ),
       };
     }).pipe(
       Effect.tap((result) =>
