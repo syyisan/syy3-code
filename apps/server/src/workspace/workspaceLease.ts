@@ -19,9 +19,20 @@ const readLink = (target: string): string | undefined => {
   }
 };
 
+// Windows answers `C:\$Extend\$Deleted\...` for a folder deleted while the call has it open. That
+// would be a lease of its own, taken before the removal is done, so only a repeated answer counts.
+const nativeRealPath = (target: string): string => {
+  let resolved = NodeFS.realpathSync.native(target);
+  for (;;) {
+    const again = NodeFS.realpathSync.native(target);
+    if (again === resolved) return resolved;
+    resolved = again;
+  }
+};
+
 // A worktree cleanup removed has no real path, so its nearest existing parent supplies one.
 const realPath = (target: string, linksLeft = 40): string => {
-  for (const resolve of [NodeFS.realpathSync.native, NodeFS.realpathSync]) {
+  for (const resolve of [nativeRealPath, NodeFS.realpathSync]) {
     try {
       return resolve(target);
     } catch {
